@@ -79,6 +79,9 @@ FiberState Fiber::resume(ResumeSignal signal)
 ResumeSignal Fiber::suspend()
 {
     Require(_phase == Phase::Running);
+    // A fiber that resumed another is running too: only the innermost one, on whose stack the caller is, may
+    // switch out.
+    Require(_switcher->runsTheCaller());
     _phase = Phase::Suspended;
     switchOutOfFiber();
     return _signal;

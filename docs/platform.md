@@ -552,7 +552,8 @@ TSan ones across threads.
 cache a thread-local address across any call. So the library has no `thread_local`, and the switch sites are a
 few functions marked `ISOLINE_FIBER_SWITCH_SITE` (never inlined): `Fiber::switchIntoFiber()`,
 `Fiber::switchOutOfFiber()`, `Fiber::switchOutForGood()`, and the Switch backend's `switchIn()`, `switchOut()` and `isolineFiberMain`. No
-`errno` is read after their switch and no `JitWriteScope` is alive in them. `scripts/check-thread-local.py`
+`errno` is read after their switch and no `JitWriteScope` is alive in them. A call of `suspend()` or `resume()` is a
+switch too: code that suspends or resumes a fiber is a listed site of its own, under the same rules. `scripts/check-thread-local.py`
 (the lint `check-thread-local`) enforces all of it. The hazard is real: `std::this_thread::get_id()` is glibc's
 `pthread_self()`, declared `const`, and the first `-O2` build of `Fiber.resumesOnAnotherThread` reused the id it
 read before a `suspend()` after it, on another thread; the test now reads it through a volatile function pointer.

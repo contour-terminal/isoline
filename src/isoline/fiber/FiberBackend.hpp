@@ -85,6 +85,12 @@ class IFiberSwitcher
 
     /// Switches from the fiber out to its resumer; returns when the fiber is switched in again.
     virtual void switchOut() noexcept = 0;
+
+    /// Whether the caller runs on the fiber: on its stack, where the backend placed it there; as the OS's
+    /// current fiber, where the OS did. What Fiber::suspend() checks, since a switch out from any other
+    /// execution would save that execution's registers in this fiber's place.
+    /// @return Whether it does.
+    [[nodiscard]] virtual bool runsTheCaller() const noexcept = 0;
 };
 
 /// The entry of a fiber a backend prepares: it runs on the fiber's stack.

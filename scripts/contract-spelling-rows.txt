@@ -365,7 +365,7 @@ execution/PlatformCodeMemory.cpp | SystemCodeMemory::SystemCodeMemory | 1 | a th
 execution/PlatformCodeMemory.cpp | makeSystemCodeMemoryOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/PlatformCodeMemory.cpp | PlatformCodeMemory::seal | 3 | a throwing interface
 fiber/Fiber.cpp | Fiber::resume | 1 | a throwing interface
-fiber/Fiber.cpp | Fiber::suspend | 1 | a throwing interface
+fiber/Fiber.cpp | Fiber::suspend | 2 | a throwing interface
 fiber/FiberStackAllocator.cpp | SystemFiberStackAllocator::allocate | 1 | a throwing interface
 interpreter/Code.cpp | publishedHeaderOperations | 1 | a throwing interface
 interpreter/Code.cpp | publishedHeaderWord | 1 | a throwing interface

@@ -1394,7 +1394,8 @@ set(isolineContractRows
     "Contract.Compiler.trampolineBindsTheTrapExit|trapExitOffset\\.has_value\\(\\)"
     "Contract.CompiledRoots.appendedOnlyWhileInnermost|\\*_invocations == _depth"
     "Contract.Fiber.resumeOfAFinishedFiber|_phase != Phase::Running && _phase != Phase::Finished"
-    "Contract.Fiber.destroyingASuspendedFiber|hasNoLiveFrames\\(\\)")
+    "Contract.Fiber.destroyingASuspendedFiber|hasNoLiveFrames\\(\\)"
+    "Contract.Fiber.suspendOfAnotherFiber|_switcher->runsTheCaller\\(\\)")
 set(isolineContractCases)
 foreach(contract IN LISTS isolineContractRows)
     string(FIND "${contract}" "|" separator)

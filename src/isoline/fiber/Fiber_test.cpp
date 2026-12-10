@@ -395,6 +395,22 @@ TEST_CASE("Contract.Fiber.resumeOfAFinishedFiber", "[.contract]")
     FAIL("SURVIVED");
 }
 
+TEST_CASE("Contract.Fiber.suspendOfAnotherFiber", "[.contract]")
+{
+    // B, resumed by A, suspends A: A is running too, but B's registers would land in A's switch frame.
+    requireFiberBackends();
+    isoline::runtime::testing::endAtContractViolation();
+    auto& backend = backendOf(runningFiberBackends().front());
+    auto stacks = SystemFiberStacks {};
+    auto* outer = static_cast<Fiber*>(nullptr);
+    auto inner = fiberOn(backend, stacks, [&](Fiber& /*self*/) { std::ignore = outer->suspend(); });
+    auto fiber = fiberOn(
+        backend, stacks, [&](Fiber& /*self*/) { std::ignore = inner->resume(ResumeSignal::Continue); });
+    outer = fiber.get();
+    std::ignore = fiber->resume(ResumeSignal::Continue);
+    FAIL("SURVIVED");
+}
+
 TEST_CASE("Contract.Fiber.destroyingASuspendedFiber", "[.contract]")
 {
     requireFiberBackends();

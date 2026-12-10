@@ -58,11 +58,15 @@ TEST_CASE("FiberBackend.hostIsCompiled")
 
 TEST_CASE("FiberBackend.hostIsTheConfiguresRow")
 {
-    // cmake/IsolineFiberBackend.cmake's rows, as this build's platform row sees them: the assembly on the
-    // POSIX systems of the two architectures it is written for, none elsewhere (until Task 2's rows).
-    auto const assembly =
-        (ThisPlatform.architecture == Architecture::X64 || ThisPlatform.architecture == Architecture::Arm64)
-        && ThisPlatform.system != OperatingSystem::Windows;
+    // cmake/IsolineFiberBackend.cmake's rows: the assembly on the POSIX systems of the two architectures it
+    // is written for, none elsewhere (until Task 2's rows). The configure decides once per build, so a build
+    // for several architectures at once (a macOS universal build: architecture `several`) takes the last row,
+    // None, whatever architecture one slice of it is compiled for.
+    auto const severalArchitectures = ISOLINE_TEST_SEVERAL_ARCHITECTURES != 0;
+    auto const assembly = !severalArchitectures
+                          && (ThisPlatform.architecture == Architecture::X64
+                              || ThisPlatform.architecture == Architecture::Arm64)
+                          && ThisPlatform.system != OperatingSystem::Windows;
     CHECK(hostFiberBackend() == (assembly ? FiberBackend::Switch : FiberBackend::None));
 }
 

@@ -129,6 +129,27 @@ ISOLINE_SYMBOL(isolineFiberSwitch):
     ldp     d12, d13, [sp, #128]
     ldp     d14, d15, [sp, #144]
     add     sp, sp, #FRAME_BYTES
+    .cfi_adjust_cfa_offset -FRAME_BYTES
+    .cfi_restore x29
+    .cfi_restore x30
+    .cfi_restore x19
+    .cfi_restore x20
+    .cfi_restore x21
+    .cfi_restore x22
+    .cfi_restore x23
+    .cfi_restore x24
+    .cfi_restore x25
+    .cfi_restore x26
+    .cfi_restore x27
+    .cfi_restore x28
+    .cfi_restore d8
+    .cfi_restore d9
+    .cfi_restore d10
+    .cfi_restore d11
+    .cfi_restore d12
+    .cfi_restore d13
+    .cfi_restore d14
+    .cfi_restore d15
     ret
     .cfi_endproc
     ISOLINE_FUNCTION_END(isolineFiberSwitch)
@@ -142,6 +163,8 @@ ISOLINE_SYMBOL(isolineFiberStart):
     SWITCH_GUARDED_CONTROL_STACK
     ldr     x9, [x1]
     mov     sp, x9
+    // On the fresh stack, nothing above is the caller's: an unwinder stops here.
+    .cfi_undefined x30
     mov     x0, x2
     mov     x29, xzr
     mov     x30, xzr

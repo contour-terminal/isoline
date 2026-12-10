@@ -11,6 +11,7 @@
 #include <expected>
 #include <memory>
 
+#include <isoline/execution/StackBounds.hpp>
 #include <isoline/fiber/FiberBackend.hpp>
 #include <isoline/fiber/FiberError.hpp>
 #include <isoline/fiber/FiberStack.hpp>
@@ -74,6 +75,8 @@ namespace
         SwitchSwitcher(FiberStack const& stack, FiberMain main, void* argument) noexcept:
             _main { main },
             _argument { argument },
+            _stackLowest { stack.lowest() },
+            _stackTop { stack.top() },
             _resumer {},
             _fiber { .stackPointer = stack.top(),
                      .shadowStackPointer =
@@ -101,6 +104,14 @@ namespace
             isolineFiberSwitch(&_fiber, &_resumer);
         }
 
+        /// @copydoc IFiberSwitcher::runsTheCaller
+        /// The caller's stack address lies in the fiber's usable stack.
+        [[nodiscard]] bool runsTheCaller() const noexcept override
+        {
+            auto const stackAddress = execution::currentStackAddress();
+            return _stackLowest <= stackAddress && stackAddress < _stackTop;
+        }
+
         /// Runs the fiber's main, on the fiber.
         void runMain() const noexcept { _main(_argument); }
 
@@ -114,6 +125,8 @@ namespace
 
         FiberMain _main;                         ///< What the fiber runs.
         void* _argument;                         ///< Its argument.
+        std::uintptr_t _stackLowest;             ///< The fiber's stack's first usable byte.
+        std::uintptr_t _stackTop;                ///< One past its last.
         SwitchFrame _resumer;                    ///< The resumer's execution, while the fiber runs.
         SwitchFrame _fiber;                      ///< The fiber's execution, while it is switched out.
         SwitchPhase _phase = SwitchPhase::Fresh; ///< Whether it was entered yet.

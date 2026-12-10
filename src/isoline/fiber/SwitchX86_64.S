@@ -99,11 +99,23 @@ ISOLINE_SYMBOL(isolineFiberSwitch):
     // The execution load describes saved the same frame: the unwind rules above hold for it too.
     movq    (%rsi), %rsp
     popq    %r15
+    .cfi_adjust_cfa_offset -8
+    .cfi_restore %r15
     popq    %r14
+    .cfi_adjust_cfa_offset -8
+    .cfi_restore %r14
     popq    %r13
+    .cfi_adjust_cfa_offset -8
+    .cfi_restore %r13
     popq    %r12
+    .cfi_adjust_cfa_offset -8
+    .cfi_restore %r12
     popq    %rbx
+    .cfi_adjust_cfa_offset -8
+    .cfi_restore %rbx
     popq    %rbp
+    .cfi_adjust_cfa_offset -8
+    .cfi_restore %rbp
     ret
     .cfi_endproc
     ISOLINE_FUNCTION_END(isolineFiberSwitch)
@@ -116,6 +128,8 @@ ISOLINE_SYMBOL(isolineFiberStart):
     SAVE_EXECUTION
     SWITCH_SHADOW_STACK
     movq    (%rsi), %rsp
+    // On the fresh stack, nothing above is the caller's: an unwinder stops here.
+    .cfi_undefined %rip
     movq    %rdx, %rdi
     xorl    %ebp, %ebp
     leaq    ISOLINE_LOCAL(fiberEntry)(%rip), %rax

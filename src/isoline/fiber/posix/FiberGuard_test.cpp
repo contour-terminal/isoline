@@ -80,11 +80,17 @@ TEST_CASE("Fiber.overflowFaultsOnTheGuardPage")
     REQUIRE(child >= 0);
     if (child == 0)
     {
-        auto const noCore = rlimit { .rlim_cur = 0, .rlim_max = 0 };
+        // The POSIX structures are filled field by field: each system declares their fields in an order of
+        // its own (macOS's stack_t is ss_sp, ss_size, ss_flags), which designators would have to follow.
+        auto noCore = rlimit {};
+        noCore.rlim_cur = 0;
+        noCore.rlim_max = 0;
         std::ignore = setrlimit(RLIMIT_CORE, &noCore);
         auto alternate = std::vector<std::byte>(std::size_t { 256 } * 1024);
-        auto const alternateStack =
-            stack_t { .ss_sp = alternate.data(), .ss_flags = 0, .ss_size = alternate.size() };
+        auto alternateStack = stack_t {};
+        alternateStack.ss_sp = alternate.data();
+        alternateStack.ss_size = alternate.size();
+        alternateStack.ss_flags = 0;
         std::ignore = sigaltstack(&alternateStack, nullptr);
         struct sigaction action {};
         action.sa_sigaction = onFault;

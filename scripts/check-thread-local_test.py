@@ -9,6 +9,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 _spec = importlib.util.spec_from_file_location(
     "check_thread_local", pathlib.Path(__file__).resolve().parent / "check-thread-local.py")
@@ -58,6 +59,13 @@ def findingsOf(files):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
         return check.check(root)
+
+
+def taskFindings(body):
+    """The findings of a fixture tree whose component/Task.cpp has one switch site, Task::yield, of @p body."""
+    text = f"ISOLINE_FIBER_SWITCH_SITE void Task::yield() noexcept\n{{\n{body}}}\n"
+    with unittest.mock.patch.dict(check.SWITCH_SITES, {"component/Task.cpp": {"yield"}}):
+        return findingsOf({"component/Task.cpp": text})
 
 
 def rulesOf(findings):
@@ -117,6 +125,26 @@ class SwitchSiteTest(unittest.TestCase):
         text = FIBER.replace("    _switcher->switchOut();\n",
                              "    auto const scope = platform::JitWriteScope {};\n    _switcher->switchOut();\n", 1)
         self.assertEqual(rulesOf(findingsOf({"fiber/Fiber.cpp": text})), ["jit-write-scope-across-switch"])
+
+    def test_errno_after_a_fibers_suspend_fails(self):
+        self.assertEqual(rulesOf(taskFindings("    _fiber->suspend();\n    auto const e = errno;\n")),
+                         ["errno-after-switch"])
+
+    def test_errno_after_a_fibers_resume_fails(self):
+        self.assertEqual(
+            rulesOf(taskFindings("    fiber.resume(ResumeSignal::Continue);\n    auto const e = errno;\n")),
+            ["errno-after-switch"])
+
+    def test_a_jit_write_scope_across_a_fibers_suspend_fails(self):
+        body = "    auto const scope = platform::JitWriteScope {};\n    std::ignore = _fiber->suspend();\n"
+        self.assertEqual(rulesOf(taskFindings(body)), ["jit-write-scope-across-switch"])
+
+    def test_errno_before_a_fibers_suspend_passes(self):
+        self.assertEqual(taskFindings("    auto const e = errno;\n    std::ignore = _fiber->suspend();\n"), [])
+
+    def test_a_suspend_outside_a_marked_function_fails(self):
+        text = "void Task::run() noexcept\n{\n    std::ignore = _fiber->suspend();\n}\n"
+        self.assertEqual(rulesOf(findingsOf({"component/Task.cpp": text})), ["unmarked-switch"])
 
     def test_a_declaration_is_no_switch(self):
         self.assertEqual(findingsOf({"fiber/Other.hpp": 'extern "C" void isolineFiberSwitch(void*, void*);\n'}), [])

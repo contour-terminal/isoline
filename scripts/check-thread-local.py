@@ -7,7 +7,10 @@ an opaque one included (it treats the thread pointer as invariant within a funct
 
 - THREAD_LOCAL: no `thread_local` in the library's sources (src/isoline/), whose code a fiber may reach. Tests
   (`*_test.cpp`) and test helpers (any `testing/` directory) are exempt.
-- The switch sites. A switch is a call of one of SWITCH_CALLS. Each lies in the body of a function whose
+- The switch sites. A switch is a call of one of SWITCH_CALLS: the assembly's entries, IFiberSwitcher's members,
+  and Fiber's suspend() and resume(), so that code which suspends or resumes a fiber (the tasks of P12) is held to
+  the same rules as the fiber's own sites. A coroutine handle's resume() is caught too, rightly: a coroutine may
+  continue on another thread as well. Each lies in the body of a function whose
   definition carries ISOLINE_FIBER_SWITCH_SITE (the front end's noinline attribute, src/isoline/fiber/
   CMakeLists.txt), so that no caller's thread-affine state is live across it; and every such function is a row
   of SWITCH_SITES, so that the set stays small and reviewed. In such a body, no `errno` is read after the first
@@ -30,8 +33,10 @@ SOURCES = pathlib.PurePosixPath("src/isoline")
 SUFFIXES = (".cpp", ".hpp", ".h", ".ipp", ".cppm", ".in")
 EXEMPT = (re.compile(r"_test\.cpp$"), re.compile(r"(^|/)testing/"))
 
-# The calls that switch a fiber: the assembly's entries, and IFiberSwitcher's members.
-SWITCH_CALLS = re.compile(r"(?:->|\.)\s*(?:switchIn|switchOut)\s*\(|\b(?:isolineFiberSwitch|isolineFiberStart)\s*\(")
+# The calls that switch a fiber: the assembly's entries, IFiberSwitcher's members, and Fiber's suspend() and
+# resume().
+SWITCH_CALLS = re.compile(
+    r"(?:->|\.)\s*(?:switchIn|switchOut|suspend|resume)\s*\(|\b(?:isolineFiberSwitch|isolineFiberStart)\s*\(")
 
 # The attribute that marks a switch site's definition.
 SWITCH_SITE_MARK = "ISOLINE_FIBER_SWITCH_SITE"
