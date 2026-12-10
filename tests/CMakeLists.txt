@@ -987,10 +987,34 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     isoline_add_capped_test(NAME isoline_memory_test TARGET isoline_memory_test LABELS unit
         ARGS "$<IF:$<AND:$<BOOL:${MSVC}>,$<CONFIG:Debug>>,~[host-memory]~[branch-cost]~[lowering-bounds],~[branch-cost]~[lowering-bounds]>")
     # The [lowering-bounds] case lowers the interpreter's hostile shapes, bodies of up to 7 MB, each twice where
-    # it passes the default compile budget: about three minutes under ASan, so a test of its own beside the
-    # rest of the suite, under the same caps.
-    isoline_add_capped_test(NAME isoline_lowering_bounds_test TARGET isoline_memory_test LABELS unit
-        ARGS "[lowering-bounds]")
+    # it passes the default compile budget: about three minutes under ASan, so tests of their own beside the
+    # rest of the suite, under the same caps. One test per SECTION of MemoryBounds.fastLoweringIsLinear, read
+    # from the source, so that a new section is a test without an edit here (#202): run as one, its seven
+    # sections took 133 s on an M1 Max Debug build and 604 s on a fully loaded runner, past the 600 s timeout;
+    # apart, ctest spreads them over the cores and caps and times each alone (the longest, the branches to
+    # labels of 1'000 values, is 40 % of the whole).
+    file(READ memory/MemoryBounds_test.cpp isolineMemoryBoundsSource)
+    string(FIND "${isolineMemoryBoundsSource}" "TEST_CASE(\"MemoryBounds.fastLoweringIsLinear\"" loweringBegin)
+    if(loweringBegin EQUAL -1)
+        message(FATAL_ERROR "[isoline] tests/memory/MemoryBounds_test.cpp has no MemoryBounds.fastLoweringIsLinear")
+    endif()
+    string(SUBSTRING "${isolineMemoryBoundsSource}" ${loweringBegin} -1 loweringCase)
+    string(FIND "${loweringCase}" "\nTEST_CASE(" loweringEnd)
+    if(NOT loweringEnd EQUAL -1)
+        string(SUBSTRING "${loweringCase}" 0 ${loweringEnd} loweringCase)
+    endif()
+    string(REGEX MATCHALL "SECTION\\(\"[^\"]+\"\\)" loweringSections "${loweringCase}")
+    if(NOT loweringSections)
+        message(FATAL_ERROR "[isoline] MemoryBounds.fastLoweringIsLinear has no SECTION to run")
+    endif()
+    foreach(section IN LISTS loweringSections)
+        string(REGEX REPLACE "^SECTION\\(\"([^\"]+)\"\\)$" "\\1" sectionName "${section}")
+        string(REGEX REPLACE "[^A-Za-z0-9]+" "-" sectionSlug "${sectionName}")
+        string(REGEX REPLACE "^-|-$" "" sectionSlug "${sectionSlug}")
+        isoline_add_capped_test(NAME "isoline_lowering_bounds_test.${sectionSlug}" TARGET isoline_memory_test
+            LABELS unit ARGS "MemoryBounds.fastLoweringIsLinear" "-c" "${sectionName}")
+    endforeach()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS memory/MemoryBounds_test.cpp)
     # The [branch-cost] cases bound validation time: branches whose labels carry a thousand operands,
     # which typed per operand per branch take about 18 s on clang-release, and far longer under a sanitizer
     # or an emulator. Checked in place, as the validator does, they take seconds, which the timeout holds

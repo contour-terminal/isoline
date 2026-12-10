@@ -180,11 +180,15 @@ constexpr auto RmwTypeRows = std::to_array<RmwTypeRow>({
 });
 
 /// How many agents contend for one word in CompiledThreads.contendedRmwRetriesUntilItStores, each owning a
-/// bit of it; and how many rounds each runs.
+/// bit of it; and how many rounds each runs in its first attempt.
 constexpr auto ContendingAgents = uint32_t { 4 };
 constexpr auto ContendedRounds = uint32_t { 1 } << 16;
 /// How many contended runs a case makes at most before it calls the race not run
-/// (contendedRmwRetriesUntilItStores).
+/// (contendedRmwRetriesUntilItStores). Each attempt runs twice the rounds of the one before (#202): a run
+/// shorter than a time slice may finish on one CPU before another agent is scheduled, however many times it
+/// is repeated, while one longer than the scheduler's slices is preempted, so the agents interleave on any
+/// host that runs two threads at all, a starved or CPU-confined one included. The last attempt runs
+/// ContendedRounds << 7 rounds, 2^23, a few seconds' work; a host that races early never runs it.
 constexpr auto ContendedAttempts = uint32_t { 8 };
 
 /// What `hammer` returns when the other agents never reached its start gate: no error count reaches it.
@@ -378,7 +382,7 @@ TEST_CASE("CompiledThreads.contendedRmwRetriesUntilItStores", "[threading][atomi
             auto const module = loadText(engine, contendedRmwTextOf(row));
             // One run on a fresh memory: the agents' interference, summed. Every run must keep every bit and
             // leave the word clear.
-            auto const run = [&] {
+            auto const run = [&](uint32_t rounds) {
                 auto memory = isoline::testing::threads::sharedMemoryOf(engine);
                 auto const imports = importsOf(memory);
                 auto errors = std::vector<std::optional<uint32_t>>(ContendingAgents);
@@ -392,7 +396,7 @@ TEST_CASE("CompiledThreads.contendedRmwRetriesUntilItStores", "[threading][atomi
                                                      "hammer",
                                                      { isoline::api::I32 { agent },
                                                        isoline::api::I32 { ContendingAgents },
-                                                       isoline::api::I32 { ContendedRounds } });
+                                                       isoline::api::I32 { rounds } });
                         });
                     for (auto& agent: agents)
                         agent.join();
@@ -419,12 +423,14 @@ TEST_CASE("CompiledThreads.contendedRmwRetriesUntilItStores", "[threading][atomi
             };
             // A loaded host may run a whole round of 2^16 accesses within one agent's time slice, after the
             // gate but before the others are scheduled: then no agent sees another's store, and nothing
-            // raced. The run is repeated until one races, a few times at most.
+            // raced. The run is repeated until one races, each attempt twice as long as the last, so that
+            // one outlasts the slices of a starved or CPU-confined host (#202).
             auto interfered = uint64_t { 0 };
             for (auto const attempt: std::views::iota(0U, ContendedAttempts))
             {
-                INFO("attempt " << attempt);
-                interfered = run();
+                auto const rounds = ContendedRounds << attempt;
+                INFO("attempt " << attempt << ", " << rounds << " rounds");
+                interfered = run(rounds);
                 if (interfered > 0U)
                     break;
             }
