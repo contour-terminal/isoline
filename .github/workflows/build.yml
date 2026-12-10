@@ -138,6 +138,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: plan
+    # The store's save deletes its earlier entries (.github/actions/pace).
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.asan_build_matrix) }}
@@ -460,6 +464,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     needs: plan
+    # The store's save deletes its earlier entries (.github/actions/pace).
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
       # scripts/ci-plan.py's rows (MATRICES["gcc"], one per preset of the shards'): gcc-debug and gcc-release in
@@ -608,7 +616,8 @@ jobs:
       # The archives only, keyed by the lock file that pins them: a changed row is a new key. The export lint's
       # LLVM is 1.9 GB, which a cache hit saves downloading; extracting it again takes a minute.
       - name: Restore the pinned tools' archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TOOLS_CACHE }}/downloads
           key: isoline-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
@@ -629,6 +638,14 @@ jobs:
             esac
             if [ "$tool" != llvm-lint ]; then dirname "$executable" >> "$GITHUB_PATH"; fi
           done
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the pinned tools' archives
+        if: github.ref == 'refs/heads/master' && steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TOOLS_CACHE }}/downloads
+          key: isoline-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
       - name: Show the tools, each of its row's version
         run: |
           check() { python3 -I scripts/fetch-tools.py --check-version "$@"; }
@@ -1019,7 +1036,8 @@ jobs:
           set -euo pipefail
           echo "version=$(python3 -I scripts/fetch-tools.py --tool llvm-mc --print-version)" >> "$GITHUB_OUTPUT"
       - name: Restore the pinned llvm-mc
-        uses: actions/cache@v6
+        id: llvm-mc-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/isoline-tools/llvm-mc-${{ steps.llvm-mc-key.outputs.version }}-x86_64-linux
           key: llvm-mc-${{ hashFiles('scripts/tools.lock') }}
@@ -1030,6 +1048,14 @@ jobs:
           python3 -I scripts/fetch-tools.py --check-version "$llvm_mc" --tool llvm-mc
           python3 -I scripts/fetch-tools.py --check-libraries "$llvm_mc"
           echo "ISOLINE_LLVM_MC=$llvm_mc" >> "$GITHUB_ENV"
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the pinned llvm-mc
+        if: github.ref == 'refs/heads/master' && steps.llvm-mc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/isoline-tools/llvm-mc-${{ steps.llvm-mc-key.outputs.version }}-x86_64-linux
+          key: llvm-mc-${{ hashFiles('scripts/tools.lock') }}
       - name: Configure
         # clang-tidy runs in the ASan job already.
         run: >
@@ -1107,7 +1133,8 @@ jobs:
           set -euo pipefail
           echo "version=$(python3 -I scripts/fetch-tools.py --tool sde --print-version)" >> "$GITHUB_OUTPUT"
       - name: Restore the pinned SDE
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: sde-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/isoline-tools/sde-${{ steps.sde-key.outputs.version }}-x86_64-linux
           key: sde-${{ hashFiles('scripts/tools.lock') }}
@@ -1116,6 +1143,14 @@ jobs:
           set -euo pipefail
           echo "SDE=$(python3 -I scripts/fetch-tools.py --tool sde)" >> "$GITHUB_ENV"
           sudo sysctl -w kernel.yama.ptrace_scope=0
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the pinned SDE
+        if: github.ref == 'refs/heads/master' && steps.sde-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/isoline-tools/sde-${{ steps.sde-key.outputs.version }}-x86_64-linux
+          key: sde-${{ hashFiles('scripts/tools.lock') }}
       - name: Configure
         # clang-tidy runs in the ASan job already.
         run: >
@@ -1167,12 +1202,21 @@ jobs:
         # The toolchain file finds clang, clang++ and ld.lld by their plain names.
         run: echo "/usr/lib/llvm-$LLVM_VERSION/bin" >> "$GITHUB_PATH"
       - name: Restore the sysroot
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: sysroot-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/isoline/sysroot-aarch64-trixie
           key: sysroot-aarch64-${{ hashFiles('scripts/make-aarch64-sysroot.sh') }}
       - name: Create the sysroot
         run: scripts/make-aarch64-sysroot.sh
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the sysroot
+        if: github.ref == 'refs/heads/master' && steps.sysroot-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/isoline/sysroot-aarch64-trixie
+          key: sysroot-aarch64-${{ hashFiles('scripts/make-aarch64-sysroot.sh') }}
       - name: Build and test under qemu
         run: scripts/arm64-cross.sh --cpu cortex-a53 -- -L unit -LE oracle --no-tests=error
 
@@ -1193,6 +1237,10 @@ jobs:
       # (src/isoline/CMakeLists.txt's ISOLINE_HOST_RUNS_COMPILED_CODE) registers none.
       MIN_SPEC_COMPILED_TESTS: 500
     needs: plan
+    # The store's save deletes its earlier entries (.github/actions/pace).
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
       # scripts/ci-plan.py's row (MATRICES["macos"], the shards' one build).
@@ -1512,6 +1560,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: plan
+    # The store's save deletes its earlier entries (.github/actions/pace).
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
       # scripts/ci-plan.py's rows (MATRICES["msvc"], one per architecture of the shards'): x64 and ARM64 in the
@@ -2209,13 +2261,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The archives only, keyed by the lock file that pins them: a changed row is a new key.
       - name: Restore the pinned tools' archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TOOLS_CACHE }}/downloads
           key: isoline-extension-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
       # The crates Contour's Cargo.lock names, which the pinned Contour commit (a row of the lock) fixes.
       - name: Restore the clock extension's crates
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: crates-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CRATES_CACHE }}
           key: contour-clock-crates-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
@@ -2242,6 +2296,22 @@ jobs:
           CARGO_REGISTRY_CACHE="$GITHUB_WORKSPACE/$CRATES_CACHE"
           export WASM_TOOLS RUST_INSTALLER RUST_STD_INSTALLER WASI_ADAPTER CARGO_REGISTRY_CACHE
           tests/component/contour-clock/build-clock.sh --check
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the pinned tools' archives
+        if: github.ref == 'refs/heads/master' && steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TOOLS_CACHE }}/downloads
+          key: isoline-extension-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the clock extension's crates
+        if: github.ref == 'refs/heads/master' && steps.crates-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CRATES_CACHE }}
+          key: contour-clock-crates-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
 
   benchmark-guests:
     name: The benchmark guests match their sources
@@ -2255,7 +2325,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The archives only, keyed by the lock file that pins them: a changed row is a new key.
       - name: Restore the pinned tools' archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TOOLS_CACHE }}/downloads
           key: isoline-benchmark-guest-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
@@ -2269,6 +2340,14 @@ jobs:
           WASI_SDK="$(dirname "$(dirname "$(fetch wasi-sdk)")")"
           export WASM_TOOLS
           benchmarks/build-guests.sh --check "$WASI_SDK"
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the pinned tools' archives
+        if: github.ref == 'refs/heads/master' && steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TOOLS_CACHE }}/downloads
+          key: isoline-benchmark-guest-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
 
   # The nightly run's verdict as an issue, the one place a failure of the full lane is seen: no pull request
   # waits on that lane, so a break it alone catches (TSan, the modules, C++26, FreeBSD, s390x, arm64) lands on
@@ -2307,29 +2386,3 @@ jobs:
             gh issue comment "$issue" --body "The nightly full lane passed at $GITHUB_SHA ($RUN_URL)."
             gh issue close "$issue"
           fi
-
-  # The compile caches' store entries of earlier nights, deleted once this night's are saved: each night saves a
-  # store per variant under a new key (.github/actions/pace), and the repository's caches share 10 GB, of which
-  # GitHub evicts the least recently used. A variant whose save this night did not land keeps its last one.
-  pace-prune:
-    name: Prune the compile caches
-    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' }}
-    needs: [plan, linux-clang-asan-build, linux-gcc-build, macos-clang-build, windows-msvc-build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Delete the superseded store entries
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          gh cache list --key pace- --limit 200 --json id,key > caches.json
-          # A store's name is its key without the run id; this run's keys end in it.
-          fresh=$(jq -r --arg run "-$GITHUB_RUN_ID" '.[] | select(.key | endswith($run)) | .key | rtrimstr($run)' caches.json)
-          for store in $fresh; do
-            jq -r --arg store "$store-" --arg run "-$GITHUB_RUN_ID" \
-              '.[] | select((.key | startswith($store)) and (.key | endswith($run) | not)) | .id' caches.json \
-              | while read -r id; do echo "deleting $id ($store)"; gh cache delete "$id"; done
-          done

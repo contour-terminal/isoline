@@ -630,6 +630,20 @@ class WorkflowsTest(unittest.TestCase):
             with self.subTest(output=name):
                 self.assertIn(f"      {name}: ${{{{ steps.plan.outputs.{name} }}}}\n", plan)
 
+    def test_onlyMasterSavesACache(self):
+        # docs/ci.md, "The compile cache": a pull request's or a queue entry's cache entry is read by no other run and
+        # pushes master's stores out of the repository's 10 GB. So no step restores and saves in one (actions/cache),
+        # and every save of a workflow is master's; the compile cache's own save is the plan's choice.
+        master = "github.ref == 'refs/heads/master'"
+        for path in sorted([*WORKFLOWS.glob("*.yml"), *(WORKFLOWS.parent / "actions").glob("*/action.yml")]):
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(path=path.name):
+                self.assertNotRegex(text, r"uses: actions/cache@")
+                if path.parent == WORKFLOWS:
+                    for step in re.split(r"\n\s*- (?=name:|uses:)", text):
+                        if "uses: actions/cache/save@" in step:
+                            self.assertRegex(step, rf"\n\s*if: {re.escape(master)}", step)
+
     def test_aDraftRunsNothing(self):
         for workflow in ("build.yml", "benchmark-arm64.yml"):
             with self.subTest(workflow=workflow):

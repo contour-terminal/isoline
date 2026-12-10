@@ -197,10 +197,8 @@ change alone:
 - **Not in the queue.** The arm64 benchmark, CodeQL and the Scorecard have no `merge_group` trigger. A
   member's performance is measured on its own pull request, before it joins a train, so that a regression
   stays attributable.
-- **Caches.** The compile caches are saved by the nightly run alone. The plain `actions/cache` steps (the
-  pinned tools' archives, `llvm-mc`, the sysroot, the crates, the guest tools) save on a miss, and a queue
-  entry's ref is its own, so what one saves there is never read again: quota spent for nothing. Their keys
-  hash `scripts/tools.lock` or the sysroot's script, so only a group that changes one of those misses.
+- **Caches.** A queue entry, like a pull request, saves no cache: [The compile cache](#the-compile-cache) says
+  which runs do.
 - **A train by hand** merges its members after its own green run, when their own required checks may be stale
   or cancelled; the ruleset then refuses `gh pr merge`, and the train's green run on the identical tree is what
   licenses `--admin`. The check that `master`'s tree is the train's is mandatory after it
@@ -224,12 +222,24 @@ through `pace-cc` (docs/compile-cache.md).
 
 **Which run writes a store.** There is one store per build variant: the matrix row's `pace` column,
 for example `clang-asan-x64` or `gcc-debug`.
-- **The nightly run** saves each store once, from the variant's build job, under a new key. The
-  `pace-prune` job then deletes the earlier nights' entries.
+- **The nightly run** saves each store once, from the variant's build job, under a new key. The same
+  step then deletes the store's earlier entries.
 - **A pull request's run** reads the store its base branch's nightly run saved. It never writes one.
 
 So a pull request's compiles hit on every translation unit it shares with master as of that night.
 Hits need the same checkout path, which GitHub's runners give every run of the repository.
+
+**What else is cached, and where from.** The repository's caches share 10 GB, and GitHub evicts the least
+recently used entry first. A store that has just been saved, and not yet read, is the first to go. Two rules keep
+the stores in:
+- **Only master saves.** The other caches (the pinned tools' archives, `llvm-mc`, SDE, the sysroot, the crates,
+  the differential corpus) restore everywhere and save only on a run of `refs/heads/master`
+  (`actions/cache/restore`, then `actions/cache/save` under `if: github.ref == 'refs/heads/master'`).
+  A pull request's or a queue entry's entry would be read by no other run: on 2026-12-10, before this rule,
+  6 of the 10 GB were such entries, and the ASan store had been evicted. Their keys hash `scripts/tools.lock`
+  or the sysroot's script, so a pull request that changes one of those downloads the tools anew.
+  FreeBSD's VM images are cached by `vmactions/freebsd-vm` itself, outside this rule.
+- **One generation per store.** The job that saves a store deletes its earlier entries right after the save.
 
 **Size.** A store is capped at 1 GB on disk, after compression. One build's objects compress to about
 0.5 to 0.6 GB. The six stores fit the repository's 10 GB of caches beside the others.

@@ -8,7 +8,8 @@ description: >
   branch's nightly run saved (a pull request's run reads its base branch's caches) and never save one: the
   nightly run alone writes, so a store holds master's objects of that night, and a pull request hits on every
   translation unit it did not change. `step: finish` prints the statistics into the job summary and, when
-  `save` is true, stops the daemon and saves the store under a new key.
+  `save` is true, stops the daemon, saves the store under a new key and deletes its earlier entries (the job needs
+  `actions: write`).
   Used only on builds pace-cc caches as they are: no C++ modules, no coverage and no contracts (Pace 0.8.0
   caches none of them; LASTRADA-Software/pace#1796 asks for modules and coverage).
 inputs:
@@ -228,8 +229,28 @@ runs:
         Wait-Process -Id $id -Timeout 60 -ErrorAction SilentlyContinue
         Get-ChildItem $env:PACE_STORE_DIR
     - name: Save the store
+      id: save-store
       if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != ''
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/pace-store
         key: pace-0.8.0-${{ inputs.store }}-${{ github.run_id }}
+    # The store's earlier entries, deleted as soon as this one is saved: GitHub evicts the least recently used of
+    # the repository's 10 GB of caches, and a store just saved and not yet read is exactly that, so two generations
+    # side by side pushed the newer out (#154: the ASan store was gone five hours after its save). Only this ref's,
+    # the default branch's, which alone saves.
+    - name: Delete the store's earlier entries
+      if: inputs.step == 'finish' && steps.save-store.outcome == 'success'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        KEY: pace-0.8.0-${{ inputs.store }}-${{ github.run_id }}
+        PREFIX: pace-0.8.0-${{ inputs.store }}-
+      run: |
+        gh cache list --ref "$GITHUB_REF" --key "$PREFIX" --limit 100 --json id,key \
+          --jq ".[] | select(.key != env.KEY and (.key | ltrimstr(env.PREFIX) | test(\"^[0-9]+$\"))) | \"\(.id) \(.key)\"" \
+          | while read -r id key; do
+              echo "deleting $key"
+              gh cache delete "$id" || echo "::warning::could not delete the superseded store entry $key"
+            done

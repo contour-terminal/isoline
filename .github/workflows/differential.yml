@@ -54,13 +54,21 @@ jobs:
           echo "key=differential-corpus-$key" >> "$GITHUB_OUTPUT"
       - name: Restore the differential corpus
         id: corpus
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out/corpus/differential
           key: ${{ steps.corpus-key.outputs.key }}
       - name: Generate the differential corpus
         if: steps.corpus.outputs.cache-hit != 'true'
         run: python3 -I scripts/make-differential-corpus.py --seeds 10000
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the differential corpus
+        if: github.ref == 'refs/heads/master' && steps.corpus.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/corpus/differential
+          key: ${{ steps.corpus-key.outputs.key }}
       - name: Configure
         # clang-tidy runs in the ASan job already.
         run: >
