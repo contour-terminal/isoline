@@ -66,8 +66,12 @@ runs:
           echo "::error::$asset has SHA-256 $actual, not the pinned $sha256"
           exit 1
         fi
+        # A zip is the Windows row's, unpacked by Windows' own tar.exe (bsdtar, which reads zip): Git Bash's GNU
+        # tar reads none, and its unzip is missing from some runner images (windows-2025-vs2026: "unzip: command
+        # not found", exit 127). Named by the system directory (`cygpath -S`), not looked up on Git Bash's PATH,
+        # where GNU tar comes first.
         case "$asset" in
-          *.zip) (cd "$dir" && unzip -q "$asset") ;;
+          *.zip) (cd "$dir" && "$(cygpath -S)/tar.exe" -xf "$asset") ;;
           *) tar -xzf "$dir/$asset" -C "$dir" ;;
         esac
         echo "$dir/$bin" >> "$GITHUB_PATH"
