@@ -914,10 +914,15 @@ TEST_CASE("ModuleGenerator.compiledModeCompiles")
     {
         auto const module = generateModule(entropyOf(index), GeneratorLimits {}, GeneratorMode::Compiled);
         auto const validated = loaded(module, index);
-        auto const checked = compiler::checkModule(*validated);
-        if (!checked)
-            UNSCOPED_INFO("entropy " << index << ": " << compiler::describe(checked.error()));
-        REQUIRE(checked.has_value());
+        // On every target: since #175 each architecture stages its features of its own (moduleFeatures()).
+        for (auto const target:
+             { compiler::machine::Architecture::X64, compiler::machine::Architecture::Arm64 })
+        {
+            auto const checked = compiler::checkModule(*validated, target);
+            if (!checked)
+                UNSCOPED_INFO("entropy " << index << ": " << compiler::describe(checked.error()));
+            REQUIRE(checked.has_value());
+        }
         for (auto const& function: validated->module().code)
             for (auto const& instruction: function.body)
                 missingRows.erase(instruction.opcode);
