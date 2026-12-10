@@ -130,7 +130,7 @@ TEST_CASE("Store.sharedMemoryChargedAtMaximumOnce")
     auto const address = addressOf(store.addMemory(sharedType(1, 8)));
     CHECK(store.used(Limit::MemoryBytes) == 8 * PageBytes);
     CHECK(store.used(Limit::Memories) == 1);
-    CHECK_FALSE(store.growthRecord().sharedMaximum.has_value());
+    CHECK_FALSE(store.growthRecord().sharedMaximum().has_value());
     auto const generation = store.memoryGeneration();
 
     auto const grown = store.growMemory(address, 3);
@@ -169,12 +169,12 @@ TEST_CASE("Store.firstSharedMaximumClampIsKept")
         Store { memoryBudget(16), StoreServices { .allocator = allocator, .sharedAllocator = &shared } };
     auto const first = addressOf(store.addMemory(sharedType(1, 100)));
     CHECK(store.memory(first).shared()->maximumClamp() == MaximumClamp::Reservable);
-    CHECK(store.growthRecord().sharedMaximum == MaximumClamp::Reservable);
+    CHECK(store.growthRecord().sharedMaximum() == MaximumClamp::Reservable);
 
     auto const second = addressOf(store.addMemory(sharedType(1, 100)));
     CHECK(store.memory(second).shared()->maximumClamp() == MaximumClamp::Budget);
     CHECK(store.memory(second).shared()->effectiveMaximumPages() == 7);
-    CHECK(store.growthRecord().sharedMaximum == MaximumClamp::Reservable);
+    CHECK(store.growthRecord().sharedMaximum() == MaximumClamp::Reservable);
 }
 
 TEST_CASE("Store.sharedMemoryPastFourGiBUnderALargerBudget")
@@ -191,7 +191,7 @@ TEST_CASE("Store.sharedMemoryPastFourGiBUnderALargerBudget")
     CHECK(memory.effectiveMaximumPages() == uint64_t { 1 } << 17);
     CHECK(memory.maximumClamp() == MaximumClamp::None);
     CHECK(memory.reservedBytes() >= uint64_t { 1 } << 33);
-    CHECK_FALSE(store.growthRecord().sharedMaximum.has_value());
+    CHECK_FALSE(store.growthRecord().sharedMaximum().has_value());
     CHECK(store.used(Limit::MemoryBytes) == uint64_t { 1 } << 33);
     CHECK(memory.options().maxBytes < uint64_t { 1 } << 33);
 }
@@ -233,8 +233,8 @@ TEST_CASE("Store.growRefusalReportedInGrowingStore")
     auto const refused = importer.growMemory(imported, 5);
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error() == Refusal::TypeMaximum);
-    CHECK(importer.growthRecord().memory == Refusal::TypeMaximum);
-    CHECK_FALSE(creator.growthRecord().memory.has_value());
+    CHECK(importer.growthRecord().memory() == Refusal::TypeMaximum);
+    CHECK_FALSE(creator.growthRecord().memory().has_value());
 }
 
 TEST_CASE("Store.sharedMemoryOutlivesItsCreator")

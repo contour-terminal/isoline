@@ -5,16 +5,20 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <optional>
 #include <ranges>
 #include <string_view>
 
 #include <isoline/runtime/Limits.hpp>
 
 using isoline::runtime::describe;
+using isoline::runtime::GrowthRecord;
 using isoline::runtime::Limit;
 using isoline::runtime::LimitExceeded;
 using isoline::runtime::LimitTable;
 using isoline::runtime::limitValue;
+using isoline::runtime::MaximumClamp;
+using isoline::runtime::MaximumClampTable;
 using isoline::runtime::Refusal;
 using isoline::runtime::RefusalTable;
 using isoline::runtime::StoreLimits;
@@ -105,5 +109,47 @@ TEST_CASE("Limits.eachRowNamesTheFieldItReads")
         INFO(row.field);
         REQUIRE(fields.contains(row.field));
         CHECK(row.value(distinct) == fields.at(row.field));
+    }
+}
+
+TEST_CASE("Limits.growthRecordKeepsEachKindsFirst")
+{
+    // One word, a byte per field: every refusal and clamp reads back as written, the first of each kind
+    // stands, and the kinds never mask each other.
+    STATIC_CHECK(GrowthRecord {} == GrowthRecord { { .memory = {}, .table = {}, .sharedMaximum = {} } });
+    STATIC_CHECK(GrowthRecord { { .memory = {}, .table = {}, .sharedMaximum = MaximumClamp::None } }
+                 == GrowthRecord {});
+    auto const empty = GrowthRecord {};
+    CHECK_FALSE(empty.memory().has_value());
+    CHECK_FALSE(empty.table().has_value());
+    CHECK_FALSE(empty.sharedMaximum().has_value());
+    for (auto const& row: RefusalTable)
+    {
+        auto record = GrowthRecord {};
+        record.recordMemory(row.refusal);
+        CHECK(record.memory() == row.refusal);
+        CHECK_FALSE(record.table().has_value());
+        record.recordTable(row.refusal);
+        CHECK(record.table() == row.refusal);
+        CHECK(record
+              == GrowthRecord { { .memory = row.refusal, .table = row.refusal, .sharedMaximum = {} } });
+        for (auto const& later: RefusalTable)
+        {
+            auto again = record;
+            again.recordMemory(later.refusal);
+            again.recordTable(later.refusal);
+            CHECK(again == record);
+        }
+    }
+    for (auto const& row: MaximumClampTable)
+    {
+        auto record = GrowthRecord {};
+        record.recordSharedMaximum(row.clamp);
+        CHECK(record.sharedMaximum()
+              == (row.clamp == MaximumClamp::None ? std::nullopt : std::optional { row.clamp }));
+        record.recordSharedMaximum(MaximumClamp::Reservable);
+        CHECK(record.sharedMaximum()
+              == (row.clamp == MaximumClamp::None ? MaximumClamp::Reservable : row.clamp));
+        CHECK_FALSE(record.memory().has_value());
     }
 }

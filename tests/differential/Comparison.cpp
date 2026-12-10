@@ -213,7 +213,7 @@ std::string describe(runtime::GrowthRecord const& record)
     auto const reason = [](std::optional<runtime::Refusal> const& refusal) {
         return refusal ? std::string { runtime::describe(*refusal) } : std::string { "none" };
     };
-    return std::format("memory {}, table {}", reason(record.memory), reason(record.table));
+    return std::format("memory {}, table {}", reason(record.memory()), reason(record.table()));
 }
 
 std::string describePolls(std::span<uint64_t const> polls)

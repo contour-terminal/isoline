@@ -263,7 +263,7 @@ A shared memory reserves its **effective maximum** when it is created, and never
 
 So a guest declaring 65,536 pages is not refused at creation; a grow past the effective maximum fails, as
 `memory.grow` may (−1). `effectiveMaximumPages()` reports it, and the defining store notes a clamp in its
-`GrowthRecord` (`sharedMaximum`). A reservation that fails is refused at creation (`HostMemory`), never
+`GrowthRecord` (`sharedMaximum()`). A reservation that fails is refused at creation (`HostMemory`), never
 later.
 
 **Accounting** is charged once:

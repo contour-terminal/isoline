@@ -321,7 +321,7 @@ TEST_CASE("SharedLinearMemory.maximumClampedToRemainingBudget")
         REQUIRE(address.has_value());
         CHECK(store.memory(*address).shared()->effectiveMaximumPages() == 16);
         CHECK(store.used(Limit::MemoryBytes) == 16 * PageBytes);
-        CHECK(store.growthRecord().sharedMaximum == MaximumClamp::Budget);
+        CHECK(store.growthRecord().sharedMaximum() == MaximumClamp::Budget);
     }
 }
 

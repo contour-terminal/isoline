@@ -86,7 +86,7 @@ namespace
     [[nodiscard]] bool endsOnOwnLimit(CallOutcome const& outcome,
                                       runtime::GrowthRecord const& growth) noexcept
     {
-        if (growth.memory || growth.table)
+        if (growth.memory() || growth.table())
             return true;
         auto const* abrupt = std::get_if<runtime::Abrupt>(&outcome);
         if (abrupt == nullptr)

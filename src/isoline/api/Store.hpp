@@ -740,7 +740,7 @@ class Store
     ///         store, or the Refusal memory.grow would have met (TypeMaximum, Limit, Embedder,
     ///         HostMemory), every size checked before a byte is allocated. A refusal while a call into the
     ///         store runs (from a host function) is that call's: it is recorded in the call's
-    ///         refusedGrowth.memory, as a refused memory.grow of the guest's is.
+    ///         refusedGrowth.memory(), as a refused memory.grow of the guest's is.
     [[nodiscard]] std::expected<uint64_t, MemoryGrowthError> growMemory(Memory const& memory,
                                                                         uint64_t deltaPages) noexcept;
 
@@ -802,7 +802,7 @@ class Store
     /// @return The old size; or, the table unchanged: ForeignHandle for a table of another store,
     ///         InitValueMismatch for an @p init not of its element type, or the Refusal table.grow would
     ///         have met (TypeMaximum, Limit, HostMemory). A refusal while a call into the store runs (from
-    ///         a host function) is that call's: it is recorded in the call's refusedGrowth.table, as a
+    ///         a host function) is that call's: it is recorded in the call's refusedGrowth.table(), as a
     ///         refused table.grow of the guest's is.
     [[nodiscard]] std::expected<uint64_t, TableGrowthError> growTable(Table const& table,
                                                                       uint64_t delta,

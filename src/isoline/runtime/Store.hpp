@@ -628,7 +628,7 @@ class Store
     /// @p reservedBytes (not to
     /// SharedMemoryOptions::maxBytes, an embedder-created memory's cap) and to the reservable address space.
     /// The store charges that effective maximum once, now, and nothing for its grows (D4); a clamp is noted
-    /// in growthRecord().sharedMaximum.
+    /// in growthRecord().sharedMaximum().
     ///
     /// Precondition (checked): type.pageSizeLog2 is below binary::PageSizeLog2Limit, so that the page
     /// size is a u64, as the decoder guarantees for every module's memory; and a shared type declares a
@@ -974,9 +974,10 @@ class Store
 
     /// The current refusal scope's first refused grow of each kind (growMemory(), growTable()): what
     /// the embedder reads to learn why a memory.grow or table.grow returned -1. A RefusalScope starts
-    /// an empty record and restores the outer one when it ends.
+    /// an empty record and restores the outer one when it ends. Defined inline: every checked invocation
+    /// reports it (runtime::invokeChecked()).
     /// @return The record.
-    [[nodiscard]] GrowthRecord const& growthRecord() const noexcept;
+    [[nodiscard]] GrowthRecord const& growthRecord() const noexcept { return _growthRecord; }
 
     /// The function at @p address. Precondition (checked): the address exists. Defined inline: every call
     /// from the host and every direct call between guests looks its callee up here.
@@ -1094,7 +1095,7 @@ class Store
     /// @return The old size in pages; or, the size unchanged, why it was refused: TypeMaximum past the
     ///         memory's maximum or its address type's reach, Limit past the store's bytes left, or the
     ///         memory's own refusal (Embedder, HostMemory); a shared memory's past its clamped maximum. The
-    ///         first refusal is recorded in growthRecord().memory.
+    ///         first refusal is recorded in growthRecord().memory().
     [[nodiscard]] std::expected<uint64_t, Refusal> growMemory(MemAddr address, uint64_t deltaPages);
 
     /// The generation of the store's memories: what an executor that caches a memory's bytes (its base
@@ -1131,7 +1132,7 @@ class Store
     /// @param delta The number of slots to add.
     /// @param init What the new slots hold.
     /// @return The old size; or, the size unchanged, why it was refused: TypeMaximum, Limit or
-    ///         HostMemory, as growMemory()'s. The first refusal is recorded in growthRecord().table.
+    ///         HostMemory, as growMemory()'s. The first refusal is recorded in growthRecord().table().
     [[nodiscard]] std::expected<uint64_t, Refusal> growTable(TableAddr address, uint64_t delta, Ref init);
 
     /// Requires that no poll observer is running: what every entry point of ObserverRefusedEntryPoints
