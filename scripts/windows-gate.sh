@@ -149,9 +149,16 @@ if [ ! -f "$build/build.ninja" ] || [ "$(cat "$build/gate-configure.stamp" 2>/de
 fi
 configured=$(date +%s)
 echo "windows-gate: building $(git -C "$tree" log -1 --format='%h %s' | cut -c1-80) with $jobs jobs"
+# Once more on a failure: under load, a cl.exe under wine has failed with no diagnostic and passed when run again
+# (the proof run of 2026-12-10, isoline/object/Payload.hpp's header check, exit 1 after 44 s, then three passes). A
+# real error fails the second build too, which compiles only what the first left unbuilt.
 if ! (cd "$tree" && run cmake --build --preset "$preset" --parallel "$jobs"); then
-    echo "windows-gate: FAILED: the build" >&2
-    exit 1
+    echo "windows-gate: the build failed; building once more, to tell an error from a flake under wine"
+    if ! (cd "$tree" && run cmake --build --preset "$preset" --parallel "$jobs"); then
+        echo "windows-gate: FAILED: the build" >&2
+        exit 1
+    fi
+    echo "windows-gate: the second build passed: the first failure was not the change's"
 fi
 built=$(date +%s)
 if [ -n "$launcher" ]; then
