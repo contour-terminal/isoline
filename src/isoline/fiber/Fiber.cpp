@@ -8,6 +8,7 @@
 #include <core/Assert.hpp>
 
 #include <cstddef>
+#include <cstdlib>
 #include <expected>
 #include <functional>
 #include <memory>
@@ -106,16 +107,24 @@ ISOLINE_FIBER_SWITCH_SITE void Fiber::switchOutOfFiber() noexcept
     _sanitizer.afterArrival();
 }
 
+ISOLINE_FIBER_SWITCH_SITE void Fiber::switchOutForGood() noexcept
+{
+    _sanitizer.beforeSwitchOut(FiberDeparture::Finishes);
+    _switcher->switchOut();
+    // A finished fiber is never switched in again.
+    std::abort();
+}
+
 void Fiber::run(void* argument) noexcept
 {
-    // Nothing here takes a local's address, so it keeps no fake frame under AddressSanitizer: the last
-    // beforeSwitchOut() frees the fiber's fake stack, and this frame returns after it, into the backend's
-    // final switch.
+    // It never returns into the backend: its last switch is its own, right after the sanitizer is told, since
+    // a frame that returned after it would run on the fake stack AddressSanitizer just freed, or pop
+    // ThreadSanitizer's record of the resumer's calls.
     auto& fiber = *static_cast<Fiber*>(argument);
     fiber._sanitizer.afterArrival();
     fiber._entry(fiber);
     fiber._phase = Phase::Finished;
-    fiber._sanitizer.beforeSwitchOut(FiberDeparture::Finishes);
+    fiber.switchOutForGood();
 }
 
 } // namespace isoline::fiber

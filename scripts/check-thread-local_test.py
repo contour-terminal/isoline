@@ -26,6 +26,11 @@ ISOLINE_FIBER_SWITCH_SITE void Fiber::switchOutOfFiber() noexcept
 {
     _switcher->switchOut();
 }
+
+ISOLINE_FIBER_SWITCH_SITE void Fiber::switchOutForGood() noexcept
+{
+    _switcher->switchOut();
+}
 """
 
 SWITCH = """\
@@ -90,7 +95,7 @@ class SwitchSiteTest(unittest.TestCase):
         text = FIBER + "void Fiber::other() noexcept\n{\n    _switcher->switchIn();\n}\n"
         findings = findingsOf({"fiber/Fiber.cpp": text})
         self.assertEqual(rulesOf(findings), ["unmarked-switch"])
-        self.assertEqual(findings[0].line, 13)
+        self.assertEqual(findings[0].line, 18)
 
     def test_a_marked_function_that_is_no_row_fails(self):
         text = FIBER + "ISOLINE_FIBER_SWITCH_SITE void Fiber::third() noexcept\n{\n    _switcher->switchIn();\n}\n"
@@ -110,7 +115,7 @@ class SwitchSiteTest(unittest.TestCase):
 
     def test_a_jit_write_scope_in_a_switch_site_fails(self):
         text = FIBER.replace("    _switcher->switchOut();\n",
-                             "    auto const scope = platform::JitWriteScope {};\n    _switcher->switchOut();\n")
+                             "    auto const scope = platform::JitWriteScope {};\n    _switcher->switchOut();\n", 1)
         self.assertEqual(rulesOf(findingsOf({"fiber/Fiber.cpp": text})), ["jit-write-scope-across-switch"])
 
     def test_a_declaration_is_no_switch(self):

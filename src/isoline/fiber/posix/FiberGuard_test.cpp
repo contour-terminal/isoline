@@ -15,6 +15,7 @@
 #include <ranges>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <unistd.h>
@@ -70,11 +71,10 @@ TEST_CASE("Fiber.overflowFaultsOnTheGuardPage")
 {
     requireFiberBackends();
     auto stacks = SystemFiberStacks {};
-    auto fiber = Fiber::create(backendOf(runningFiberBackends().front()),
-                               stacks.stack(uint64_t { 256 } * 1024),
-                               [](Fiber& /*self*/) { std::ignore = recurseWithoutEnd(0); });
-    REQUIRE(fiber.has_value());
-    guardTop = (*fiber)->stack().lowest();
+    // The fiber is made in the child, so that nothing of it crosses the fork (ThreadSanitizer would see the
+    // parent's writes as another thread's).
+    auto stack = stacks.stack(uint64_t { 256 } * 1024);
+    guardTop = stack.lowest();
     guardBottom = guardTop - FiberGuardBytes;
     auto const child = fork();
     REQUIRE(child >= 0);
@@ -83,15 +83,20 @@ TEST_CASE("Fiber.overflowFaultsOnTheGuardPage")
         auto const noCore = rlimit { .rlim_cur = 0, .rlim_max = 0 };
         std::ignore = setrlimit(RLIMIT_CORE, &noCore);
         auto alternate = std::vector<std::byte>(std::size_t { 256 } * 1024);
-        auto const stack = stack_t { .ss_sp = alternate.data(), .ss_flags = 0, .ss_size = alternate.size() };
-        std::ignore = sigaltstack(&stack, nullptr);
+        auto const alternateStack =
+            stack_t { .ss_sp = alternate.data(), .ss_flags = 0, .ss_size = alternate.size() };
+        std::ignore = sigaltstack(&alternateStack, nullptr);
         struct sigaction action {};
         action.sa_sigaction = onFault;
         action.sa_flags = SA_SIGINFO | SA_ONSTACK;
         sigemptyset(&action.sa_mask);
         std::ignore = sigaction(SIGSEGV, &action, nullptr);
         std::ignore = sigaction(SIGBUS, &action, nullptr);
-        std::ignore = (*fiber)->resume(ResumeSignal::Continue);
+        auto fiber = Fiber::create(backendOf(runningFiberBackends().front()),
+                                   std::move(stack),
+                                   [](Fiber& /*self*/) { std::ignore = recurseWithoutEnd(0); });
+        if (fiber)
+            std::ignore = (*fiber)->resume(ResumeSignal::Continue);
         _exit(0);
     }
     auto status = 0;
@@ -108,6 +113,4 @@ TEST_CASE("Fiber.overflowFaultsOnTheGuardPage")
     }
     CHECK(WIFEXITED(status));
     CHECK(WEXITSTATUS(status) == FaultInGuard);
-    // The fiber never ran in this process: it may go.
-    std::ignore = Fiber::retire(std::move(*fiber));
 }

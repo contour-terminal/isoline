@@ -10,33 +10,43 @@
 #include <isoline/fiber/FiberSanitizer.hpp>
 #include <sanitizer/tsan_interface.h>
 
+// The hooks are not instrumented themselves: one that switches ThreadSanitizer's fiber context would
+// otherwise record its own return on the other context's call stack, which never saw its call.
+#if __has_cpp_attribute(clang::disable_sanitizer_instrumentation)
+    #define ISOLINE_FIBER_UNINSTRUMENTED [[clang::disable_sanitizer_instrumentation]]
+#else
+    #define ISOLINE_FIBER_UNINSTRUMENTED [[gnu::no_sanitize_thread]]
+#endif
+
 namespace isoline::fiber
 {
 
-FiberSanitizer::FiberSanitizer() noexcept: _contexts { .fiber = __tsan_create_fiber(0) }
+ISOLINE_FIBER_UNINSTRUMENTED FiberSanitizer::FiberSanitizer() noexcept:
+    _contexts { .fiber = __tsan_create_fiber(0) }
 {
 }
 
-void FiberSanitizer::beforeSwitchIn(std::span<std::byte const> /*fiberStack*/) noexcept
+ISOLINE_FIBER_UNINSTRUMENTED void FiberSanitizer::beforeSwitchIn(
+    std::span<std::byte const> /*fiberStack*/) noexcept
 {
     _contexts.resumer = __tsan_get_current_fiber();
     __tsan_switch_to_fiber(_contexts.fiber, 0);
 }
 
-void FiberSanitizer::afterSwitchIn() const noexcept
+ISOLINE_FIBER_UNINSTRUMENTED void FiberSanitizer::afterSwitchIn() const noexcept
 {
 }
 
-void FiberSanitizer::afterArrival() noexcept
+ISOLINE_FIBER_UNINSTRUMENTED void FiberSanitizer::afterArrival() noexcept
 {
 }
 
-void FiberSanitizer::beforeSwitchOut(FiberDeparture /*departure*/) noexcept
+ISOLINE_FIBER_UNINSTRUMENTED void FiberSanitizer::beforeSwitchOut(FiberDeparture /*departure*/) noexcept
 {
     __tsan_switch_to_fiber(std::exchange(_contexts.resumer, nullptr), 0);
 }
 
-void FiberSanitizer::atDestruction() noexcept
+ISOLINE_FIBER_UNINSTRUMENTED void FiberSanitizer::atDestruction() noexcept
 {
     __tsan_destroy_fiber(std::exchange(_contexts.fiber, nullptr));
 }

@@ -86,6 +86,13 @@ ISOLINE_TEST_NOINLINE void callDeep(std::size_t depth, std::function<void()> con
     callDeep(depth - 1, action);
 }
 
+/// The calling thread's id, read through a volatile pointer so that no call of it is merged with another:
+/// glibc declares pthread_self() const, so an optimizer reuses one read across a fiber switch in the same
+/// function, the hazard D7 names (and the first build of this test, at -O2, showed it).
+std::thread::id (*volatile readThreadId)() = [] {
+    return std::this_thread::get_id();
+};
+
 /// Restores the FP environment it found when it goes.
 class FloatEnvironmentScope
 {
@@ -239,19 +246,19 @@ TEST_CASE("Fiber.resumesOnAnotherThread")
     auto before = std::thread::id {};
     auto after = std::thread::id {};
     auto fiber = fiberOn(backend, stacks, [&](Fiber& self) {
-        before = std::this_thread::get_id();
+        before = readThreadId();
         std::ignore = self.suspend();
-        after = std::this_thread::get_id();
+        after = readThreadId();
     });
     CHECK(fiber->resume(ResumeSignal::Continue) == FiberState::Suspended);
     auto state = FiberState::Suspended;
     auto resumer = std::thread::id {};
     std::thread { [&] {
-        resumer = std::this_thread::get_id();
+        resumer = readThreadId();
         state = fiber->resume(ResumeSignal::Continue);
     } }.join();
     CHECK(state == FiberState::Finished);
-    CHECK(before == std::this_thread::get_id());
+    CHECK(before == readThreadId());
     CHECK(after == resumer);
     CHECK(before != after);
 }

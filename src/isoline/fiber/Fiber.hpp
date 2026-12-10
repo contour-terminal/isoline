@@ -104,6 +104,11 @@ class Fiber
     /// (D7).
     void switchOutOfFiber() noexcept;
 
+    /// On the fiber, once its entry returned: switches out to its resumer for the last time, never returning,
+    /// so that no frame of the fiber runs after the sanitizer was told it left (D7's switch site, as the
+    /// others).
+    [[noreturn]] void switchOutForGood() noexcept;
+
     /// Whether it may be destroyed or retired: never started, or finished.
     /// @return Whether it has no live frames.
     [[nodiscard]] bool hasNoLiveFrames() const noexcept;

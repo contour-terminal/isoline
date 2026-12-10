@@ -539,7 +539,10 @@ stacks are never zeroed: no guest sees them.
 **Sanitizer hooks** (`FiberSanitizer.hpp`, one file per `ISOLINE_SANITIZE`). AddressSanitizer: the resumer
 announces the fiber's stack with `__sanitizer_start_switch_fiber` before switching in and restores its fake
 stack with `__sanitizer_finish_switch_fiber` after; the fiber records its resumer's stack on every arrival and
-announces it before switching out, passing no fake-stack slot on its final switch, which frees its fake stack.
+announces it before switching out, passing no fake-stack slot on its final switch, which frees its fake stack. A
+fiber's final switch is its own (`Fiber::switchOutForGood()`), never a return into the backend, so that no frame
+runs after the hooks were told it left. ThreadSanitizer's hooks are not instrumented themselves, so that none
+records its return on the other context's call stack.
 ThreadSanitizer: `__tsan_create_fiber` with the fiber, `__tsan_get_current_fiber` and `__tsan_switch_to_fiber`
 before a resume, `__tsan_switch_to_fiber` back to the resumer before a suspend, `__tsan_destroy_fiber` when the
 fiber goes. `Fiber.exceptionsStayInsideTheFiber` proves the ASan hooks, and `Fiber.resumesOnAnotherThread` the
@@ -548,16 +551,25 @@ TSan ones across threads.
 **Nothing thread-affine across a switch (D7).** A fiber may resume on another OS thread, and the compiler may
 cache a thread-local address across any call. So the library has no `thread_local`, and the switch sites are a
 few functions marked `ISOLINE_FIBER_SWITCH_SITE` (never inlined): `Fiber::switchIntoFiber()`,
-`Fiber::switchOutOfFiber()`, and the Switch backend's `switchIn()`, `switchOut()` and `isolineFiberMain`. No
+`Fiber::switchOutOfFiber()`, `Fiber::switchOutForGood()`, and the Switch backend's `switchIn()`, `switchOut()` and `isolineFiberMain`. No
 `errno` is read after their switch and no `JitWriteScope` is alive in them. `scripts/check-thread-local.py`
-(the lint `check-thread-local`) enforces all of it.
+(the lint `check-thread-local`) enforces all of it. The hazard is real: `std::this_thread::get_id()` is glibc's
+`pthread_self()`, declared `const`, and the first `-O2` build of `Fiber.resumesOnAnotherThread` reused the id it
+read before a `suspend()` after it, on another thread; the test now reads it through a volatile function pointer.
 
 **Cost.** `isoline-benchmark-fiber-switch` (`benchmarks/FiberSwitch.cpp`) times 10 M suspend/resume round
 trips on the host backend after 100 k of warm-up, and prints the median of five runs:
 
 | Machine | Backend | Build | ns per round trip |
 |---|---|---|---|
-FIBER_SWITCH_ROWS
+| i9-14900HX (Raptor Lake), Linux 7.2, clang 22 | `switch` | `clang-cet` (-O2), no shadow stack | 54 to 57 |
+| i9-14900HX (Raptor Lake), Linux 7.2, clang 22 | `switch` | `clang-cet` (-O2), CET shadow stack enforced | 106 to 108 |
+
+The assembly alone, two `isolineFiberSwitch` calls ping-ponging between two stacks, takes 19 ns per round trip on
+the same machine: most of the rest is the return-stack mispredictions every return above a switch takes, since
+a switch returns into the other stack's call chain (`Fiber::resume`, the switch site, the backend's switcher,
+the assembly: each level mispredicts once per switch). The shadow stack doubles the cost (`rstorssp` and
+`saveprevssp` per switch). The 9950X3D and M1 figures, against D20's 20 ns bar, are Task 10's.
 
 ## P6 obligations (what P6 must produce against P7's seams)
 
