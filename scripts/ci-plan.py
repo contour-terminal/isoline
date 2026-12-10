@@ -46,6 +46,8 @@ Usage: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
        GITHUB_REPOSITORY, and runs git in a checkout holding the group's history down to its base.
        python3 -I scripts/ci-plan.py --print-groups-table
        prints docs/ci.md's lane and group tables, which ci-plan_test.py checks the document against.
+       python3 -I scripts/ci-plan.py --run-doc-checks
+       runs the documentation checks (DOC_CHECKS), as a docs-only run does instead of the build.
 """
 
 import fnmatch
@@ -258,6 +260,45 @@ DEFAULT_LANE = "quick"
 # saved for every push of a train.
 STORE_SAVES = {"schedule": 0, "workflow_dispatch": 0, "push": 120}
 
+# A change to documentation alone (docs/ci.md, "A change to documentation alone"): a pull request or a merge group
+# whose every changed file matches DOC_PATHS, and none DOCS_READ_BY_TESTS, runs no build or test job, only the
+# documentation checks (DOC_CHECKS) beside the jobs that need no plan. The required checks' verdicts are skipped then,
+# which the ruleset counts as passed, as it does a draft's. Patterns as GROUPS' path rules (`*` matching `/` too).
+DOC_PATHS = ("*.md", "docs/*", "LICENSE*", "NOTICE", "*.png", "*.svg", "*.jpg", "*.jpeg", "*.gif", "*.webp")
+DOCS_ONLY_EVENTS = ("pull_request", "merge_group")
+
+# The documents a test, a script a test runs, or the configure reads: a change to one is checked by the build alone,
+# so it is never docs-only. Conservative: scripts/ci-plan_test.py finds every document the sources name outside a
+# comment or a docstring (documentsNamedBySources) and fails until it is listed here or in DOCS_NAMED_NOT_READ.
+DOCS_READ_BY_TESTS = (
+    "CONTRIBUTING.md", "README.md", "docs/c-api.md", "docs/cache.md", "docs/cli.md", "docs/compiler.md",
+    "docs/conformance.md", "docs/cross-compiling.md", "docs/design/component-model.md", "docs/embedding.md",
+    "docs/fuzzing.md", "docs/interpreter.md", "docs/language-features.md", "docs/modules.md", "docs/performance.md",
+    "docs/platform.md", "docs/project-board.md",
+)
+# Documents the sources name without reading them, each with where and why.
+DOCS_NAMED_NOT_READ = {
+    "docs/ci.md": "scripts/tidy-selection_test.py names it as a changed file; DOC_CHECKS' ci-plan_test.py reads it",
+}
+
+# The documentation checks a docs-only run runs instead of the build (`--run-doc-checks`): each a script of the
+# ctest suite's lint label that reads only the source tree, as it is run there. A document the build's tests read
+# needs no row: a change to it is not docs-only.
+DOC_CHECKS = (
+    ("scripts/ci-plan_test.py",),  # docs/ci.md's tables are the script's
+    ("scripts/badges.py", "readme"),  # README's badges
+    ("scripts/check-conformance.py",),  # docs/conformance.md lists the suites' exclusions
+    ("scripts/derive-spec-tests.py", "--check"),  # docs/conformance.md pins the compiled engine's totals
+    ("scripts/c-api-error-docs.py", "check", "--source", "."),  # docs/c-api.md's Errors section
+)
+
+# Where documentsNamedBySources looks, and in which files: every directory a test, its scripts or the configure
+# come from. ci-plan.py and its selftest name documents as data, not as inputs.
+DOC_SCAN_ROOTS = ("src", "tests", "benchmarks", "examples", "cmake", "CMakeLists.txt", "scripts")
+DOC_SCAN_SUFFIXES = (".cpp", ".hpp", ".h", ".c", ".cmake", ".py", ".in", ".txt", ".sh")
+DOC_SCAN_SKIP = ("scripts/ci-plan.py", "scripts/ci-plan_test.py")
+DOC_SCAN_IGNORED = ("vendor/", "out/", ".git/")
+
 # The lane of a run whose pull requests' labels could not be read: the full one, so that a failure to look never
 # lets a ci:full change merge on the quick lane.
 UNREADABLE_LABELS_LANE = "full"
@@ -380,14 +421,66 @@ def unknownLabels(labelSets):
                    if label.startswith(CI_LABEL_PREFIX) and label not in known})
 
 
+def isDocumentation(path):
+    """Whether the changed file @p path is documentation that no test reads."""
+    return (any(fnmatch.fnmatchcase(path, pattern) for pattern in DOC_PATHS)
+            and path not in DOCS_READ_BY_TESTS)
+
+
+def documentsNamedBySources(root):
+    """The repository's documents (*.md outside DOC_SCAN_IGNORED) that a file of DOC_SCAN_ROOTS under @p root names
+    outside a comment line or a Python docstring: a path, or a bare file name (the root's file of that name, else
+    every document of it)."""
+    root = pathlib.Path(root)
+    documents = {path.relative_to(root).as_posix() for path in root.rglob("*.md")}
+    documents = {path for path in documents if not path.startswith(DOC_SCAN_IGNORED)}
+    name, comment = re.compile(r"[\w./-]*\.md\b"), re.compile(r"^\s*(#|//|/\*|\*)")
+    docstring = re.compile('""".*?"""', re.S)
+
+    def resolve(text):
+        text = text.lstrip("./")
+        if "/" in text:
+            return {path for path in documents if path == text or path.endswith(f"/{text}")}
+        return {text} if text in documents else {path for path in documents if path.rsplit("/", 1)[-1] == text}
+
+    named = set()
+    for top in DOC_SCAN_ROOTS:
+        base = root / top
+        files = [base] if base.is_file() else [path for path in base.rglob("*") if path.is_file() and (
+            path.suffix in DOC_SCAN_SUFFIXES or path.name == "CMakeLists.txt")]
+        for path in files:
+            if path.relative_to(root).as_posix() in DOC_SCAN_SKIP:
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            if path.suffix == ".py":
+                text = docstring.sub("", text)
+            named.update(document for line in text.splitlines() if not comment.match(line)
+                         for found in name.findall(line) for document in resolve(found))
+    return named
+
+
+def runDocChecks(root, run=subprocess.run):
+    """Runs DOC_CHECKS in @p root, each with this interpreter in isolated mode; the number that failed."""
+    failed = 0
+    for check in DOC_CHECKS:
+        print(f"::group::{' '.join(check)}", flush=True)
+        code = run([sys.executable, "-I", *check], cwd=root).returncode
+        print("::endgroup::", flush=True)
+        if code != 0:
+            print(f"::error title=Documentation check::{' '.join(check)} failed ({code})", flush=True)
+            failed += 1
+    return failed
+
+
 def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(), dispatchGroups=""):
-    """The plan of a run: {lane, jobsLane, groups, publish, storeSave, matrices, warnings, notes}. @p groupLabels
+    """The plan of a run: {lane, jobsLane, groups, publish, storeSave, docsOnly, matrices, warnings, notes}.
+    @p groupLabels
     are a merge group's pull requests' label sets (mergeGroupLabels), None when they could not be read;
     @p changedFiles the files a pull request or merge group changes, for the path rules (None when they could not be
     read); @p dispatchGroups the groups a dispatch adds (requestedGroups). publish is whether the run is the default
     branch's full run that publishes its reports: the nightly one, or a dispatch of the full or nightly lane.
     storeSave is the minutes of STORE_SAVES when the run refreshes the compile cache's stores, None when it does
-    not."""
+    not. docsOnly is whether the run changes documentation alone (DOC_PATHS), and runs no build or test job."""
     rule = EVENT_LANES.get(eventName, DEFAULT_LANE)
     lane = rule if rule in LANES else LANE_RULES[rule](event, dispatchLane, groupLabels)
     labelSets = pullRequestLabels(event) if eventName == "pull_request" else groupLabels or []
@@ -402,21 +495,25 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
     if changedFiles is None:
         warnings.append("the changed files could not be read: every group with path rules runs")
     storeSave = STORE_SAVES.get(eventName) if ref == DEFAULT_BRANCH_REF else None
+    # A label or a group asks for the build: only a quick run with no group is docs-only.
+    docsOnly = (eventName in DOCS_ONLY_EVENTS and jobsLane == "quick" and not groups and bool(changedFiles)
+                and all(isDocumentation(path) for path in changedFiles))
     return {"lane": lane, "jobsLane": jobsLane, "groups": groups, "publish": publish, "storeSave": storeSave,
-            "matrices": matrices, "warnings": warnings, "notes": notes}
+            "docsOnly": docsOnly, "matrices": matrices, "warnings": warnings, "notes": notes}
 
 
 def outputs(result):
     """The plan as GITHUB_OUTPUT lines: lane (the jobs' lane, quick or full: the nightly lane runs the full lane's
     jobs), groups (a JSON array of the enabled groups' names), publish, store_save (the minutes of STORE_SAVES, empty
-    when the run saves no store), and per sharded job its shards' <job>_matrix
+    when the run saves no store), docs_only, and per sharded job its shards' <job>_matrix
     and its builds' <job>_build_matrix (an underscore: an expression reads it as needs.plan.outputs.<job>_matrix)."""
     def compact(value):
         return json.dumps(value, separators=(",", ":"))
 
     storeSave = "" if result["storeSave"] is None else str(result["storeSave"])
     lines = [f"lane={result['jobsLane']}", f"groups={compact(result['groups'])}",
-             f"publish={'true' if result['publish'] else 'false'}", f"store_save={storeSave}"]
+             f"publish={'true' if result['publish'] else 'false'}", f"store_save={storeSave}",
+             f"docs_only={'true' if result['docsOnly'] else 'false'}"]
     for job, matrix in result["matrices"].items():
         builds = {"include": buildRows(matrix["include"])}
         lines += [f"{job}_matrix={compact(matrix)}", f"{job}_build_matrix={compact(builds)}"]
@@ -538,8 +635,10 @@ def main(arguments):
     if arguments == ["--print-groups-table"]:
         sys.stdout.write(groupsTable())
         return 0
+    if arguments == ["--run-doc-checks"]:
+        return 1 if runDocChecks(pathlib.Path(__file__).resolve().parent.parent) else 0
     if arguments:
-        raise SystemExit("usage: ci-plan.py [--print-groups-table]")
+        raise SystemExit("usage: ci-plan.py [--print-groups-table | --run-doc-checks]")
     eventPath = os.environ.get("GITHUB_EVENT_PATH", "")
     event = json.loads(pathlib.Path(eventPath).read_text(encoding="utf-8")) if eventPath else {}
     eventName = os.environ.get("GITHUB_EVENT_NAME", "")

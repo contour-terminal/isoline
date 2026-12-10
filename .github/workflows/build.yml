@@ -91,6 +91,7 @@ jobs:
       groups: ${{ steps.plan.outputs.groups }}
       publish: ${{ steps.plan.outputs.publish }}
       store_save: ${{ steps.plan.outputs.store_save }}
+      docs_only: ${{ steps.plan.outputs.docs_only }}
       asan_matrix: ${{ steps.plan.outputs.asan_matrix }}
       asan_build_matrix: ${{ steps.plan.outputs.asan_build_matrix }}
       gcc_matrix: ${{ steps.plan.outputs.gcc_matrix }}
@@ -139,6 +140,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: plan
+    if: needs.plan.outputs.docs_only != 'true'
     # The store's save deletes its earlier entries (.github/actions/pace).
     permissions:
       contents: read
@@ -197,7 +199,7 @@ jobs:
   # failed build fails every shard, which finds no tree to download, rather than skipping it.
   linux-clang-asan:
     name: Linux Clang (ASan + UBSan, shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: [plan, linux-clang-asan-build]
@@ -280,6 +282,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     needs: plan
+    if: needs.plan.outputs.docs_only != 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -349,7 +352,7 @@ jobs:
   # It and the other three verdicts are skipped only with the plan, on a draft: a failed plan fails them.
   linux-clang-asan-result:
     name: Linux Clang (ASan + UBSan, clang-tidy)
-    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
     needs: [plan, linux-clang-asan-build, linux-clang-asan, linux-clang-tidy]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -469,6 +472,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     needs: plan
+    if: needs.plan.outputs.docs_only != 'true'
     # The store's save deletes its earlier entries (.github/actions/pace).
     permissions:
       contents: read
@@ -520,7 +524,7 @@ jobs:
   # The GCC shards: each downloads its preset's tree and runs its share of the entries; a failed build fails them.
   linux-gcc:
     name: Linux GCC (${{ matrix.preset }}${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     needs: [plan, linux-gcc-build]
@@ -562,7 +566,7 @@ jobs:
   # sharded): both builds and every shard of each passed.
   linux-gcc-result:
     name: Linux GCC (gcc-debug)
-    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
     needs: [plan, linux-gcc-build, linux-gcc]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1245,6 +1249,7 @@ jobs:
       # (src/isoline/CMakeLists.txt's ISOLINE_HOST_RUNS_COMPILED_CODE) registers none.
       MIN_SPEC_COMPILED_TESTS: 500
     needs: plan
+    if: needs.plan.outputs.docs_only != 'true'
     # The store's save deletes its earlier entries (.github/actions/pace).
     permissions:
       contents: read
@@ -1297,7 +1302,7 @@ jobs:
   # The macOS shards: each downloads the tree and runs its share of the entries; a failed build fails them.
   macos-clang:
     name: macOS Apple Clang (shard ${{ matrix.shard }}/${{ matrix.shards }})
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' }}
     runs-on: macos-15
     timeout-minutes: 120
     needs: [plan, macos-clang-build]
@@ -1335,7 +1340,7 @@ jobs:
   # The macOS build's and shards' verdict under the one name the ruleset requires: every one passed.
   macos-clang-result:
     name: macOS Apple Clang
-    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
     needs: [plan, macos-clang-build, macos-clang]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1571,6 +1576,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: plan
+    if: needs.plan.outputs.docs_only != 'true'
     # The store's save deletes its earlier entries (.github/actions/pace).
     permissions:
       contents: read
@@ -1619,7 +1625,7 @@ jobs:
   # them.
   windows-msvc:
     name: Windows MSVC (shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: [plan, windows-msvc-build]
@@ -1662,7 +1668,7 @@ jobs:
   # The MSVC builds' and shards' verdict under the one name the ruleset requires: every one passed.
   windows-msvc-result:
     name: Windows MSVC
-    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
     needs: [plan, windows-msvc-build, windows-msvc]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -2169,6 +2175,21 @@ jobs:
       - name: The native fault context and the vectored handler
         run: out/msvc-debug/src/isoline/isoline_test "FaultContext.*,FaultCodes.*,FaultInterception.*"
 
+  # A change to documentation alone (scripts/ci-plan.py, DOC_PATHS; docs/ci.md) runs no build or test job: the
+  # required checks' verdicts are skipped, which the ruleset counts as passed, and this job runs the checks of the
+  # suite that read the documents and nothing but the source tree (DOC_CHECKS). Every other run has them in its
+  # shards' ctest, as the lint label.
+  doc-checks:
+    name: Documentation checks
+    needs: plan
+    if: needs.plan.outputs.docs_only == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check the documents
+        run: python3 -I scripts/ci-plan.py --run-doc-checks
+
   clang-format:
     name: clang-format
     if: github.event.pull_request.draft != true
@@ -2264,7 +2285,9 @@ jobs:
 
   extension-guests:
     name: The extension world's prebuilt guests match their sources
-    if: github.event.pull_request.draft != true
+    # Skipped with the plan, on a draft, and on a change to documentation alone (docs/ci.md).
+    needs: plan
+    if: needs.plan.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -2330,7 +2353,9 @@ jobs:
 
   benchmark-guests:
     name: The benchmark guests match their sources
-    if: github.event.pull_request.draft != true
+    # Skipped with the plan, on a draft, and on a change to documentation alone (docs/ci.md).
+    needs: plan
+    if: needs.plan.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:

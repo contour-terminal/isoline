@@ -335,8 +335,8 @@ class CiPlanTest(unittest.TestCase):
     def test_theOutputsAreOneLineEach(self):
         text = ciPlan.outputs(ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(), ""))
         lines = text.splitlines()
-        self.assertEqual(lines[:4], ["lane=quick", "groups=[]", "publish=false", "store_save="])
-        for line in lines[4:]:
+        self.assertEqual(lines[:5], ["lane=quick", "groups=[]", "publish=false", "store_save=", "docs_only=false"])
+        for line in lines[5:]:
             name, value = line.split("=", 1)
             self.assertTrue(name.endswith("_matrix"))
             self.assertIn("include", json.loads(value))
@@ -567,6 +567,88 @@ def groupCondition(name):
     return f"contains(fromJSON(needs.plan.outputs.groups), '{name}')"
 
 
+def docsOnly(changed, eventName="pull_request", event=None, ref="refs/pull/7/merge", dispatchLane=""):
+    """Whether a run of @p eventName changing @p changed is docs-only (ci-plan.py, DOC_PATHS)."""
+    event = pullRequest() if event is None else event
+    return ciPlan.plan(eventName, ref, event, dispatchLane, changedFiles=changed)["docsOnly"]
+
+
+SOURCE_ROOT = SCRIPTS.parent
+
+
+class DocsOnlyTest(unittest.TestCase):
+    """docs/ci.md, "A change to documentation alone": no build or test job, the documentation checks instead."""
+
+    def test_aChangeToDocumentationAloneBuildsNothing(self):
+        self.assertTrue(docsOnly(["docs/ci.md"]))
+        self.assertTrue(docsOnly(["SECURITY.md", "docs/design/component-model-notes.md", "LICENSE"]))
+        self.assertTrue(docsOnly(["docs/images/lanes.svg", "NOTICE"]))
+
+    def test_anyOtherFileBuilds(self):
+        self.assertFalse(docsOnly(["docs/ci.md", "scripts/ci-plan.py"]))
+        self.assertFalse(docsOnly(["src/isoline/api/Store.hpp"]))
+        self.assertFalse(docsOnly([".github/workflows/build.yml"]))
+
+    def test_aDocumentATestReadsBuilds(self):
+        # A compiled test or the configure reads it: only the build can check a change to it.
+        for document in ("README.md", "docs/embedding.md", "docs/cache.md", "docs/conformance.md"):
+            with self.subTest(document=document):
+                self.assertIn(document, ciPlan.DOCS_READ_BY_TESTS)
+                self.assertFalse(docsOnly([document]))
+                self.assertFalse(docsOnly(["docs/ci.md", document]))
+
+    def test_nothingChangedOrUnreadBuilds(self):
+        self.assertFalse(docsOnly([]))
+        self.assertFalse(docsOnly(None))
+
+    def test_onlyAPullRequestOrAMergeGroupIsDocsOnly(self):
+        group = mergeGroup()
+        self.assertTrue(ciPlan.plan("merge_group", group["merge_group"]["head_ref"], group, "", [set()],
+                                    changedFiles=["docs/ci.md"])["docsOnly"])
+        self.assertFalse(docsOnly(["docs/ci.md"], "push", {}, MASTER))
+        self.assertFalse(docsOnly(["docs/ci.md"], "workflow_dispatch", {}, "refs/heads/x", "quick"))
+        self.assertFalse(docsOnly(["docs/ci.md"], "schedule", {}, MASTER))
+
+    def test_aLabelOrAGroupAsksForTheBuild(self):
+        self.assertFalse(docsOnly(["docs/ci.md"], event=pullRequest(labels=["ci:full"])))
+        self.assertFalse(docsOnly(["docs/ci.md"], event=pullRequest(labels=["ci:tsan"])))
+
+    def test_theOutputSaysSo(self):
+        text = ciPlan.outputs(ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(), "",
+                                          changedFiles=["docs/ci.md"]))
+        self.assertIn("docs_only=true\n", text)
+        self.assertIn("docs_only=false\n", ciPlan.outputs(ciPlan.plan("push", MASTER, {}, "")))
+
+    def test_everyDocumentTheSourcesNameIsReadByTests(self):
+        # Conservative: a document a compiled test, a script a test runs, or the configure names outside a comment
+        # counts as read, so a change to it builds. A new one fails here until DOCS_READ_BY_TESTS lists it.
+        self.assertEqual(sorted(ciPlan.documentsNamedBySources(SOURCE_ROOT)),
+                         sorted({*ciPlan.DOCS_READ_BY_TESTS, *ciPlan.DOCS_NAMED_NOT_READ}))
+        self.assertFalse(set(ciPlan.DOCS_READ_BY_TESTS) & set(ciPlan.DOCS_NAMED_NOT_READ))
+
+    def test_theDocumentationChecksAreScriptsOfTheTree(self):
+        # What the doc-checks job runs on a docs-only change, each a script over the source tree alone.
+        self.assertTrue(ciPlan.DOC_CHECKS)
+        for check in ciPlan.DOC_CHECKS:
+            with self.subTest(check=check):
+                self.assertTrue((SOURCE_ROOT / check[0]).is_file())
+
+    def test_aFailedDocumentationCheckFailsTheJob(self):
+        class Done:
+            def __init__(self, code):
+                self.returncode = code
+        codes = iter([0, 3, *([0] * len(ciPlan.DOC_CHECKS))])
+        calls = []
+
+        def run(command, cwd):
+            calls.append(command)
+            return Done(next(codes))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ciPlan.runDocChecks(SOURCE_ROOT, run), 1)
+        self.assertEqual(len(calls), len(ciPlan.DOC_CHECKS))
+        self.assertEqual(calls[0][1:], ["-I", *ciPlan.DOC_CHECKS[0]])
+
+
 class WorkflowsTest(unittest.TestCase):
     """The workflows gate each group's jobs on it, keep the required checks out of every group, and skip drafts."""
 
@@ -624,7 +706,8 @@ class WorkflowsTest(unittest.TestCase):
                 self.assertIn("name: build-tree-${{ matrix.build }}", build["text"])
                 self.assertIn(f"fromJSON(needs.plan.outputs.{matrix}_matrix)", shards["text"])
                 self.assertEqual(shards["needs"], ["plan", wiring.build])
-                self.assertEqual(shards["if"], "${{ !cancelled() && needs.plan.result == 'success' }}")
+                self.assertEqual(shards["if"], "${{ !cancelled() && needs.plan.result == 'success' && "
+                                               "needs.plan.outputs.docs_only != 'true' }}")
                 self.assertIn("uses: ./.github/actions/build-tree\n        with:\n          step: restore\n",
                               shards["text"])
                 self.assertIn("name: build-tree-${{ matrix.build }}", shards["text"])
@@ -658,6 +741,26 @@ class WorkflowsTest(unittest.TestCase):
                     for step in re.split(r"\n\s*- (?=name:|uses:)", text):
                         if "uses: actions/cache/save@" in step:
                             self.assertRegex(step, rf"\n\s*if: {re.escape(master)}", step)
+
+    def test_aDocsOnlyChangeRunsNoBuildOrTestJob(self):
+        # Every job that compiles or tests asks after docs_only; the required verdicts are skipped (a skipped check
+        # passes the ruleset, as a draft's do); the documentation checks run then alone.
+        jobs = workflowJobs("build.yml")
+        notDocsOnly = "needs.plan.outputs.docs_only != 'true'"
+        building = [job for wiring in ciPlan.BUILD_JOBS.values() for job in wiring]
+        for job in [*building, "linux-clang-tidy", "extension-guests", "benchmark-guests"]:
+            with self.subTest(job=job):
+                self.assertIn(notDocsOnly, jobs[job]["if"])
+        self.assertEqual(jobs["doc-checks"]["if"], "needs.plan.outputs.docs_only == 'true'")
+        self.assertIn("python3 -I scripts/ci-plan.py --run-doc-checks", jobs["doc-checks"]["text"])
+        # Every other job of the plan is skipped in the quick lane without a group, which a docs-only run is.
+        for job, fields in jobs.items():
+            if job in (*building, "linux-clang-tidy", "extension-guests", "benchmark-guests", "doc-checks", "plan"):
+                continue
+            if "plan" in fields["needs"] and job not in ("badges", "nightly-report"):
+                with self.subTest(job=job):
+                    self.assertTrue("outputs.groups" in fields["if"] or "lane == 'full'" in fields["if"],
+                                    f"{job} runs in a docs-only run: {fields['if']}")
 
     def test_aDraftRunsNothing(self):
         for workflow in ("build.yml", "benchmark-arm64.yml"):

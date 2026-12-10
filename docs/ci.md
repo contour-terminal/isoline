@@ -102,6 +102,27 @@ groups and the full-tier groups of its members' labels. It drops a nightly-tier 
 log says so: the member ran that group on its own pull request, and the queue waits for the required checks
 alone, so it would merge the group while an hours-long job kept a runner busy, again for every group it re-forms.
 
+## A change to documentation alone
+
+A pull request or a merge group whose changed files are all documentation runs no build or test job. Documentation
+means the files matching `DOC_PATHS` in `scripts/ci-plan.py`: `*.md`, `docs/*`, `LICENSE*`, `NOTICE` and images.
+The plan's `docs_only` output says so, and then:
+- **The build, shard and clang-tidy jobs are skipped,** and so are the guest checks.
+- **The four verdicts are skipped too.** The ruleset counts a skipped required check as passed, as it does a
+  draft's. clang-format and the vendor check still run.
+- **The Documentation checks job runs** the suite's checks that read documents and nothing but the source tree
+  (`DOC_CHECKS`): `docs/ci.md`'s tables (`ci-plan_test.py`), the README's badges, `docs/conformance.md` and
+  `docs/c-api.md`'s Errors section. In any other run they are part of the shards' ctest (label `lint`).
+
+Three things keep a documentation change on the build:
+- **A document a test reads.** Some documents are read by a compiled test, a script the suite runs, or the
+  configure: the README's example and exit codes, `docs/embedding.md`'s limits, `docs/cache.md` and more. A
+  change to one of these (`DOCS_READ_BY_TESTS`) is checked by the build alone, so it is never docs-only. The
+  list is kept honest by a selftest: `ci-plan_test.py` scans the sources for every document they name outside a
+  comment or a docstring, and fails until the document is listed there or in `DOCS_NAMED_NOT_READ`.
+- **A label or a group.** A `ci:full` label or any enabled group asks for the build.
+- **Another event.** A master push, a dispatch and the nightly run always build.
+
 ## Build once, test in shards
 
 The four jobs behind the required checks (ASan, GCC, MSVC, macOS) compile each configuration once and test it in
