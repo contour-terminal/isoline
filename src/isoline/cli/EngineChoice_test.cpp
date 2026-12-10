@@ -407,3 +407,27 @@ TEST_CASE("EngineChoice.aRefusedHandlerSaysWhy")
     CHECK(choice.error().refusal == isoline::cli::Refusal::EngineRefused);
     CHECK_THAT(choice.error().message, Catch::Matchers::ContainsSubstring(std::string { words }));
 }
+
+TEST_CASE("EngineChoice.nativeAcceptsAnObjectItsOwnHostMade")
+{
+    // An identity names only the CPU features a lowering reads (isoline#108): AVX2, which this CPU has, does
+    // not reach it. `--cpu-features native` on the host that made the object compares by those same features,
+    // so it is accepted there, not refused as a conflict with the probe's full set.
+    auto fixture = isoline::cli::testing::ToolEnvironmentFixture { fakeCpu().with(
+        isoline::compiler::machine::CpuFeature::Avx2) };
+    auto const native = with(withEngine("compiled"), VerbOption::CpuFeatures, "native");
+    auto const made = engineConfigFrom(native, FeatureChoice::All, TextLimits {}, fixture.environment);
+    REQUIRE(made.has_value());
+    auto const identity = api::identityOf(made->inputs);
+    REQUIRE_FALSE(identity.target.features.contains(isoline::compiler::machine::CpuFeature::Avx2));
+    auto const again =
+        engineConfigFrom(identity,
+                         FeatureChoice::All,
+                         with(VerbArguments { .input = "app.isoline", .options = {}, .trailing = {} },
+                              VerbOption::CpuFeatures,
+                              "native"),
+                         TextLimits {},
+                         fixture.environment);
+    REQUIRE(again.has_value());
+    CHECK(again->config.identity() == identity);
+}

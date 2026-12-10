@@ -53,8 +53,10 @@ struct EngineIdentity
     /// The caps the compiled engine compiled the code within (EngineConfig::compile), which decide where
     /// a function is refused; the defaults for the interpreters.
     compiler::CompileLimits compileLimits {};
-    /// What the compiled engine's code is made for: the embedder's architecture and ABI, and the CPU features
-    /// it named (EngineConfig::cpuFeatures); InterpretedTarget for the interpreters. Naming no CPU features
+    /// What the compiled engine's code is made for: the embedder's architecture and ABI, and of the CPU
+    /// features it named (EngineConfig::cpuFeatures) those a lowering reads (machine::readByLowering(): a
+    /// feature that changes no generated code, AVX-512 say, neither keys an artifact nor keeps it from a host
+    /// without it); InterpretedTarget for the interpreters. Naming no CPU features
     /// (cpuFeatures unset) and naming the empty set (the baseline only) both give the empty set here, and
     /// never collide: an engine that names none refuses every load before it compiles
     /// (EngineUnavailable{CpuFeaturesNotGiven}), so no module ever carries its identity.

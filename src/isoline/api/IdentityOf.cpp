@@ -48,7 +48,12 @@ EngineIdentity identityOf(IdentityInputs const& inputs) noexcept
         .features = isCompiled ? compiledPart(features) : features,
         .spectre = isCompiled ? spectre : canonical.spectre,
         .compileLimits = isCompiled ? compileLimits : canonical.compileLimits,
-        .target = isCompiled ? target : InterpretedTarget,
+        .target = isCompiled
+                      ? compiler::machine::TargetDescription { .architecture = target.architecture,
+                                                               .abi = target.abi,
+                                                               .features = compiler::machine::readByLowering(
+                                                                   target.features) }
+                      : InterpretedTarget,
         .guardLayout = isCompiled ? guardLayout : canonical.guardLayout,
         .dispatch =
             use.dispatch == engines::DispatchUse::Lowered ? std::optional { dispatch } : canonical.dispatch,

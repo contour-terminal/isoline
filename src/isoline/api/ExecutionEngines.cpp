@@ -209,16 +209,14 @@ namespace
     }
 
     /// This host's target for @p config's code, the host checked first (checkCompiledHere()); TargetRefused
-    /// where the backend refuses the description.
+    /// where the backend refuses the description. The description is @p identity's: the CPU features a
+    /// lowering reads (machine::readByLowering()), the ones compileConfigOf() hands the compiler too, which
+    /// requires the two to agree.
     [[nodiscard]] std::expected<std::unique_ptr<compiler::machine::ITarget const>, LoadError> hostTargetOf(
-        EngineConfig const& config)
+        EngineConfig const& config, EngineIdentity const& identity)
     {
         return engines::checkCompiledHere(config).and_then([&] {
-            return compiler::machine::createTarget(
-                       compiler::machine::TargetDescription { .architecture = *HostArchitecture,
-                                                              .abi = HostOperatingSystemAbi,
-                                                              .features = *config.cpuFeatures })
-                .transform_error(&targetRefusalOf);
+            return compiler::machine::createTarget(identity.target).transform_error(&targetRefusalOf);
         });
     }
 
@@ -229,8 +227,8 @@ namespace
                                            EngineIdentity const& identity,
                                            compiler::CompileCancellation const& cancellation)
     {
-        return hostTargetOf(config).and_then(
-            [&](std::unique_ptr<compiler::machine::ITarget const> const& target) {
+        return hostTargetOf(config, identity)
+            .and_then([&](std::unique_ptr<compiler::machine::ITarget const> const& target) {
                 // The profiler's sink first: a host without one refuses before the compile, not after it.
                 return profilerSinkOf(config).and_then(
                     [&](std::shared_ptr<execution::IProfilerSink> const& profiler) {
@@ -464,14 +462,15 @@ std::expected<compiler::CompiledCode, LoadError> precompiledCodeOf(validate::Val
                                                                    EngineConfig const& config,
                                                                    EngineIdentity const& identity)
 {
-    return hostTargetOf(config).and_then([&](std::unique_ptr<compiler::machine::ITarget const> const& target)
-                                             -> std::expected<compiler::CompiledCode, LoadError> {
-        auto arena = compileArenaOf(config);
-        auto const cancellation = compiler::CompileCancellation {};
-        return compilerOf(identity, *target, arena, cancellation)
-            .compile(module)
-            .transform_error([](compiler::CompileError const& error) { return loadErrorOf(error); });
-    });
+    return hostTargetOf(config, identity)
+        .and_then([&](std::unique_ptr<compiler::machine::ITarget const> const& target)
+                      -> std::expected<compiler::CompiledCode, LoadError> {
+            auto arena = compileArenaOf(config);
+            auto const cancellation = compiler::CompileCancellation {};
+            return compilerOf(identity, *target, arena, cancellation)
+                .compile(module)
+                .transform_error([](compiler::CompileError const& error) { return loadErrorOf(error); });
+        });
 }
 
 ExecutionEngineChoice bestExecutionEngineFor(std::optional<compiler::machine::Architecture> architecture,

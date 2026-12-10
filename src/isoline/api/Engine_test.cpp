@@ -778,6 +778,33 @@ TEST_CASE("Engine.compiledLoadsAndRuns")
     CHECK(addsTwoAndThree(engine, *loaded) == 5);
 }
 
+TEST_CASE("Engine.compiledLoadsAndRunsWithAnUnreadCpuFeature")
+{
+    // An engine named a CPU feature no lowering reads -- SSE4.2, here, which every x86-64 CPU that has SSE4.1
+    // also has -- compiles for its identity's target, of the features a lowering reads (isoline#108). Its
+    // target and its compile configuration both come from that identity: one built from the named features
+    // instead disagreed with the configuration, and the compiler aborted (Compiler.cpp's precondition). The
+    // module it loads runs, and is the module an engine named only the read features loads.
+    using isoline::compiler::machine::CpuFeature;
+    if (isoline::HostArchitecture != isoline::compiler::machine::Architecture::X64)
+        SKIP("not an x86-64 host: every arm64 feature is one a lowering reads");
+    if (!hostRunsCompiledCode())
+        SKIP("this host runs no compiled code");
+    auto const probed = isoline::api::HostCpuFeatureProbe {}.features();
+    if (!probed.contains(CpuFeature::Sse42))
+        SKIP("this CPU has no SSE4.2");
+    auto named = compiledConfig();
+    named.cpuFeatures = probed;
+    auto readOnly = named;
+    readOnly.cpuFeatures = isoline::compiler::machine::readByLowering(probed);
+    REQUIRE(named.cpuFeatures != readOnly.cpuFeatures);
+    CHECK(named.identity() == readOnly.identity());
+    auto const engine = Engine { named };
+    auto const loaded = engine.load(addModuleBytes());
+    REQUIRE(loaded.has_value());
+    CHECK(addsTwoAndThree(engine, *loaded) == 5);
+}
+
 TEST_CASE("Engine.compiledLoadsAndRunsOnArm64")
 {
     // The arm64 backend is offered: an engine given the probe's features compiles add and runs it, unless
@@ -1368,7 +1395,8 @@ TEST_CASE("Engine.identityCoversCompileConfig")
     CHECK(unnamed.identity().target.features == isoline::api::CpuFeatures {});
     CHECK(base.identity().spectre == isoline::api::SpectreGuard::Enabled);
     REQUIRE(base.cpuFeatures.has_value());
-    CHECK(base.identity().target.features == *base.cpuFeatures);
+    // Of the features it names, those a lowering reads (isoline#108).
+    CHECK(base.identity().target.features == isoline::compiler::machine::readByLowering(*base.cpuFeatures));
     CHECK(base.identity().compileLimits == isoline::api::CompileLimits {});
     CHECK_FALSE(base.identity().dispatch.has_value());
     auto budget = base;

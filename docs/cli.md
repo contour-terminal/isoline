@@ -40,7 +40,7 @@ are `aot`'s, with `--engine`'s default the compiled engine where the host has a 
 interpreter elsewhere.
 
 - **A module** on the compiled engine goes through the cache: the key is the module's hash, the engine's
-  identity, this build and the key's holder, so a changed module, option, CPU feature set or build misses and
+  identity, this build and the key's holder, so a changed module, option, CPU feature a lowering reads, or build misses and
   compiles again. A hit loads the stored code without compiling; a miss compiles, stores and runs. `run`
   compiles at most one module, before any guest code runs.
 - **An object** is run on the engine it records. The engine, mode, bounds and CPU features come from the

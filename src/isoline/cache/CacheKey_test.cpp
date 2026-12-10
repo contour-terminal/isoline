@@ -255,28 +255,29 @@ TEST_CASE("CacheKey.lseInKey")
     CHECK(keyOf(withLse) != keyOf(base));
 }
 
-TEST_CASE("CacheKey.avx512InKey")
+TEST_CASE("CacheKey.unreadCpuFeaturesOutOfKey")
 {
-    // Code compiled for AVX-512 is other code than code compiled for AVX2 alone, and each AVX-512 feature is
-    // its own bit of the key: a blob made for a CPU with them is never served to one without (RunnableHere
-    // refuses it by the identity's features as well).
+    // A CPU feature no lowering reads -- AVX-512 F/BW/VL, AVX-VNNI, and AVX2 while no selection row requires
+    // it
+    // -- changes no code, so identityOf() leaves it out and the key with it (isoline#108): hosts that differ
+    // only in them share an entry. A feature a lowering reads (BMI2) is other code, and another key.
     using isoline::compiler::machine::CpuFeature;
-    auto base = baseIdentity();
-    base.target = { .architecture = isoline::compiler::machine::Architecture::X64,
-                    .abi = isoline::compiler::machine::OperatingSystemAbi::SystemV };
-    base.target.features = base.target.features.with(CpuFeature::Avx).with(CpuFeature::Avx2);
-    auto const f = base.target.features.with(CpuFeature::Avx512F);
-    auto const fBw = f.with(CpuFeature::Avx512Bw);
-    auto const fBwVl = fBw.with(CpuFeature::Avx512Vl);
-    auto keys = std::vector<CacheKey> {};
-    for (auto const features: { base.target.features, f, fBw, fBwVl, fBwVl.with(CpuFeature::AvxVnni) })
-    {
-        auto identity = base;
-        identity.target.features = features;
-        keys.push_back(keyOf(identity));
-    }
-    std::ranges::sort(keys);
-    CHECK(std::ranges::adjacent_find(keys) == keys.end());
+    auto const keyFor = [](isoline::compiler::machine::CpuFeatures features) {
+        return keyOf(isoline::api::identityOf(isoline::api::IdentityInputs {
+            .engine = isoline::api::ExecutionEngine::Compiled,
+            .target = { .architecture = isoline::compiler::machine::Architecture::X64,
+                        .abi = isoline::compiler::machine::OperatingSystemAbi::SystemV,
+                        .features = features } }));
+    };
+    auto const plain = isoline::compiler::machine::CpuFeatures {}.with(CpuFeature::Sse41);
+    auto const wide = plain.with(CpuFeature::Avx)
+                          .with(CpuFeature::Avx2)
+                          .with(CpuFeature::Avx512F)
+                          .with(CpuFeature::Avx512Bw)
+                          .with(CpuFeature::Avx512Vl)
+                          .with(CpuFeature::AvxVnni);
+    CHECK(keyFor(wide) == keyFor(plain));
+    CHECK(keyFor(plain.with(CpuFeature::Bmi2)) != keyFor(plain));
 }
 
 TEST_CASE("CacheKey.sourceBuildKindAndKeyIdChangeTheKey")
