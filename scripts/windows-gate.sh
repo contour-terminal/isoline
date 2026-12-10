@@ -19,7 +19,7 @@
 # $ISOLINE_GATE_HOME/tree (default ~/.cache/isoline-windows-gate/tree), and builds it there, in
 # tree/out/msvc-wine-debug, every run. A checkout rewrites only the files that differ, so a run after the last one
 # recompiles what the change touched. It configures only when the tree has no build yet, or the presets, the
-# toolchain files or MSVC_WINE_ROOT changed since it last did (the configure takes about 20 minutes under wine); a
+# toolchain files or MSVC_WINE_ROOT changed since it last did (the configure takes about a minute under wine); a
 # changed CMakeLists.txt reconfigures through the build itself. One run at a time: a second waits for the first.
 #
 # The compile cache: sccache, when installed (cargo install sccache --version 0.15.0 --locked), as the compiler

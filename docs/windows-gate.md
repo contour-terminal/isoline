@@ -22,8 +22,22 @@ anyway. CONTRIBUTING.md's [Merge flow](../CONTRIBUTING.md#merge-flow), rule 5, m
 - **The tests.** The quick lane's share of the suite on Windows x64, picked as CI's `windows-msvc` shards pick it
   (`scripts/ctest-shards.py shard --lane quick` over `scripts/msvc-x64-test-times.txt`), in one shard, under wine,
   `--jobs` at a time.
+- **The tree.** One persistent worktree, `~/.cache/isoline-windows-gate/tree` (`ISOLINE_GATE_HOME`), checked out at
+  the change's head commit each run, and built in its `out/msvc-wine-debug`. The checkout rewrites only the files
+  that differ, so a run recompiles what the change touched since the last one. The gate configures only when the
+  tree has no build yet, or the presets, the msvc-wine toolchain files, `MSVC_WINE_ROOT` or the launcher changed: a
+  configure takes about a minute under wine, its compiler checks each a `cl.exe` start. Uncommitted changes are
+  not gated. A second run waits for the first (a lock).
+- **The compile cache.** sccache (`cargo install sccache --version 0.15.0 --locked`), with a cache and a server of
+  the gate's own (`~/.cache/isoline-windows-gate/sccache`, port 4229). pace-cc, which `CompileCache.cmake` picks
+  where a Pace daemon answers, caches nothing for `cl.exe` under wine: every compile of the proof run was a miss,
+  "no worker serves this toolchain". sccache caches MSVC by the preprocessed text: on `api/Engine.cpp` a miss took
+  8.9 s and a hit 0.9 s, the hit's `/EP` under wine being most of it. Its MSVC hazard, a hit's `/showIncludes`
+  replayed with the paths of the checkout that stored it (`cmake/portable/CompileCache.cmake`), needs two
+  checkouts sharing one cache: this tree, at one path, is the only one that reads and writes it.
+  `ISOLINE_GATE_CACHE=off` builds without it.
 - **The machine.** At nice 10, pinned to `ISOLINE_GATE_CPUS` when set, after waiting for `ISOLINE_GATE_MIN_GB`
-  (default 20) GB of available memory. The tree is `out/msvc-wine-debug`; a second run builds incrementally.
+  (default 20) GB of available memory. `--build-only` builds and runs no test, which is no pass of the gate.
 
 **Installing MSVC.** `scripts/install-msvc-wine.sh` installs the pinned msvc-wine commit's download of MSVC 14.52
 and the SDK into `~/.local/share/msvc-wine` (about 1.1 GB down, 4 GB on disk, no root), which the gate finds by
