@@ -247,12 +247,17 @@ class X86:
     SIGN_SELECTS = re.compile(r"^cmov(s|ns|l|nl|ge|nge)[qlw]?$")
     # The accumulator's sign spread into the d register, which names no operand: each mnemonic, in AT&T's spelling
     # and in Intel's, with the register it reads and the one it writes. GCC 16's tail-call dispatch spreads the sign
-    # of the items left this way (cqo; not rdx; and rdx,r12), where GCC 14 shifts it (sar $0x3f) (#140).
+    # of the items left this way (cqo; not rdx; and rdx,r12), where GCC 14 shifts it (sar $0x3f) (#140). The 64- and
+    # 32-bit spreads only: writing edx zero-extends rdx, so cltd defines all of it, while the 16-bit cwtd writes only
+    # dx and leaves rdx's upper bits as they were -- no mask, and no rangeMask is 16 bits wide.
     SIGN_SPREADS = {
         "cqto": ("rax", "rdx"), "cqo": ("rax", "rdx"),
         "cltd": ("rax", "rdx"), "cdq": ("rax", "rdx"),
-        "cwtd": ("rax", "rdx"), "cwd": ("rax", "rdx"),
     }
+    # One-operand multiply and divide, which write rdx:rax from rax and their operand. cqo is mostly the sign
+    # extension before a division, so the remainder it leaves in rdx must not keep the spread's taint: a product, a
+    # quotient or a remainder is no mask, whatever it was computed from.
+    WIDENING = re.compile(r"^(i?div|i?mul)[qlw]?$")
     # What adds an offset to a base: where a select's value is one, the other is what the mask offsets.
     COMBINES = re.compile(r"^(add[qlw]?|lea[qlw]?)$")
     # Moves and loads that overwrite their destination from their sources alone.
@@ -323,6 +328,8 @@ class X86:
         mnemonic = instruction.mnemonic
         if mnemonic in cls.SIGN_SPREADS:
             return [cls.SIGN_SPREADS[mnemonic][1]], True
+        if cls.WIDENING.match(mnemonic) and len(operands) == 1:
+            return ["rax", "rdx"], True
         if not operands or cls.NO_DESTINATION.match(mnemonic) or cls.isCall(instruction):
             return [], True
         last = operands[-1]
@@ -341,6 +348,8 @@ class X86:
         registers of its address."""
         if instruction.mnemonic in cls.SIGN_SPREADS:
             return [cls.SIGN_SPREADS[instruction.mnemonic][0]]
+        if cls.WIDENING.match(instruction.mnemonic) and len(instruction.operands) == 1:
+            return []
         operands = instruction.operands[:-1] if len(instruction.operands) > 1 else []
         values = []
         for operand in operands:

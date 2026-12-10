@@ -201,11 +201,23 @@ class SpectreSelectTest(unittest.TestCase):
         # SharedCmpxchg handlers' `cqo; not rdx; and rdx,r12; lock cmpxchg [r11+rdx]` (#140).
         self.assertTrue(feeds("  40:\tcqto\n  42:\tnot    %rdx\n  45:\tand    %r12,%rdx\n"
                               "  48:\tlock cmpxchg %rcx,(%r11,%rdx,1)\n"))
-        # Each width, in AT&T's spelling and in Intel's, spreads into the d register.
-        for spread in ("cqto", "cqo", "cltd", "cdq", "cwtd", "cwd"):
+        # The 64- and 32-bit spreads, in AT&T's spelling and in Intel's, spread into the d register (writing edx
+        # zero-extends rdx, so cltd defines all of it).
+        for spread in ("cqto", "cqo", "cltd", "cdq"):
             with self.subTest(spread=spread):
                 self.assertTrue(feeds(f"  40:\t{spread}\n  42:\tnot    %rdx\n  45:\tand    %r12,%rdx\n"
                                       "  48:\tmov    (%r11,%rdx,1),%eax\n"))
+        # The 16-bit spread writes only dx, leaving rdx's upper bits as they were: no mask.
+        self.assertFalse(feeds("  40:\tmov    %r12,%rdx\n  43:\tcwtd\n  45:\tand    %r12,%rdx\n"
+                               "  48:\tmov    (%r11,%rdx,1),%eax\n"))
+        # cqo is mostly the sign extension before a division: a one-operand divide or multiply writes rdx:rax, and a
+        # remainder, a quotient or a product is no mask, whatever it was computed from.
+        for widening in ("idivq  %rcx", "divq   %rcx", "mulq   %rcx", "imulq  %rcx", "idivl  %ecx"):
+            with self.subTest(widening=widening):
+                self.assertFalse(feeds(f"  40:\tcqto\n  42:\t{widening}\n  45:\tmov    (%r11,%rdx,1),%eax\n"))
+                self.assertFalse(feeds(f"  40:\tcqto\n  42:\t{widening}\n  45:\tmov    (%r11,%rax,1),%eax\n"))
+        # Two- and three-operand imul write only their destination, as before.
+        self.assertTrue(feeds("  40:\tcqto\n  42:\timul   %rcx,%rax\n  46:\tmov    (%r11,%rdx,1),%eax\n"))
         # The spread's value overwritten before the access proves nothing.
         self.assertFalse(feeds("  40:\tcqto\n  42:\tmov    %r12,%rdx\n  45:\tlock cmpxchg %rcx,(%r11,%rdx,1)\n"))
         # Nor does a spread whose value no access reads: the access is through rax, which it only read.
