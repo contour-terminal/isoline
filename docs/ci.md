@@ -375,11 +375,30 @@ Each machine's `isoline-runner.slice` bounds all of its slots together: CPUs (th
 free), `CPUWeight=20` and `IOWeight=20` below the owner's work, a memory cap without swap. Each slot gets 16 GB, the
 hosted runner's. `CMAKE_BUILD_PARALLEL_LEVEL` is 12.
 
-**The compile cache.** On our runners the `pace` action neither restores nor saves a store. It compiles through one
-persistent `pace-kv` 0.8.0 on the desktop (`isoline-ci-cache.service`, port 6675, 40 GB), whose address the runner's
-environment gives (`ISOLINE_PACE_CACHE`). It is the release the workflow pins: the developers' Pace fleet runs a newer
-build, whose value generation the pinned `pace-cc` cannot read or write. Every job of ours shares the cache, and every
-run leaves it warmer. Keys hold the compiler's fingerprint, so the container's toolchain never answers for another.
+**The compile cache: the developers' Pace fleet.** Our jobs compile through the same Pace fleet as the developers'
+machines. They share its cache, and on a miss they hand the compile to another machine's worker that serves the
+job's own toolchain.
+- **The client.** The runner image builds `pace-cc`, `pace-node` and `pacectl` from the commit the fleet runs
+  (`PACE_COMMIT` in the `Containerfile`, `0.8.0-20-g9a165df2`). No release carries that commit, and the release the
+  workflow pins for hosted runs (0.8.0) writes a value generation the fleet's nodes refuse. The `pace` action uses
+  the image's build when the runner names it (`ISOLINE_PACE_BIN`), and hosted runs keep the pinned release and
+  their Actions-cache stores.
+- **The node.** Each machine runs a CI node of the fleet (`isoline-pace-node.service`, port 6690, consensus on
+  6691). It is a `pace-node` in a container of the runner image, so it serves the jobs' toolchain byte for byte:
+  the image preinstalls the same pinned LLVM the jobs install, and GCC 14 from noble. A toolchain fingerprint
+  matches only byte-identical compilers and include trees, so the Fedora compilers of the developers' nodes can
+  never answer for it, nor it for them. The node uses the host's network, since the fleet dials it at the
+  machine's address; no job runs in its container.
+- **How a job reaches it.** The job reaches its machine's node through the container network's host
+  (`ISOLINE_PACE_NODE`, `host.containers.internal:6690`). A miss goes to a worker on another machine: the fleet
+  never places a compile on the machine that asked.
+- **Admission.** The fleet admits a CI node once, at its enrollment window. On a member, as the node's user, run
+  `pace-node --scheduler=127.0.0.1:6674 --enroll-list`, then `--enroll-approve=<id>@<key>`. The node's identity and
+  cache tier persist in `/var/lib/gh-runner/pace-node`.
+- **When the toolchain moves.** A job whose LLVM install finds a newer release than the image's compiles that job
+  locally, with its own fingerprint, until `install.sh` rebuilds the image.
+- **The fallback.** `isoline-ci-cache.service`, a `pace-kv` of the pinned release (`ISOLINE_PACE_CACHE`), stays
+  for a workflow whose `pace` action predates the fleet's.
 
 **The Mac** (`self-hosted, macos, arm64, isoline`, one slot on the M1 Max) runs the same ephemeral, trust-checked
 runner without a container. A root LaunchDaemon gives each job a wiped home and a fresh runner tree, as the
@@ -394,12 +413,13 @@ the hosted ones check. Before any macOS row moves to it:
 **Adding a machine** (Linux x86-64, systemd, podman). As root, from `.github/runner/host`:
 
 ```
-gh auth token | sudo MACHINE=<name> ALLOWED_CPUS=<cpus or empty> SLICE_MEMORY_HIGH=30G SLICE_MEMORY_MAX=32G \
-  PACE_CACHE=darkleon.lan:6675 RUNNERS=2 ./install.sh
+sudo MACHINE=<name> ALLOWED_CPUS=<cpus or empty> SLICE_MEMORY_HIGH=30G SLICE_MEMORY_MAX=32G RUNNERS=2 \
+  PACE_CACHE=darkleon.lan:6675 PACE_FLEET_SEED=darkleon.lan:6674 PACE_FLEET_ID=<pacectl node: fleet-id> \
+  ./install.sh < <the credential>
 ```
 
 The credential on stdin needs Administration: read & write on this repository. It is stored as
 `/etc/isoline-runner/github-auth`, `root:root 0600`, and never printed; an empty stdin keeps the stored one.
 `install.sh` creates the user, builds the image as that user, writes `/etc/isoline-runner/config` and the units, and
-starts the slots. `gh api repos/contour-terminal/isoline/actions/runners` shows them online. Running it again
+starts the slots and the CI node, which then waits at the fleet's enrollment window. `gh api repos/contour-terminal/isoline/actions/runners` shows them online. Running it again
 updates a machine, and restarts its slots. `install-cache.sh` sets up the cache, on one machine of the network.
