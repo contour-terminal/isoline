@@ -5,6 +5,8 @@ name: CI full
 # on the pull request then. A workflow of its own rather than a `labeled` trigger of Build's: a run Build starts
 # for any other label would report the ruleset's required checks as skipped, which GitHub counts as passed, over
 # the real run's result. The jobs here report as "CI full / ...", never under a required name.
+# A draft pull request runs nothing here: Build runs the full lane once it is marked ready for review, the label
+# being on it then.
 on:
   pull_request:
     types: [labeled]
@@ -24,7 +26,7 @@ permissions:
 
 jobs:
   build:
-    if: github.event.label.name == 'ci:full'
+    if: github.event.label.name == 'ci:full' && github.event.pull_request.draft != true
     uses: ./.github/workflows/build.yml
     with:
       lane: full

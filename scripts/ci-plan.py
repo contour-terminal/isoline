@@ -186,6 +186,11 @@ REQUIRED_CHECKS = ("clang-format", "Linux GCC (gcc-debug)", "Linux Clang (ASan +
 # ignored.
 CI_LABEL_PREFIX = "ci:"
 
+# The condition that skips a draft pull request's runs (docs/ci.md): the plan job's `if`, and that of every job of
+# Build, CI full and Benchmark arm64 that needs no plan. A draft's required checks then report as skipped, and run
+# when it is marked ready for review (the pull_request type ready_for_review).
+DRAFT_SKIP = "github.event.pull_request.draft != true"
+
 # How each event's run takes its lane: a lane of LANES, or a rule of LANE_RULES. An event not listed here (a master
 # push) runs DEFAULT_LANE.
 EVENT_LANES = {

@@ -466,12 +466,19 @@ def workflowJobs(name):
     return jobs
 
 
+def pullRequestTypes(name):
+    """The pull_request types workflow @p name runs on."""
+    text = (WORKFLOWS / name).read_text(encoding="utf-8")
+    match = re.search(r"^  pull_request:\n(?:(?:    |  +#).*\n)*?    types: \[(.*)\]", text, re.M)
+    return [kind.strip() for kind in match.group(1).split(",")] if match else []
+
+
 def groupCondition(name):
     return f"contains(fromJSON(needs.plan.outputs.groups), '{name}')"
 
 
 class WorkflowsTest(unittest.TestCase):
-    """The workflows gate each group's jobs on it, and keep the required checks out of every group."""
+    """The workflows gate each group's jobs on it, keep the required checks out of every group, and skip drafts."""
 
     def test_eachGroupsJobsAreGatedOnItAndNoOtherJobIs(self):
         owners = {(group.workflow, job): group.name for group in ciPlan.GROUPS for job in group.jobs}
@@ -501,6 +508,21 @@ class WorkflowsTest(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertNotIn(job, grouped)
                 self.assertNotIn("outputs.groups", jobs[job]["if"])
+
+    def test_aDraftRunsNothing(self):
+        for workflow in ("build.yml", "benchmark-arm64.yml"):
+            with self.subTest(workflow=workflow):
+                self.assertIn("ready_for_review", pullRequestTypes(workflow))
+                for job, fields in workflowJobs(workflow).items():
+                    if not fields["needs"]:
+                        self.assertIn(ciPlan.DRAFT_SKIP, fields["if"], job)
+                    elif "!cancelled()" in fields["if"] or "always()" in fields["if"]:
+                        # It would run when the plan was skipped: it must ask after the plan.
+                        self.assertIn("needs.plan.", fields["if"], job)
+                self.assertEqual(workflowJobs(workflow)["plan"]["if"], ciPlan.DRAFT_SKIP)
+        for job, fields in workflowJobs("ci-full.yml").items():
+            with self.subTest(workflow="ci-full.yml", job=job):
+                self.assertIn(ciPlan.DRAFT_SKIP, fields["if"])
 
 
 if __name__ == "__main__":

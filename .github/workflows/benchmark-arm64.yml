@@ -9,11 +9,13 @@ name: Benchmark arm64
 # measured by pushing a tag bench-arm64/<anything> at its commit.
 # On a pull request it is the job group bench-arm64 (docs/ci.md, scripts/ci-plan.py): it runs when the pull request
 # changes the compiler, the execution layer or the benchmarks (the group's path rules), or carries ci:bench or
-# ci:full; a plan job decides, so the rule is the table's and not a path filter here.
+# ci:full; a plan job decides, so the rule is the table's and not a path filter here. A draft runs nothing until it
+# is marked ready for review.
 on:
   push:
     tags: ["bench-arm64/*"]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 concurrency:
@@ -31,6 +33,7 @@ jobs:
   # asks for the bars by its name, as a dispatch of the full lane enables them.
   plan:
     name: Plan the lane
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

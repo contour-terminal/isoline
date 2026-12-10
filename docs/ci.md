@@ -90,6 +90,14 @@ effect on the next push. To run a group now, dispatch Build on the branch:
 `gh workflow run build.yml --ref <branch> -f lane=quick -f groups=freebsd-x86`. A merge group runs its lane's
 groups and those of every member's labels.
 
+## Draft pull requests
+
+Build, CI full and the arm64 benchmark run nothing on a draft. The plan job is skipped there, and with it every
+job that needs it; the few jobs that need no plan (clang-format, the vendor and guest checks) carry the same
+condition, `github.event.pull_request.draft != true` (`DRAFT_SKIP`). A draft's checks report as skipped: it cannot
+be merged or queued anyway. Marking it ready for review (`ready_for_review`) starts the run that counts, in the
+lane and groups its labels give.
+
 ## The full lane
 
 A break that only the full lane catches lands on master and is fixed forward. The nightly run's

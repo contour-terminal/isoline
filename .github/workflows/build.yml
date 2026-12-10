@@ -9,7 +9,10 @@ name: Build
 on:
   push:
     branches: [master]
+  # A draft pull request runs nothing (the plan job's `if`, and that of every job needing no plan): its checks
+  # report as skipped, and the run that counts starts when it is marked ready for review.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # The merge queue's runs (CONTRIBUTING.md, "Merge flow"): the same jobs under the same names, so the checks the
   # ruleset requires report for a merge group as they do for a pull request. No path filter here or on
   # pull_request: merge_group takes none, and a required check a filter skips would never report.
@@ -73,9 +76,11 @@ jobs:
   # outside a group waits on `lane == 'full'`, every group's job on its group being in `groups`, and the four
   # sharded jobs take their rows from here. A merge group's lane and groups follow its pull requests' labels, which
   # the event does not carry: the script finds the pull requests in the group's history and reads their labels
-  # through the API, and runs the full lane when it cannot.
+  # through the API, and runs the full lane when it cannot. A draft pull request's run plans nothing, so every job
+  # needing the plan is skipped.
   plan:
     name: Plan the lane
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -295,9 +300,10 @@ jobs:
           store: clang-asan-x64
 
   # The ASan shards' and clang-tidy's verdict under the one name the ruleset requires: every one passed.
+  # It and the other three verdicts are skipped only with the plan, on a draft: a failed plan fails them.
   linux-clang-asan-result:
     name: Linux Clang (ASan + UBSan, clang-tidy)
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
     needs: [plan, linux-clang-asan, linux-clang-tidy]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -468,7 +474,7 @@ jobs:
   # sharded): every shard of both builds passed.
   linux-gcc-result:
     name: Linux GCC (gcc-debug)
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
     needs: [plan, linux-gcc]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1165,7 +1171,7 @@ jobs:
   # The macOS shards' verdict under the one name the ruleset requires: every shard passed.
   macos-clang-result:
     name: macOS Apple Clang
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
     needs: [plan, macos-clang]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1449,7 +1455,7 @@ jobs:
   # The MSVC shards' verdict under the one name the ruleset requires: every shard passed.
   windows-msvc-result:
     name: Windows MSVC
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
     needs: [plan, windows-msvc]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1957,6 +1963,7 @@ jobs:
 
   clang-format:
     name: clang-format
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1980,6 +1987,7 @@ jobs:
 
   vendor-check:
     name: Vendored core-cpp and wasm-c-api match their MANIFESTs
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -2048,6 +2056,7 @@ jobs:
 
   extension-guests:
     name: The extension world's prebuilt guests match their sources
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -2095,6 +2104,7 @@ jobs:
 
   benchmark-guests:
     name: The benchmark guests match their sources
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
