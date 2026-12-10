@@ -3,8 +3,9 @@
 // every engine of the build in every threads lane (ThreadsLanes.hpp), or the one a non-empty
 // ISOLINE_FUZZ_LANE names (t1, t2, t2s), and reports the first divergence as a finding. Where
 // ISOLINE_WASMTIME names Wasmtime, T2s compares it too; where ISOLINE_WASMTIME_THREADS_RUNNER names
-// wasmtime-threads-runner, T2. Every engine's run has EngineGuard, and Wasmtime's WasmtimeTimeout: a hang is
-// a divergence naming the engine that hung, not libFuzzer's anonymous timeout.
+// wasmtime-threads-runner, T2. Every engine's run has EngineGuard, and Wasmtime's ThreadsWasmtimeTimeout and
+// ThreadsWasmtimeBackstop: a hang is a divergence naming the engine that hung, not libFuzzer's anonymous
+// timeout.
 #include <core/Environment.hpp>
 
 #include <chrono>
@@ -44,12 +45,8 @@ namespace
 /// (DocumentedLibFuzzerTimeout) leaves.
 constexpr auto EngineGuard = isoline::differential::ThreadsGuard { .budget = std::chrono::seconds { 2 },
                                                                    .deadline = std::chrono::seconds { 25 } };
-/// How long Wasmtime may take for one input, by its own timeout (T2s) or the threads runner's deadline (T2).
-constexpr auto WasmtimeTimeout = std::chrono::seconds { 2 };
-/// How much longer than WasmtimeTimeout a Wasmtime process may run before it is killed: its start and
-/// Cranelift's compile. Without it a hung wasmtime outlived libFuzzer's -timeout by the oracle's default
-/// grace, and a slow start became a hard divergence.
-constexpr auto WasmtimeGrace = std::chrono::seconds { 3 };
+// Wasmtime's processes (ThreadsLanes.hpp): ThreadsWasmtimeTimeout and ThreadsWasmtimeGrace are the CPU time
+// one may use, ThreadsWasmtimeBackstop the wall time it may take, through ThreadsWasmtimeKillPolicy.
 
 static_assert(
     *EngineGuard.budget * (1 + isoline::differential::OracleRerunDeadlineScale)
@@ -60,10 +57,13 @@ static_assert(EngineGuard.deadline
                   < isoline::fuzz::fuzzToolRow(isoline::fuzz::FuzzTool::ThreadsFuzzer).libFuzzerTimeout,
               "an engine's run blocked for good must be ended before libFuzzer's -timeout names the input a "
               "timeout");
-static_assert((WasmtimeTimeout + WasmtimeGrace) * (1 + isoline::differential::OracleRerunDeadlineScale)
+static_assert(isoline::fuzz::ThreadsWasmtimeBackstop
+                  >= isoline::fuzz::ThreadsWasmtimeTimeout + isoline::fuzz::ThreadsWasmtimeGrace,
+              "the backstop must leave the first run's CPU budget room to act");
+static_assert(isoline::fuzz::ThreadsWasmtimeBackstop
+                      * 2 /* the run and its one rerun (OracleRecovery::Rerun) */
                   < isoline::fuzz::fuzzToolRow(isoline::fuzz::FuzzTool::ThreadsFuzzer).libFuzzerTimeout,
-              "a Wasmtime process or the threads runner (both WasmtimeTimeout and WasmtimeGrace), and its "
-              "rerun, must be killed before libFuzzer's -timeout names the input a timeout");
+              "a blocked Wasmtime and its rerun must both be killed before libFuzzer's -timeout");
 
 /// What every input runs with: set once, at initialization.
 struct Configuration
@@ -107,15 +107,21 @@ std::expected<void, std::string> initialize()
     {
         auto const scratch = std::filesystem::temp_directory_path() / "isoline-threads-fuzzer";
         std::filesystem::create_directories(scratch);
-        configuration.processes.emplace(scratch);
+        configuration.processes.emplace(isoline::fuzz::makeThreadsWasmtimeRunner(scratch));
         configuration.files.emplace(scratch / "modules");
     }
     if (wasmtime && !wasmtime->empty())
-        configuration.singleAgent.emplace(
-            *wasmtime, *configuration.processes, *configuration.files, WasmtimeTimeout, WasmtimeGrace);
+        configuration.singleAgent.emplace(*wasmtime,
+                                          *configuration.processes,
+                                          *configuration.files,
+                                          isoline::fuzz::ThreadsWasmtimeTimeout,
+                                          isoline::fuzz::ThreadsWasmtimeGrace);
     if (runner && !runner->empty())
-        configuration.agents.emplace(
-            *runner, *configuration.processes, *configuration.files, WasmtimeTimeout, WasmtimeGrace);
+        configuration.agents.emplace(*runner,
+                                     *configuration.processes,
+                                     *configuration.files,
+                                     isoline::fuzz::ThreadsWasmtimeTimeout,
+                                     isoline::fuzz::ThreadsWasmtimeGrace);
     std::ignore = std::atexit(&printReruns);
     for (auto const* const row: configuration.lanes)
         std::println(stderr, "isoline_threads_fuzzer: lane {}: {}", row->name, row->reason);

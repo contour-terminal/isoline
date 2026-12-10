@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "FuzzTargets.hpp"
+#include "FuzzTools.hpp"
 #include "ThreadsGenerator.hpp"
 #include "ThreadsLanes.hpp"
 #include "testing/ThreadsCorpus.hpp"
@@ -1113,30 +1114,66 @@ TEST_CASE("Differential.threadsRunTimesItsAgents", "[threading]")
 
 TEST_CASE("Differential.wasmtimeIsKilledBelowTheFuzzerTimeout", "[threading]")
 {
-    // Both Wasmtime participants are killed at their deadline plus the grace they are given, so that a fuzzer
-    // passing a short grace kills a hung wasmtime before libFuzzer's -timeout fires; the threads runner is
-    // told its deadline, which it enforces itself.
+    // Both Wasmtime participants of the threads fuzzer, killed on the run and on its rerun: each run's CPU
+    // budget is the deadline plus the grace (four times it on the rerun), and the wall time each may take is
+    // the backstop the fuzzer's process runner applies, ThreadsWasmtimeBackstop on both, so that a blocked
+    // wasmtime and its rerun end before libFuzzer's -timeout fires; the threads runner is told its deadline,
+    // which it enforces itself.
     using namespace std::chrono_literals;
+    using isoline::differential::killRuleFor;
+    using isoline::differential::ProcessError;
+    using isoline::differential::ProcessErrorKind;
     using isoline::differential::testing::NamedModuleFiles;
     using isoline::differential::testing::RecordedRunner;
+    using isoline::fuzz::ThreadsWasmtimeBackstop;
+    using isoline::fuzz::ThreadsWasmtimeGrace;
+    using isoline::fuzz::ThreadsWasmtimeKillPolicy;
+    using isoline::fuzz::ThreadsWasmtimeTimeout;
+    auto const killed =
+        std::unexpected { ProcessError { .kind = ProcessErrorKind::TimedOut, .detail = "killed" } };
+    auto const firstBudget = std::chrono::milliseconds { ThreadsWasmtimeTimeout + ThreadsWasmtimeGrace };
+    auto const rerunBudget = firstBudget * isoline::differential::OracleRerunDeadlineScale;
+
+    // The fuzzer's own runner, built where the fuzzer builds it, carries the policy the checks below assume.
+    CHECK(isoline::fuzz::makeThreadsWasmtimeRunner(std::filesystem::temp_directory_path()).killPolicy()
+          == ThreadsWasmtimeKillPolicy);
+    auto const checkKills = [&](RecordedRunner const& processes) {
+        REQUIRE(processes.timeouts().size() == 2);
+        CHECK(processes.timeouts()[0] == firstBudget);
+        CHECK(processes.timeouts()[1] == rerunBudget);
+        for (auto const timeout: processes.timeouts())
+        {
+            auto const rule = killRuleFor(timeout, ThreadsWasmtimeKillPolicy);
+            CHECK(rule.cpuBudget == timeout);
+            CHECK(rule.wallBackstop == ThreadsWasmtimeBackstop);
+        }
+    };
+    CHECK(firstBudget == 5s);
+    CHECK(killRuleFor(firstBudget, ThreadsWasmtimeKillPolicy).wallBackstop
+              + killRuleFor(rerunBudget, ThreadsWasmtimeKillPolicy).wallBackstop
+          < isoline::fuzz::fuzzToolRow(isoline::fuzz::FuzzTool::ThreadsFuzzer).libFuzzerTimeout);
+
     auto files = NamedModuleFiles {};
-    auto processes = RecordedRunner { isoline::differential::ProcessResult {
-        .exitCode = 1, .standardOutput = {}, .standardError = {} } };
-    auto const oracle = WasmtimeOracle { "wasmtime", processes, files, 2s, 3s };
+    auto oracleProcesses = RecordedRunner { killed };
+    auto const oracle =
+        WasmtimeOracle { "wasmtime", oracleProcesses, files, ThreadsWasmtimeTimeout, ThreadsWasmtimeGrace };
     auto const arguments = std::to_array<isoline::runtime::Value>({ isoline::runtime::I32 { 0 } });
     auto const singleAgent = isoline::fuzz::generateThreadsModule({}, ThreadsShape::SingleAgent);
     [[maybe_unused]] auto const called = oracle.call(singleAgent.bytes, "agent", arguments);
-    CHECK(processes.program() == "wasmtime");
-    CHECK(processes.timeout() == 5s);
+    CHECK(oracleProcesses.program() == "wasmtime");
+    checkKills(oracleProcesses);
 
-    auto const client = WasmtimeThreadsRunner { "wasmtime-threads-runner", processes, files, 2s, 3s };
+    auto runnerProcesses = RecordedRunner { killed };
+    auto const client = WasmtimeThreadsRunner {
+        "wasmtime-threads-runner", runnerProcesses, files, ThreadsWasmtimeTimeout, ThreadsWasmtimeGrace
+    };
     auto const program = isoline::fuzz::generateThreadsModule({}, ThreadsShape::RaceFree);
     [[maybe_unused]] auto const ran =
         client.run({ .text = program.text, .bytes = program.bytes, .agents = program.agents }, 7);
-    CHECK(processes.timeout() == 5s);
-    REQUIRE(processes.arguments().size() == 4);
-    CHECK(processes.arguments()[2] == "7");
-    CHECK(processes.arguments()[3] == "2000");
+    checkKills(runnerProcesses);
+    REQUIRE(runnerProcesses.arguments().size() == 4);
+    CHECK(runnerProcesses.arguments()[2] == "7");
+    CHECK(runnerProcesses.arguments()[3] == "2000");
 }
 
 TEST_CASE("Differential.threadsRunnerDeadlineIsToleratedAndAnOverrunTwiceIsAFinding", "[threading]")

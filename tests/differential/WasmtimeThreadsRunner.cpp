@@ -170,7 +170,7 @@ std::expected<ThreadsRunnerAnswer, ThreadsRunnerError> WasmtimeThreadsRunner::ru
     _reruns.fetch_add(1, std::memory_order_relaxed);
     auto const longer = killDeadline * OracleRerunDeadlineScale;
     return attempt(program, seed, longer).transform_error([longer](ThreadsRunnerError error) {
-        error.detail = std::format("rerun with {}: {}", longer, error.detail);
+        error.detail = std::format("rerun with a CPU budget of {}: {}", longer, error.detail);
         return error;
     });
 }

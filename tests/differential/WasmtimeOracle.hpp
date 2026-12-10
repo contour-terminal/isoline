@@ -122,9 +122,9 @@ enum class OracleErrorKind : uint8_t
     Rejected,        ///< It failed with an error that is neither a trap nor one of its limits: an option, an
                      ///< argument or a feature it refused, which the harness asked for.
     Exhausted,       ///< Wasmtime's own timeout ended the call: its answer would not compare.
-    Overran,         ///< It ran past its own timeout and the grace, and was killed, on the call's rerun too
-             ///< (OracleRecovery::Rerun): a hang its own timeout cannot end, as a stall of the machine seldom
-             ///< strikes twice.
+    Overran,         ///< The runner killed it, on the call's rerun too (OracleRecovery::Rerun): it used its
+             ///< timeout and the grace of CPU time, or reached the runner's wall-clock backstop (KillPolicy).
+             ///< A hang its own timeout cannot end, as a stall of the machine seldom strikes twice.
 };
 
 /// The last OracleErrorKind, for checking OracleErrorRows' size.
@@ -242,8 +242,10 @@ class WasmtimeOracle
   public:
     /// How long Wasmtime may run one call, by default.
     static constexpr auto DefaultTimeout = std::chrono::seconds { 10 };
-    /// How much longer than its own timeout the process may run before the runner kills it, by default:
-    /// start-up, and a slow machine. A fuzzer passes a grace that keeps the sum below libFuzzer's -timeout.
+    /// How much more than its own timeout the process may use before the runner kills it, by default:
+    /// start-up, and a slow machine. The sum is a CPU budget (ProcessRunner's KillRule); the wall time a
+    /// process may take is bounded by the runner's KillPolicy, which a fuzzer keeps below libFuzzer's
+    /// -timeout.
     static constexpr auto ProcessGrace = std::chrono::seconds { 50 };
 
     /// An oracle running @p wasmtime through @p runner, on files @p files writes.
@@ -251,7 +253,8 @@ class WasmtimeOracle
     /// @param runner Runs it; must outlive the oracle.
     /// @param files Writes the modules it reads; must outlive the oracle.
     /// @param timeout How long it may run one call.
-    /// @param grace How much longer than @p timeout its process may run before it is killed.
+    /// @param grace How much more than @p timeout its process may use, of CPU time, before it is killed; the
+    ///              wall time it may take is @p runner's to bound.
     WasmtimeOracle(std::filesystem::path wasmtime,
                    IProcessRunner& runner,
                    IModuleFiles& files,

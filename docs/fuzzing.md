@@ -171,16 +171,21 @@ host has (`threadsParticipants()`: on arm64 with LSE also without it), in each o
   accesses in its own region, makes only commutative read-modify-writes on cells of one operation each, waits
   only in barriers whose timeout is infinite, and drops every schedule-dependent value. Where
   `ISOLINE_WASMTIME_THREADS_RUNNER` names Wasmtime's runner process (built in Release configurations only), it
-  compares Wasmtime too. A runner killed past its deadline and grace is run once more with four times them, as
-  `t2s` does with Wasmtime below (`stat::wasmtime_threads_runner_reruns` counts these reruns).
+  compares Wasmtime too. A runner killed (past its deadline and grace of CPU time, or past the wall-clock
+  backstop) is run once more with four times that CPU budget, as `t2s` does with Wasmtime below
+  (`stat::wasmtime_threads_runner_reruns` counts these reruns).
 - `t2s` runs one agent with the unrestricted generator on production code, and compares everything exactly;
-  where `ISOLINE_WASMTIME` names Wasmtime, its results and traps too. A Wasmtime process killed past its
-  deadline (its own 2 s timeout and a 3 s grace) is run once more with four times the deadline, as a stalled
-  machine is the likelier cause, and that run's answer is compared; killed again, it is a finding. The
-  final statistics count these reruns as `stat::wasmtime_oracle_reruns`.
+  where `ISOLINE_WASMTIME` names Wasmtime, its results and traps too. A Wasmtime process is judged by its CPU
+  time (`ProcessRunner`, isoline#113): it is killed once it used its own 2 s timeout and a 3 s grace of CPU
+  time, or once it took 12 s of wall time whatever it used (`ThreadsWasmtimeBackstop`, for a process blocked
+  where no CPU time passes). A process killed is run once more with four times that CPU budget, as a stalled
+  machine is the likelier cause, and that run's answer is compared; killed again, it is a finding. The rerun
+  gets more CPU time, not more wall time: the same 12 s backstop bounds it. The final statistics count these
+  reruns as `stat::wasmtime_oracle_reruns`.
 
-The target takes `-timeout=30`, not the other targets' 10, so that the rerun ends before libFuzzer's
-timeout does.
+The target takes `-timeout=30`, not the other targets' 10, so that a blocked Wasmtime and its rerun (12 s
+each) end before libFuzzer's timeout does. The bound is per lane: with `ISOLINE_FUZZ_LANE` unset, `t2` and
+`t2s` each run Wasmtime on the same input, and an input that is starved but ends may take that twice.
 
 Each engine's run of an input has a guard (`ThreadsGuard`, `tests/differential/ThreadsRunner.hpp`), so that a
 hang names the engine instead of ending in libFuzzer's anonymous timeout: 2 s of CPU time of the threads the run

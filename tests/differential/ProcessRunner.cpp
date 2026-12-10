@@ -3,6 +3,7 @@
 
 #include <core/platform/NativeFileSystem.hpp>
 
+#include <chrono>
 #include <expected>
 #include <filesystem>
 #include <format>
@@ -14,8 +15,39 @@ namespace isoline::differential
 {
 
 ProcessRunner::ProcessRunner(std::filesystem::path scratchDirectory):
-    _scratchDirectory { std::move(scratchDirectory) }
+    ProcessRunner { std::move(scratchDirectory), KillPolicy {} }
 {
+}
+
+ProcessRunner::ProcessRunner(std::filesystem::path scratchDirectory, KillPolicy policy):
+    ProcessRunner { std::move(scratchDirectory),
+                    ProcessClocks { .cpu = systemChildCpuClock(), .wall = core::defaultSteadyClock() },
+                    policy }
+{
+}
+
+ProcessRunner::ProcessRunner(std::filesystem::path scratchDirectory, ProcessClocks clocks, KillPolicy policy):
+    _scratchDirectory { std::move(scratchDirectory) },
+    _cpuClock { &clocks.cpu },
+    _wallClock { &clocks.wall },
+    _killPolicy { policy }
+{
+}
+
+std::string killDetail(std::filesystem::path const& program, KillVerdict verdict, ChildJudge const& judged)
+{
+    using std::chrono::duration_cast;
+    using std::chrono::milliseconds;
+    auto const wall = duration_cast<milliseconds>(judged.lastWall());
+    // The readings, not a guess at why: a child past its backstop may have been blocked or starved.
+    if (auto const cpu = judged.lastCpu())
+        return std::format("{} {} ({} of CPU in {} of wall time) and was killed",
+                           program.string(),
+                           killReasonOf(verdict),
+                           duration_cast<milliseconds>(*cpu),
+                           wall);
+    return std::format(
+        "{} {} ({} of wall time) and was killed", program.string(), killReasonOf(verdict), wall);
 }
 
 std::expected<ProcessResult, ProcessError> readOutputs(std::filesystem::path const& outputPath,
