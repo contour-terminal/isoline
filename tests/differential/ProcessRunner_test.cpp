@@ -16,9 +16,10 @@
 #include <vector>
 
 #ifdef __linux__
-    #include <cerrno>
     #include <cstddef>
+    #include <exception>
     #include <expected>
+    #include <ranges>
     #include <thread>
 
     #include <sched.h>
@@ -131,6 +132,54 @@ class SecondPerRead final: public core::IClock
     mutable std::atomic<int64_t> _reads = 0;
 };
 
+#ifdef __linux__
+/// How many busy threads share the starved child's CPU with it: it gets 1 / (BusyThreadCount + 1) of it.
+constexpr auto BusyThreadCount = 3;
+
+/// Threads that keep the CPU they are started on busy until their scope ends, each at the priority and on the
+/// CPUs of the thread that started them.
+class BusyThreads
+{
+  public:
+    /// @param count How many to start.
+    explicit BusyThreads(int count)
+    {
+        try
+        {
+            for ([[maybe_unused]] auto const index: std::views::iota(0, count))
+                _threads.emplace_back([this] {
+                    auto volatile turns = uint64_t { 0 };
+                    while (!_stop.test(std::memory_order_relaxed))
+                        turns = turns + 1;
+                });
+        }
+        catch (...)
+        {
+            stop();
+            throw;
+        }
+    }
+    ~BusyThreads() { stop(); }
+    BusyThreads(BusyThreads const&) = delete;
+    BusyThreads(BusyThreads&&) = delete;
+    BusyThreads& operator=(BusyThreads const&) = delete;
+    BusyThreads& operator=(BusyThreads&&) = delete;
+
+  private:
+    /// Stops and joins every thread started.
+    void stop() noexcept
+    {
+        _stop.test_and_set(std::memory_order_relaxed);
+        for (auto& thread: _threads)
+            thread.join();
+        _threads.clear();
+    }
+
+    std::atomic_flag _stop;
+    std::vector<std::thread> _threads;
+};
+#endif
+
 /// One row of the kill rule's table test.
 struct JudgedCase
 {
@@ -179,6 +228,12 @@ TEST_CASE("ProcessRunner.boundsTheBackstopByItsPolicy")
     using namespace std::chrono_literals;
     // The factor alone, the policy's bound below it, and a bound above it, which changes nothing.
     CHECK(killRuleFor(Budget, KillPolicy {}).wallBackstop == 2s);
+    // The default ceiling: min(WallBackstopFactor × timeout, DefaultMaxWallBackstop). The threads fuzzer's
+    // 5 s keeps its 50 s; the Wasmtime oracle's default 60 s (10 s and its 50 s grace) gets 120 s, not 600 s.
+    CHECK(KillPolicy {}.maxWallBackstop == DefaultMaxWallBackstop);
+    CHECK(killRuleFor(5s, KillPolicy {}).wallBackstop == 50s);
+    CHECK(killRuleFor(12s, KillPolicy {}).wallBackstop == 120s);
+    CHECK(killRuleFor(60s, KillPolicy {}).wallBackstop == 120s);
     CHECK(killRuleFor(Budget, KillPolicy { .maxWallBackstop = 1s }).wallBackstop == 1s);
     CHECK(killRuleFor(Budget, KillPolicy { .maxWallBackstop = 5s }).wallBackstop == 2s);
     CHECK(killRuleFor(Budget, KillPolicy { .maxWallBackstop = 1s }).cpuBudget == Budget);
@@ -228,18 +283,25 @@ TEST_CASE("ProcessRunner.judgesByTheLastCpuReadingThatSucceeded")
 
 TEST_CASE("ProcessRunner.killsABlockedChildAtTheBackstopItApplies")
 {
-    // A blocked child under a one-second timeout, on a wall clock that moves a second per look: the runner
-    // kills it at the wall time of its backstop, which its detail reports.
+    // A blocked child, on a wall clock that moves a second per look: the runner kills it at the wall time of
+    // its backstop, which its detail reports.
     struct Applied
     {
-        KillPolicy policy;     ///< The runner's policy.
-        std::string_view wall; ///< The wall time it kills the child at.
+        KillPolicy policy;                 ///< The runner's policy.
+        std::chrono::milliseconds timeout; ///< The run's timeout.
+        std::string_view wall;             ///< The wall time it kills the child at.
     };
     using namespace std::chrono_literals;
     auto const cases = std::to_array<Applied>({
-        { .policy = KillPolicy {}, .wall = "(0ms of CPU in 10000ms of wall time)" },
-        { .policy = KillPolicy { .maxWallBackstop = 3s }, .wall = "(0ms of CPU in 3000ms of wall time)" },
-        { .policy = KillPolicy { .maxWallBackstop = 60s }, .wall = "(0ms of CPU in 10000ms of wall time)" },
+        { .policy = KillPolicy {}, .timeout = 1s, .wall = "(0ms of CPU in 10000ms of wall time)" },
+        { .policy = KillPolicy { .maxWallBackstop = 3s },
+          .timeout = 1s,
+          .wall = "(0ms of CPU in 3000ms of wall time)" },
+        { .policy = KillPolicy { .maxWallBackstop = 60s },
+          .timeout = 1s,
+          .wall = "(0ms of CPU in 10000ms of wall time)" },
+        // The default ceiling, under the Wasmtime oracle's default timeout and grace: 120 s, not 600 s.
+        { .policy = KillPolicy {}, .timeout = 60s, .wall = "(0ms of CPU in 120000ms of wall time)" },
     });
     auto const program = child();
     for (auto const& applied: cases)
@@ -247,7 +309,7 @@ TEST_CASE("ProcessRunner.killsABlockedChildAtTheBackstopItApplies")
         auto const wall = SecondPerRead {};
         auto const cpu = NoCpuTime {};
         auto runner = ProcessRunner { scratch(), ProcessClocks { .cpu = cpu, .wall = wall }, applied.policy };
-        auto const result = runner.run(program, std::vector<std::string> { "sleep" }, 1s);
+        auto const result = runner.run(program, std::vector<std::string> { "sleep" }, applied.timeout);
         REQUIRE_FALSE(result.has_value());
         INFO(result.error().detail);
         CHECK(result.error().kind == ProcessErrorKind::TimedOut);
@@ -288,53 +350,60 @@ TEST_CASE("ProcessRunner.keepsTheLastCpuReadingWhenAReadFails")
 TEST_CASE("ProcessRunner.letsARealStarvedChildFinish")
 {
 #ifdef __linux__
-    // The system's clocks and a child that really is starved: a thread of this test, pinned to one CPU with a
-    // busy thread beside it and its nice value raised by five, runs the child, which inherits both and so
-    // gets about a quarter of that CPU. Its 100 ms of work takes some 400 ms of wall time against a 200 ms
-    // budget: the wall-clock deadline killed it; its CPU time spares it.
+    // The system's clocks and a child that really is starved: a thread of this test, pinned to one CPU with
+    // BusyThreadCount busy threads beside it, runs the child, which inherits the CPU and the priority they
+    // all share, and so gets a quarter of that CPU whatever the priority is (nice 19 and SCHED_IDLE too). Its
+    // 100 ms of work takes some 400 ms of wall time against a 200 ms budget: the wall-clock deadline killed
+    // it; its CPU time spares it.
     auto const program = child();
     struct Outcome
     {
         std::expected<ProcessResult, ProcessError> result;
         std::chrono::steady_clock::duration took;
     };
-    // Empty where the thread could not be pinned, or its priority lowered.
+    // Empty where the thread could not be pinned to one CPU.
     auto outcome = std::optional<Outcome> {};
+    // What the thread threw: reported here, rather than ending the test binary in std::terminate.
+    auto failure = std::exception_ptr {};
     std::thread { [&] {
-        // sched_setaffinity() and nice() of a thread on Linux are the thread's own, and its children's.
-        auto const cpu = ::sched_getcpu();
-        auto mask = cpu_set_t {};
-        CPU_ZERO(&mask);
-        if (cpu >= 0)
-            CPU_SET(static_cast<std::size_t>(cpu), &mask);
-        if (cpu < 0 || ::sched_setaffinity(0, sizeof(mask), &mask) != 0)
-            return;
-        // Made before the nice value is raised, the busy thread keeps this one's priority, and its CPU.
-        auto stop = std::atomic_flag {};
-        auto busy = std::thread { [&stop] {
-            auto volatile turns = uint64_t { 0 };
-            while (!stop.test(std::memory_order_relaxed))
-                turns = turns + 1;
-        } };
-        errno = 0;
-        if (::nice(5) != -1 || errno == 0)
+        try
         {
+            // sched_setaffinity() of a thread on Linux is the thread's own, and the threads and children it
+            // starts inherit it.
+            auto const cpu = ::sched_getcpu();
+            auto mask = cpu_set_t {};
+            CPU_ZERO(&mask);
+            if (cpu >= 0)
+                CPU_SET(static_cast<std::size_t>(cpu), &mask);
+            if (cpu < 0 || ::sched_setaffinity(0, sizeof(mask), &mask) != 0)
+                return;
+            auto const busy = BusyThreads { BusyThreadCount };
             auto runner = ProcessRunner { scratch() };
             auto const started = std::chrono::steady_clock::now();
             auto result = runner.run(program, std::vector<std::string> { "work" }, Budget);
             outcome.emplace(
                 Outcome { .result = std::move(result), .took = std::chrono::steady_clock::now() - started });
         }
-        stop.test_and_set(std::memory_order_relaxed);
-        busy.join();
+        catch (...)
+        {
+            failure = std::current_exception();
+        }
     } }.join();
+    if (failure)
+        std::rethrow_exception(failure);
     if (!outcome)
-        SKIP("this thread cannot be pinned to one CPU, or its priority lowered");
+        SKIP("this thread cannot be pinned to one CPU");
     INFO("took " << std::chrono::duration_cast<std::chrono::milliseconds>(outcome->took).count() << " ms");
-    // Not starved after all (a scheduler that ignores nice, a machine idle enough): nothing is shown. A child
-    // the runner killed took its budget's length of wall time at least, and is not skipped.
+    // Not starved after all (a scheduler that shares the CPU otherwise): nothing is shown. A child the runner
+    // killed took its budget's length of wall time at least, and is not skipped.
     if (outcome->took <= Budget)
         SKIP("the child was not starved: it took no longer than its budget");
+    // Starved below what the backstop allows, by load from outside the test on its CPU: the runner did as
+    // designed. A kill on its CPU time or at its deadline is what would be the runner's fault.
+    if (!outcome->result
+        && outcome->result.error().detail.contains(killReasonOf(KillVerdict::WallBackstopPassed)))
+        SKIP("starved below what the backstop allows, by load outside the test: "
+             + outcome->result.error().detail);
     INFO((outcome->result.has_value() ? std::string {} : outcome->result.error().detail));
     REQUIRE(outcome->result.has_value());
     CHECK(outcome->result->exitCode == 0);

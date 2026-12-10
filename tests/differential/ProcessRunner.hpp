@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Assert.hpp>
 #include <core/Clock.hpp>
 
 #include <array>
@@ -120,29 +121,39 @@ struct KillRule
     std::chrono::nanoseconds wallBackstop; ///< The wall time it may take regardless.
 };
 
+/// The ceiling on every run's wall-clock backstop where a runner is given no other: twice the longest a
+/// Wasmtime oracle's run took on its defaults before isoline#113 (its 10 s timeout and 50 s ProcessGrace,
+/// killed at 60 s), where the factor alone would allow 600 s. A run and its one rerun (#107's
+/// OracleRerunDeadlineScale) then take 240 s at most, well within a corpus shard's ctest TIMEOUT of 3600 s
+/// (tests/differential/CMakeLists.txt). It bounds nothing shorter: a run of a 12 s timeout or less keeps
+/// its full WallBackstopFactor, as the threads fuzzer's 5 s does (a 50 s backstop).
+inline constexpr auto DefaultMaxWallBackstop = std::chrono::milliseconds { std::chrono::seconds { 120 } };
+
 /// What a runner bounds every run's wall time by, whatever the run's timeout: given to its constructor. A
 /// caller whose own watchdog runs on wall time (libFuzzer's -timeout) keeps a blocked child's backstop below
 /// it here.
 struct KillPolicy
 {
     /// The longest wall-clock backstop a run gets: a run's is the lesser of this and WallBackstopFactor times
-    /// its timeout. nullopt bounds it by the factor alone.
-    std::optional<std::chrono::milliseconds> maxWallBackstop = std::nullopt;
+    /// its timeout.
+    std::chrono::milliseconds maxWallBackstop = DefaultMaxWallBackstop;
 };
 
 /// @param timeout A run's timeout.
 /// @param policy The runner's bound on the backstop.
+/// @pre @p policy's maxWallBackstop is positive: a backstop of nothing would kill every child at its first
+///      look.
 /// @return The rule a run of @p timeout ends its child by: a CPU budget of @p timeout, and a backstop of
 ///         WallBackstopFactor times @p timeout or the policy's maxWallBackstop, whichever is less.
 [[nodiscard]] constexpr KillRule killRuleFor(std::chrono::milliseconds timeout,
                                              KillPolicy const& policy) noexcept
 {
+    Require(policy.maxWallBackstop > std::chrono::milliseconds::zero());
     // No std::min here: ProcessRunnerWindows.cpp includes this header after <windows.h>, whose min macro
     // would take its place.
     auto const scaled = std::chrono::nanoseconds { timeout * WallBackstopFactor };
-    auto const backstop = policy.maxWallBackstop && *policy.maxWallBackstop < scaled
-                              ? std::chrono::nanoseconds { *policy.maxWallBackstop }
-                              : scaled;
+    auto const backstop =
+        policy.maxWallBackstop < scaled ? std::chrono::nanoseconds { policy.maxWallBackstop } : scaled;
     return KillRule { .cpuBudget = timeout, .wallBackstop = backstop };
 }
 
@@ -257,7 +268,7 @@ class ProcessRunner final: public IProcessRunner
   public:
     /// A runner keeping the outputs of the processes it runs in @p scratchDirectory while they run, judging
     /// them by the system's clocks (systemChildCpuClock() and core::defaultSteadyClock()), with a backstop of
-    /// WallBackstopFactor times each run's timeout.
+    /// WallBackstopFactor times each run's timeout, DefaultMaxWallBackstop at most (KillPolicy {}).
     /// @param scratchDirectory An existing directory the runner may create and remove files in.
     explicit ProcessRunner(std::filesystem::path scratchDirectory);
 
