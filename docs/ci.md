@@ -356,10 +356,15 @@ repository's copy, run by hand, exits. Besides the hook:
 - Every outside contributor's pull request waits for a maintainer's approval before any workflow runs
   (`approval_policy: all_external_contributors`). A maintainer approving a fork's change to `.github/` reads it
   first.
-- **Not yet: a gate on GitHub's side.** An organization runner group holding our runners, limited to this
-  repository and to `.github/workflows/build.yml` on its branches ("selected workflows"), would refuse a fork's
-  edited workflow before any runner sees it. It needs an organization owner. The registration credential would then
-  need the organization's narrower "Self-hosted runners" permission, in place of the repository's Administration.
+- **No gate on GitHub's side, by choice (the owner, 2026-12-10).** An organization runner group would refuse a
+  fork's edited workflow before any runner saw it. The group would hold our runners, limited to this repository and to
+  `.github/workflows/build.yml` on its branches ("selected workflows"). GitHub cannot tell a fork's pull request from
+  ours, though: both run at `refs/pull/<n>/merge`. So limiting the group to branches would send every pull request,
+  ours too, back to hosted runners. Pull requests stay on our runners instead, defended by the hook's SIGKILL, which
+  a regression probe verifies on every machine, and by the approval of every outside contributor's run. The group is
+  the escalation path. Should the hook ever prove insufficient, an organization owner creates it with
+  `.github/workflows/build.yml@refs/heads/*`. `TRUST_RULES` then sends `pull_request` to hosted runners, and the
+  supervisors register at the organization with a token holding its "Self-hosted runners" permission instead.
 
 **The kill switch.** The repository variable `ISOLINE_SELF_HOSTED` is `on` or `off`; absent means off. Off, every job
 runs hosted, so a dead runner never strands a run: `gh variable set ISOLINE_SELF_HOSTED --body off`, then re-run the
@@ -367,10 +372,16 @@ runs that wait. The plan logs which it chose (`runners ours` or `runners hosted`
 store (master's) keeps the sharded jobs hosted even when the switch is on. Hosted runs compile from those stores, and
 our runners save none.
 
-Nothing flips the switch by itself yet. With both Linux machines off, a trusted run's plan, and the required checks
-behind it, wait in the queue up to GitHub's 24 hours. A hosted, scheduled watchdog that turns the switch off when no
-runner of ours is online needs a token holding Administration: read (to list runners) and Variables: write. The
-project's App holds neither, and granting them is the owner's call.
+With every Linux machine of ours off, a trusted run's plan, and the required checks behind it, would wait in the queue
+up to GitHub's 24 hours. So a watchdog checks every 10 minutes (`.github/workflows/runner-watchdog.yml`,
+`scripts/runner-watchdog.py`, on a hosted runner).
+- **What it checks.** It looks for an online runner carrying every label our Linux jobs ask for, and counts the checks
+  in a row that found none (`ISOLINE_SELF_HOSTED_MISSES`).
+- **What it does.** At two misses it turns the switch off and opens an issue, or comments on the open one.
+- **What it never does.** It never turns the switch on. Someone does that once the machines are back, then re-runs
+  what waited.
+- **Its token.** It reads the runners and writes the variables with the project's App, which holds
+  Administration: read and Variables: read and write for this.
 
 **How a machine runs them** (`.github/runner/host`). One `isoline-runner@<slot>.service` per slot, two per machine:
 1. Running as root only to read the credential, it mints a just-in-time runner registration through the API.
