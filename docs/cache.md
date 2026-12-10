@@ -245,7 +245,8 @@ are checked in this order, cheapest first, and only after the last is the code s
    features, mode, Spectre clamping, compile limits, guard layout, architecture, operating-system ABI (and so
    the branch-target and pointer-authentication rows of an arm64 target) and the CPU features a lowering reads
    (`machine::readByLowering()`: a feature that changes no generated code, AVX-512 say, is left out of the identity,
-   so hosts that differ only in it share an object, isoline#108);
+   so hosts that differ only in it share an object, isoline#108; an object written before that change whose
+   identity names such a feature reads as `BadIdentity` and is compiled again);
 4. the host and CPU can run it (`EngineUnavailable`, as a fresh load: the engine's CPU features must be a
    subset of the running CPU's);
 5. the module's bytes: a core-module object brings its own and the caller passes none
