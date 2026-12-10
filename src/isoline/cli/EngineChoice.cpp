@@ -10,6 +10,7 @@
 #include <isoline/cli/FeatureChoices.hpp>
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/VerbSupport.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/text/TextLimits.hpp>
 
@@ -186,11 +187,14 @@ std::expected<api::EngineChoice, Failure> engineConfigFrom(api::EngineIdentity c
     if (arguments.option(VerbOption::Bounds)
         && (boundsOf(arguments) == api::BoundsChoice::GuardPages) != identity.guardLayout.has_value())
         return std::unexpected { conflict("--bounds", input) };
+    // An identity names only the CPU features a lowering reads (isoline#108), so `native` is compared by
+    // those: the probe's other features never reach an identity, and the host that compiled an object must
+    // not refuse it.
     if (arguments.option(VerbOption::CpuFeatures)
         && identity.target.features
                != (cpuFeaturesOf(arguments) == api::CpuFeatureChoice::Baseline
                        ? compiler::machine::CpuFeatures {}
-                       : environment.cpuProbe.features()))
+                       : compiler::machine::readByLowering(environment.cpuProbe.features())))
         return std::unexpected { conflict("--cpu-features", input) };
     return finishedChoice(api::chooseEngine(identity,
                                             api::LoadLimits { .maxModuleBytes = limits.maxModuleBytes },
