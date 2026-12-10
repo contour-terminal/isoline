@@ -46,6 +46,9 @@ failed() {
 }
 
 while true; do
+  # The config anew for every job: install.sh changes it without restarting a slot that may be running one.
+  # shellcheck source=/dev/null
+  . /etc/isoline-runner/config
   removeStale
   name="$prefix$(date +%Y%m%d-%H%M%S)"
   body=$(jq -cn --arg name "$name" --arg labels "$LABELS" \
@@ -59,8 +62,8 @@ while true; do
   set +e
   jq -r '.encoded_jit_config' <<< "$response" | runuser -u "$RUNNER_USER" -- \
     env -i HOME="$runnerHome" XDG_RUNTIME_DIR="$runtimeDir" PATH=/usr/bin:/bin LANG=C.UTF-8 \
-    podman run --rm -i --init --name "isoline-runner-$slot" --hostname "$name" \
-      --cgroups=disabled --pull=never \
+    podman run --rm --replace -i --init --name "isoline-runner-$slot" --hostname "$name" \
+      --cgroups=disabled --pull=never --shm-size="${SHM_SIZE:-2g}" \
       -e CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_PARALLEL:-}" \
       -e ISOLINE_PACE_CACHE="${PACE_CACHE:-}" \
       -e ISOLINE_RUNNER_MACHINE="$RUNNER_NAME_PREFIX" \

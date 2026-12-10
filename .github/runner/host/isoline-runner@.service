@@ -14,9 +14,8 @@ ExecStart=/usr/local/libexec/isoline-runner/isoline-runner-supervise %i
 Restart=always
 RestartSec=15
 Nice=10
-# One job's memory: the hosted runner's 16 GB, no swap (the owner's work keeps it).
-MemoryHigh=15G
-MemoryMax=16G
+# One job's memory is the machine's row (install.sh writes it as a drop-in): the slots' sum is the slice's cap.
+# No swap: the owner's work keeps it.
 MemorySwapMax=0
 TasksMax=8192
 KillMode=control-group

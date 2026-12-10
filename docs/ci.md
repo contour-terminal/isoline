@@ -345,22 +345,41 @@ to be measured. The publishing jobs hold write tokens.
 Any other event (`pull_request_target`, `issue_comment`, ...) is not trusted. The routing in `ci-plan.py` is not the
 boundary, though: a fork's pull request runs the fork's own workflow file, which could name our labels itself. The
 boundary is the runner image's job-started hook (`.github/runner/image/job-started.sh`). It applies the same rule
-before a job's first step and fails anything else. `ci-plan_test.py` runs it against the plan's rule. Besides that:
+before a job's first step, and a refusal **ends the runner**: it sends SIGKILL to every process of the runner's user,
+the Listener and the Worker among them, which ends the container. Failing the hook would not be enough. The runner
+runs it as an ordinary pre-job step, so a failed hook only fails the job, and every later step with `if: always()` or
+`failure()`, and every action's `pre:`, would still run. The hook's environment starts empty, with `GITHUB_*` from the
+job's `github` context, so a workflow can neither forge the event nor change what the hook does. `ci-plan_test.py`
+runs the hook's rule against the plan's, and checks that a refusal stops. Only the installed hook kills: the
+repository's copy, run by hand, exits. Besides the hook:
 - The runners are registered to this repository alone.
 - Every outside contributor's pull request waits for a maintainer's approval before any workflow runs
   (`approval_policy: all_external_contributors`). A maintainer approving a fork's change to `.github/` reads it
   first.
+- **Not yet: a gate on GitHub's side.** An organization runner group holding our runners, limited to this
+  repository and to `.github/workflows/build.yml` on its branches ("selected workflows"), would refuse a fork's
+  edited workflow before any runner sees it. It needs an organization owner. The registration credential would then
+  need the organization's narrower "Self-hosted runners" permission, in place of the repository's Administration.
 
 **The kill switch.** The repository variable `ISOLINE_SELF_HOSTED` is `on` or `off`; absent means off. Off, every job
-runs hosted, so a dead runner never strands a run: `gh variable set ISOLINE_SELF_HOSTED --body off`. The plan logs
-which it chose (`runners ours` or `runners hosted`). A run that saves a compile-cache store (master's) keeps the
-sharded jobs hosted even when the switch is on. Hosted runs compile from those stores, and our runners save none.
+runs hosted, so a dead runner never strands a run: `gh variable set ISOLINE_SELF_HOSTED --body off`, then re-run the
+runs that wait. The plan logs which it chose (`runners ours` or `runners hosted`). A run that saves a compile-cache
+store (master's) keeps the sharded jobs hosted even when the switch is on. Hosted runs compile from those stores, and
+our runners save none.
+
+Nothing flips the switch by itself yet. With both Linux machines off, a trusted run's plan, and the required checks
+behind it, wait in the queue up to GitHub's 24 hours. A hosted, scheduled watchdog that turns the switch off when no
+runner of ours is online needs a token holding Administration: read (to list runners) and Variables: write. The
+project's App holds neither, and granting them is the owner's call.
 
 **How a machine runs them** (`.github/runner/host`). One `isoline-runner@<slot>.service` per slot, two per machine:
 1. Running as root only to read the credential, it mints a just-in-time runner registration through the API.
 2. It starts a fresh container of the runner image as the unprivileged `gh-runner` user (rootless podman, no host
-   mounts, no host network namespace). The registration goes to the container's stdin, never to a disk or an
-   argument list. The runner takes one job and exits, and the container is deleted with everything the job left.
+   mounts, no host network namespace, 2 GB of `/dev/shm`). The registration goes to the container's stdin, never to a
+   disk or an argument list. The Listener removes it from its own environment. `run.sh` and `run-helper.sh` keep it,
+   where the job's user could read it, but it is good for this one job alone. The runner takes one job and exits, and
+   the container is deleted with everything the job left. A container left behind (a power loss, an OOM kill) is
+   replaced by the next (`--replace`), so it cannot wedge the slot.
 3. It does it again for the next job.
 
 The image (`.github/runner/image/Containerfile`) is `ubuntu:24.04`, pinned by digest, with what the hosted image
@@ -369,17 +388,34 @@ preinstalls that the jobs use (CMake 3.31.6, Ninja 1.13.2, Python 3.12, `g++-14`
 apt.llvm.org, and the GCC job installs noble's `g++-14`, as on a hosted runner. So the required checks' compilers are
 the packages the hosted lanes install. The workspace is `/home/runner/work`, the hosted path, so a tree built on one
 kind of runner tests on the other. What differs: git 2.43 (noble's) for the hosted image's 2.56, the kernel, and the
-CPU.
+CPU. The CPU matters most. The desktop is a Zen 5 with AVX-512, and the engine picks its code by CPUID: the shared
+bulk kernels' tiers, and the compiler's target features. So on our runners, a trusted pull request's required checks
+run the AVX-512 paths, where hosted runners (mostly without AVX-512) ran the AVX2 ones. Master's pushes still test on
+hosted runners, so a broken AVX2 path is caught after the merge, not before. Closing that gap needs a test-only cap on
+the engine's CPU probe, which our runners would set to the hosted baseline. The engine has no such cap yet.
 
-Each machine's `isoline-runner.slice` bounds all of its slots together: CPUs (the desktop's leave threads 6 and 22
-free), `CPUWeight=20` and `IOWeight=20` below the owner's work, a memory cap without swap. Each slot gets 16 GB, the
-hosted runner's. `CMAKE_BUILD_PARALLEL_LEVEL` is 12.
+The runner, `actions/runner` 2.339.0, is pinned in the image. When GitHub's minimum runner version passes it, each job
+first updates the runner, or is no longer assigned. So bump `RUNNER_VERSION` and its SHA-256 with each runner
+release, then rerun `install.sh`.
+
+Each machine's `isoline-runner.slice` bounds all of its slots together. Its row in `install.sh` holds the CPUs (the
+desktop's leave threads 6 and 22 free, on every run of the script, not only when an argument says so), `CPUWeight=20`
+and `IOWeight=20` below the owner's work, and each slot's memory, with no swap: 12 GB on the desktop, 14 GB on the
+laptop. The slice's cap is the slots' sum, so no slot takes another's memory. The CI cache has a slice of its own,
+`isoline-cache.slice`. `CMAKE_BUILD_PARALLEL_LEVEL` is 10. The image builds on the slice's CPUs too.
+
+Tests run eight at a time. Those that measure time are kept out of that: the timing suite is `RUN_SERIAL`, and the
+`perf` label, which asserts wall-clock latency, runs in no preset.
 
 **The compile cache.** On our runners the `pace` action neither restores nor saves a store. It compiles through one
 persistent `pace-kv` 0.8.0 on the desktop (`isoline-ci-cache.service`, port 6675, 40 GB), whose address the runner's
 environment gives (`ISOLINE_PACE_CACHE`). It is the release the workflow pins: the developers' Pace fleet runs a newer
 build, whose value generation the pinned `pace-cc` cannot read or write. Every job of ours shares the cache, and every
 run leaves it warmer. Keys hold the compiler's fingerprint, so the container's toolchain never answers for another.
+A client that can write it can store objects under keys a trusted run later hits, so only this machine and the LAN
+may reach it: `install-cache.sh` adds firewalld rich rules that accept port 6675 from `CACHE_ALLOW` (the LAN) and
+reject it from anywhere else, a VPN interface included. pace-kv's password (`--requirepass`) is not used. pace-cc
+would take it from the job's environment, and podman's command line shows a job's environment to the host's users.
 
 **The Mac** (`self-hosted, macos, arm64, isoline`, one slot on the M1 Max) runs the same ephemeral, trust-checked
 runner without a container. A root LaunchDaemon gives each job a wiped home and a fresh runner tree, as the
@@ -394,12 +430,16 @@ the hosted ones check. Before any macOS row moves to it:
 **Adding a machine** (Linux x86-64, systemd, podman). As root, from `.github/runner/host`:
 
 ```
-gh auth token | sudo MACHINE=<name> ALLOWED_CPUS=<cpus or empty> SLICE_MEMORY_HIGH=30G SLICE_MEMORY_MAX=32G \
-  PACE_CACHE=darkleon.lan:6675 RUNNERS=2 ./install.sh
+sudo MACHINE=<a row of install.sh> ./install.sh < <the credential's file>
 ```
 
-The credential on stdin needs Administration: read & write on this repository. It is stored as
-`/etc/isoline-runner/github-auth`, `root:root 0600`, and never printed; an empty stdin keeps the stored one.
+The credential is a fine-grained personal access token for this repository alone, with Administration: read & write
+and no other permission. Never use `gh auth token`: that is the CLI's OAuth token, for every repository its account
+can reach. The script stores the token as `/etc/isoline-runner/github-auth`, `root:root 0600`, and never prints it.
+An empty stdin keeps the stored one.
+
 `install.sh` creates the user, builds the image as that user, writes `/etc/isoline-runner/config` and the units, and
-starts the slots. `gh api repos/contour-terminal/isoline/actions/runners` shows them online. Running it again
-updates a machine, and restarts its slots. `install-cache.sh` sets up the cache, on one machine of the network.
+starts the slots. A new machine needs a row first. `gh api repos/contour-terminal/isoline/actions/runners` shows the
+slots online. Running the script again updates a machine without restarting a slot that may be running a job: each
+slot reads the config and runs the image anew for every job. `install-cache.sh` sets up the cache, on one machine of
+the network.
