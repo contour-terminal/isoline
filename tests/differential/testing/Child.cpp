@@ -6,7 +6,9 @@
 // - "sleep": it sleeps a minute, blocked: for the runner to kill it at its wall-clock backstop;
 // - "spin": it keeps a CPU busy for a minute: for the runner to kill it on its CPU time;
 // - "nap": it sleeps NapTime and exits with status 0: a child that runs past its CPU budget's length in wall
-//   time while using almost no CPU, as a starved one does.
+//   time while using almost no CPU, as a starved one does;
+// - "work": it uses WorkTime of CPU time and exits with status 0: a child that a test starves of the CPU, for
+//   it to run past its CPU budget's length in wall time while staying within the budget.
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -14,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <ctime>
 #include <print>
 #include <span>
 #include <string_view>
@@ -25,6 +28,9 @@ namespace
 {
 /// How long "nap" sleeps: past the tests' CPU budgets, within their wall-clock backstops.
 constexpr auto NapTime = std::chrono::milliseconds { 600 };
+
+/// How much CPU time "work" uses: half the tests' CPU budget.
+constexpr auto WorkTime = std::chrono::milliseconds { 100 };
 
 void sleepAMinute()
 {
@@ -45,6 +51,17 @@ void nap()
     std::this_thread::sleep_for(NapTime);
 }
 
+void work()
+{
+    // std::clock() is this process's CPU time (on POSIX; Windows' counts wall time, which only lengthens
+    // the work).
+    auto const start = std::clock();
+    auto const ticks = static_cast<std::clock_t>(WorkTime.count() * CLOCKS_PER_SEC / 1000);
+    while (std::clock() - start < ticks)
+    {
+    }
+}
+
 /// What the child does for a named first argument.
 struct Mode
 {
@@ -56,6 +73,7 @@ constexpr auto Modes = std::to_array<Mode>({
     { .name = "sleep", .run = &sleepAMinute },
     { .name = "spin", .run = &spinAMinute },
     { .name = "nap", .run = &nap },
+    { .name = "work", .run = &work },
 });
 } // namespace
 

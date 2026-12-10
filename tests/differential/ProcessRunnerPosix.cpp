@@ -180,6 +180,7 @@ namespace
                                                                   std::filesystem::path const& program)
     {
         auto pause = std::chrono::duration_cast<std::chrono::microseconds>(FirstWait);
+        auto childJudge = ChildJudge { rule };
         while (true)
         {
             auto status = 0;
@@ -190,20 +191,21 @@ namespace
                 return std::unexpected { ProcessError {
                     .kind = ProcessErrorKind::Output,
                     .detail = std::format("cannot wait for {}: {}", program.string(), systemError(errno)) } };
-            auto const verdict =
-                judge(rule,
-                      clocks.cpu.cpuTimeOf(ChildProcess { .native = child }),
-                      std::chrono::duration_cast<std::chrono::nanoseconds>(clocks.wall.now() - started));
+            auto const verdict = childJudge.look(
+                clocks.cpu.cpuTimeOf(ChildProcess { .native = child }),
+                std::chrono::duration_cast<std::chrono::nanoseconds>(clocks.wall.now() - started));
             if (verdict != KillVerdict::KeepRunning)
             {
+                // A child that ended since the poll above is reported by its status, not as killed.
+                if (::waitpid(child, &status, WNOHANG) == child)
+                    return status;
                 ::kill(child, SIGKILL);
                 while (::waitpid(child, &status, 0) < 0 && errno == EINTR)
                 {
                 }
-                return std::unexpected { ProcessError {
-                    .kind = ProcessErrorKind::TimedOut,
-                    .detail =
-                        std::format("{} {} and was killed", program.string(), killReasonOf(verdict)) } };
+                return std::unexpected { ProcessError { .kind = ProcessErrorKind::TimedOut,
+                                                        .detail =
+                                                            killDetail(program, verdict, childJudge) } };
             }
             std::this_thread::sleep_for(pause);
             pause = std::min(pause * 2, std::chrono::duration_cast<std::chrono::microseconds>(LongestWait));
@@ -294,7 +296,7 @@ std::expected<ProcessResult, ProcessError> ProcessRunner::run(std::filesystem::p
     while (received < 0 && errno == EINTR);
 
     auto const status = waitUntilEnded(child,
-                                       killRuleFor(timeout),
+                                       killRuleFor(timeout, _killPolicy),
                                        ProcessClocks { .cpu = *_cpuClock, .wall = *_wallClock },
                                        started,
                                        program);

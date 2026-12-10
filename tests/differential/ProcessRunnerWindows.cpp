@@ -177,19 +177,21 @@ namespace
         auto const processHandle = Handle { process.hProcess };
         auto const threadHandle = Handle { process.hThread };
         auto const child = ChildProcess { .native = std::bit_cast<std::intptr_t>(processHandle.get()) };
+        auto childJudge = ChildJudge { rule };
         while (WaitForSingleObject(processHandle.get(), LookEvery) == WAIT_TIMEOUT)
         {
-            auto const verdict =
-                judge(rule,
-                      clocks.cpu.cpuTimeOf(child),
-                      std::chrono::duration_cast<std::chrono::nanoseconds>(clocks.wall.now() - started));
+            auto const verdict = childJudge.look(
+                clocks.cpu.cpuTimeOf(child),
+                std::chrono::duration_cast<std::chrono::nanoseconds>(clocks.wall.now() - started));
             if (verdict == KillVerdict::KeepRunning)
                 continue;
+            // A process that ended since the wait above is reported by its exit status, not as killed.
+            if (WaitForSingleObject(processHandle.get(), 0) == WAIT_OBJECT_0)
+                break;
             TerminateProcess(processHandle.get(), KilledStatus);
             WaitForSingleObject(processHandle.get(), INFINITE);
-            return std::unexpected { ProcessError {
-                .kind = ProcessErrorKind::TimedOut,
-                .detail = std::format("{} {} and was killed", program.string(), killReasonOf(verdict)) } };
+            return std::unexpected { ProcessError { .kind = ProcessErrorKind::TimedOut,
+                                                    .detail = killDetail(program, verdict, childJudge) } };
         }
         auto exitCode = DWORD { 0 };
         GetExitCodeProcess(processHandle.get(), &exitCode);
@@ -232,7 +234,7 @@ std::expected<ProcessResult, ProcessError> ProcessRunner::run(std::filesystem::p
         {
             if (auto const ran = runToItsEnd(program,
                                              arguments,
-                                             killRuleFor(timeout),
+                                             killRuleFor(timeout, _killPolicy),
                                              ProcessClocks { .cpu = *_cpuClock, .wall = *_wallClock },
                                              started,
                                              input,

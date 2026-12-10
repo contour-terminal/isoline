@@ -5,12 +5,25 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+
+#ifdef __linux__
+    #include <cerrno>
+    #include <cstddef>
+    #include <expected>
+    #include <thread>
+
+    #include <sched.h>
+    #include <unistd.h>
+#endif
 
 #include "ProcessRunner.hpp"
 
@@ -76,6 +89,48 @@ class UnknownCpuTime final: public IChildCpuClock
     }
 };
 
+/// A child's CPU time where the system reports it once and never again: a read that fails after one that
+/// worked, as an open() failing with EMFILE in a busy fuzzer would.
+class ReadsOnce final: public IChildCpuClock
+{
+  public:
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> cpuTimeOf(
+        ChildProcess /*child*/) const noexcept override
+    {
+        if (_reads.fetch_add(1) == 0)
+            return std::chrono::nanoseconds { 0 };
+        return std::nullopt;
+    }
+
+  private:
+    mutable std::atomic<int> _reads = 0;
+};
+
+/// A child's CPU time where it uses none: blocked.
+class NoCpuTime final: public IChildCpuClock
+{
+  public:
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> cpuTimeOf(
+        ChildProcess /*child*/) const noexcept override
+    {
+        return std::chrono::nanoseconds { 0 };
+    }
+};
+
+/// A wall clock that moves a second on at each read: a runner's look at it is a second of wall time, so that
+/// the wall time it kills a child at is the backstop it applied, to the second, and not a sleep's.
+class SecondPerRead final: public core::IClock
+{
+  public:
+    [[nodiscard]] core::SteadyTimePoint now() const noexcept override
+    {
+        return core::SteadyTimePoint {} + std::chrono::seconds { _reads.fetch_add(1) };
+    }
+
+  private:
+    mutable std::atomic<int64_t> _reads = 0;
+};
+
 /// One row of the kill rule's table test.
 struct JudgedCase
 {
@@ -89,7 +144,7 @@ struct JudgedCase
 TEST_CASE("ProcessRunner.judgesByCpuTimeWithAWallClockBackstop")
 {
     using namespace std::chrono_literals;
-    auto const rule = killRuleFor(Budget);
+    auto const rule = killRuleFor(Budget, KillPolicy {});
     CHECK(rule.cpuBudget == Budget);
     CHECK(rule.wallBackstop == Budget * WallBackstopFactor);
     auto const cases = std::to_array<JudgedCase>({
@@ -101,6 +156,9 @@ TEST_CASE("ProcessRunner.judgesByCpuTimeWithAWallClockBackstop")
         { .cpu = 10ms, .wall = 2'000ms, .expected = KillVerdict::WallBackstopPassed },
         // Both: the CPU rule names it.
         { .cpu = 250ms, .wall = 2'500ms, .expected = KillVerdict::CpuBudgetSpent },
+        // Busy on several threads, its CPU time outruns the wall time: never killed before the old rule did.
+        { .cpu = 400ms, .wall = 100ms, .expected = KillVerdict::KeepRunning },
+        { .cpu = 400ms, .wall = 200ms, .expected = KillVerdict::CpuBudgetSpent },
         // Unknown CPU time: judged by wall time against the budget, as every child was before.
         { .cpu = std::nullopt, .wall = 199ms, .expected = KillVerdict::KeepRunning },
         { .cpu = std::nullopt, .wall = 200ms, .expected = KillVerdict::DeadlinePassed },
@@ -116,6 +174,89 @@ TEST_CASE("ProcessRunner.judgesByCpuTimeWithAWallClockBackstop")
         CHECK(row.reason.empty() == (row.verdict == KillVerdict::KeepRunning));
 }
 
+TEST_CASE("ProcessRunner.boundsTheBackstopByItsPolicy")
+{
+    using namespace std::chrono_literals;
+    // The factor alone, the policy's bound below it, and a bound above it, which changes nothing.
+    CHECK(killRuleFor(Budget, KillPolicy {}).wallBackstop == 2s);
+    CHECK(killRuleFor(Budget, KillPolicy { .maxWallBackstop = 1s }).wallBackstop == 1s);
+    CHECK(killRuleFor(Budget, KillPolicy { .maxWallBackstop = 5s }).wallBackstop == 2s);
+    CHECK(killRuleFor(Budget, KillPolicy { .maxWallBackstop = 1s }).cpuBudget == Budget);
+}
+
+TEST_CASE("ProcessRunner.judgesByTheLastCpuReadingThatSucceeded")
+{
+    using namespace std::chrono_literals;
+    struct Look
+    {
+        std::optional<std::chrono::nanoseconds> cpu; ///< This look's reading; nullopt where it failed.
+        std::chrono::nanoseconds wall;               ///< The wall time at it.
+        KillVerdict expected;                        ///< What the judge says.
+    };
+    auto const runs = std::to_array<std::vector<Look>>({
+        // One failed read past the budget in wall time: judged by the reading before, not killed at the
+        // deadline; the backstop still ends it.
+        { { .cpu = 50ms, .wall = 100ms, .expected = KillVerdict::KeepRunning },
+          { .cpu = std::nullopt, .wall = 300ms, .expected = KillVerdict::KeepRunning },
+          { .cpu = std::nullopt, .wall = 1'999ms, .expected = KillVerdict::KeepRunning },
+          { .cpu = std::nullopt, .wall = 2'000ms, .expected = KillVerdict::WallBackstopPassed } },
+        // A reading after the failed ones replaces the one before them.
+        { { .cpu = 50ms, .wall = 100ms, .expected = KillVerdict::KeepRunning },
+          { .cpu = std::nullopt, .wall = 300ms, .expected = KillVerdict::KeepRunning },
+          { .cpu = 250ms, .wall = 350ms, .expected = KillVerdict::CpuBudgetSpent } },
+        // Never read: the wall-clock rule against the budget.
+        { { .cpu = std::nullopt, .wall = 199ms, .expected = KillVerdict::KeepRunning },
+          { .cpu = std::nullopt, .wall = 200ms, .expected = KillVerdict::DeadlinePassed } },
+    });
+    for (auto const& run: runs)
+    {
+        auto judged = ChildJudge { killRuleFor(Budget, KillPolicy {}) };
+        for (auto const& look: run)
+        {
+            INFO("cpu " << (look.cpu ? look.cpu->count() : -1) << " ns, wall " << look.wall.count() << " ns");
+            CHECK(judged.look(look.cpu, look.wall) == look.expected);
+            CHECK(judged.lastWall() == look.wall);
+        }
+    }
+    auto judged = ChildJudge { killRuleFor(Budget, KillPolicy {}) };
+    CHECK(judged.look(std::nullopt, 10ms) == KillVerdict::KeepRunning);
+    CHECK_FALSE(judged.lastCpu().has_value());
+    CHECK(judged.look(30ms, 20ms) == KillVerdict::KeepRunning);
+    CHECK(judged.look(std::nullopt, 30ms) == KillVerdict::KeepRunning);
+    CHECK(judged.lastCpu() == 30ms);
+}
+
+TEST_CASE("ProcessRunner.killsABlockedChildAtTheBackstopItApplies")
+{
+    // A blocked child under a one-second timeout, on a wall clock that moves a second per look: the runner
+    // kills it at the wall time of its backstop, which its detail reports.
+    struct Applied
+    {
+        KillPolicy policy;     ///< The runner's policy.
+        std::string_view wall; ///< The wall time it kills the child at.
+    };
+    using namespace std::chrono_literals;
+    auto const cases = std::to_array<Applied>({
+        { .policy = KillPolicy {}, .wall = "(0ms of CPU in 10000ms of wall time)" },
+        { .policy = KillPolicy { .maxWallBackstop = 3s }, .wall = "(0ms of CPU in 3000ms of wall time)" },
+        { .policy = KillPolicy { .maxWallBackstop = 60s }, .wall = "(0ms of CPU in 10000ms of wall time)" },
+    });
+    auto const program = child();
+    for (auto const& applied: cases)
+    {
+        auto const wall = SecondPerRead {};
+        auto const cpu = NoCpuTime {};
+        auto runner = ProcessRunner { scratch(), ProcessClocks { .cpu = cpu, .wall = wall }, applied.policy };
+        auto const result = runner.run(program, std::vector<std::string> { "sleep" }, 1s);
+        REQUIRE_FALSE(result.has_value());
+        INFO(result.error().detail);
+        CHECK(result.error().kind == ProcessErrorKind::TimedOut);
+        CHECK(result.error().detail.contains(killReasonOf(KillVerdict::WallBackstopPassed)));
+        CHECK(result.error().detail.contains(applied.wall));
+        CHECK(std::filesystem::is_empty(scratch()));
+    }
+}
+
 TEST_CASE("ProcessRunner.letsAStarvedChildRunPastItsBudgetInWallTime")
 {
     // A nap of 600 ms against a 200 ms budget, which the wall-clock deadline ended at 200 ms. Starved, the
@@ -123,11 +264,84 @@ TEST_CASE("ProcessRunner.letsAStarvedChildRunPastItsBudgetInWallTime")
     auto const program = child();
     auto const wall = core::SteadyClock {};
     auto const cpu = ShareOfWallTime { wall, 20 };
-    auto runner = ProcessRunner { scratch(), ProcessClocks { .cpu = cpu, .wall = wall } };
+    auto runner = ProcessRunner { scratch(), ProcessClocks { .cpu = cpu, .wall = wall }, KillPolicy {} };
     auto const result = runner.run(program, std::vector<std::string> { "nap" }, Budget);
     REQUIRE(result.has_value());
     CHECK(result->exitCode == 0);
     CHECK(std::filesystem::is_empty(scratch()));
+}
+
+TEST_CASE("ProcessRunner.keepsTheLastCpuReadingWhenAReadFails")
+{
+    // One reading of no CPU time, then none: the child is judged by that reading, not by the wall time
+    // against its budget, and its nap of 600 ms ends well within the backstop.
+    auto const program = child();
+    auto const wall = core::SteadyClock {};
+    auto const cpu = ReadsOnce {};
+    auto runner = ProcessRunner { scratch(), ProcessClocks { .cpu = cpu, .wall = wall }, KillPolicy {} };
+    auto const result = runner.run(program, std::vector<std::string> { "nap" }, Budget);
+    REQUIRE(result.has_value());
+    CHECK(result->exitCode == 0);
+    CHECK(std::filesystem::is_empty(scratch()));
+}
+
+TEST_CASE("ProcessRunner.letsARealStarvedChildFinish")
+{
+#ifdef __linux__
+    // The system's clocks and a child that really is starved: a thread of this test, pinned to one CPU with a
+    // busy thread beside it and its nice value raised by five, runs the child, which inherits both and so
+    // gets about a quarter of that CPU. Its 100 ms of work takes some 400 ms of wall time against a 200 ms
+    // budget: the wall-clock deadline killed it; its CPU time spares it.
+    auto const program = child();
+    struct Outcome
+    {
+        std::expected<ProcessResult, ProcessError> result;
+        std::chrono::steady_clock::duration took;
+    };
+    // Empty where the thread could not be pinned, or its priority lowered.
+    auto outcome = std::optional<Outcome> {};
+    std::thread { [&] {
+        // sched_setaffinity() and nice() of a thread on Linux are the thread's own, and its children's.
+        auto const cpu = ::sched_getcpu();
+        auto mask = cpu_set_t {};
+        CPU_ZERO(&mask);
+        if (cpu >= 0)
+            CPU_SET(static_cast<std::size_t>(cpu), &mask);
+        if (cpu < 0 || ::sched_setaffinity(0, sizeof(mask), &mask) != 0)
+            return;
+        // Made before the nice value is raised, the busy thread keeps this one's priority, and its CPU.
+        auto stop = std::atomic_flag {};
+        auto busy = std::thread { [&stop] {
+            auto volatile turns = uint64_t { 0 };
+            while (!stop.test(std::memory_order_relaxed))
+                turns = turns + 1;
+        } };
+        errno = 0;
+        if (::nice(5) != -1 || errno == 0)
+        {
+            auto runner = ProcessRunner { scratch() };
+            auto const started = std::chrono::steady_clock::now();
+            auto result = runner.run(program, std::vector<std::string> { "work" }, Budget);
+            outcome.emplace(
+                Outcome { .result = std::move(result), .took = std::chrono::steady_clock::now() - started });
+        }
+        stop.test_and_set(std::memory_order_relaxed);
+        busy.join();
+    } }.join();
+    if (!outcome)
+        SKIP("this thread cannot be pinned to one CPU, or its priority lowered");
+    INFO("took " << std::chrono::duration_cast<std::chrono::milliseconds>(outcome->took).count() << " ms");
+    // Not starved after all (a scheduler that ignores nice, a machine idle enough): nothing is shown. A child
+    // the runner killed took its budget's length of wall time at least, and is not skipped.
+    if (outcome->took <= Budget)
+        SKIP("the child was not starved: it took no longer than its budget");
+    INFO((outcome->result.has_value() ? std::string {} : outcome->result.error().detail));
+    REQUIRE(outcome->result.has_value());
+    CHECK(outcome->result->exitCode == 0);
+    CHECK(std::filesystem::is_empty(scratch()));
+#else
+    SKIP("starving a child takes pinning it to one CPU, which only Linux's sched_setaffinity() does here");
+#endif
 }
 
 TEST_CASE("ProcessRunner.killsABusyChildOnItsCpuTime")
@@ -135,11 +349,11 @@ TEST_CASE("ProcessRunner.killsABusyChildOnItsCpuTime")
     auto const program = child();
     auto const wall = core::SteadyClock {};
     auto const cpu = ShareOfWallTime { wall, 1 };
-    auto runner = ProcessRunner { scratch(), ProcessClocks { .cpu = cpu, .wall = wall } };
+    auto runner = ProcessRunner { scratch(), ProcessClocks { .cpu = cpu, .wall = wall }, KillPolicy {} };
     auto const result = runner.run(program, std::vector<std::string> { "sleep" }, Budget);
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error().kind == ProcessErrorKind::TimedOut);
-    CHECK(result.error().detail.contains("CPU time"));
+    CHECK(result.error().detail.contains(killReasonOf(KillVerdict::CpuBudgetSpent)));
     CHECK(std::filesystem::is_empty(scratch()));
 }
 
@@ -148,7 +362,7 @@ TEST_CASE("ProcessRunner.judgesByWallTimeWhereTheCpuTimeIsUnknown")
     auto const program = child();
     auto const wall = core::SteadyClock {};
     auto const cpu = UnknownCpuTime {};
-    auto runner = ProcessRunner { scratch(), ProcessClocks { .cpu = cpu, .wall = wall } };
+    auto runner = ProcessRunner { scratch(), ProcessClocks { .cpu = cpu, .wall = wall }, KillPolicy {} };
     auto const result = runner.run(program, std::vector<std::string> { "nap" }, Budget);
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error().kind == ProcessErrorKind::TimedOut);
@@ -166,6 +380,10 @@ TEST_CASE("ProcessRunner.killsASpinningChild")
     auto const took = std::chrono::steady_clock::now() - started;
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error().kind == ProcessErrorKind::TimedOut);
+    // Where the system reports a process's CPU time, the child's must be read too: a reader that fails for a
+    // child would end it at its deadline instead, and pass the check above.
+    if (systemChildCpuClock().cpuTimeOf(thisProcess()))
+        CHECK(result.error().detail.contains(killReasonOf(KillVerdict::CpuBudgetSpent)));
     CHECK(took < std::chrono::seconds { 30 });
     CHECK(std::filesystem::is_empty(scratch()));
 }
@@ -236,7 +454,7 @@ TEST_CASE("ProcessRunner.reportsAProgramThatAborts")
     CHECK(std::filesystem::is_empty(scratch()));
 }
 
-TEST_CASE("ProcessRunner.killsAProgramPastItsDeadline")
+TEST_CASE("ProcessRunner.killsABlockedProgramAtItsBackstop")
 {
     // The child sleeps a minute, blocked, using no CPU: the runner ends it at its wall-clock backstop, ten
     // budgets of a tenth of a second, long before.

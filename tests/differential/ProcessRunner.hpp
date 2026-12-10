@@ -29,9 +29,9 @@ struct ProcessResult
 enum class ProcessErrorKind : uint8_t
 {
     NotStarted, ///< It could not be started: no such program, not executable, no file for its output.
-    TimedOut, ///< It used its CPU budget, or was blocked past its wall-clock backstop: the runner killed it.
-    Killed,   ///< It ended abnormally: a signal (POSIX), an NTSTATUS error status (Windows).
-    Output,   ///< It ended, but its output could not be read back.
+    TimedOut,   ///< It used its CPU budget, or reached its wall-clock backstop: the runner killed it.
+    Killed,     ///< It ended abnormally: a signal (POSIX), an NTSTATUS error status (Windows).
+    Output,     ///< It ended, but its output could not be read back.
 };
 
 /// Why a process gave no result, and what the system said.
@@ -74,12 +74,14 @@ class IChildCpuClock
 /// What the runner does with a child that is still running, after each look at its clocks.
 enum class KillVerdict : uint8_t
 {
-    KeepRunning,        ///< Within its CPU budget and its wall-clock backstop.
-    CpuBudgetSpent,     ///< It used its CPU budget: hung while running, it is killed.
-    WallBackstopPassed, ///< Within its CPU budget, but past the backstop: blocked rather than starved.
-    DeadlinePassed, ///< Its CPU time is unknown here, and its wall time reached the budget: the rule before.
+    KeepRunning,    ///< Within its CPU budget (or within the budget's length of wall time), and its backstop.
+    CpuBudgetSpent, ///< It used its CPU budget, and ran at least the budget's length of wall time.
+    /// It reached its wall-clock backstop before the CPU rule ended it: blocked, or starved to less than
+    /// cpuBudget / wallBackstop of a CPU (a tenth, by WallBackstopFactor alone). The runner cannot tell
+    /// which.
+    WallBackstopPassed,
+    DeadlinePassed, ///< Its CPU time was never known, and its wall time reached the budget: the rule before.
 };
-
 /// One row of KillTable.
 struct KillRow
 {
@@ -91,7 +93,7 @@ struct KillRow
 inline constexpr auto KillTable = std::to_array<KillRow>({
     { .verdict = KillVerdict::KeepRunning, .reason = "" },
     { .verdict = KillVerdict::CpuBudgetSpent, .reason = "used up its CPU time" },
-    { .verdict = KillVerdict::WallBackstopPassed, .reason = "was blocked past its wall-clock backstop" },
+    { .verdict = KillVerdict::WallBackstopPassed, .reason = "reached its wall-clock backstop" },
     { .verdict = KillVerdict::DeadlinePassed, .reason = "ran past its deadline" },
 });
 
@@ -106,7 +108,7 @@ static_assert(
     "KillTable must hold one row per KillVerdict, at the index of its enumerator");
 
 /// How many CPU budgets of wall time a child may take while it uses less than its budget of CPU: room for a
-/// starved child to finish, a bound on a blocked one.
+/// starved child to finish, a bound on a blocked one. A KillPolicy may bound it lower.
 inline constexpr auto WallBackstopFactor = 10;
 
 /// When the runner ends a child (isoline#113): on its own CPU time, as the threads fuzzer's in-process guard
@@ -118,16 +120,37 @@ struct KillRule
     std::chrono::nanoseconds wallBackstop; ///< The wall time it may take regardless.
 };
 
-/// @param timeout A run's timeout.
-/// @return The rule a run of @p timeout ends its child by.
-[[nodiscard]] constexpr KillRule killRuleFor(std::chrono::milliseconds timeout) noexcept
+/// What a runner bounds every run's wall time by, whatever the run's timeout: given to its constructor. A
+/// caller whose own watchdog runs on wall time (libFuzzer's -timeout) keeps a blocked child's backstop below
+/// it here.
+struct KillPolicy
 {
-    return KillRule { .cpuBudget = timeout, .wallBackstop = timeout * WallBackstopFactor };
+    /// The longest wall-clock backstop a run gets: a run's is the lesser of this and WallBackstopFactor times
+    /// its timeout. nullopt bounds it by the factor alone.
+    std::optional<std::chrono::milliseconds> maxWallBackstop = std::nullopt;
+};
+
+/// @param timeout A run's timeout.
+/// @param policy The runner's bound on the backstop.
+/// @return The rule a run of @p timeout ends its child by: a CPU budget of @p timeout, and a backstop of
+///         WallBackstopFactor times @p timeout or the policy's maxWallBackstop, whichever is less.
+[[nodiscard]] constexpr KillRule killRuleFor(std::chrono::milliseconds timeout,
+                                             KillPolicy const& policy) noexcept
+{
+    // No std::min here: ProcessRunnerWindows.cpp includes this header after <windows.h>, whose min macro
+    // would take its place.
+    auto const scaled = std::chrono::nanoseconds { timeout * WallBackstopFactor };
+    auto const backstop = policy.maxWallBackstop && *policy.maxWallBackstop < scaled
+                              ? std::chrono::nanoseconds { *policy.maxWallBackstop }
+                              : scaled;
+    return KillRule { .cpuBudget = timeout, .wallBackstop = backstop };
 }
 
-/// Judges a running child.
+/// Judges a running child. Its CPU time alone never ends it earlier than the old wall-clock rule did: a child
+/// busy on several threads spends its budget of CPU in a fraction of the budget's wall time, and runs on to
+/// the budget's length of wall time before it is killed for it.
 /// @param rule The run's rule.
-/// @param cpuUsed The child's CPU time so far, or nullopt where the system does not report it.
+/// @param cpuUsed The child's CPU time so far, or nullopt where the system never reported it.
 /// @param wallElapsed The wall time since it started.
 /// @return What to do with it.
 [[nodiscard]] constexpr KillVerdict judge(KillRule const& rule,
@@ -135,13 +158,51 @@ struct KillRule
                                           std::chrono::nanoseconds wallElapsed) noexcept
 {
     if (!cpuUsed)
-        return wallElapsed >= rule.cpuBudget ? KillVerdict::DeadlinePassed : KillVerdict::KeepRunning;
-    if (*cpuUsed >= rule.cpuBudget)
+        return wallElapsed >= rule.cpuBudget || wallElapsed >= rule.wallBackstop ? KillVerdict::DeadlinePassed
+                                                                                 : KillVerdict::KeepRunning;
+    if (*cpuUsed >= rule.cpuBudget && wallElapsed >= rule.cpuBudget)
         return KillVerdict::CpuBudgetSpent;
     if (wallElapsed >= rule.wallBackstop)
         return KillVerdict::WallBackstopPassed;
     return KillVerdict::KeepRunning;
 }
+
+/// Judges one child across the runner's looks at it, remembering its last CPU reading: a read that fails
+/// once (an open() failing with EMFILE, a process the system briefly cannot inspect) leaves the child judged
+/// by the reading before it, and only a child whose CPU time was never read is judged by wall time alone.
+class ChildJudge
+{
+  public:
+    /// @param rule The run's rule.
+    explicit constexpr ChildJudge(KillRule const& rule) noexcept: _rule { rule } {}
+
+    /// Takes one look at the child.
+    /// @param cpuRead This look's reading of its CPU time, or nullopt where the read failed.
+    /// @param wallElapsed The wall time since it started.
+    /// @return What to do with it, judged by the last reading that succeeded.
+    [[nodiscard]] constexpr KillVerdict look(std::optional<std::chrono::nanoseconds> cpuRead,
+                                             std::chrono::nanoseconds wallElapsed) noexcept
+    {
+        if (cpuRead)
+            _lastCpu = cpuRead;
+        _lastWall = wallElapsed;
+        return judge(_rule, _lastCpu, wallElapsed);
+    }
+
+    /// @return The last CPU reading that succeeded; nullopt while none has.
+    [[nodiscard]] constexpr std::optional<std::chrono::nanoseconds> lastCpu() const noexcept
+    {
+        return _lastCpu;
+    }
+
+    /// @return The wall time of the last look.
+    [[nodiscard]] constexpr std::chrono::nanoseconds lastWall() const noexcept { return _lastWall; }
+
+  private:
+    KillRule _rule;
+    std::optional<std::chrono::nanoseconds> _lastCpu;
+    std::chrono::nanoseconds _lastWall { 0 };
+};
 
 /// @param verdict A verdict that ends a child.
 /// @return What its ProcessError says of the child.
@@ -149,6 +210,15 @@ struct KillRule
 {
     return KillTable.at(static_cast<std::size_t>(verdict)).reason;
 }
+
+/// What the ProcessError of a child the runner killed says.
+/// @param program The child's program.
+/// @param verdict The verdict that ended it.
+/// @param judged Its judge, at the look that ended it: the CPU and the wall time it was judged by.
+/// @return The detail: why, and on which readings.
+[[nodiscard]] std::string killDetail(std::filesystem::path const& program,
+                                     KillVerdict verdict,
+                                     ChildJudge const& judged);
 
 /// The clocks a runner judges its children by.
 struct ProcessClocks
@@ -165,8 +235,9 @@ class IProcessRunner
     virtual ~IProcessRunner() = default;
 
     /// Runs @p program with @p arguments, its standard input empty, and waits for it to end. A program that
-    /// uses @p timeout of CPU time is killed, and so is one that takes WallBackstopFactor times @p timeout of
-    /// wall time (killRuleFor()): a program starved of the CPU is not killed for the wall time it waits.
+    /// uses @p timeout of CPU time is killed (once it ran @p timeout of wall time too), and so is one that
+    /// takes WallBackstopFactor times @p timeout of wall time, or less where the runner bounds it
+    /// (killRuleFor()): a program starved of the CPU is not killed for the wall time it waits.
     /// @param program The executable.
     /// @param arguments Its arguments, each passed as it is (no shell reads them).
     /// @param timeout The CPU time it may use.
@@ -185,14 +256,21 @@ class ProcessRunner final: public IProcessRunner
 {
   public:
     /// A runner keeping the outputs of the processes it runs in @p scratchDirectory while they run, judging
-    /// them by the system's clocks: systemChildCpuClock() and core::defaultSteadyClock().
+    /// them by the system's clocks (systemChildCpuClock() and core::defaultSteadyClock()), with a backstop of
+    /// WallBackstopFactor times each run's timeout.
     /// @param scratchDirectory An existing directory the runner may create and remove files in.
     explicit ProcessRunner(std::filesystem::path scratchDirectory);
+
+    /// A runner as above, whose backstops @p policy bounds.
+    /// @param scratchDirectory An existing directory the runner may create and remove files in.
+    /// @param policy The bound on every run's wall-clock backstop.
+    ProcessRunner(std::filesystem::path scratchDirectory, KillPolicy policy);
 
     /// A runner as above, judging the processes it runs by @p clocks.
     /// @param scratchDirectory An existing directory the runner may create and remove files in.
     /// @param clocks A child's CPU time and the wall time; both outlive the runner.
-    ProcessRunner(std::filesystem::path scratchDirectory, ProcessClocks clocks);
+    /// @param policy The bound on every run's wall-clock backstop.
+    ProcessRunner(std::filesystem::path scratchDirectory, ProcessClocks clocks, KillPolicy policy);
 
     /// @copydoc IProcessRunner::run
     [[nodiscard]] std::expected<ProcessResult, ProcessError> run(std::filesystem::path const& program,
@@ -203,6 +281,7 @@ class ProcessRunner final: public IProcessRunner
     std::filesystem::path _scratchDirectory;
     IChildCpuClock const* _cpuClock; ///< A child's CPU time.
     core::IClock const* _wallClock;  ///< The wall time since a child started.
+    KillPolicy _killPolicy;          ///< The bound on every run's backstop.
     uint64_t _runs = 0;              ///< The processes run so far, which names each one's output files.
 };
 
