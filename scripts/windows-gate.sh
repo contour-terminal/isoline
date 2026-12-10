@@ -95,7 +95,8 @@ preset=msvc-wine-debug
 build="$tree/out/$preset"
 mkdir -p "$home"
 
-# One run at a time, the whole run: the tree, its build and the cache's server are one.
+# One run at a time, the whole run: the tree, its build and the cache's server are one. The lock is fd 9, which no
+# command of the run inherits (9>&-): the servers it starts, sccache's and wineserver, outlive it and would hold it.
 exec 9>"$home/lock"
 if ! flock -n 9; then
     echo "windows-gate: another gate run holds $home/lock, waiting"
@@ -120,9 +121,9 @@ fi
 # Every heavy step runs at nice 10, pinned when asked.
 run() {
     if [ -n "${ISOLINE_GATE_CPUS:-}" ]; then
-        nice -n 10 taskset -c "$ISOLINE_GATE_CPUS" "$@"
+        nice -n 10 taskset -c "$ISOLINE_GATE_CPUS" "$@" 9>&-
     else
-        nice -n 10 "$@"
+        nice -n 10 "$@" 9>&-
     fi
 }
 
@@ -131,7 +132,7 @@ if [ "${ISOLINE_GATE_CACHE:-on}" != off ] && command -v sccache >/dev/null 2>&1;
     launcher=$(command -v sccache)
     export SCCACHE_DIR="$home/sccache" SCCACHE_SERVER_PORT="${ISOLINE_GATE_SCCACHE_PORT:-4229}"
     export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-30G}" SCCACHE_IDLE_TIMEOUT=3600
-    sccache --zero-stats >/dev/null 2>&1 || true
+    sccache --zero-stats >/dev/null 2>&1 9>&- || true
 elif [ "${ISOLINE_GATE_CACHE:-on}" != off ]; then
     echo "windows-gate: sccache is not installed: building without a compile cache"
 fi
@@ -162,7 +163,7 @@ if ! (cd "$tree" && run cmake --build --preset "$preset" --parallel "$jobs"); th
 fi
 built=$(date +%s)
 if [ -n "$launcher" ]; then
-    sccache --show-stats 2>/dev/null | grep -E "^(Compile requests executed|Cache hits|Cache misses) " | tr -s ' ' |
+    sccache --show-stats 2>/dev/null 9>&- | grep -E "^(Compile requests executed|Cache hits|Cache misses) " | tr -s ' ' |
         sed 's/^/windows-gate: sccache: /'
 fi
 
@@ -172,21 +173,55 @@ if [ "$buildOnly" = 1 ]; then
     exit 0
 fi
 
+# The entries this tree registers that CI's Windows job does not, as an extended regular expression over their names,
+# each with its reason:
+#  - module-exports-*: the export lint needs clang++-22 (cmake/IsolineModules.cmake), which CI's Windows runner has
+#    no such name for, so it never runs there; here it finds the host's and lints the headers with the Windows
+#    build's flags, whose dump outgrows the ceiling measured on Linux (1'613'514'023 bytes of 1'610'612'736,
+#    a95447d60).
+notCi='^module-exports-'
+
+# The entries that fail under wine on master and pass on Windows, where CI's windows group runs them, as an extended
+# regular expression over their names: they run, and are reported, but fail no gate. Measured on a95447d60 (the
+# proof run of 2026-12-10, each failure repeated alone):
+#  - isoline_test.ThreadCpuTime: wine's GetThreadTimes reports no CPU time for a working thread.
+#  - isoline_cli_test: the CLI's user directory under wine is not absolute, a precondition of the key custody
+#    (src/isoline/cache/KeyCustody.cpp).
+#  - cache.tamperedEntryNeverExecutes, cache.concurrentRuns: the CLI then runs without its cache, and warns so.
+knownUnderWine='^(isoline_test\.ThreadCpuTime|isoline_cli_test|cache\.tamperedEntryNeverExecutes|cache\.concurrentRuns)$'
+
 # The quick lane's share, as CI's Windows MSVC x64 shards pick it (.github/actions/ctest-shard), in one shard.
 cd "$tree"
-ctest --preset "$preset" --show-only=json-v1 > "$build/gate-tests.json"
+ctest --preset "$preset" --show-only=json-v1 > "$build/gate-tests.json" 9>&-
 python3 -I scripts/ctest-shards.py shard --tests "$build/gate-tests.json" --times scripts/msvc-x64-test-times.txt \
-    --lane quick --shard 1 --shards 1 > "$build/gate-tests.txt"
+    --lane quick --shard 1 --shards 1 | grep -Ev "$notCi" > "$build/gate-tests.txt"
 test -s "$build/gate-tests.txt"
-status=0
+failedLog="$build/Testing/Temporary/LastTestsFailed.log"
+rm -f "$failedLog"
 run ctest --preset "$preset" --tests-from-file "$build/gate-tests.txt" --output-on-failure --no-tests=error \
-    --parallel "$jobs" --output-junit gate-junit.xml || status=$?
+    --parallel "$jobs" --output-junit gate-junit.xml || true
+# A failure runs once more, alone: a timing test fails under the load of a parallel run under wine and passes alone
+# (isoline_text_linear_time_test in the proof run, a ratio of 2.7 for a bound of 2.0, then a pass).
+if [ -s "$failedLog" ]; then
+    echo "windows-gate: running the $(wc -l < "$failedLog") failed entries once more, one at a time"
+    run ctest --preset "$preset" --rerun-failed --output-on-failure || true
+fi
+failed=$(if [ -s "$failedLog" ]; then cut -d: -f2- "$failedLog" | sort; fi)
+unknown=$(printf '%s\n' "$failed" | grep -Ev "$knownUnderWine" | grep . || true)
+known=$(printf '%s\n' "$failed" | grep -E "$knownUnderWine" || true)
+fixed=$(grep -E "$knownUnderWine" "$build/gate-tests.txt" | while read -r name; do
+    printf '%s\n' "$failed" | grep -qxF "$name" || echo "$name"
+done)
 finished=$(date +%s)
 minutes() { echo "$(( $1 / 60 )) min $(( $1 % 60 )) s"; }
+entries=$(wc -l < "$build/gate-tests.txt")
+failures=$(printf '%s\n' "$failed" | grep -c . || true)
 echo "windows-gate: configure $(minutes $((configured - started))), build $(minutes $((built - configured)))," \
-    "tests $(minutes $((finished - built))), $(wc -l < "$build/gate-tests.txt") entries"
-if [ "$status" -ne 0 ]; then
-    echo "windows-gate: FAILED: a test (the report: $build/gate-junit.xml)" >&2
+    "tests $(minutes $((finished - built))); $((entries - failures)) of $entries entries passed"
+[ -z "$known" ] || echo "windows-gate: failing under wine, as on master (knownUnderWine):" $known
+[ -z "$fixed" ] || echo "windows-gate: passing now, no longer known to fail under wine (remove from knownUnderWine):" $fixed
+if [ -n "$unknown" ]; then
+    echo "windows-gate: FAILED:" $unknown "(the report: $build/gate-junit.xml)" >&2
     exit 1
 fi
 echo "windows-gate: passed"
