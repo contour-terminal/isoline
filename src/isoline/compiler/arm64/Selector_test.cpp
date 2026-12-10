@@ -545,6 +545,9 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::Trap: return { { "Trap" } };
         case EmitterKind::TailCall: return { { "TailCallDirect", "TailCallDispatched" } };
         case EmitterKind::TailCallIndirect: return { { "TailCallDispatched" } };
+        case EmitterKind::CaughtValue: return { { "LdrX" } };
+        case EmitterKind::Throw:
+        case EmitterKind::ThrowReference: return { { "CallStub" }, { "ThrowExit" } };
         default: return { { form } };
     }
 }
@@ -607,7 +610,10 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::Return:
         case EmitterKind::Trap:
         case EmitterKind::TailCall:
-        case EmitterKind::TailCallIndirect: return emitters::special(emitter.kind);
+        case EmitterKind::TailCallIndirect:
+        case EmitterKind::CaughtValue:
+        case EmitterKind::Throw:
+        case EmitterKind::ThrowReference: return emitters::special(emitter.kind);
         case EmitterKind::AtomicReadModifyWrite:
         case EmitterKind::AtomicCompareExchange:
             return emitters::atomic(emitter.kind, static_cast<AtomicInstructions>(emitter.parameter));
@@ -707,6 +713,17 @@ std::vector<Example> frameExamples()
   (func (param i64) (result i64)
     (return_call_indirect (type $wide) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)
       (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (i32.const 0)))))" });
+    // A throw with its payload, caught in its own frame (P5b Decision D15): the pad reads the caught value,
+    // and a throw_ref of a null exnref.
+    result.push_back({ "throw caught", {}, none, R"((module
+  (tag $e (param i32 i64))
+  (func (param i32) (result i32)
+    (block $h (result i32 i64)
+      (try_table (catch $e $h) (throw $e (local.get 0) (i64.const 7)))
+      (unreachable))
+    (drop)
+    (if (i32.eqz (local.get 0)) (then (throw_ref (ref.null exn))))))
+)" });
     result.push_back({ "return_call_ref", {}, none, R"((module
   (type $unary (func (param i64) (result i64)))
   (func (param i64) (param (ref null $unary)) (result i64) (return_call_ref $unary (local.get 0) (local.get 1)))))" });

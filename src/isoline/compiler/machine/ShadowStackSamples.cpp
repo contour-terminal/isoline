@@ -89,7 +89,8 @@ std::expected<std::vector<std::string>, std::string> shadowStackSampleLines()
             continue;
         for (auto const& [suffix, text, code]:
              { std::tuple { std::string_view { "Save" }, row.save, row.saveCode },
-               std::tuple { std::string_view { "Unwind" }, row.unwind, row.unwindCode } })
+               std::tuple { std::string_view { "Unwind" }, row.unwind, row.unwindCode },
+               std::tuple { std::string_view { "Pop" }, row.pop, row.popCode } })
         {
             auto const sequence = fixedWidthSampleLines(std::format("{}{}", row.name, suffix), text, code);
             if (!sequence)

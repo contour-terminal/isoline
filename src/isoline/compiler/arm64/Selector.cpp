@@ -1133,40 +1133,99 @@ namespace
                             .feature = static_cast<Feature>(row.emitter.parameter),
                             .function = _context.codeIndex } };
                     // uncovered-end(no-unlowered-row-on-arm64)
-                    // A call that is a safepoint (P5b Decision D16): one with roots or exception edges lowers
-                    // with exception handling (P5b Tasks 14 and 15); one without lowers as P5's call, its
-                    // site recorded for the stack maps, which adds records and never code.
+                    // A call or throw that is a safepoint (P5b Decisions D15, D16): its site recorded for the
+                    // stack maps, with its roots; one with exception edges clobbers every register, so that
+                    // every value its landing pads read waits in a slot (machine::EdgeKind::Exceptional).
                     auto const safepoint = _function.safepointOf(_function.instruction(index));
-                    if (safepoint && (safepoint->roots.count != 0 || safepoint->edgeCount != 0))
-                        return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedFeature,
-                                                                .feature = Feature::ExceptionHandling,
-                                                                .function = _context.codeIndex } };
+                    _callClobbers = safepoint && safepoint->edgeCount != 0
+                                        ? machine::ClobberScope::Everything
+                                        : machine::ClobberScope::Unpreserved;
                     auto const before = _machine.instructionCount();
                     emitRow(row, index);
+                    _callClobbers = machine::ClobberScope::Unpreserved;
                     if (safepoint)
-                        recordSafepoint(*safepoint, before);
+                        recordSafepoint(index, *safepoint, before);
                 }
             }
             return {};
         }
 
-        /// Records the safepoint @p safepoint of the call just selected, whose machine instructions start at
-        /// @p first: the one call of compiled code among them (CallDirect, CallDispatched) is its site.
-        void recordSafepoint(intermediate::Safepoint const& safepoint, uint32_t first)
+        /// Records the safepoint @p safepoint of instruction @p index, just selected, whose machine
+        /// instructions start at @p first: the one call of compiled code among them (CallDirect,
+        /// CallDispatched) is a call's site, the stub call (CallStub) a throw's; its roots are its exnrefs'
+        /// registers, which the allocator keeps in root cells.
+        void recordSafepoint(uint32_t index, intermediate::Safepoint const& safepoint, uint32_t first)
         {
+            auto const throws = isThrow(_function.instruction(index).operation);
             auto calls = std::views::iota(first, _machine.instructionCount())
-                         | std::views::filter([this](uint32_t instruction) {
+                         | std::views::filter([this, throws](uint32_t instruction) {
                                auto const pseudo = pseudoOf(_machine.instruction(instruction).opcode);
-                               return pseudo == Pseudo::CallDirect || pseudo == Pseudo::CallDispatched;
+                               return throws
+                                          ? pseudo == Pseudo::CallStub
+                                          : pseudo == Pseudo::CallDirect || pseudo == Pseudo::CallDispatched;
                            });
             auto const call = std::ranges::begin(calls);
             Require(call != std::ranges::end(calls));
-            _machine.addSafepoint(machine::MachineSafepoint { .instruction = *call,
-                                                              .kind = SiteKind::Call,
-                                                              .opaqueCount = safepoint.site.opaqueCount,
-                                                              .labelDepth = safepoint.site.labelDepth,
-                                                              .handler = safepoint.site.handler },
-                                  {});
+            auto roots = std::pmr::vector<VirtualRegister> { &_memory };
+            for (auto const root: _function.operands(safepoint.roots))
+                roots.push_back(registerOf(root));
+            _machine.addSafepoint(
+                machine::MachineSafepoint { .instruction = *call,
+                                            .kind = throws ? SiteKind::Throw : SiteKind::Call,
+                                            .opaqueCount = safepoint.site.opaqueCount,
+                                            .labelDepth = safepoint.site.labelDepth,
+                                            .handler = safepoint.site.handler },
+                roots);
+        }
+
+        /// Whether @p operation is a throw: its safepoint is its stub call's.
+        [[nodiscard]] static constexpr bool isThrow(Operation operation) noexcept
+        {
+            return operation == Operation::Throw || operation == Operation::ThrowReference;
+        }
+
+        /// The operands of the instruction at @p index before its safepoint's (P5b Decision D16): a call's
+        /// arguments, a throw's payload; all of them for an instruction that is no safepoint.
+        [[nodiscard]] std::span<ValueId const> ownOperandsOf(uint32_t index) const
+        {
+            auto const& instruction = _function.instruction(index);
+            auto const operands = operandsOf(index);
+            auto const safepoint = _function.safepointOf(instruction);
+            if (!safepoint)
+                return operands;
+            return operands.first(safepoint->roots.begin - instruction.operands.begin);
+        }
+
+        /// The exception edges of the safepoint at @p index, each to its landing pad with the values it
+        /// passes, as setEdges() takes them (machine::EdgeKind::Exceptional); @p arguments keeps the values
+        /// alive until then.
+        void appendExceptionEdges(uint32_t index,
+                                  std::pmr::vector<machine::EdgeTo>& edges,
+                                  std::pmr::vector<std::pmr::vector<VirtualRegister>>& arguments)
+        {
+            for (auto const& target: _function.targets(_function.instruction(index)))
+            {
+                auto& passed = arguments.emplace_back();
+                for (auto const value: _function.operands(target.arguments))
+                    passed.push_back(registerOf(value));
+                // A landing pad is its edge's alone, the unwinder's way in: where the passes left the edge
+                // to a block with other predecessors (a pad that only forwarded, threaded away), a split
+                // block of its own is the pad.
+                auto const destination = blockOf(target.block);
+                auto pad = destination;
+                auto padArguments = std::span<VirtualRegister const> { passed };
+                if (_predecessors[std::to_underlying(target.block)] > 1)
+                {
+                    pad = _machine.createBlock(intermediate::Hotness::Cold);
+                    _machine.setEdges(
+                        pad, std::array { machine::EdgeTo { .target = destination, .arguments = passed } });
+                    std::ignore =
+                        _machine.append(pad, opcodeOf(Mnemonic::B), std::array { labelOf(destination) });
+                    padArguments = {};
+                }
+                edges.push_back(machine::EdgeTo {
+                    .target = pad, .arguments = padArguments, .kind = machine::EdgeKind::Exceptional });
+            }
         }
 
         /// Whether instruction @p index ends what a TrapCountdown named to the trap sites after it: a poll
@@ -1309,15 +1368,19 @@ namespace
         {
             auto const targets = _function.targets(_function.instruction(index));
             auto const leaders = edgeLeadersOf(index, targets);
-            auto const critical = targets.size() > 1;
+            // A block whose call has exception edges has its landing pads for successors too (P5b Decision
+            // D15): its jump's edge is then critical where its target has other predecessors.
+            auto const edgeCall = _function.edgeCall(BlockId { _blockOf[index] });
+            auto const critical = targets.size() > 1 || edgeCall.has_value();
             auto edges = std::pmr::vector<machine::EdgeTo> { &_memory };
             auto labels = std::pmr::vector<machine::BlockId> { &_memory };
             labels.reserve(targets.size());
             // Each edge's arguments, alive until setEdges() has taken them: one per leader.
             auto arguments = std::pmr::vector<std::pmr::vector<VirtualRegister>> { &_memory };
-            arguments.reserve(static_cast<std::size_t>(
-                std::ranges::count_if(std::views::iota(std::size_t { 0 }, leaders.size()),
-                                      [&](std::size_t position) { return leaders[position] == position; })));
+            arguments.reserve(static_cast<std::size_t>(std::ranges::count_if(
+                                  std::views::iota(std::size_t { 0 }, leaders.size()),
+                                  [&](std::size_t position) { return leaders[position] == position; }))
+                              + (edgeCall ? _function.targets(_function.instruction(*edgeCall)).size() : 0));
             auto const here = _writer.block();
             for (auto const [position, target]: core::views::enumerate(targets))
             {
@@ -1347,6 +1410,8 @@ namespace
                     labels.push_back(destination);
                 }
             }
+            if (edgeCall)
+                appendExceptionEdges(*edgeCall, edges, arguments);
             _machine.setEdges(here, edges);
             return labels;
         }
@@ -1453,6 +1518,9 @@ namespace
                 case EmitterKind::Trap:
                 case EmitterKind::TailCall:
                 case EmitterKind::TailCallIndirect:
+                case EmitterKind::CaughtValue:
+                case EmitterKind::Throw:
+                case EmitterKind::ThrowReference:
                 case EmitterKind::Unlowered:
                     // Only a comparison's row folds into a branch or a select (the Into patterns).
                     Require(false);
@@ -1558,7 +1626,7 @@ namespace
         [[nodiscard]] std::pmr::vector<CallValue> callArguments(uint32_t index, std::size_t first)
         {
             auto values = std::pmr::vector<CallValue> { &_memory };
-            for (auto const value: operandsOf(index).subspan(first))
+            for (auto const value: ownOperandsOf(index).subspan(first))
                 values.push_back(CallValue { .reg = registerOf(value), .type = _function.typeOf(value) });
             return values;
         }
@@ -1751,9 +1819,10 @@ namespace
             auto results = std::pmr::vector<VirtualRegister> { &_memory };
             auto inMemory = std::pmr::vector<std::pair<std::size_t, uint32_t>> { &_memory };
             // Every register the convention does not preserve is clobbered, and a result is a definition
-            // fixed to its register, written after the clobber.
+            // fixed to its register, written after the clobber; every register for a call with exception
+            // edges (P5b Decision D15).
             operands[shape.layout.clobber()] =
-                machine::ClobberOperand { .convention = shape.convention.convention };
+                machine::ClobberOperand { .convention = shape.convention.convention, .scope = _callClobbers };
             for (auto const [position, location]: core::views::enumerate(assignment.results.locations))
             {
                 if (auto const* reg = std::get_if<PhysicalRegister>(&location))
@@ -1896,6 +1965,13 @@ namespace
                                      .results = _resultTypes,
                                      .types = TrailingTypes::Yes,
                                      .minimumOutgoing = stubOutgoingBytes(1, _memory) });
+            // Where the module's calls are sites, the host path's call of CallHost is one too: Discarded, a
+            // native frame only, whose Wasm frame the tail call already left (P5b Decision D7).
+            if (_context.siteTables == machine::SiteTables::Present)
+                _machine.addSafepoint(
+                    machine::MachineSafepoint { .instruction = _machine.instructionCount() - 1,
+                                                .kind = SiteKind::Discarded },
+                    {});
         }
 
         /// The store's dispatch view, through the execution state.
@@ -2151,6 +2227,145 @@ namespace
                 refWordToCellOf(emit, reg, _writer.at(cell), _writer.at(cell, sizeof(uint64_t)));
         }
 
+        /// The address of cell @p cell of ExecutionState::hostScratch, whose address @p cells holds, as a
+        /// base and the displacement of the cell's word 0 from it: within every access form's reach of the
+        /// cell's two words (ldrh's 8 KiB the shortest), or from a base of its own past it.
+        [[nodiscard]] std::pair<VirtualRegister, int64_t> scratchCellOf(VirtualRegister cells, uint64_t cell)
+        {
+            constexpr auto CellBytes = uint64_t { sizeof(runtime::RawValue) };
+            constexpr auto Reach = uint64_t { 4096 };
+            auto const offset = cell * CellBytes;
+            if (offset + CellBytes <= Reach)
+                return { cells, static_cast<int64_t>(offset) };
+            auto const constant = _writer.create(RegisterClass::General);
+            _writer.emit(Pseudo::MoveConstant,
+                         { _writer.def(constant),
+                           immediate(static_cast<int64_t>(offset)),
+                           immediate(std::to_underlying(OperandWidth::X64)) });
+            auto const base = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::AddX, { _writer.def(base), _writer.use(cells), _writer.use(constant) });
+            return { base, 0 };
+        }
+
+        /// ExecutionState::hostScratch's address, in a register of its own.
+        [[nodiscard]] VirtualRegister hostScratchCells()
+        {
+            auto const cells = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::LdrX, { _writer.def(cells), stateAt(ExecutionStateField::HostScratch) });
+            return cells;
+        }
+
+        /// The value @p value of @p type moved between a host-scratch cell, at @p base + @p displacement,
+        /// and its register: as the stubs encode values (runtime::encodeValue()), its bits zero-extended in
+        /// word 0 and 0 in word 1; a Ref in both words (refWordFromCellOf(), refWordToCellOf()).
+        void transferCell(VirtualRegister value,
+                          Type type,
+                          VirtualRegister base,
+                          int64_t displacement,
+                          SaveTransfer transfer)
+        {
+            if (type == Type::Ref)
+            {
+                auto const low = _writer.create(RegisterClass::General);
+                auto const high = _writer.create(RegisterClass::General);
+                auto const reg = [&](RefRegister which, machine::OperandRole role) -> MachineOperand {
+                    auto const name = std::array { value, low, high }[std::to_underlying(which)];
+                    return machine::RegisterOperand { .name = _machine.name(name), .role = role };
+                };
+                auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
+                    _writer.emit(mnemonic, operands);
+                };
+                if (transfer == SaveTransfer::Restore)
+                    refWordFromCellOf(
+                        emit, reg, _writer.at(base, displacement), _writer.at(base, displacement + 8));
+                else
+                    refWordToCellOf(
+                        emit, reg, _writer.at(base, displacement), _writer.at(base, displacement + 8));
+                return;
+            }
+            auto const& forms = valueFormOf(type);
+            if (transfer == SaveTransfer::Restore)
+            {
+                _writer.emit(forms.load, { _writer.def(value), _writer.at(base, displacement) });
+                return;
+            }
+            for (auto const word: { int64_t { 0 }, int64_t { 8 } })
+                _writer.emit(
+                    Mnemonic::StrX,
+                    { zeroRegister(machine::OperandRole::Use), _writer.at(base, displacement + word) });
+            _writer.emit(forms.store, { _writer.use(value), _writer.at(base, displacement) });
+        }
+
+        /// caughtValue (P5b Decision D15): a landing pad's caught value, from the host-scratch cell its
+        /// immediate names, where the unwinder wrote it.
+        void emitCaughtValue(uint32_t index)
+        {
+            auto const immediates = immediatesOf(index);
+            auto const cells = hostScratchCells();
+            auto const [base, displacement] = scratchCellOf(cells, immediates[0]);
+            transferCell(
+                resultOf(index), static_cast<Type>(immediates[1]), base, displacement, SaveTransfer::Restore);
+        }
+
+        /// throw or throw_ref (P5b Decision D15), a terminator: a throw's payload to the host scratch, one
+        /// value a cell, where the Throw stub reads it; then the stub (Throw of the tag, or ThrowReference of
+        /// the exnref), its call the safepoint, and Pseudo::ThrowExit on its status. Its exception edges, to
+        /// landing pads of this frame, are its block's only edges.
+        void emitThrow(EmitterKind kind, uint32_t index)
+        {
+            auto const operands = ownOperandsOf(index);
+            auto arguments = std::pmr::vector<CallValue> { &_memory };
+            for (auto const pinned: { ExecutionStateRegister, InstanceContextRegister })
+            {
+                auto const copy = _writer.create(RegisterClass::General);
+                _writer.emit(Mnemonic::OrrX,
+                             { _writer.def(copy),
+                               zeroRegister(machine::OperandRole::Use),
+                               physicalOperand(physical(pinned), machine::OperandRole::Use) });
+                arguments.push_back(CallValue { .reg = copy, .type = Type::Pointer });
+            }
+            auto stub = RuntimeStub::ThrowReference;
+            if (kind == EmitterKind::Throw)
+            {
+                stub = RuntimeStub::Throw;
+                if (!operands.empty())
+                {
+                    auto const cells = hostScratchCells();
+                    for (auto const [cell, value]: core::views::enumerate(operands))
+                    {
+                        auto const [base, displacement] = scratchCellOf(cells, static_cast<uint64_t>(cell));
+                        transferCell(registerOf(value),
+                                     _function.typeOf(value),
+                                     base,
+                                     displacement,
+                                     SaveTransfer::Save);
+                    }
+                }
+                auto const tag = _writer.create(RegisterClass::General);
+                _writer.emit(Pseudo::MoveConstant,
+                             { _writer.def(tag),
+                               immediate(static_cast<int64_t>(immediatesOf(index)[0])),
+                               immediate(std::to_underlying(OperandWidth::X64)) });
+                arguments.push_back(CallValue { .reg = tag, .type = Type::I64 });
+            }
+            else
+                arguments.push_back(CallValue { .reg = registerOf(operands[0]), .type = Type::I64 });
+            auto const lead = std::array { immediate(static_cast<int64_t>(std::to_underlying(stub))) };
+            auto const resultTypes = std::array { Type::I64, Type::I64 };
+            auto const results = emitCall(CallShape { .pseudo = Pseudo::CallStub,
+                                                      .layout = pseudoRows::StubLayout,
+                                                      .convention = pseudoRows::Host,
+                                                      .lead = lead,
+                                                      .arguments = arguments,
+                                                      .results = resultTypes });
+            auto edges = std::pmr::vector<machine::EdgeTo> { &_memory };
+            auto passed = std::pmr::vector<std::pmr::vector<VirtualRegister>> { &_memory };
+            passed.reserve(_function.targets(_function.instruction(index)).size());
+            appendExceptionEdges(index, edges, passed);
+            _machine.setEdges(_writer.block(), edges);
+            _writer.emit(Pseudo::ThrowExit, { _writer.use(results[0]) });
+        }
+
         /// The results of a Return at @p index to the internal result registers and the caller's area, then
         /// Pseudo::Return.
         void emitReturn(uint32_t index)
@@ -2225,6 +2440,9 @@ namespace
         std::optional<uint32_t> _entryCountdownLoad {}; ///< entryCountdownLoad(), which emitEntry() binds.
         uint64_t _handled = 0;                          ///< The work done, every phase's (poll()).
         uint64_t _nextPoll = CancellationInterval;      ///< The work at which poll() next asks.
+        /// The clobbers of the call the row being emitted makes: every register where it is a safepoint with
+        /// exception edges (P5b Decision D15).
+        machine::ClobberScope _callClobbers = machine::ClobberScope::Unpreserved;
     };
 
     void FunctionSelection::emitRow(SelectionRow const& row, uint32_t index)
@@ -2591,6 +2809,9 @@ namespace
                     define(index, results[1]);
             }
                 return;
+            case EmitterKind::CaughtValue: emitCaughtValue(index); return;
+            case EmitterKind::Throw:
+            case EmitterKind::ThrowReference: emitThrow(emitter.kind, index); return;
             case EmitterKind::TrapIf: emitTrapIf(index, Pseudo::TrapIf); return;
             case EmitterKind::TrapIfSubject: emitTrapIf(index, Pseudo::TrapIfSubject); return;
             case EmitterKind::CheckMemory: {

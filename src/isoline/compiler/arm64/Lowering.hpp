@@ -346,8 +346,12 @@ class FunctionLowering final: public IPseudoExpander
         Kind kind = Kind::TrapSubject; ///< Which.
         LocalLabel label {};           ///< Where it starts.
         LocalLabel resume {};          ///< Where it returns to.
-        uint32_t instruction = 0;      ///< The instruction it belongs to.
-        runtime::TrapCode code {};     ///< TrapSubject: its trap.
+        /// HostCall, where the function records exception sites: the offset of the return address of the
+        /// dispatched call's in-line call, its site, which the host path's CallHost records as its exit (P5b
+        /// Decision D15), in the assembler that emitted it.
+        std::optional<uint64_t> site {};
+        uint32_t instruction = 0;  ///< The instruction it belongs to.
+        runtime::TrapCode code {}; ///< TrapSubject: its trap.
         std::optional<machine::PhysicalRegister>
             reg {}; ///< TrapSubject: the subject; PollSlow: the countdown.
         /// TrapSubject: the step countdown it stores first; none when the state holds it.
@@ -359,6 +363,8 @@ class FunctionLowering final: public IPseudoExpander
     {
         Direct,          ///< By branches and fall-through alone.
         JumpTableTarget, ///< By a br_table's br too.
+        /// An exception's landing pad (P5b Decision D15): by the resume sequence's br, from any frame.
+        LandingPad,
     };
 
     /// A trap site: its code, the step countdown its path stores first (none: the state holds it), and
@@ -374,6 +380,20 @@ class FunctionLowering final: public IPseudoExpander
                                         runtime::TrapCode code,
                                         std::optional<machine::PhysicalRegister> countdown);
     [[nodiscard]] LocalLabel pendingExit(IAssembler& assembler);
+    /// The label of the path a stub's status that may be Resume (P5b Decision D15) takes when it is not
+    /// StubSucceeded, in x0: on to the resume sequence for Resume, else to the pending exit.
+    [[nodiscard]] LocalLabel unwoundExit(IAssembler& assembler);
+    /// Whether the function records exception sites, so that its stub calls that may unwind record the exit
+    /// frame and take Resume (P5b Decisions D15, D17): where it has safepoints at all.
+    [[nodiscard]] bool recordsExits() const noexcept { return !_function->safepoints().empty(); }
+    /// Calls stub @p stub, its arguments in x0–x2 already, as one that may unwind (P5b Decisions D15, D17):
+    /// the exit frame recorded first (x29, and the return address at offset @p exit of the assembler, or the
+    /// call's own where none), then the call, whose return address is instruction @p site's site where given.
+    void callUnwindingStub(IAssembler& assembler,
+                           RuntimeStub stub,
+                           std::optional<uint64_t> exit,
+                           std::optional<uint32_t> site);
+    void resumeSequence(IAssembler& assembler);
     void entryPoll(IAssembler& assembler);
     void entryCharge(IAssembler& assembler, uint64_t frameCost);
     void nativeStackCheck(IAssembler& assembler);
@@ -421,8 +441,9 @@ class FunctionLowering final: public IPseudoExpander
     std::pmr::vector<OutOfLinePath> _deferred;
     std::pmr::vector<uint64_t> _directTailBranches; ///< directTailBranches().
     std::optional<LocalLabel> _pendingExit {};
-    std::size_t _prologueTrapSites = 0; ///< The trap sites the prologue named, which every body keeps.
-    std::size_t _prologueDeferred = 0;  ///< The paths the prologue deferred, which every body keeps.
+    std::optional<LocalLabel> _unwoundExit {}; ///< unwoundExit(), once named.
+    std::size_t _prologueTrapSites = 0;        ///< The trap sites the prologue named, which every body keeps.
+    std::size_t _prologueDeferred = 0;         ///< The paths the prologue deferred, which every body keeps.
 };
 
 /// Calls runtime stub @p stub under the host convention from encode time: the execution state, the instance

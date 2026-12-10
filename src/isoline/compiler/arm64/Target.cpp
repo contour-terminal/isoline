@@ -145,6 +145,14 @@ namespace
             Require(offset.has_value());
             targets.emplace_back(*offset, IndirectTarget::JumpTableTarget);
         }
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+            for (auto const& edge: function.edges(machine::BlockId { block }))
+                if (edge.kind == machine::EdgeKind::Exceptional)
+                {
+                    auto const offset = buffer.labelOffset(blockLabels[std::to_underlying(edge.target)]);
+                    Require(offset.has_value());
+                    targets.emplace_back(*offset, IndirectTarget::LandingPad);
+                }
         if (auto const verified = verifyEmittedHardening(buffer, start, targets, bound, row, memory);
             !verified)
             return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
@@ -208,6 +216,18 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
             function, blockLabels, assembler.boundOffsets(), start, buffer, _hardening, memory);
         !hardened)
         return hardened;
+    // Each safepoint's landing pads, in its exception edges' order (P5b Decision D15): the safepoint is its
+    // block's call or throw's stub call (machine::exceptionSourceOf()).
+    for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+        for (auto const& edge: function.edges(machine::BlockId { block }))
+            if (edge.kind == machine::EdgeKind::Exceptional)
+            {
+                auto const source = machine::exceptionSourceOf(function, machine::BlockId { block });
+                Require(source.has_value());
+                auto const offset = buffer.labelOffset(blockLabels[std::to_underlying(edge.target)]);
+                Require(offset.has_value());
+                buffer.recordLandingPad(function.instructions(machine::BlockId { block })[*source], *offset);
+            }
     // Every direct tail call's b authenticates first too, which no word of the code tells from a b within it
     // (its target is a fixup still): the lowering names them.
     auto const relative = [start](uint64_t offset) {

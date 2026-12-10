@@ -173,6 +173,9 @@ enum class EmitterKind : uint8_t
     AtomicCompareExchange,
     Fence,            ///< dmb ish (form).
     SharedMemorySize, ///< A shared memory's length, ldar of its view's bytes.
+    /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
+    /// cell.
+    CaughtValue,
     // The control group, which starts here, branches; every kind before it computes a value.
     Jump,           ///< b (form), its arguments the edge's.
     Branch,         ///< cbnz (form) of the condition to the first target, b to the second.
@@ -188,6 +191,11 @@ enum class EmitterKind : uint8_t
     /// A return_call_indirect or return_call_ref through checkDispatch's or checkFunctionReference's row:
     /// Pseudo::TailCallDispatched.
     TailCallIndirect,
+    /// throw (P5b Decision D15): its payload to the host scratch, the Throw stub of its tag, then
+    /// Pseudo::ThrowExit.
+    Throw,
+    /// throw_ref (P5b Decision D15): the ThrowReference stub of its exnref, then Pseudo::ThrowExit.
+    ThrowReference,
     /// An operation arm64 does not lower yet: selection refuses it UnsupportedFeature, naming the feature its
     /// parameter holds, before anything of it is emitted. No row has it since P5b Task 7 lowered the
     /// tail-call terminators; checkModule() refuses a module of an operation no target lowers first, so only

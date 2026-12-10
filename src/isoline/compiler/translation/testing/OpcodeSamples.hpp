@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
@@ -180,6 +181,17 @@ inline std::vector<OpcodeSample> everyCompiledOpcode(Placement placement = Place
         { Opcode::ReturnCallIndirect,
           code({ i32Const(0), { 0x04, 0x40 }, i32Const(0), { 0x13, 0x00, 0x00, 0x0B } }) },
         { Opcode::ReturnCallRef, code({ i32Const(0), { 0x04, 0x40, 0xD0, 0x00, 0x15, 0x00, 0x0B } }) },
+        // Exception handling (P5b D15): throw of tag 0 (type 0, no payload) and throw_ref of a null exnref,
+        // each behind an if that is never taken; a try_table whose catch_all leaves to the block around it,
+        // a call inside it, so that the call has an exception edge.
+        { Opcode::Throw, code({ i32Const(0), { 0x04, 0x40, 0x08, 0x00, 0x0B } }) },
+        { Opcode::ThrowRef, code({ i32Const(0), { 0x04, 0x40, 0xD0, 0x69, 0x0A, 0x0B } }) },
+        { Opcode::TryTable,
+          code({ { 0x02, 0x40, 0x1F, 0x40, 0x01, 0x02, 0x00 },
+                 i32Const(0),
+                 binary::testing::call(1),
+                 drop(),
+                 { 0x0B, 0x0B } }) },
         { Opcode::Drop, code({ i32Const(0), drop() }) },
         { Opcode::Select, code({ i32Const(1), i32Const(2), i32Const(0), { 0x1B }, drop() }) },
         { Opcode::SelectTyped,
@@ -293,6 +305,8 @@ inline std::vector<OpcodeSample> everyCompiledOpcode(Placement placement = Place
         builder.dataCount(1);
         builder.element({ 0x01, 0x00, 0x01, 0x01 });
         builder.data({ 0x01, 0x01, 0xAA });
+        if (features.has(Feature::ExceptionHandling))
+            builder.tag(0);
         result.push_back(OpcodeSample { .info = &info, .module = std::move(builder) });
     }
     return result;

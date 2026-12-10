@@ -21,6 +21,7 @@
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/HostBoundary.hpp>
+#include <isoline/compiler/machine/ShadowStack.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RawValue.hpp>
 
@@ -601,6 +602,10 @@ FunctionLowering::FunctionLowering(machine::MachineFunction const& function,
 {
     for (auto const target: jumpTableTargetsOf(function, memory))
         _blockEntries[std::to_underlying(target)] = BlockEntry::JumpTableTarget;
+    for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+        for (auto const& edge: function.edges(machine::BlockId { block }))
+            if (edge.kind == machine::EdgeKind::Exceptional)
+                _blockEntries[std::to_underlying(edge.target)] = BlockEntry::LandingPad;
     if (function.blockCount() == 0)
         return;
     auto const instructions = function.instructions(machine::BlockId { 0 });
@@ -665,14 +670,37 @@ void setFramePointer(IAssembler& assembler)
 
 void FunctionLowering::enterBlock(IAssembler& assembler, machine::BlockId block)
 {
-    if (_blockEntries[std::to_underlying(block)] == BlockEntry::JumpTableTarget)
-        placeHardening(assembler, _hardening, HardeningSite::JumpTarget);
+    switch (_blockEntries[std::to_underlying(block)])
+    {
+        case BlockEntry::Direct: return;
+        case BlockEntry::JumpTableTarget:
+            placeHardening(assembler, _hardening, HardeningSite::JumpTarget);
+            return;
+        case BlockEntry::LandingPad:
+            // The resume sequence's br x17 lands here (P5b Decision D15): its pad, then this frame's own
+            // InstanceContext from its context slot, before the edge's moves and anything that reads it. The
+            // frame and stack pointers are this frame's; no other register is.
+            placeHardening(assembler, _hardening, HardeningSite::JumpTarget);
+            Require(_frame->contextSlotBytes != 0); // a function with handlers keeps the slot
+            emit(
+                assembler,
+                Mnemonic::LdrX,
+                { reg(InstanceContextRegister),
+                  at(GeneralRegister::FramePointer, contextSlot(machine::Architecture::Arm64).frameOffset) });
+            return;
+    }
 }
 
 bool FunctionLowering::entersWithCode(machine::BlockId block) const
 {
-    return _blockEntries[std::to_underlying(block)] == BlockEntry::JumpTableTarget
-           && placementOf(_hardening, HardeningSite::JumpTarget).has_value();
+    switch (_blockEntries[std::to_underlying(block)])
+    {
+        case BlockEntry::Direct: return false;
+        case BlockEntry::JumpTableTarget:
+            return placementOf(_hardening, HardeningSite::JumpTarget).has_value();
+        case BlockEntry::LandingPad: return true;
+    }
+    return false; // uncovered(enumeration-exhausted)
 }
 
 void FunctionLowering::beginBody()
@@ -681,6 +709,7 @@ void FunctionLowering::beginBody()
     _trapSites.resize(_prologueTrapSites);
     _deferred.resize(_prologueDeferred);
     _pendingExit.reset();
+    _unwoundExit.reset();
 }
 
 LocalLabel FunctionLowering::trapSiteOf(IAssembler& assembler,
@@ -707,6 +736,7 @@ void FunctionLowering::prologue(IAssembler& assembler)
     _deferred.clear();
     _directTailBranches.clear();
     _pendingExit.reset();
+    _unwoundExit.reset();
     // The function's first instruction: the blr that reaches it lands here, and a signed frame signs its
     // return address against the caller's sp, before anything moves it. The function's range starts here;
     // the checks before the frame record are prologue instructions that leave the frame alone.
@@ -727,6 +757,95 @@ void FunctionLowering::prologue(IAssembler& assembler)
     buildFrame(assembler);
     _prologueTrapSites = _trapSites.size();
     _prologueDeferred = _deferred.size();
+}
+
+LocalLabel FunctionLowering::unwoundExit(IAssembler& assembler)
+{
+    if (!_unwoundExit)
+        _unwoundExit = assembler.label();
+    return *_unwoundExit;
+}
+
+void FunctionLowering::callUnwindingStub(IAssembler& assembler,
+                                         RuntimeStub stub,
+                                         std::optional<uint64_t> exit,
+                                         std::optional<uint32_t> site)
+{
+    // P5b Decision D17: x29 and the return address the walk starts at, as one pair (exitFramePointer, then
+    // exitReturnAddress), through x17, which nothing else holds here: adr of the call's own return address
+    // (the five words to it), or of the site at offset @p exit, emitted before (a dispatched call's in-line
+    // call, whose host path this is), as far back as the function's code reaches.
+    constexpr auto ExitAt = layoutOf(ExecutionStateField::ExitFramePointer).offset;
+    static_assert(layoutOf(ExecutionStateField::ExitReturnAddress).offset == ExitAt + WordBytes
+                      && ExitAt % WordBytes == 0 && ExitAt <= 504,
+                  "the exit frame's two words are one stp's pair from x28");
+    constexpr auto AdrReach = int64_t { 1 } << 20;
+    constexpr auto ToTheReturn = int64_t { 5 } * int64_t { 4 };
+    auto const adrAt = assembler.offset();
+    auto const displacement = exit ? static_cast<int64_t>(*exit) - static_cast<int64_t>(adrAt) : ToTheReturn;
+    if (displacement > -AdrReach && displacement < AdrReach)
+        emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(displacement) });
+    // uncovered-begin(exit-site-past-adr-reach)
+    else
+    {
+        // A function past 1 MiB of code: the distance from this adr's own address, through x16.
+        emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(0) });
+        expandConstant(assembler, Scratch, static_cast<uint64_t>(-displacement), OperandWidth::X64, *_memory);
+        emit(assembler, Mnemonic::SubX, { reg(SecondValue), reg(SecondValue), reg(Scratch) });
+    }
+    // uncovered-end(exit-site-past-adr-reach)
+    emit(assembler,
+         Mnemonic::StpX,
+         { reg(GeneralRegister::FramePointer), reg(SecondValue), at(ExecutionStateRegister, ExitAt) });
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::Stubs) });
+    emit(assembler,
+         Mnemonic::LdrX,
+         { reg(Scratch),
+           at(Scratch,
+              static_cast<int64_t>(std::to_underlying(stub)) * static_cast<int64_t>(sizeof(void const*))) });
+    emit(assembler, Mnemonic::Blr, { reg(Scratch) });
+    // The adr named the call's own return address: right here, the words it skipped all emitted.
+    Require(exit.has_value() || assembler.offset() == adrAt + static_cast<uint64_t>(ToTheReturn));
+    if (site)
+        recordReturnAddress(assembler, *site);
+}
+
+void FunctionLowering::resumeSequence(IAssembler& assembler)
+{
+    // A stub's status in w0 other than StubSucceeded: Resume to the landing pad the unwinder chose (P5b
+    // Decision D15), anything else to the pending exit. The shadow stack pops exactly the native frames left
+    // (physicalFrames into w17, P7's GCS row; nothing without GCS), then sp and x29 are the catching frame's
+    // and br x17 enters its pad (BTYPE 01, which bti j accepts). x28 is the store's in every frame; the pad
+    // reloads x27 itself.
+    assembler.bind(*_unwoundExit);
+    emit(assembler,
+         Mnemonic::SubsImmediateW,
+         { reg(GeneralRegister::Zero),
+           reg(GeneralRegister::X0),
+           immediate(static_cast<int64_t>(StubResumed)),
+           immediate(0) });
+    branch(
+        assembler, Mnemonic::BCond, { condition(ConditionCode::NotEqual), label() }, pendingExit(assembler));
+    auto const resume = [](ResumeTargetField field) {
+        return static_cast<int64_t>(layoutOf(ExecutionStateField::Resume).offset)
+               + static_cast<int64_t>(layoutOf(field).offset);
+    };
+    emit(assembler,
+         Mnemonic::LdrW,
+         { reg(SecondValue), at(ExecutionStateRegister, resume(ResumeTargetField::PhysicalFrames)) });
+    assembler.emitCode(machine::shadowStackRow(machine::Architecture::Arm64).popCode);
+    emit(assembler,
+         Mnemonic::LdrX,
+         { reg(Scratch), at(ExecutionStateRegister, resume(ResumeTargetField::StackPointer)) });
+    moveStack(assembler, GeneralRegister::StackPointer, Scratch);
+    emit(assembler,
+         Mnemonic::LdrX,
+         { reg(GeneralRegister::FramePointer),
+           at(ExecutionStateRegister, resume(ResumeTargetField::FramePointer)) });
+    emit(assembler,
+         Mnemonic::LdrX,
+         { reg(SecondValue), at(ExecutionStateRegister, resume(ResumeTargetField::LandingPad)) });
+    emit(assembler, Mnemonic::Br, { reg(SecondValue) });
 }
 
 void FunctionLowering::entryPoll(IAssembler& assembler)
@@ -1093,8 +1212,10 @@ void FunctionLowering::callDispatched(IAssembler& assembler, uint32_t instructio
          Mnemonic::LdrX,
          { reg(InstanceContextRegister), at(row, layoutOf(FunctionDispatchField::Context).offset) });
     emit(assembler, Mnemonic::Blr, { reg(Scratch) });
-    // The compiled callee's return address is the safepoint's; the host path's inner CallHost has none.
+    // The compiled callee's return address is the safepoint's; the host path's inner CallHost has none, and
+    // records this one as its exit instead (P5b Decision D15).
     recordReturnAddress(assembler, instruction);
+    auto const site = recordsExits() ? std::optional { assembler.offset() } : std::nullopt;
     // The callee popped its stack arguments (StackArgumentCleanup::Callee); the host path, which read them
     // where they lie, pops nothing, so it resumes past their subtraction.
     auto const signature =
@@ -1103,8 +1224,11 @@ void FunctionLowering::callDispatched(IAssembler& assembler, uint32_t instructio
         machine::assignCall(pseudoRows::Internal, signature.parameters, signature.results, *_memory);
     moveStackPointer(assembler, assignment.arguments.memoryBytes, StackDirection::Down);
     assembler.bind(resume);
-    _deferred.push_back(OutOfLinePath {
-        .kind = OutOfLinePath::Kind::HostCall, .label = host, .resume = resume, .instruction = instruction });
+    _deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::HostCall,
+                                        .label = host,
+                                        .resume = resume,
+                                        .site = site,
+                                        .instruction = instruction });
 }
 
 void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& path)
@@ -1172,8 +1296,24 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
         emit(assembler,
              Mnemonic::StpXPreIndex,
              { operandOf(resultPointer), reg(Value), at(GeneralRegister::StackPointer, -KeptBytes) });
-    callStubWith(
-        assembler, RuntimeStub::CallHost, generalOf(DispatchAddressRegister), pendingExit(assembler));
+    if (recordsExits())
+    {
+        // A host that throws unwinds from the dispatched call's site, or, on a tail call's path, from this
+        // call's own Discarded one (P5b Decisions D7, D15): its exit recorded, and Resume taken.
+        moveGeneral(assembler, GeneralRegister::X2, generalOf(DispatchAddressRegister));
+        passContext(assembler);
+        callUnwindingStub(assembler,
+                          RuntimeStub::CallHost,
+                          tail ? std::nullopt : path.site,
+                          tail ? std::optional { path.instruction } : std::nullopt);
+        branch(assembler,
+               Mnemonic::CbnzW,
+               { operandOf(pseudoRows::Host.integerResults[0]), label() },
+               unwoundExit(assembler));
+    }
+    else
+        callStubWith(
+            assembler, RuntimeStub::CallHost, generalOf(DispatchAddressRegister), pendingExit(assembler));
     if (tail)
         emit(assembler,
              Mnemonic::LdpXPostIndex,
@@ -1478,15 +1618,25 @@ void FunctionLowering::expand(IAssembler& assembler,
         case Pseudo::TailCallDirect:
         case Pseudo::TailCallDispatched: tailCall(assembler, instruction, pseudo); return;
         case Pseudo::CallStub:
+            // A throw's stub call is its site (P5b Decision D16), its exit frame recorded first (D17).
+            if (isThrowingStub(static_cast<uint64_t>(immediateOf(operands[0]))))
+            {
+                callUnwindingStub(assembler,
+                                  static_cast<RuntimeStub>(immediateOf(operands[0])),
+                                  std::nullopt,
+                                  recordsExits() ? std::optional { instruction } : std::nullopt);
+                return;
+            }
             emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::Stubs) });
             emit(assembler,
                  Mnemonic::LdrX,
                  { reg(Scratch),
                    at(Scratch, immediateOf(operands[0]) * static_cast<int64_t>(sizeof(void const*))) });
             emit(assembler, Mnemonic::Blr, { reg(Scratch) });
-            // A throw's stub call is its site (P5b Decision D16).
-            if (isThrowingStub(static_cast<uint64_t>(immediateOf(operands[0]))))
-                recordReturnAddress(assembler, instruction);
+            return;
+        case Pseudo::ThrowExit:
+            // A throw's stub returns Resume or a pending Abrupt, never StubSucceeded.
+            branch(assembler, Mnemonic::B, { label() }, unwoundExit(assembler));
             return;
         case Pseudo::RestoreInstanceContext:
             emit(assembler,
@@ -1520,6 +1670,8 @@ void FunctionLowering::finish(IAssembler& assembler)
         assembler.bind(site.label);
         trapSite(assembler, site.code, std::nullopt, site.countdown);
     }
+    if (_unwoundExit)
+        resumeSequence(assembler); // which names the pending exit, emitted after it
     auto const entryPoll = std::ranges::find(_deferred, OutOfLinePath::Kind::EntryPoll, &OutOfLinePath::kind);
     if (entryPoll != _deferred.end())
         std::ignore = pendingExit(assembler); // the slow path leaves through it, emitted before it

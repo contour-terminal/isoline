@@ -112,10 +112,14 @@ enum class Pseudo : uint8_t
     /// code is entered through x16 once the frame is released; a host function (the row's code null) is
     /// called, then this function returns its results.
     TailCallDispatched,
+    /// Terminator: after a throw's stub call (P5b Decision D15), its status (a Use in x0): Resume through the
+    /// resume sequence to the landing pad the unwinder chose, anything else through the pending exit. A throw
+    /// never goes on past its stub.
+    ThrowExit,
 };
 
 /// The last Pseudo enumerator.
-inline constexpr auto LastPseudo = Pseudo::TailCallDispatched;
+inline constexpr auto LastPseudo = Pseudo::ThrowExit;
 
 /// How many pseudo-instructions there are.
 inline constexpr auto PseudoCount = static_cast<std::size_t>(LastPseudo) + 1;
@@ -525,6 +529,8 @@ namespace pseudoRows
         std::array { detail::fixedTo(OperandRole::Use, DispatchRowRegister),
                      detail::fixedTo(OperandRole::Use, DispatchAddressRegister) },
         Internal);
+    inline constexpr auto ThrowExit =
+        std::to_array({ detail::fixedTo(OperandRole::Use, Host.integerResults[0]) });
     // The loop writes its result before it reads its operands again, on a retry: Early, so that it shares
     // no register with them.
     inline constexpr auto ExclusiveReadModifyWrite = std::to_array({ detail::general(OperandRole::Early),
@@ -587,6 +593,7 @@ inline constexpr auto PseudoTable = std::to_array<PseudoRow>({
     { .pseudo = Pseudo::TailCallDispatched,
       .name = "TailCallDispatched",
       .constraints = pseudoRows::TailCallDispatched },
+    { .pseudo = Pseudo::ThrowExit, .name = "ThrowExit", .constraints = pseudoRows::ThrowExit },
 });
 
 static_assert(

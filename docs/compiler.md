@@ -421,9 +421,8 @@ the first stages its row for its own target, with `tests/spec/compiled-skips.txt
 for the spec commands still skipped there, and the second completes the column.
 
 Tail calls are `Staged` on both targets (P5b Tasks 5, 6 and 7): their modules compile for x86-64 and arm64, and
-`compiledFeatures()` leaves them out until the gate task, Task 9, flips the row. Exception handling is
-`Intermediate` (P5b Task 11), its `lowered` column empty: its modules translate on every target and `checkModule()`
-refuses them on each until Tasks 14 and 15 lower it, when its row turns `Staged` for the target that lowered it.
+`compiledFeatures()` leaves them out until the gate task, Task 9, flips the row. Exception handling is `Staged` on
+arm64 alone (P5b Task 15) until x86-64 lowers it (Task 14).
 Every call instruction is a row of `translation::CallFormTable`: a tail call makes its call's checks, then
 `leave_frame` and its terminator, `return_call`, `return_call_indirect` or `return_call_reference` (Decision D7),
 and the verifier refuses a tail call that does not come right after `leave_frame`.

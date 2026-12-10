@@ -348,7 +348,15 @@ ExecutorRecord& CompiledInstance::record() noexcept
 std::expected<std::vector<runtime::FuncAddr>, compiler::CompileError> CompiledInstance::instantiateBeside(
     std::shared_ptr<validate::ValidatedModule const> const& module, std::vector<runtime::ExternValue> imports)
 {
-    auto code = compileModule(*module, _code->compiled().config, _options.faultHandler, _options.codeMemory);
+    return instantiateBeside(module, _code->compiled().config, std::move(imports));
+}
+
+std::expected<std::vector<runtime::FuncAddr>, compiler::CompileError> CompiledInstance::instantiateBeside(
+    std::shared_ptr<validate::ValidatedModule const> const& module,
+    compiler::CompileConfig const& config,
+    std::vector<runtime::ExternValue> imports)
+{
+    auto code = compileModule(*module, config, _options.faultHandler, _options.codeMemory);
     if (!code)
         return std::unexpected { code.error() };
     _besideCode.push_back(*code);

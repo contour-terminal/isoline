@@ -193,11 +193,11 @@ compiler/CodeMap.cpp | codeMapOf | 1 | allocates (std::bad_alloc reaches the P17
 compiler/Compiler.cpp | narrowed | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | ModuleCompile::unwindTableOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | ModuleCompile::codeOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/Compiler.cpp | ModuleCompile::placeSafepoints | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/Compiler.cpp | ModuleCompile::placeSafepoints | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | Compiler::Compiler | 2 | a throwing interface
 compiler/FunctionArena.cpp | FunctionArena::do_deallocate | 1 | a throwing interface
 compiler/FunctionArena.cpp | FunctionArena::bump | 1 | a throwing interface
-compiler/StackMaps.cpp | buildExceptionTables | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/StackMaps.cpp | buildExceptionTables | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/StackMaps.cpp | appendRootSlots | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/WindowsUnwind.cpp | appendCode | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/WindowsUnwind.cpp | x64UnwindInfoOf | 7 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -253,6 +253,8 @@ compiler/arm64/LoweringAtomics.cpp | expandCompareExchange | 1 | allocates (std:
 compiler/arm64/LoweringAtomics.cpp | checkAlignment | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringAtomics.cpp | expandExclusiveLoop | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | CellCursor::displacementOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | FunctionLowering::callUnwindingStub | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | FunctionLowering::enterBlock | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::expand | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::moveTailArguments | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | FunctionLowering::loadIncoming | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -290,9 +292,9 @@ compiler/arm64/Selector.cpp | FunctionSelection::stackAt | 1 | allocates (std::b
 compiler/arm64/Selector.cpp | FunctionSelection::startOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::recordSafepoint | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Target.cpp | Arm64Target::constraints | 1 | a throwing interface
-compiler/arm64/Target.cpp | Arm64Target::encode | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Target.cpp | Arm64Target::encode | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Target.cpp | Arm64Target::select | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Target.cpp | verifyFunctionHardening | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Target.cpp | verifyFunctionHardening | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Trampoline.cpp | Arm64Target::emitEntryAdapter | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Trampoline.cpp | verifyFixedHardening | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Dominators.cpp | ControlFlowGraph::ControlFlowGraph | 4 | allocates (std::bad_alloc reaches the P17 boundary)

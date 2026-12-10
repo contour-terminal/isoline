@@ -2,10 +2,12 @@
 #include <isoline/compiler/machine/MachineFunction.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -232,7 +234,8 @@ void MachineFunction::setEdges(BlockId block, std::span<EdgeTo const> edges)
     for (auto const& edge: edges)
     {
         Require(std::to_underlying(edge.target) < _blocks.size());
-        _edges.push_back(MachineEdge { .target = edge.target, .arguments = appendRegisters(edge.arguments) });
+        _edges.push_back(MachineEdge {
+            .target = edge.target, .arguments = appendRegisters(edge.arguments), .kind = edge.kind });
     }
     _blocks[std::to_underlying(block)].edges = PoolRange { .begin = begin, .count = narrow(edges.size()) };
 }
@@ -279,6 +282,17 @@ std::span<Move const> MachineFunction::movesBefore(uint32_t instruction) const n
         return {};
     auto const range = _movesBefore[instruction];
     return std::span { _moves }.subspan(range.begin, range.count);
+}
+
+std::optional<std::size_t> exceptionSourceOf(MachineFunction const& function, BlockId block)
+{
+    auto source = std::optional<std::size_t> {};
+    for (auto const [position, instruction]: core::views::enumerate(function.instructions(block)))
+        for (auto const& operand: function.operands(instruction))
+            if (auto const* clobber = std::get_if<ClobberOperand>(&operand);
+                clobber != nullptr && clobber->scope == ClobberScope::Everything)
+                source = static_cast<std::size_t>(position);
+    return source;
 }
 
 intermediate::ControlFlowGraph controlFlowGraphOf(MachineFunction const& function,

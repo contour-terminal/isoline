@@ -716,3 +716,29 @@ TEST_CASE("Contract.Unwind.contextSlotOnlyWhereTheCodeKeepsIt", "[.contract]")
         fixture.store, fixture.gate, fixture.state, index, fixture.exceptionOf(fixture.tags[0]));
     FAIL("SURVIVED: a context slot read from code that keeps none");
 }
+
+TEST_CASE("Contract.Unwind.landingPadWithinItsSite", "[.contract]")
+{
+    // A catching clause resumes at a pad of its own site: one per clause along the site's handler chain
+    // (ExceptionSite::landingPadCount), never a pad of the next site in the table.
+    isoline::runtime::testing::endAtContractViolation();
+    auto const architecture = Architecture::X64;
+    auto fixture = Fixture {};
+    auto const context = InstanceContext { .tags = fixture.tags.data() };
+    auto const frames = std::vector<SyntheticFrame> {
+        { .kind = SiteKind::Throw,
+          .labelDepth = 1,
+          .tries = { { .labelDepth = 1,
+                       .clauses = { SyntheticClause { .kind = CatchKind::Catch, .tag = 0 } } } },
+          .frameCost = 1 },
+    };
+    fixture.charge(frames);
+    auto linked = link(architecture, frames, FirstBase, &context, fixture.state);
+    REQUIRE(linked.code.exceptionSites.front().landingPadCount == 1);
+    linked.code.exceptionSites.front().landingPadCount = 0;
+    auto index = CompiledCodeIndex {};
+    index.add(linked.code, linked.base);
+    std::ignore = isoline::execution::unwind(
+        fixture.store, fixture.gate, fixture.state, index, fixture.exceptionOf(fixture.tags[0]));
+    FAIL("SURVIVED: a landing pad past its site's own");
+}

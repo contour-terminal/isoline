@@ -15,3 +15,10 @@ d0 00 00 b4	cbz x16, #24	ArmGcsUnwind
 62 00 00 54	b.hs #12	ArmGcsUnwind
 31 77 2b d5	gcspopm x17	ArmGcsUnwind
 fc ff ff 17	b #-16	ArmGcsUnwind
+30 00 80 d2	mov x16, #1	ArmGcsPop
+1f 25 03 d5	chkfeat x16	ArmGcsPop
+b0 00 00 37	tbnz x16, #0, #20	ArmGcsPop
+91 00 00 34	cbz w17, #16	ArmGcsPop
+30 77 2b d5	gcspopm x16	ArmGcsPop
+31 06 00 51	sub w17, w17, #1	ArmGcsPop
+fd ff ff 17	b #-12	ArmGcsPop

@@ -140,14 +140,14 @@ struct ExecutionState
     void (*fillBytes)(std::byte*, uint8_t, uint64_t) noexcept = nullptr;
     /// The shared memory's fill kernel at the host's tier (runtime::hostSharedFillEntry()), as fillBytes.
     void (*sharedFillBytes)(std::byte*, uint8_t, uint64_t) noexcept = nullptr;
-    /// The frame pointer of the generated code that called a Settles::Yes stub last, CallHost included (P5b
-    /// D17): where the unwinder's walk of the frame-pointer chain will start. Nothing writes it yet: P5b Task
-    /// 14 will have generated code write it before each such call, and every entry adapter save the outer one
-    /// and restore it on every exit, so that a walk after a nested invocation returned still starts at the
-    /// outer exit.
+    /// The frame pointer of the generated code that called a stub that may walk its frames last (Throw,
+    /// ThrowReference, CallHost; P5b D17): where the unwinder's walk of the frame-pointer chain starts. Code
+    /// that records sites writes it before each such call (arm64 since P5b Task 15), and the executor's
+    /// ExitFrameScope saves the outer one and restores it on every exit, so that a walk after a nested
+    /// invocation returned still starts at the outer exit.
     std::uintptr_t exitFramePointer = 0;
-    /// The return address of that call, to be written with exitFramePointer (P5b Task 14): the first site the
-    /// walk will look up.
+    /// The return address of that call's site, written with exitFramePointer: the first site the walk looks
+    /// up.
     std::uintptr_t exitReturnAddress = 0;
     ResumeTarget resume {}; ///< Where a stub that returned StubStatus::Resume sends generated code.
 };
@@ -256,6 +256,10 @@ struct StubResult
 
 /// The status of a stub that succeeded.
 inline constexpr auto StubSucceeded = uint64_t { 0 };
+
+/// The status of a stub whose exception a compiled frame catches (execution::StubStatus::Resume, P5b Decision
+/// D15): generated code goes on where ExecutionState::resume says.
+inline constexpr auto StubResumed = uint64_t { 2 };
 
 /// How a call through the entry trampoline ended. The trampoline returns it zero-extended to a uint32_t, the
 /// width of every status at the host-call boundary (P5 Decision "Calling conventions are rows", I8).

@@ -1457,7 +1457,8 @@ set(isolineContractRows
     "Contract.ExecutionContext.switchIntoAnotherStore|next\\._store == this"
     "Contract.ExecutionContext.storeDestroyedWithAnInvocationOnAnotherStack|_contextsAway == 0"
     "Contract.ExecutionContext.compiledResumeNeedsAPreparedThread|_preparedThreads == nullptr \\|\\| _preparedThreads->currentThread\\(\\) == _thread"
-    "Contract.Unwind.contextSlotOnlyWhereTheCodeKeepsIt|frame\\.code\\.code->contextReload == compiler::machine::ContextReload::AfterEveryCall")
+    "Contract.Unwind.contextSlotOnlyWhereTheCodeKeepsIt|frame\\.code\\.code->contextReload == compiler::machine::ContextReload::AfterEveryCall"
+    "Contract.Unwind.landingPadWithinItsSite|landingPad >= site\\.firstLandingPad && landingPad - site\\.firstLandingPad < site\\.landingPadCount")
 set(isolineContractCases)
 foreach(contract IN LISTS isolineContractRows)
     string(FIND "${contract}" "|" separator)

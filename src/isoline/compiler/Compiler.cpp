@@ -2,6 +2,7 @@
 #include <isoline/compiler/Compiler.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 
 #include <algorithm>
 #include <array>
@@ -33,6 +34,7 @@
 #include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/compiler/translation/ExceptionTranslation.hpp>
 #include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -432,11 +434,13 @@ namespace
                     .allocate(function.function, _target, _module.frameCost(codeIndex), _interruption, memory)
                     .and_then([&](machine::FrameLayout const& frame) {
                         auto const frames = state.buffer.frames().size();
-                        auto const returnAddresses = state.buffer.returnAddresses().size();
+                        auto const recorded =
+                            RecordedSoFar { .returnAddresses = state.buffer.returnAddresses().size(),
+                                            .landingPads = state.buffer.landingPads().size() };
                         return _target.encode(function.function, frame, labels, state.buffer, _interruption)
                             .and_then([&] {
                                 return placeSafepoints(
-                                    function, frame, state.buffer, codeIndex, frames, returnAddresses);
+                                    function, frame, state.buffer, codeIndex, frames, recorded);
                             });
                     })
                     .transform_error([&](CompileError error) {
@@ -447,10 +451,18 @@ namespace
             });
         }
 
+        /// How many return addresses and landing pads the buffer held before a function's encoding.
+        struct RecordedSoFar
+        {
+            std::size_t returnAddresses = 0; ///< CodeBuffer::returnAddresses()'s size.
+            std::size_t landingPads = 0;     ///< CodeBuffer::landingPads()'s size.
+        };
+
         /// Records the safepoints of @p function, allocated with @p frame and just encoded into @p buffer
-        /// (its frame description the one at index @p frame, its return addresses from @p returnAddresses
-        /// on): each keyed by its return address, its roots' cells as frame-pointer-relative slots, and the
-        /// frame's spill range, which those slots lie in (P5b Decision D16). A function without safepoints
+        /// (its frame description the one at index @p frame, its return addresses and landing pads from
+        /// @p recorded on): each keyed by its return address, its roots' cells as frame-pointer-relative
+        /// slots, its landing pads in its exception edges' order (P5b Decision D15), and the frame's spill
+        /// range, which those slots lie in (P5b Decision D16). A function without safepoints
         /// records nothing, so every frame and every record stays P5's
         /// (StackMaps.noTablesWithoutExceptionHandling).
         /// @return Nothing; or TooManyStackMapSlots.
@@ -459,7 +471,7 @@ namespace
                                                                         machine::CodeBuffer& buffer,
                                                                         uint32_t codeIndex,
                                                                         std::size_t frameIndex,
-                                                                        std::size_t returnAddresses)
+                                                                        RecordedSoFar recorded)
         {
             auto const& function = selected.function;
             if (function.safepoints().empty())
@@ -471,8 +483,21 @@ namespace
             // its instruction: one lookup per safepoint.
             constexpr auto NoReturnAddress = std::numeric_limits<uint64_t>::max();
             auto returnOffsets = std::vector<uint64_t>(function.instructionCount(), NoReturnAddress);
-            for (auto const& recorded: buffer.returnAddresses().subspan(returnAddresses))
-                returnOffsets[recorded.instruction] = recorded.offset;
+            for (auto const& address: buffer.returnAddresses().subspan(recorded.returnAddresses))
+                returnOffsets[address.instruction] = address.offset;
+            // Each safepoint's landing pads, which its encoder recorded in one run (CodeBuffer::
+            // recordLandingPad()), by its instruction: where the run starts and how long it is.
+            auto const pads = buffer.landingPads().subspan(recorded.landingPads);
+            auto padRuns = std::vector<std::pair<std::size_t, std::size_t>>(function.instructionCount());
+            for (auto const [position, pad]: core::views::enumerate(pads))
+            {
+                auto& run = padRuns[pad.instruction];
+                if (run.second == 0)
+                    run.first = static_cast<std::size_t>(position);
+                Require(run.first + run.second
+                        == static_cast<std::size_t>(position)); // one run per safepoint
+                ++run.second;
+            }
             auto placed = PlacedFunction { .codeIndex = codeIndex,
                                            .handlers = selected.handlers,
                                            .catches = selected.catches };
@@ -484,12 +509,17 @@ namespace
                 auto& cells = placed.slots.emplace_back();
                 appendRootSlots(function, safepoint, frame, rule, cells);
                 slots += cells.size();
+                auto& landing = placed.pads.emplace_back();
+                auto const [padsBegin, padsCount] = padRuns[safepoint.instruction];
+                for (auto const& pad: pads.subspan(padsBegin, padsCount))
+                    landing.push_back(narrowedOffset(pad.offset));
                 placed.sites.push_back(SiteRecord { .returnOffset = narrowedOffset(returnOffset),
                                                     .kind = safepoint.kind,
                                                     .labelDepth = safepoint.labelDepth,
                                                     .handler = safepoint.handler,
                                                     .opaqueCount = safepoint.opaqueCount,
-                                                    .slots = cells });
+                                                    .slots = cells,
+                                                    .landingPads = landing });
             }
             if (slots > _config.limits.maxStackMapSlots)
                 return std::unexpected { CompileError { .code = CompileErrorCode::TooManyStackMapSlots,
@@ -567,6 +597,7 @@ namespace
             std::vector<CatchRecord> catches {};        ///< Their clauses.
             std::vector<SiteRecord> sites {};           ///< Its safepoints.
             std::vector<std::vector<int32_t>> slots {}; ///< Per site, its slots.
+            std::vector<std::vector<uint32_t>> pads {}; ///< Per site, its landing pads' code offsets.
         };
         /// The functions with safepoints compiled so far (none where the compile's features leave exception
         /// handling out).
@@ -727,6 +758,21 @@ std::expected<void, CompileError> checkArtifactCaps(CompiledCode const& code,
     return {};
 }
 
+namespace
+{
+    /// Whether @p input's module records an exception site at every call: as its translation decides it,
+    /// where the compile's features hold exception handling or the module uses it (P5b Decisions D6, D16).
+    [[nodiscard]] machine::SiteTables siteTablesOf(FunctionInput const& input) noexcept
+    {
+        auto const sites =
+            translation::exceptionSitesFor(input.config.features) == translation::ExceptionSites::AtEveryCall
+                ? translation::ExceptionSites::AtEveryCall
+                : input.index.exceptionSites();
+        return sites == translation::ExceptionSites::AtEveryCall ? machine::SiteTables::Present
+                                                                 : machine::SiteTables::None;
+    }
+} // namespace
+
 std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const& input,
                                                              std::pmr::memory_resource& memory)
 {
@@ -760,7 +806,8 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
                                                        .interruption = interruption,
                                                        .memory = memory,
                                                        .memoryMinimumBytes = input.memoryMinimumBytes,
-                                                       .contextReload = input.contextReload };
+                                                       .contextReload = input.contextReload,
+                                                       .siteTables = siteTablesOf(input) };
     return translated.and_then([&](intermediate::Function& function) {
         auto const memoryAccesses = translation::memoryAccessesOf(function);
         auto const* const row = machine::targetRowOf(input.targetRows, input.config.target.architecture);
@@ -779,15 +826,16 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
             .and_then([&] { return input.target.select(function, selection); })
             .and_then(
                 [&](machine::MachineFunction&& selected) -> std::expected<SelectedFunction, CompileError> {
+                    // Its handlers and their clauses, which the stack maps name, kept before the IR goes.
+                    auto handlers =
+                        std::vector<HandlerRecord>(function.handlers().begin(), function.handlers().end());
+                    auto catches =
+                        std::vector<CatchRecord>(function.catches().begin(), function.catches().end());
                     // The IR is done with: given back pool by pool, polled, before the allocation's first
                     // question.
                     auto poll = intermediate::InterruptionPoll { &interruption };
                     if (function.release(poll) == intermediate::WalkControl::Stop)
                         return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
-                    auto handlers =
-                        std::vector<HandlerRecord>(function.handlers().begin(), function.handlers().end());
-                    auto catches =
-                        std::vector<CatchRecord>(function.catches().begin(), function.catches().end());
                     return SelectedFunction { .function = std::move(selected),
                                               .memoryAccesses = memoryAccesses,
                                               .handlers = std::move(handlers),

@@ -81,7 +81,7 @@ TEST_CASE("ShadowStack.gcsRowMatchesTheOracle")
     auto const lines = isoline::compiler::machine::shadowStackSampleLines();
     REQUIRE(lines.has_value());
     CHECK(*lines == golden);
-    CHECK(lines->size() == GcsRow.save.size() + GcsRow.unwind.size());
+    CHECK(lines->size() == GcsRow.save.size() + GcsRow.unwind.size() + GcsRow.pop.size());
     // The words lie little-endian, as arm64 fetches them; at run time as at compile time.
     auto const word = std::array { uint32_t { 0xd503'251f } };
     CHECK(isoline::compiler::machine::arm64CodeOf(word)

@@ -62,7 +62,8 @@ CodeBuffer::CodeBuffer(std::pmr::memory_resource& memory):
     _faultSites { &memory },
     _frames { &memory },
     _unwindRecords { &memory },
-    _returnAddresses { &memory }
+    _returnAddresses { &memory },
+    _landingPads { &memory }
 {
 }
 
@@ -76,6 +77,11 @@ void CodeBuffer::setSpillRange(uint32_t frame, int32_t spillOffset, uint32_t spi
 void CodeBuffer::recordReturnAddress(uint32_t instruction)
 {
     _returnAddresses.push_back(ReturnAddress { .instruction = instruction, .offset = offset() });
+}
+
+void CodeBuffer::recordLandingPad(uint32_t instruction, uint64_t offset)
+{
+    _landingPads.push_back(LandingPadOffset { .instruction = instruction, .offset = offset });
 }
 
 void CodeBuffer::recordFrame(ReturnAddressSigning signing)

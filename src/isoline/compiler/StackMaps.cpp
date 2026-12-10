@@ -86,12 +86,22 @@ std::expected<ExceptionTables, CompileError> buildExceptionTables(std::span<Func
                                  ? NoHandler
                                  : handlerBases[entry.function] + record.handler;
         Require(record.handler == NoHandler || record.handler < function.handlers.size());
+        // One pad per clause along the site's handler chain, which the unwinder tries in that order.
+        auto clauses = std::size_t { 0 };
+        for (auto link = isDiscarded ? NoHandler : record.handler; link != NoHandler;
+             link = function.handlers[link].parent)
+        {
+            Require(link < function.handlers.size());
+            clauses += function.handlers[link].clausesCount;
+        }
+        Require(pads.size() == clauses);
         tables.exceptionSites.push_back(
             ExceptionSite { .returnOffset = record.returnOffset,
                             .codeIndex = function.codeIndex,
                             .labelDepth = isDiscarded ? 0 : record.labelDepth,
                             .innermostHandler = handler,
                             .firstLandingPad = static_cast<uint32_t>(tables.landingPads.size()),
+                            .landingPadCount = static_cast<uint32_t>(pads.size()),
                             .stackMap = static_cast<uint32_t>(tables.stackMaps.size()),
                             .kind = record.kind });
         tables.landingPads.insert(tables.landingPads.end(), pads.begin(), pads.end());

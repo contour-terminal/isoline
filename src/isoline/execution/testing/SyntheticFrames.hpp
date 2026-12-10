@@ -196,14 +196,15 @@ inline constexpr auto SyntheticX64PushedBytes = uint32_t { 16 };
                                       .slotCount = static_cast<uint32_t>(frame.rootSlots.size()),
                                       .opaqueCount = frame.opaqueCount });
         code.stackMapSlots.insert(code.stackMapSlots.end(), frame.rootSlots.begin(), frame.rootSlots.end());
-        code.exceptionSites.push_back(
-            compiler::ExceptionSite { .returnOffset = returnOffset,
-                                      .codeIndex = index,
-                                      .labelDepth = frame.labelDepth,
-                                      .innermostHandler = innermost,
-                                      .firstLandingPad = firstPad,
-                                      .stackMap = static_cast<uint32_t>(code.stackMaps.size() - 1),
-                                      .kind = frame.kind });
+        code.exceptionSites.push_back(compiler::ExceptionSite {
+            .returnOffset = returnOffset,
+            .codeIndex = index,
+            .labelDepth = frame.labelDepth,
+            .innermostHandler = innermost,
+            .firstLandingPad = firstPad,
+            .landingPadCount = static_cast<uint32_t>(code.landingPads.size()) - firstPad,
+            .stackMap = static_cast<uint32_t>(code.stackMaps.size() - 1),
+            .kind = frame.kind });
     }
     code.codeBytes = code.trampolineOffset + SyntheticTrampolineBytes + (count * SyntheticAdapterBytes);
     code.config.features = code.config.features.with(Feature::ExceptionHandling);

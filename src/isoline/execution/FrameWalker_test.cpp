@@ -124,3 +124,31 @@ TEST_CASE("FrameWalker.stripsASignedReturnAddress")
     CHECK(isoline::execution::strippedReturnAddress(signedAddress) == address);
 }
 #endif
+
+TEST_CASE("FrameWalker.stripsAForgedSignedReturnAddress")
+{
+    // The walk strips every return address it reads from a frame record before it looks it up (P5b Decision
+    // D18): one whose pointer authentication code is forged into its upper bits, as a frame signed under PAC
+    // stores it, is found as its address. Runs wherever xpaclri strips (FEAT_PAuth: Apple silicon, qemu -cpu
+    // max), whether or not the process signs; where it is a NOP, nothing could be stripped, and the case
+    // skips. Unstripped, the lookup finds no code and the walk's invariant ends the process.
+    auto const architecture = Architecture::Arm64;
+    constexpr auto Base = std::uintptr_t { 0x1000'0000 };
+    constexpr auto Code = std::uintptr_t { 0x3A } << 48;
+    auto const site = Base + syntheticSiteOffset(1);
+    if (isoline::execution::strippedReturnAddress(site | Code) == (site | Code))
+        SKIP("xpaclri strips nothing here: no pointer authentication");
+    auto const two = std::vector<SyntheticFrame> { { .kind = SiteKind::Call }, { .kind = SiteKind::Call } };
+    auto const code = syntheticCode(architecture, two);
+    auto index = CompiledCodeIndex {};
+    index.add(code, Base);
+    auto chain = FrameChain { architecture, 2 };
+    chain.link(0, chain.framePointer(1), site | Code);
+    chain.link(1, 0x10, (Base + syntheticAdapterReturnOffset(code, 1)) | Code);
+    auto state = ExecutionState {};
+    state.exitFramePointer = chain.framePointer(0);
+    state.exitReturnAddress = (Base + syntheticSiteOffset(0)) | Code;
+    CHECK(walk(index, state)
+          == std::vector<std::pair<std::uintptr_t, std::uintptr_t>> {
+              { chain.framePointer(0), Base + syntheticSiteOffset(0) }, { chain.framePointer(1), site } });
+}

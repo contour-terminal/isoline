@@ -64,6 +64,12 @@ struct ShadowStackRow
                                               ///< the backend's encoder renders it (x86-64's, from
                                               ///< compiler/x86_64/Encodings.def).
     std::span<std::byte const> unwindCode;    ///< unwind encoded, likewise.
+    /// An exception's resume (P5b Decision D15): the pop of exactly as many entries as the unwinder left
+    /// native frames (compiler::ResumeTarget::physicalFrames), whose count the backend loads first (arm64:
+    /// into w17); nothing where the process runs on no shadow stack. Empty where the backend has none yet
+    /// (x86-64's is P5b Task 14's).
+    std::span<std::string_view const> pop;
+    std::span<std::byte const> popCode; ///< pop encoded, likewise.
 };
 
 /// The bytes of arm64 instruction words, each little-endian, as they lie in memory.
@@ -146,6 +152,20 @@ inline constexpr auto ArmGcsUnwind = std::to_array<std::string_view>({
     "b .loop",
 });
 
+/// arm64's pop of an exception's resume (P5b Decision D15; P6 emits it, as ArmGcsPopCode), the count of
+/// entries in w17: nothing where GCS is off now (chkfeat, as the unwind asks), else gcspopm once an entry,
+/// each the return address of one native frame the unwinder left, so that the catching frame's ret meets its
+/// own entry on top.
+inline constexpr auto ArmGcsPop = std::to_array<std::string_view>({
+    "mov x16, #1",
+    "chkfeat x16",
+    "tbnz x16, #0, .done",
+    ".loop: cbz w17, .done",
+    "gcspopm x16",
+    "sub w17, w17, #1",
+    "b .loop",
+});
+
 /// ArmGcsSave encoded (Arm ARM, A64 base and FEAT_GCS encodings), word by word.
 inline constexpr auto ArmGcsSaveCode = arm64CodeOf(std::to_array<uint32_t>({
     0xd280'0030, // mov x16, #1              MOVZ x16, #1
@@ -171,8 +191,20 @@ inline constexpr auto ArmGcsUnwindCode = arm64CodeOf(std::to_array<uint32_t>({
     0x17ff'fffc, // b .loop                  B, imm26 = -4
 }));
 
+/// ArmGcsPop encoded, word by word.
+inline constexpr auto ArmGcsPopCode = arm64CodeOf(std::to_array<uint32_t>({
+    0xd280'0030, // mov x16, #1              MOVZ x16, #1
+    0xd503'251f, // chkfeat x16              HINT #40
+    0x3700'00b0, // tbnz x16, #0, .done      TBNZ, b40 = 0, imm14 = 5
+    0x3400'0091, // .loop: cbz w17, .done    CBZ (32-bit), imm19 = 4
+    0xd52b'7730, // gcspopm x16              SYSL x16, #3, C7, C7, #1
+    0x5100'0631, // sub w17, w17, #1         SUB (immediate, 32-bit)
+    0x17ff'fffd, // b .loop                  B, imm26 = -3
+}));
+
 static_assert(ArmGcsSaveCode.size() == 4 * ArmGcsSave.size()
-                  && ArmGcsUnwindCode.size() == 4 * ArmGcsUnwind.size(),
+                  && ArmGcsUnwindCode.size() == 4 * ArmGcsUnwind.size()
+                  && ArmGcsPopCode.size() == 4 * ArmGcsPop.size(),
               "arm64's sequences are encoded one word per line of their text");
 static_assert(SavedShadowStackPointerOffset == 0, "arm64's encodings address the slot as [sp]");
 
@@ -186,7 +218,9 @@ inline constexpr auto ShadowStackTable = std::to_array<ShadowStackRow>({
       .save = IntelCetSave,
       .unwind = IntelCetUnwind,
       .saveCode = {},
-      .unwindCode = {} },
+      .unwindCode = {},
+      .pop = {},
+      .popCode = {} },
     { .architecture = Architecture::Arm64,
       .kind = ShadowStackKind::ArmGcs,
       .name = "ArmGcs",
@@ -195,7 +229,9 @@ inline constexpr auto ShadowStackTable = std::to_array<ShadowStackRow>({
       .save = ArmGcsSave,
       .unwind = ArmGcsUnwind,
       .saveCode = ArmGcsSaveCode,
-      .unwindCode = ArmGcsUnwindCode },
+      .unwindCode = ArmGcsUnwindCode,
+      .pop = ArmGcsPop,
+      .popCode = ArmGcsPopCode },
 });
 
 static_assert(

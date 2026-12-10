@@ -94,7 +94,10 @@ namespace
         auto const& description = frameOf(code, site.codeIndex);
         auto const records =
             std::span { code.unwindRecords }.subspan(description.firstRecord, description.recordCount);
-        ISOLINE_INVARIANT(landingPad < code.landingPads.size());
+        // A pad of the site's own: one per clause along its handler chain, the count its table recorded.
+        ISOLINE_INVARIANT(landingPad >= site.firstLandingPad
+                          && landingPad - site.firstLandingPad < site.landingPadCount
+                          && landingPad < code.landingPads.size());
         return compiler::ResumeTarget {
             .framePointer = frame.framePointer,
             .stackPointer =
@@ -115,9 +118,11 @@ compiler::ExceptionSite const& exceptionSiteAt(compiler::CompiledCode const& cod
 
 compiler::ExceptionSite const* exceptionSiteOf(WalkedFrame const& frame) noexcept
 {
+    // Code whose calls are sites records one at every call a walk stops at (a dispatched call's host path
+    // included): its translation decided so for the compile's features or the module's own use of the
+    // feature (compiler::translation::ExceptionSites), which the table's presence tells either way.
     auto const& code = *frame.code.code;
-    if (compiler::translation::exceptionSitesFor(code.config.features)
-        == compiler::translation::ExceptionSites::None)
+    if (code.exceptionSites.empty())
         return nullptr;
     return &exceptionSiteAt(code, frame.code.offsetOf(frame.returnAddress));
 }

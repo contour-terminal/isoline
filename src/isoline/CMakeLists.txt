@@ -890,6 +890,7 @@ if(ISOLINE_TESTING)
         "Arm64Conventions"
         "Arm64Encoder|300"
         "Arm64EncodingSamples"
+        "Arm64Exceptions|300"
         "Arm64Executed|600"
         "Arm64Frame|300"
         "Arm64GuardMode|300"

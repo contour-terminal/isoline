@@ -24,7 +24,8 @@ namespace
             case IndirectTarget::FunctionEntry:
             case IndirectTarget::EntryAdapter:
             case IndirectTarget::Trampoline: return PadAccepts::Calls;
-            case IndirectTarget::JumpTableTarget: return PadAccepts::Jumps;
+            case IndirectTarget::JumpTableTarget:
+            case IndirectTarget::LandingPad: return PadAccepts::Jumps;
         }
         return PadAccepts::Calls; // uncovered(target-without-case)
     }

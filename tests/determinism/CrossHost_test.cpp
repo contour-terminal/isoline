@@ -516,14 +516,19 @@ TEST_CASE("Compiler.p5CorpusIsByteIdenticalAtAllOnArm64")
     // handling's site tables are the one exception (P5b Decisions D6, D15): keyed on the features, they come
     // with every call of compiled code, as records only, never code, so the corpus is compared with them
     // stripped (the code, every other record and the frames but their spill ranges); StackMaps.
-    // noTablesWithoutExceptionHandling pins what they hold.
+    // noTablesWithoutExceptionHandling pins what they hold. Since arm64 lowers exception handling (P5b Task
+    // 15), its code changes with the feature too, out of line: every stub that may unwind records the exit
+    // frame and takes Resume (D17), a host path's CallHost among them, in every module of an engine with the
+    // feature. So the feature is left out here, every other planned one kept, and the records kept, as the
+    // golden has them for the modules that use the feature; Arm64Exceptions pins that code.
     auto const binaries = specBinaries();
     REQUIRE(binaries.size() > 1'000);
     STATIC_REQUIRE(isoline::compiler::plannedFeatures() == isoline::FeatureSet::all());
-    auto const text = goldenTextOf(binaries,
-                                   OperatingSystemAbi::SystemV,
-                                   isoline::compiler::plannedFeatures(),
-                                   isoline::compiler::testing::ExceptionRecords::Stripped);
+    auto const text =
+        goldenTextOf(binaries,
+                     OperatingSystemAbi::SystemV,
+                     isoline::compiler::plannedFeatures().without(isoline::Feature::ExceptionHandling),
+                     isoline::compiler::testing::ExceptionRecords::Kept);
     auto const golden = readText(sourceDirectory() / "tests" / "determinism" / "arm64-linux.sha256");
     REQUIRE_FALSE(golden.empty());
     CHECK(text == golden);
