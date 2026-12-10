@@ -84,8 +84,8 @@ class PollGate
     /// @return The lease.
     [[nodiscard]] Lease lend() noexcept
     {
-        Require(_store->_budgetState == BudgetState::Settled);
-        _store->_budgetState = BudgetState::Lent;
+        Require(_store->_frameAdmission.budget == BudgetState::Settled);
+        _store->_frameAdmission.budget = BudgetState::Lent;
         return Lease { .steps = _path == PollPath::Direct ? reload() : 0,
                        .stackValues = _maxStackValues - _store->_chargedStackValues };
     }
@@ -102,13 +102,13 @@ class PollGate
     /// @param left What generated code left of it.
     void settle(Lease const& lent, Lease const& left) noexcept
     {
-        Require(_store->_budgetState == BudgetState::Lent);
+        Require(_store->_frameAdmission.budget == BudgetState::Lent);
         Require(left.steps <= lent.steps);
         Require(left.stackValues <= _maxStackValues);
         if (_path == PollPath::Direct)
             commit(left.steps);
         _store->_chargedStackValues = _maxStackValues - left.stackValues;
-        _store->_budgetState = BudgetState::Settled;
+        _store->_frameAdmission.budget = BudgetState::Settled;
     }
 
     /// Polls, exactly as Store::poll() does: notifies the observer, checks the interrupt, then charges

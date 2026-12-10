@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
 #include <limits>
 #include <map>
@@ -835,13 +836,13 @@ std::expected<void, Trap> Store::poll(PollSite site, uint64_t bytes) noexcept
 {
     requireUnobserved();
     ISOLINE_PRECONDITION(_invocationDepth > 0 || isInvocationHeld());
-    ISOLINE_PRECONDITION(_budgetState == BudgetState::Settled);
+    ISOLINE_PRECONDITION(_frameAdmission.budget == BudgetState::Settled);
     if (_pollObserver != nullptr)
     {
         // The observer must not change the store (IPollObserver), as at poll().
-        _pollObservation = PollObservation::Observing;
+        _frameAdmission.observation = PollObservation::Observing;
         _pollObserver->onPoll(site);
-        _pollObservation = PollObservation::Idle;
+        _frameAdmission.observation = PollObservation::Idle;
     }
     if (_interrupt->state() == InterruptState::Interrupted)
         return trap(TrapCode::Interrupted);
@@ -1011,6 +1012,14 @@ std::expected<uint64_t, Refusal> Store::growTable(TableAddr address, uint64_t de
     if (!grown)
         recordFirst(_growthRecord.table, grown.error());
     return grown;
+}
+
+void Store::refuseFrame() const noexcept
+{
+    requireUnobserved();
+    ISOLINE_PRECONDITION(_frameAdmission.budget == BudgetState::Settled);
+    // Not reached: FrameAdmission's word is zero exactly when both states are.
+    std::abort();
 }
 
 InvocationScope::InvocationScope(Store& store) noexcept:

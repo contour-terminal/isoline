@@ -160,6 +160,22 @@ enum class BudgetState : uint8_t
     /// store's counts are stale, so nothing may poll or charge through it.
     Lent,
 };
+
+/// The two states every frame's charge and release Require (Store::chargeFrame(), releaseFrame()): no poll
+/// observer running, and the budget Settled. Both are zero then, and they share one 16-bit word, so that a
+/// frame tests both with one compare instead of two (issue #44); a violation is then named by the check that
+/// fails, the observer's first.
+struct FrameAdmission
+{
+    BudgetState budget = BudgetState::Settled;           ///< Who holds the steps and stack values left.
+    PollObservation observation = PollObservation::Idle; ///< Whether the poll observer is running.
+};
+
+static_assert(sizeof(FrameAdmission) == sizeof(uint16_t) && std::is_trivially_copyable_v<FrameAdmission>,
+              "FrameAdmission is one 16-bit word, which Store::requireFrameAdmitted() reads whole");
+static_assert(std::to_underlying(BudgetState::Settled) == 0 && std::to_underlying(PollObservation::Idle) == 0,
+              "a frame is admitted where FrameAdmission's word is zero");
+
 class ExceptionRootsRegistration;
 
 /// The exception @p value refers to.
@@ -757,8 +773,7 @@ class Store
     ///         would exceed maxStackValues.
     [[nodiscard]] std::expected<void, Trap> chargeFrame(uint64_t cost) noexcept
     {
-        requireUnobserved();
-        Require(_budgetState == BudgetState::Settled);
+        requireFrameAdmitted();
         if (cost > _limits.maxStackValues - _chargedStackValues)
             return trap(TrapCode::CallStackExhausted);
         _chargedStackValues += cost;
@@ -771,8 +786,7 @@ class Store
     /// @param cost The cost chargeFrame() charged for the frame.
     void releaseFrame(uint64_t cost) noexcept
     {
-        requireUnobserved();
-        Require(_budgetState == BudgetState::Settled);
+        requireFrameAdmitted();
         Require(cost <= _chargedStackValues);
         _chargedStackValues -= cost;
     }
@@ -783,7 +797,7 @@ class Store
 
     /// Who holds the execution budget: the store, or an executor it is lent to (PollGate::lend()).
     /// @return Settled unless a lease is outstanding.
-    [[nodiscard]] BudgetState budgetState() const noexcept { return _budgetState; }
+    [[nodiscard]] BudgetState budgetState() const noexcept { return _frameAdmission.budget; }
 
     /// Every function's dispatch row, at an address that stays fixed as long as the store: what
     /// generated code reads to call through a function address.
@@ -871,14 +885,14 @@ class Store
     [[nodiscard]] std::expected<void, Trap> poll(PollSite site) noexcept
     {
         requireUnobserved();
-        Require(_budgetState == BudgetState::Settled);
+        Require(_frameAdmission.budget == BudgetState::Settled);
         if (_pollObserver != nullptr)
         {
             // The observer must not change the store (IPollObserver), which every changing entry point
             // checks while this is Observing.
-            _pollObservation = PollObservation::Observing;
+            _frameAdmission.observation = PollObservation::Observing;
             _pollObserver->onPoll(site);
-            _pollObservation = PollObservation::Idle;
+            _frameAdmission.observation = PollObservation::Idle;
         }
         if (_interrupt->state() == InterruptState::Interrupted)
             return trap(TrapCode::Interrupted);
@@ -1122,7 +1136,7 @@ class Store
 
     /// Requires that no poll observer is running: what every entry point of ObserverRefusedEntryPoints
     /// checks first (IPollObserver's contract). Public so that api::Store's writers check it too.
-    void requireUnobserved() const noexcept { Require(_pollObservation == PollObservation::Idle); }
+    void requireUnobserved() const noexcept { Require(_frameAdmission.observation == PollObservation::Idle); }
 
   private:
     friend class RefusalScope;
@@ -1131,6 +1145,20 @@ class Store
     friend class SharedInvocationScope;
     friend class ExceptionRootsRegistration;
     friend class PollGate;
+
+    /// Requires both states a frame needs (FrameAdmission) at once, by one compare of their shared word: what
+    /// chargeFrame() and releaseFrame() check first. Every frame of every engine runs it, twice.
+    void requireFrameAdmitted() const noexcept
+    {
+        if (std::bit_cast<uint16_t>(_frameAdmission) != 0) [[unlikely]]
+            refuseFrame();
+    }
+
+    /// requireFrameAdmitted() on a word that is not zero: checks the states one by one, the observer first,
+    /// so that the process ends on the Require that names the one violated. Out of line and [[noreturn]]: no
+    /// legal frame reaches it, and a frame keeps its registers across the test as it did across the two
+    /// Requires, whose failure returns neither.
+    [[noreturn]] void refuseFrame() const noexcept;
 
     /// The steps the latest outermost invocation took so far: what PollGate::reload() counts down from.
     /// @return Its steps, at most StoreLimits::maxSteps.
@@ -1205,9 +1233,9 @@ class Store
     std::optional<uint32_t> _heldDepth; ///< The depth of the innermost held record, if any.
     StepsHeld _stepsHeld = StepsHeld::No; ///< Whether the step budget is held across outermost calls.
     uint64_t _chargedStackValues = 0;     ///< The static costs of the frames in progress.
-    BudgetState _budgetState = BudgetState::Settled; ///< Who holds the steps and stack values left.
-    /// Whether the poll observer is running, which no entry point that changes the store tolerates.
-    PollObservation _pollObservation = PollObservation::Idle;
+    /// Who holds the steps and stack values left, and whether the poll observer is running, which no entry
+    /// point that changes the store tolerates.
+    FrameAdmission _frameAdmission;
     DispatchRows _dispatchRows; ///< Whether the dispatch rows are kept.
     StableVector<FunctionInstance> _functions;
     /// The dispatch rows' chunks, DispatchChunkRows rows each, owned; rows never move.
@@ -1327,7 +1355,7 @@ class InvocationScope
     /// the settle aborts here, at the boundary, not at a later poll against stale counts.
     ~InvocationScope()
     {
-        Require(_store->_budgetState == BudgetState::Settled);
+        Require(_store->_frameAdmission.budget == BudgetState::Settled);
         --_store->_invocationDepth;
     }
 
