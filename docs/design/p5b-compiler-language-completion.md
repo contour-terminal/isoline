@@ -204,6 +204,7 @@ Each row is `{predicate over 16 indices, requires, cost, emitter}`; the cheapest
 - Differential compliance: lane 2 runs the reference with each relaxed opcode fixed at the row's choice index for the run's `CpuFeatures`, and compares exactly on `RelaxedOperands::Any`. Executed tests check each production row against its choice kernel. `Unambiguous` stays only for the Wasmtime participant, whose choices are not ours.
 - *Rejected:* checking set membership end to end (a set cannot be propagated through a program); lane 2 on `Unambiguous` operands only (it never exercises the operands where lowerings differ).
 - *Amended 2026-12-09:* Deterministic mode computes the wg-3.0 text's deterministic profile, every relaxed parameter at 0 (`RelaxedChoicePolicy::deterministic()`: unfused `madd`/`nmadd`, signed saturating dot products), not choice 0, which stays `numerics::`' kernels; the `VectorFusedMultiplyAdd` stub for Deterministic mode is moot. Production rows name only choices that are results of the normative text, each parameter at one value per policy (`checkNormative()`) ([ruling](rulings/p5b/2026-12-09-relaxed-simd-deterministic-profile-is-the-texts.md)).
+- *Amended 2026-12-10:* the interpreter and `numerics::`' kernels compute `RelaxedChoicePolicy::deterministic()` in both modes, `madd`/`nmadd` unfused included, and the reference's default follows; choice 0 is the spec's reference interpreter's and Wasmtime's deterministic profile (`RelaxedChoicePolicy::wasmtimeDeterministic()`), no longer `numerics::`' kernels. Fused `madd` stays permitted for compiled code where the profile is not selected ([ruling](rulings/p5b/2026-12-10-interpreted-relaxed-simd-is-the-deterministic-profile.md)).
 
 ### D15: Exceptions unwind through tables, at no cost on the normal path
 
@@ -363,6 +364,7 @@ Each PR adds its `CompiledCode` members as P8 payload rows and sets `ObjectForma
   - `i8x16` shifts: AVX-512 has no byte shifts (GFNI would; open question for the owner, not planned).
 - Every "pays" row is kept only if its executed corner tests pass (the phase issue's *Review focus* 6 and 11: vector float corners, the AVX-512 tier). A row whose instruction's corner semantics turn out not to match (`vrangeps` is the riskiest) is dropped and its operation keeps the AVX2 sequence; the PR description records it.
 - *Rejected:* 256/512-bit lowering of 128-bit operations (no gain, licence-1 risk on Intel); masking every comparison into k-registers (Wasm masks are v128 values, so a k-mask costs a `vpmovm2*` back).
+- *Amended 2026-12-09:* the `i32x4.relaxed_dot_i8x16_i7x16_add_s` row may not compute `vpdpbusd`'s unsaturated sum (choice 3), which is no result of the normative text: every pair sum saturates to i16. A VNNI row needs a sequence that saturates each pair sum ([ruling](rulings/p5b/2026-12-09-relaxed-simd-deterministic-profile-is-the-texts.md), [finding](rulings/p5b/2026-12-09-relaxed-simd-choices-against-the-text.md)).
 
 ### D24: An EVEX encoder in the existing data-driven style
 
