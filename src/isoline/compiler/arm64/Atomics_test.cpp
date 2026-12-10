@@ -59,6 +59,7 @@
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/LoopCases.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
+#include <isoline/platform/testing/ExecutableCode.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
@@ -83,6 +84,7 @@ using isoline::execution::testing::atomics::rewriteOf;
 using isoline::execution::testing::atomics::runExecutedCase;
 using isoline::execution::testing::atomics::validatedOf;
 using isoline::execution::testing::atomics::wrapped;
+using isoline::platform::testing::FirstFunctionOffset;
 
 namespace
 {
@@ -135,7 +137,9 @@ namespace
 }
 
 /// One LL/SC loop as a function of AAPCS64, (address, value or expected, replacement) → what memory held:
-/// the pseudo-instruction expanded with x3 its result, x0 the address, x1 and x2 its values, sealed.
+/// the pseudo-instruction expanded with x3 its result, x0 the address, x1 and x2 its values, sealed
+/// FirstFunctionOffset into its mapping, as every sealed test function is (UBSan's function check reads the
+/// 8 bytes before an indirect call's target, which must lie in the mapping).
 class ExclusiveLoop
 {
   public:
@@ -167,10 +171,18 @@ class ExclusiveLoop
     uint64_t operator()(void* address, uint64_t value, uint64_t replacement = 0) const
     {
         using Function = uint64_t (*)(void*, uint64_t, uint64_t);
-        auto const function =
-            reinterpret_cast<Function>(reinterpret_cast<std::uintptr_t>(_sealed->code().data()));
+        auto const function = reinterpret_cast<Function>(reinterpret_cast<std::uintptr_t>(entry()));
         return function(address, value, replacement);
     }
+
+    /// The loop's first instruction, where operator() calls.
+    [[nodiscard]] std::byte const* entry() const noexcept
+    {
+        return _sealed->code().subspan(FirstFunctionOffset).data();
+    }
+
+    /// The sealed code, from its mapping's first byte: the bytes before entry() and the loop's.
+    [[nodiscard]] std::span<std::byte const> sealed() const noexcept { return _sealed->code(); }
 
     /// Context-synchronizes the calling thread, so a thread other than its builder may run the loop.
     void synchronizeThisThread() const noexcept { _sealed->synchronizeThisThread(); }
@@ -178,7 +190,7 @@ class ExclusiveLoop
   private:
     ExclusiveLoop(Pseudo pseudo, std::initializer_list<MachineOperand> operands)
     {
-        auto code = std::vector<std::byte> {};
+        auto code = std::vector<std::byte>(FirstFunctionOffset, std::byte { 0 });
         auto const append = [&](std::vector<uint8_t> const& words) {
             std::ranges::copy(std::as_bytes(std::span { words }), std::back_inserter(code));
         };
@@ -718,6 +730,17 @@ TEST_CASE("Arm64Atomics.llscCmpxchg8WrapsExpected")
         CHECK(loop(&memory, Held + 1, Replacement) == wrapped(Held, bytes));
         CHECK(memory == Held);
     }
+}
+
+TEST_CASE("Arm64Atomics.exclusiveLoopEntryLiesPastItsMappingStart")
+{
+    // A caller built with UBSan's function check (-fsanitize=function) reads the 8 bytes before an indirect
+    // call's target. A loop whose entry is its mapping's first byte has the check read the page before the
+    // mapping, which nothing keeps mapped: the call faults wherever that page is a hole.
+    auto const loop = ExclusiveLoop { AtomicOperation::Add, 8 };
+    auto const before = loop.sealed().first(static_cast<std::size_t>(loop.entry() - loop.sealed().data()));
+    CHECK(before.size() >= sizeof(uint64_t));
+    CHECK(std::ranges::all_of(before, [](std::byte byte) { return byte == std::byte { 0 }; }));
 }
 
 TEST_CASE("Arm64Atomics.llscLoopRetriesOnContention", "[threading]")
