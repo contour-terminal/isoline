@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+# This machine's CI node of the Pace fleet (docs/ci.md, "Self-hosted runners"): the jobs' node and a worker serving
+# their toolchain to the fleet, in the runners' slice and below the owner's work like them.
+[Unit]
+Description=Isoline CI node of the Pace fleet (the runner image's toolchain)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Slice=isoline-runner.slice
+ExecStart=/usr/local/libexec/isoline-runner/isoline-pace-node
+Restart=always
+RestartSec=15
+Nice=10
+CPUWeight=20
+IOWeight=20
+MemoryMax=12G
+MemorySwapMax=0
+KillMode=control-group
+TimeoutStopSec=130
+
+[Install]
+WantedBy=multi-user.target

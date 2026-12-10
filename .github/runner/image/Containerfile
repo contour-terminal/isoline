@@ -4,6 +4,32 @@
 # image's distribution with the tools the Linux jobs expect preinstalled there, at the hosted image's versions
 # (actions/runner-images, Ubuntu2404-Readme.md, image 20261129.29.1); every job step runs unchanged, its LLVM
 # from apt.llvm.org and its GCC from noble, as on the hosted runner. Each pin is a version and its SHA-256.
+# Pace, built from the commit the developers' fleet runs (pace-node --version: 0.8.0-20-g9a165df2), so that our jobs'
+# pace-cc speaks the fleet's value generation and its node joins the fleet; no release carries it. GCC 14 and a
+# static libstdc++, on the distribution it runs on. The commit is the pin: a SHA-1 git checks as it checks out; the
+# history comes along (blobs on demand) for the version pace describes itself by, 0.8.0-20-g9a165df2 as the fleet's.
+FROM docker.io/library/ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS pace
+ARG PACE_COMMIT=9a165df22f0b13d9701f40a2a663b96a45582048
+ARG CMAKE_VERSION=3.31.6
+ARG CMAKE_SHA256=5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf
+ARG NINJA_VERSION=1.13.2
+ARG NINJA_SHA256=5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6
+RUN apt-get update -q \
+ && apt-get install -qy --no-install-recommends ca-certificates curl git g++-14 make unzip \
+ && curl -fsSL -o /tmp/cmake.tgz "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" \
+ && echo "${CMAKE_SHA256}  /tmp/cmake.tgz" | sha256sum --check --strict - \
+ && tar -xzf /tmp/cmake.tgz -C /usr/local --strip-components=1 \
+ && curl -fsSL -o /tmp/ninja.zip "https://github.com/ninja-build/ninja/releases/download/v${NINJA_VERSION}/ninja-linux.zip" \
+ && echo "${NINJA_SHA256}  /tmp/ninja.zip" | sha256sum --check --strict - \
+ && unzip -q /tmp/ninja.zip -d /usr/local/bin \
+ && git clone -q --filter=blob:none --no-checkout https://github.com/LASTRADA-Software/pace /src \
+ && git -C /src checkout -q "$PACE_COMMIT" && test "$(git -C /src rev-parse HEAD)" = "$PACE_COMMIT" \
+ && cmake -S /src -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
+      -DPACE_BUILD_TESTS=OFF -DPACE_ENABLE_TLS=OFF -DUSE_COMPILER_CACHE=OFF \
+      -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" \
+ && cmake --build /build --target pace-cc pace-node pacectl \
+ && install -D -m 0755 -t /opt/pace/bin /build/target/pace-cc /build/target/pace-node /build/target/pacectl
+
 FROM docker.io/library/ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
 ARG RUNNER_VERSION=2.339.0
@@ -31,6 +57,25 @@ RUN curl -fsSL -o /tmp/cmake.tgz "https://github.com/Kitware/CMake/releases/down
  && unzip -q /tmp/ninja.zip -d /usr/local/bin \
  && rm /tmp/cmake.tgz /tmp/ninja.zip
 
+# The LLVM the jobs install (.github/actions/install-llvm, the same pinned llvm.sh and signing key), installed here
+# too: the job's own install then finds it current, and this image's pace-node serves the same toolchain to the
+# fleet, byte for byte, which a toolchain fingerprint demands. A job whose install finds a newer release upgrades
+# it, and compiles locally until the image is rebuilt (install.sh).
+ARG LLVM_VERSION=22
+ARG LLVM_SH_URL=https://raw.githubusercontent.com/opencollab/llvm-jenkins.debian.net/076c86e05ebae0ab66edeecd2f0f438ae15de0bb/llvm.sh
+ARG LLVM_SH_SHA256=da89c676166fd38eebc669b6355c7da27eb3971437059580e86161256d603dc5
+ARG LLVM_KEY_FINGERPRINT=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+RUN curl -fsSL -o /tmp/llvm.sh "$LLVM_SH_URL" \
+ && echo "${LLVM_SH_SHA256}  /tmp/llvm.sh" | sha256sum --check --strict - \
+ && curl -fsSL -o /tmp/apt.llvm.org.asc https://apt.llvm.org/llvm-snapshot.gpg.key \
+ && test "$(gpg --show-keys --with-colons /tmp/apt.llvm.org.asc | awk -F: '$1 == "pub" { p = 1; next } $1 == "fpr" && p { print $10; p = 0 }')" = "$LLVM_KEY_FINGERPRINT" \
+ && install -m 0644 /tmp/apt.llvm.org.asc /etc/apt/trusted.gpg.d/apt.llvm.org.asc \
+ && bash /tmp/llvm.sh "$LLVM_VERSION" \
+ && apt-get install -qy "clang-tidy-$LLVM_VERSION" "clang-format-$LLVM_VERSION" ninja-build \
+ && rm -rf /var/lib/apt/lists/* /tmp/llvm.sh /tmp/apt.llvm.org.asc
+
+COPY --from=pace /opt/pace/bin /opt/pace/bin
+
 # The hosted image's user: runner (uid 1001), passwordless sudo, its jobs in /home/runner/work as on a hosted runner
 # (the supervisor's work_folder): a build tree one job compiles holds absolute paths, which a job on the other kind of
 # runner tests, and the coverage report unpacks binaries by their absolute paths. Root in this container is the unprivileged
@@ -54,5 +99,6 @@ WORKDIR /opt/actions-runner
 # The trust boundary (docs/ci.md): the runner runs this before any step of every job, and it fails the job unless
 # its event is a trusted one. A workflow cannot change it: it is part of this image.
 ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/libexec/isoline-runner/job-started.sh \
+    ISOLINE_PACE_BIN=/opt/pace/bin \
     RUNNER_TOOL_CACHE=/opt/hostedtoolcache AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache
 ENTRYPOINT ["/usr/local/bin/isoline-runner-entrypoint"]

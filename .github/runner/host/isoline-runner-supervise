@@ -63,6 +63,7 @@ while true; do
       --cgroups=disabled --pull=never \
       -e CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_PARALLEL:-}" \
       -e ISOLINE_PACE_CACHE="${PACE_CACHE:-}" \
+      -e ISOLINE_PACE_NODE="${PACE_NODE:-}" \
       -e ISOLINE_RUNNER_MACHINE="$RUNNER_NAME_PREFIX" \
       "$IMAGE"
   status=$?

@@ -1,0 +1,27 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# This machine's CI node of the developers' Pace fleet (docs/ci.md, "Self-hosted runners"), run as root by
+# isoline-pace-node.service only to drop to the gh-runner user: a pace-node in a container of the runner image, so
+# that it serves the jobs' own toolchain (the image's LLVM and GCC 14) to the fleet, byte for byte, and is the node
+# this machine's jobs compile through (ISOLINE_PACE_CACHE). The fleet admits it once, at its enrollment window
+# (`pace-node --enroll-approve`, on a member); its identity and cache tier persist in the gh-runner user's home.
+set -euo pipefail
+# shellcheck source=/dev/null
+. /etc/isoline-runner/config
+: "${IMAGE:?}" "${RUNNER_USER:=gh-runner}" "${PACE_NODE_PORT:=6690}" "${PACE_FLEET_SEED:?}" "${PACE_FLEET_ID:?}"
+: "${PACE_NODE_SLOTS:=12}" "${PACE_NODE_CACHE_DISK:=20g}"
+runnerHome=$(getent passwd "$RUNNER_USER" | cut -d: -f6)
+state="$runnerHome/pace-node"
+install -d -m 0700 -o "$RUNNER_USER" -g "$RUNNER_USER" "$state"
+# The host's network: a node must reach the fleet's members at this machine's own address, which inside a pasta
+# namespace is the container's, and they must reach it at the address it advertises. The node is ours, not a job's:
+# no job runs in this container. The consensus port is the node port's next, beside the machine's own node's.
+exec runuser -u "$RUNNER_USER" -- env -i HOME="$runnerHome" XDG_RUNTIME_DIR="/run/$RUNNER_USER" PATH=/usr/bin:/bin \
+  LANG=C.UTF-8 podman run --rm --init --name isoline-pace-node --hostname "${RUNNER_NAME_PREFIX:-ci}-ci-pace" \
+    --cgroups=disabled --pull=never --user 0 --network host -v "$state:/var/lib/pace:Z" \
+    --entrypoint /opt/pace/bin/pace-node "$IMAGE" \
+    --listen-node="0.0.0.0:$PACE_NODE_PORT" --listen-raft="0.0.0.0:$((PACE_NODE_PORT + 1))" \
+    --advertise="auto:$PACE_NODE_PORT" \
+    --cluster-dir=/var/lib/pace/cluster --cache-dir=/var/lib/pace/cache --cache-disk="$PACE_NODE_CACHE_DISK" \
+    --cache-memory=1g --slots="$PACE_NODE_SLOTS" --node-class=workstation \
+    --fleet-seed="$PACE_FLEET_SEED" --fleet-id="$PACE_FLEET_ID" --log-level=info
