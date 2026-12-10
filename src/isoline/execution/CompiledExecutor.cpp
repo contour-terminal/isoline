@@ -326,7 +326,7 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
     // The invocation records its own exit frame, an outer one's restored however it ends (P5b D17, as
     // amended: here, not in the entry adapters, since every entry and every exit passes this frame), and
     // registers its frames' exception roots for its run (P5b D16), at the depth it runs at: counted first.
-    auto const exit = ExitFrameScope { state };
+    auto const exitFrame = ExitFrameScope { state };
     ++binding.invocations;
     auto const roots = CompiledRoots { binding.codeIndex, state, binding.invocations };
     auto const registration = runtime::ExceptionRootsRegistration { store, roots };

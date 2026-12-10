@@ -262,7 +262,6 @@ ISOLINE_ENUM_TABLE(compiler::DispatchViewLayout, compiler::LastDispatchViewField
 ISOLINE_ENUM_TABLE(compiler::RefFieldLayout, compiler::LastRefField, compiler::ContextLayoutRow<compiler::RefField>::field)
 ISOLINE_ENUM_TABLE(compiler::ContextSlotTable, compiler::machine::LastArchitecture, compiler::ContextSlotRow::architecture)
 ISOLINE_ENUM_TABLE(compiler::SiteKindTable, compiler::LastSiteKind, compiler::SiteKindRow::kind)
-ISOLINE_ENUM_TABLE(compiler::ContextSlotTable, compiler::machine::LastArchitecture, compiler::ContextSlotRow::architecture)
 ISOLINE_ENUM_TABLE(compiler::CodeRegionKinds, compiler::LastCodeRegionKind, compiler::CodeRegionKindRow::kind)
 ISOLINE_ENUM_TABLE(compiler::DumpErrors, compiler::LastDumpError, compiler::DumpErrorRow::error)
 ISOLINE_ENUM_TABLE(compiler::DumpFormats, compiler::LastDumpFormat, compiler::DumpFormatRow::format)
