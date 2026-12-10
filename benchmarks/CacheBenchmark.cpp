@@ -48,6 +48,7 @@
 #include <variant>
 #include <vector>
 
+#include "AaSpread.hpp"
 #include "GuestRun.hpp"
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Store.hpp>
@@ -764,7 +765,7 @@ std::expected<OperationPass, PassFailure> measureOperationPass(uint32_t samples,
 
 /// Measures every operation of CacheOperationTable at each module size, on every storage of StorageTable, in
 /// two passes (A and B), and prints a row of each: pass A's median and 90th percentile, the object's MB/s at
-/// that median where the row has a rate, and the spread of B's median from A's.
+/// that median where the row has a rate, and the spread of B's median from A's (formatAaSpread()).
 /// @param arguments The command line.
 /// @param clock The steady clock.
 /// @param scratch Where the caches lie.
@@ -809,12 +810,12 @@ ExitStatus measureCacheOperations(Arguments const& arguments,
                     row.rate == RateBasis::ObjectBytes
                         ? std::format("{:>9.1f} MB/s", megabytesPerSecond(passA->objectBytes, a.median))
                         : std::string(14, ' ');
-                report(std::format("    {:<15} {:>9.3f} ms (p90 {:>9.3f})  {}  A/A {:>5.1f} %",
+                report(std::format("    {:<15} {:>9.3f} ms (p90 {:>9.3f})  {}  A/A {}",
                                    row.name,
                                    a.median.count(),
                                    a.p90.count(),
                                    rate,
-                                   100.0 * std::chrono::abs(b.median - a.median) / a.median));
+                                   isoline::benchmarks::formatAaSpread(a.median, b.median)));
             }
         }
     }
