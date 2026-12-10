@@ -264,13 +264,26 @@ runs:
       shell: bash
       env:
         STORE: ${{ inputs.store }}
+      # Into the log too, with one line to grep for across runs (`gh api .../jobs/<id>/logs | grep pace-stats`):
+      # the job summary, where they alone went, is not in the API. A build that compiled nothing through pace-cc
+      # did not use the store, which is then not saved.
       run: |
+        stats=$("$PACE_BIN/pace-cc" --show-stats 2>&1 | head -n 20 || true)
+        echo "$stats"
         {
           echo "### Pace compile cache ($STORE)"
           echo '```'
-          "$PACE_BIN/pace-cc" --show-stats 2>&1 | head -n 20 || true
+          echo "$stats"
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
+        field() { awk -v name="$1" '$1 == name && $2 == ":" { print $3; exit }' <<< "$stats"; }
+        compiles=$(field compiles); hits=$(field hits); misses=$(field misses)
+        line=$(awk -v store="$STORE" -v compiles="${compiles:-0}" -v hits="${hits:-0}" -v misses="${misses:-0}" 'BEGIN {
+          rate = hits + misses > 0 ? 100 * hits / (hits + misses) : 0
+          printf "pace-stats store=%s compiles=%d hits=%d misses=%d hit-rate=%.1f%%", store, compiles, hits, misses, rate }')
+        echo "$line"
+        echo "::notice title=Compile cache::$line"
+        if [ "${compiles:-0}" -eq 0 ]; then echo "PACE_UNUSED=1" >> "$GITHUB_ENV"; fi
     - name: Decide whether to save the store
       if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != ''
       shell: bash

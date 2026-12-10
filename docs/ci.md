@@ -270,5 +270,14 @@ compiling uncached. Neither fails the run, but neither is silent:
   pass off old objects as the night's.
 
 `cmake/portable/CompileCache.cmake` is a verbatim copy of Pace's, so its probe's single attempt is changed
-there, not here. The action's probe in step 4 is what makes it reliable. Each job's summary shows the cache's
-statistics.
+there, not here. The action's probe in step 4 is what makes it reliable.
+
+**Statistics.** Each build job's `finish` prints `pace-cc --show-stats` to its log and to its summary, and one line
+to search for across runs, also shown as a notice:
+
+```
+pace-stats store=gcc-debug compiles=1621 hits=1598 misses=23 hit-rate=98.6%
+```
+
+`gh api repos/<owner>/<repo>/actions/jobs/<id>/logs | grep pace-stats` reads it; the job summary is not in the
+API. A build that compiled nothing through `pace-cc` did not use its store, which is then not saved.
