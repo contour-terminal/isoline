@@ -12,6 +12,9 @@ description: >
   job needs `actions: write`).
   Used only on builds pace-cc caches as they are: no C++ modules, no coverage and no contracts (Pace 0.8.0
   caches none of them; LASTRADA-Software/pace#1796 asks for modules and coverage).
+  On our runners (docs/ci.md, "Self-hosted runners") the store is not the Actions cache's but one persistent pace-kv of
+  the same release on our network, which every job of ours shares and none saves: the runner's environment names it
+  (ISOLINE_PACE_CACHE, host:port), and `start` then neither restores a store nor starts a pace-kv of its own.
 inputs:
   step:
     description: "start: install, restore and start; finish: report, and save when `save` is true."
@@ -101,22 +104,25 @@ runs:
         esac
         echo "$dir/$bin" >> "$GITHUB_PATH"
         echo "PACE_BIN=$dir/$bin" >> "$GITHUB_ENV"
-        # The daemon's address, which cmake/portable/CompileCache.cmake probes and pace-cc reads; the
-        # statistics' log, where `finish` reads it (POSIX: $XDG_STATE_HOME/pace-cc).
-        echo "PACE_ADDR=127.0.0.1:6674" >> "$GITHUB_ENV"
+        # The daemon's address, which cmake/portable/CompileCache.cmake probes and pace-cc reads: the job's own
+        # pace-kv, or on our runners the shared one their environment names (ISOLINE_PACE_SHARED, for the steps'
+        # conditions: a runner's environment is not the `env` context); the statistics' log, where `finish` reads it
+        # (POSIX: $XDG_STATE_HOME/pace-cc).
+        echo "PACE_ADDR=${ISOLINE_PACE_CACHE:-127.0.0.1:6674}" >> "$GITHUB_ENV"
+        echo "ISOLINE_PACE_SHARED=${ISOLINE_PACE_CACHE:-}" >> "$GITHUB_ENV"
         echo "PACE_TIMEOUT=30s" >> "$GITHUB_ENV"
         echo "XDG_STATE_HOME=$RUNNER_TEMP/pace-state" >> "$GITHUB_ENV"
         echo "PACE_STORE_DIR=$RUNNER_TEMP/pace-store" >> "$GITHUB_ENV"
         "$dir/$bin/pace-cc" --version
     - name: Restore the store
-      if: inputs.step == 'start' && inputs.store != '' && inputs.restore != 'false'
+      if: inputs.step == 'start' && inputs.store != '' && inputs.restore != 'false' && env.ISOLINE_PACE_SHARED == ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/pace-store
         key: pace-0.8.0-${{ inputs.store }}-${{ github.run_id }}
         restore-keys: pace-0.8.0-${{ inputs.store }}-
     - name: Start pace-kv
-      if: inputs.step == 'start' && inputs.store != '' && runner.os != 'Windows'
+      if: inputs.step == 'start' && inputs.store != '' && runner.os != 'Windows' && env.ISOLINE_PACE_SHARED == ''
       shell: bash
       env:
         STORE: ${{ inputs.store }}
@@ -199,8 +205,9 @@ runs:
         }
     - name: Check that pace-kv outlived its step
       # A step of its own: a daemon tied to the starting step's console or process tree ends with that step,
-      # and the configure's probe would then find no cache and fall back without saying why.
-      if: inputs.step == 'start' && inputs.store != '' && env.PACE_ADDR != ''
+      # and the configure's probe would then find no cache and fall back without saying why. On our runners there
+      # is no pace-kv of the job's to check: the next step's compile shows whether the shared one answers.
+      if: inputs.step == 'start' && inputs.store != '' && env.PACE_ADDR != '' && env.ISOLINE_PACE_SHARED == ''
       shell: pwsh
       run: |
         $id = [int](Get-Content (Join-Path $env:RUNNER_TEMP 'pace-kv.pid'))
@@ -288,7 +295,9 @@ runs:
         echo "::notice title=Compile cache::$line"
         if [ "${compiles:-0}" -eq 0 ]; then echo "PACE_UNUSED=1" >> "$GITHUB_ENV"; fi
     - name: Decide whether to save the store
-      if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != ''
+      if: >-
+        inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != ''
+        && env.ISOLINE_PACE_SHARED == ''
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}

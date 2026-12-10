@@ -81,7 +81,8 @@ jobs:
   plan:
     name: Plan the lane
     if: github.event.pull_request.draft != true
-    runs-on: ubuntu-24.04
+    # Ours in a trusted run while the switch is on (scripts/ci-plan.py, planRunsOn: the trust rule as an expression).
+    runs-on: ${{ vars.ISOLINE_SELF_HOSTED == 'on' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'schedule') || (github.event_name == 'merge_group') || (github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/train/'))) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","isoline"]') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -92,6 +93,9 @@ jobs:
       publish: ${{ steps.plan.outputs.publish }}
       store_save: ${{ steps.plan.outputs.store_save }}
       docs_only: ${{ steps.plan.outputs.docs_only }}
+      self_hosted: ${{ steps.plan.outputs.self_hosted }}
+      runners: ${{ steps.plan.outputs.runners }}
+      sharded: ${{ steps.plan.outputs.sharded }}
       asan_matrix: ${{ steps.plan.outputs.asan_matrix }}
       asan_build_matrix: ${{ steps.plan.outputs.asan_build_matrix }}
       gcc_matrix: ${{ steps.plan.outputs.gcc_matrix }}
@@ -117,6 +121,9 @@ jobs:
         env:
           ISOLINE_CI_LANE: ${{ inputs.lane }}
           ISOLINE_CI_GROUPS: ${{ inputs.groups }}
+          # The kill switch of our runners (docs/ci.md, "Self-hosted runners"): on gives a trusted run's routed jobs
+          # to them, anything else keeps every job hosted.
+          ISOLINE_SELF_HOSTED: ${{ vars.ISOLINE_SELF_HOSTED }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
 
@@ -177,7 +184,24 @@ jobs:
         run: >
           out/clang-asan/src/isoline/isoline_test
           "Trampoline.entryOverheadCoversTheEntry,StackBounds.stubReserveCoversEveryStub,RuntimeStubs.nestedInvocationFitsItsBytes"
+      # A row on our runners tests here, in the tree it just built (scripts/ci-plan.py, ours()), instead of
+      # uploading it for a shard job.
+      - name: Test
+        if: matrix.testsInBuild
+        uses: ./.github/actions/ctest-shard
+        with:
+          preset: clang-asan
+          times: ${{ matrix.times }}
+          lane: ${{ matrix.lane }}
+          shard: 1
+          shards: 1
+          parallel: ${{ matrix.parallel }}
+      - name: Large cache cases
+        # As the first x86-64 shard runs them (linux-clang-asan, "Large cache cases").
+        if: ${{ matrix.testsInBuild && needs.plan.outputs.lane == 'full' && matrix.arch == 'x64' }}
+        run: ctest --test-dir out/clang-asan -L '^large$' --output-on-failure --no-tests=error
       - name: Save the build tree
+        if: ${{ !matrix.testsInBuild }}
         uses: ./.github/actions/build-tree
         with:
           step: save
@@ -199,7 +223,7 @@ jobs:
   # failed build fails every shard, which finds no tree to download, rather than skipping it.
   linux-clang-asan:
     name: Linux Clang (ASan + UBSan, shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'asan') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: [plan, linux-clang-asan-build]
@@ -255,6 +279,7 @@ jobs:
           lane: ${{ matrix.lane }}
           shard: ${{ matrix.shard }}
           shards: ${{ matrix.shards }}
+          parallel: ${{ matrix.parallel }}
       - name: Large cache cases
         # The hidden [.large] case (isoline_cache_large, label large: hashing a module past the default cap) is
         # left out of every preset's selection, so no shard runs it; one x86-64 shard does, by --test-dir (a
@@ -279,7 +304,7 @@ jobs:
   # unit when the check set or the flags changed). Its compiles come from the ASan store: the same commands.
   linux-clang-tidy:
     name: Linux Clang (clang-tidy)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['linux-clang-tidy'] || 'ubuntu-24.04' }}
     timeout-minutes: 120
     needs: plan
     if: needs.plan.outputs.docs_only != 'true'
@@ -354,15 +379,19 @@ jobs:
     name: Linux Clang (ASan + UBSan, clang-tidy)
     if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
     needs: [plan, linux-clang-asan-build, linux-clang-asan, linux-clang-tidy]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['linux-clang-asan-result'] || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - name: Check that every shard passed
         env:
           BUILD: ${{ needs.linux-clang-asan-build.result }}
           SHARDS: ${{ needs.linux-clang-asan.result }}
+          # A plan whose every build tests itself has no shard job (scripts/ci-plan.py, ours()).
+          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded), 'asan') }}
           TIDY: ${{ needs.linux-clang-tidy.result }}
-        run: test "$BUILD" = success && test "$SHARDS" = success && test "$TIDY" = success
+        run: >
+          test "$BUILD" = success && test "$TIDY" = success &&
+          { test "$SHARDS" = success || { test "$SHARDED" = false && test "$SHARDS" = skipped; }; }
 
   # Intel CET shadow stacks (P7 Task 6), probe first, then require: every target marked (clang-cet,
   # ISOLINE_SHADOW_STACK), every test run with glibc asked for the shadow stack. platform.shadowStackEnforceable
@@ -469,7 +498,7 @@ jobs:
   # "Build once, test in shards").
   linux-gcc-build:
     name: Linux GCC (${{ matrix.preset }}, build)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: plan
     if: needs.plan.outputs.docs_only != 'true'
@@ -503,7 +532,20 @@ jobs:
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
+      # A row on our runners tests here, in the tree it just built (scripts/ci-plan.py, ours()), instead of
+      # uploading it for a shard job.
+      - name: Test
+        if: matrix.testsInBuild
+        uses: ./.github/actions/ctest-shard
+        with:
+          preset: ${{ matrix.preset }}
+          times: gcc-debug
+          lane: ${{ matrix.lane }}
+          shard: 1
+          shards: 1
+          parallel: ${{ matrix.parallel }}
       - name: Save the build tree
+        if: ${{ !matrix.testsInBuild }}
         uses: ./.github/actions/build-tree
         with:
           step: save
@@ -524,8 +566,8 @@ jobs:
   # The GCC shards: each downloads its preset's tree and runs its share of the entries; a failed build fails them.
   linux-gcc:
     name: Linux GCC (${{ matrix.preset }}${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' }}
-    runs-on: ubuntu-24.04
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'gcc') }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: [plan, linux-gcc-build]
     strategy:
@@ -561,6 +603,7 @@ jobs:
           lane: ${{ matrix.lane }}
           shard: ${{ matrix.shard }}
           shards: ${{ matrix.shards }}
+          parallel: ${{ matrix.parallel }}
 
   # The GCC rows' verdict under the one name the ruleset requires (the debug build's, from before it was
   # sharded): both builds and every shard of each passed.
@@ -568,14 +611,18 @@ jobs:
     name: Linux GCC (gcc-debug)
     if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
     needs: [plan, linux-gcc-build, linux-gcc]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['linux-gcc-result'] || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - name: Check that every shard passed
         env:
           BUILD: ${{ needs.linux-gcc-build.result }}
           SHARDS: ${{ needs.linux-gcc.result }}
-        run: test "$BUILD" = success && test "$SHARDS" = success
+          # A plan whose every build tests itself has no shard job (scripts/ci-plan.py, ours()).
+          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded), 'gcc') }}
+        run: >
+          test "$BUILD" = success &&
+          { test "$SHARDS" = success || { test "$SHARDED" = false && test "$SHARDS" = skipped; }; }
 
   # The suite runs as shards by measured cost, as the ASan job does (scripts/<preset>-test-times.txt): in run
   # 47235346180 (2026-12-04) gcc-cxx26 took 95 minutes of tests serially, its three shards 23 to 43 minutes
@@ -1302,7 +1349,7 @@ jobs:
   # The macOS shards: each downloads the tree and runs its share of the entries; a failed build fails them.
   macos-clang:
     name: macOS Apple Clang (shard ${{ matrix.shard }}/${{ matrix.shards }})
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'macos') }}
     runs-on: macos-15
     timeout-minutes: 120
     needs: [plan, macos-clang-build]
@@ -1342,14 +1389,18 @@ jobs:
     name: macOS Apple Clang
     if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
     needs: [plan, macos-clang-build, macos-clang]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['macos-clang-result'] || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - name: Check that every shard passed
         env:
           BUILD: ${{ needs.macos-clang-build.result }}
           SHARDS: ${{ needs.macos-clang.result }}
-        run: test "$BUILD" = success && test "$SHARDS" = success
+          # A plan whose every build tests itself has no shard job (scripts/ci-plan.py, ours()).
+          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded), 'macos') }}
+        run: >
+          test "$BUILD" = success &&
+          { test "$SHARDS" = success || { test "$SHARDED" = false && test "$SHARDS" = skipped; }; }
 
   # macOS under a hardened runtime with com.apple.security.cs.allow-jit alone, on both architectures (P7 Task 3):
   # the code memory's MAP_JIT rows, the per-thread toggle on arm64 and the RW -> RX protection on Intel, each
@@ -1625,7 +1676,7 @@ jobs:
   # them.
   windows-msvc:
     name: Windows MSVC (shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'msvc') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: [plan, windows-msvc-build]
@@ -1670,14 +1721,18 @@ jobs:
     name: Windows MSVC
     if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
     needs: [plan, windows-msvc-build, windows-msvc]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['windows-msvc-result'] || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - name: Check that every shard passed
         env:
           BUILD: ${{ needs.windows-msvc-build.result }}
           SHARDS: ${{ needs.windows-msvc.result }}
-        run: test "$BUILD" = success && test "$SHARDS" = success
+          # A plan whose every build tests itself has no shard job (scripts/ci-plan.py, ours()).
+          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded), 'msvc') }}
+        run: >
+          test "$BUILD" = success &&
+          { test "$SHARDS" = success || { test "$SHARDED" = false && test "$SHARDS" = skipped; }; }
 
   # The C++ module lanes (ISOLINE_MODULES, docs/modules.md). Each lane is a matrix of rows, so a
   # toolchain is a row: `preset` to configure, build and test; `compiler`; `cmake` and `ninja`, where
@@ -2183,17 +2238,19 @@ jobs:
     name: Documentation checks
     needs: plan
     if: needs.plan.outputs.docs_only == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['doc-checks'] || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check the documents
         run: python3 -I scripts/ci-plan.py --run-doc-checks
 
+  # It waits for the plan, seconds, only to learn its runner: ours in a trusted run, a hosted one otherwise.
   clang-format:
     name: clang-format
     if: github.event.pull_request.draft != true
-    runs-on: ubuntu-24.04
+    needs: plan
+    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['clang-format'] || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2217,7 +2274,8 @@ jobs:
   vendor-check:
     name: Vendored core-cpp and wasm-c-api match their MANIFESTs
     if: github.event.pull_request.draft != true
-    runs-on: ubuntu-24.04
+    # Ours in a trusted run while the switch is on, as the plan's (scripts/ci-plan.py, planRunsOn).
+    runs-on: ${{ vars.ISOLINE_SELF_HOSTED == 'on' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'schedule') || (github.event_name == 'merge_group') || (github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/train/'))) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","isoline"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2288,7 +2346,7 @@ jobs:
     # Skipped with the plan, on a draft, and on a change to documentation alone (docs/ci.md).
     needs: plan
     if: needs.plan.outputs.docs_only != 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['extension-guests'] || 'ubuntu-24.04' }}
     timeout-minutes: 20
     env:
       # The pinned tools' archives and the clock extension's crates, in the workspace (ignored by git), as the
@@ -2356,7 +2414,7 @@ jobs:
     # Skipped with the plan, on a draft, and on a change to documentation alone (docs/ci.md).
     needs: plan
     if: needs.plan.outputs.docs_only != 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['benchmark-guests'] || 'ubuntu-24.04' }}
     timeout-minutes: 20
     env:
       # The pinned tools' archives, in the workspace (ignored by git), as the build jobs keep theirs.

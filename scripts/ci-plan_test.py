@@ -8,8 +8,12 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 import urllib.error
 
@@ -335,8 +339,10 @@ class CiPlanTest(unittest.TestCase):
     def test_theOutputsAreOneLineEach(self):
         text = ciPlan.outputs(ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(), ""))
         lines = text.splitlines()
-        self.assertEqual(lines[:5], ["lane=quick", "groups=[]", "publish=false", "store_save=", "docs_only=false"])
-        for line in lines[5:]:
+        self.assertEqual(lines[:8], ["lane=quick", "groups=[]", "publish=false", "store_save=", "docs_only=false",
+                                     "self_hosted=false", f"runners={json.dumps(ciPlan.RUNNER_JOBS, separators=(',', ':'))}",
+                                     'sharded=["asan","gcc","msvc","macos"]'])
+        for line in lines[8:]:
             name, value = line.split("=", 1)
             self.assertTrue(name.endswith("_matrix"))
             self.assertIn("include", json.loads(value))
@@ -649,6 +655,236 @@ class DocsOnlyTest(unittest.TestCase):
         self.assertEqual(calls[0][1:], ["-I", *ciPlan.DOC_CHECKS[0]])
 
 
+REPOSITORY = "contour-terminal/isoline"
+RUNNER_IMAGE = SCRIPTS.parent / ".github" / "runner" / "image"
+
+
+def sameRepositoryPullRequest(head=REPOSITORY, labels=()):
+    """A pull_request event's payload whose head is a branch of @p head."""
+    event = pullRequest(labels=labels)
+    event["pull_request"]["head"] = {"repo": {"full_name": head} if head else None}
+    return event
+
+
+def runnersOf(eventName, ref, event, switch="on", lane="", storeSave=None):
+    """The plan's runner choices for a run: {selfHosted, runners, matrices}."""
+    result = ciPlan.plan(eventName, ref, event, lane, [set()] if eventName == "merge_group" else None,
+                         repository=REPOSITORY, selfHostedSwitch=switch)
+    return result
+
+
+def runsOnOf(result, job):
+    """Every runs-on of sharded job @p job's shard rows in @p result."""
+    return [row["runner"] for row in result["matrices"][job]["include"]]
+
+
+class SelfHostedTest(unittest.TestCase):
+    """docs/ci.md, "Self-hosted runners": trusted runs alone, behind the kill switch, and fork pull requests never."""
+
+    def test_aTrustedRunTakesOurRunnersWhenTheSwitchIsOn(self):
+        trusted = [("workflow_dispatch", "refs/heads/ci/x", {}), ("schedule", MASTER, {}), ("push", MASTER, {}),
+                   ("push", "refs/heads/train/b", {}), ("merge_group", mergeGroup()["merge_group"]["head_ref"],
+                                                         mergeGroup()),
+                   ("pull_request", "refs/pull/7/merge", sameRepositoryPullRequest())]
+        for eventName, ref, event in trusted:
+            with self.subTest(event=eventName, ref=ref):
+                result = runnersOf(eventName, ref, event, lane="quick")
+                self.assertTrue(result["selfHosted"])
+                for job in ciPlan.RUNNER_JOBS:
+                    self.assertEqual(result["runners"][job], ciPlan.SELF_HOSTED_RUNNER)
+
+    def test_aForksPullRequestNeverDoes(self):
+        for event in (sameRepositoryPullRequest("someone/isoline"), sameRepositoryPullRequest(None), pullRequest()):
+            with self.subTest(event=event):
+                result = runnersOf("pull_request", "refs/pull/7/merge", event)
+                self.assertFalse(result["selfHosted"])
+                self.assertEqual(result["runners"], ciPlan.RUNNER_JOBS)
+                self.assertNotIn(ciPlan.SELF_HOSTED_RUNNER, runsOnOf(result, "asan"))
+
+    def test_untrustedEventsAndRefsNeverDo(self):
+        for eventName, ref in (("push", "refs/heads/feature/x"), ("push", "refs/tags/bench-arm64/x"),
+                               ("pull_request_target", "refs/heads/master"), ("issue_comment", MASTER), ("", "")):
+            with self.subTest(event=eventName, ref=ref):
+                self.assertFalse(runnersOf(eventName, ref, {})["selfHosted"])
+
+    def test_theKillSwitchSendsEveryJobToHostedRunners(self):
+        for switch in ("off", "", "On", "yes"):
+            with self.subTest(switch=switch):
+                result = runnersOf("push", MASTER, {}, switch=switch)
+                self.assertFalse(result["selfHosted"])
+                self.assertEqual(result["runners"], ciPlan.RUNNER_JOBS)
+                for job in ciPlan.MATRICES:
+                    self.assertEqual(result["matrices"][job]["include"],
+                                     ciPlan.MATRICES[job][ciPlan.JOBS_LANE[result["lane"]]])
+        self.assertTrue(any("ISOLINE_SELF_HOSTED" in warning for warning in runnersOf("push", MASTER, {}, "yes")
+                            ["warnings"]))
+
+    def test_ourRowsReplaceTheHostedX64RowsAndKeepTheRest(self):
+        for lane in ("quick", "full"):
+            with self.subTest(lane=lane):
+                result = runnersOf("workflow_dispatch", "refs/heads/ci/x", {}, lane=lane)
+                for job, lanes in ciPlan.MATRICES.items():
+                    rows = result["matrices"][job]["include"]
+                    ours = ciPlan.SELF_HOSTED_MATRICES.get(job, {}).get(lane)
+                    if ours is None:
+                        self.assertEqual(rows, lanes[lane])
+                        continue
+                    self.assertEqual(rows, ours)
+                    # Every build the hosted lane tests is still tested, on our runners or on the hosted ones.
+                    self.assertEqual({row["build"] for row in rows}, {row["build"] for row in lanes[lane]})
+
+    def test_ourRowsAreTheirHostedBuildsWithOurRunner(self):
+        # The same configuration, compiler and test selection: only the runner, the shards, ctest's parallelism and
+        # where the tests run differ. A row of ours tests in its build's job, so it is that build's one shard.
+        for job, lanes in ciPlan.SELF_HOSTED_MATRICES.items():
+            for lane, rows in lanes.items():
+                hosted = {row["build"]: row for row in ciPlan.MATRICES[job][lane]}
+                for row in rows:
+                    with self.subTest(job=job, lane=lane, build=row["build"]):
+                        twin = hosted[row["build"]]
+                        if row["runner"] == ciPlan.SELF_HOSTED_RUNNER:
+                            self.assertEqual(twin["runner"], "ubuntu-24.04")
+                            self.assertGreater(int(row["parallel"]), 1)
+                            self.assertTrue(row["testsInBuild"])
+                            self.assertEqual((row["shard"], row["shards"]), (1, 1))
+                        else:
+                            self.assertNotIn("testsInBuild", row)
+                        differ = {"runner", "parallel", "testsInBuild", *ciPlan.SHARD_FIELDS}
+                        self.assertEqual({k: v for k, v in row.items() if k not in differ},
+                                         {k: v for k, v in twin.items() if k not in differ})
+                self.assertTrue(rows)
+
+    def test_aRunThatSavesAStoreKeepsTheShardedJobsHosted(self):
+        # The stores in the Actions cache are what a hosted run (a fork's, or any with the switch off) compiles
+        # from, master's runs alone refresh them, and our runners save none: those runs keep the hosted rows.
+        for eventName in ("push", "schedule"):
+            with self.subTest(event=eventName):
+                result = runnersOf(eventName, MASTER, {}, lane="quick")
+                self.assertTrue(result["selfHosted"])
+                self.assertEqual(result["runners"], {job: ciPlan.SELF_HOSTED_RUNNER for job in ciPlan.RUNNER_JOBS})
+                for job, lanes in ciPlan.MATRICES.items():
+                    self.assertEqual(result["matrices"][job]["include"], lanes[ciPlan.JOBS_LANE[result["lane"]]])
+
+    def test_aBuildThatTestsItselfHasNoShardJob(self):
+        text = ciPlan.outputs(runnersOf("workflow_dispatch", "refs/heads/ci/x", {}, lane="quick"))
+        values = dict(line.split("=", 1) for line in text.splitlines())
+        self.assertEqual(json.loads(values["sharded"]), ["msvc", "macos"])
+        self.assertEqual(json.loads(values["asan_matrix"]), {"include": []})
+        builds = json.loads(values["gcc_build_matrix"])["include"]
+        self.assertEqual([(row["runner"], row["testsInBuild"]) for row in builds], [(ciPlan.SELF_HOSTED_RUNNER, True)])
+        full = dict(line.split("=", 1) for line in ciPlan.outputs(
+            runnersOf("workflow_dispatch", "refs/heads/ci/x", {}, lane="full")).splitlines())
+        self.assertIn("asan", json.loads(full["sharded"]))
+        self.assertTrue(all(row["arch"] == "arm64" for row in json.loads(full["asan_matrix"])["include"]))
+        hosted = dict(line.split("=", 1) for line in ciPlan.outputs(runnersOf("push", MASTER, {}, "off")).splitlines())
+        self.assertEqual(json.loads(hosted["sharded"]), list(ciPlan.MATRICES))
+
+    def test_thePlansExpressionIsTheTrustRule(self):
+        expression = ciPlan.planRunsOn()
+        self.assertTrue(expression.startswith("${{ vars.ISOLINE_SELF_HOSTED == 'on' && ("))
+        self.assertTrue(expression.endswith(" && fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"isoline\"]') || "
+                                            "'ubuntu-24.04' }}"))
+        for eventName in ciPlan.TRUST_RULES:
+            self.assertIn(f"github.event_name == '{eventName}'", expression)
+        self.assertIn("(github.event_name == 'push' && (github.ref == 'refs/heads/master' || "
+                      "startsWith(github.ref, 'refs/heads/train/')))", expression)
+        self.assertIn("(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == "
+                      "github.repository)", expression)
+
+    def test_theRunnersOutputIsOneJsonObject(self):
+        text = ciPlan.outputs(runnersOf("push", MASTER, {}))
+        values = dict(line.split("=", 1) for line in text.splitlines())
+        self.assertEqual(json.loads(values["runners"]), {job: ciPlan.SELF_HOSTED_RUNNER for job in ciPlan.RUNNER_JOBS})
+        self.assertEqual(values["self_hosted"], "true")
+
+    def test_everyRoutedJobTakesItsRunnerFromThePlan(self):
+        jobs = workflowJobs("build.yml")
+        for job in ciPlan.RUNNER_JOBS:
+            with self.subTest(job=job):
+                self.assertIn("plan", jobs[job]["needs"])
+                self.assertIn(f"    runs-on: ${{{{ fromJSON(needs.plan.outputs.runners || '{{}}')['{job}'] || "
+                              f"'{ciPlan.RUNNER_JOBS[job]}' }}}}\n", jobs[job]["text"])
+        # The runner of a job that needs no plan, the plan's own among them, chosen by the rule as an expression.
+        for job in ciPlan.PLANLESS_JOBS:
+            with self.subTest(job=job):
+                self.assertIn(f"    runs-on: {ciPlan.planRunsOn()}\n", jobs[job]["text"])
+        # In a trusted run with the switch on, a quick run's every Linux job runs on ours: GitHub's hosted runners
+        # have stopped starting jobs for hours at a time (2026-12-10). Windows and macOS have no runner of ours.
+        for job, fields in jobs.items():
+            linux = "windows" not in job and "macos" not in job
+            if linux and "plan" not in fields["needs"] and job not in ciPlan.PLANLESS_JOBS:
+                with self.subTest(job=job):
+                    self.fail(f"{job} needs no plan, and is not in PLANLESS_JOBS")
+            quick = "outputs.groups" not in fields["if"] and "lane == 'full'" not in fields["if"]
+            publishing = "outputs.publish == 'true'" in fields["if"]
+            if linux and quick and not publishing and job not in ciPlan.PLANLESS_JOBS:
+                with self.subTest(job=job):
+                    self.assertTrue(job in ciPlan.RUNNER_JOBS or "matrix.runner" in fields["text"].split("\n    steps:")[0],
+                                    f"{job} runs in the quick lane on a runner the plan does not choose")
+        for wiring in [wiring for key, wiring in ciPlan.BUILD_JOBS.items() if key in ciPlan.SELF_HOSTED_MATRICES]:
+            for job in (wiring.build, wiring.shards):
+                with self.subTest(job=job):
+                    self.assertIn("    runs-on: ${{ matrix.runner }}\n", jobs[job]["text"])
+            self.assertIn("parallel: ${{ matrix.parallel }}", jobs[wiring.shards]["text"])
+        # A job that names a runner of ours directly would bypass the trust rule and the kill switch: only the
+        # plan's expression, the rule itself, does.
+        for job, fields in jobs.items():
+            with self.subTest(job=job):
+                text = fields["text"].replace(ciPlan.planRunsOn(), "") if job in ciPlan.PLANLESS_JOBS else fields["text"]
+                self.assertNotIn("self-hosted", text)
+
+    def test_theImagesHookTrustsWhatThePlanTrusts(self):
+        # The runner image refuses an untrusted job itself (a fork's workflow could name our labels): its rule is
+        # the plan's, event by event.
+        hook = (RUNNER_IMAGE / "job-started.sh").read_text(encoding="utf-8")
+        cases = set(re.findall(r"^  ([a-z_| ]+)\)", hook, re.M))
+        events = {event.strip() for case in cases for event in case.split("|")}
+        self.assertEqual(events, set(ciPlan.TRUST_RULES))
+        for pattern in ciPlan.TRUSTED_PUSH_REFS:
+            self.assertIn(pattern, hook)
+        self.assertIn('[ "$head" = "$GITHUB_REPOSITORY" ]', hook)
+        self.assertIn("ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/libexec/isoline-runner/job-started.sh",
+                      (RUNNER_IMAGE / "Containerfile").read_text(encoding="utf-8"))
+
+    def test_theMacsHookIsTheImages(self):
+        # The Mac's install script writes the hook itself (no image there): the same rule, line for line, but jq's
+        # absolute path.
+        def rule(text):
+            lines = text.splitlines()
+            start = lines.index("set -euo pipefail")
+            end = next(i for i, line in enumerate(lines) if line.startswith('echo "self-hosted runner: '))
+            return [line.replace("/usr/bin/jq", "jq") for line in lines[start:end + 1]]
+        image = (RUNNER_IMAGE / "job-started.sh").read_text(encoding="utf-8")
+        script = (RUNNER_IMAGE.parent / "macos" / "install.sh").read_text(encoding="utf-8")
+        hook = script[script.index("<<'HOOK'\n") + len("<<'HOOK'\n"):script.index("\nHOOK\n")]
+        self.assertEqual(rule(hook), rule(image))
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "the hook needs bash and jq")
+    def test_theImagesHookRefusesWhatThePlanRefuses(self):
+        cases = [("push", MASTER, {}), ("push", "refs/heads/train/b", {}), ("push", "refs/heads/feature/x", {}),
+                 ("schedule", MASTER, {}), ("workflow_dispatch", "refs/heads/x", {}), ("merge_group", MASTER, {}),
+                 ("pull_request", "refs/pull/7/merge", sameRepositoryPullRequest()),
+                 ("pull_request", "refs/pull/7/merge", sameRepositoryPullRequest("someone/isoline")),
+                 ("pull_request", "refs/pull/7/merge", sameRepositoryPullRequest(None)),
+                 ("pull_request_target", "refs/heads/master", sameRepositoryPullRequest()),
+                 ("issue_comment", MASTER, {})]
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "event.json"
+            for eventName, ref, event in cases:
+                with self.subTest(event=eventName, ref=ref, payload=event):
+                    path.write_text(json.dumps(event), encoding="utf-8")
+                    environment = {"PATH": os.environ.get("PATH", ""), "GITHUB_REPOSITORY": REPOSITORY,
+                                   "GITHUB_EVENT_NAME": eventName, "GITHUB_REF": ref, "GITHUB_EVENT_PATH": str(path)}
+                    ran = subprocess.run(["bash", str(RUNNER_IMAGE / "job-started.sh")], env=environment,
+                                         capture_output=True, text=True)
+                    self.assertEqual(ran.returncode == 0, ciPlan.trustedRun(eventName, ref, event, REPOSITORY),
+                                     ran.stdout + ran.stderr)
+            # An event it cannot read is refused.
+            ran = subprocess.run(["bash", str(RUNNER_IMAGE / "job-started.sh")], capture_output=True, text=True,
+                                 env={"PATH": os.environ.get("PATH", ""), "GITHUB_EVENT_NAME": "push"})
+            self.assertNotEqual(ran.returncode, 0)
+
+
 class WorkflowsTest(unittest.TestCase):
     """The workflows gate each group's jobs on it, keep the required checks out of every group, and skip drafts."""
 
@@ -706,8 +942,12 @@ class WorkflowsTest(unittest.TestCase):
                 self.assertIn("name: build-tree-${{ matrix.build }}", build["text"])
                 self.assertIn(f"fromJSON(needs.plan.outputs.{matrix}_matrix)", shards["text"])
                 self.assertEqual(shards["needs"], ["plan", wiring.build])
+                sharded = f"contains(fromJSON(needs.plan.outputs.sharded), '{matrix}')"
                 self.assertEqual(shards["if"], "${{ !cancelled() && needs.plan.result == 'success' && "
-                                               "needs.plan.outputs.docs_only != 'true' }}")
+                                               f"needs.plan.outputs.docs_only != 'true' && {sharded} }}}}")
+                # No shard job when every build tests itself (ci-plan.py, ours()): the verdict takes its skip then.
+                self.assertIn(f"SHARDED: ${{{{ {sharded} }}}}", verdict["text"])
+                self.assertIn('{ test "$SHARDED" = false && test "$SHARDS" = skipped; }', verdict["text"])
                 self.assertIn("uses: ./.github/actions/build-tree\n        with:\n          step: restore\n",
                               shards["text"])
                 self.assertIn("name: build-tree-${{ matrix.build }}", shards["text"])
@@ -719,6 +959,12 @@ class WorkflowsTest(unittest.TestCase):
                 self.assertLessEqual({wiring.build, wiring.shards}, set(verdict["needs"]))
                 for job in (wiring.build, wiring.shards):
                     self.assertIn(f"${{{{ needs.{job}.result }}}}", verdict["text"])
+                if matrix in ciPlan.SELF_HOSTED_MATRICES:
+                    # A build that tests itself runs the shard action in its own job and uploads no tree.
+                    self.assertIn("      - name: Test\n        if: matrix.testsInBuild\n"
+                                  "        uses: ./.github/actions/ctest-shard\n", build["text"])
+                    self.assertIn("      - name: Save the build tree\n        if: ${{ !matrix.testsInBuild }}\n",
+                                  build["text"])
 
     def test_thePlanJobPassesOnEveryOutput(self):
         text = ciPlan.outputs(ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(), ""))
@@ -751,11 +997,14 @@ class WorkflowsTest(unittest.TestCase):
         for job in [*building, "linux-clang-tidy", "extension-guests", "benchmark-guests"]:
             with self.subTest(job=job):
                 self.assertIn(notDocsOnly, jobs[job]["if"])
+        # clang-format needs the plan for its runner alone (RUNNER_JOBS), and checks no build: it runs as it did.
+        self.assertEqual(jobs["clang-format"]["if"], ciPlan.DRAFT_SKIP)
         self.assertEqual(jobs["doc-checks"]["if"], "needs.plan.outputs.docs_only == 'true'")
         self.assertIn("python3 -I scripts/ci-plan.py --run-doc-checks", jobs["doc-checks"]["text"])
         # Every other job of the plan is skipped in the quick lane without a group, which a docs-only run is.
         for job, fields in jobs.items():
-            if job in (*building, "linux-clang-tidy", "extension-guests", "benchmark-guests", "doc-checks", "plan"):
+            if job in (*building, "linux-clang-tidy", "extension-guests", "benchmark-guests", "doc-checks", "plan",
+                       "clang-format"):
                 continue
             if "plan" in fields["needs"] and job not in ("badges", "nightly-report"):
                 with self.subTest(job=job):
