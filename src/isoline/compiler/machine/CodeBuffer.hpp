@@ -263,6 +263,16 @@ enum class FaultSiteAdmission : uint8_t
 [[nodiscard]] FaultSiteAdmission faultSiteAdmissionOf(uint64_t offset,
                                                       std::span<FaultSite const> recorded) noexcept;
 
+/// A call's return address as its encoder emitted it (CodeBuffer::recordReturnAddress()).
+struct ReturnAddress
+{
+    uint32_t instruction = 0; ///< The machine instruction whose call it returns from, in its function.
+    uint64_t offset = 0;      ///< Its offset into the buffer: the byte right after the call.
+
+    /// Whether both are the same return address.
+    [[nodiscard]] constexpr bool operator==(ReturnAddress const&) const noexcept = default;
+};
+
 /// A run of a CodeBuffer's bytes that is data, not instructions (CodeBuffer::dataRanges()).
 struct DataRange
 {
@@ -347,6 +357,23 @@ class CodeBuffer
     /// Closes the open frame at the current offset (Require: one is open).
     void closeFrame();
 
+    /// Gives frame @p frame its spill range (FrameDescription::spillOffset and spillBytes, frame-pointer
+    /// relative): where its root cells lie, which the stack maps' slots and P8's loader check against (P5b
+    /// Decision D16). Set only for a function with safepoints, so every other frame stays P5's.
+    /// @param frame A frame recorded so far, by index.
+    /// @param spillOffset The spill area's start, from the frame pointer.
+    /// @param spillBytes Its bytes.
+    void setSpillRange(uint32_t frame, int32_t spillOffset, uint32_t spillBytes);
+
+    /// Records the return address of the call just emitted, the current offset, as machine instruction
+    /// @p instruction's of the function being encoded: what that safepoint's stack map is keyed by (P5b
+    /// Decision D16). The encoders record a Wasm call's (CallDirect, CallDispatched), never a stub's or the
+    /// host-call path's inner CallHost; only for a function with safepoints.
+    void recordReturnAddress(uint32_t instruction);
+
+    /// The return addresses recorded, in the order they were.
+    [[nodiscard]] std::span<ReturnAddress const> returnAddresses() const noexcept { return _returnAddresses; }
+
     /// The frames recorded, in code order; the last one may still be open (its functionBytes 0).
     [[nodiscard]] std::span<FrameDescription const> frames() const noexcept { return _frames; }
 
@@ -383,6 +410,7 @@ class CodeBuffer
     std::pmr::vector<FaultSite> _faultSites;
     std::pmr::vector<FrameDescription> _frames;
     std::pmr::vector<UnwindRecord> _unwindRecords;
+    std::pmr::vector<ReturnAddress> _returnAddresses;
     std::optional<uint32_t> _openFrame {}; ///< The index of the open frame; none while none is.
 };
 

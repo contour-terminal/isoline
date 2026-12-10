@@ -1709,6 +1709,10 @@ enum class SwitchGuard : uint8_t
 /// table (one TableEntry32 per entry) deferred after the body.
 void switchTable(FunctionEmitter& emitter, uint32_t instruction);
 
+/// Records the return address of the Wasm call just emitted, instruction @p instruction's, where the function
+/// has safepoints (machine::CodeBuffer::recordReturnAddress(), P5b Decision D16).
+void recordReturnAddress(FunctionEmitter& emitter, uint32_t instruction);
+
 /// A dispatched call: the row's code null takes the host-call path (hostCallPath()) out of line; else r14
 /// from the row's context and a call of its code.
 void callDispatched(FunctionEmitter& emitter, uint32_t instruction);

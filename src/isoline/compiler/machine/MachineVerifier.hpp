@@ -43,4 +43,14 @@ namespace isoline::compiler::machine
 [[nodiscard]] std::expected<void, CompileError> verifyAllocatedMachineFunction(
     MachineFunction const& function, ITarget const& target);
 
+/// Checks that @p function, allocated but its operands not yet rewritten (the register allocator runs it
+/// between its moves and its rewrite), keeps every safepoint's roots in their root cells as P5b Decision D16
+/// has it: each root defined once and given a cell, the cell written in the gap right after an instruction's
+/// definition of it (a parameter's by the store at its block's first gap, or by the moves of every edge that
+/// delivers it), and no move right before a safepoint
+/// writing a root cell of its, but the store of a definition that comes right before it. So a local is stored
+/// at its local.set or local.tee and the entry, an operand where it is made, and a safepoint adds no stores.
+/// @return Nothing; or InternalVerificationFailed (pass "machine-verifier").
+[[nodiscard]] std::expected<void, CompileError> verifyRootCells(MachineFunction const& function);
+
 } // namespace isoline::compiler::machine

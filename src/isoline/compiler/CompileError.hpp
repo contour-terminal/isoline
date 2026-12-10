@@ -40,10 +40,14 @@ enum class CompileErrorCode : uint8_t
     /// A function's safepoints carry more exception edges than CompileLimits::maxExceptionEdges (P5b Decision
     /// D22).
     TooManyExceptionEdges,
+    /// A function's exception roots need more root cells than CompileLimits::maxRootCells (P5b Decision D22).
+    TooManyRootCells,
+    /// A function's stack maps list more slots than CompileLimits::maxStackMapSlots (P5b Decision D22).
+    TooManyStackMapSlots,
 };
 
 /// The last CompileErrorCode enumerator.
-inline constexpr auto LastCompileErrorCode = CompileErrorCode::TooManyExceptionEdges;
+inline constexpr auto LastCompileErrorCode = CompileErrorCode::TooManyStackMapSlots;
 
 /// How many CompileErrorCode enumerators there are.
 inline constexpr auto CompileErrorCodeCount = static_cast<std::size_t>(LastCompileErrorCode) + 1;
@@ -110,6 +114,12 @@ inline constexpr auto CompileErrorTable = std::to_array<CompileErrorRow>({
       .limit = ImplementationLimit::No },
     { .code = CompileErrorCode::TooManyExceptionEdges,
       .text = "too many exception edges",
+      .limit = ImplementationLimit::Yes },
+    { .code = CompileErrorCode::TooManyRootCells,
+      .text = "too many exception root cells",
+      .limit = ImplementationLimit::Yes },
+    { .code = CompileErrorCode::TooManyStackMapSlots,
+      .text = "too many stack map slots",
       .limit = ImplementationLimit::Yes },
 });
 

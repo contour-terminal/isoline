@@ -1133,16 +1133,40 @@ namespace
                             .feature = static_cast<Feature>(row.emitter.parameter),
                             .function = _context.codeIndex } };
                     // uncovered-end(no-unlowered-row-on-arm64)
-                    // A call that is a safepoint (P5b Decision D16) lowers with exception handling: P5b Tasks
-                    // 14 and 15.
-                    if (_function.safepointOf(_function.instruction(index)))
+                    // A call that is a safepoint (P5b Decision D16): one with roots or exception edges lowers
+                    // with exception handling (P5b Tasks 14 and 15); one without lowers as P5's call, its
+                    // site recorded for the stack maps, which adds records and never code.
+                    auto const safepoint = _function.safepointOf(_function.instruction(index));
+                    if (safepoint && (safepoint->roots.count != 0 || safepoint->edgeCount != 0))
                         return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedFeature,
                                                                 .feature = Feature::ExceptionHandling,
                                                                 .function = _context.codeIndex } };
+                    auto const before = _machine.instructionCount();
                     emitRow(row, index);
+                    if (safepoint)
+                        recordSafepoint(*safepoint, before);
                 }
             }
             return {};
+        }
+
+        /// Records the safepoint @p safepoint of the call just selected, whose machine instructions start at
+        /// @p first: the one call of compiled code among them (CallDirect, CallDispatched) is its site.
+        void recordSafepoint(intermediate::Safepoint const& safepoint, uint32_t first)
+        {
+            auto calls = std::views::iota(first, _machine.instructionCount())
+                         | std::views::filter([this](uint32_t instruction) {
+                               auto const pseudo = pseudoOf(_machine.instruction(instruction).opcode);
+                               return pseudo == Pseudo::CallDirect || pseudo == Pseudo::CallDispatched;
+                           });
+            auto const call = std::ranges::begin(calls);
+            Require(call != std::ranges::end(calls));
+            _machine.addSafepoint(machine::MachineSafepoint { .instruction = *call,
+                                                              .kind = SiteKind::Call,
+                                                              .opaqueCount = safepoint.site.opaqueCount,
+                                                              .labelDepth = safepoint.site.labelDepth,
+                                                              .handler = safepoint.site.handler },
+                                  {});
         }
 
         /// Whether instruction @p index ends what a TrapCountdown named to the trap sites after it: a poll

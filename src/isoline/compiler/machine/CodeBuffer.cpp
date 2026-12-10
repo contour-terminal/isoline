@@ -61,8 +61,21 @@ CodeBuffer::CodeBuffer(std::pmr::memory_resource& memory):
     _data { &memory },
     _faultSites { &memory },
     _frames { &memory },
-    _unwindRecords { &memory }
+    _unwindRecords { &memory },
+    _returnAddresses { &memory }
 {
+}
+
+void CodeBuffer::setSpillRange(uint32_t frame, int32_t spillOffset, uint32_t spillBytes)
+{
+    Require(frame < _frames.size());
+    _frames[frame].spillOffset = spillOffset;
+    _frames[frame].spillBytes = spillBytes;
+}
+
+void CodeBuffer::recordReturnAddress(uint32_t instruction)
+{
+    _returnAddresses.push_back(ReturnAddress { .instruction = instruction, .offset = offset() });
 }
 
 void CodeBuffer::recordFrame(ReturnAddressSigning signing)

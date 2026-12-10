@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory_resource>
 #include <tuple>
+#include <utility>
 
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -262,4 +263,115 @@ TEST_CASE("MachineVerifier.refusesAPhysicalRegisterAcrossBlocks")
                                 { def(function, v), MemoryOperand { .base = RegisterName::of(pinned) } }));
         terminate(function, next, {}, v);
     }));
+}
+
+TEST_CASE("MachineVerifier.localStoredAtLocalSet")
+{
+    // P5b Decision D16: a root's cell is written by the store right after its definition (a local's at its
+    // local.set or local.tee, an operand's where it is made), and no safepoint adds a store of its own. The
+    // allocator's moves are checked before its rewrite: x defined, y defined, a call whose root is x.
+    using isoline::compiler::machine::Location;
+    using isoline::compiler::machine::MachineSafepoint;
+    using isoline::compiler::machine::Move;
+    using isoline::compiler::machine::verifyRootCells;
+    enum class Store : uint8_t
+    {
+        AtDefinition, ///< In the gap after x's definition.
+        AtSafepoint,  ///< In the gap before the call.
+        Missing,      ///< Nowhere.
+    };
+    enum class Cell : uint8_t
+    {
+        Given,   ///< x has its cell.
+        Missing, ///< It has none.
+    };
+    auto const verified = [](Store store, Cell cell) {
+        std::pmr::monotonic_buffer_resource memory;
+        auto function = MachineFunction { memory };
+        auto const block = function.createBlock(Hotness::Normal);
+        auto const x = function.createVirtualRegister(RegisterClass::General);
+        auto const y = function.createVirtualRegister(RegisterClass::General);
+        std::ignore = function.append(block,
+                                      opcodeOf(FakeOpcode::Constant),
+                                      std::to_array<MachineOperand>({ def(function, x), Immediate { 1 } }));
+        auto const afterX =
+            function.append(block,
+                            opcodeOf(FakeOpcode::Constant),
+                            std::to_array<MachineOperand>({ def(function, y), Immediate { 2 } }));
+        auto const call = function.append(
+            block, opcodeOf(FakeOpcode::Call), std::to_array<MachineOperand>({ ClobberOperand {} }));
+        terminate(function, block, {}, y);
+        function.addSafepoint(MachineSafepoint { .instruction = call }, std::array { x });
+        constexpr auto Offset = uint32_t { 16 };
+        if (cell == Cell::Given)
+            function.setRootCell(x, Offset);
+        auto const g0 = PhysicalRegister { .registerClass = RegisterClass::General, .number = 0 };
+        auto const moves = std::array { Move { .from = Location::of(g0),
+                                               .to = Location::slot(RegisterClass::General, Offset) } };
+        if (store == Store::AtDefinition)
+            function.setMovesBefore(afterX, moves);
+        if (store == Store::AtSafepoint)
+            function.setMovesBefore(call, moves);
+        return verifyRootCells(function);
+    };
+    CHECK(verified(Store::AtDefinition, Cell::Given).has_value());
+    for (auto const& [store, cell]: { std::pair { Store::AtSafepoint, Cell::Given },
+                                      std::pair { Store::Missing, Cell::Given },
+                                      std::pair { Store::AtDefinition, Cell::Missing } })
+    {
+        auto const refused = verified(store, cell);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().code == CompileErrorCode::InternalVerificationFailed);
+        CHECK(refused.error().pass == "machine-verifier");
+    }
+}
+
+TEST_CASE("MachineVerifier.parameterRootCellIsWritten")
+{
+    // A root that is a block's parameter has its cell written too: by the store at the block's first gap, or
+    // by the moves of every edge into the block. A cell that exists but nothing writes is refused.
+    using isoline::compiler::machine::Location;
+    using isoline::compiler::machine::MachineSafepoint;
+    using isoline::compiler::machine::Move;
+    using isoline::compiler::machine::verifyRootCells;
+    enum class Store : uint8_t
+    {
+        AtFirstGap, ///< Before the block's first instruction.
+        OnTheEdge,  ///< Before the predecessor's terminator.
+        Missing,    ///< Nowhere.
+    };
+    auto const verified = [](Store store) {
+        std::pmr::monotonic_buffer_resource memory;
+        auto function = MachineFunction { memory };
+        auto const entry = function.createBlock(Hotness::Normal);
+        auto const next = function.createBlock(Hotness::Normal);
+        auto const x = function.createVirtualRegister(RegisterClass::General);
+        auto const p = function.createVirtualRegister(RegisterClass::General);
+        std::ignore = function.append(entry,
+                                      opcodeOf(FakeOpcode::Constant),
+                                      std::to_array<MachineOperand>({ def(function, x), Immediate { 1 } }));
+        auto const arguments = std::array { x };
+        terminate(function, entry, std::array { EdgeTo { .target = next, .arguments = arguments } });
+        function.setParameters(next, std::array { p });
+        auto const call = function.append(
+            next, opcodeOf(FakeOpcode::Call), std::to_array<MachineOperand>({ ClobberOperand {} }));
+        terminate(function, next, {}, p);
+        function.addSafepoint(MachineSafepoint { .instruction = call }, std::array { p });
+        constexpr auto Offset = uint32_t { 24 };
+        function.setRootCell(p, Offset);
+        auto const g0 = PhysicalRegister { .registerClass = RegisterClass::General, .number = 0 };
+        auto const moves = std::array { Move { .from = Location::of(g0),
+                                               .to = Location::slot(RegisterClass::General, Offset) } };
+        if (store == Store::AtFirstGap)
+            function.setMovesBefore(call, moves);
+        if (store == Store::OnTheEdge)
+            function.setMovesBefore(function.instructions(entry).back(), moves);
+        return verifyRootCells(function);
+    };
+    // The first gap of the block is the call's own: the parameter's store, not one the safepoint adds.
+    CHECK(verified(Store::AtFirstGap).has_value());
+    CHECK(verified(Store::OnTheEdge).has_value());
+    auto const refused = verified(Store::Missing);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == CompileErrorCode::InternalVerificationFailed);
 }

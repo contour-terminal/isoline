@@ -1073,6 +1073,14 @@ void FunctionLowering::switchTable(IAssembler& assembler, std::span<MachineOpera
     assembler.tableEntryTo(blockOf(targets[0]), table);
 }
 
+void FunctionLowering::recordReturnAddress(IAssembler& assembler, uint32_t instruction) const
+{
+    // Only a function with safepoints keys stack maps by them (P5b Decision D16): every other one's code and
+    // records stay P5's.
+    if (!_function->safepoints().empty())
+        assembler.recordReturnAddress(instruction);
+}
+
 void FunctionLowering::callDispatched(IAssembler& assembler, uint32_t instruction)
 {
     // x9 holds the row and x10 the function address (the instruction's fixed operands); x16 the code.
@@ -1085,6 +1093,8 @@ void FunctionLowering::callDispatched(IAssembler& assembler, uint32_t instructio
          Mnemonic::LdrX,
          { reg(InstanceContextRegister), at(row, layoutOf(FunctionDispatchField::Context).offset) });
     emit(assembler, Mnemonic::Blr, { reg(Scratch) });
+    // The compiled callee's return address is the safepoint's; the host path's inner CallHost has none.
+    recordReturnAddress(assembler, instruction);
     // The callee popped its stack arguments (StackArgumentCleanup::Callee); the host path, which read them
     // where they lie, pops nothing, so it resumes past their subtraction.
     auto const signature =
@@ -1453,6 +1463,7 @@ void FunctionLowering::expand(IAssembler& assembler,
             auto const codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
             Require(codeIndex < _labels->functions.size());
             branch(assembler, Mnemonic::Bl, { label() }, localOf(_labels->functions[codeIndex]));
+            recordReturnAddress(assembler, instruction);
             // The callee popped its stack arguments (StackArgumentCleanup::Callee): their bytes follow the
             // layout's operands where it passed any.
             if (operands.size() > pseudoRows::DirectLayout.size())
@@ -1473,6 +1484,9 @@ void FunctionLowering::expand(IAssembler& assembler,
                  { reg(Scratch),
                    at(Scratch, immediateOf(operands[0]) * static_cast<int64_t>(sizeof(void const*))) });
             emit(assembler, Mnemonic::Blr, { reg(Scratch) });
+            // A throw's stub call is its site (P5b Decision D16).
+            if (isThrowingStub(static_cast<uint64_t>(immediateOf(operands[0]))))
+                recordReturnAddress(assembler, instruction);
             return;
         case Pseudo::RestoreInstanceContext:
             emit(assembler,

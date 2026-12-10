@@ -177,6 +177,16 @@ class Builder
         return _function.append(block, opcodeOf(FakeOpcode::Call), operands);
     }
 
+    /// A call with exception edges (P5b Decision D15): it clobbers every allocatable register, the ones its
+    /// convention preserves included.
+    uint32_t edgeCall(BlockId block)
+    {
+        auto const operands = std::to_array<MachineOperand>({ isoline::compiler::machine::ClobberOperand {
+            .convention = Convention::WasmInternal,
+            .scope = isoline::compiler::machine::ClobberScope::Everything } });
+        return _function.append(block, opcodeOf(FakeOpcode::Call), operands);
+    }
+
     /// An indirect call through @p target, its result @p result in g0, clobbering every other register.
     uint32_t callIndirect(BlockId block, VirtualRegister target, VirtualRegister result)
     {
@@ -2849,5 +2859,173 @@ TEST_CASE("LinearScan.vectorSpillsTakeSixteenByteSlotsWithinTheWideBound")
         REQUIRE_FALSE(words.frame.has_value());
         CHECK(words.frame.error().code == CompileErrorCode::FrameTooLarge);
         CHECK(words.frame.error().limit == 16);
+    }
+}
+
+TEST_CASE("LinearScan.exceptionEdgeCallClobbersEverything")
+{
+    // A call with exception edges clobbers every allocatable register (P5b Decision D15): a value live across
+    // it waits in its slot even where an ordinary call's callee-saved register would keep it, and the frame
+    // saves every callee-saved register, which the call wrote, whether a value used it or not.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const target = FakeTarget { FakeFrameRule, FakeSaves::SecondGeneral };
+    auto const g1 = PhysicalRegister { .registerClass = RegisterClass::General, .number = 1 };
+    enum class CallKind : uint8_t
+    {
+        Ordinary,  ///< Its convention's unpreserved registers only.
+        WithEdges, ///< Every register.
+    };
+    auto const across = [&](CallKind kind) {
+        return allocateAndCheck(
+            [kind](Builder& b) {
+                auto& f = b.function();
+                auto const block = f.createBlock(Hotness::Normal);
+                auto const x = b.general();
+                b.constant(block, x, 1);
+                std::ignore = kind == CallKind::WithEdges ? b.edgeCall(block) : b.call(block);
+                auto const y = b.general();
+                b.add(block, y, x, x);
+                b.ret(block, y);
+            },
+            memory,
+            target);
+    };
+    auto const reloads = [](Allocation const& allocation) {
+        auto const moves = allMoves(allocation.after);
+        return std::ranges::any_of(moves,
+                                   [](Move const& move) { return move.from.kind == LocationKind::Slot; });
+    };
+    // An ordinary call keeps x in g1, which its convention preserves; one with edges sends it to its slot.
+    auto const ordinary = across(CallKind::Ordinary);
+    CHECK_FALSE(reloads(ordinary));
+    auto const withEdges = across(CallKind::WithEdges);
+    CHECK(reloads(withEdges));
+    CHECK(spillSlots(*withEdges.frame) >= 1);
+    CHECK(withEdges.frame->calleeSaved.contains(g1));
+
+    // No value lives across it, and still the frame saves g1, which the call wrote.
+    auto const alone = allocateAndCheck(
+        [](Builder& b) {
+            auto& f = b.function();
+            auto const block = f.createBlock(Hotness::Normal);
+            std::ignore = b.edgeCall(block);
+            auto const x = b.general();
+            b.constant(block, x, 1);
+            b.ret(block, x);
+        },
+        memory,
+        target);
+    CHECK(alone.frame->calleeSaved.contains(g1));
+    auto const plain = allocateAndCheck(
+        [](Builder& b) {
+            auto& f = b.function();
+            auto const block = f.createBlock(Hotness::Normal);
+            std::ignore = b.call(block);
+            auto const x = b.general();
+            b.constant(block, x, 1);
+            b.ret(block, x);
+        },
+        memory,
+        target);
+    CHECK_FALSE(plain.frame->calleeSaved.contains(g1));
+}
+
+TEST_CASE("LinearScan.rootSetValueKeepsItsSlot")
+{
+    // An exnref that no instruction reads again but that is in a safepoint's root set keeps a root cell of
+    // its own (P5b Decision D16): stored once, in the gap after its definition, inside the spill area, and no
+    // other value is ever moved into it, however many slots the values around it take and free.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto root = VirtualRegister {};
+    auto definition = uint32_t { 0 };
+    auto const allocation = allocateAndCheck(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const block = f.createBlock(Hotness::Normal);
+            root = b.general();
+            definition = b.constant(block, root, 7); // dead in SSA: nothing reads it
+            // Values live across calls, in slots, which free and are reused around the root's cell.
+            auto values = std::vector<VirtualRegister> {};
+            for (auto const index: std::views::iota(0, 6))
+            {
+                values.push_back(b.general());
+                b.constant(block, values.back(), index);
+            }
+            auto const first = b.call(block);
+            f.addSafepoint(
+                isoline::compiler::machine::MachineSafepoint { .instruction = first, .opaqueCount = 6 },
+                std::array { root });
+            auto const sum = b.sum(block, values);
+            auto more = std::vector<VirtualRegister> { sum };
+            for (auto const index: std::views::iota(0, 6))
+            {
+                more.push_back(b.general());
+                b.constant(block, more.back(), index);
+            }
+            auto const second = b.call(block);
+            f.addSafepoint(
+                isoline::compiler::machine::MachineSafepoint { .instruction = second, .opaqueCount = 7 },
+                std::array { root });
+            b.ret(block, b.sum(block, more));
+        },
+        memory);
+    auto const& function = allocation.after;
+    auto const cell = function.rootCell(root);
+    REQUIRE(cell != isoline::compiler::machine::NoRootCell);
+    auto const& frame = *allocation.frame;
+    CHECK(cell >= frame.spillOffset);
+    CHECK(uint64_t { cell } + 8 <= frame.spillOffset + frame.spillBytes);
+    // The one move into the cell is the store right after the definition.
+    auto writes = std::vector<uint32_t> {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        for (auto const& move: function.movesBefore(index))
+            if (move.to.kind == LocationKind::Slot && move.to.index == cell)
+                writes.push_back(index);
+    CHECK(writes == std::vector { definition + 1 });
+    // Nothing reads it back: it is dead in SSA, kept for the sweep alone.
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        for (auto const& move: function.movesBefore(index))
+            CHECK_FALSE((move.from.kind == LocationKind::Slot && move.from.index == cell));
+}
+
+TEST_CASE("LinearScan.rootSplitIntoItsCellAtItsDefinitionIsStored")
+{
+    // A root live across a call whose split into its slot falls in the gap right after its definition: the
+    // child there is the root cell itself, so the store must come from where it was defined, in the split.
+    // Without it the cell is never written (the verifier refuses the function), for an ordinary call and for
+    // one with exception edges alike.
+    enum class CallKind : uint8_t
+    {
+        Ordinary,  ///< Its convention's unpreserved registers only.
+        WithEdges, ///< Every register.
+    };
+    for (auto const kind: { CallKind::Ordinary, CallKind::WithEdges })
+    {
+        INFO("call kind " << static_cast<int>(kind));
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto root = VirtualRegister {};
+        auto definition = uint32_t { 0 };
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const block = f.createBlock(Hotness::Normal);
+                root = b.general();
+                definition = b.constant(block, root, 1);
+                auto const call = kind == CallKind::WithEdges ? b.edgeCall(block) : b.call(block);
+                f.addSafepoint(isoline::compiler::machine::MachineSafepoint { .instruction = call },
+                               std::array { root });
+                auto const y = b.general();
+                b.add(block, y, root, root);
+                b.ret(block, y);
+            },
+            memory);
+        auto const& function = allocation.after;
+        auto const cell = function.rootCell(root);
+        REQUIRE(cell != isoline::compiler::machine::NoRootCell);
+        auto const moves = function.movesBefore(definition + 1);
+        CHECK(std::ranges::any_of(moves, [cell](Move const& move) {
+            return move.to.kind == LocationKind::Slot && move.to.index == cell
+                   && move.from.kind == LocationKind::Register;
+        }));
     }
 }

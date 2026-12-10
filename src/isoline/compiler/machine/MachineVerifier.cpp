@@ -2,10 +2,12 @@
 #include <isoline/compiler/machine/MachineVerifier.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory_resource>
 #include <ranges>
 #include <span>
@@ -25,6 +27,13 @@ namespace
     {
         InOneBlock,  ///< Every one is.
         InTwoBlocks, ///< One is defined in two blocks: the function is ill-formed.
+    };
+
+    /// Where a virtual register is defined: what verifyRootCells() expects to write its root cell.
+    enum class DefinitionSite : uint8_t
+    {
+        Instruction, ///< By an instruction: its store runs in the gap after it.
+        Parameter,   ///< As a block's parameter: its edges deliver it, or the store at the block's first gap.
     };
 
     /// The refusal of a function that breaks a rule: a compiler bug.
@@ -188,9 +197,8 @@ namespace
                         && reg->name.kind == RegisterKind::Physical)
                         defined = defined.with(reg->name.physicalRegister());
                     else if (auto const* clobber = std::get_if<ClobberOperand>(&operand))
-                        forEachClobbered(target, clobber->convention, [&](PhysicalRegister reg) {
-                            defined = defined.with(reg);
-                        });
+                        forEachClobbered(
+                            target, *clobber, [&](PhysicalRegister reg) { defined = defined.with(reg); });
             }
             if (!isLocal)
                 return broken();
@@ -227,6 +235,113 @@ std::expected<void, CompileError> verifyMachineFunction(MachineFunction const& f
         .and_then([&] { return edgesMatchTheirTargets(function, poll); })
         .and_then([&] { return definedInOneBlock(function, poll); })
         .and_then([&] { return physicalRegistersAreBlockLocal(function, target, poll); });
+}
+
+namespace
+{
+    /// No instruction: a definition its block's last, or a block without instructions.
+    constexpr auto NoDefinition = std::numeric_limits<uint32_t>::max();
+
+    /// Where a virtual register is defined: what verifyRootCells() expects its root cell's store after.
+    struct RootDefinition
+    {
+        uint32_t next = NoDefinition; ///< The instruction after the definition, in its block.
+        uint32_t count = 0;           ///< How many definitions it has.
+        DefinitionSite site = DefinitionSite::Instruction; ///< By an instruction, or as a parameter.
+        uint32_t block = 0;                                ///< A parameter's block.
+    };
+
+    /// Every virtual register's definition in @p function.
+    [[nodiscard]] std::pmr::vector<RootDefinition> definitionsOf(MachineFunction const& function)
+    {
+        auto definitions = std::pmr::vector<RootDefinition>(
+            function.virtualRegisterCount(), RootDefinition {}, &function.memory());
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+        {
+            auto const id = BlockId { block };
+            auto const instructions = function.instructions(id);
+            for (auto const parameter: function.parameters(id))
+            {
+                auto& definition = definitions[std::to_underlying(parameter)];
+                ++definition.count;
+                definition.site = DefinitionSite::Parameter;
+                definition.block = block;
+                definition.next = instructions.empty() ? NoDefinition : instructions.front();
+            }
+            for (auto const [position, index]: core::views::enumerate(instructions))
+                for (auto const& operand: function.operands(index))
+                {
+                    auto const* reg = std::get_if<RegisterOperand>(&operand);
+                    if (reg == nullptr || reg->role == OperandRole::Use
+                        || reg->name.kind != RegisterKind::Virtual)
+                        continue;
+                    auto& definition = definitions[reg->name.number];
+                    ++definition.count;
+                    auto const after = static_cast<std::size_t>(position) + 1;
+                    definition.next = after < instructions.size() ? instructions[after] : NoDefinition;
+                }
+        }
+        return definitions;
+    }
+
+    /// Per block of @p function, its predecessors' terminators: where the moves of an edge out of a block
+    /// with one successor run.
+    [[nodiscard]] std::pmr::vector<std::pmr::vector<uint32_t>> incomingTerminatorsOf(
+        MachineFunction const& function)
+    {
+        auto incoming = std::pmr::vector<std::pmr::vector<uint32_t>>(
+            function.blockCount(), std::pmr::vector<uint32_t> { &function.memory() }, &function.memory());
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+        {
+            auto const instructions = function.instructions(BlockId { block });
+            for (auto const& edge: function.edges(BlockId { block }))
+                if (!instructions.empty())
+                    incoming[std::to_underlying(edge.target)].push_back(instructions.back());
+        }
+        return incoming;
+    }
+} // namespace
+
+std::expected<void, CompileError> verifyRootCells(MachineFunction const& function)
+{
+    // Where each virtual register is defined: the instruction after which its store must run, or its block's
+    // entry for a parameter (whose edges deliver it to its cell or the store at the block's first gap).
+    auto const definitions = definitionsOf(function);
+    auto const writes = [&](uint32_t instruction, uint32_t cell) {
+        return std::ranges::any_of(function.movesBefore(instruction), [cell](Move const& move) {
+            return move.to.kind == LocationKind::Slot && move.to.index == cell;
+        });
+    };
+    auto const incoming = incomingTerminatorsOf(function);
+    // A parameter's cell is written by the store at its block's first gap, or by every edge that delivers it
+    // there (an edge's moves into the parameter's place, which is its cell).
+    auto const delivered = [&](RootDefinition const& definition, uint32_t cell) {
+        if (definition.next != NoDefinition && writes(definition.next, cell))
+            return true;
+        auto const& predecessors = incoming[definition.block];
+        return !predecessors.empty() && std::ranges::all_of(predecessors, [&](uint32_t terminator) {
+            return writes(terminator, cell);
+        });
+    };
+    for (auto const& safepoint: function.safepoints())
+        for (auto const root: function.roots(safepoint))
+        {
+            auto const cell = function.rootCell(root);
+            auto const& definition = definitions[std::to_underlying(root)];
+            // One definition, whose cell the store after it writes: a local's at its local.set or local.tee
+            // or the entry, an operand's where it is made.
+            if (cell == NoRootCell || definition.count != 1)
+                return broken();
+            if (definition.site == DefinitionSite::Instruction
+                && (definition.next == NoDefinition || !writes(definition.next, cell)))
+                return broken();
+            if (definition.site == DefinitionSite::Parameter && !delivered(definition, cell))
+                return broken();
+            // And no safepoint stores it: right before one, only a definition's own store writes a cell.
+            if (definition.next != safepoint.instruction && writes(safepoint.instruction, cell))
+                return broken();
+        }
+    return {};
 }
 
 } // namespace isoline::compiler::machine

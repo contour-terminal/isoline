@@ -12,6 +12,14 @@ namespace isoline::compiler
 /// limits stay data an engine-free embedder includes without the compiler's records.
 inline constexpr uint32_t FaultSiteBytes = 20;
 
+/// The bytes one stack-map entry's record takes (StackMapEntry, which checks it): what the artifact cap grows
+/// by per safepoint (P5b Decision D22).
+inline constexpr uint32_t StackMapEntryBytes = 16;
+
+/// The bytes one stack-map slot takes (CompiledCode::stackMapSlots' int32_t): what the artifact cap grows by
+/// per root a safepoint lists (P5b Decision D22).
+inline constexpr uint32_t StackMapSlotBytes = 4;
+
 /// The compiler's caps on one module's input: what a hostile module cannot push it past, each refused
 /// with a named CompileError rather than paid for in memory or time. Per function unless stated; fixed
 /// at construction (CompileConfig), and part of an artifact's key (P8). Memory is not capped here: the
@@ -81,6 +89,15 @@ struct CompileLimits
     /// may unwind to in its own function, so a deep nest of try_tables around many calls is the product of
     /// the two. Each edge also passes the locals, which CompileLimits::maxBranchArguments counts.
     uint64_t maxExceptionEdges = 4'000'000;
+
+    /// The most root cells a function may take, refused TooManyRootCells (P5b Decision D22): one dedicated
+    /// one-word spill slot per value that is an exception root at any of its safepoints, kept for the whole
+    /// function (machine::MachineFunction::rootCell()).
+    uint32_t maxRootCells = 100'000;
+
+    /// The most stack-map slots a function's safepoints may list over all of them, refused
+    /// TooManyStackMapSlots (P5b Decision D22): each safepoint's roots, one slot each.
+    uint64_t maxStackMapSlots = 16'000'000;
 
     /// Whether both hold the same caps.
     [[nodiscard]] bool operator==(CompileLimits const&) const = default;

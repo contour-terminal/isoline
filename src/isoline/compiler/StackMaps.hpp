@@ -15,6 +15,7 @@
 #include <string_view>
 
 #include <isoline/binary/Module.hpp>
+#include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/meta/EnumRows.hpp>
 
 namespace isoline::compiler
@@ -128,5 +129,8 @@ struct StackMapEntry
     /// Whether both are the same entry.
     [[nodiscard]] bool operator==(StackMapEntry const&) const = default;
 };
+
+static_assert(sizeof(StackMapEntry) == StackMapEntryBytes && sizeof(int32_t) == StackMapSlotBytes,
+              "the artifact cap's per-entry and per-slot bytes are the records' sizes (P5b Decision D22)");
 
 } // namespace isoline::compiler

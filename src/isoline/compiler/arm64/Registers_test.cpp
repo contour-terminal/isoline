@@ -374,11 +374,13 @@ TEST_CASE("Arm64Registers.frameAndStackRules")
                                                      .frameOverhead = 256,
                                                      .largestFrameBytes = 268'435'440 });
     CHECK(StackRuleRow
-          == isoline::compiler::machine::StackRule { .alignment = 16,
-                                                     .returnAddressBytes = 0,
-                                                     .savedRegisterBytes = { 8, 8 },
-                                                     .framePointerBytes = 16,
-                                                     .saveAreaAlignment = 16 });
+          == isoline::compiler::machine::StackRule {
+              .alignment = 16,
+              .returnAddressBytes = 0,
+              .savedRegisterBytes = { 8, 8 },
+              .framePointerBytes = 16,
+              .saveAreaAlignment = 16,
+              .framePointerPlacement = isoline::compiler::machine::FramePointerPlacement::BelowTheSaves });
     // An odd number of saved words is padded to 16: the prologue's one stp pre-index keeps sp aligned.
     auto const three = isoline::compiler::machine::RegisterSet {}
                            .with(physical(GeneralRegister::X19))

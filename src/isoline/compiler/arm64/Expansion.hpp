@@ -94,6 +94,10 @@ class IAssembler
     /// @param size Its bytes: the allocation, the frame pointer's offset or the save's.
     virtual void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size) = 0;
 
+    /// Records the return address of the call just emitted, machine instruction @p instruction's
+    /// (machine::CodeBuffer::recordReturnAddress()); an assembler that writes no buffer records nothing.
+    virtual void recordReturnAddress(uint32_t instruction) = 0;
+
   protected:
     IAssembler() = default;
     IAssembler(IAssembler const&) = default;
@@ -121,6 +125,7 @@ class SizingAssembler final: public IAssembler
     void tableEntryTo(machine::BlockId block, LocalLabel anchor) override;
     void recordFrame(ReturnAddressSigning signing) override;
     void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size) override;
+    void recordReturnAddress(uint32_t instruction) override;
 
   private:
     uint64_t _offset = 0;
@@ -161,6 +166,7 @@ class BufferAssembler final: public IAssembler
     void tableEntryTo(machine::BlockId block, LocalLabel anchor) override;
     void recordFrame(ReturnAddressSigning signing) override;
     void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size) override;
+    void recordReturnAddress(uint32_t instruction) override;
 
     /// The buffer offset of every label this assembler bound, block and local alike, in binding order: where
     /// a direct branch into its code may land (verifyEmittedHardening()).
@@ -403,6 +409,7 @@ class FarBranchAssembler final: public IAssembler
     void tableEntryTo(machine::BlockId block, LocalLabel anchor) override;
     void recordFrame(ReturnAddressSigning signing) override;
     void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size) override;
+    void recordReturnAddress(uint32_t instruction) override;
 
     /// The far branches emitted so far.
     [[nodiscard]] uint32_t farBranches() const noexcept { return _farBranches; }

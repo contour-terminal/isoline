@@ -1075,6 +1075,11 @@
 #   ThrowReference stubs' invariants, that the tag's params fit the scratch (:823) and that the exnref names a live
 #   exception (:854).
 #
+# P5b Tasks 11 and 12 (#196) added compiler/StackMaps.cpp, compiler/StackMapBuilder.hpp and
+# compiler/translation/ExceptionTranslation.cpp/.hpp. They entered at a provisional 95.00 lines and 85.00 branches,
+# set on macOS where no coverage run was made; the first Linux coverage run raises them to what it measures
+# (`coverage-check.py --update`).
+#
 
 exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while prepareThread() allocates the token or the registry's entry: no test makes the heap refuse those few bytes
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
@@ -1402,6 +1407,8 @@ src/isoline/compiler/FunctionArena.cpp                    100.00 80.48
 src/isoline/compiler/FunctionArena.hpp                    100.00 -
 src/isoline/compiler/HostScratch.hpp                      100.00 -
 src/isoline/compiler/LiveInCharge.hpp                     100.00 -
+src/isoline/compiler/StackMapBuilder.hpp                  95.00 85.00
+src/isoline/compiler/StackMaps.cpp                        95.00 85.00
 src/isoline/compiler/StackMaps.hpp                        100.00 -
 src/isoline/compiler/WindowsUnwind.cpp                    100.00 81.56
 src/isoline/compiler/WindowsUnwind.hpp                    100.00 -
@@ -1492,6 +1499,8 @@ src/isoline/compiler/registerallocation/ParallelMoves.cpp 100.00 82.89
 src/isoline/compiler/registerallocation/SpillSlots.cpp    98.32 98.61
 src/isoline/compiler/translation/Atomics.cpp              100.00 100.00
 src/isoline/compiler/translation/Atomics.hpp              97.22 96.87
+src/isoline/compiler/translation/ExceptionTranslation.cpp 95.00 85.00
+src/isoline/compiler/translation/ExceptionTranslation.hpp 95.00 85.00
 src/isoline/compiler/translation/LoopAssignments.cpp      100.00 88.05
 src/isoline/compiler/translation/LoopAssignments.hpp      100.00 -
 src/isoline/compiler/translation/MemoryTranslation.cpp    100.00 100.00

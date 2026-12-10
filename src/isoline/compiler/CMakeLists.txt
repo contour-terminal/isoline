@@ -19,6 +19,7 @@ target_sources(isoline_core
         Compiler.cpp
         FeatureSupport.cpp
         FunctionArena.cpp
+        StackMaps.cpp
         WindowsUnwind.cpp
         intermediate/Dominators.cpp
         intermediate/Function.cpp
@@ -80,6 +81,7 @@ target_sources(isoline_core
             FrameDescription.hpp
             HostScratch.hpp
             IndirectTargets.hpp
+            StackMapBuilder.hpp
             StackMaps.hpp
             intermediate/Dominators.hpp
             intermediate/Function.hpp

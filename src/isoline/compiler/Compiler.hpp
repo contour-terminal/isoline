@@ -378,6 +378,11 @@ struct ArtifactShape
     /// The guest memory accesses translation counted in it (translation::memoryAccessesOf()), each allowed
     /// a fault site past the derived cap; artifactShapeOf() leaves it 0, as only translation counts it.
     uint64_t memoryAccesses = 0;
+    /// Its safepoints' stack-map entries and their slots, each record charged to its function and allowed
+    /// past the derived cap (P5b Decision D22: StackMapEntryBytes and StackMapSlotBytes each); 0 for a
+    /// function without safepoints.
+    uint64_t stackMapEntries = 0;
+    uint64_t stackMapSlots = 0; ///< The slots of those entries.
 };
 
 /// The shape of the function of @p codeIndex in @p module.
@@ -445,6 +450,11 @@ struct SelectedFunction
     /// The guest memory accesses translation counted in it (translation::memoryAccessesOf()): what the
     /// artifact cap allows a fault site for.
     uint64_t memoryAccesses = 0;
+    /// Its try_tables with clauses and their clauses, as translation recorded them (intermediate::Function's
+    /// handlers() and catches()): what its safepoints' handler indices name in the stack maps (P5b Decision
+    /// D15). Empty for a function without any.
+    std::vector<HandlerRecord> handlers {};
+    std::vector<CatchRecord> catches {}; ///< The handlers' clauses, each handler's in a run.
 };
 
 /// Takes one function through translation, the passes and instruction selection: what Compiler::compile()
