@@ -58,7 +58,7 @@ if(ISOLINE_TESTING)
     add_executable(isoline-threads-runner IsolineThreadsRunner.cpp)
     target_link_libraries(isoline-threads-runner PRIVATE isoline_differential core::platform)
     isoline_apply_target_policy(isoline-threads-runner)
-    add_executable(isoline_benchmark_test BenchmarkGuests_test.cpp)
+    add_executable(isoline_benchmark_test AaSpread_test.cpp BenchmarkGuests_test.cpp)
     target_link_libraries(isoline_benchmark_test PRIVATE isoline_benchmarks core::platform Catch2::Catch2WithMain)
     # The committed guests and their lock, read from the source tree.
     # testing/EngineRows.hpp's guard-page row follows the build's rule (cmake/IsolineOptions.cmake).

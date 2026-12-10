@@ -419,9 +419,33 @@ stores it before any guest code runs.
 ## Measured
 
 `isoline_cache_benchmark` (`benchmarks/CacheBenchmark.cpp`, built with the tests; the perf-labelled CTest entry of
-a release build is a smoke run that proves it works and asserts no time) measures two things. *Throughput* of
-`cache::hashModule()` and `cache::verifyObject()` at 64 KiB, 1 MiB and 16 MiB. And, per module, the time from
-nothing to a module that has run, each as the median and the 90th percentile of 30 samples:
+a release build is a smoke run that proves it works and asserts no time) measures three things, each as the median
+and the 90th percentile of 30 samples.
+
+*Throughput* of `cache::hashModule()` and `cache::verifyObject()` at 64 KiB, 1 MiB and 16 MiB.
+
+*The cache's own operations*, at the same three module sizes (each entry's payload is 4 KiB), on both storages:
+`InMemoryCacheStorage`, the cache's cost without a file system, and the directory storage, opened as the tool opens
+its own. Each row's cache holds 16 entries before every timed operation. Each operation is a row
+(`CacheOperationTable`):
+
+- **seal**: `Cache::seal()`, the object's encoding and its MAC;
+- **store**: `Cache::store()` below the cap: the write, the sweep of temporaries and the scan;
+- **hit**: `lookup()` of a stored entry: the read, the MAC, the parse, the source check and the touch;
+- **miss**: `lookup()` of a key without an entry;
+- **evicting store**: `store()` into a cache whose cap the new entry passes, with the eviction round it starts
+  (the report says how many entries each such store evicted, on average).
+
+Only the operation is timed: the inputs, the module's hash and the clean-up after it are not. Every sample leaves
+both caches as it found them (the stored entry is removed, and the evicting cache is refilled to its 16 entries
+without passing its cap), and the benchmark exits 1 where an operation does not do what its row says. Seal and hit
+also report the object's MB/s, as each passes over the whole object. Every row is measured in two passes, A and B,
+each after one untimed warm-up iteration; the row reports pass A, and the *A/A spread*, the distance of B's median
+from A's relative to A's, says how much of a difference between two rows is noise (`n/a` where A's median is zero,
+an operation shorter than the clock's tick). The cost of an eviction round alone is not reported: it would only be
+derived, the difference between the evicting store's and the store's medians, each with its own A/A spread.
+
+And, per module, the time from nothing to a module that has run:
 
 - **fresh compile**: `Engine::load()`, then instantiation and the first call;
 - **from the cache**: every step of one `isoline run app.wasm` start that hits, in the tool's order, all inside
@@ -438,6 +462,11 @@ taskset -c <cores> out/clang-release/benchmarks/isoline_cache_benchmark --sample
     --module richards=benchmarks/guests/js-richards.wasm \
     --load-only smith16=out/corpus/compile-time/smith-16mib.wasm
 ```
+
+The 16 MiB operation rows are the heavy ones: a pass on the in-memory storage holds about 544 MiB in memory (two
+caches of 16 entries of 16 MiB, and the entry each timed store adds), and a pass on the directory storage writes
+its two caches' 32 entries, about 512 MiB, to the temporary directory (`std::filesystem::temp_directory_path()`,
+`TMPDIR` on POSIX) before its first sample, and keeps them there until it ends. `--smoke` leaves them out.
 
 Taken 2026-12-05 at commit `6e3f28a46` (the commit of the benchmark as it is now: the cache start includes the
 tool's per-start hash), clang 22 release build, AMD Ryzen 9 9950X3D (16 cores), Linux, pinned with
