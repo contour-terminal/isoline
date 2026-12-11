@@ -116,7 +116,9 @@ Quote the run and job ids with what you found, so the next reader can check it.
 
 ## Merge flow
 
-These are the rules for landing work. They bind every contributor, and every agent session, alike.
+These are the rules for landing work. They bind every contributor, and every agent session, alike. Agent sessions
+working in parallel also follow [docs/agent-protocol.md](docs/agent-protocol.md): how they claim work, ask each other
+for reviews and hardware, and hand work over.
 
 1. **At most two ready pull requests per session.** A working session keeps at most two non-draft pull requests
    open. At the limit, it reviews, fixes or merges instead of starting new work. Stacked drafts do not count
