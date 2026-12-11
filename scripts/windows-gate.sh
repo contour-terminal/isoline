@@ -19,8 +19,8 @@
 # $ISOLINE_GATE_HOME/tree (default ~/.cache/isoline-windows-gate/tree), and builds it there, in
 # tree/out/msvc-wine-debug, every run. A checkout rewrites only the files that differ, so a run after the last one
 # recompiles what the change touched. It configures only when the tree has no build yet, or the presets, the
-# toolchain files or MSVC_WINE_ROOT changed since it last did (the configure takes about a minute under wine); a
-# changed CMakeLists.txt reconfigures through the build itself. One run at a time: a second waits for the first.
+# toolchain files, MSVC_WINE_ROOT or the link flags changed since it last did (a minute under wine); a changed
+# CMakeLists.txt reconfigures through the build itself. One run at a time: a second waits for the first.
 #
 # The compile cache: sccache, when installed (cargo install sccache --version 0.15.0 --locked), as the compiler
 # launcher, with a cache and a server of the gate's own ($ISOLINE_GATE_HOME/sccache, port 4229). pace-cc, which
@@ -137,15 +137,23 @@ elif [ "${ISOLINE_GATE_CACHE:-on}" != off ]; then
     echo "windows-gate: sccache is not installed: building without a compile cache"
 fi
 
+# The links, not incremental: CMake's Debug default, /INCREMENTAL, keeps a .ilk beside each binary, and after a
+# checkout far from the last one link.exe under wine has failed on it with LNK1235/LNK1236 ("corrupt or invalid COFF
+# ...") for inputs a full link takes (#185's run of 2026-12-11). The gate relinks a binary once per change, never
+# repeatedly, so incremental linking saves it nothing.
+linkFlags="/debug /INCREMENTAL:NO"
+
 # What the configure depends on that the build does not watch: the presets, the toolchain files, the install, the
-# launcher.
+# launcher, the link flags.
 stamp=$(cat "$tree/CMakePresets.json" "$tree"/cmake/toolchains/*msvc-wine*.cmake | cksum)
-stamp="$stamp ${MSVC_WINE_ROOT:-/opt/msvc} $launcher"
+stamp="$stamp ${MSVC_WINE_ROOT:-/opt/msvc} $launcher $linkFlags"
 started=$(date +%s)
 if [ ! -f "$build/build.ninja" ] || [ "$(cat "$build/gate-configure.stamp" 2>/dev/null)" != "$stamp" ]; then
     echo "windows-gate: configuring $preset in $tree (MSVC_WINE_ROOT=${MSVC_WINE_ROOT:-/opt/msvc})"
     (cd "$tree" && run cmake --preset "$preset" -DCMAKE_CXX_COMPILER_LAUNCHER="$launcher" \
-        -DCMAKE_C_COMPILER_LAUNCHER="$launcher" >/dev/null) || { echo "windows-gate: the configure failed" >&2; exit 2; }
+        -DCMAKE_C_COMPILER_LAUNCHER="$launcher" -DCMAKE_EXE_LINKER_FLAGS_DEBUG="$linkFlags" \
+        -DCMAKE_SHARED_LINKER_FLAGS_DEBUG="$linkFlags" -DCMAKE_MODULE_LINKER_FLAGS_DEBUG="$linkFlags" \
+        >/dev/null) || { echo "windows-gate: the configure failed" >&2; exit 2; }
     echo "$stamp" > "$build/gate-configure.stamp"
 fi
 configured=$(date +%s)

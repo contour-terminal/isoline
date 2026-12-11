@@ -36,7 +36,10 @@ anyway. CONTRIBUTING.md's [Merge flow](../CONTRIBUTING.md#merge-flow), rule 5, m
   that differ, so a run recompiles what the change touched since the last one. The gate configures only when the
   tree has no build yet, or the presets, the msvc-wine toolchain files, `MSVC_WINE_ROOT` or the launcher changed: a
   configure takes about a minute under wine, its compiler checks each a `cl.exe` start. Uncommitted changes are
-  not gated. A second run waits for the first (a lock).
+  not gated. A second run waits for the first (a lock). It links with `/INCREMENTAL:NO`, not CMake's Debug
+  `/INCREMENTAL`: after a checkout far from the last one, `link.exe` under wine failed on the `.ilk` an earlier
+  build left (LNK1235/LNK1236, "corrupt or invalid COFF") for inputs a full link takes, and the gate never relinks
+  one binary twice for a change.
 - **The compile cache.** sccache (`cargo install sccache --version 0.15.0 --locked`), with a cache and a server of
   the gate's own (`~/.cache/isoline-windows-gate/sccache`, port 4229). pace-cc, which `CompileCache.cmake` picks
   where a Pace daemon answers, caches nothing for `cl.exe` under wine: every compile of the proof run was a miss,
