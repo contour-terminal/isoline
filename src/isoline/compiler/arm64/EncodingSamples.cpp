@@ -326,13 +326,6 @@ namespace
                                   .displacement = 0 } });
             return values;
         }
-        if (field == Field::FirstSource)
-        {
-            // [base] alone: every base, sp among them.
-            for (auto const base: std::views::iota(uint32_t { 0 }, uint32_t { RegistersPerFile }))
-                values.push_back({ .operand = MemoryOperand { .base = baseOf(base) } });
-            return values;
-        }
         auto offsets = std::span<int64_t const> { ScaledOffsetUnits };
         if (field == Field::Immediate9)
             offsets = UnscaledOffsets;
