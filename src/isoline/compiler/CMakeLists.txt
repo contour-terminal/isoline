@@ -19,6 +19,7 @@ target_sources(isoline_core
         Compiler.cpp
         FeatureSupport.cpp
         FunctionArena.cpp
+        StackMaps.cpp
         WindowsUnwind.cpp
         intermediate/Dominators.cpp
         intermediate/Function.cpp
@@ -47,6 +48,7 @@ target_sources(isoline_core
         registerallocation/SpillSlots.cpp
         translation/LoopAssignments.cpp
         translation/Atomics.cpp
+        translation/ExceptionTranslation.cpp
         translation/MemoryTranslation.cpp
         translation/TailCalls.cpp
         translation/Translator.cpp
@@ -79,6 +81,7 @@ target_sources(isoline_core
             FrameDescription.hpp
             HostScratch.hpp
             IndirectTargets.hpp
+            StackMapBuilder.hpp
             StackMaps.hpp
             intermediate/Dominators.hpp
             intermediate/Function.hpp
@@ -121,6 +124,7 @@ target_sources(isoline_core
             registerallocation/ParallelMoves.hpp
             registerallocation/SpillSlots.hpp
             translation/Atomics.hpp
+            translation/ExceptionTranslation.hpp
             translation/LoopAssignments.hpp
             translation/MemoryTranslation.hpp
             translation/NumericRules.hpp

@@ -119,13 +119,6 @@ namespace
                | std::views::transform([](uint32_t index) { return BlockId { index }; });
     }
 
-    /// Whether @p schema has a target field.
-    [[nodiscard]] constexpr bool hasTarget(ImmediateSchemaRow const& schema) noexcept
-    {
-        return std::ranges::find(schema.fixed, ImmediateField::Target) != schema.fixed.end()
-               || std::ranges::find(schema.repeated, ImmediateField::Target) != schema.repeated.end();
-    }
-
     /// The checks of one function, sharing what they learn: the definitions of its values.
     class Verification
     {
@@ -174,6 +167,10 @@ namespace
                 }
             if (auto agreed = checkReturns(); !agreed)
                 return agreed;
+            if (auto followed = checkEdgeCalls(); !followed)
+                return followed;
+            if (auto handled = checkHandlers(); !handled)
+                return handled;
             // The later phases each walk the function once, counting their work on the same poll: a phase the
             // poll stops reports nothing.
             auto const phase = [this](auto check) -> std::expected<void, VerifierError> {
@@ -506,19 +503,24 @@ namespace
         [[nodiscard]] std::expected<uint64_t, VerifierErrorCode> checkImmediates(
             Instruction const& instruction) const
         {
-            auto const& schema = immediateSchemaRow(operationRow(instruction.operation).immediates);
             auto const immediates = _function.immediates(instruction.immediates);
-            if (immediates.size() < schema.fixed.size())
+            auto const layout = immediateLayoutOf(instruction.operation, immediates.size());
+            if (immediates.size() < layout.fixedCount())
                 return std::unexpected { VerifierErrorCode::ImmediateCount };
-            auto const rest = immediates.size() - schema.fixed.size();
-            auto const wholeGroups = schema.repeated.empty() ? rest == 0 : rest % schema.repeated.size() == 0;
+            auto const rest = immediates.size() - layout.fixedCount();
+            auto const repeated = layout.repeated();
+            auto const wholeGroups = repeated.empty() ? rest == 0 : rest % repeated.size() == 0;
             if (!wholeGroups)
                 return std::unexpected { VerifierErrorCode::ImmediateCount };
             auto arguments = uint64_t { 0 };
             for (auto const [position, value]: core::views::enumerate(immediates))
             {
-                auto const field = immediateFieldAt(schema, position);
+                auto const field = layout.fieldAt(position);
                 if (!admits(immediateFieldRow(field), value))
+                    return std::unexpected { VerifierErrorCode::ImmediateValue };
+                // A safepoint's innermost try_table is one of the function's handler records, or none.
+                if (field == ImmediateField::Handler && value != NoHandler
+                    && value >= _function.handlers().size())
                     return std::unexpected { VerifierErrorCode::ImmediateValue };
                 if (field == ImmediateField::Target && value >= _function.blockCount())
                     return std::unexpected { VerifierErrorCode::TargetOutOfBounds };
@@ -537,13 +539,23 @@ namespace
         {
             auto const& row = operationRow(instruction.operation);
             auto const& signature = operandSignatureRow(row.operands);
-            auto const& schema = immediateSchemaRow(row.immediates);
-            auto const operands = _function.operands(instruction.operands);
+            auto const immediates = _function.immediates(instruction.immediates);
+            auto const layout = immediateLayoutOf(instruction.operation, immediates.size());
+            auto const all = _function.operands(instruction.operands);
+            // A safepoint's roots, then its targets' arguments, are its last operands (P5b Decision D16); its
+            // own come first.
+            auto const safepoint = layout.safepointAt();
+            auto const roots = safepoint ? immediates[*safepoint] : 0;
+            if (roots + arguments > all.size())
+                return std::unexpected { VerifierErrorCode::OperandCount };
+            auto const operands = all.first(all.size() - static_cast<std::size_t>(roots + arguments));
+            for (auto const root: all.subspan(operands.size(), static_cast<std::size_t>(roots)))
+                if (_function.typeOf(root) != Type::Ref)
+                    return std::unexpected { VerifierErrorCode::OperandType };
             auto const fixed = signature.fixed();
-            auto expectedCount = std::optional<uint64_t> { fixed.size() };
-            if (signature.tail == OperandTail::Variadic)
-                expectedCount = hasTarget(schema) ? std::optional { fixed.size() + arguments } : std::nullopt;
-            if (expectedCount ? operands.size() != *expectedCount : operands.size() < fixed.size())
+            // A variadic row's own operands number any count, but a branch's: its are its targets' arguments.
+            auto const exact = signature.tail == OperandTail::Fixed || (layout.hasTargets() && !safepoint);
+            if (exact ? operands.size() != fixed.size() : operands.size() < fixed.size())
                 return std::unexpected { VerifierErrorCode::OperandCount };
             for (auto const [position, expected]: core::views::enumerate(fixed))
             {
@@ -693,6 +705,108 @@ namespace
             return {};
         }
 
+        /// Whether every call with exception edges is followed only by its block's jump (P5b Decision D15):
+        /// its edges and the jump are then the block's successors, and its landing pads see what the call
+        /// saw.
+        [[nodiscard]] std::expected<void, VerifierError> checkEdgeCalls() const
+        {
+            for (auto const block: blocksOf(_function))
+            {
+                auto const& instructions = _function.block(block).instructions;
+                auto pending = std::optional<uint32_t> {};
+                for (auto const index: instructions)
+                {
+                    if (_poll.take(1) == WalkControl::Stop)
+                        return {};
+                    auto const& instruction = _function.instruction(index);
+                    if (instruction.operation == Operation::Removed)
+                        continue;
+                    if (pending)
+                    {
+                        if (instruction.operation != Operation::Jump)
+                            return fault(VerifierErrorCode::EdgesNotBeforeJump, block, pending);
+                        pending.reset();
+                    }
+                    if (isTerminator(instruction.operation) || !mayCarrySafepoint(instruction.operation))
+                        continue;
+                    if (auto const safepoint = _function.safepointOf(instruction);
+                        safepoint && safepoint->edgeCount > 0)
+                        pending = index;
+                }
+                if (pending)
+                    return fault(VerifierErrorCode::EdgesNotBeforeJump, block, pending);
+            }
+            return {};
+        }
+
+        /// Per block, how many edges enter it: its predecessors in the control-flow graph, a call's exception
+        /// edges included (Function::successors()).
+        [[nodiscard]] std::pmr::vector<uint32_t> predecessorCounts() const
+        {
+            auto counts = std::pmr::vector<uint32_t>(_function.blockCount(), 0, &_function.memory());
+            for (auto const block: blocksOf(_function))
+                for (auto const successor: _function.successors(block))
+                    ++counts[std::to_underlying(successor)];
+            return counts;
+        }
+
+        /// What exception handling's records must be (P5b Decisions D15, D16): each handler's parent below
+        /// its own index and its clauses within the catch records; each safepoint's edges as many as the
+        /// clauses of its handler and of every handler around it; each landing pad entered by its edge alone;
+        /// and a caughtValue only at the start of a landing pad, with nothing but other caughtValues before
+        /// it.
+        [[nodiscard]] std::expected<void, VerifierError> checkHandlers() const
+        {
+            auto const handlers = _function.handlers();
+            for (auto const [index, handler]: core::views::enumerate(handlers))
+                if ((handler.parent != NoHandler && handler.parent >= static_cast<uint32_t>(index))
+                    || uint64_t { handler.clausesBegin } + handler.clausesCount > _function.catches().size())
+                    return fault(VerifierErrorCode::HandlerOutOfOrder, std::nullopt, std::nullopt);
+            auto pads = std::pmr::vector<uint8_t>(_function.blockCount(), 0, &_function.memory());
+            for (auto const block: blocksOf(_function))
+                for (auto const index: _function.block(block).instructions)
+                {
+                    if (_poll.take(1) == WalkControl::Stop)
+                        return {};
+                    auto const& instruction = _function.instruction(index);
+                    if (instruction.operation == Operation::Removed)
+                        continue;
+                    auto const safepoint = _function.safepointOf(instruction);
+                    if (!safepoint)
+                        continue;
+                    // The parents lie below their children, so the walk ends.
+                    auto clauses = uint64_t { 0 };
+                    for (auto handler = safepoint->site.handler; handler != NoHandler;
+                         handler = handlers[handler].parent)
+                        clauses += handlers[handler].clausesCount;
+                    if (clauses != safepoint->edgeCount)
+                        return fault(VerifierErrorCode::EdgeCountMismatch, block, index);
+                    _function.forEachTarget(instruction, [&](BranchTarget const& target) {
+                        pads[std::to_underlying(target.block)] = 1;
+                    });
+                }
+            // Each exception edge enters a landing pad of its own: one predecessor, the safepoint's block.
+            auto const predecessors = predecessorCounts();
+            for (auto const block: blocksOf(_function))
+                if (pads[std::to_underlying(block)] != 0 && predecessors[std::to_underlying(block)] != 1)
+                    return fault(VerifierErrorCode::PadNotAlone, block, std::nullopt);
+            for (auto const block: blocksOf(_function))
+            {
+                auto atStart = pads[std::to_underlying(block)] != 0;
+                for (auto const index: _function.block(block).instructions)
+                {
+                    auto const operation = _function.instruction(index).operation;
+                    if (operation == Operation::Removed)
+                        continue;
+                    if (operation != Operation::CaughtValue)
+                        atStart = false;
+                    else if (!atStart)
+                        return fault(VerifierErrorCode::CaughtValueOutsidePad, block, index);
+                }
+            }
+            return {};
+        }
+
         /// Whether every return returns as many values as the first, in block order, of the same types.
         [[nodiscard]] std::expected<void, VerifierError> checkReturns() const
         {
@@ -719,6 +833,31 @@ namespace
         }
 
         /// Whether every use is dominated by its value's definition.
+        /// The block whose dominance a use of a value of @p definition needs: its own; for a result of a call
+        /// with exception edges, its block's jump's target, which the landing pads are not.
+        /// @param predecessors Per block, how many edges enter it (successors(), exception edges included).
+        /// @return It; none where no block outside the call's may use them: the jump's target has another
+        ///         predecessor (a landing pad may reach it) or is one of the call's own edge targets.
+        [[nodiscard]] std::optional<BlockId> definedOnNormalPath(Definition const& definition,
+                                                                 std::span<uint32_t const> predecessors) const
+        {
+            auto const block = BlockId { definition.block };
+            if (definition.position == 0 || !mayCarrySafepoint(definition.operation)
+                || _function.edgeCall(block) != std::optional { definition.instruction })
+                return block;
+            auto const terminator = _function.terminator(block);
+            auto normal = block;
+            _function.forEachTarget(_function.instruction(*terminator),
+                                    [&normal](BranchTarget const& target) { normal = target.block; });
+            auto isEdgeTarget = false;
+            _function.forEachTarget(
+                _function.instruction(definition.instruction),
+                [&](BranchTarget const& target) { isEdgeTarget = isEdgeTarget || target.block == normal; });
+            if (predecessors[std::to_underlying(normal)] != 1 || isEdgeTarget)
+                return std::nullopt;
+            return normal;
+        }
+
         [[nodiscard]] std::expected<void, VerifierError> checkDominance() const
         {
             auto& memory = _function.memory();
@@ -731,6 +870,7 @@ namespace
                 return {};
             }
             auto const& tree = *built;
+            auto const predecessors = predecessorCounts();
             for (auto const block: blocksOf(_function))
                 for (auto const [position, index]:
                      core::views::enumerate(_function.block(block).instructions))
@@ -743,9 +883,13 @@ namespace
                     for (auto const operand: _function.operands(instruction.operands))
                     {
                         auto const& definition = _definitions[std::to_underlying(operand)];
+                        // A call with exception edges defines its results on its normal path only: its
+                        // block's jump and what that jump's target dominates, never a landing pad (P5b
+                        // Decision D15).
+                        auto const from = definedOnNormalPath(definition, predecessors);
                         auto const isDominated = definition.block == std::to_underlying(block)
                                                      ? definition.position < position + 1
-                                                     : tree.dominates(BlockId { definition.block }, block);
+                                                     : from && tree.dominates(*from, block);
                         if (!isDominated)
                             return fault(VerifierErrorCode::UseNotDominated, block, index);
                     }
@@ -971,7 +1115,7 @@ namespace
                 // entry.
                 auto const terminator = _function.terminator(block);
                 Require(terminator.has_value());
-                _function.forEachTarget(_function.instruction(*terminator), [&](BranchTarget const& target) {
+                auto const follow = [&](BranchTarget const& target) {
                     Require(std::to_underlying(target.block) != 0);
                     auto& entry = entries[std::to_underlying(target.block)];
                     // What the trap sites store ends with the block: its successors find it unstored.
@@ -983,7 +1127,12 @@ namespace
                         return;
                     entry = fallen;
                     worklist.push_back(target.block);
-                });
+                };
+                _function.forEachTarget(_function.instruction(*terminator), follow);
+                // A call's exception edges leave from it, which only the block's jump follows: the block's
+                // exit.
+                if (auto const call = _function.edgeCall(block))
+                    _function.forEachTarget(_function.instruction(*call), follow);
             }
             for (auto const block: blocksOf(_function))
             {
@@ -1053,12 +1202,15 @@ namespace
             {
                 auto const terminator = _function.terminator(block);
                 Require(terminator.has_value()); // the structure was checked first
-                _function.forEachTarget(_function.instruction(*terminator), [&](BranchTarget const& target) {
+                auto const pair = [&](BranchTarget const& target) {
                     auto const parameters = _function.operands(_function.block(target.block).parameters);
                     auto const arguments = _function.operands(target.arguments);
                     for (auto const position: std::views::iota(std::size_t { 0 }, parameters.size()))
                         edges.emplace_back(arguments[position], parameters[position]);
-                });
+                };
+                _function.forEachTarget(_function.instruction(*terminator), pair);
+                if (auto const call = _function.edgeCall(block))
+                    _function.forEachTarget(_function.instruction(*call), pair);
             }
             auto begins = std::pmr::vector<uint32_t>(_function.valueCount() + 1, 0, &memory);
             for (auto const& [argument, parameter]: edges)

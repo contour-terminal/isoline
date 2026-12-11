@@ -14,10 +14,12 @@
 #include <limits>
 #include <memory_resource>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <utility>
 #include <vector>
 
+#include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -74,6 +76,27 @@ struct BranchTo
 {
     BlockId block {};                      ///< The target.
     std::span<ValueId const> arguments {}; ///< Its arguments.
+};
+
+/// What a safepoint records of its site besides its exception roots and edges (P5b Decisions D15 and D16):
+/// the immediates ImmediateSchema::SafepointSite holds before its exception edges, Roots aside.
+struct SafepointSite
+{
+    uint32_t opaqueCount = 0; ///< The items of the root set that hold no exnref (StackMapEntry::opaqueCount).
+    uint32_t labelDepth = 0;  ///< The labels open at the site (ExceptionSite::labelDepth).
+    uint32_t handler = NoHandler; ///< The innermost try_table around it, by index among Function::handlers().
+
+    /// Whether both record the same site.
+    [[nodiscard]] bool operator==(SafepointSite const&) const = default;
+};
+
+/// What one safepoint instruction carries (Function::safepointOf()): its site, and its exception roots as a
+/// run of its operands; its exception edges are its targets (Function::forEachTarget()).
+struct Safepoint
+{
+    SafepointSite site {};  ///< Its site.
+    OperandRange roots {};  ///< Its exception roots, in the operand pool.
+    uint32_t edgeCount = 0; ///< How many exception edges it has.
 };
 
 /// One instruction: an operation of Operations.def over runs of the function's pools.
@@ -203,11 +226,36 @@ class Function
     [[nodiscard]] std::span<uint64_t> immediates(ImmediateRange range) noexcept;
 
     /// Calls @p visit with each target of @p instruction, in its immediates' order: switch's fallback
-    /// first. An instruction whose schema has no target fields has none.
+    /// first, a safepoint's exception edges in unwind order. An instruction whose layout has no target fields
+    /// has none. The targets' arguments are the instruction's last operands, target after target.
     /// @param instruction A well-formed instruction of the function (verify()).
     /// @param visit Called as visit(BranchTarget).
     template <typename Visit>
     void forEachTarget(Instruction const& instruction, Visit const& visit) const;
+
+    /// The safepoint @p instruction is (P5b Decision D16): a throw's, or a call's that carries one.
+    /// @param instruction A well-formed instruction of the function (verify()).
+    /// @return Its site, roots and edge count; none where it is no safepoint.
+    [[nodiscard]] std::optional<Safepoint> safepointOf(Instruction const& instruction) const noexcept;
+
+    /// The instruction of @p block that carries exception edges and is no terminator: a call inside a
+    /// try_table, which only its block's jump follows. Its edges are successors of the block too.
+    /// @param block A well-formed block of the function.
+    /// @return Its index; none when the block has none.
+    [[nodiscard]] std::optional<uint32_t> edgeCall(BlockId block) const noexcept;
+
+    /// Appends a try_table's handler record: its clauses are the next @p record.clausesCount of catches().
+    /// @return Its index.
+    uint32_t addHandler(HandlerRecord const& record);
+
+    /// Appends a catch clause of the handler being recorded.
+    void addCatch(CatchRecord const& clause);
+
+    /// The try_tables of the function, each after the one around it (HandlerRecord::parent).
+    [[nodiscard]] std::span<HandlerRecord const> handlers() const noexcept { return _handlers; }
+
+    /// Every catch clause of the function's try_tables, each try_table's in a run (HandlerRecord).
+    [[nodiscard]] std::span<CatchRecord const> catches() const noexcept { return _catches; }
 
     /// The targets of @p instruction, as forEachTarget() visits them.
     /// @param instruction A well-formed instruction of the function.
@@ -220,7 +268,8 @@ class Function
     [[nodiscard]] std::optional<uint32_t> terminator(BlockId block) const noexcept;
 
     /// The successors of @p block: its terminator's targets' blocks, in their order, repeated when a
-    /// terminator names one twice. None when it has no terminator().
+    /// terminator names one twice, then its edge call's exception edges (edgeCall()). None when it has no
+    /// terminator().
     /// @param block A well-formed block of the function.
     /// @return Them, allocated from memory().
     [[nodiscard]] std::pmr::vector<BlockId> successors(BlockId block) const;
@@ -264,6 +313,8 @@ class Function
     std::pmr::vector<ValueId> _operands;
     std::pmr::vector<uint64_t> _immediates;
     std::pmr::vector<Type> _valueTypes;
+    std::pmr::vector<HandlerRecord> _handlers;
+    std::pmr::vector<CatchRecord> _catches;
 };
 
 /// Appends blocks, block parameters and instructions to a Function. Leaves the checking to verify().
@@ -349,6 +400,26 @@ class Builder
                                            Operation operation,
                                            std::span<uint64_t const> immediates);
 
+    /// Appends an instruction that is a safepoint to the current block (switchTo(), Require): a throw, or a
+    /// call of SafepointCallTable (P5b Decision D16). Its operands are @p operands, then @p roots, then each
+    /// edge's arguments; its immediates @p immediates (its row's own), then @p site's with the roots' count,
+    /// then each edge's target and argument count.
+    /// @param operation A call of SafepointCallTable, or throw or throwReference.
+    /// @param resultTypes The types of the values it defines.
+    /// @param operands Its own operands: a call's arguments, a throw's payload.
+    /// @param immediates Its own immediates, as its row's schema lays them out (a throw's tag).
+    /// @param site The site.
+    /// @param roots Its exception roots.
+    /// @param edges Its exception edges, in unwind order.
+    /// @return The values it defines, in the operand pool: valid until the function next changes.
+    [[nodiscard]] std::span<ValueId const> emitSafepoint(Operation operation,
+                                                         std::span<Type const> resultTypes,
+                                                         std::span<ValueId const> operands,
+                                                         std::span<uint64_t const> immediates,
+                                                         SafepointSite const& site,
+                                                         std::span<ValueId const> roots,
+                                                         std::span<BranchTo const> edges);
+
     /// Ends the current block by returning @p values.
     void ret(std::span<ValueId const> values);
 
@@ -378,14 +449,22 @@ class Builder
 template <typename Visit>
 void Function::forEachTarget(Instruction const& instruction, Visit const& visit) const
 {
-    auto const& row = operationRow(instruction.operation);
-    auto const& schema = immediateSchemaRow(row.immediates);
     auto const values = immediates(instruction.immediates);
-    auto argumentBegin = uint64_t { instruction.operands.begin } + operandSignatureRow(row.operands).count;
+    auto const layout = immediateLayoutOf(instruction.operation, values.size());
+    if (!layout.hasTargets())
+        return;
+    // The targets' arguments are the last operands: a branch's condition, a switch's index, a call's
+    // arguments and roots come before them.
+    auto arguments = uint64_t { 0 };
+    for (auto const index: std::views::iota(std::size_t { 0 }, values.size()))
+        if (layout.fieldAt(index) == ImmediateField::ArgumentCount)
+            arguments += values[index];
+    Require(arguments <= instruction.operands.count);
+    auto argumentBegin = uint64_t { instruction.operands.begin } + instruction.operands.count - arguments;
     auto index = std::size_t { 0 };
     while (index < values.size())
     {
-        if (immediateFieldAt(schema, index) != ImmediateField::Target)
+        if (layout.fieldAt(index) != ImmediateField::Target)
         {
             ++index;
             continue;

@@ -234,4 +234,31 @@ namespace detail
     return text;
 }
 
+/// Whether a digest covers a CompiledCode's exception records.
+enum class ExceptionRecords : uint8_t
+{
+    Kept,     ///< As compiled.
+    Stripped, ///< Its sites, handlers, clauses, pads, maps and slots cleared, and its frames' spill ranges
+              ///< zero.
+};
+
+/// @p code with its exception records stripped (P5b Decisions D15, D16): what a compile whose features hold
+/// exception handling adds to the code of a module that uses none, records only, so that the rest compares
+/// with a compile without the feature (Compiler.p5CorpusIsByteIdenticalAtAll).
+[[nodiscard]] inline CompiledCode withoutExceptionRecords(CompiledCode code)
+{
+    code.exceptionSites.clear();
+    code.handlers.clear();
+    code.catches.clear();
+    code.landingPads.clear();
+    code.stackMaps.clear();
+    code.stackMapSlots.clear();
+    for (auto& frame: code.frames)
+    {
+        frame.spillOffset = 0;
+        frame.spillBytes = 0;
+    }
+    return code;
+}
+
 } // namespace isoline::compiler::testing

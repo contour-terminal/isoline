@@ -328,10 +328,13 @@ namespace
         GuardLayout,
         Dispatch,
         ObserverPolls,
+        MaxExceptionEdges,
+        MaxRootCells,
+        MaxStackMapSlots,
     };
 
     /// The last FieldId enumerator; it must name whichever enumerator is listed last above.
-    constexpr auto LastFieldId = FieldId::ObserverPolls;
+    constexpr auto LastFieldId = FieldId::MaxStackMapSlots;
 
     /// One field of the encoding.
     struct IdentityField
@@ -430,6 +433,15 @@ namespace
                         .decode = &decodeDispatch },
         enumeratorRow<[](auto& identity) -> auto& { return identity.observerPolls; },
                       compiler::LastObserverPolls>(FieldId::ObserverPolls, "observerPolls"),
+        unsignedRow<[](auto& identity) -> auto& {
+            return identity.compileLimits.maxExceptionEdges;
+        }>(FieldId::MaxExceptionEdges, "compileLimits.maxExceptionEdges"),
+        unsignedRow<[](auto& identity) -> auto& {
+            return identity.compileLimits.maxRootCells;
+        }>(FieldId::MaxRootCells, "compileLimits.maxRootCells"),
+        unsignedRow<[](auto& identity) -> auto& {
+            return identity.compileLimits.maxStackMapSlots;
+        }>(FieldId::MaxStackMapSlots, "compileLimits.maxStackMapSlots"),
     });
     static_assert(meta::firstMisplacedRow<LastFieldId>(IdentityFields, &IdentityField::id)
                       == meta::NoMisplacedRow,
@@ -502,11 +514,14 @@ std::vector<std::byte> encodeIdentity(EngineIdentity const& identity)
                                   maxLiveInEntries,
                                   artifactBytesFloor,
                                   artifactBytesCeiling,
-                                  artifactBytesPerMemoryAccess] = compileLimits;
+                                  artifactBytesPerMemoryAccess,
+                                  maxExceptionEdges,
+                                  maxRootCells,
+                                  maxStackMapSlots] = compileLimits;
     [[maybe_unused]] auto const& [architecture, abi, cpuFeatures] = target;
     [[maybe_unused]] auto const [reservationBytes, guardBytes] = runtime::MemoryLayout {};
-    // The rows: the nine members, less the two structures, plus their ten and three members.
-    static_assert(IdentityFields.size() == 9 - 2 + 10 + 3, "IdentityFields has one row per bound member");
+    // The rows: the nine members, less the two structures, plus their thirteen and three members.
+    static_assert(IdentityFields.size() == 9 - 2 + 13 + 3, "IdentityFields has one row per bound member");
 
     auto bytes = std::vector<std::byte> {};
     auto out = IdentityWriter { bytes };

@@ -37,10 +37,17 @@ enum class CompileErrorCode : uint8_t
     /// A pass left a function ill-formed (intermediate::verify()): a compiler bug, caught before any of the
     /// function's code is generated, so the module is refused rather than miscompiled.
     InternalVerificationFailed,
+    /// A function's safepoints carry more exception edges than CompileLimits::maxExceptionEdges (P5b Decision
+    /// D22).
+    TooManyExceptionEdges,
+    /// A function's exception roots need more root cells than CompileLimits::maxRootCells (P5b Decision D22).
+    TooManyRootCells,
+    /// A function's stack maps list more slots than CompileLimits::maxStackMapSlots (P5b Decision D22).
+    TooManyStackMapSlots,
 };
 
 /// The last CompileErrorCode enumerator.
-inline constexpr auto LastCompileErrorCode = CompileErrorCode::InternalVerificationFailed;
+inline constexpr auto LastCompileErrorCode = CompileErrorCode::TooManyStackMapSlots;
 
 /// How many CompileErrorCode enumerators there are.
 inline constexpr auto CompileErrorCodeCount = static_cast<std::size_t>(LastCompileErrorCode) + 1;
@@ -105,6 +112,15 @@ inline constexpr auto CompileErrorTable = std::to_array<CompileErrorRow>({
     { .code = CompileErrorCode::InternalVerificationFailed,
       .text = "internal compiler error: ill-formed intermediate code",
       .limit = ImplementationLimit::No },
+    { .code = CompileErrorCode::TooManyExceptionEdges,
+      .text = "too many exception edges",
+      .limit = ImplementationLimit::Yes },
+    { .code = CompileErrorCode::TooManyRootCells,
+      .text = "too many exception root cells",
+      .limit = ImplementationLimit::Yes },
+    { .code = CompileErrorCode::TooManyStackMapSlots,
+      .text = "too many stack map slots",
+      .limit = ImplementationLimit::Yes },
 });
 
 static_assert(

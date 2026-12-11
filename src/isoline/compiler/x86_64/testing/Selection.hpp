@@ -218,6 +218,7 @@ struct Encoding
     std::vector<FrameDescription> frames;
     std::vector<UnwindRecord> unwindRecords;
     machine::FrameLayout frame;
+    std::vector<machine::ReturnAddress> returnAddresses; ///< The safepoints' calls' (P5b Decision D16).
 };
 
 /// @p selected's function allocated, encoded and resolved, two functions and the trap exit bound as labels.
@@ -252,7 +253,9 @@ struct Encoding
                       .frames = std::vector<FrameDescription>(buffer.frames().begin(), buffer.frames().end()),
                       .unwindRecords = std::vector<UnwindRecord>(buffer.unwindRecords().begin(),
                                                                  buffer.unwindRecords().end()),
-                      .frame = *frame };
+                      .frame = *frame,
+                      .returnAddresses = std::vector<machine::ReturnAddress>(
+                          buffer.returnAddresses().begin(), buffer.returnAddresses().end()) };
 }
 
 /// @p selected's function allocated, encoded and resolved (encodingOf()).

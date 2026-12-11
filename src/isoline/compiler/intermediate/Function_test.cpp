@@ -159,7 +159,8 @@ TEST_CASE("Function.operationTableIsComplete")
             REQUIRE(instruction != isoline::binary::OpcodeTable.end());
             CHECK(isoline::binary::signatureInfo(instruction->signature).resultCount > 1);
         }
-        // A terminator defines nothing; an operation with targets is a terminator whose operands go on.
+        // A terminator defines nothing; an operation with targets is a terminator, whose targets' arguments
+        // are its last operands: variadic, but for a safepoint's, which holds its count of roots before them.
         if (isTerminator(row.operation))
             CHECK(row.result == ResultRule::None);
         auto const targets = std::ranges::count(schema.fixed, ImmediateField::Target)
@@ -167,7 +168,8 @@ TEST_CASE("Function.operationTableIsComplete")
         if (targets != 0)
         {
             CHECK(isTerminator(row.operation));
-            CHECK(operands.tail == OperandTail::Variadic);
+            auto const isSafepoint = std::ranges::contains(schema.fixed, ImmediateField::Roots);
+            CHECK((operands.tail == OperandTail::Variadic || isSafepoint));
         }
         // SameAsOperand0 operand types refer back to a first operand of their own.
         for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { operands.count }))

@@ -114,24 +114,38 @@ struct FrameRule
     return std::min((perValue * frameCost) + rule.frameOverhead, rule.largestFrameBytes);
 }
 
+/// Where a target's prologue leaves the frame pointer relative to its save area (P5b Decision D16: what a
+/// stack map's frame-pointer-relative slots are measured from).
+enum class FramePointerPlacement : uint8_t
+{
+    /// Above the saves, at the caller's saved frame pointer below the return address: x86-64's push rbp,
+    /// then its pushes of the callee-saved registers below it.
+    AboveTheSaves,
+    /// At the save area's bottom: arm64's frame record, which its prologue's first stp pushes with the
+    /// whole area, the context slot and the callee-saved registers above it.
+    BelowTheSaves,
+};
+
 /// A target's stack rule: the stack pointer's alignment every call leaves with, and what a call pushes.
 struct StackRule
 {
-    uint32_t alignment;          ///< The stack pointer's alignment at every call (x86-64 and arm64: 16).
-    uint32_t returnAddressBytes; ///< What a call pushes on the stack (x86-64: 8; arm64, with its link
-                                 ///< register: 0).
+    uint32_t alignment = 0;          ///< The stack pointer's alignment at every call (x86-64 and arm64: 16).
+    uint32_t returnAddressBytes = 0; ///< What a call pushes on the stack (x86-64: 8; arm64, with its link
+                                     ///< register: 0).
     /// The bytes a prologue's save of one callee-saved register takes, per RegisterClass: a set names
     /// registers, not widths (ConventionRow::calleeSaved). x86-64: 8 and 16 (Microsoft x64 preserves xmm6–15
     /// whole); arm64: 8 and 8 (AAPCS64 preserves the low 64 bits of v8–v15).
-    std::array<uint32_t, RegisterClassCount> savedRegisterBytes;
+    std::array<uint32_t, RegisterClassCount> savedRegisterBytes {};
     /// What the prologue saves of the caller's frame pointer, below the return address (x86-64: 8, its
     /// `push rbp`; arm64: 16, the frame record x29/x30 its first `stp` stores, outside the saved registers:
     /// AAPCS64 preserves x29, and the link register x30 is the return address a `bl` does not push). Counted
     /// before the frame is aligned, so every call still leaves aligned.
-    uint32_t framePointerBytes;
+    uint32_t framePointerBytes = 0;
     /// What the save area rounds up to (x86-64: 1, its pushes; arm64: 16, as the prologue pushes the record
     /// and the saves with one stp pre-index, which keeps sp 16-aligned: an odd register's word is padded).
-    uint32_t saveAreaAlignment;
+    uint32_t saveAreaAlignment = 0;
+    /// Where the frame pointer stands against the save area.
+    FramePointerPlacement framePointerPlacement = FramePointerPlacement::AboveTheSaves;
 
     /// The bytes a prologue saves for @p saved: each register at its class's width, rounded up to the save
     /// area's alignment.

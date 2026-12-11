@@ -723,6 +723,7 @@ inline constexpr auto StackRuleRow = machine::StackRule {
     .savedRegisterBytes = { 8, 8 },
     .framePointerBytes = 16,
     .saveAreaAlignment = 16,
+    .framePointerPlacement = machine::FramePointerPlacement::BelowTheSaves,
 };
 
 // The Float column saves 8 bytes because AAPCS64 preserves only the low 64 bits of v8–v15, and no caller may

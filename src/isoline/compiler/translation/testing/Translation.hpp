@@ -124,7 +124,8 @@ inline std::unique_ptr<Translated> translateOf(std::vector<std::byte> const& byt
                            .layout = layout,
                            .storeAtomicity = options.storeAtomicity,
                            .features = options.features,
-                           .observerPolls = options.observerPolls },
+                           .observerPolls = options.observerPolls,
+                           .exceptionSites = isoline::compiler::translation::ExceptionSites::None },
         result->memory);
     if (!translated)
     {

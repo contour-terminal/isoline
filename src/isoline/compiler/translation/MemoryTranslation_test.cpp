@@ -563,11 +563,12 @@ TEST_CASE("MemoryTranslation.importedEntitiesComeFirst")
           == immediateOf(RuntimeStub::TableGet));
 }
 
-TEST_CASE("MemoryTranslation.tablesOfDeferredTypesAreRefused")
+TEST_CASE("MemoryTranslation.tablesOfExceptionReferencesTranslate")
 {
     // A table of exception references, met by each instruction that names one, in either of its table
-    // positions: refused, as exceptions are not compiled. (A table of typed function references is staged
-    // now, P5b Decision D2, and translated; call_indirect cannot name a table of exnref.)
+    // positions: translated, as exception handling is (P5b Task 11), while checkModule() refuses the module
+    // until a target lowers it. (A table of typed function references is staged now, P5b Decision D2, and
+    // translated; call_indirect cannot name a table of exnref.)
     auto const exceptionReference = isoline::binary::ExnRef;
     auto const bodies = std::to_array<Bytes>({
         code({ i32Const(0), withIndices(Opcode::TableGet, { 1 }), drop() }),
@@ -585,7 +586,15 @@ TEST_CASE("MemoryTranslation.tablesOfDeferredTypesAreRefused")
             TableType { .element = exceptionReference, .limits = Limits { .min = 1, .max = std::nullopt } });
         builder.element({ 0x05, 0x69, 0x00 }); // passive, of exnref, empty
         auto const translated = translateOf(builder);
-        CHECK(refusalOf(*translated).code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
+        CHECK(translated->function.has_value());
+        for (auto const target: { isoline::compiler::machine::Architecture::X64,
+                                  isoline::compiler::machine::Architecture::Arm64 })
+        {
+            auto const checked = isoline::compiler::checkModule(*translated->module, target);
+            REQUIRE_FALSE(checked.has_value());
+            CHECK(checked.error().code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
+            CHECK(checked.error().feature == isoline::Feature::ExceptionHandling);
+        }
     }
 }
 

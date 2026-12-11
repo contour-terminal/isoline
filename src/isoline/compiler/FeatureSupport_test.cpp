@@ -70,12 +70,14 @@ namespace
 constexpr auto P21bFeatures = FeatureSet::none().with(Feature::Threads);
 
 /// The features the compiler defers: P5's to P5b, as the plan's Decisions list them.
-constexpr auto DeferredFeatures = FeatureSet::none().with(Feature::ExceptionHandling);
+constexpr auto DeferredFeatures = FeatureSet::none();
 
 /// The features P5b translates but no target lowers yet (Task 5's ruling, CompilerSupport::Intermediate):
-/// SIMD and relaxed SIMD, translated since P5b Task 18, until their x86-64 and arm64 tasks lower them (tail
-/// calls left it when P5b Task 7 staged them on arm64).
-constexpr auto IntermediateFeatures = FeatureSet::none().with(Feature::Simd).with(Feature::RelaxedSimd);
+/// SIMD and relaxed SIMD, translated since P5b Task 18, until their x86-64 and arm64 tasks lower them;
+/// exception handling, until Tasks 14 and 15 lower it and the gate task, Task 17, flips it (tail calls left
+/// this set when P5b Task 7 staged them on arm64).
+constexpr auto IntermediateFeatures =
+    FeatureSet::none().with(Feature::Simd).with(Feature::RelaxedSimd).with(Feature::ExceptionHandling);
 
 /// The features P5b compiles on both targets but does not yet offer (Decision D2): typed function references,
 /// wide arithmetic and tail calls (P5b Tasks 6 and 7), whose rows flip together in the gate task, Task 9
@@ -216,7 +218,11 @@ TEST_CASE("FeatureSupport.tableIsComplete")
 TEST_CASE("FeatureSupport.refusesByUseNotBySet")
 {
     CHECK(checkOpcode(Opcode::I32Add, 0).has_value());
-    auto const refused = checkOpcode(Opcode::Throw, 3);
+    // No feature is deferred since P5b Tasks 11 and 18 (exception handling and SIMD are translated): throw is
+    // translated, and refused by use only outside the features translation lowers.
+    CHECK(checkOpcode(Opcode::Throw, 3).has_value());
+    auto const refused = isoline::compiler::checkOpcodeWithin(
+        Opcode::Throw, 3, isoline::compiler::translatedFeatures().without(Feature::ExceptionHandling));
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code == CompileErrorCode::UnsupportedFeature);
     CHECK(refused.error().feature == Feature::ExceptionHandling);
@@ -233,7 +239,11 @@ TEST_CASE("FeatureSupport.refusesByUseNotBySet")
         INFO(info.text);
         auto const checked = checkOpcode(info.opcode, 0);
         CHECK(checked.has_value()
-              == moduleFeatures().with(Feature::Simd).with(Feature::RelaxedSimd).includes(info.required));
+              == moduleFeatures()
+                     .with(Feature::Simd)
+                     .with(Feature::RelaxedSimd)
+                     .with(Feature::ExceptionHandling)
+                     .includes(info.required));
         if (!checked)
         {
             REQUIRE(checked.error().feature.has_value());
@@ -629,10 +639,9 @@ TEST_CASE("FeatureSupport.checkValueType")
     CHECK(checkValueType(isoline::binary::NonNullFuncRef, std::nullopt).has_value());
     CHECK(checkValueType(isoline::binary::V128, 2).has_value()); // translated since P5b Task 18
     CHECK(checkValueType(concreteRef(5, Nullable::No), std::nullopt).has_value());
-    CHECK(checkValueType(isoline::binary::ExnRef, std::nullopt)
-          == std::unexpected { unsupported(Feature::ExceptionHandling, std::nullopt) });
-    CHECK(checkValueType(isoline::binary::NullExnRef, 0)
-          == std::unexpected { unsupported(Feature::ExceptionHandling, 0) });
+    // An exnref is translated (exception handling is Intermediate, P5b Task 11); checkModule() refuses it.
+    CHECK(checkValueType(isoline::binary::ExnRef, std::nullopt).has_value());
+    CHECK(checkValueType(isoline::binary::NullExnRef, 0).has_value());
 }
 
 TEST_CASE("FeatureSupport.acceptsASharedMemory")

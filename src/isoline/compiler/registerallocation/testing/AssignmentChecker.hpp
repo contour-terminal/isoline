@@ -416,7 +416,7 @@ namespace detail
         template <typename Visit>
         void forEachWritten(machine::ClobberOperand const& clobber, Visit const& visit) const
         {
-            machine::forEachClobbered(_target, clobber.convention, visit);
+            machine::forEachClobbered(_target, clobber, visit);
             for (auto const registerClass: { machine::RegisterClass::General, machine::RegisterClass::Float })
                 for (auto const number: std::views::iota(uint8_t { 0 }, machine::MaximumRegistersPerClass))
                     if (auto const reg =
@@ -638,7 +638,7 @@ namespace detail
                                                            .instruction = instruction } };
             auto clobbersUnsaved = false;
             if (auto const* clobber = std::get_if<machine::ClobberOperand>(&operand))
-                machine::forEachClobbered(target, clobber->convention, [&](machine::PhysicalRegister reg) {
+                machine::forEachClobbered(target, *clobber, [&](machine::PhysicalRegister reg) {
                     clobbersUnsaved = clobbersUnsaved || unsaved(reg);
                 });
             if (clobbersUnsaved)
