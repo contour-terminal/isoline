@@ -1254,7 +1254,17 @@ DEFAULT_COMPONENT_FEATURES = ("cm-async", "cm-map", "cm-implements")
 # The files that run with the gates Features.hpp stages, while P12 builds their runtime: (source, path). Such a
 # file is skipped by no `async (P12)` rule of FILE_SKIPS, runs with the staged gates its features enable, and
 # the cut gives it those gates. Adding a file is adding a row.
-STAGED_FILES = ()
+STAGED_FILES = (
+    ("component-model", "async/cross-abi-calls"),
+    ("component-model", "async/validate-no-async-abi-for-sync-type"),
+    ("component-model", "async/validate-task-return"),
+    ("component-model", "values/variants"),
+    ("component-wasm-tools", "async/abi"),
+    ("component-wasm-tools", "async/lift"),
+    ("component-wasm-tools", "async/lower"),
+    ("component-wasm-tools", "async/names"),
+    ("component-wasm-tools", "naming"),
+)
 
 # The reason FILE_SKIPS skips the files of a staged gate's directory for, which a file STAGED_FILES lists escapes.
 STAGED_SKIP = "async (P12)"
