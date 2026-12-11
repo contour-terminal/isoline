@@ -155,7 +155,8 @@ install -m 0755 "$here/isoline-runner-supervise" /usr/local/libexec/isoline-runn
 install -m 0755 "$here/isoline-pace-node" /usr/local/libexec/isoline-runner/isoline-pace-node
 install -m 0644 "$here/isoline-pace-node.service" /etc/systemd/system/isoline-pace-node.service
 # The retired CI cache, a pace-kv of the pinned release on port 6675, and its slice: the fleet is the one cache now.
-if [ -e /etc/systemd/system/isoline-ci-cache.service ]; then
+# KEEP_CI_CACHE=1 keeps it serving while another machine's slots still run the old image and compile through it.
+if [ -z "${KEEP_CI_CACHE:-}" ] && [ -e /etc/systemd/system/isoline-ci-cache.service ]; then
   systemctl disable --now isoline-ci-cache.service
   rm -rf /etc/systemd/system/isoline-ci-cache.service /etc/systemd/system/isoline-ci-cache.service.d \
     /etc/systemd/system/isoline-cache.slice
