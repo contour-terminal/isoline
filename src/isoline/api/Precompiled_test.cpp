@@ -215,6 +215,21 @@ template <typename Change>
     return std::move(*precompiled);
 }
 
+/// A @p T initialized from @p source as an rvalue: moved where @p T moves, copied where it is copy-only.
+/// Generic on purpose: which constructor the rvalue selects is @p T's to decide and the test's to observe.
+template <typename T>
+[[nodiscard]] T initializedFromRvalue(T& source)
+{
+    return T { std::move(source) };
+}
+
+/// Assigns @p source to @p target as an rvalue: a move where @p T moves, a copy where it is copy-only.
+template <typename T>
+void assignFromRvalue(T& target, T& source)
+{
+    target = std::move(source);
+}
+
 /// A copy of @p sealed's bytes, verified with the key again, as a cache hands an object back.
 [[nodiscard]] isoline::cache::VerifiedObject reverified(isoline::cache::VerifiedObject const& sealed)
 {
@@ -290,16 +305,19 @@ TEST_CASE("Precompiled.proofSkipsTheSecondValidation")
 TEST_CASE("Precompiled.aMovedProofStillVouchesForItsModule")
 {
     requireCompiledHost();
-    // A proof is copy-only (#177 review): std::move copies, so the proof it was "moved" from keeps its module
-    // and still loads, rather than passing every comparison with a null module the load would dereference.
+    // A proof is copy-only (#177 review): initializing or assigning from it as an rvalue copies, so the proof
+    // it was "moved" from keeps its module and still loads, rather than passing every comparison with a null
+    // module the load would dereference.
     auto const memory = std::make_shared<CountingCodeMemory>(CountingCodeMemory::Sealing::Granted);
     auto const engine = Engine { compiledConfig(memory) };
     auto const module = wasmOf(AddModule);
     auto precompiled = precompiledWithProof(engine, module);
-    auto const moved = std::move(precompiled.proof);
+    auto const moved = initializedFromRvalue(precompiled.proof);
+    auto assigned = precompiledWithProof(engine, module).proof;
+    assignFromRvalue(assigned, precompiled.proof);
     auto const sealed = sealCore(engine.identity(), module, precompiled.payload);
     for (auto const* proof:
-         std::to_array<isoline::api::ValidationProof const*>({ &precompiled.proof, &moved }))
+         std::to_array<isoline::api::ValidationProof const*>({ &precompiled.proof, &moved, &assigned }))
     {
         auto const loaded = engine.loadPrecompiled(reverified(sealed), *proof, CallerModuleBytes {});
         REQUIRE(loaded.has_value());
