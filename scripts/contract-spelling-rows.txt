@@ -125,6 +125,9 @@ component/runtime/Resources.cpp | Subtask::addLender | 1 | allocates (std::bad_a
 component/runtime/Resources.cpp | ResourceOperations::liftOwn | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Resources.cpp | ResourceOperations::liftBorrow | 1 | a throwing interface
 component/runtime/Resources.cpp | ResourceOperations::lowerBorrow | 2 | a throwing interface
+component/runtime/Waitables.cpp | Waitable::takePendingEvent | 1 | a throwing interface
+component/runtime/Waitables.cpp | Waitable::beginSyncWait | 1 | a throwing interface
+component/runtime/Waitables.cpp | WaitableSet::takePendingEvent | 1 | a throwing interface
 component/text/ComponentReader.cpp | Reading::resolve | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/text/ComponentReader.cpp | Reading::emit | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/types/TypeArena.cpp | TypeArena::intern | 3 | allocates (std::bad_alloc reaches the P17 boundary)

@@ -28,6 +28,7 @@ target_sources(isoline_component
         runtime/Resources.cpp
         runtime/ComponentStore.cpp
         runtime/Calls.cpp
+        runtime/Waitables.cpp
         validate/Validator.cpp
         api/Component.cpp
         api/ComponentStore.cpp
@@ -58,6 +59,7 @@ target_sources(isoline_component
             runtime/Resources.hpp
             runtime/ComponentStore.hpp
             runtime/Calls.hpp
+            runtime/Waitables.hpp
             validate/Validator.hpp
             api/Component.hpp
             api/CallError.hpp
