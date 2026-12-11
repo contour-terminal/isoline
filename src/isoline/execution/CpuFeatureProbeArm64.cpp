@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// HostCpuFeatureProbe on arm64: what the operating system reports, through its readers (the
+// UncappedHostCpuFeatureProbe on arm64: what the operating system reports, through its readers (the
 // hardware-capability words on Linux and FreeBSD, the sysctls on macOS, the processor features on Windows),
 // by Arm64FeatureTable.
 
@@ -8,7 +8,7 @@
 namespace isoline::execution
 {
 
-compiler::machine::CpuFeatures HostCpuFeatureProbe::features() const noexcept
+compiler::machine::CpuFeatures UncappedHostCpuFeatureProbe::features() const noexcept
 {
     return operatingSystemFeaturesOf(
         [](HardwareCapabilityWord word) noexcept { return readHardwareCapabilityWord(word); },

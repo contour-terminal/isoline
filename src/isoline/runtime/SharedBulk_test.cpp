@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -17,6 +18,7 @@
 #include <vector>
 
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/execution/CpuFeatureCap.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/AtomicAccess.hpp>
@@ -432,7 +434,7 @@ namespace
 }
 
 /// Skips the running case, saying why, unless this build's kernels have a row of @p tier and the host has
-/// every feature it needs.
+/// every feature it needs, within the CPU feature cap in force (ISOLINE_CPU_FEATURE_CAP, a test build's).
 void skipUnlessHostRuns(SharedBulkTier tier)
 {
     auto const tiers = sharedBulkTiers();
@@ -441,10 +443,17 @@ void skipUnlessHostRuns(SharedBulkTier tier)
         SKIP(std::format("this build's kernel has no {} tier ({})",
                          nameOf(tier),
                          HasSharedCopyKernel ? "another architecture's rows" : "relaxed C++ steps only"));
-    auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
-    if (!host.containsAll(row->needs))
+    auto const uncapped = isoline::execution::UncappedHostCpuFeatureProbe {}.features();
+    if (!uncapped.containsAll(row->needs))
         SKIP(std::format(
-            "this host lacks {} for the {} tier", namesOf(row->needs.without(host)), nameOf(tier)));
+            "this host lacks {} for the {} tier", namesOf(row->needs.without(uncapped)), nameOf(tier)));
+    auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
+    if (auto const cap = isoline::execution::cpuFeatureCapInForce(); cap && !host.containsAll(row->needs))
+        SKIP(std::format("the CPU feature cap {}={} excludes {} for the {} tier",
+                         isoline::execution::CpuFeatureCapVariable,
+                         isoline::execution::CpuFeatureCapTable[std::to_underlying(*cap)].name,
+                         namesOf(row->needs.without(host)),
+                         nameOf(tier)));
 }
 
 /// Runs @p tier's fill over the memset-equivalence table, or skips (skipUnlessHostRuns()). Each fill runs on
@@ -939,6 +948,37 @@ TEST_CASE("SharedBulk.tierSelection", "[atomics]")
         {
             CAPTURE(row.name);
             CHECK(sharedBulkTierFor(tiers, row.features, row.zmm).tier == row.expected);
+        }
+    }
+    SECTION("a cap selects the capped CPU's tier")
+    {
+        // A Zen 5 (AVX-512, zmm at full clock) under each cap: what the hosted runners select under avx2.
+        using isoline::execution::cappedFeaturesOf;
+        using isoline::execution::CpuFeatureCap;
+        auto const zen5 =
+            isoline::compiler::machine::featuresOf(isoline::compiler::machine::Architecture::X64);
+        auto const evex = avx512.with(CpuFeature::Avx512Vl);
+        auto const tiers = std::to_array<SharedBulkTierRow>({
+            rowOf(SharedBulkTier::Evex512, avx512, SharedBulkRegisters::Zmm),
+            rowOf(SharedBulkTier::Evex256, evex, SharedBulkRegisters::UpTo256),
+            rowOf(SharedBulkTier::Wide, avx2, SharedBulkRegisters::UpTo256),
+            rowOf(SharedBulkTier::Baseline, CpuFeatures {}, SharedBulkRegisters::UpTo256),
+        });
+        auto const caps = std::to_array<std::pair<std::optional<CpuFeatureCap>, SharedBulkTier>>({
+            { std::nullopt, SharedBulkTier::Evex512 },
+            { CpuFeatureCap::Avx2, SharedBulkTier::Wide },
+            { CpuFeatureCap::Sse42, SharedBulkTier::Baseline },
+            { CpuFeatureCap::Sse41, SharedBulkTier::Baseline },
+            { CpuFeatureCap::Ssse3, SharedBulkTier::Baseline },
+            { CpuFeatureCap::Baseline, SharedBulkTier::Baseline },
+        });
+        for (auto const& [cap, expected]: caps)
+        {
+            CAPTURE(cap ? isoline::execution::CpuFeatureCapTable[std::to_underlying(*cap)].name : "none");
+            auto const features = cappedFeaturesOf(zen5, cap);
+            CHECK(sharedBulkTierFor(tiers, features, ZmmFrequency::Kept).tier == expected);
+            if (sharedBulkTiers().size() == tiers.size())
+                CHECK(sharedBulkTierFor(sharedBulkTiers(), features, ZmmFrequency::Kept).tier == expected);
         }
     }
     SECTION("the host's tier is the best it runs")

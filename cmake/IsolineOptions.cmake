@@ -9,6 +9,15 @@ include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/IsolineOptionNames.cmake")
 
 isoline_option(ISOLINE_TESTING "Build Isoline's tests and register them with CTest" ${PROJECT_IS_TOP_LEVEL})
+# The tests' cap on the CPU features the engine selects (issue #178, src/isoline/execution/CpuFeatureCap.hpp):
+# the environment variable ISOLINE_CPU_FEATURE_CAP read by HostCpuFeatureProbe. On only where the tests are, and
+# refused without them; a tree that builds the tests and installs the library it ships may turn it off.
+isoline_option(ISOLINE_TEST_CPU_FEATURE_CAP
+               "Let ISOLINE_CPU_FEATURE_CAP cap the CPU features the engine selects (tests only)" ${ISOLINE_TESTING})
+if(ISOLINE_TEST_CPU_FEATURE_CAP AND NOT ISOLINE_TESTING)
+    message(FATAL_ERROR "ISOLINE_TEST_CPU_FEATURE_CAP needs ISOLINE_TESTING: the CPU feature cap is the tests' "
+                        "alone, and a build without them must not read ISOLINE_CPU_FEATURE_CAP.")
+endif()
 isoline_option(ISOLINE_WERROR "Treat compiler warnings in Isoline's own targets as errors" OFF)
 isoline_option(ISOLINE_CLANG_TIDY "Run clang-tidy on Isoline's own targets as part of the build" OFF)
 isoline_option(ISOLINE_COVERAGE "Instrument Isoline's own targets for source-based coverage (Clang)" OFF)

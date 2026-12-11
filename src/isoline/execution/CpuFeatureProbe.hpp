@@ -4,12 +4,13 @@
 // The CPU the code runs on (P5 Decision "CPU features come from the embedder"): the embedder names the
 // features its compiled code may use, and a load checks them against the running CPU through an injected
 // ICpuFeatureProbe, so that code needing a feature the CPU lacks is refused rather than met with SIGILL. The
-// platform's half of HostCpuFeatureProbe is CMake-selected by the target architecture and operating system
-// (cmake/IsolineCpuFeatureProbe.cmake): CPUID on x86-64, with XGETBV's XCR0 for the register state the
+// platform's half (UncappedHostCpuFeatureProbe) is CMake-selected by the target architecture and operating
+// system (cmake/IsolineCpuFeatureProbe.cmake): CPUID on x86-64, with XGETBV's XCR0 for the register state the
 // operating system saves (CpuFeatureProbeX86_64.cpp, with CpuidGnu.cpp or CpuidMsvc.cpp by the compiler's
 // frontend), what the operating system reports on arm64
 // (CpuFeatureProbeArm64{Linux,FreeBSD,MacOS,Windows}.cpp, read by Arm64FeatureTable), and the empty set on an
-// architecture without a compiler (CpuFeatureProbePortable.cpp).
+// architecture without a compiler (CpuFeatureProbePortable.cpp). HostCpuFeatureProbe, which every selection
+// reads, is that within a test build's cap (CpuFeatureCap.hpp, HostCpuFeatureProbe.cpp).
 
 #include <algorithm>
 #include <array>
@@ -41,9 +42,20 @@ class ICpuFeatureProbe
     ICpuFeatureProbe& operator=(ICpuFeatureProbe&&) = default;
 };
 
-/// The running CPU: CPUID on x86-64, where the operating system saves each feature's state
-/// (CpuidFeatureTable); what the operating system reports on arm64 (Arm64FeatureTable); the empty set on an
-/// architecture without a compiler. Stateless.
+/// The running CPU as it reports itself: CPUID on x86-64, where the operating system saves each feature's
+/// state (CpuidFeatureTable); what the operating system reports on arm64 (Arm64FeatureTable); the empty set
+/// on an architecture without a compiler. Stateless. Nothing selects code by it: HostCpuFeatureProbe does,
+/// which a test build caps (CpuFeatureCap.hpp); a test that checks the probe against the hardware reads this
+/// one.
+class UncappedHostCpuFeatureProbe final: public ICpuFeatureProbe
+{
+  public:
+    [[nodiscard]] compiler::machine::CpuFeatures features() const noexcept override;
+};
+
+/// The running CPU, as the engine selects code by it: UncappedHostCpuFeatureProbe's features within the cap
+/// in force (cpuFeatureCapInForce(), CpuFeatureCap.hpp), which only a test build has, read from the
+/// environment once per process. Stateless itself.
 class HostCpuFeatureProbe final: public ICpuFeatureProbe
 {
   public:

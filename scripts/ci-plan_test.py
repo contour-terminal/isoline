@@ -631,6 +631,16 @@ def workflowJobs(name):
     return jobs
 
 
+def cpuFeatureCapNames():
+    """The names of the engine's CPU feature caps, as ISOLINE_CPU_FEATURE_CAP takes them: the rows of
+    CpuFeatureCapTable (src/isoline/execution/CpuFeatureCap.hpp)."""
+    text = (SCRIPTS.parent / "src" / "isoline" / "execution" / "CpuFeatureCap.hpp").read_text(encoding="utf-8")
+    names = re.findall(r'\{ CpuFeatureCap::\w+,\s*"([^"]+)"', text)
+    if not names:
+        raise AssertionError("CpuFeatureCap.hpp holds no CpuFeatureCapTable row")
+    return names
+
+
 def pullRequestTypes(name):
     """The pull_request types workflow @p name runs on."""
     text = (WORKFLOWS / name).read_text(encoding="utf-8")
@@ -898,10 +908,69 @@ class SelfHostedTest(unittest.TestCase):
                             self.assertEqual((row["shard"], row["shards"]), (1, 1))
                         else:
                             self.assertNotIn("testsInBuild", row)
-                        differ = {"runner", "parallel", "testsInBuild", *ciPlan.SHARD_FIELDS}
+                            self.assertNotIn("cpuFeatureCap", row)
+                        differ = {"runner", "parallel", "testsInBuild", "cpuFeatureCap", *ciPlan.SHARD_FIELDS}
                         self.assertEqual({k: v for k, v in row.items() if k not in differ},
                                          {k: v for k, v in twin.items() if k not in differ})
                 self.assertTrue(rows)
+
+    def test_ourRowsOfARequiredCheckTestTheHostedRunnersCpu(self):
+        # Issue #178: our x86-64 machines have AVX-512 (the desktop's Zen 5) where the hosted runners have AVX2. Every
+        # row of ours on Linux, each a required check's, caps the engine's CPU features at the hosted runners' AVX2,
+        # so that it tests the AVX2 tiers a hosted run would, before the merge. The Mac is arm64, where the cap's x86
+        # tiers mean nothing: its rows, like the hosted ones, stay uncapped.
+        linuxCap = ciPlan.PLATFORMS["linux"].cpuFeatureCap
+        self.assertEqual(linuxCap, "avx2")
+        self.assertIn(linuxCap, cpuFeatureCapNames())
+        self.assertIsNone(ciPlan.PLATFORMS["macos"].cpuFeatureCap)
+        self.assertLessEqual({"asan", "gcc"}, set(ciPlan.SELF_HOSTED_MATRICES))
+        for job, lanes in ciPlan.SELF_HOSTED_MATRICES.items():
+            platform = ciPlan.PLATFORMS[ciPlan.MATRIX_PLATFORMS[job]]
+            for lane, rows in lanes.items():
+                for row in rows:
+                    with self.subTest(job=job, lane=lane, build=row["build"]):
+                        if row["runner"] == platform.labels and platform.cpuFeatureCap:
+                            self.assertFalse(ciPlan.BUILD_JOBS[job].group, "a row of ours is a required check's")
+                            self.assertEqual(row["cpuFeatureCap"], platform.cpuFeatureCap)
+                        else:
+                            self.assertNotIn("cpuFeatureCap", row)
+        for job, lanes in ciPlan.MATRICES.items():
+            for lane, rows in lanes.items():
+                with self.subTest(job=job, lane=lane, hosted=True):
+                    self.assertFalse([row for row in rows if "cpuFeatureCap" in row])
+        # In a trusted run with the switch on, the plan hands the build jobs our capped rows.
+        values = dict(line.split("=", 1) for line in ciPlan.outputs(
+            runnersOf("workflow_dispatch", "refs/heads/ci/x", {}, lane="quick")).splitlines())
+        for job in ("asan", "gcc"):
+            with self.subTest(job=job, output=f"{job}_build_matrix"):
+                builds = json.loads(values[f"{job}_build_matrix"])["include"]
+                self.assertEqual([row["cpuFeatureCap"] for row in builds], [linuxCap])
+
+    def test_theJobsPassTheRowsCapToTheTestsAndNoOtherJobCaps(self):
+        # The build job of a row of ours runs its tests (testsInBuild), the shard job a sharded row's: each takes the
+        # row's cap into its environment for every step, the build's own tools included, so that a tool and a test
+        # of one job agree on the CPU. A row without one (a hosted row) sets the variable empty: uncapped.
+        jobs = workflowJobs("build.yml")
+        capped = set()
+        for wiring in [wiring for key, wiring in ciPlan.BUILD_JOBS.items()
+                       if key in ciPlan.SELF_HOSTED_MATRICES
+                       and ciPlan.PLATFORMS[ciPlan.MATRIX_PLATFORMS[key]].cpuFeatureCap]:
+            for job in (wiring.build, wiring.shards):
+                capped.add(job)
+                with self.subTest(job=job):
+                    header = jobs[job]["text"].split("\n    steps:\n")[0] + "\n"
+                    self.assertRegex(header, r"\n    env:\n(?:      .*\n)*      ISOLINE_CPU_FEATURE_CAP: "
+                                             r"\$\{\{ matrix\.cpuFeatureCap \}\}\n")
+        # Nowhere else: the AVX-512 tiers' job (linux-avx512-sde) and every other stay uncapped.
+        for job, fields in jobs.items():
+            if job not in capped:
+                with self.subTest(job=job):
+                    self.assertNotIn("ISOLINE_CPU_FEATURE_CAP", fields["text"])
+        for workflow in sorted(WORKFLOWS.glob("*.yml")):
+            if workflow.name != "build.yml":
+                with self.subTest(workflow=workflow.name):
+                    self.assertNotIn("ISOLINE_CPU_FEATURE_CAP", workflow.read_text(encoding="utf-8"))
+        self.assertIn("linux-avx512-sde", jobs)
 
     def test_aRunThatSavesAStoreKeepsTheShardedJobsHosted(self):
         # The stores in the Actions cache are what a hosted run (a fork's, or any with the switch off) compiles
