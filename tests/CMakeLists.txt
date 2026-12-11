@@ -153,6 +153,13 @@ add_test(NAME spec-selftest-component-wrong-exit
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-wrong" 0
                  --features wasm3 --suite component)
 set_tests_properties(spec-selftest-component-wrong-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+# The runner's component feature set admits the staged gates: under --component-features cm-async an async
+# lift reaches the validator's async rules (a refused post-return function) rather than the feature gate.
+add_test(NAME spec-selftest-component-async
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-async" 0
+                 --features wasm3 --suite component --component-features cm-async)
+set_tests_properties(spec-selftest-component-async PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "^passed 1, failed 0, skipped 0\n$")
 # The layer checks: a component value given to a core function or expected of it, a core value given to a
 # component function or expected of it, a global read of a component, a call of an export it lacks, a
 # register of a component instance, and an assert_exception of a component call that returns, each the

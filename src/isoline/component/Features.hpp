@@ -9,6 +9,11 @@
 namespace isoline::component
 {
 
+namespace testing
+{
+    struct StagedFeaturesAccess;
+} // namespace testing
+
 /// A gated feature of the component model: a production or rule the Explainer marks with an emoji
 /// ("Gated Features", design/mvp/Explainer.md at the pinned revision f78ac03c).
 ///
@@ -44,12 +49,34 @@ inline constexpr auto ComponentFeatureCount = static_cast<std::size_t>(LastCompo
 /// every gated form the AST has a shape for whatever the set, as wasmparser's reader does, and keeps
 /// a gate (decodeAdmits()) only for the forms it has no shape for while their feature is Refused (the
 /// start and values sections, a value extern type) and for the attributed name form, which
-/// wasmparser's reader gates. The order rises with support, so the refusal is zero.
+/// wasmparser's reader gates. A Staged feature is validated only for a set that admits staged features
+/// (testing::admittingStaged(), component/testing/StagedFeatures.hpp), which the tests and the spec runner
+/// ask for while its runtime is being built. The order rises with support, so the refusal is zero.
 enum class Implementation : uint8_t
 {
     Refused,     ///< Refused by validation; a form the AST has no shape for is refused at decode too.
-    Decoded,     ///< Decoded into the AST, and refused by validation (P12 implements 🔀).
+    Decoded,     ///< Decoded into the AST, and refused by validation.
+    Staged,      ///< Decoded, and validated only for a set that admits staged features (P12 D16).
     Implemented, ///< Decoded, validated and run.
+};
+
+/// Whether a ComponentFeatureSet validates the features Isoline stages (Implementation::Staged).
+enum class StagedFeatures : uint8_t
+{
+    Refused,  ///< Staged features are refused by validation, as Decoded ones are: an embedder's set.
+    Admitted, ///< Staged features are validated as Implemented ones are: the tests' and spec runner's set.
+};
+
+/// The key to ComponentFeatureSet::admittingStaged(), a passkey: only testing::StagedFeaturesAccess makes
+/// one, and it is defined in a header Isoline does not install (component/testing/StagedFeatures.hpp),
+/// so that the tests and the spec runner admit staged features and an embedder cannot: a staged
+/// feature's runtime is incomplete.
+class StagedFeaturesKey
+{
+  private:
+    friend struct testing::StagedFeaturesAccess;
+
+    constexpr StagedFeaturesKey() noexcept = default;
 };
 
 /// One row of ComponentFeatureTable: what is known about a single gated feature.
@@ -68,13 +95,13 @@ struct ComponentFeatureRow
 /// P11 implements what WASI adopted up to 0.3.2 bar concurrency: map and implements, the latter
 /// gating external-id too, as wasm-tools has no feature of its own for it (wasmparser 0.263.0
 /// src/validator/component.rs:4785-4790). P12 adds fixed-length lists and 64-bit component memories
-/// (P12 D16). Async is decoded and refused by validation until P12 implements it; every other gate is
+/// (P12 D16). Async and its stackful form are staged while P12 builds their runtime; every other gate is
 /// refused. Every name is a flag of wasmparser 0.263.0's src/features.rs.
 inline constexpr auto ComponentFeatureTable = std::to_array<ComponentFeatureRow>({
     { .feature = ComponentFeature::Async,
       .gate = "🔀",
       .name = "cm-async",
-      .p11 = Implementation::Decoded,
+      .p11 = Implementation::Staged,
       .refusal = "requires the component model async feature" },
     { .feature = ComponentFeature::Map,
       .gate = "🗺️",
@@ -104,7 +131,7 @@ inline constexpr auto ComponentFeatureTable = std::to_array<ComponentFeatureRow>
     { .feature = ComponentFeature::StackfulAsync,
       .gate = "🚟",
       .name = "cm-async-stackful",
-      .p11 = Implementation::Refused,
+      .p11 = Implementation::Staged,
       .refusal = "requires the component model async stackful feature" },
     { .feature = ComponentFeature::Threading,
       .gate = "🧵",
@@ -196,7 +223,7 @@ class ComponentFeatureSet
     /// @return A copy of this set with @p feature on.
     [[nodiscard]] constexpr ComponentFeatureSet with(ComponentFeature feature) const noexcept
     {
-        return ComponentFeatureSet { _bits | bitOf(feature) };
+        return ComponentFeatureSet { _bits | bitOf(feature), _staged };
     }
 
     /// Whether @p feature is on.
@@ -207,14 +234,32 @@ class ComponentFeatureSet
         return (_bits & bitOf(feature)) != 0;
     }
 
-    /// Two sets are equal when they enable the same features.
+    /// This set, admitting the staged features it enables (Implementation::Staged) to validation. For
+    /// the tests and the spec runner only, which hold the key: a staged feature's runtime is incomplete.
+    /// @param key The key only the testing header makes (StagedFeaturesKey).
+    /// @return A copy of this set that admits staged features; it enables the same features.
+    [[nodiscard]] constexpr ComponentFeatureSet admittingStaged(
+        [[maybe_unused]] StagedFeaturesKey key) const noexcept
+    {
+        return ComponentFeatureSet { _bits, StagedFeatures::Admitted };
+    }
+
+    /// Whether this set admits the staged features it enables to validation.
+    /// @return true when the set came from admittingStaged().
+    [[nodiscard]] constexpr bool admitsStaged() const noexcept { return _staged == StagedFeatures::Admitted; }
+
+    /// Two sets are equal when they enable the same features and admit staged ones alike.
     [[nodiscard]] constexpr bool operator==(ComponentFeatureSet const&) const noexcept = default;
 
   private:
     static_assert(ComponentFeatureCount <= 32,
                   "ComponentFeatureSet stores one bit per feature in a uint32_t");
 
-    constexpr explicit ComponentFeatureSet(uint32_t bits) noexcept: _bits { bits } {}
+    constexpr explicit ComponentFeatureSet(uint32_t bits,
+                                           StagedFeatures staged = StagedFeatures::Refused) noexcept:
+        _bits { bits }, _staged { staged }
+    {
+    }
 
     [[nodiscard]] static constexpr uint32_t bitOf(ComponentFeature feature) noexcept
     {
@@ -222,6 +267,7 @@ class ComponentFeatureSet
     }
 
     uint32_t _bits = 0;
+    StagedFeatures _staged = StagedFeatures::Refused;
 };
 
 /// Whether the decoder admits a form gated by @p feature: the set enables it, and Isoline decodes it.
@@ -235,13 +281,17 @@ class ComponentFeatureSet
 }
 
 /// Whether the validator admits a form gated by @p feature: the set enables it, and Isoline
-/// implements it.
+/// implements it, or stages it and the set admits staged features.
 /// @param features The features the validator was given.
 /// @param feature The form's gate.
-/// @return true when @p features contains @p feature and its row is Implementation::Implemented.
+/// @return true when @p features contains @p feature and its row is Implementation::Implemented, or
+///         Implementation::Staged while @p features admits staged features.
 [[nodiscard]] constexpr bool validationAdmits(ComponentFeatureSet features, ComponentFeature feature) noexcept
 {
-    return features.contains(feature) && componentFeatureRow(feature).p11 == Implementation::Implemented;
+    auto const support = componentFeatureRow(feature).p11;
+    return features.contains(feature)
+           && (support == Implementation::Implemented
+               || (support == Implementation::Staged && features.admitsStaged()));
 }
 
 } // namespace isoline::component

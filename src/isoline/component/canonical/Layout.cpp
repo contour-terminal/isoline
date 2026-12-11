@@ -467,13 +467,15 @@ std::expected<LayoutTable, LayoutError> computeLayouts(types::TypeArena const& a
 
 FlatShape flatParamsShape(LayoutTable const& layouts,
                           types::FunctionTypeInfo const& function,
-                          PointerType pointer)
+                          PointerType pointer,
+                          uint32_t maxFlat)
 {
+    Require(maxFlat <= MaxFlatParams);
     auto count = std::size_t { 0 };
     for (auto const& [label, param]: function.params)
     {
         count += flattening(layouts[param], pointer).size();
-        if (count > MaxFlatParams)
+        if (count > maxFlat)
             return FlatShape::Overflows;
     }
     return FlatShape::Fits;
@@ -481,14 +483,16 @@ FlatShape flatParamsShape(LayoutTable const& layouts,
 
 CoreSignature flattenFunction(LayoutTable const& layouts,
                               types::FunctionTypeInfo const& function,
-                              AbiOptions const& options,
+                              FlattenOptions const& options,
                               FlattenContext context)
 {
-    // definitions.py's flatten_functype, synchronous: a spilled tuple's pointer is of the memory's type.
-    Require(function.asyncness == binary::Asyncness::Sync);
+    // definitions.py's flatten_functype (1749-1778): a spilled tuple's pointer is of the memory's type.
+    auto const isAsync = options.async == AsyncOption::Async;
+    auto const isLower = context == FlattenContext::Lower;
     auto const pointer = pointerTypeRow(options.pointer).flat;
+    auto const maxFlatParams = isAsync && isLower ? MaxFlatAsyncParams : MaxFlatParams;
     auto signature = CoreSignature {};
-    if (flatParamsShape(layouts, function, options.pointer) == FlatShape::Overflows)
+    if (flatParamsShape(layouts, function, options.pointer, maxFlatParams) == FlatShape::Overflows)
         signature.params = { pointer };
     else
     {
@@ -498,12 +502,26 @@ CoreSignature flattenFunction(LayoutTable const& layouts,
             signature.params.insert(signature.params.end(), flat.begin(), flat.end());
         }
     }
+    if (isAsync)
+    {
+        // An async lift returns its result by `task.return`; a lower writes it through an out pointer.
+        if (!isLower)
+        {
+            if (options.callback == CallbackOption::Present)
+                signature.results = { binary::CoreValueKind::I32 };
+            return signature;
+        }
+        if (function.result)
+            signature.params.push_back(pointer);
+        signature.results = { binary::CoreValueKind::I32 };
+        return signature;
+    }
     if (!function.result)
         return signature;
     auto const flat = flattening(layouts[*function.result], options.pointer);
     if (flat.size() <= MaxFlatResults)
         signature.results.assign(flat.begin(), flat.end());
-    else if (context == FlattenContext::Lift)
+    else if (!isLower)
         signature.results = { pointer };
     else
         signature.params.push_back(pointer);

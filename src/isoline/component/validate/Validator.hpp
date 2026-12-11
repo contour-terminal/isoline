@@ -117,11 +117,23 @@ enum class ValidationErrorCode : uint8_t
     PostReturnSignature,
     LiftParamsMismatch,
     LiftResultsMismatch,
+    AsyncOptionNeedsAsyncType,
+    PostReturnInAsync,
+    CallbackSignature,
+    CallbackInLower,
+    AsyncConstructor,
+    AsyncGetter,
+    AsyncSetter,
+    TaskReturnBorrow,
+    TaskReturnRealloc,
+    TaskReturnPostReturn,
+    TaskReturnAsync,
     CoreFeatureDisabled,
+    StagedWithoutRules,
 };
 
 /// The last ValidationErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastValidationErrorCode = ValidationErrorCode::CoreFeatureDisabled;
+inline constexpr auto LastValidationErrorCode = ValidationErrorCode::StagedWithoutRules;
 
 /// How a validation error's message is built from its row's text and the error's fields.
 enum class ValidationErrorDetail : uint8_t
@@ -382,10 +394,44 @@ inline constexpr auto ValidationErrorMessages = std::to_array<ValidationErrorRow
     { .code = ValidationErrorCode::LiftResultsMismatch,
       .text = "lowered result types `{1}` do not match result types `{2}` of core function {0}",
       .detail = ValidationErrorDetail::IndexNamed },
+    // The async canonical rules (component.rs:284-424, 1452-1500, 2830-2833).
+    { .code = ValidationErrorCode::AsyncOptionNeedsAsyncType,
+      .text = "the `async` canonical option requires an async function type" },
+    { .code = ValidationErrorCode::PostReturnInAsync,
+      .text = "cannot specify post-return function in async" },
+    { .code = ValidationErrorCode::CallbackSignature,
+      .text = "canonical option `callback` uses a core function with an incorrect signature" },
+    { .code = ValidationErrorCode::CallbackInLower,
+      .text = "canonical option `callback` cannot be specified for lowerings" },
+    // A resource function or accessor name whose function is async (component.rs:4916-4918, 4996-5003),
+    // reported as an Extern row's name, as InvalidExternNameUse is. The accessor rows wait for 📡.
+    { .code = ValidationErrorCode::AsyncConstructor,
+      .text = "{0} name `{1}` is not valid\nconstructor function cannot be async",
+      .detail = ValidationErrorDetail::Extern },
+    { .code = ValidationErrorCode::AsyncGetter,
+      .text = "{0} name `{1}` is not valid\ngetter function cannot be async",
+      .detail = ValidationErrorDetail::Extern },
+    { .code = ValidationErrorCode::AsyncSetter,
+      .text = "{0} name `{1}` is not valid\nsetter function cannot be async",
+      .detail = ValidationErrorDetail::Extern },
+    { .code = ValidationErrorCode::TaskReturnBorrow,
+      .text = "`task.return` result cannot contain a `borrow` type" },
+    { .code = ValidationErrorCode::TaskReturnRealloc,
+      .text = "cannot specify `realloc` option on `task.return`" },
+    { .code = ValidationErrorCode::TaskReturnPostReturn,
+      .text = "cannot specify `post-return` option on `task.return`" },
+    // CanonicalOptions::require_sync's text (component.rs:284-289).
+    { .code = ValidationErrorCode::TaskReturnAsync,
+      .text = "cannot specify `async` option on `task.return`" },
     // A declared core type needs a core feature the engine lacks: the CoreFeatureGate in subject words it.
     { .code = ValidationErrorCode::CoreFeatureDisabled,
       .text = "core feature not enabled",
       .detail = ValidationErrorDetail::CoreGate },
+    // Isoline's own: a built-in of a staged feature (Implementation::Staged) the set admits, whose rules have
+    // not landed yet; the name is the built-in's text-format name.
+    { .code = ValidationErrorCode::StagedWithoutRules,
+      .text = "`{0}` is staged and not validated yet",
+      .detail = ValidationErrorDetail::Named },
 });
 
 static_assert(
@@ -503,6 +549,7 @@ enum class GatedForm : uint8_t
     ExternalId,
     AsyncOption,
     Memory64CanonicalMemory,
+    StackfulLift,
 };
 
 /// One row of GatedFormTable: a gated form, its feature, and wasm-tools' refusal of it at that site.
@@ -552,6 +599,10 @@ inline constexpr auto GatedFormTable = std::to_array<GatedFormRow>({
     { .form = GatedForm::Memory64CanonicalMemory, // 4542
       .feature = ComponentFeature::Memory64,
       .text = "64-bit memories require the `cm64` feature to be enabled" },
+    // An async lift without a callback (check_lift).
+    { .form = GatedForm::StackfulLift, // 384
+      .feature = ComponentFeature::StackfulAsync,
+      .text = "requires the component model async stackful feature" },
 });
 
 static_assert(
@@ -563,7 +614,7 @@ static_assert(
                 return false;
             ++index;
         }
-        return index == static_cast<std::size_t>(GatedForm::Memory64CanonicalMemory) + 1;
+        return index == static_cast<std::size_t>(GatedForm::StackfulLift) + 1;
     }(),
     "GatedFormTable must hold one row per GatedForm, at the index of its enumerator");
 

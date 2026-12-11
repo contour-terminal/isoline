@@ -39,8 +39,8 @@ constexpr auto CorpusDirectories = std::to_array<std::string_view>({
     "tests/component-wasmtime",
 });
 
-/// The gated features Isoline does not refuse (Implementation::Decoded or Implemented): a component of a
-/// refused one (🪙 values, which the text format has no grammar for) is no component Isoline reads.
+/// The gated features Isoline does not refuse (Implementation::Decoded, Staged or Implemented): a component
+/// of a refused one (🪙 values, which the text format has no grammar for) is no component Isoline reads.
 [[nodiscard]] isoline::component::ComponentFeatureSet readFeatures() noexcept
 {
     auto features = isoline::component::ComponentFeatureSet::defaults();

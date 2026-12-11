@@ -10,6 +10,7 @@ import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "import-spec-tests.py"
 
@@ -1014,6 +1015,55 @@ class ComponentSkipsTest(unittest.TestCase):
         self.assertIsNone(importer.fileSkipOf("component-wasm-tools", "fixed-length-lists"))
         self.assertIsNone(importer.fileSkipOf("component-wasm-tools", "memory64/list"))
         self.assertIsNone(importer.fileSkipOf("component-model", "values/strings"))
+
+
+class StagedFilesTest(unittest.TestCase):
+    """A file STAGED_FILES lists runs with the gates Features.hpp stages, as an implemented gate's file does."""
+
+    def gates(self):
+        return importer.readGates(importer.FEATURE_TABLE.read_text(encoding="utf-8"))
+
+    def testStagedFileRunsWithStagedGates(self):
+        gates = self.gates()
+        self.assertEqual([gate.name for gate in gates if gate.staged()], ["cm-async", "cm-async-stackful"])
+        self.assertIsInstance(importer.STAGED_FILES, tuple)
+        for source, path in importer.STAGED_FILES:
+            self.assertIsInstance(source, str)
+            self.assertIsInstance(path, str)
+        self.assertEqual(len(set(importer.STAGED_FILES)), len(importer.STAGED_FILES))
+        self.assertIn("cm-async", importer.DEFAULT_COMPONENT_FEATURES)
+        with mock.patch.object(importer, "STAGED_FILES", (("component-model", "async/staged"),)):
+            staged = importer.stagingOf("component-model", "async/staged")
+            unstaged = importer.stagingOf("component-model", "async/unstaged")
+            self.assertEqual(staged, importer.Staging.ADMITTED)
+            self.assertEqual(unstaged, importer.Staging.REFUSED)
+            self.assertEqual(importer.stagingOf("component-wasm-tools", "async/staged"), importer.Staging.REFUSED)
+            # A staged row skips no file for async; an unstaged one keeps the directory's reason.
+            self.assertIsNone(importer.fileSkipOf("component-model", "async/staged"))
+            self.assertEqual(importer.fileSkipOf("component-model", "async/unstaged"), "async (P12)")
+            # Other directory rules still apply to a staged row.
+            with mock.patch.object(importer, "STAGED_FILES", (("component-wasm-tools", "gc/gc"),)):
+                self.assertEqual(importer.fileSkipOf("component-wasm-tools", "gc/gc"), "core feature cut gc")
+        # A staged row runs with cm-async (a default of wasmparser's), an unstaged one without.
+        self.assertEqual(importer.componentFeaturesOf([], gates, staged),
+                         ("all", "cm-async,cm-map,cm-implements"))
+        self.assertEqual(importer.componentFeaturesOf(["cm-async-stackful"], gates, staged),
+                         ("all", "cm-async,cm-map,cm-implements,cm-async-stackful"))
+        self.assertEqual(importer.componentFeaturesOf(["-cm-async"], gates, staged), ("all", "cm-map,cm-implements"))
+        self.assertEqual(importer.componentFeaturesOf([], gates, unstaged), ("all", "cm-map,cm-implements"))
+        self.assertEqual(importer.componentFeaturesOf([], gates), ("all", "cm-map,cm-implements"))
+        # The cut takes no staged gate from a staged row, and gives it the staged gates it runs with.
+        cut = "wasm3,-gc,cm-map"
+        stagedCandidates = [feature for feature, _ in importer.cutCandidates([], gates, cut, staged)]
+        unstagedCandidates = importer.cutCandidates([], gates, cut, unstaged)
+        self.assertNotIn("cm-async", stagedCandidates)
+        self.assertNotIn("cm-async-stackful", stagedCandidates)
+        self.assertIn(("cm-async", "async (P12)"), unstagedCandidates)
+        self.assertEqual(importer.cutCandidates([], gates, cut), unstagedCandidates)
+        self.assertEqual(importer.cutFeaturesOf(cut, [], gates, staged), "wasm3,-gc,cm-map,cm-async")
+        self.assertEqual(importer.cutFeaturesOf(cut, ["-gc", "cm-async-stackful"], gates, staged),
+                         "wasm3,-gc,cm-map,-gc,cm-async,cm-async-stackful")
+        self.assertEqual(importer.cutFeaturesOf(cut, ["-gc"], gates, unstaged), "wasm3,-gc,cm-map,-gc")
 
 
 class ComponentCutTest(unittest.TestCase):

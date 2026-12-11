@@ -373,10 +373,11 @@ std::optional<DirectPlan> directPlanOf(ComponentStore& store,
     plan._memory = memoryBytesOf(store, lifted.options);
     plan._params = static_cast<uint32_t>(signature.params.size());
     plan._results = static_cast<uint32_t>(signature.results.size());
-    plan._parameters = canonical::flatParamsShape(*side.layouts, type, canonical::PointerType::I32)
-                               == canonical::FlatShape::Fits
-                           ? Passing::Flat
-                           : Passing::Indirect;
+    plan._parameters =
+        canonical::flatParamsShape(*side.layouts, type, canonical::PointerType::I32, canonical::MaxFlatParams)
+                == canonical::FlatShape::Fits
+            ? Passing::Flat
+            : Passing::Indirect;
     plan._result = resultSpills ? Passing::Indirect : Passing::Flat;
     plan._postReturn = lifted.options.postReturn ? PostReturn::Runs : PostReturn::None;
     plan._needsTask = needsTaskOf(type);
