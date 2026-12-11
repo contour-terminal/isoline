@@ -480,14 +480,46 @@ drives the decision row by row.
 | Backend | Where it is the default | What it keeps |
 |---|---|---|
 | `Switch` | Linux, macOS, FreeBSD on x86-64 and arm64 | System V: rbx, rbp, r12 to r15, rsp; AAPCS64: x19 to x30, d8 to d15, sp; the CET shadow stack or the GCS |
-| `WindowsFiber` | Windows on x86-64 and arm64 (Task 2 of P12) | the OS's `CreateFiberEx`/`SwitchToFiber`: the TIB's stack bounds, the SEH chain, CET |
-| `UContext` | any other target (Task 2 of P12) | `makecontext`/`swapcontext`: a signal-mask system call per switch |
-| `None` | until Task 2, every target the rows above do not name | nothing: `Fiber::create()` refuses with `FiberError::Unsupported` |
+| `WindowsFiber` | Windows on every architecture | the OS's `CreateFiberEx`/`SwitchToFiber`: the TIB's stack bounds, the SEH chain, CET; the FP environment carried across it |
+| `UContext` | Linux and FreeBSD on every other architecture (s390x, ...); compiled beside `Switch` there too | `makecontext`/`swapcontext`: a signal-mask system call per switch; the FP environment carried across it |
+| `None` | every target the rows above do not name | nothing: `Fiber::create()` refuses with `FiberError::Unsupported` |
 
 A row that hands the `Switch` assembly to a Windows target is refused at configure: it keeps no TIB, SEH chain
 or stack bounds. **No FP control state is switched** (MXCSR, the x87 control word, FPCR): the FP environment is
 the thread's, which the host entry pins, and saving the whole MXCSR would roll back the sticky flags another
-fiber raised. `Fiber.leavesFpControlStateAlone` holds the switch to that.
+fiber raised. Where the OS or the C library saves it per fiber anyway (`SwitchToFiber` with
+`FIBER_FLAG_FLOAT_SWITCH`, `swapcontext`), the backend carries the environment across the switch, so that the
+switch still leaves it alone. `Fiber.leavesFpControlStateAlone` holds every backend to that.
+
+**WindowsFiber** (`FiberWindows.cpp`). The OS places the stack (`StackPlacement::System`, the row's
+`stackPlacement` column, which configures `SystemFiberStackAllocator`): `CreateFiberEx` reserves the usable
+size asked for, rounded by the OS, with its own guard page, and keeps the TIB's stack bounds, the SEH chain,
+`DeallocationStack` and the CET shadow stack consistent across `SwitchToFiber`. It passes
+`FIBER_FLAG_FLOAT_SWITCH`, as Wasmtime does, so the OS saves and loads the FP state (MXCSR and the x87 control
+word on x86-64) with each fiber's context; the switcher therefore carries the whole FP environment across each
+switch as UContext does (`fegetenv` before, `fesetenv` after, and at the fiber's first frame), and the switch
+leaves it alone whatever the OS saves (`Fiber.windowsCarriesTheFpEnvironment`; wine ignores the flag, so only a
+real Windows run decides it). A thread that is no fiber is **converted on demand**: the
+first switch in from it calls `ConvertThreadToFiber`, and `ConvertFiberToThread` when the fiber switches back,
+so the caller's thread is left a thread (`Fiber.windowsThreadIsLeftAThread`); `DeleteFiber` runs on a
+converted thread too, as Wasmtime's does, so that the fiber-local storage destructors see a fiber; a refused
+conversion is a failed precondition, as Wasmtime asserts it. A fiber's
+`runsTheCaller()` is `GetCurrentFiber()`. The callee-saved probe (`testing/CalleeSavedProbeX86_64.asm`, MASM)
+covers the Win64 nonvolatile registers, xmm6 to xmm15 included.
+
+**UContext** (`FiberUContext.cpp`). `getcontext`, `makecontext` (the switcher's address passed as two 32-bit
+`int` halves) and `swapcontext`, on an Isoline-placed stack. Each switch sets the signal mask, a system call.
+`swapcontext` also restores the FP environment it saved when the side switched out, which would undo what the
+other side did meanwhile, so the switcher carries the whole environment instead (`fegetenv` before the switch,
+`fesetenv` after): each side sees the raised flags and control modes the other left with
+(`Fiber.ucontextKeepsRaisedFlags`, `Fiber.leavesFpControlStateAlone`). **The fiber's last switch is its
+own**, `Fiber::run`'s `switchOutForGood()` through `switchOut()`, as on every backend: the trampoline never
+returns from `main`, so the context has no `uc_link`, and a return would be a failed precondition
+(`Fiber.ucontextFinishesWithItsLastSwitchOut`). No link releases anything the C library's `makecontext` set
+up for the context (glibc's shadow stack, where the process runs on one), so lifting the refusal below would
+take more than the refusal itself. **It is refused while the process runs on a shadow stack**: the C
+library's contexts do not switch the fiber's, so the row's `underShadowStack` column is `Refused` and
+`Fiber::create()` answers `Unsupported` for a stack that carries one; its test rows skip with that reason.
 
 **Stacks.** A fiber stack (`FiberStack.hpp`) is one reservation through the injected
 `platform::IVirtualMemory`: `FiberGuardBytes` (64 KiB) of guard region below, inaccessible, and the usable
@@ -551,7 +583,7 @@ TSan ones across threads.
 **Nothing thread-affine across a switch (D7).** A fiber may resume on another OS thread, and the compiler may
 cache a thread-local address across any call. So the library has no `thread_local`, and the switch sites are a
 few functions marked `ISOLINE_FIBER_SWITCH_SITE` (never inlined): `Fiber::switchIntoFiber()`,
-`Fiber::switchOutOfFiber()`, `Fiber::switchOutForGood()`, and the Switch backend's `switchIn()`, `switchOut()` and `isolineFiberMain`. No
+`Fiber::switchOutOfFiber()`, `Fiber::switchOutForGood()`, the Switch backend's `switchIn()`, `switchOut()` and `isolineFiberMain`, the UContext switcher's `switchIn()` and `switchOut()`, and the WindowsFiber switcher's `switchIn()`, `switchOut()` and `fiberProc`. No
 `errno` is read after their switch and no `JitWriteScope` is alive in them. A call of `suspend()` or `resume()` is a
 switch too: code that suspends or resumes a fiber is a listed site of its own, under the same rules. `scripts/check-thread-local.py`
 (the lint `check-thread-local`) enforces all of it. The hazard is real: `std::this_thread::get_id()` is glibc's

@@ -47,7 +47,8 @@ class Fiber
     /// @param backend How it switches; must outlive it.
     /// @param stack Its stack.
     /// @param entry What it runs on its first resume; an exception escaping it terminates, as std::thread's.
-    /// @return It, not started; or the backend's refusal.
+    /// @return It, not started; Unsupported where @p backend's row refuses the shadow stack @p stack carries
+    ///         (runsUnderItsShadowStack()); or the backend's refusal.
     [[nodiscard]] static std::expected<std::unique_ptr<Fiber>, FiberError> create(
         IFiberBackend& backend, FiberStack stack, std::function<void(Fiber&)> entry);
 

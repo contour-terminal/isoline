@@ -31,7 +31,7 @@ struct FiberStackConfig
 enum class StackPlacement : uint8_t
 {
     Isoline, ///< Isoline: a reservation of its own, guard and usable stack (SystemFiberStackAllocator).
-    System,  ///< The OS, which keeps its address to itself (WindowsFiber's CreateFiberEx, Task 2).
+    System,  ///< The OS, which keeps its address to itself (WindowsFiber's CreateFiberEx).
 };
 
 /// A fiber's stack. Move-only; releases what it owns (the reservation, the shadow stack) in its destructor.

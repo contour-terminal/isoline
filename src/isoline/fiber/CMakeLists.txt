@@ -12,9 +12,13 @@ isoline_fiber_backend_decision(isolineFiberBackend isolineFiberBackendSources is
 if(isolineFiberBackendRefusal)
     message(FATAL_ERROR "[isoline] ${isolineFiberBackendRefusal} (cmake/IsolineFiberBackend.cmake)")
 endif()
-# The None backend is compiled into every build (backendOf(FiberBackend::None) always answers), after the host's.
-set(isolineCompiledFiberBackends ${isolineFiberBackend})
-set(isolineCompiledFiberSources ${isolineFiberBackendSources} fiber/FiberBackendNone.cpp)
+# The target's extra backends follow the host's (ISOLINE_FIBER_EXTRA_BACKEND_ROWS), and the None backend, compiled
+# into every build (backendOf(FiberBackend::None) always answers), comes last.
+isoline_fiber_extra_backends(isolineExtraFiberBackends isolineExtraFiberSources "${isolineKernelArchitecture}"
+                             "${isolineTargetOperatingSystem}" "${isolineBarrierFrontend}"
+                             "${ISOLINE_FIBER_EXTRA_BACKEND_ROWS}")
+set(isolineCompiledFiberBackends ${isolineFiberBackend} ${isolineExtraFiberBackends})
+set(isolineCompiledFiberSources ${isolineFiberBackendSources} ${isolineExtraFiberSources} fiber/FiberBackendNone.cpp)
 list(APPEND isolineCompiledFiberBackends None)
 list(REMOVE_DUPLICATES isolineCompiledFiberBackends)
 list(REMOVE_DUPLICATES isolineCompiledFiberSources)
@@ -68,11 +72,19 @@ else()
     set(isolineFiberSwitchSite "[[gnu::noinline]]")
 endif()
 set(isolineFiberSwitchSiteSources Fiber.cpp)
-if("fiber/SwitchFiber.cpp" IN_LIST isolineFiberBackendSources)
-    list(APPEND isolineFiberSwitchSiteSources SwitchFiber.cpp)
-endif()
+foreach(source IN ITEMS SwitchFiber.cpp FiberUContext.cpp FiberWindows.cpp)
+    if("fiber/${source}" IN_LIST isolineCompiledFiberSources)
+        list(APPEND isolineFiberSwitchSiteSources ${source})
+    endif()
+endforeach()
 set_source_files_properties(${isolineFiberSwitchSiteSources} TARGET_DIRECTORY isoline_core
     PROPERTIES COMPILE_DEFINITIONS "ISOLINE_FIBER_SWITCH_SITE=${isolineFiberSwitchSite}")
+# <windows.h>'s min and max macros would rewrite std::numeric_limits<>::max() in the headers that follow it (as
+# execution/StackBoundsWindows.cpp's).
+if("fiber/FiberWindows.cpp" IN_LIST isolineCompiledFiberSources)
+    set_property(SOURCE FiberWindows.cpp TARGET_DIRECTORY isoline_core
+        APPEND PROPERTY COMPILE_DEFINITIONS NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
 
 # The files the choices above take on another platform are the engine's there, and hashed into the build identity
 # there (cmake/IsolineBuildIdentity.cmake).
@@ -110,12 +122,32 @@ target_sources(isoline_core
             "${PROJECT_BINARY_DIR}/include/isoline/fiber/FiberSanitizerChoice.hpp")
 
 # The fiber tests' probes of the callee-saved registers and the shadow-stack pointer (testing/CalleeSavedProbe.hpp),
-# in the Switch backend's assembly; a build without it compiles a stub its skipped cases never call. Relative to
-# the parent directory, whose unit-test binary takes them.
-if(isolineFiberBackendSources MATCHES "SwitchX86_64[.]S")
-    set(isolineFiberTestSources fiber/testing/CalleeSavedProbeX86_64.S PARENT_SCOPE)
+# in the architecture's assembly: the Switch backend's System V or AAPCS64, or MASM for Windows x64, whose
+# convention keeps rdi, rsi and xmm6 to xmm15 besides; a build without one compiles a stub its skipped cases never
+# call. Relative to the parent directory, whose unit-test binary takes them; the MASM probe is an object library of
+# its own, since MASM takes none of the compilers' options (as the shared copy kernel's, src/isoline/CMakeLists.txt).
+if(isolineTargetOperatingSystem STREQUAL "Windows" AND isolineKernelArchitecture STREQUAL "x86_64"
+   AND isolineBarrierFrontend STREQUAL "MSVC")
+    enable_language(ASM_MASM)
+    add_library(isoline_fiber_probe OBJECT testing/CalleeSavedProbeX86_64.asm)
+    if(ISOLINE_WERROR)
+        target_compile_options(isoline_fiber_probe PRIVATE /WX)
+    endif()
+    set(isolineFiberProbe $<TARGET_OBJECTS:isoline_fiber_probe>)
+elseif(isolineFiberBackendSources MATCHES "SwitchX86_64[.]S")
+    set(isolineFiberProbe fiber/testing/CalleeSavedProbeX86_64.S)
 elseif(isolineFiberBackendSources MATCHES "SwitchArm64[.]S")
-    set(isolineFiberTestSources fiber/testing/CalleeSavedProbeArm64.S PARENT_SCOPE)
+    set(isolineFiberProbe fiber/testing/CalleeSavedProbeArm64.S)
 else()
-    set(isolineFiberTestSources fiber/testing/CalleeSavedProbeNone.cpp PARENT_SCOPE)
+    set(isolineFiberProbe fiber/testing/CalleeSavedProbeNone.cpp)
 endif()
+# What the OS knows of a fiber (testing/OsFiberState.hpp): Windows' own fibers, nothing elsewhere.
+if(isolineTargetOperatingSystem STREQUAL "Windows")
+    set(isolineOsFiberState fiber/testing/OsFiberStateWindows.cpp)
+    # The parent directory makes the unit-test binary, so the property is set in its scope.
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/testing/OsFiberStateWindows.cpp" DIRECTORY ..
+        PROPERTIES COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
+else()
+    set(isolineOsFiberState fiber/testing/OsFiberStateNone.cpp)
+endif()
+set(isolineFiberTestSources ${isolineFiberProbe} ${isolineOsFiberState} PARENT_SCOPE)

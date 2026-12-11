@@ -30,7 +30,19 @@ namespace
 std::expected<FiberStack, FiberError> SystemFiberStackAllocator::allocate(FiberStackConfig config)
 {
     Require(config.usableBytes != 0);
-    auto const usableBytes = roundUp(config.usableBytes, _memory->pageSize());
+    switch (_placement)
+    {
+        case StackPlacement::Isoline: return reserve(roundUp(config.usableBytes, _memory->pageSize()));
+        case StackPlacement::System:
+            // The size asked for, so that a pooled stack fits() exactly the requests it was made for; the OS
+            // call rounds its reservation up to the allocation granularity (64 KiB on Windows).
+            return FiberStack::systemPlaced(config.usableBytes);
+    }
+    return std::unexpected { FiberError::Unsupported };
+}
+
+std::expected<FiberStack, FiberError> SystemFiberStackAllocator::reserve(uint64_t usableBytes)
+{
     auto const reservationBytes = roundUp(FiberGuardBytes + usableBytes, _memory->allocationGranularity());
     auto const reservation = _memory->reserve(reservationBytes);
     if (!reservation)

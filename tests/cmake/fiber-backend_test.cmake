@@ -18,13 +18,29 @@ set(shippedCases
     "arm64|Linux|GNU|Switch|fiber/SwitchArm64.S,fiber/SwitchFiber.cpp"
     "arm64|Apple|GNU|Switch|fiber/SwitchArm64.S,fiber/SwitchFiber.cpp"
     "arm64|FreeBSD|GNU|Switch|fiber/SwitchArm64.S,fiber/SwitchFiber.cpp"
-    "x86_64|Windows|MSVC|None|fiber/FiberBackendNone.cpp"
-    "x86_64|Windows|GNU|None|fiber/FiberBackendNone.cpp"
-    "arm64|Windows|MSVC|None|fiber/FiberBackendNone.cpp"
-    "s390x|Linux|GNU|None|fiber/FiberBackendNone.cpp"
+    "x86_64|Windows|MSVC|WindowsFiber|fiber/FiberWindows.cpp"
+    "x86_64|Windows|GNU|WindowsFiber|fiber/FiberWindows.cpp"
+    "arm64|Windows|MSVC|WindowsFiber|fiber/FiberWindows.cpp"
+    "arm64ec|Windows|MSVC|WindowsFiber|fiber/FiberWindows.cpp"
+    "s390x|Linux|GNU|UContext|fiber/FiberUContext.cpp"
+    "several|Linux|GNU|UContext|fiber/FiberUContext.cpp"
+    "s390x|FreeBSD|GNU|UContext|fiber/FiberUContext.cpp"
     "several|Apple|GNU|None|fiber/FiberBackendNone.cpp"
-    "arm64ec|Windows|MSVC|None|fiber/FiberBackendNone.cpp"
     "x86_64|Unknown|GNU|None|fiber/FiberBackendNone.cpp")
+
+# The backends a target compiles besides its own, against the shipped extra rows (every row that matches adds its
+# backend): architecture|system|frontend|expectedBackends|expectedSources (`,` between them, `-` for none). Linux
+# and FreeBSD compile the UContext backend beside Switch, so that its fiber cases run there too; macOS does not
+# (ucontext is deprecated there, a warning under -Werror), nor does Windows.
+set(extraCases
+    "x86_64|Linux|GNU|UContext|fiber/FiberUContext.cpp"
+    "arm64|Linux|GNU|UContext|fiber/FiberUContext.cpp"
+    "x86_64|FreeBSD|GNU|UContext|fiber/FiberUContext.cpp"
+    "s390x|Linux|GNU|UContext|fiber/FiberUContext.cpp"
+    "arm64|Apple|GNU|-|-"
+    "x86_64|Apple|GNU|-|-"
+    "x86_64|Windows|MSVC|-|-"
+    "arm64|Windows|MSVC|-|-")
 
 # Cases against a table of their own, joined by ',' with '=' for '|' and '+' for the sources' ',':
 # table|architecture|system|frontend|refusal, where refusal is a regular expression the refusal must match
@@ -58,6 +74,30 @@ foreach(case IN LISTS shippedCases)
         list(JOIN sources "," sourcesText)
         list(APPEND failures "${architecture}/${system}/${frontend}: got ${backend} '${sourcesText}' refusal "
                              "'${refusal}', expected ${expectedBackend}")
+    endif()
+endforeach()
+
+foreach(case IN LISTS extraCases)
+    string(REPLACE "|" ";" fields "${case}")
+    list(GET fields 0 architecture)
+    list(GET fields 1 system)
+    list(GET fields 2 frontend)
+    list(GET fields 3 expectedBackends)
+    list(GET fields 4 expectedSources)
+    foreach(expected IN ITEMS expectedBackends expectedSources)
+        if(${expected} STREQUAL "-")
+            set(${expected} "")
+        endif()
+        string(REPLACE "," ";" ${expected} "${${expected}}")
+    endforeach()
+    isoline_fiber_extra_backends(backends sources "${architecture}" "${system}" "${frontend}"
+                                 "${ISOLINE_FIBER_EXTRA_BACKEND_ROWS}")
+    math(EXPR caseCount "${caseCount} + 1")
+    if(NOT backends STREQUAL expectedBackends OR NOT sources STREQUAL expectedSources)
+        list(JOIN backends "," backendsText)
+        list(JOIN sources "," sourcesText)
+        list(APPEND failures "extra backends of ${architecture}/${system}/${frontend}: got '${backendsText}' "
+                             "'${sourcesText}'")
     endif()
 endforeach()
 

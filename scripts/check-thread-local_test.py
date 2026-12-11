@@ -48,11 +48,32 @@ ISOLINE_FIBER_SWITCH_SITE void isolineFiberMain(void* argument) noexcept
 }
 """
 
+UCONTEXT = """\
+ISOLINE_FIBER_SWITCH_SITE void switchIn() noexcept override
+{
+    std::ignore = ::swapcontext(&_resumer, &_fiber);
+}
+ISOLINE_FIBER_SWITCH_SITE void switchOut() noexcept override { std::ignore = ::swapcontext(&_fiber, &_resumer); }
+"""
+
+WINDOWS = """\
+ISOLINE_FIBER_SWITCH_SITE void switchIn() noexcept override
+{
+    ::SwitchToFiber(_fiber);
+}
+ISOLINE_FIBER_SWITCH_SITE void switchOut() noexcept override { ::SwitchToFiber(_resumer); }
+ISOLINE_FIBER_SWITCH_SITE static void CALLBACK fiberProc(void* parameter) noexcept
+{
+    ::SwitchToFiber(static_cast<WindowsFiberSwitcher*>(parameter)->_resumer);
+}
+"""
+
 
 def findingsOf(files):
-    """The findings of a fixture tree holding @p files (path under src/isoline/ to text), with the two
+    """The findings of a fixture tree holding @p files (path under src/isoline/ to text), with the four
     switch-site files present unless @p files replaces them."""
-    tree = {"fiber/Fiber.cpp": FIBER, "fiber/SwitchFiber.cpp": SWITCH, **files}
+    tree = {"fiber/Fiber.cpp": FIBER, "fiber/SwitchFiber.cpp": SWITCH, "fiber/FiberUContext.cpp": UCONTEXT,
+            "fiber/FiberWindows.cpp": WINDOWS, **files}
     with tempfile.TemporaryDirectory() as root:
         for relative, text in tree.items():
             path = pathlib.Path(root) / "src/isoline" / relative
@@ -146,13 +167,21 @@ class SwitchSiteTest(unittest.TestCase):
         text = "void Task::run() noexcept\n{\n    std::ignore = _fiber->suspend();\n}\n"
         self.assertEqual(rulesOf(findingsOf({"component/Task.cpp": text})), ["unmarked-switch"])
 
+    def test_a_swapcontext_outside_a_marked_function_fails(self):
+        text = UCONTEXT + "void other() noexcept\n{\n    std::ignore = ::swapcontext(&_fiber, &_resumer);\n}\n"
+        self.assertEqual(rulesOf(findingsOf({"fiber/FiberUContext.cpp": text})), ["unmarked-switch"])
+
+    def test_a_switch_to_fiber_outside_a_marked_function_fails(self):
+        text = WINDOWS + "void other() noexcept\n{\n    ::SwitchToFiber(_fiber);\n}\n"
+        self.assertEqual(rulesOf(findingsOf({"fiber/FiberWindows.cpp": text})), ["unmarked-switch"])
+
     def test_a_declaration_is_no_switch(self):
         self.assertEqual(findingsOf({"fiber/Other.hpp": 'extern "C" void isolineFiberSwitch(void*, void*);\n'}), [])
 
     def test_a_missing_switch_site_file_fails(self):
         with tempfile.TemporaryDirectory() as root:
             (pathlib.Path(root) / "src/isoline").mkdir(parents=True)
-            self.assertEqual(rulesOf(check.check(root)), ["missing-switch-site", "missing-switch-site"])
+            self.assertEqual(rulesOf(check.check(root)), ["missing-switch-site"] * len(check.SWITCH_SITES))
 
     def test_main_reports_and_fails(self):
         with tempfile.TemporaryDirectory() as root:
