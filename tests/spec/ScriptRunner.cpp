@@ -839,7 +839,7 @@ namespace
                                             Stage stage) const
         {
             return checkFailure(stage,
-                                command.text,
+                                expectedMessageOf(command.text, _context.options.suite.locus),
                                 result ? std::nullopt : std::optional { result.error() },
                                 _context.options.suite.rule,
                                 _context.options.suite.wordings);

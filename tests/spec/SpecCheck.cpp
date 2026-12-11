@@ -222,6 +222,29 @@ CheckResult checkResults(std::span<ExpectedValue const> expected, std::span<Valu
     return std::unexpected { std::format("expected {}, got {}", describeAll(expected), describeAll(actual)) };
 }
 
+std::string_view expectedMessageOf(std::string_view text, ExpectedLocus locus) noexcept
+{
+    static constexpr auto OffsetSuffixStart = std::string_view { " (at offset 0x" };
+    switch (locus)
+    {
+        case ExpectedLocus::Verbatim: return text;
+        case ExpectedLocus::WithoutOffsetSuffix: {
+            auto const start = text.rfind(OffsetSuffixStart);
+            if (start == std::string_view::npos || !text.ends_with(')'))
+                return text;
+            auto digits = text.substr(start + OffsetSuffixStart.size());
+            digits.remove_suffix(1);
+            auto const isHexDigit = [](char digit) {
+                return (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f');
+            };
+            if (digits.empty() || !std::ranges::all_of(digits, isHexDigit))
+                return text;
+            return text.substr(0, start);
+        }
+    }
+    return text;
+}
+
 std::vector<std::string> suiteWordingsOf(Failure const& failure, std::span<WordingRow const> wordings)
 {
     auto texts = std::vector<std::string> {};

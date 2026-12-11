@@ -111,6 +111,7 @@ struct SuiteRow
 {
     std::string_view name;  ///< What `--suite` spells it as.
     MessageRule rule;       ///< How an assertion's expected message must occur in the actual one.
+    ExpectedLocus locus;    ///< What of an assertion's expected text is the message.
     CoreTrapText coreTraps; ///< How a core trap a component call met is worded.
     SkipPolicy skips;       ///< Which skip reasons its oracles may give.
     /// How it words what Isoline words otherwise (ComponentWording), which its assertions may hold.
@@ -123,18 +124,21 @@ struct SuiteRow
 inline constexpr auto Suites = std::to_array<SuiteRow>({
     { .name = "core",
       .rule = MessageRule::Prefix,
+      .locus = ExpectedLocus::Verbatim,
       .coreTraps = CoreTrapText::Isoline,
       .skips = SkipPolicy::AnyReason,
       .wordings = {},
       .execution = Execution::Run },
     { .name = "component",
       .rule = MessageRule::Substring,
+      .locus = ExpectedLocus::WithoutOffsetSuffix,
       .coreTraps = CoreTrapText::Wasmtime,
       .skips = SkipPolicy::SkipReasons,
       .wordings = ComponentWording,
       .execution = Execution::Run },
     { .name = "wasm-tools",
       .rule = MessageRule::Substring,
+      .locus = ExpectedLocus::WithoutOffsetSuffix,
       .coreTraps = CoreTrapText::Wasmtime,
       .skips = SkipPolicy::SkipReasons,
       .wordings = ComponentWording,
