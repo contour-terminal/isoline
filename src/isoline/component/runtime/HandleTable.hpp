@@ -42,7 +42,7 @@ struct FreeSlot
 struct ResourceHandle
 {
     ResourceTypeIndex type {};            ///< Its runtime resource type.
-    uint32_t rep = 0;                     ///< The resource's representation.
+    uint64_t rep = 0;                     ///< The resource's representation: an i32's or an i64's bits.
     Ownership ownership = Ownership::Own; ///< Whether it owns the resource.
     TaskId borrowScope {};                ///< For a borrow, the task it was lent to; else none.
     uint32_t lendCount = 0;               ///< The calls in progress it is lent to (num_lends).

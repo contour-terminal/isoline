@@ -1194,7 +1194,7 @@ TEST_CASE("Wasi02Subset.outputStreamsCapture")
     auto standardError = run.open<OutputStream>("wasi:cli/stderr@0.2.12", "get-stderr");
     CHECK(run.wasi->openStreams() == 2);
     auto const borrow = [&](Own<OutputStream> const& own) {
-        auto lent = hostBorrow<OutputStream>(run.store, run.wasi->resources(), own.rep());
+        auto lent = hostBorrow<OutputStream>(run.store, run.wasi->resources(), own.hostRep());
         REQUIRE(lent.has_value());
         return *lent;
     };
@@ -1210,7 +1210,7 @@ TEST_CASE("Wasi02Subset.outputStreamsCapture")
     CHECK(run.wasi->capture().standardError == textBytes("err"));
 
     // A dropped stream is destroyed, and is closed to a borrow that outlived it.
-    auto const rep = standardError.rep();
+    auto const rep = standardError.hostRep();
     REQUIRE(isoline::component::api::typed::drop(run.store, standardError).has_value());
     CHECK(run.wasi->openStreams() == 1);
     auto stale = hostBorrow<OutputStream>(run.store, run.wasi->resources(), rep);
@@ -1281,7 +1281,7 @@ TEST_CASE("Wasi02Subset.writesKeepToTheirLimits")
         Streams,
         row.isBlocking ? "[method]output-stream.blocking-write-and-flush" : "[method]output-stream.write");
     auto stream = run.open<OutputStream>("wasi:cli/stdout@0.2.12", "get-stdout");
-    auto lent = hostBorrow<OutputStream>(run.store, run.wasi->resources(), stream.rep());
+    auto lent = hostBorrow<OutputStream>(run.store, run.wasi->resources(), stream.hostRep());
     REQUIRE(lent.has_value());
     if (row.isPermitted)
         REQUIRE(valueOf(checkWrite(*lent)).has_value());

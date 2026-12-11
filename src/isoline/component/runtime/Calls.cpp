@@ -137,7 +137,7 @@ namespace
         if (!options.memory)
             return std::nullopt;
         return std::make_optional<GuestMemory>(
-            store, *options.memory, options.realloc, instance, viewing, bytes);
+            store, *options.memory, options.realloc, options.pointer, instance, viewing, bytes);
     }
 
     /// Hands @p values to @p consumer, which lowers them: the one undo every lowering path shares. When
@@ -190,7 +190,8 @@ namespace
                                                 .encoding = function.options.encoding,
                                                 .budget = store.liveBytes(),
                                                 .handles = handles,
-                                                .scratch = store.scratch() };
+                                                .scratch = store.scratch(),
+                                                .pointer = function.options.pointer };
 
         // task.start(), then lower_flat_values into the callee; owned arguments end once lowered.
         auto started = onStart();
@@ -221,7 +222,10 @@ namespace
         arguments.reset();
 
         auto const signature =
-            canonical::flattenFunction(*side.layouts, type, canonical::FlattenContext::Lift);
+            canonical::flattenFunction(*side.layouts,
+                                       type,
+                                       canonical::AbiOptions { .pointer = function.options.pointer },
+                                       canonical::FlattenContext::Lift);
         auto flatResults = std::vector<isoline::api::Value>(signature.results.size());
         if (auto called = store.coreStore().call(function.core, *flatArgs, flatResults); !called)
             return std::unexpected { fromCallError(called.error(), store.pendingTrap()) };
@@ -352,9 +356,13 @@ std::optional<DirectPlan> directPlanOf(ComponentStore& store,
     auto const& lifted = store.lifted(function);
     auto const& side = lifted.side;
     auto const& type = (*side.arena)[lifted.type];
-    if (type.handles != types::HandleContent::None)
+    // The direct route's typed ABI is 32-bit only (P12 D16): a 64-bit memory's function takes the Values
+    // route.
+    if (type.handles != types::HandleContent::None || lifted.options.pointer != canonical::PointerType::I32)
         return std::nullopt;
-    Require(canonical::flattenFunction(*side.layouts, type, canonical::FlattenContext::Lift) == signature);
+    Require(canonical::flattenFunction(
+                *side.layouts, type, canonical::AbiOptions {}, canonical::FlattenContext::Lift)
+            == signature);
     auto const resultSpills =
         type.result && (*side.layouts)[*type.result].flat.size() > canonical::MaxFlatResults;
     auto plan = DirectPlan {};
@@ -365,7 +373,8 @@ std::optional<DirectPlan> directPlanOf(ComponentStore& store,
     plan._memory = memoryBytesOf(store, lifted.options);
     plan._params = static_cast<uint32_t>(signature.params.size());
     plan._results = static_cast<uint32_t>(signature.results.size());
-    plan._parameters = canonical::flatParamsShape(*side.layouts, type) == canonical::FlatShape::Fits
+    plan._parameters = canonical::flatParamsShape(*side.layouts, type, canonical::PointerType::I32)
+                               == canonical::FlatShape::Fits
                            ? Passing::Flat
                            : Passing::Indirect;
     plan._result = resultSpills ? Passing::Indirect : Passing::Flat;
@@ -430,7 +439,7 @@ std::expected<void, CallError> callComponentFunction(ComponentStore& store,
     return outcome;
 }
 
-std::span<std::byte> GuestMemory::range(uint32_t address, std::size_t length)
+std::span<std::byte> GuestMemory::range(uint64_t address, std::size_t length)
 {
     // One look-up of the memory: the core store bounds the range as checkRange() does, in 64-bit
     // arithmetic, but an empty range is in it wherever it starts. Only that and a refusal ask its size.
@@ -447,7 +456,7 @@ void GuestMemory::renewViewFromStore() noexcept
     view(*whole);
 }
 
-std::expected<void, Trap> GuestMemory::readAccess(uint32_t address, std::span<std::byte> out)
+std::expected<void, Trap> GuestMemory::readAccess(uint64_t address, std::span<std::byte> out)
 {
     renewView();
     if (hasView())
@@ -459,7 +468,7 @@ std::expected<void, Trap> GuestMemory::readAccess(uint32_t address, std::span<st
     return {};
 }
 
-std::expected<void, Trap> GuestMemory::writeAccess(uint32_t address, std::span<std::byte const> bytes)
+std::expected<void, Trap> GuestMemory::writeAccess(uint64_t address, std::span<std::byte const> bytes)
 {
     renewView();
     if (hasView())
@@ -471,18 +480,20 @@ std::expected<void, Trap> GuestMemory::writeAccess(uint32_t address, std::span<s
     return {};
 }
 
-std::expected<uint32_t, Trap> GuestMemory::reallocate(uint32_t old,
-                                                      uint32_t oldSize,
-                                                      uint32_t alignment,
-                                                      uint32_t newSize)
+std::expected<uint64_t, Trap> GuestMemory::reallocate(uint64_t old,
+                                                      uint64_t oldSize,
+                                                      uint64_t alignment,
+                                                      uint64_t newSize)
 {
     Require(_realloc->has_value());
     if (_store->state() == StoreState::LockedDown)
         return std::unexpected { trapOf(TrapCode::CannotEnter) };
-    auto const args = std::to_array<isoline::api::Value>({ isoline::api::I32 { old },
-                                                           isoline::api::I32 { oldSize },
-                                                           isoline::api::I32 { alignment },
-                                                           isoline::api::I32 { newSize } });
+    // definitions.py's reallocate: four arguments and a result of the memory's pointer type, which
+    // validation held the realloc's core type to. Each argument fits it: a block lies in the memory.
+    auto const args = std::to_array<isoline::api::Value>({ canonical::pointerValue(_pointer, old),
+                                                           canonical::pointerValue(_pointer, oldSize),
+                                                           canonical::pointerValue(_pointer, alignment),
+                                                           canonical::pointerValue(_pointer, newSize) });
     auto result = std::array<isoline::api::Value, 1> {};
     {
         auto const cleared = MayLeaveCleared { *_instance };
@@ -497,7 +508,7 @@ std::expected<uint32_t, Trap> GuestMemory::reallocate(uint32_t old,
         return std::unexpected { asTrap(std::move(checked.error())) }; // uncovered(defence)
     // The block's writes follow.
     renewView();
-    return std::get<isoline::api::I32>(result[0]).bits;
+    return canonical::pointerBits(_pointer, result[0]);
 }
 
 canonical::Trap GuestMemory::failedRealloc(isoline::api::CallError const& error)
@@ -585,7 +596,8 @@ std::expected<void, CallError> LoweredFunction::runDirect(std::span<isoline::api
                                             .encoding = _options.encoding,
                                             .budget = _store->liveBytes(),
                                             .handles = handles,
-                                            .scratch = _store->scratch() };
+                                            .scratch = _store->scratch(),
+                                            .pointer = _options.pointer };
     auto const resultsSpill = _result == Passing::Indirect;
     auto call = DirectHostCall {
         .store = *_store,
@@ -626,15 +638,16 @@ std::expected<void, CallError> LoweredFunction::run(std::span<isoline::api::Valu
                                             .encoding = _options.encoding,
                                             .budget = budget,
                                             .handles = handles,
-                                            .scratch = _store->scratch() };
+                                            .scratch = _store->scratch(),
+                                            .pointer = _options.pointer };
 
     // Results that do not fit flat go where the last argument points (lower_flat_values's out_param).
     auto const resultsSpill = _result == Passing::Indirect;
     auto const params = parameterTypes(type);
     auto const flatParams = args.first(args.size() - (resultsSpill ? 1 : 0));
-    auto const resultPointer = resultsSpill
-                                   ? std::optional<uint32_t> { std::get<isoline::api::I32>(args.back()).bits }
-                                   : std::nullopt;
+    auto const resultPointer =
+        resultsSpill ? std::optional<uint64_t> { canonical::pointerBits(_options.pointer, args.back()) }
+                     : std::nullopt;
 
     auto start = [&]() -> std::expected<CallArguments, CallError> {
         lends.subtask.state = Subtask::State::Started;
@@ -667,10 +680,12 @@ std::expected<void, CallError> LoweredFunction::run(std::span<isoline::api::Valu
     return {};
 }
 
-isoline::api::FuncType loweredCoreType(InstanceSide const& side, types::FunctionTypeId type)
+isoline::api::FuncType loweredCoreType(InstanceSide const& side,
+                                       types::FunctionTypeId type,
+                                       canonical::AbiOptions const& options)
 {
-    auto const signature =
-        canonical::flattenFunction(*side.layouts, (*side.arena)[type], canonical::FlattenContext::Lower);
+    auto const signature = canonical::flattenFunction(
+        *side.layouts, (*side.arena)[type], options, canonical::FlattenContext::Lower);
     auto result = isoline::api::FuncType {};
     for (auto const kind: signature.params)
         result.params.push_back(CoreValueTypes[static_cast<std::size_t>(kind)]);

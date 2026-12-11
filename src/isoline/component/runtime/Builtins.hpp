@@ -40,7 +40,7 @@ class IBuiltinHost
     /// @return Nothing, or the trap the call ended in.
     [[nodiscard]] virtual std::expected<void, Trap> callGuestDestructor(GuestImplementor const& implementor,
                                                                         uint32_t callerInstance,
-                                                                        uint32_t rep) = 0;
+                                                                        uint64_t rep) = 0;
 };
 
 /// `canon resource.new` (definitions.py's canon_resource_new): adds an own handle of @p rep to the
@@ -48,13 +48,13 @@ class IBuiltinHost
 /// @param host The store.
 /// @param instance The instance whose core code called it, which defines @p type.
 /// @param type The runtime resource type of the built-in's type index there.
-/// @param rep The representation.
+/// @param rep The representation: an i32's bits, or an i64's for a `(rep i64)` resource.
 /// @return The new handle's index; or CannotLeave, or Handles.
 /// @throws std::bad_alloc When the host cannot allocate.
 [[nodiscard]] std::expected<uint32_t, Trap> resourceNew(IBuiltinHost& host,
                                                         uint32_t instance,
                                                         ResourceTypeIndex type,
-                                                        uint32_t rep);
+                                                        uint64_t rep);
 
 /// `canon resource.drop` (definitions.py's canon_resource_drop): removes the handle at @p index; for an
 /// own handle, runs the type's destructor (a host's IHostResourceDestructor::destroy(), or the guest's
@@ -80,7 +80,7 @@ class IBuiltinHost
 /// @param index The guest's handle index.
 /// @return The representation; or UnknownHandle or WrongHandleType.
 /// @throws std::bad_alloc When a trap's message cannot be stored.
-[[nodiscard]] std::expected<uint32_t, Trap> resourceRep(IBuiltinHost& host,
+[[nodiscard]] std::expected<uint64_t, Trap> resourceRep(IBuiltinHost& host,
                                                         uint32_t instance,
                                                         ResourceTypeIndex type,
                                                         uint32_t index);
@@ -120,11 +120,11 @@ struct BuiltinHandlerRow
     BuiltinFactory factory;       ///< What makes its core function; null when Unimplemented.
 };
 
-/// The core function of `resource.new`: (i32 rep) -> (i32 index).
+/// The core function of `resource.new`: (rep) -> (i32 index), its rep the resource type's `(rep …)`.
 [[nodiscard]] BuiltinFunction makeResourceNew(BuiltinBinding const& binding);
 /// The core function of `resource.drop`: (i32 index) -> ().
 [[nodiscard]] BuiltinFunction makeResourceDrop(BuiltinBinding const& binding);
-/// The core function of `resource.rep`: (i32 index) -> (i32 rep).
+/// The core function of `resource.rep`: (i32 index) -> (rep), its rep the resource type's `(rep …)`.
 [[nodiscard]] BuiltinFunction makeResourceRep(BuiltinBinding const& binding);
 
 /// The first built-in BuiltinHandlerTable holds: `lift` and `lower` are not built-ins of their own but

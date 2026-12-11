@@ -110,7 +110,7 @@ struct DestructorCall
 {
     uint32_t implementor = 0; ///< The implementing instance.
     uint32_t caller = 0;      ///< The instance that dropped the handle.
-    uint32_t rep = 0;         ///< The representation.
+    uint64_t rep = 0;         ///< The representation.
 
     bool operator==(DestructorCall const&) const = default;
 };
@@ -130,7 +130,7 @@ class FakeBuiltinHost final: public IBuiltinHost
 
     [[nodiscard]] std::expected<void, Trap> callGuestDestructor(GuestImplementor const& implementor,
                                                                 uint32_t callerInstance,
-                                                                uint32_t rep) override
+                                                                uint64_t rep) override
     {
         destructorCalls.push_back(DestructorCall {
             .implementor = implementor.componentInstance, .caller = callerInstance, .rep = rep });
@@ -140,7 +140,7 @@ class FakeBuiltinHost final: public IBuiltinHost
     }
 
     /// What a guest destructor does after it is recorded; nothing when empty.
-    std::function<std::expected<void, Trap>(uint32_t rep)> onDestructor {};
+    std::function<std::expected<void, Trap>(uint64_t rep)> onDestructor {};
     std::vector<DestructorCall> destructorCalls {}; ///< Every guest destructor call, in order.
 
   private:

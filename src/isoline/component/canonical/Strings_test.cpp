@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -90,10 +91,12 @@ struct StoreVector
     return bytes;
 }
 
-/// The core values of a string's pointer pair.
-[[nodiscard]] std::vector<Value> pairOf(uint32_t address, uint32_t taggedCodeUnits)
+/// The core values of a string's pointer pair in a 32-bit memory.
+[[nodiscard]] std::vector<Value> pairOf(uint64_t address, uint64_t taggedCodeUnits)
 {
-    return { I32 { address }, I32 { taggedCodeUnits } };
+    REQUIRE(address <= std::numeric_limits<uint32_t>::max());
+    REQUIRE(taggedCodeUnits <= std::numeric_limits<uint32_t>::max());
+    return { I32 { static_cast<uint32_t>(address) }, I32 { static_cast<uint32_t>(taggedCodeUnits) } };
 }
 
 /// The string @p bytes lift to, put at @p address of @p side's memory, in @p encoding.
@@ -261,7 +264,7 @@ TEST_CASE("Strings.reallocMisbehaviour")
     auto const ascii32 = liftedString(source, StringEncoding::Utf8, ascii, 0x20, 64);
     struct Case
     {
-        std::vector<uint32_t> forced;
+        std::vector<uint64_t> forced;
         StringEncoding to;
         bool snowmanSource;
         TrapCode code;

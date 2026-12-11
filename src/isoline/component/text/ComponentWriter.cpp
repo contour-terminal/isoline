@@ -587,9 +587,7 @@ namespace
 
         [[nodiscard]] std::string typeText(binary::ResourceTypeDefinition const& type) const
         {
-            auto text = std::format("(type {} (resource (rep {})",
-                                    _id,
-                                    CoreValueKeywords[static_cast<std::size_t>(type.rep)].keyword);
+            auto text = std::format("(type {} (resource (rep {})", _id, coreValueTypeText(type.rep));
             if (type.destructor)
                 text += std::format(" (dtor (core func {}))", *type.destructor);
             return text + "))";

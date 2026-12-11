@@ -435,7 +435,7 @@ TEST_CASE("HostResources.ownBorrowAndDrop")
     REQUIRE(ownType.has_value());
     REQUIRE(borrowType.has_value());
     auto next = uint32_t { 7 };
-    auto written = std::vector<uint32_t> {};
+    auto written = std::vector<uint64_t> {};
     require(linker.defineFunction(
         "[constructor]surface",
         functionSpec({}, *ownType),
@@ -462,7 +462,7 @@ TEST_CASE("HostResources.ownBorrowAndDrop")
         auto instance = instanceOf(store.instantiate(component, linker));
         CHECK(u32Of(callWith(instance, "run")) == 70);
         CHECK(u32Of(callWith(instance, "run")) == 80);
-        CHECK(written == std::vector<uint32_t> { 7, 8 });
+        CHECK(written == std::vector<uint64_t> { 7, 8 });
         CHECK(destructor->destroyed == std::vector<uint32_t> { 7, 8 });
 
         // A borrow the callee still holds when it returns traps, and locks the store down.
@@ -2043,4 +2043,74 @@ TEST_CASE("ComponentStore.coreModulesRunNoThreads")
     REQUIRE(refused != nullptr);
     CHECK(refused->code == isoline::component::validate::ValidationErrorCode::CoreModuleRefused);
     CHECK(isoline::component::validate::specMessage(*refused) == "unsupported proposal threads");
+}
+
+TEST_CASE("ComponentStore.memory64ListArgument")
+{
+    // 🐘: a lift of f(list<u8>) -> u32 with an i64 memory passes the list as an i64 pointer and length, in
+    // a block its i64 realloc returned.
+    auto harness = ApiHarness {};
+    auto builder = ComponentBuilder {};
+    auto const core = builder.coreInstantiate(builder.coreModule(coreModule(R"((module
+      (memory (export "mem") i64 1)
+      (global $next (mut i64) (i64.const 1024))
+      (global $calls (mut i32) (i32.const 0))
+      (global $size (mut i64) (i64.const 0))
+      (func (export "realloc") (param i64 i64 i64 i64) (result i64)
+        (local $at i64)
+        (local.set $at (global.get $next))
+        (global.set $next (i64.add (local.get $at) (local.get 3)))
+        (global.set $calls (i32.add (global.get $calls) (i32.const 1)))
+        (global.set $size (local.get 3))
+        (local.get $at))
+      (func (export "sum") (param $at i64) (param $length i64) (result i32)
+        (local $total i32)
+        (block $done
+          (loop $next
+            (br_if $done (i64.eqz (local.get $length)))
+            (local.set $total (i32.add (local.get $total) (i32.load8_u (local.get $at))))
+            (local.set $at (i64.add (local.get $at) (i64.const 1)))
+            (local.set $length (i64.sub (local.get $length) (i64.const 1)))
+            (br $next)))
+        (local.get $total))
+      (func (export "calls") (result i32) (global.get $calls))
+      (func (export "size") (result i32) (i32.wrap_i64 (global.get $size)))))")),
+                                              {});
+    auto const options = std::vector {
+        option(CanonOptionKind::Memory, builder.aliasCoreExport(core, "mem", CoreSort::Memory)),
+        option(CanonOptionKind::Realloc, builder.aliasCoreExport(core, "realloc", CoreSort::Func)),
+    };
+    auto const bytes =
+        builder.type(TypeDefinition { .type = ListType { .element = PrimitiveValueType::U8 } });
+    std::ignore = builder.exportItem(
+        "sum",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(core, "sum", CoreSort::Func),
+                          options,
+                          functionType(builder, { TypeIndex { .index = bytes } }, PrimitiveValueType::U32)));
+    for (auto const* name: { "calls", "size" })
+        std::ignore =
+            builder.exportItem(name,
+                               Sort::Func,
+                               builder.canonLift(builder.aliasCoreExport(core, name, CoreSort::Func),
+                                                 {},
+                                                 functionType(builder, {}, PrimitiveValueType::U32)));
+    auto const config = ComponentConfig { .features = isoline::component::ComponentFeatureSet::wasi03().with(
+                                              isoline::component::ComponentFeature::Memory64) };
+    auto const component = isoline::component::api::Component::load(
+        harness.engine, builder.build(), config, harness.loader, harness.validator);
+    REQUIRE(component.has_value());
+
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(*component, Linker { ComponentConfig {} }));
+    auto const sum = lookup(instance, "sum");
+    REQUIRE(sum.has_value());
+    auto arguments = instance.argumentsFor(*sum);
+    REQUIRE(arguments.has_value());
+    arguments->begin(3).scalar(1).scalar(2).scalar(3).end();
+    auto built = arguments->finish();
+    REQUIRE(built.has_value());
+    CHECK(u32Of(instance.call(*sum, *built)) == 6);
+    CHECK(u32Of(callWith(instance, "calls")) == 1);
+    CHECK(u32Of(callWith(instance, "size")) == 3);
 }

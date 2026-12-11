@@ -71,14 +71,17 @@ TEST_CASE("Features.namesAreWasmToolsFlags")
 
 TEST_CASE("Features.p11Support")
 {
-    // P11 implements what WASI 0.3.2 adopted bar concurrency, decodes async, and refuses the rest.
+    // P11 implements what WASI 0.3.2 adopted bar concurrency, decodes async, and refuses the rest; P12
+    // implements fixed-length lists and 64-bit memories (D16).
     for (auto const& row: ComponentFeatureTable)
     {
         auto const expected = [&] {
             switch (row.feature)
             {
                 case ComponentFeature::Map:
-                case ComponentFeature::Implements: return Implementation::Implemented;
+                case ComponentFeature::Implements:
+                case ComponentFeature::FixedLengthLists:
+                case ComponentFeature::Memory64: return Implementation::Implemented;
                 case ComponentFeature::Async: return Implementation::Decoded;
                 default: return Implementation::Refused;
             }

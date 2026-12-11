@@ -192,6 +192,8 @@ struct ResolvedOptions
     std::optional<isoline::api::Function> realloc {};                     ///< `realloc`, if given.
     std::optional<isoline::api::Function> postReturn {};                  ///< `post-return`, if given.
     canonical::StringEncoding encoding = canonical::StringEncoding::Utf8; ///< `string-encoding`.
+    /// The pointer type of `memory`'s addresses (P12 D16); I32 without one.
+    canonical::PointerType pointer = canonical::PointerType::I32;
 };
 
 /// What one side of a canonical call is typed in and bound by: the component's arena and layouts, and
@@ -519,7 +521,7 @@ class ComponentStore final: public IBuiltinHost
     void leaveCall() noexcept { --_activeCalls; }
 
     [[nodiscard]] std::expected<void, canonical::Trap> callGuestDestructor(
-        GuestImplementor const& implementor, uint32_t callerInstance, uint32_t rep) override;
+        GuestImplementor const& implementor, uint32_t callerInstance, uint64_t rep) override;
 
   private:
     struct Instantiation;

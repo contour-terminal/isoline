@@ -201,6 +201,9 @@ namespace
         /// Reads one function type from where the reader stands, for decodeEmbeddedFuncType().
         [[nodiscard]] std::expected<FuncType, DecodeError> embeddedFuncType() { return readFuncType(); }
 
+        /// Reads one value type from where the reader stands, for decodeEmbeddedValueType().
+        [[nodiscard]] std::expected<ValueType, DecodeError> embeddedValueType() { return readValueType(); }
+
         /// Reads one extern type from where the reader stands, for decodeEmbeddedExternType().
         [[nodiscard]] std::expected<Import, DecodeError> embeddedExternType() { return readExternType(); }
 
@@ -1700,6 +1703,14 @@ std::expected<FuncType, DecodeError> decodeEmbeddedFuncType(ByteReader& reader,
 {
     return decodeEmbedded(
         reader, features, limits, [](ModuleDecoder& decoder) { return decoder.embeddedFuncType(); });
+}
+
+std::expected<ValueType, DecodeError> decodeEmbeddedValueType(ByteReader& reader,
+                                                              FeatureSet const& features,
+                                                              DecodeLimits const& limits)
+{
+    return decodeEmbedded(
+        reader, features, limits, [](ModuleDecoder& decoder) { return decoder.embeddedValueType(); });
 }
 
 std::expected<Import, DecodeError> decodeEmbeddedExternType(ByteReader& reader,

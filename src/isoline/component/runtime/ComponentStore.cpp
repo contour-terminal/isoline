@@ -238,8 +238,8 @@ struct ComponentStore::Instantiation
         return bind(frame, sort, index);
     }
 
-    /// The canonical options @p options name in @p frame.
-    [[nodiscard]] static ResolvedOptions resolve(Frame& frame, std::span<binary::CanonOption const> options)
+    /// The canonical options @p options name in @p frame; the memory's pointer type its address type.
+    [[nodiscard]] ResolvedOptions resolve(Frame& frame, std::span<binary::CanonOption const> options)
     {
         auto resolved = ResolvedOptions {};
         for (auto const& option: options)
@@ -255,10 +255,16 @@ struct ComponentStore::Instantiation
                 case binary::CanonOptionKind::Latin1Utf16:
                     resolved.encoding = canonical::StringEncoding::Latin1Utf16;
                     break;
-                case binary::CanonOptionKind::Memory:
+                case binary::CanonOptionKind::Memory: {
                     resolved.memory =
                         std::get<isoline::api::Memory>(slot(frame, binary::Sort::CoreMemory, option.index));
+                    auto const type = store._store->memoryType(*resolved.memory);
+                    Require(type.has_value()); // the slot's memory is the store's
+                    resolved.pointer = type->limits.addressType == isoline::binary::AddressType::I64
+                                           ? canonical::PointerType::I64
+                                           : canonical::PointerType::I32;
                     break;
+                }
                 case binary::CanonOptionKind::Realloc:
                     resolved.realloc =
                         std::get<isoline::api::Function>(slot(frame, binary::Sort::CoreFunc, option.index));
@@ -429,9 +435,11 @@ struct ComponentStore::Instantiation
         if (callee == nullptr)
             return fail(InstantiationFailureKind::ImportMismatch); // uncovered(validated-slot)
         auto const side = sideOf(frame);
+        auto options = resolve(frame, step.options);
+        auto const abi = canonical::AbiOptions { .pointer = options.pointer };
         auto function =
-            std::make_shared<LoweredFunction>(store, side, step.type, resolve(frame, step.options), *callee);
-        auto defined = define(loweredCoreType(side, step.type), function);
+            std::make_shared<LoweredFunction>(store, side, step.type, std::move(options), *callee);
+        auto defined = define(loweredCoreType(side, step.type, abi), function);
         if (!defined)
             return std::unexpected { std::move(defined.error()) };
         return fill(frame, binary::Sort::CoreFunc, step.slot, std::move(*defined));
@@ -473,7 +481,9 @@ struct ComponentStore::Instantiation
             destructor =
                 std::get<isoline::api::Function>(slot(frame, binary::Sort::CoreFunc, *step.destructor));
         auto type = store._resources.types().create(
-            GuestImplementor { .componentInstance = frame.instance, .destructor = std::move(destructor) });
+            GuestImplementor { .componentInstance = frame.instance,
+                               .destructor = std::move(destructor),
+                               .rep = (*sideOf(frame).arena)[step.resource].rep });
         if (!type)
             return fail(InstantiationFailureKind::Trap, std::move(type.error()));
         return fill(frame, binary::Sort::Type, step.slot, *type);
@@ -929,17 +939,21 @@ LiftedFunction const& ComponentStore::lifted(LiftedRef function) const noexcept
 
 std::expected<void, Trap> ComponentStore::callGuestDestructor(GuestImplementor const& implementor,
                                                               uint32_t callerInstance,
-                                                              uint32_t rep)
+                                                              uint64_t rep)
 {
     // definitions.py lifts the destructor into its instance and lowers it into the caller: a
-    // component call of (u32) -> (), which needs no memory, so it is the core call itself, guarded as
-    // canonLift() guards one.
+    // component call of (rep) -> (), which needs no memory, so it is the core call itself, guarded as
+    // canonLift() guards one. Its core parameter is the resource's `(rep …)`: an i32, or an i64.
     // The built-in calls only a destructor there is (Builtins.cpp).
     std::ignore = callerInstance;
     Require(implementor.destructor.has_value());
     if (_state == StoreState::LockedDown)
         return std::unexpected { trapOf(TrapCode::CannotEnter) }; // uncovered(defence)
-    auto const args = std::array<isoline::api::Value, 1> { isoline::api::I32 { rep } };
+    auto const args = std::array<isoline::api::Value, 1> {
+        implementor.rep == binary::CoreValueKind::I64
+            ? isoline::api::Value { isoline::api::I64 { rep } }
+            : isoline::api::Value { isoline::api::I32 { static_cast<uint32_t>(rep) } }
+    };
     enterCall();
     auto called = _store->call(*implementor.destructor, args, {});
     leaveCall();

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -27,21 +28,39 @@ using canonical::trapOf;
 namespace
 {
 
-    /// A resource built-in's operation: its one i32 argument in, its i32 result (if it has one) out.
-    using ResourceOperation = std::expected<std::optional<uint32_t>, Trap> (*)(IBuiltinHost& host,
+    /// A resource built-in's operation: its one argument in, its result (if it has one) out, each an i32's
+    /// or an i64's bits as the built-in's core type says.
+    using ResourceOperation = std::expected<std::optional<uint64_t>, Trap> (*)(IBuiltinHost& host,
                                                                                uint32_t instance,
                                                                                ResourceTypeIndex type,
-                                                                               uint32_t argument);
+                                                                               uint64_t argument);
 
-    /// The core function of a resource built-in: reads its i32, runs the operation, and writes its result;
-    /// a trap is raised into the store's carrier and crosses the core frames as carrierTrap().
+    /// The bits of an i32 or an i64 core value.
+    [[nodiscard]] uint64_t integerBits(isoline::api::Value const& value) noexcept
+    {
+        ISOLINE_PRECONDITION(std::holds_alternative<isoline::api::I32>(value)
+                             || std::holds_alternative<isoline::api::I64>(value));
+        if (auto const* const narrow = std::get_if<isoline::api::I32>(&value))
+            return narrow->bits;
+        // Tested, not assumed: GCC's -Wnull-dereference reads no contract into the pointer.
+        if (auto const* const wide = std::get_if<isoline::api::I64>(&value))
+            return wide->bits;
+        return 0; // uncovered(defence)
+    }
+
+    /// The core function of a resource built-in: reads its argument, runs the operation, and writes its
+    /// result as the core type @p result names; a trap is raised into the store's carrier and crosses the
+    /// core frames as carrierTrap().
     class ResourceBuiltin final: public isoline::api::IHostFunction
     {
       public:
-        ResourceBuiltin(BuiltinBinding const& binding, ResourceOperation operation) noexcept:
+        ResourceBuiltin(BuiltinBinding const& binding,
+                        binary::CoreValueKind result,
+                        ResourceOperation operation) noexcept:
             _host { &binding.host },
             _instance { binding.instance },
             _type { binding.type },
+            _result { result },
             _operation { operation }
         {
         }
@@ -51,11 +70,9 @@ namespace
             std::span<isoline::api::Value const> args,
             std::span<isoline::api::Value> results) noexcept override
         {
-            // The store checked the arguments against the function's type: one i32.
+            // The store checked the arguments against the function's type: one i32, or one i64 rep.
             ISOLINE_PRECONDITION(args.size() == 1);
-            auto const* const argument = std::get_if<isoline::api::I32>(args.data());
-            ISOLINE_PRECONDITION(argument != nullptr);
-            auto outcome = _operation(*_host, _instance, _type, argument->bits);
+            auto outcome = _operation(*_host, _instance, _type, integerBits(args.front()));
             if (!outcome)
             {
                 _host->pendingTrap().raise(std::move(outcome.error()));
@@ -64,7 +81,12 @@ namespace
             auto const produced = outcome->has_value();
             ISOLINE_PRECONDITION(results.size() == (produced ? 1U : 0U));
             if (*outcome)
-                results[0] = isoline::api::I32 { .bits = **outcome };
+            {
+                if (_result == binary::CoreValueKind::I64)
+                    results[0] = isoline::api::I64 { .bits = **outcome };
+                else
+                    results[0] = isoline::api::I32 { .bits = static_cast<uint32_t>(**outcome) };
+            }
             return {};
         }
 
@@ -72,18 +94,34 @@ namespace
         IBuiltinHost* _host;
         uint32_t _instance;
         ResourceTypeIndex _type;
+        binary::CoreValueKind _result; ///< The core type of its result, if it has one.
         ResourceOperation _operation;
     };
 
     /// The core i32 type.
     constexpr auto CoreI32 = isoline::api::ValueType { .kind = isoline::api::ValueKind::I32 };
 
+    /// The core type a resource type's representation is passed as (its `(rep …)`).
+    [[nodiscard]] isoline::api::ValueType representationType(BuiltinBinding const& binding) noexcept
+    {
+        return representationOf(binding.host.resources().types()[binding.type]) == binary::CoreValueKind::I64
+                   ? isoline::api::ValueType { .kind = isoline::api::ValueKind::I64 }
+                   : CoreI32;
+    }
+
+    /// A handle index a built-in took as its i32 argument.
+    [[nodiscard]] uint32_t indexOf(uint64_t argument) noexcept
+    {
+        ISOLINE_PRECONDITION(argument <= std::numeric_limits<uint32_t>::max());
+        return static_cast<uint32_t>(argument);
+    }
+
 } // namespace
 
 std::expected<uint32_t, Trap> resourceNew(IBuiltinHost& host,
                                           uint32_t instance,
                                           ResourceTypeIndex type,
-                                          uint32_t rep)
+                                          uint64_t rep)
 {
     auto& state = host.resources().instances()[instance];
     if (state.mayLeave == MayLeave::No)
@@ -126,7 +164,7 @@ std::expected<void, Trap> resourceDrop(IBuiltinHost& host,
     if (auto const* const hosted = std::get_if<HostImplementor>(&implementor))
     {
         if (hosted->destructor)
-            hosted->destructor->destroy(handle.rep);
+            hosted->destructor->destroy(hostRepresentation(handle.rep));
         return {};
     }
     auto const& guest = std::get<GuestImplementor>(implementor);
@@ -135,7 +173,7 @@ std::expected<void, Trap> resourceDrop(IBuiltinHost& host,
     return host.callGuestDestructor(guest, instance, handle.rep);
 }
 
-std::expected<uint32_t, Trap> resourceRep(IBuiltinHost& host,
+std::expected<uint64_t, Trap> resourceRep(IBuiltinHost& host,
                                           uint32_t instance,
                                           ResourceTypeIndex type,
                                           uint32_t index)
@@ -147,11 +185,12 @@ std::expected<uint32_t, Trap> resourceRep(IBuiltinHost& host,
 BuiltinFunction makeResourceNew(BuiltinBinding const& binding)
 {
     return BuiltinFunction {
-        .type = isoline::api::FuncType { .params = { CoreI32 }, .results = { CoreI32 } },
+        .type = isoline::api::FuncType { .params = { representationType(binding) }, .results = { CoreI32 } },
         .function = std::make_shared<ResourceBuiltin>(
             binding,
-            [](IBuiltinHost& host, uint32_t instance, ResourceTypeIndex type, uint32_t rep)
-                -> std::expected<std::optional<uint32_t>, Trap> {
+            binary::CoreValueKind::I32,
+            [](IBuiltinHost& host, uint32_t instance, ResourceTypeIndex type, uint64_t rep)
+                -> std::expected<std::optional<uint64_t>, Trap> {
                 return resourceNew(host, instance, type, rep);
             }),
     };
@@ -163,10 +202,11 @@ BuiltinFunction makeResourceDrop(BuiltinBinding const& binding)
         .type = isoline::api::FuncType { .params = { CoreI32 }, .results = {} },
         .function = std::make_shared<ResourceBuiltin>(
             binding,
-            [](IBuiltinHost& host, uint32_t instance, ResourceTypeIndex type, uint32_t index)
-                -> std::expected<std::optional<uint32_t>, Trap> {
-                return resourceDrop(host, instance, type, index).transform([] {
-                    return std::optional<uint32_t> {};
+            binary::CoreValueKind::I32,
+            [](IBuiltinHost& host, uint32_t instance, ResourceTypeIndex type, uint64_t index)
+                -> std::expected<std::optional<uint64_t>, Trap> {
+                return resourceDrop(host, instance, type, indexOf(index)).transform([] {
+                    return std::optional<uint64_t> {};
                 });
             }),
     };
@@ -174,13 +214,16 @@ BuiltinFunction makeResourceDrop(BuiltinBinding const& binding)
 
 BuiltinFunction makeResourceRep(BuiltinBinding const& binding)
 {
+    auto const rep = representationType(binding);
     return BuiltinFunction {
-        .type = isoline::api::FuncType { .params = { CoreI32 }, .results = { CoreI32 } },
+        .type = isoline::api::FuncType { .params = { CoreI32 }, .results = { rep } },
         .function = std::make_shared<ResourceBuiltin>(
             binding,
-            [](IBuiltinHost& host, uint32_t instance, ResourceTypeIndex type, uint32_t index)
-                -> std::expected<std::optional<uint32_t>, Trap> {
-                return resourceRep(host, instance, type, index);
+            rep.kind == isoline::api::ValueKind::I64 ? binary::CoreValueKind::I64
+                                                     : binary::CoreValueKind::I32,
+            [](IBuiltinHost& host, uint32_t instance, ResourceTypeIndex type, uint64_t index)
+                -> std::expected<std::optional<uint64_t>, Trap> {
+                return resourceRep(host, instance, type, indexOf(index));
             }),
     };
 }

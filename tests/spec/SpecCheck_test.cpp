@@ -301,6 +301,49 @@ TEST_CASE("SpecCheck.messageRules")
     CHECK_FALSE(checkFailure(Stage::Execute, "", std::nullopt, MessageRule::Substring).has_value());
 }
 
+TEST_CASE("SpecCheck.offsetSuffix")
+{
+    using isoline::spectest::ExpectedLocus;
+    using isoline::spectest::expectedMessageOf;
+    using isoline::spectest::MessageRule;
+    auto const invalid = std::optional { Failure {
+        .stage = Stage::Validate, .message = "Fixed-length lists must have more than zero elements" } };
+    auto const expected =
+        std::string_view { "Fixed-length lists must have more than zero elements (at offset 0x54)" };
+
+    // The suffix is stripped, so the matching message passes; kept verbatim, it does not.
+    CHECK(expectedMessageOf(expected, ExpectedLocus::WithoutOffsetSuffix)
+          == "Fixed-length lists must have more than zero elements");
+    CHECK(checkFailure(Stage::Validate,
+                       expectedMessageOf(expected, ExpectedLocus::WithoutOffsetSuffix),
+                       invalid,
+                       MessageRule::Substring)
+              .has_value());
+    CHECK_FALSE(checkFailure(Stage::Validate,
+                             expectedMessageOf(expected, ExpectedLocus::Verbatim),
+                             invalid,
+                             MessageRule::Substring)
+                    .has_value());
+
+    // Another message fails with the suffix stripped.
+    CHECK_FALSE(
+        checkFailure(Stage::Validate,
+                     expectedMessageOf("fixed-length list element count exceeds limit (at offset 0x54)",
+                                       ExpectedLocus::WithoutOffsetSuffix),
+                     invalid,
+                     MessageRule::Substring)
+            .has_value());
+
+    // Only a trailing suffix of hex digits is the locus.
+    for (auto const text: { std::string_view { "bad (at offset 0x54) type" },
+                            std::string_view { "bad (at offset 0x54)." },
+                            std::string_view { "bad (at offset 0x)" },
+                            std::string_view { "bad (at offset 0xZZ)" },
+                            std::string_view { "bad (at offset 84)" } })
+        CHECK(expectedMessageOf(text, ExpectedLocus::WithoutOffsetSuffix) == text);
+    CHECK(expectedMessageOf("(at offset 0x1f)", ExpectedLocus::WithoutOffsetSuffix) == "(at offset 0x1f)");
+}
+
 TEST_CASE("SpecCheck.skipReasons")
 {
     using isoline::spectest::reasonRowOf;

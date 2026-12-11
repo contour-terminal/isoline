@@ -44,10 +44,11 @@ class ApiHarness
 
     /// Loads @p bytes, REQUIREd to load.
     /// @param bytes The component.
+    /// @param config The configuration it is loaded with: its gated features.
     /// @return It.
-    [[nodiscard]] Component load(std::span<std::byte const> bytes)
+    [[nodiscard]] Component load(std::span<std::byte const> bytes, ComponentConfig const& config = {})
     {
-        auto loaded = Component::load(engine, bytes, ComponentConfig {}, loader, validator);
+        auto loaded = Component::load(engine, bytes, config, loader, validator);
         if (!loaded)
         {
             if (auto const* invalid = std::get_if<validate::ValidationError>(&loaded.error()))

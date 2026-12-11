@@ -46,6 +46,7 @@ using isoline::component::canonical::MaxFlatParams;
 using isoline::component::canonical::MaxFlatResults;
 using isoline::component::canonical::outOfBounds;
 using isoline::component::canonical::Ownership;
+using isoline::component::canonical::PointerType;
 using isoline::component::canonical::ResourceTypeIndex;
 using isoline::component::canonical::ResourceValue;
 using isoline::component::canonical::ScratchPool;
@@ -64,6 +65,7 @@ using isoline::component::canonical::testing::lifted;
 using isoline::component::canonical::testing::littleEndian;
 using isoline::component::canonical::testing::lowered;
 using isoline::component::canonical::testing::MemoryAccess;
+using isoline::component::canonical::testing::Reallocation;
 using isoline::component::canonical::testing::rootsOf;
 using isoline::component::canonical::testing::Side;
 using isoline::component::canonical::testing::trapIn;
@@ -412,7 +414,7 @@ TEST_CASE("LiftLower.manyResultsUseReturnPointer")
     auto const& reallocation = side.memory().reallocations().front();
     CHECK((reallocation.old == 0 && reallocation.oldSize == 0));
     CHECK((reallocation.alignment == 4 && reallocation.newSize == 8));
-    CHECK(allocated == std::vector<Value> { I32 { reallocation.result } });
+    CHECK(allocated == std::vector<Value> { I32 { static_cast<uint32_t>(reallocation.result) } });
     CHECK(std::ranges::equal(side.memory().bytes().subspan(reallocation.result, 8),
                              littleEndian(0x0000'0002'0000'0001, 8)));
     // A tuple no 32-bit memory holds traps before realloc runs, and before any value is read: 8193 copies
@@ -468,11 +470,11 @@ TEST_CASE("LiftLower.reachesMemoryOnlyByCopies")
     auto const flat = lowerFlat(context, types, roots, MaxFlatParams, std::nullopt);
     REQUIRE(flat.has_value());
     REQUIRE(side.memory().reallocations().size() == 1);
-    CHECK(side.memory().reallocations().front().newSize == 17 * 24);
+    CHECK(side.memory().reallocations().front().newSize == uint64_t { 17 } * 24);
     CHECK(side.memory().size() >= 64 + (17 * 24));
     REQUIRE(flat->size() == 1);
     auto const address = side.memory().reallocations().front().result;
-    CHECK(*flat == std::vector<Value> { I32 { address } });
+    CHECK(*flat == std::vector<Value> { I32 { static_cast<uint32_t>(address) } });
     CHECK(side.memory().reads().size() == 4);
     auto const reloaded = load(context, types, address);
     REQUIRE(reloaded.has_value());
@@ -595,7 +597,7 @@ TEST_CASE("Lists.roundTrip")
     CHECK(reallocations[0].alignment == 4);
     CHECK(reallocations[1].newSize == 2);
     CHECK(reallocations[2].newSize == 0);
-    CHECK(flat == std::vector<Value> { I32 { reallocations[0].result }, I32 { 2 } });
+    CHECK(flat == std::vector<Value> { I32 { static_cast<uint32_t>(reallocations[0].result) }, I32 { 2 } });
     CHECK(equalValues(lifted(context, { list }, flat), values));
 
     // In memory: the pointer pair at its address, the elements in the block.
@@ -905,7 +907,7 @@ TEST_CASE("Lists.nestedAmplificationIsCharged")
     auto const outer = side.compound(ValueKind::List, { inner });
     for (auto const index: std::views::iota(uint32_t { 0 }, Count))
     {
-        memory.put(8 * index, littleEndian(uint64_t { 8 } * Count, 4));
+        memory.put(uint64_t { 8 } * index, littleEndian(uint64_t { 8 } * Count, 4));
         memory.put((8 * index) + 4, littleEndian(scale.inner, 4));
     }
     auto context = side.contextOver(memory);
@@ -990,7 +992,7 @@ TEST_CASE("LiftLower.neverAborts")
                                 4097, 0x7fff'ffff, 0x8000'0000, 0x8000'0001, 0xffff'fff0, 0xffff'ffff };
     // Memory that reads as pointer pairs into itself, at every offset.
     for (auto const index: std::views::iota(uint32_t { 0 }, uint32_t { 1024 }))
-        side.memory().put(4 * index, littleEndian(words[index % words.size()], 4));
+        side.memory().put(uint64_t { 4 } * index, littleEndian(words[index % words.size()], 4));
     auto const encoding = GENERATE(StringEncoding::Utf8, StringEncoding::Utf16, StringEncoding::Latin1Utf16);
     auto context = side.context(encoding);
     auto outcomes = std::size_t { 0 };
@@ -1176,4 +1178,116 @@ TEST_CASE("LiftLower.budgetRefusesTheRoots")
     auto context = side.context();
     CHECK(trapIn(liftFlat(context, std::vector { u8 }, std::vector<Value> { I32 { 1 } }, 16))
           == trapOf(TrapCode::LiveValueBytes, 0));
+}
+
+TEST_CASE("LiftLower.memory64StringRoundTrip")
+{
+    // definitions.py with an i64 memory: a string's pointer and length are i64 core values, and its
+    // realloc is called with i64 arguments.
+    auto side = Side {};
+    auto const string = side.primitive(ValueKind::String);
+    auto context = side.context();
+    context.pointer = PointerType::I64;
+    auto const values = side.build({ string }, [](ValueBuilder& builder) { builder.string("héllo"); });
+    auto const flat = lowered(context, { string }, values);
+    CHECK(flat == std::vector<Value> { I64 { 1024 }, I64 { 6 } });
+    CHECK(side.memory().reallocations().front()
+          == Reallocation { .old = 0, .oldSize = 0, .alignment = 1, .newSize = 6, .result = 1024 });
+    CHECK(equalValues(lifted(context, { string }, flat), values));
+
+    // In memory, each half takes eight bytes: the pair at 16 is 16 bytes, aligned to 8.
+    REQUIRE(store(context, string, values.root(0), 16).has_value());
+    CHECK(std::ranges::equal(side.memory().bytes().subspan(24, 8), littleEndian(6, 8)));
+    auto const loaded = load(context, std::vector { string }, 16);
+    REQUIRE(loaded.has_value());
+    CHECK(equalValues(*loaded, values));
+    CHECK(trapIn(load(context, std::vector { string }, 12)) == trapOf(TrapCode::UnalignedPointer, 12, 8));
+}
+
+TEST_CASE("LiftLower.memory64AddressAbove4GiB")
+{
+    // Every address and every bound in 64 bits: a list past 4 GiB lifts, and one past the end traps with
+    // its 64-bit address.
+    auto side = Side {};
+    auto const bytes = side.compound(ValueKind::List, { side.primitive(ValueKind::U8) });
+    auto memory = ZeroGuestMemory { (uint64_t { 1 } << 32U) + 4096, 0 };
+    auto context = side.contextOver(memory);
+    context.pointer = PointerType::I64;
+    auto const values = lifted(context, { bytes }, { I64 { (uint64_t { 1 } << 32U) + 8 }, I64 { 4 } });
+    REQUIRE(values.root(0).childCount() == 4);
+    CHECK(values.root(0).child(3).scalar<uint8_t>() == 0);
+    auto const trap =
+        trapIn(liftFlat(context,
+                        std::vector { bytes },
+                        std::vector<Value> { I64 { (uint64_t { 1 } << 32U) + 4094 }, I64 { 4 } },
+                        16));
+    CHECK(trap.code == TrapCode::OutOfBounds);
+    CHECK(trap.message().contains("4294971390"));
+    // A length past what any list spans is refused before it is multiplied: no product wraps.
+    CHECK(trapIn(liftFlat(context,
+                          std::vector { bytes },
+                          std::vector<Value> { I64 { 0 }, I64 { ~uint64_t { 0 } } },
+                          16))
+              .code
+          == TrapCode::OutOfBounds);
+}
+
+TEST_CASE("LiftLower.memory64Utf16TagIsBit63")
+{
+    // definitions.py's utf16_tag(ptr_type): bit 63 of an i64 length, bit 31 of an i32 one.
+    auto side = Side {};
+    auto const string = side.primitive(ValueKind::String);
+    auto const values = side.build({ string }, [](ValueBuilder& builder) { builder.string("Ā"); });
+    auto wide = side.context(StringEncoding::Latin1Utf16);
+    wide.pointer = PointerType::I64;
+    auto const flat64 = lowered(wide, { string }, values);
+    REQUIRE(flat64.size() == 2);
+    CHECK((std::get<I64>(flat64[1]).bits & (uint64_t { 1 } << 63U)) != 0);
+    CHECK((std::get<I64>(flat64[1]).bits & ~(uint64_t { 1 } << 63U)) == 1);
+    CHECK(equalValues(lifted(wide, { string }, flat64), values));
+    auto narrow = side.context(StringEncoding::Latin1Utf16);
+    auto const flat32 = lowered(narrow, { string }, values);
+    REQUIRE(flat32.size() == 2);
+    CHECK(std::get<I32>(flat32[1]).bits == (1U | (uint32_t { 1 } << 31U)));
+    // Bit 31 of an i64 length is a count, not the tag: 2^31 Latin-1 bytes, past what a string holds.
+    CHECK(trapIn(liftFlat(wide,
+                          std::vector { string },
+                          std::vector<Value> { I64 { 0 }, I64 { uint64_t { 1 } << 31U } },
+                          16))
+              .code
+          == TrapCode::OutOfBounds);
+}
+
+TEST_CASE("LiftLower.fixedListRoundTrip")
+{
+    auto side = Side {};
+    auto const u32 = side.primitive(ValueKind::U32);
+    auto const list =
+        side.intern(DefinedType { .kind = ValueKind::FixedList, .children = { u32 }, .length = 3 });
+    auto context = side.context();
+    auto const values = lifted(context, { list }, { I32 { 7 }, I32 { 8 }, I32 { 9 } });
+    CHECK(lowered(context, { list }, values) == std::vector<Value> { I32 { 7 }, I32 { 8 }, I32 { 9 } });
+    // Stored, 12 bytes at an alignment of 4: a misaligned address traps.
+    REQUIRE(store(context, list, values.root(0), 4).has_value());
+    CHECK(std::ranges::equal(side.memory().bytes().subspan(4, 12),
+                             bytesOf({ 7, 0, 0, 0, 8, 0, 0, 0, 9, 0, 0, 0 })));
+    CHECK(trapIn(store(context, list, values.root(0), 2)) == trapOf(TrapCode::UnalignedPointer, 2, 4));
+    auto const loaded = load(context, std::vector { list }, 4);
+    REQUIRE(loaded.has_value());
+    CHECK(equalValues(*loaded, values));
+}
+
+TEST_CASE("LiftLower.memory64StringAbove4GiB")
+{
+    // A transcoding store into a block a realloc returns past 4 GiB writes there, through 64 bits.
+    auto side = Side {};
+    auto const string = side.primitive(ValueKind::String);
+    auto memory = ZeroGuestMemory { (uint64_t { 1 } << 32U) + 4096, 0, (uint64_t { 1 } << 32U) + 16 };
+    auto context = side.contextOver(memory, StringEncoding::Utf16);
+    context.pointer = PointerType::I64;
+    auto const values = side.build({ string }, [](ValueBuilder& builder) { builder.string("abc"); });
+    auto const flat = lowered(context, { string }, values);
+    CHECK(flat == std::vector<Value> { I64 { (uint64_t { 1 } << 32U) + 16 }, I64 { 3 } });
+    REQUIRE_FALSE(memory.writes().empty());
+    CHECK(memory.writes().back().address == (uint64_t { 1 } << 32U) + 16);
 }

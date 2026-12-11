@@ -76,6 +76,24 @@ enum class MessageRule : uint8_t
     Substring, ///< It occurs anywhere in it: Wasmtime's rule, the component suites' (D12).
 };
 
+/// What of an assertion's expected text is the message, the rest being the locus the suite's tool
+/// appended to it.
+enum class ExpectedLocus : uint8_t
+{
+    Verbatim, ///< All of it: the core suites' texts are the reference interpreter's messages.
+    /// All but a trailing ` (at offset 0x<hex>)`: the byte offset wasm-tools' BinaryReaderError appends
+    /// to its message, as the component suites' texts are its Display output. Isoline locates a
+    /// failure by definition, not by byte, so the offset is the locus, not the message; it is the
+    /// rule the spec importer's OFFSET_SUFFIX already applies to the oracles' messages.
+    WithoutOffsetSuffix,
+};
+
+/// The message an assertion expects: @p text, without the locus @p locus says it ends in.
+/// @param text The assertion's expected text.
+/// @param locus Whether a trailing ` (at offset 0x<hex>)` is the locus.
+/// @return The message, a view into @p text.
+[[nodiscard]] std::string_view expectedMessageOf(std::string_view text, ExpectedLocus locus) noexcept;
+
 /// One way a suite words a failure that Isoline words otherwise: a failure at @p stage whose message the
 /// pattern finds is also known to the suite as the wording, the pattern's groups substituted (`$1`, and
 /// `$$` for a `$`). The suite's assertion may hold either text.

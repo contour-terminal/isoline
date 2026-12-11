@@ -87,7 +87,9 @@ while building it are folded in.
   natively; every file runs, and every skip is per command, for a named reason.
 - **D13, the text format.** `text::compileText` takes the table of top-level forms, so the core text
   library stays free of components.
-- **D14, 32-bit addresses only.** 64-bit memories for components are off.
+- **D14, 32-bit addresses only.** 64-bit memories for components are off. Superseded by P12's D16
+  ([p12-component-model-async.md](p12-component-model-async.md)): the canonical ABI's layouts, flattenings
+  and bound checks are parameterized on the memory's pointer type, and `cm64` is implemented.
 
 Rulings made while building, each binding for what follows:
 

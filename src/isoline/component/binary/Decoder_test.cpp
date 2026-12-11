@@ -1122,13 +1122,27 @@ TEST_CASE("Decoder.everyDefinedValueType")
     CHECK(messageOf(oneOf(7, bytesOf({ 0x6A, 0x02 })))
           == "invalid leading byte (0x2) for optional component value type");
 
-    // Resource types.
+    // Resource types. The representation is any core value type, as wasmparser reads a ValType; the
+    // validator, not the decoder, refuses all but i32 and i64.
     CHECK(typeOf(bytesOf({ 0x3F, 0x7F, 0x00 }))
           == TypeDefinition {
-              .type = ResourceTypeDefinition { .rep = CoreValueKind::I32, .destructor = std::nullopt } });
-    CHECK(
-        typeOf(bytesOf({ 0x3F, 0x7F, 0x01, 0x04 }))
-        == TypeDefinition { .type = ResourceTypeDefinition { .rep = CoreValueKind::I32, .destructor = 4 } });
+              .type = ResourceTypeDefinition { .rep = isoline::binary::I32, .destructor = std::nullopt } });
+    CHECK(typeOf(bytesOf({ 0x3F, 0x7F, 0x01, 0x04 }))
+          == TypeDefinition { .type =
+                                  ResourceTypeDefinition { .rep = isoline::binary::I32, .destructor = 4 } });
+    for (auto const& [byte, rep]: { std::pair { std::byte { 0x7E }, isoline::binary::I64 },
+                                    std::pair { std::byte { 0x7D }, isoline::binary::F32 },
+                                    std::pair { std::byte { 0x7B }, isoline::binary::V128 },
+                                    std::pair { std::byte { 0x70 }, isoline::binary::FuncRef } })
+    {
+        auto resource = bytesOf({ 0x3F });
+        resource.push_back(byte);
+        appendBytes(resource, { 0x00 });
+        CHECK(
+            typeOf(resource)
+            == TypeDefinition { .type = ResourceTypeDefinition { .rep = rep, .destructor = std::nullopt } });
+    }
+    CHECK(messageOf(oneOf(7, bytesOf({ 0x3F, 0x40, 0x00 }))).contains("malformed"));
     CHECK(messageOf(oneOf(7, bytesOf({ 0x3F, 0x7F, 0x02 })))
           == "invalid leading byte (0x2) for resource destructor");
 }

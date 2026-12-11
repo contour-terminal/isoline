@@ -236,7 +236,8 @@ class DirectPlan
 
 /// The plan of a direct call of @p function, whose core signature its caller computed as @p signature
 /// from its own types: none for a function whose type holds a handle, whose owns and borrows only the
-/// canonical::Values route tracks.
+/// canonical::Values route tracks, and none for one lifted with a 64-bit memory, which the typed ABI does
+/// not lay out (P12 D16).
 /// @param store The store.
 /// @param function A lifted function of @p store.
 /// @param signature The caller's flattening of it (checked: equal to the function's).
@@ -304,6 +305,7 @@ class GuestMemory final: public canonical::IGuestMemoryAccess
     /// @param store The store holding the memory; outlives this.
     /// @param memory The memory; outlives this, as the canonical options holding it do.
     /// @param realloc The instance's `realloc`, if its options give one; outlives this.
+    /// @param pointer The memory's pointer type, which `realloc` takes and returns.
     /// @param instance The state of the component instance whose `may_leave` the `realloc` clears; outlives
     ///        this, as the store keeps it.
     /// @param viewing Whether its accesses go through a view of the whole memory (a direct call's).
@@ -312,12 +314,14 @@ class GuestMemory final: public canonical::IGuestMemoryAccess
     GuestMemory(ComponentStore& store,
                 isoline::api::Memory const& memory,
                 std::optional<isoline::api::Function> const& realloc,
+                canonical::PointerType pointer,
                 ComponentInstanceState& instance,
                 MemoryViewing viewing,
                 isoline::api::MemoryBytes const* bytes = nullptr) noexcept:
         _store { &store },
         _memory { &memory },
         _realloc { &realloc },
+        _pointer { pointer },
         _instance { &instance },
         _viewing { viewing },
         _bytes { bytes }
@@ -329,10 +333,10 @@ class GuestMemory final: public canonical::IGuestMemoryAccess
     ///         is renewed after it, as the write that follows a `realloc` needs one.
     ///         Precondition (checked): the options gave a `realloc`, which validation requires wherever
     ///         one is called.
-    [[nodiscard]] ISOLINE_HOT std::expected<uint32_t, canonical::Trap> reallocate(uint32_t old,
-                                                                                  uint32_t oldSize,
-                                                                                  uint32_t alignment,
-                                                                                  uint32_t newSize) override;
+    [[nodiscard]] ISOLINE_HOT std::expected<uint64_t, canonical::Trap> reallocate(uint64_t old,
+                                                                                  uint64_t oldSize,
+                                                                                  uint64_t alignment,
+                                                                                  uint64_t newSize) override;
     [[nodiscard]] std::expected<void, canonical::Trap> poll() override;
 
     /// Gives the accesses a view of the whole memory, when viewing and the memory is not empty: one look-up,
@@ -352,9 +356,9 @@ class GuestMemory final: public canonical::IGuestMemoryAccess
     }
 
   protected:
-    [[nodiscard]] std::expected<void, canonical::Trap> readAccess(uint32_t address,
+    [[nodiscard]] std::expected<void, canonical::Trap> readAccess(uint64_t address,
                                                                   std::span<std::byte> out) override;
-    [[nodiscard]] std::expected<void, canonical::Trap> writeAccess(uint32_t address,
+    [[nodiscard]] std::expected<void, canonical::Trap> writeAccess(uint64_t address,
                                                                    std::span<std::byte const> bytes) override;
     [[nodiscard]] uint64_t sizeAccess() override;
 
@@ -368,11 +372,12 @@ class GuestMemory final: public canonical::IGuestMemoryAccess
     [[nodiscard]] ISOLINE_COLD canonical::Trap failedRealloc(isoline::api::CallError const& error);
 
     /// The @p length bytes at @p address, when they lie in the memory and are not empty; else none.
-    [[nodiscard]] std::span<std::byte> range(uint32_t address, std::size_t length);
+    [[nodiscard]] std::span<std::byte> range(uint64_t address, std::size_t length);
 
     ComponentStore* _store;
     isoline::api::Memory const* _memory; ///< Referred to, not copied: a copy counts its link.
     std::optional<isoline::api::Function> const* _realloc; ///< As _memory.
+    canonical::PointerType _pointer;                       ///< What `realloc` takes and returns.
     ComponentInstanceState* _instance;
     MemoryViewing _viewing;
     isoline::api::MemoryBytes const* _bytes; ///< Where views are renewed from; null to look it up.
@@ -534,7 +539,7 @@ class LoweredFunction final: public isoline::api::IHostFunction
         _type { type },
         _options { std::move(options) },
         _callee { std::move(callee) },
-        _direct { directOf(caller, type, _callee) },
+        _direct { directOf(caller, type, _options, _callee) },
         _directCap { _direct == nullptr
                          ? std::nullopt
                          : std::get<std::shared_ptr<IHostCallee>>(_callee)->maxArgumentBytes() },
@@ -558,14 +563,17 @@ class LoweredFunction final: public isoline::api::IHostFunction
                                                            ComponentInstanceState& caller);
     /// The direct route of @p callee for a caller of @p type on @p caller: a host callee's, or null. A call
     /// that keeps a Task (needsTaskOf()) takes the Values route, which pushes one: the direct route pushes
-    /// none, so a type P12 makes need one leaves it here alone.
+    /// none, so a type P12 makes need one leaves it here alone. A caller with a 64-bit memory takes the
+    /// Values route too: the direct route's typed ABI is 32-bit only (P12 D16).
     [[nodiscard]] static IDirectHostCallee* directOf(InstanceSide const& caller,
                                                      types::FunctionTypeId type,
+                                                     ResolvedOptions const& options,
                                                      ComponentFunction const& callee) noexcept
     {
         auto const* const host = std::get_if<std::shared_ptr<IHostCallee>>(&callee);
         auto const& info = (*caller.arena)[type];
-        if (host == nullptr || needsTaskOf(info) == NeedsTask::Yes)
+        if (host == nullptr || needsTaskOf(info) == NeedsTask::Yes
+            || options.pointer != canonical::PointerType::I32)
             return nullptr;
         return (*host)->directFor(*caller.arena, info);
     }
@@ -611,9 +619,12 @@ class LoweredFunction final: public isoline::api::IHostFunction
 /// The core function type a lowered function of @p type has (canonical::flattenFunction, Lower).
 /// @param side The caller's types.
 /// @param type The function's type there.
+/// @param options The canonical options it is lowered with.
 /// @return Its core type.
 /// @throws std::bad_alloc When it cannot be stored.
-[[nodiscard]] isoline::api::FuncType loweredCoreType(InstanceSide const& side, types::FunctionTypeId type);
+[[nodiscard]] isoline::api::FuncType loweredCoreType(InstanceSide const& side,
+                                                     types::FunctionTypeId type,
+                                                     canonical::AbiOptions const& options);
 
 /// The component trap a failed core call is (canon lift's step 4): a carrier HostTrap is the trap waiting
 /// in @p pending; an uncaught exception is UncaughtException; any other trap fromCore(); a host failure
@@ -665,8 +676,13 @@ inline GuestMemory* DirectCall::viewingMemory(ComponentStore& store, DirectPlan 
     auto const& options = plan.function()->options;
     if (!options.memory)
         return nullptr;
-    return &_memory.emplace(
-        store, *options.memory, options.realloc, *plan.instance(), MemoryViewing::Whole, plan.memory());
+    return &_memory.emplace(store,
+                            *options.memory,
+                            options.realloc,
+                            options.pointer,
+                            *plan.instance(),
+                            MemoryViewing::Whole,
+                            plan.memory());
 }
 
 inline std::expected<void, CallError> DirectCall::callCallee(DirectValues values)

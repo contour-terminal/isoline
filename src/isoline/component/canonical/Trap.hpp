@@ -45,9 +45,12 @@ enum class TrapCode : uint8_t
     LendOutstanding,     ///< An own handle removed while it is lent.
     OwnExpected,         ///< A borrow handle lifted where an own is expected.
     WrongResource,       ///< A resource lowered as another resource type than its own.
-    UncaughtException,   ///< A core exception no handler caught reached the component boundary.
-    StoreDeleted, ///< The component store is gone, or tearing down: what a host destructor's call meets.
-    Core,         ///< A core trap (Trap::core), its message the core's.
+    /// A borrow lowered into its implementor whose `(rep i64)` representation passes 32 bits: the i32
+    /// every borrow flattens to (wasmparser 0.262) cannot hold it.
+    RepresentationTooWide,
+    UncaughtException, ///< A core exception no handler caught reached the component boundary.
+    StoreDeleted,      ///< The component store is gone, or tearing down: what a host destructor's call meets.
+    Core,              ///< A core trap (Trap::core), its message the core's.
 };
 
 /// The last TrapCode enumerator; it must name whichever enumerator is listed last above.
@@ -95,6 +98,8 @@ inline constexpr auto TrapCodeTable = std::to_array<TrapCodeRow>({
     { .code = TrapCode::LendOutstanding, .format = "cannot remove owned resource while borrowed" },
     { .code = TrapCode::OwnExpected, .format = "handle index {} is a borrow where an own is expected" },
     { .code = TrapCode::WrongResource, .format = "resource {} lowered as another resource type" },
+    { .code = TrapCode::RepresentationTooWide,
+      .format = "resource representation {} does not fit a borrow's i32" },
     { .code = TrapCode::UncaughtException, .format = "uncaught exception" },
     { .code = TrapCode::StoreDeleted, .format = "component store is gone" },
     { .code = TrapCode::Core, .format = "{}" },

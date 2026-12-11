@@ -26,6 +26,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -46,6 +47,7 @@
 #include <isoline/component/canonical/LiftLower.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/Resources.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 
 namespace isoline::component::api::typed
@@ -183,11 +185,20 @@ class Own
 
     ~Own() = default;
 
-    /// The resource's representation (checked: not empty).
-    [[nodiscard]] uint32_t rep() const noexcept
+    /// The resource's representation (checked: not empty): all 64 bits, as a guest's `(rep i64)`
+    /// resource may use them. A value the guest chose is data, never narrowed here.
+    [[nodiscard]] uint64_t rep() const noexcept
     {
         Require(_value.has_value());
         return _value->rep;
+    }
+
+    /// The representation of a host resource type's resource: the uint32_t the host gave it (checked:
+    /// not empty, and a host type's, whose representation fits).
+    [[nodiscard]] uint32_t hostRep() const noexcept
+    {
+        Require(_value.has_value());
+        return runtime::hostRepresentation(_value->rep);
     }
 
     /// Whether it names no resource: moved from, consumed, or default-constructed.
@@ -209,8 +220,13 @@ template <typename R>
 class Borrow
 {
   public:
-    /// The resource's representation.
-    [[nodiscard]] uint32_t rep() const noexcept { return _value.rep; }
+    /// The resource's representation: all 64 bits, as a guest's `(rep i64)` resource may use them. A
+    /// value the guest chose is data, never narrowed here.
+    [[nodiscard]] uint64_t rep() const noexcept { return _value.rep; }
+
+    /// The representation of a host resource type's resource: the uint32_t the host gave it (checked: a
+    /// host type's, whose representation fits).
+    [[nodiscard]] uint32_t hostRep() const noexcept { return runtime::hostRepresentation(_value.rep); }
 
     /// The handle value.
     [[nodiscard]] canonical::ResourceValue const& value() const noexcept { return _value; }
@@ -1754,6 +1770,155 @@ struct TypeOf<std::tuple<Ts...>>
     }
 };
 
+/// `list<T, N>`, a fixed-length list (🔧): its N elements laid out and flattened side by side, as N
+/// fields of T are (definitions.py's elem_size, alignment and flatten_type of a fixed-length list).
+template <typename T, std::size_t N>
+struct TypeOf<std::array<T, N>>
+{
+    static_assert(N > 0, "a fixed-length list has at least one element");
+    static_assert(N <= std::numeric_limits<uint32_t>::max(), "a fixed-length list's length is a u32");
+
+    static constexpr bool HoldsOwn = TypeOf<T>::HoldsOwn;
+
+    template <typename Held, typename F>
+    static void visitOwns(Held& value, F& visit)
+    {
+        for (auto& element: value)
+            detail::forEachOwn<T>(element, visit);
+    }
+
+    template <typename Context>
+    [[nodiscard]] static std::expected<types::TypeId, LinkerError> type(Context& context)
+    {
+        return detail::childTypes<T>(context).and_then(
+            [&](std::vector<std::optional<types::TypeId>> children) {
+                return context.intern(types::DefinedType { .kind = types::ValueKind::FixedList,
+                                                           .children = std::move(children),
+                                                           .length = static_cast<uint32_t>(N) });
+            });
+    }
+
+    [[nodiscard]] static consteval detail::Shape shape() noexcept
+        requires(detail::IsDirectRow<T>
+                 && uint64_t { N } * TypeOf<T>::shape().size <= std::numeric_limits<uint32_t>::max())
+    {
+        constexpr auto Element = TypeOf<T>::shape();
+        return detail::Shape { .size = static_cast<uint32_t>(N) * Element.size,
+                               .alignment = Element.alignment };
+    }
+
+    [[nodiscard]] static consteval auto flattening() noexcept
+    {
+        return detail::repeated<N>(TypeOf<T>::flattening());
+    }
+
+    [[nodiscard]] static consteval std::size_t scratchDepth() noexcept { return TypeOf<T>::scratchDepth(); }
+
+    /// Its node and its elements'.
+    [[nodiscard]] static consteval uint64_t valueBytes() noexcept
+    {
+        return detail::NodeBytes + (uint64_t { N } * TypeOf<T>::valueBytes());
+    }
+
+    [[nodiscard]] static bool isValid(std::array<T, N> const& value) noexcept
+    {
+        return std::ranges::all_of(value, [](T const& element) { return TypeOf<T>::isValid(element); });
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> lower(detail::Lowering& lowering,
+                                                                 std::array<T, N> const& value,
+                                                                 detail::FlatWriter& out)
+    {
+        for (auto const& element: value)
+            if (auto lowered = TypeOf<T>::lower(lowering, element, out); !lowered)
+                return lowered;
+        return {};
+    }
+
+    [[nodiscard]] static std::expected<void, detail::Trap> store(detail::Lowering& lowering,
+                                                                 std::array<T, N> const& value,
+                                                                 std::span<std::byte> at)
+    {
+        constexpr auto Element = TypeOf<T>::shape();
+        for (auto const index: std::views::iota(std::size_t { 0 }, N))
+            if (auto stored =
+                    TypeOf<T>::store(lowering, value[index], at.subspan(index * Element.size, Element.size));
+                !stored)
+                return stored;
+        return {};
+    }
+
+    [[nodiscard]] static std::expected<std::array<T, N>, detail::Trap> lift(detail::Lifting& lifting,
+                                                                            detail::FlatReader& in)
+    {
+        return liftElements([&](std::size_t) { return TypeOf<T>::lift(lifting, in); });
+    }
+
+    [[nodiscard]] static std::expected<std::array<T, N>, detail::Trap> load(detail::Lifting& lifting,
+                                                                            std::span<std::byte const> at)
+    {
+        constexpr auto Element = TypeOf<T>::shape();
+        return liftElements([&](std::size_t index) {
+            return TypeOf<T>::load(lifting, at.subspan(index * Element.size, Element.size));
+        });
+    }
+
+    static void write(canonical::ValueBuilder& builder, std::array<T, N> const& value)
+    {
+        builder.begin(static_cast<uint32_t>(N));
+        for (auto const& element: value)
+            TypeOf<T>::write(builder, element);
+        builder.end();
+    }
+
+    [[nodiscard]] static std::optional<std::array<T, N>> read(canonical::ValueView view)
+    {
+        if (view.kind() != types::ValueKind::FixedList || view.childCount() != N)
+            return std::nullopt;
+        auto elements = std::array<std::optional<T>, N> {};
+        auto at = elements.begin();
+        for (auto const element: view.children())
+        {
+            *at = TypeOf<T>::read(element);
+            if (!*at)
+                return std::nullopt;
+            ++at;
+        }
+        return unwrapped(elements);
+    }
+
+    template <typename Match>
+    [[nodiscard]] static bool matches(Match const& arena, types::TypeId type)
+    {
+        return detail::compoundMatches<T>(arena, type, types::ValueKind::FixedList)
+               && arena[type].length == N;
+    }
+
+  private:
+    /// The elements @p liftOne lifts, by index in order; stops at the first trap.
+    template <typename LiftOne>
+    [[nodiscard]] static std::expected<std::array<T, N>, detail::Trap> liftElements(LiftOne const& liftOne)
+    {
+        auto elements = std::array<std::optional<T>, N> {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, N))
+        {
+            auto element = liftOne(index);
+            if (!element)
+                return std::unexpected { std::move(element.error()) };
+            elements[index].emplace(std::move(*element));
+        }
+        return unwrapped(elements);
+    }
+
+    /// @p elements, every one of them held, moved out of their optionals.
+    [[nodiscard]] static std::array<T, N> unwrapped(std::array<std::optional<T>, N>& elements)
+    {
+        return [&]<std::size_t... Index>(std::index_sequence<Index...>) {
+            return std::array<T, N> { std::move(*elements[Index])... };
+        }(std::make_index_sequence<N> {});
+    }
+};
+
 /// `result<T, E>`; Unit for a case without payload.
 template <typename T, typename E>
 struct TypeOf<std::expected<T, E>>
@@ -3275,7 +3440,7 @@ class TypedFunction<Result(Params...)>
         // What the host holds of each own's resource before the call: after it, as many of the owns passed as
         // the store took (before - after) are consumed, as typed::drop() does, so passing one of two owns of
         // one resource consumes that one and leaves the other.
-        [[maybe_unused]] auto taken = std::map<std::pair<uint32_t, uint32_t>, uint32_t> {};
+        [[maybe_unused]] auto taken = std::map<std::pair<uint32_t, uint64_t>, uint32_t> {};
         [&]<std::size_t... Index>(std::index_sequence<Index...>) {
             [[maybe_unused]] auto const countBefore = [&](auto const& own) {
                 auto const& value = detail::HandleAccess::value(own);

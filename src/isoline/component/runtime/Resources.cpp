@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <limits>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -160,14 +161,14 @@ void ResourceStore::destroyHostResources() noexcept
             // second teardown finds nothing.
             entry = FreeSlot {};
             if (host->destructor)
-                host->destructor->destroy(rep);
+                host->destructor->destroy(hostRepresentation(rep));
         });
     }
     auto orphans = std::exchange(_orphans, {});
     for (auto const& orphan: orphans)
         if (auto const* const host = std::get_if<HostImplementor>(&_types[orphan.type]);
             host && host->destructor)
-            host->destructor->destroy(orphan.rep);
+            host->destructor->destroy(hostRepresentation(orphan.rep));
 }
 
 void ResourceStore::adoptOrphans(std::span<ResourceValue const> owns)
@@ -283,9 +284,16 @@ std::expected<uint32_t, Trap> ResourceOperations::lowerBorrow(types::ResourceTyp
     if (!expected)
         return std::unexpected { expected.error() };
     // Into the instance that implements the resource, a borrow is its representation: no handle.
+    // definitions.py's flatten_borrow gives it the rep's own core type there; the validator, as
+    // wasmparser 0.262's push_wasm_types does, flattens every borrow to i32, so a `(rep i64)`
+    // representation past 32 bits traps rather than reaching the core function truncated.
     if (auto const* guest = std::get_if<GuestImplementor>(&_resources->types()[*expected]);
         guest != nullptr && guest->componentInstance == _instance)
-        return value.rep;
+    {
+        if (value.rep > std::numeric_limits<uint32_t>::max())
+            return std::unexpected { trapOf(TrapCode::RepresentationTooWide, value.rep) };
+        return static_cast<uint32_t>(value.rep);
+    }
     auto const index = table().add(ResourceHandle {
         .type = *expected, .rep = value.rep, .ownership = Ownership::Borrow, .borrowScope = *taskId });
     if (index)

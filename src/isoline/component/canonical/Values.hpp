@@ -561,8 +561,8 @@ enum class Ownership : uint8_t
 /// A handle value: a resource of a runtime resource type, by its representation.
 struct ResourceValue
 {
-    ResourceTypeIndex type {};            ///< The resource's runtime type.
-    uint32_t rep = 0;                     ///< Its representation.
+    ResourceTypeIndex type {}; ///< The resource's runtime type.
+    uint64_t rep = 0;          ///< Its representation: an i32's or, for `(rep i64)`, an i64's bits.
     Ownership ownership = Ownership::Own; ///< Whether the value owns it.
 
     /// Two handle values are equal when every member is.
@@ -684,18 +684,22 @@ inline constexpr auto CaseForms = std::to_array<CaseFormRow>({
 ///
 /// What payload holds, by ValueShape: a scalar's bits at its width, zero-extended (a float's bit
 /// pattern); a string's or a list's ValueRange index; a record's or a tuple's field count; a case
-/// index; a flags bitmask; a map's entry count; a handle's ResourceTypeIndex in the high and its
-/// representation in the low 32 bits.
+/// index; a flags bitmask; a map's entry count; a handle's representation, 64 bits wide for a
+/// `(rep i64)` resource. aux holds a handle's ResourceTypeIndex, and is 0 for every other shape.
 struct ValueNode
 {
     types::TypeId type {};                          ///< Its type, in its Values' arena.
     types::ValueKind kind = types::ValueKind::Bool; ///< Its type's kind.
     uint64_t payload = 0;                           ///< What its shape holds (see above).
     uint32_t subtreeSize = 1;                       ///< It and its descendants.
+    uint32_t aux = 0;                               ///< A handle's ResourceTypeIndex; else 0.
 
     /// Two nodes are equal when every member is.
     bool operator==(ValueNode const&) const = default;
 };
+
+// aux takes the padding after subtreeSize: a node stays three words, as many as a Values holds of them.
+static_assert(sizeof(ValueNode) == 24, "ValueNode must stay 24 bytes");
 
 /// Where a list keeps its elements.
 enum class ElementStorage : uint8_t

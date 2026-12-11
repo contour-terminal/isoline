@@ -70,6 +70,7 @@ component/canonical/LiftLower.cpp | childOf | 1 | a throwing interface
 component/canonical/LiftLower.cpp | liftedScalar | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/LiftLower.cpp | Lifter::onSource | 1 | a throwing interface
 component/canonical/LiftLower.cpp | Lifter::enter | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+component/canonical/LiftLower.cpp | Lifter::enterList | 1 | a throwing interface
 component/canonical/LiftLower.cpp | Lowerer::lower | 1 | a throwing interface
 component/canonical/LiftLower.cpp | Lowerer::onSink | 1 | a throwing interface
 component/canonical/LiftLower.cpp | Lowerer::enter | 10 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -115,7 +116,7 @@ component/runtime/Calls.cpp | fromCallError | 1 | a throwing interface
 component/runtime/ComponentPlan.cpp | PlanBuilder::plan | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/ComponentPlan.cpp | buildPlans | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/ComponentStore.cpp | ComponentStore::bind | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-component/runtime/ComponentStore.cpp | ComponentStore::resolve | 1 | a throwing interface
+component/runtime/ComponentStore.cpp | ComponentStore::resolve | 2 | a throwing interface
 component/runtime/ComponentStore.cpp | ComponentStore::run | 9 | a throwing interface
 component/runtime/ComponentStore.cpp | ComponentStore::callGuestDestructor | 1 | a throwing interface
 component/runtime/HandleTable.cpp | HandleTable::add | 1 | allocates (std::bad_alloc reaches the P17 boundary)

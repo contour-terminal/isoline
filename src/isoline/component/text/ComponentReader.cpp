@@ -429,6 +429,7 @@ namespace
     template <typename Visit>
     void forEachIndex(binary::ResourceTypeDefinition& type, Visit const& visit)
     {
+        forEachIndex(type.rep, visit);
         if (type.destructor)
             visit(*type.destructor);
     }
@@ -1858,12 +1859,13 @@ namespace
             auto const repType = required(inner);
             if (!repType)
                 return std::unexpected { repType.error() };
-            auto const kind = coreValueKind(*repType);
-            if (!kind)
-                return std::unexpected { kind.error() };
+            // Any core value type, as wasmparser reads a ValType; the validator narrows it.
+            auto const representation = coreValueType(owner, *repType);
+            if (!representation)
+                return std::unexpected { representation.error() };
             if (auto const end = expectEnd(inner); !end)
                 return std::unexpected { end.error() };
-            resource.rep = *kind;
+            resource.rep = *representation;
             if (isListOf(body.peek(), "dtor"))
             {
                 auto dtor = bodyOf(body.take());
