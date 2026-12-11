@@ -364,6 +364,7 @@ execution/CompiledModuleCode.cpp | sealRequestOf | 3 | a throwing interface
 execution/PlatformCodeMemory.cpp | SystemCodeMemory::SystemCodeMemory | 1 | a throwing interface
 execution/PlatformCodeMemory.cpp | makeSystemCodeMemoryOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/PlatformCodeMemory.cpp | PlatformCodeMemory::seal | 3 | a throwing interface
+fiber/FiberStackAllocator.cpp | SystemFiberStackAllocator::allocate | 1 | a throwing interface
 interpreter/Code.cpp | publishedHeaderOperations | 1 | a throwing interface
 interpreter/Code.cpp | publishedHeaderWord | 1 | a throwing interface
 interpreter/Code.cpp | operationOfHeader | 1 | a throwing interface

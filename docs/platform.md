@@ -464,6 +464,141 @@ marked throughout.
   qemu step runs its GCS cases in Fedora 44's container, whose GCC 16 `libgcc_s` is GCS-aware, and an
   embedder that enables GCS runs against such a `libgcc_s`.
 
+## Fibers
+
+`isoline::fiber` (`src/isoline/fiber/`, P12 D3 to D5 and D7 of
+[the design](design/p12-component-model-async.md)) runs code on stacks of its own: a `Fiber` runs its entry on
+its first `resume()`, `suspend()`s back to whoever resumed it, and finishes when its entry returns.
+
+**Backends.** One `IFiberBackend` seam, a backend per row of `FiberBackendTable` (`FiberBackend.hpp`). The
+configure picks the default by `cmake/IsolineFiberBackend.cmake`'s rows, from the compiler's target
+architecture, operating system and front end, and writes it into `FiberBackendChoice.hpp` as
+`hostFiberBackend()`, with `compiledFiberBackends()` (the host's first, `None` always among them).
+`Fiber::create()` takes the host's by default, or an injected one (`backendOf()`); `fiber-backend-selftest`
+drives the decision row by row.
+
+| Backend | Where it is the default | What it keeps |
+|---|---|---|
+| `Switch` | Linux, macOS, FreeBSD on x86-64 and arm64 | System V: rbx, rbp, r12 to r15, rsp; AAPCS64: x19 to x30, d8 to d15, sp; the CET shadow stack or the GCS |
+| `WindowsFiber` | Windows on x86-64 and arm64 (Task 2 of P12) | the OS's `CreateFiberEx`/`SwitchToFiber`: the TIB's stack bounds, the SEH chain, CET |
+| `UContext` | any other target (Task 2 of P12) | `makecontext`/`swapcontext`: a signal-mask system call per switch |
+| `None` | until Task 2, every target the rows above do not name | nothing: `Fiber::create()` refuses with `FiberError::Unsupported` |
+
+A row that hands the `Switch` assembly to a Windows target is refused at configure: it keeps no TIB, SEH chain
+or stack bounds. **No FP control state is switched** (MXCSR, the x87 control word, FPCR): the FP environment is
+the thread's, which the host entry pins, and saving the whole MXCSR would roll back the sticky flags another
+fiber raised. `Fiber.leavesFpControlStateAlone` holds the switch to that.
+
+**Stacks.** A fiber stack (`FiberStack.hpp`) is one reservation through the injected
+`platform::IVirtualMemory`: `FiberGuardBytes` (64 KiB) of guard region below, inaccessible, and the usable
+stack above, rounded up to the page size and made `ReadWrite`, which the OS commits as it is touched; the
+whole rounded up to the allocation granularity. 64 KiB is more than the largest host frame (lift and lower's
+~10 KiB scratch frame), so no frame steps over the guard and a host-frame overflow faults on it, on the
+alternate signal stack (`Fiber.overflowFaultsOnTheGuardPage`). A refused reservation is
+`FiberError::OutOfAddressSpace`, a refused commit `CommitRefused` (the reservation released), and the tests
+inject both through `RecordingVirtualMemory`. `StackPlacement::System` marks a stack the OS places
+(`WindowsFiber`), of which only the size is known.
+
+**Shadow stacks.** Where the process runs on one (`IShadowStackStatus::enforcement()`), each fiber stack gets
+its own from the injected `IShadowStackAllocator`: on Linux `map_shadow_stack(2)` with
+`SHADOW_STACK_SET_TOKEN`, which puts a restore token (x86-64) or a cap token (arm64) in its top 8 bytes. It is
+**as large as the usable stack**, page-rounded, as the kernel sizes a thread's: every frame pushes at least the
+8 bytes of its return address on it, and a signal frame lands on it too. A refused map is
+`ShadowStackUnavailable`.
+
+- **x86-64 (CET).** The switch saves the callee-saved registers on the stack it leaves and its stack pointer,
+  then reads the shadow-stack pointer with `rdsspq`, a NOP that leaves 0 without a shadow stack, which skips
+  the rest. With one, `rstorssp` consumes the restore token 8 bytes below the target's saved SSP (a fresh
+  stack's SSP is its top), and `saveprevssp` leaves a restore token below the SSP it left, which it saves for
+  the switch back. A suspended execution's shadow stack ends in the return address of its call into the
+  switch, which the switch's `ret` consumes.
+- **arm64 (GCS).** `chkfeat x16` clears bit 0 of x16 where GCS is enabled, and is a NOP elsewhere. With GCS,
+  `gcsss1` takes the target's cap token (a fresh stack's is at its top − 8) and marks it in progress, and
+  `gcsss2` leaves a valid cap token on the stack it left and returns its address, which it saves. The link
+  register is saved raw and the switch returns with a plain `ret`; the switch routines begin with `bti c`, as
+  the backend seam reaches them through `blr`. x18 is never touched.
+- **First entry without a `ret`.** A fresh fiber's shadow stack holds no return address, so it is never
+  entered by a `ret`: `isolineFiberStart` switches to it and reaches the start routine, `isolineFiberEntry`,
+  by an indirect jump (`jmp *%rax`) or `br x16`, which `endbr64` or `bti c` admits; the start routine calls
+  `isolineFiberMain`, which pushes the first return address, and never returns. Its return address is
+  undefined in its unwind information, so an unwinder stops at the fiber's bottom.
+- **The ELF objects** carry the GNU property note: x86-64 IBT and SHSTK, arm64 BTI, PAC and GCS.
+
+`Fiber.switchesShadowStacks` and `Fiber.pooledStackReusedUnderShadowStacks` (`[shadow-stack]`) run under the
+`clang-cet` preset and CI's Linux arm64 GCS step.
+
+**The pool.** `PooledFiberStackAllocator` keeps released stacks for reuse in front of another allocator
+(`FiberPoolConfig`: capacity 16, resident limit 4). An allocation takes the most recently released stack of
+exactly the size asked for (its usable size rounded to the page size), otherwise goes upstream; a release past
+the capacity goes upstream. A stack pooled beyond the resident limit is decommitted first (`protect(None)` then
+`protect(ReadWrite)`): a stack's committed pages are its high-water mark. **A reused stack gets a fresh shadow
+stack** (`FiberStack::renewShadowStack()`: the old one unmapped, a new one mapped), since its last fiber's
+first entry consumed the old token; a refused renewal hands the stack upstream and returns the error. Pooled
+stacks are never zeroed: no guest sees them.
+
+**Sanitizer hooks** (`FiberSanitizer.hpp`, one file per `ISOLINE_SANITIZE`). AddressSanitizer: the resumer
+announces the fiber's stack with `__sanitizer_start_switch_fiber` before switching in and restores its fake
+stack with `__sanitizer_finish_switch_fiber` after; the fiber records its resumer's stack on every arrival and
+announces it before switching out, passing no fake-stack slot on its final switch, which frees its fake stack. A
+fiber's final switch is its own (`Fiber::switchOutForGood()`), never a return into the backend, so that no frame
+runs after the hooks were told it left. ThreadSanitizer's hooks are not instrumented themselves, so that none
+records its return on the other context's call stack.
+ThreadSanitizer: `__tsan_create_fiber` with the fiber, `__tsan_get_current_fiber` and `__tsan_switch_to_fiber`
+before a resume, `__tsan_switch_to_fiber` back to the resumer before a suspend, `__tsan_destroy_fiber` when the
+fiber goes. `Fiber.exceptionsStayInsideTheFiber` proves the ASan hooks, and `Fiber.resumesOnAnotherThread` the
+TSan ones across threads.
+
+**Nothing thread-affine across a switch (D7).** A fiber may resume on another OS thread, and the compiler may
+cache a thread-local address across any call. So the library has no `thread_local`, and the switch sites are a
+few functions marked `ISOLINE_FIBER_SWITCH_SITE` (never inlined): `Fiber::switchIntoFiber()`,
+`Fiber::switchOutOfFiber()`, `Fiber::switchOutForGood()`, and the Switch backend's `switchIn()`, `switchOut()` and `isolineFiberMain`. No
+`errno` is read after their switch and no `JitWriteScope` is alive in them. A call of `suspend()` or `resume()` is a
+switch too: code that suspends or resumes a fiber is a listed site of its own, under the same rules. `scripts/check-thread-local.py`
+(the lint `check-thread-local`) enforces all of it. The hazard is real: `std::this_thread::get_id()` is glibc's
+`pthread_self()`, declared `const`, and the first `-O2` build of `Fiber.resumesOnAnotherThread` reused the id it
+read before a `suspend()` after it, on another thread; the test now reads it through a volatile function pointer.
+
+**Cost.** `isoline-benchmark-fiber-switch` (`benchmarks/FiberSwitch.cpp`) times round trips on the host backend
+(10 M per run after 100 k of warm-up; `--iterations` changes it) and prints the median of five runs per row, as
+`fiber-switch <backend> <row> <shadow stack> <ns>`. The `fiber` row is `Fiber::resume()` into a fiber that
+`suspend()`s right back, with its checked preconditions and the build's sanitizer hooks: what a caller pays. The
+`raw` row is the Switch backend's assembly alone, two `isolineFiberSwitch` calls ping-ponging between two stacks
+(`SwitchFiberAbi.hpp`): the floor under the fiber row. `--row fiber|raw` runs one row alone, for a counter tool.
+The shadow stack is the process's, so one binary gives both columns: glibc puts a CET build on the shadow stack
+with `GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK`.
+
+Recipe: `cmake --preset clang-release -DISOLINE_BENCHMARKS=ON`, `cmake --build out/clang-release --target
+isoline-benchmark-fiber-switch` (clang 22, -O3, `-fcf-protection=full`, no sanitizer), then
+`taskset -c 2 out/clang-release/benchmarks/isoline-benchmark-fiber-switch`, with and without the tunable, seven
+times each once the 1-minute load average is at most 12 with nothing else pinned to the core. Machine: i9-14900HX (Raptor Lake, CPU 2 a
+P-core), Linux 7.2. The machine never got quiet (load 18 to 34 throughout, other builds sharing the cores), so
+these are **loaded** figures, lower clocks included; the counters below are the steadier comparison.
+
+| Row | Shadow stack | Before (65128797) | After | Cycles per round trip, before / after |
+|---|---|---|---|---|
+| `fiber` | none | 74 (62 to 79) | 30 (29 to 31) | 261¹ / 106 |
+| `raw` | none | 24 (21 to 25) | 24 (22 to 26) | 83 / 83 |
+| `fiber` | CET | 134 (125 to 143) | 103 | 490¹ / 347 |
+| `raw` | CET | 88 (78 to 92) | 90 | 322 / 322 |
+
+¹ Derived: the before binary had no `--row`, so the two rows were counted together and the raw row's count
+taken off (a fiber-only count of the original code, before the raw row existed, read 218).
+The after column is not the full recipe: six runs of the `fiber` row and single runs of the others, under the
+same load, before the machine went to quiet mode; Task 10 re-measures on a quiet machine.
+
+The switch returns into the other stack's call chain, so every `ret` above it mispredicts once per switch: the
+counters (`BR_MISP_RETIRED.RET`) read 6 per fiber round trip before, 2 after, as for the raw row. Before, a
+switch sat four calls deep (`Fiber::resume`, the switch site, the backend's switcher, the assembly) with the
+no-sanitizer hooks out-of-line calls around it; now `resume()` and `suspend()` are inline, the hooks compile to
+nothing without a sanitizer (`FiberSanitizerChoice.hpp`), and the switch site and the switcher tail-call the
+assembly, so the caller's call into the switch site is the only return above the switch. What is left over the
+raw row, some 20 cycles, is the checked preconditions (`runsTheCaller()` included: removing it changed no cycle
+count), the virtual switcher's indirect jump and the `std::function` around the fiber's loop. Two mispredicted
+returns per round trip are the floor of a switch that returns with `ret`; jumping instead would need a landing
+pad at every return site under IBT and BTI. The shadow stack's `rstorssp` and `saveprevssp` cost some 120 cycles
+per switch, in the assembly alone. The 9950X3D and M1 figures, against D20's 20 ns bar, are Task 10's; at this
+i9's unloaded 5+ GHz, 106 cycles are about 20 ns.
+
 ## P6 obligations (what P6 must produce against P7's seams)
 
 Each item names the P7 seam, the task that defines it, and the test P6 must pass. Published here, verbatim from the P7 plan.
