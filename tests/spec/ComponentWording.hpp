@@ -80,6 +80,11 @@ inline constexpr auto ComponentWording = std::to_array<WordingRow>({
     { .stage = Stage::Execute,
       .pattern = "^handle index [0-9]+ is a borrow where an own is expected$",
       .wording = "cannot lift own resource from a borrow" },
+    // canonical::TrapCode::Deadlock: the reference suite's async/deadlock.wast asserts Wasmtime's Display of
+    // the trap (wasmtime/src/runtime/trap.rs), its text after "wasm trap: ".
+    { .stage = Stage::Execute,
+      .pattern = "^deadlock detected: event loop cannot make further progress$",
+      .wording = "wasm trap: deadlock detected: event loop cannot make further progress" },
     // A link failure: component/matching.rs, which names an expected function `function` and every
     // other sort by its own name, and component/linker.rs for a missing definition.
     { .stage = Stage::Link,
