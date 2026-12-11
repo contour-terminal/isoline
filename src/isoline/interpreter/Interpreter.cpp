@@ -311,6 +311,23 @@ namespace
         InOwnSlots, ///< To its own first slot: the invocation's own function's, and its tail callees'.
     };
 
+    /// Where an invocation's newest frame stands while the invocation is away from its code
+    /// (Invocation::forEachFrameSite()): what an exception sweep reads it at.
+    enum class NewestFrameAt : uint8_t
+    {
+        Running, ///< It never went away: no sweep reaches it (it has no frame yet, or it runs).
+        Site,    ///< At the site at the offset: a throw allocating its exception, or a host function's call.
+        CallBefore, ///< At the call whose operation ends at the offset: where a host function's tail call
+                    ///< left it.
+    };
+
+    /// Where the newest frame stood when its invocation last went away from its code, and its code offset.
+    struct NewestFrameSite
+    {
+        NewestFrameAt at = NewestFrameAt::Running; ///< How the offset names its site.
+        std::size_t offset = 0;                    ///< The code offset, of the newest frame's function.
+    };
+
     /// The function a call resolved to: a host function, or a module function with its code.
     struct Callee
     {
@@ -572,10 +589,13 @@ class Invocation final: public runtime::IExceptionRoots
     /// @param roots Receives the one range of references, and the count of the rest.
     void appendExceptionRoots(runtime::ExceptionRoots& roots) const override
     {
-        // A sweep runs only under no host function, so only within a throw of the innermost frame: the
-        // invocation's registration outlives its frames, but no sweep reaches it without one.
-        Require(!_storage->frames.empty());
-        Require(_throwOffset.has_value());
+        // A sweep runs only within a throw or under a host function that holds no exception (the component
+        // runtime's own, HostOrigin::Component), on this stack or another: the invocation is away from its
+        // code then, at its newest frame's site, or has no frame left (a host function's tail call of its
+        // last).
+        if (_storage->frames.empty())
+            return;
+        Require(_newestSite.at != NewestFrameAt::Running);
         auto count = std::size_t { 0 };
         forEachFrameSite([&](Frame const& frame, SiteRecord const& site) {
             count += localCountOf(frame) + operandCountOf(*frame.function, site);
@@ -606,9 +626,8 @@ class Invocation final: public runtime::IExceptionRoots
         // Committed first: a full arena sweeps, which polls through the store; its roots read this frame at
         // the throw's site.
         _context.gate.commit(state.stepsLeft);
-        _throwOffset = offset;
+        _newestSite = NewestFrameSite { .at = NewestFrameAt::Site, .offset = offset };
         auto const exception = store.addException(address, std::move(payload));
-        _throwOffset.reset();
         state.stepsLeft = _context.gate.reload();
         if (!exception)
             return leaveTrapped(_context, state.stepsLeft, exception.error());
@@ -699,6 +718,10 @@ class Invocation final: public runtime::IExceptionRoots
                                                               Slot* arguments) noexcept
     {
         auto const& caller = _storage->frames.back();
+        // A sweep the host function runs, or one on another stack while it is suspended there, reads the
+        // caller at the call's site.
+        _newestSite = NewestFrameSite { .at = NewestFrameAt::Site,
+                                        .offset = static_cast<std::size_t>(state.pc - _context.code) };
         if (auto const called = callHost(state.stepsLeft, host, caller.instanceAddress, arguments, arguments);
             !called)
         {
@@ -1045,7 +1068,13 @@ class Invocation final: public runtime::IExceptionRoots
             return leaveTrapped(_context, state.stepsLeft, polled.error());
         if (callee.host != nullptr)
         {
-            // A host callee is called by the instance whose frame it replaces.
+            // A host callee is called by the instance whose frame it replaces; a sweep meanwhile reads the
+            // frame left newest at the call the ending frame was to return after.
+            if (!_storage->frames.empty())
+                _newestSite =
+                    NewestFrameSite { .at = NewestFrameAt::CallBefore,
+                                      .offset = static_cast<std::size_t>(
+                                          ending.returnPc - _storage->frames.back().function->code.data()) };
             if (auto const called = callHost(
                     state.stepsLeft, *callee.host, ending.instanceAddress, arguments, ending.results);
                 !called)
@@ -1206,8 +1235,9 @@ class Invocation final: public runtime::IExceptionRoots
 
     // --- Exception roots ---
 
-    /// Calls @p visit with every frame, the oldest first, and the site it is at: the newest at the throw
-    /// being allocated, every other at the call its callee returns after.
+    /// Calls @p visit with every frame, the oldest first, and the site it is at: the newest where the
+    /// invocation went away from its code (_newestSite: the throw being allocated, or the host function's
+    /// call), every other at the call its callee returns after.
     template <typename Visit>
     void forEachFrameSite(Visit const& visit) const
     {
@@ -1216,7 +1246,9 @@ class Invocation final: public runtime::IExceptionRoots
             auto const& frame = _storage->frames.at(index);
             auto const& function = *frame.function;
             if (index + 1 == _storage->frames.size())
-                visit(frame, siteAt(function, *_throwOffset));
+                visit(frame,
+                      _newestSite.at == NewestFrameAt::CallBefore ? siteBefore(function, _newestSite.offset)
+                                                                  : siteAt(function, _newestSite.offset));
             else
                 visit(frame,
                       siteBefore(function,
@@ -1356,8 +1388,9 @@ class Invocation final: public runtime::IExceptionRoots
     /// The body set every frame of the invocation runs (bodySetOf()), selected once, at its entry: a resolved
     /// callee (calleeAt()) reads it, not the store's observer, on every call.
     BodySet _bodySet;
-    /// While a throw allocates its exception: the code offset of the throw, the newest frame's site.
-    std::optional<std::size_t> _throwOffset;
+    /// Where the newest frame stood when the invocation last went away from its code: set on every throw and
+    /// host call, and never cleared, since a sweep reads it only while the invocation is away.
+    NewestFrameSite _newestSite {};
     runtime::ExceptionRootsRegistration _rootsRegistration; ///< Last, so that it ends first.
 };
 
@@ -1452,7 +1485,8 @@ std::expected<void, Abrupt> Interpreter::invoke(Store& store,
                                                 std::span<Value> const& results)
 {
     // Float results are the spec's only in the default floating-point environment, which the
-    // invocation's scope establishes (runtime::FloatEnvironmentScope), as the scope reads it.
+    // invocation's scope, or on a fiber the switch onto it, establishes (runtime::FloatEnvironmentScope), as
+    // the scope reads it.
     assert(runtime::hostRoundingMode(runtime::libraryRoundingMode(), runtime::readFloatControl())
            == FE_TONEAREST);
     // The invocation's scope, its nesting limit and its step budget, is the entry's to open.

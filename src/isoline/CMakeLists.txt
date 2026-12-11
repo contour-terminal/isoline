@@ -524,6 +524,7 @@ target_sources(isoline_core
         runtime/FloatEnvironment.cpp
         runtime/Forwarders.cpp
         runtime/HostCall.cpp
+        runtime/ExecutionContext.cpp
         runtime/HostFunction.cpp
         runtime/Instantiate.cpp
         runtime/LinearMemory.cpp
@@ -593,6 +594,7 @@ target_sources(isoline_core
             runtime/AtomicTrapOrder.hpp
             runtime/ConstantExpression.hpp
             runtime/CountingArena.hpp
+            runtime/ExecutionContext.hpp
             runtime/FloatEnvironment.hpp
             runtime/Forwarders.hpp
             runtime/HostCall.hpp
@@ -949,6 +951,7 @@ if(ISOLINE_TESTING)
         "Engine"
         "EnumRows"
         "Exceptions|interpreter"
+        "ExecutionContext"
         "Externs"
         "FaultClassification"
         "FaultCodes"

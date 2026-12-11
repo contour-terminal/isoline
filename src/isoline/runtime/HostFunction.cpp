@@ -168,15 +168,17 @@ InvocationResult invokeChecked(Store& store,
                                   .refusedGrowth = {} };
     // A call made at the depth a SharedInvocationScope holds a record at records into that record.
     auto const isHeldDirectly = store.heldInvocationDepth() == store.invocationDepth();
+    // The invocation holds the store's context, loaded once: what the refusal scope and the record read,
+    // since no call below makes another current (checked at its end).
     auto const invocation = InvocationScope { store };
     auto scope = std::optional<RefusalScope> {};
     if (!isHeldDirectly)
-        scope.emplace(store);
+        scope.emplace(invocation.context());
     // Initializers run in order, so the record is read after the invocation, while the scope holds it.
     auto const enter = [&](std::span<Value const> entryArgs) {
         return InvocationResult { .entry = Entry::Entered,
                                   .outcome = executor.invoke(store, function, entryArgs, results),
-                                  .refusedGrowth = store.growthRecord() };
+                                  .refusedGrowth = invocation.context().growthRecord() };
     };
     // A host's null enters as its hierarchy's bottom, as every engine stores it: here, the one checked entry
     // into a guest or a host function, for every engine. Only a function with a reference parameter can be

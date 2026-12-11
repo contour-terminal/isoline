@@ -33,7 +33,7 @@ std::expected<void, Abrupt> callHostFunction(Store& store,
         store.markEscaped(arg);
     std::ranges::transform(type.results, results.begin(), defaultValue);
     auto const done = [&] {
-        auto const scope = HostCallScope { store };
+        auto const scope = HostCallScope { store, function.host->origin() };
         auto context = HostContext { store, executor, caller };
         return checkHostOutcome(store, type, function.host->call(context, args, results), results);
     }();

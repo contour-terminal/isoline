@@ -21,6 +21,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Forwarders.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -547,7 +548,9 @@ class Store
     Store(Store&&) = delete;
     Store& operator=(Store const&) = delete;
     Store& operator=(Store&&) = delete;
-    /// Precondition (checked): no invocation is held (SharedInvocationScope, abandonHeldInvocations()).
+    /// Preconditions (checked): it runs on the thread's own context; no invocation is held there
+    /// (SharedInvocationScope, abandonHeldInvocations()); and none is in progress or held on any other
+    /// context (a fiber suspended in one).
     ~Store();
 
     /// Interns a function type: the TypeId of the type equal to it, added if there is none. A type
@@ -688,13 +691,14 @@ class Store
 
     /// Allocates an exception, as throw does, or as a host function may to throw one.
     ///
-    /// When the arena is full (either cap below) and no host function is running
-    /// (hostCallsInProgress() is 0), it first sweeps: it marks every exception reachable from the
-    /// roots, through payloads, and reclaims the rest, whose addresses later allocations reuse, the
-    /// lowest first. The roots are the tables', globals' and element segments' references, the
-    /// registered IExceptionRoots (the executors' stacks), @p payload, and every escaped exception
-    /// (markEscaped()). An address the embedder keeps past the next allocation must be escaped. No
-    /// sweep runs under a host function, whose locals are no roots: there the caps hold as they are.
+    /// When the arena is full (either cap below), no embedder host function is running on any stack
+    /// (hostCallsInProgress() is 0) and no compiled invocation sits suspended on another stack, it first
+    /// sweeps: it marks every exception reachable from the roots, through payloads, and reclaims the rest,
+    /// whose addresses later allocations reuse, the lowest first. The roots are the tables', globals' and
+    /// element segments' references, the registered IExceptionRoots (the executors' stacks), @p payload, and
+    /// every escaped exception (markEscaped()). An address the embedder keeps past the next allocation must
+    /// be escaped. No sweep runs under a host function, whose locals are no roots: there the caps hold as
+    /// they are.
     ///
     /// A sweep polls at PollSite::Sweep before every SweepPollItems items it visits, each poll charging
     /// a step, so it is metered and interruptible like guest code. A poll that traps abandons the
@@ -822,22 +826,26 @@ class Store
                       void const* code,
                       void const* context) noexcept;
 
-    /// How many invocations are in progress (InvocationScope): the outermost and those nested in it.
+    /// How many invocations are in progress on the current stack (InvocationScope, executionContext()): the
+    /// outermost and those nested in it. Those of a suspended fiber are its own context's.
     /// @return Their count; 0 when none is.
-    [[nodiscard]] uint32_t invocationDepth() const noexcept { return _invocationDepth; }
+    [[nodiscard]] uint32_t invocationDepth() const noexcept { return _context->_invocationDepth; }
 
-    /// Whether one more invocation may begin (InvocationScope): fewer than
-    /// StoreLimits::maxNestedInvocations are in progress.
+    /// Whether one more invocation may begin on the current stack (InvocationScope): fewer than
+    /// StoreLimits::maxNestedInvocations are in progress on it, and fewer than its own nesting cap, if it has
+    /// one (ExecutionContext::nestingCap(): a fiber's, fitted to its host reserve).
     /// @return Nothing when it may; Trap{CallStackExhausted} when it may not.
     [[nodiscard]] std::expected<void, Trap> checkInvocationNesting() const noexcept
     {
-        if (_invocationDepth >= _limits.maxNestedInvocations)
+        if (!_context->admitsInvocation())
             return trap(TrapCode::CallStackExhausted);
         return {};
     }
 
-    /// How many host functions are running on the store (HostCallScope), nested ones included.
-    /// @return Their count; 0 when no host function is running.
+    /// How many embedder host functions are running on the store (HostCallScope, HostOrigin::Embedder), on
+    /// every stack, nested ones included, suspended fibers' too: the sum over every context the sweep gate
+    /// asks for (P12 reconciliation item 21). The component runtime's own host functions are not counted.
+    /// @return Their count; 0 when none is running.
     [[nodiscard]] uint32_t hostCallsInProgress() const noexcept;
 
     /// How many holders of exception roots are registered with the store (ExceptionRootsRegistration): one
@@ -915,19 +923,45 @@ class Store
     ///         Trap{StepLimitExceeded}, no step charged, when the budget cannot take the charge whole.
     [[nodiscard]] std::expected<void, Trap> poll(PollSite site, uint64_t bytes) noexcept;
 
-    /// Whether an invocation is held open across calls (SharedInvocationScope), at any depth.
+    /// Whether an invocation is held open across calls on the current stack (SharedInvocationScope), at any
+    /// depth.
     /// @return Whether one is.
-    [[nodiscard]] bool isInvocationHeld() const noexcept { return _heldDepth.has_value(); }
+    [[nodiscard]] bool isInvocationHeld() const noexcept { return _context->_heldDepth.has_value(); }
 
     /// The invocation depth (invocationDepth()) at which the innermost SharedInvocationScope holding a
     /// record was opened: the calls made at that depth record into its record.
     /// @return It; nullopt when none is held.
-    [[nodiscard]] std::optional<uint32_t> heldInvocationDepth() const noexcept { return _heldDepth; }
+    [[nodiscard]] std::optional<uint32_t> heldInvocationDepth() const noexcept
+    {
+        return _context->_heldDepth;
+    }
 
     /// Whether the step budget is held across calls: a SharedInvocationScope opened with no invocation
     /// in progress holds it, and the outermost calls made in it share it.
     /// @return Whether it is.
     [[nodiscard]] bool isStepBudgetHeld() const noexcept { return _stepsHeld == StepsHeld::Yes; }
+
+    /// Whether an outermost host entry's step budget is running: an invocation in progress on the thread's
+    /// context, or a held one (isStepBudgetHeld()). What an invocation on a fiber's context requires, since
+    /// it charges that budget (P12 D6).
+    /// @return Whether one is.
+    [[nodiscard]] bool isStepBudgetRunning() const noexcept
+    {
+        return _threadContext._invocationDepth > 0 || isStepBudgetHeld();
+    }
+
+    /// The context of the stack the store runs on now (P12 D6): the thread's own
+    /// (threadExecutionContext()), or a fiber's that an ExecutionContextSwitch made current.
+    /// @return It.
+    [[nodiscard]] ExecutionContext& executionContext() noexcept { return *_context; }
+
+    /// The context of the stack the store runs on now.
+    /// @return It.
+    [[nodiscard]] ExecutionContext const& executionContext() const noexcept { return *_context; }
+
+    /// The context of the thread's own stack, which the store starts on.
+    /// @return It.
+    [[nodiscard]] ExecutionContext& threadExecutionContext() noexcept { return _threadContext; }
 
     /// Lets go of every held invocation (SharedInvocationScope), whose scopes then end nothing: what an
     /// owner whose scopes may outlive the store (api::Store) does before the store is destroyed. Their
@@ -977,7 +1011,7 @@ class Store
     /// an empty record and restores the outer one when it ends. Defined inline: every checked invocation
     /// reports it (runtime::invokeChecked()).
     /// @return The record.
-    [[nodiscard]] GrowthRecord const& growthRecord() const noexcept { return _growthRecord; }
+    [[nodiscard]] GrowthRecord const& growthRecord() const noexcept { return _context->growthRecord(); }
 
     /// The function at @p address. Precondition (checked): the address exists. Defined inline: every call
     /// from the host and every direct call between guests looks its callee up here.
@@ -1143,6 +1177,7 @@ class Store
     friend class RefusalScope;
     friend class HostCallScope;
     friend class InvocationScope;
+    friend class ExecutionContextSwitch;
     friend class SharedInvocationScope;
     friend class ExceptionRootsRegistration;
     friend class PollGate;
@@ -1160,6 +1195,17 @@ class Store
     /// legal frame reaches it, and a frame keeps its registers across the test as it did across the two
     /// Requires, whose failure returns neither.
     [[noreturn]] void refuseFrame() const noexcept;
+
+    /// Makes @p next the current context. Private: ExecutionContextSwitch is the only way, so that no
+    /// switch onto a fiber's context runs without the switching thread's floating-point scope (P12 D7). A
+    /// switch is not a poll site and charges nothing (P12 D19). Preconditions (checked): no poll observer
+    /// runs; the budget is Settled (budgetState()), as it is in every host call, the only place a fiber
+    /// switches; @p next belongs to this store and is not current; and @p next is the thread's own context,
+    /// or has no invocation in progress, or an outermost host entry's budget is running
+    /// (isStepBudgetRunning()), which a fiber resumed inside a guest call charges.
+    /// @param next The context to run on; must outlive its time as the current one.
+    /// @return The context current before.
+    ExecutionContext& switchExecutionContext(ExecutionContext& next) noexcept;
 
     /// The steps the latest outermost invocation took so far: what PollGate::reload() counts down from.
     /// @return Its steps, at most StoreLimits::maxSteps.
@@ -1222,16 +1268,13 @@ class Store
     /// _interrupter's, raw: what every poll loads through, sparing the shared_ptr's indirection.
     Interrupter const* _interrupt;
     StoreLimits _limits;
-    GrowthRecord _growthRecord;         ///< The current refusal scope's first refused grow per kind.
-    uint64_t _exceptionValues = 0;      ///< The payload values of every exception held.
-    uint64_t _memoryBytes = 0;          ///< The bytes of every memory, charged against maxMemoryBytes.
-    uint64_t _memoryGeneration = 0;     ///< Every successful growth of a memory (memoryGeneration()).
-    uint64_t _tableElements = 0;        ///< The slots of every table, charged against maxTableElements.
-    uint64_t _typeUnits = 0;            ///< The type units of every interned type, charged against maxTypes.
-    uint32_t _hostCalls = 0;            ///< The host functions running, nested ones included.
-    uint32_t _invocationDepth = 0;      ///< The invocations in progress, nested ones included.
-    uint64_t _steps = 0;                ///< The steps the latest outermost invocation took.
-    std::optional<uint32_t> _heldDepth; ///< The depth of the innermost held record, if any.
+    uint64_t _exceptionValues = 0;  ///< The payload values of every exception held.
+    uint64_t _memoryBytes = 0;      ///< The bytes of every memory, charged against maxMemoryBytes.
+    uint64_t _memoryGeneration = 0; ///< Every successful growth of a memory (memoryGeneration()).
+    uint64_t _tableElements = 0;    ///< The slots of every table, charged against maxTableElements.
+    uint64_t _typeUnits = 0;        ///< The type units of every interned type, charged against maxTypes.
+    uint32_t _hostCalls = 0;        ///< The host functions running, nested ones included.
+    uint64_t _steps = 0;            ///< The steps the latest outermost invocation took.
     StepsHeld _stepsHeld = StepsHeld::No; ///< Whether the step budget is held across outermost calls.
     uint64_t _chargedStackValues = 0;     ///< The static costs of the frames in progress.
     /// Who holds the steps and stack values left, and whether the poll observer is running, which no entry
@@ -1256,6 +1299,15 @@ class Store
     std::vector<uint8_t> _exceptionMarks;    ///< A sweep's mark per slot, kept to reuse its capacity.
     std::vector<ExnAddr> _exceptionWorklist; ///< A sweep's mark stack, kept to reuse its capacity.
     StableVector<ModuleInstance> _moduleInstances;
+    /// The stacks other than the current one that compiled frames wait on: their exit frames are not in
+    /// ExecutionState, so no sweep may walk them until P5b's exit-frame recording lands (P12 D6).
+    uint32_t _compiledStacksAway = 0;
+    /// The contexts other than the current one with an invocation in progress or held on them
+    /// (ExecutionContext::hasInvocations()): fibers suspended in an invocation, which a store must not be
+    /// destroyed under.
+    uint32_t _contextsAway = 0;
+    ExecutionContext _threadContext; ///< The thread's own stack's, which belongs to this store.
+    ExecutionContext* _context;      ///< The current stack's; never null.
 
     /// Every interned type and its TypeId. An ordered map, not a hash table: types are the guest's
     /// to choose, and a lookup costs O(log n) comparisons whatever they are.
@@ -1272,13 +1324,18 @@ class RefusalScope
   public:
     /// Saves @p store's record and starts an empty one.
     /// @param store The store; must outlive the scope.
-    explicit RefusalScope(Store& store) noexcept:
-        _store { &store }, _outer { std::exchange(store._growthRecord, GrowthRecord {}) }
+    explicit RefusalScope(Store& store) noexcept: RefusalScope { store.executionContext() } {}
+
+    /// Saves @p context's record and starts an empty one: what a caller that holds the store's current
+    /// context already (InvocationScope::context()) opens, without loading it again.
+    /// @param context The store's current context; must outlive the scope.
+    explicit RefusalScope(ExecutionContext& context) noexcept:
+        _context { &context }, _outer { std::exchange(context._growthRecord, GrowthRecord {}) }
     {
     }
 
     /// Restores the record saved at construction.
-    ~RefusalScope() { _store->_growthRecord = _outer; }
+    ~RefusalScope() { _context->_growthRecord = _outer; }
 
     RefusalScope(RefusalScope const&) = delete;
     RefusalScope(RefusalScope&&) = delete;
@@ -1287,11 +1344,11 @@ class RefusalScope
 
     /// This scope's record: the first refused grow of each kind since it began, nested scopes' aside.
     /// @return The store's current record.
-    [[nodiscard]] GrowthRecord const& record() const noexcept { return _store->_growthRecord; }
+    [[nodiscard]] GrowthRecord const& record() const noexcept { return _context->_growthRecord; }
 
   private:
-    Store* _store;
-    GrowthRecord _outer; ///< The record of the scope this one is nested in.
+    ExecutionContext* _context; ///< The stack's context it records on: the one current when it began.
+    GrowthRecord _outer;        ///< The record of the scope this one is nested in.
 };
 
 /// Registers an IExceptionRoots with a store for as long as it lives, so that a sweep keeps what the
@@ -1340,9 +1397,11 @@ class ExceptionRootsRegistration
 /// Scopes one invocation of guest code on a store, for as long as it lives: what every entry into
 /// guest code opens, runtime::invokeChecked() and runtime::instantiate() (for its whole run, its start
 /// function nested in it). It counts the invocation (Store::invocationDepth()), and the outermost one
-/// starts a fresh step budget (StoreLimits::maxSteps) that the invocations nested in it share. It
-/// pins the floating-point environment to the IEEE defaults (FloatEnvironmentScope), nested ones
-/// too, since a host function may change the environment and then re-enter.
+/// starts a fresh step budget (StoreLimits::maxSteps) that the invocations nested in it share. On every
+/// context it pins the floating-point environment to the IEEE defaults (FloatEnvironmentScope), nested ones
+/// too, since a host function may change the environment and then re-enter: on a fiber's, the host code
+/// running there may have changed it since the switch onto the fiber pinned it (ExecutionContextSwitch),
+/// which gives each thread its own back when the fiber suspends or ends.
 class InvocationScope
 {
   public:
@@ -1357,8 +1416,14 @@ class InvocationScope
     ~InvocationScope()
     {
         Require(_store->_frameAdmission.budget == BudgetState::Settled);
-        --_store->_invocationDepth;
+        Require(_store->_context == _context);
+        --_context->_invocationDepth;
     }
+
+    /// The context the invocation counts on: the store's current one when it began, which it still is while
+    /// the scope lives (checked at its end). What a caller reads instead of the store's, which costs a load.
+    /// @return The context.
+    [[nodiscard]] ExecutionContext& context() const noexcept { return *_context; }
 
     InvocationScope(InvocationScope const&) = delete;
     InvocationScope(InvocationScope&&) = delete;
@@ -1366,8 +1431,16 @@ class InvocationScope
     InvocationScope& operator=(InvocationScope&&) = delete;
 
   private:
+    /// Counts one more invocation on the store's current context, starting the step budget where it is the
+    /// outermost on the thread's own stack: the constructor's work before the floating-point pin, for _store,
+    /// the member initialized before it. Preconditions as the constructor's.
+    /// @return The context it counted on.
+    [[nodiscard]] ExecutionContext& enter() noexcept;
+
     Store* _store;
-    FloatEnvironmentScope _floatEnvironment; ///< The IEEE defaults, for as long as the invocation runs.
+    ExecutionContext* _context; ///< The stack's context it counts on: the one current when it began.
+    /// The IEEE defaults, for as long as the invocation runs, on every context.
+    FloatEnvironmentScope _floatEnvironment;
 };
 
 /// Holds one invocation open on a store across several calls, for as long as it lives: what the
@@ -1391,18 +1464,21 @@ class SharedInvocationScope
     /// Inline, as every direct component call opens one (Task 23b).
     explicit SharedInvocationScope(Store& store) noexcept:
         _store { &store },
-        _role { store._heldDepth == store._invocationDepth ? Role::Joins : Role::Holds },
-        _depth { store._invocationDepth },
-        _outerDepth { store._heldDepth },
-        _outer { _role == Role::Holds ? std::exchange(store._growthRecord, GrowthRecord {})
+        _context { &store.executionContext() },
+        _role { _context->_heldDepth == _context->_invocationDepth ? Role::Joins : Role::Holds },
+        _depth { _context->_invocationDepth },
+        _outerDepth { _context->_heldDepth },
+        _outer { _role != Role::Joins ? std::exchange(_context->_growthRecord, GrowthRecord {})
                                       : GrowthRecord {} }
     {
         if (_role == Role::Joins)
             return;
-        store._heldDepth = _depth;
-        // Only a scope opened outside every call holds the budget; within one, the call's budget goes on.
-        if (_depth == 0)
+        _context->_heldDepth = _depth;
+        // Only a scope opened outside every call on the thread's own stack holds the budget; within one, and
+        // on a fiber's stack, the running budget goes on (P12 D6). Decided here, once, for its end too.
+        if (_depth == 0 && _context == &store._threadContext)
         {
+            _role = Role::HoldsBudget;
             store._steps = 0;
             store._stepsHeld = Store::StepsHeld::Yes;
         }
@@ -1414,10 +1490,11 @@ class SharedInvocationScope
     {
         if (_role == Role::Joins)
             return;
-        Require(_store->_invocationDepth == _depth && _store->_heldDepth == _depth);
-        _store->_growthRecord = _outer;
-        _store->_heldDepth = _outerDepth;
-        if (_depth == 0)
+        Require(_store->_context == _context);
+        Require(_context->_invocationDepth == _depth && _context->_heldDepth == _depth);
+        _context->_growthRecord = _outer;
+        _context->_heldDepth = _outerDepth;
+        if (_role == Role::HoldsBudget)
             _store->_stepsHeld = Store::StepsHeld::No;
     }
 
@@ -1441,27 +1518,42 @@ class SharedInvocationScope
     /// What the scope does to its store.
     enum class Role : uint8_t
     {
-        Joins, ///< It joined an invocation in progress or held, or was moved from: it ends nothing.
-        Holds, ///< It holds the invocation, and ends it.
+        Joins,       ///< It joined an invocation in progress or held, or was moved from: it ends nothing.
+        Holds,       ///< It holds the invocation, and ends it.
+        HoldsBudget, ///< It holds the invocation and the step budget, and ends both.
     };
 
     Store* _store;
+    ExecutionContext* _context; ///< The stack's context it holds on: the one current when it began.
     Role _role;
     uint32_t _depth;                     ///< The invocation depth it was opened at.
     std::optional<uint32_t> _outerDepth; ///< The held depth it found, given back when it ends.
     GrowthRecord _outer;                 ///< The record saved when it began holding.
 };
 
-/// Counts a host function call in progress on a store (Store::hostCallsInProgress()) for as long as it
-/// lives: what an executor opens around every host function it runs. When the host function returns,
-/// it re-establishes the IEEE floating-point defaults (establishFloatDefaults()), so that a host that
-/// changed the environment cannot change the results of the guest code that called it.
+/// Who defined a host function (IHostFunction::origin()): whether its locals may hold exceptions no sweep
+/// sees.
+enum class HostOrigin : uint8_t
+{
+    /// The embedder's: its locals may hold exceptions the store's roots do not reach, so no sweep runs
+    /// while it does (Store::hostCallsInProgress()).
+    Embedder,
+    /// The component runtime's own (P12): it holds no exception past its call, so it does not hold the
+    /// sweep off.
+    Component,
+};
+
+/// Counts a host function call in progress on a store (Store::hostCallsInProgress(), an embedder's only)
+/// for as long as it lives: what an executor opens around every host function it runs. When the host
+/// function returns, it re-establishes the IEEE floating-point defaults (establishFloatDefaults()), so that
+/// a host that changed the environment cannot change the results of the guest code that called it.
 class HostCallScope
 {
   public:
-    /// Counts one more host call on @p store.
+    /// Counts one more host call on @p store, if an embedder's.
     /// @param store The store; must outlive the scope.
-    explicit HostCallScope(Store& store) noexcept;
+    /// @param origin Who defined the host function.
+    HostCallScope(Store& store, HostOrigin origin) noexcept;
 
     /// Gives the count back, and re-establishes the floating-point defaults.
     ~HostCallScope();
@@ -1473,6 +1565,7 @@ class HostCallScope
 
   private:
     Store* _store;
+    HostOrigin _origin; ///< Whether the call counts.
 };
 
 } // namespace isoline::runtime

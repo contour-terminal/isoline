@@ -37,6 +37,7 @@ using isoline::reference::ReferenceInterpreter;
 using isoline::runtime::F32;
 using isoline::runtime::FloatControlWord;
 using isoline::runtime::FloatEnvironmentScope;
+using isoline::runtime::FloatRestorePolicy;
 using isoline::runtime::governedBits;
 using isoline::runtime::HeapMemoryAllocator;
 using isoline::runtime::hostFloatControlLayout;
@@ -390,6 +391,27 @@ TEST_CASE("FloatEnvironment.scopeLeavesTheDefaultsAlone")
     }
     CHECK(std::fegetround() == FE_TONEAREST);
     CHECK(governed(readFloatControl()) == governed(before));
+}
+
+TEST_CASE("FloatEnvironment.alwaysRestoringScopeGivesTheDefaultsBack")
+{
+    // A host in the defaults, whose environment code inside the scope departs from them: a scope that
+    // switched nothing at entry gives them back all the same when it restores always
+    // (ExecutionContextSwitch's), and leaves what that code set where it restores only what it switched
+    // (InvocationScope's).
+    auto const host = HostFloatEnvironment {};
+    auto const before = readFloatControl();
+    {
+        auto const scope = FloatEnvironmentScope { libraryRoundingMode(), FloatRestorePolicy::Always };
+        departFromIeeeDefaults();
+    }
+    CHECK(std::fegetround() == FE_TONEAREST);
+    CHECK(governed(readFloatControl()) == governed(before));
+    {
+        auto const scope = FloatEnvironmentScope { libraryRoundingMode(), FloatRestorePolicy::WhereSwitched };
+        std::fesetround(FE_DOWNWARD);
+    }
+    CHECK(std::fegetround() == FE_DOWNWARD);
 }
 
 TEST_CASE("FloatEnvironment.entryRestoresIeeeDefaults")

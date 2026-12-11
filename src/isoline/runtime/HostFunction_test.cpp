@@ -7,6 +7,7 @@
 #include <expected>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -20,6 +21,7 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/ComponentOrigin.hpp>
 
 using isoline::binary::FuncType;
 using isoline::reference::ReferenceInterpreter;
@@ -35,6 +37,7 @@ using isoline::runtime::HostCallScope;
 using isoline::runtime::HostContext;
 using isoline::runtime::HostFailure;
 using isoline::runtime::HostFailureKind;
+using isoline::runtime::HostOrigin;
 using isoline::runtime::I32;
 using isoline::runtime::invokeChecked;
 using isoline::runtime::makeHostFunction;
@@ -263,10 +266,63 @@ TEST_CASE("HostFunction.hostCallsAreCounted")
     CHECK(seen == std::vector<uint32_t> { 1, 2 });
     CHECK(fixture.store.hostCallsInProgress() == 0);
     {
-        auto const scope = HostCallScope { fixture.store };
+        auto const scope = HostCallScope { fixture.store, HostOrigin::Embedder };
         CHECK(fixture.store.hostCallsInProgress() == 1);
     }
     CHECK(fixture.store.hostCallsInProgress() == 0);
+}
+
+TEST_CASE("HostFunction.componentHostCallsDoNotHoldTheSweepOff")
+{
+    // The component runtime's own host functions hold no exception past their call (P12): only an
+    // embedder's counts.
+    auto fixture = Fixture {};
+    CHECK(isoline::runtime::makeHostFunction([](HostContext&, auto, auto) noexcept -> Outcome {
+              return {};
+          })->origin()
+          == HostOrigin::Embedder);
+    auto seen = std::vector<uint32_t> {};
+    auto const component = isoline::runtime::makeHostFunction(
+        [&](HostContext& context, auto, auto) noexcept -> Outcome {
+            seen.push_back(context.store().hostCallsInProgress());
+            return {};
+        },
+        isoline::runtime::testing::ComponentOriginAccess::key());
+    CHECK(component->origin() == HostOrigin::Component);
+    {
+        auto const scope = HostCallScope { fixture.store, HostOrigin::Component };
+        CHECK(fixture.store.hostCallsInProgress() == 0);
+    }
+    auto const address = fixture.store.addHostFunction(FuncType {}, component);
+    REQUIRE(address.has_value());
+    CHECK(fixture.invoke(*address).has_value());
+    CHECK(seen == std::vector<uint32_t> { 0 });
+}
+
+namespace
+{
+/// A host callable as an embedder writes one.
+using EmbedderCallable =
+    decltype([](HostContext&, std::span<Value const>, std::span<Value>) noexcept -> Outcome { return {}; });
+
+/// Whether code outside the component runtime labels a host function of @p Callable HostOrigin::Component by
+/// naming the origin: through makeHostFunction(), or CallableHostFunction's constructor.
+template <typename Callable>
+concept LabelsItselfComponent = requires(Callable callable) {
+    isoline::runtime::makeHostFunction(std::move(callable), HostOrigin::Component);
+} || std::is_constructible_v<isoline::runtime::CallableHostFunction<Callable>, Callable, HostOrigin>;
+} // namespace
+
+TEST_CASE("HostFunction.componentOriginTakesAPasskey")
+{
+    // An embedder's host function labelled Component would let a sweep run while its locals hold exnrefs:
+    // only the component runtime labels one, with a key no installed header makes.
+    CHECK_FALSE(LabelsItselfComponent<EmbedderCallable>);
+    CHECK_FALSE(std::is_default_constructible_v<isoline::runtime::ComponentOriginKey>);
+    CHECK(isoline::runtime::makeHostFunction(EmbedderCallable {},
+                                             isoline::runtime::testing::ComponentOriginAccess::key())
+              ->origin()
+          == HostOrigin::Component);
 }
 
 TEST_CASE("HostFunction.callerMemoryNeedsACaller")

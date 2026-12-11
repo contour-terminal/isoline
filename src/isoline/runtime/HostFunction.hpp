@@ -153,11 +153,33 @@ struct InvocationResult
                                                            std::expected<void, Abrupt> outcome,
                                                            std::span<Value const> results) noexcept;
 
+namespace testing
+{
+    struct ComponentOriginAccess;
+} // namespace testing
+
+/// The key to a host function of HostOrigin::Component (makeHostFunction(), IHostFunction's constructor), a
+/// passkey: an embedder's host function so labelled would let an exception sweep run while its locals hold
+/// exnrefs the store's roots do not reach. Only the component runtime makes one; until its first host
+/// function lands (P12 Task 4), the tests do, through testing::ComponentOriginAccess, in a header no
+/// installation ships (runtime/testing/ComponentOrigin.hpp).
+class ComponentOriginKey
+{
+  private:
+    friend struct testing::ComponentOriginAccess;
+
+    ComponentOriginKey() noexcept = default;
+};
+
 /// A host function's implementation.
 class IHostFunction
 {
   public:
     virtual ~IHostFunction() = default;
+
+    /// Who defined it: fixed at construction.
+    /// @return Its origin; HostOrigin::Embedder for every host function an embedder makes.
+    [[nodiscard]] HostOrigin origin() const noexcept { return _origin; }
 
     /// Runs the host function: reads @p args, writes @p results, or ends abruptly. It must not throw,
     /// and may be re-entered through @p context.
@@ -174,6 +196,25 @@ class IHostFunction
     [[nodiscard]] virtual std::expected<void, Abrupt> call(HostContext& context,
                                                            std::span<Value const> args,
                                                            std::span<Value> results) noexcept = 0;
+
+  protected:
+    /// An embedder's host function.
+    IHostFunction() noexcept = default;
+
+    /// The component runtime's own host function (HostOrigin::Component).
+    /// @param key The passkey only the component runtime makes.
+    explicit IHostFunction([[maybe_unused]] ComponentOriginKey key) noexcept:
+        _origin { HostOrigin::Component }
+    {
+    }
+
+    IHostFunction(IHostFunction const&) = default;
+    IHostFunction(IHostFunction&&) = default;
+    IHostFunction& operator=(IHostFunction const&) = default;
+    IHostFunction& operator=(IHostFunction&&) = default;
+
+  private:
+    HostOrigin _origin = HostOrigin::Embedder; ///< Who defined it.
 };
 
 /// A callable that may implement a host function: invoked as IHostFunction::call is, and noexcept.
@@ -189,8 +230,17 @@ template <HostCallable F>
 class CallableHostFunction final: public IHostFunction
 {
   public:
+    /// An embedder's host function.
     /// @param function The callable.
     explicit CallableHostFunction(F function): _function { std::move(function) } {}
+
+    /// The component runtime's own host function (HostOrigin::Component).
+    /// @param function The callable.
+    /// @param key The passkey only the component runtime makes.
+    CallableHostFunction(F function, ComponentOriginKey key):
+        IHostFunction { key }, _function { std::move(function) }
+    {
+    }
 
     /// Calls the callable.
     [[nodiscard]] std::expected<void, Abrupt> call(HostContext& context,
@@ -212,6 +262,17 @@ template <HostCallable F>
 [[nodiscard]] std::shared_ptr<IHostFunction> makeHostFunction(F function)
 {
     return std::make_shared<CallableHostFunction<F>>(std::move(function));
+}
+
+/// Makes the component runtime's own host function (HostOrigin::Component) of a noexcept callable.
+/// @param function The callable.
+/// @param key The passkey only the component runtime makes.
+/// @return The host function, to add to a store (Store::addHostFunction()).
+/// @throws std::bad_alloc When the host has no memory for it; and whatever moving @p function throws.
+template <HostCallable F>
+[[nodiscard]] std::shared_ptr<IHostFunction> makeHostFunction(F function, ComponentOriginKey key)
+{
+    return std::make_shared<CallableHostFunction<F>>(std::move(function), key);
 }
 
 } // namespace isoline::runtime
