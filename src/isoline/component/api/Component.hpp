@@ -104,6 +104,9 @@ struct ComponentConfig
 {
     ComponentFeatureSet features = ComponentFeatureSet::wasi03(); ///< The gated features admitted.
     ComponentLimits limits {};                                    ///< The caps.
+    /// How a store of it runs its calls and orders its threads: the embedder's default, or a test's
+    /// (runtime::ConcurrencyConfig, whose other knobs only the testing header's key makes).
+    runtime::ConcurrencyConfig concurrency {};
 };
 
 /// An embedded core module the ICoreModuleLoader refused, after the component validated.

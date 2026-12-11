@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // isoline_spec_runner <dir> <skips> --features <set> [--engine <e>] [--dispatch <d>] [--mode <m>]
-// [--bounds <b>] [--suite <s>] [--component-features <f>] [--seeds <n>] [--via-object <r>]
-// [--expect-outside <n>] [--write-objects <directory>]:
+// [--bounds <b>] [--suite <s>] [--component-features <f>] [--force-fibers <on|off>] [--seeds <n>]
+// [--via-object <r>] [--expect-outside <n>] [--write-objects <directory>]:
 // runs one imported .wast file of a spec suite, <dir>/<name>.wast with its oracle <dir>/<name>.oracle,
 // against the text reader, the decoder, the validator and an engine (ScriptRunner, which runs each thread of
 // the script as an agent of its own), with the features of <set> on (wasm2, wasm3 or all). A component, told
@@ -69,6 +69,7 @@
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/binary/Decoder.hpp>
 #include <isoline/component/binary/Encoder.hpp>
+#include <isoline/component/runtime/Scheduler.hpp>
 #include <isoline/component/testing/StagedFeatures.hpp>
 #include <isoline/component/text/Forms.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
@@ -822,6 +823,19 @@ namespace
         return features;
     }
 
+    /// A `--force-fibers` value and the fiber policy it names.
+    struct FiberPolicyName
+    {
+        std::string_view name;                  ///< `on` or `off`.
+        component::runtime::FiberPolicy policy; ///< What component stores run their calls on.
+    };
+
+    /// The `--force-fibers` values: `on` runs every component call on a fiber (the `.fibers` variants).
+    constexpr auto FiberPolicyNames = std::to_array<FiberPolicyName>({
+        { .name = "off", .policy = component::runtime::FiberPolicy::Static },
+        { .name = "on", .policy = component::runtime::FiberPolicy::Always },
+    });
+
     /// The runner's own options. Adding one is adding a row.
     constexpr auto Options = std::to_array<OptionRow>({
         { .flag = "--suite",
@@ -840,6 +854,15 @@ namespace
               });
           },
           .usage = "<none|name,name…>" },
+        { .flag = "--force-fibers",
+          .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              auto const row = std::ranges::find(FiberPolicyNames, value, &FiberPolicyName::name);
+              if (row == FiberPolicyNames.end())
+                  return std::unexpected { std::format("--force-fibers takes on or off, not '{}'", value) };
+              options.script.fiberPolicy = row->policy;
+              return {};
+          },
+          .usage = "<on|off>" },
         { .flag = "--seeds",
           .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
               auto const count = parseCount(value);

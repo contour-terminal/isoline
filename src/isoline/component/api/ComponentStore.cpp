@@ -671,8 +671,11 @@ StoreState::StoreState(isoline::api::Engine const& engine,
                        isoline::api::IPollObserver* observer):
     runtime { engine,
               allocator,
-              runtime::ComponentStoreConfig {
-                  .limits = config.limits, .observer = observer, .hostOwns = this } },
+              runtime::ComponentStoreConfig { .limits = config.limits,
+                                              .observer = observer,
+                                              .hostOwns = this,
+                                              .fiberStacks = nullptr,
+                                              .concurrency = config.concurrency } },
     serial { nextSerial() },
     engine { engine.identity() },
     limits { config.limits }

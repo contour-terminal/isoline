@@ -247,6 +247,7 @@ endforeach()
 foreach(usage IN ITEMS "1" "1;--features" "1;--features;wasm4" "x;--features;wasm2" "1;--feature;wasm2"
                        "1;--features;wasm2;--engine;jit" "1;--features;wasm2;--suite;gc"
                        "1;--features;wasm2;--component-features;cm-nope"
+                       "1;--features;wasm2;--force-fibers;maybe"
                        "1;--features;wasm2;--features;wasm3" "1;--features;all,-nope" "1;--features;all,simd"
                        "1;--features;wasm3,-reference-types" "1;--features;wasm2;--suite;wasm-toolz")
     string(REPLACE ";" "-" usageName "${usage}")
