@@ -46,6 +46,9 @@
 #include <isoline/compiler/optimization/Rewrite.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
+#include <isoline/numerics/RelaxedResults.hpp>
+#include <isoline/numerics/SimdKernels.hpp>
+#include <isoline/numerics/SimdShape.hpp>
 #include <isoline/reference/Numerics.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -2908,4 +2911,153 @@ TEST_CASE("Optimization.hoistsLoopConstants")
         CHECK(operationsOf(inner) == row.inner);
         CHECK(operationsOf(latch) == std::vector { Operation::F32Const, Operation::Branch });
     }
+}
+
+namespace
+{
+
+/// The instruction of @p function that defines @p value, among its listed ones.
+uint32_t definitionOf(Function const& function, ValueId value)
+{
+    for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+        for (auto const index: function.block(BlockId { block }).instructions)
+            if (std::ranges::contains(function.operands(function.instruction(index).results), value))
+                return index;
+    FAIL("no definition of v" << std::to_underlying(value));
+    return 0;
+}
+
+/// The operation's text and the immediates of the constant @p function returns, its only value.
+std::pair<std::string_view, std::vector<uint64_t>> returnedConstantOf(Function const& function)
+{
+    auto const returns = listed(function, Operation::Return);
+    REQUIRE(returns.size() == 1);
+    auto const values = function.operands(function.instruction(returns[0]).operands);
+    REQUIRE(values.size() == 1);
+    auto const& defining = function.instruction(definitionOf(function, values[0]));
+    auto const immediates = function.immediates(defining.immediates);
+    return { intermediate::nameOf(defining.operation), { immediates.begin(), immediates.end() } };
+}
+
+/// v128.const of @p vector's lanes, as its sixteen bytes, lowest first.
+Bytes v128ConstOf(isoline::runtime::V128 const& vector)
+{
+    auto bytes = Bytes { 0xFD, 0x0C };
+    for (auto const lane: vector.lanes)
+        for (auto const shift: std::views::iota(0, 8))
+            bytes.push_back(static_cast<uint8_t>(lane >> (8 * shift)));
+    return bytes;
+}
+
+} // namespace
+
+TEST_CASE("ConstantFolding.vectorFoldsMatchTheKernels")
+{
+    // Every vector operation of SimdOperations.def that a numerics kernel computes, of constant operands,
+    // folds into the constant its instruction's kernel gives, as the interpreters evaluate it (P5b Task 18):
+    // v128.const of the kernel's lanes, or i32.const of a test's result. Deterministic mode's relaxed
+    // operations compute the deterministic profile, as the kernels do, and fold; Production mode's are the
+    // target's choice (RelaxedTranslationTable) and stay, but for madd and nmadd's fused multiply-add, which
+    // folds to their choice 0. The operands are vectors of every kind of lane: NaNs of both widths with
+    // payloads, infinities, signed zeros, integer extremes.
+    using isoline::numerics::SimdShape;
+    using isoline::runtime::V128;
+    constexpr auto Vectors = std::to_array<V128>({
+        V128 { .lanes = { 0x7FC0'0001'FF80'0000, 0x8000'0000'3F80'0000 } },
+        V128 { .lanes = { 0x0123'4567'89AB'CDEF, 0xFEDC'BA98'7654'3210 } },
+        V128 { .lanes = { 0x7FF8'0000'0000'0001, 0xC000'0000'0000'0000 } },
+        V128 { .lanes = { 0x8000'7FFF'0080'FF7F, 0x0000'0000'0000'0000 } },
+    });
+    constexpr auto ShiftCounts = std::to_array<int32_t>({ 0, 1, 7, 33, -1 });
+    auto passes = Passes {};
+    auto folded = 0;
+    for (auto const& info: isoline::binary::OpcodeTable)
+    {
+        if ((info.proposal != isoline::Feature::Simd && info.proposal != isoline::Feature::RelaxedSimd)
+            || info.immediate != isoline::binary::ImmediateKind::None)
+            continue;
+        auto const shape = isoline::numerics::simdShape(info.opcode);
+        if (shape != SimdShape::Unary && shape != SimdShape::Binary && shape != SimdShape::Ternary
+            && shape != SimdShape::Test && shape != SimdShape::Shift)
+            continue;
+        INFO(info.text);
+        ++folded;
+        for (auto const first: std::views::iota(std::size_t { 0 }, Vectors.size()))
+        {
+            auto const a = Vectors[first];
+            auto const b = Vectors[(first + 1) % Vectors.size()];
+            auto const c = Vectors[(first + 2) % Vectors.size()];
+            auto const count = ShiftCounts[first % ShiftCounts.size()];
+            auto body = Bytes {};
+            auto expected = std::pair<std::string_view, std::vector<uint64_t>> {};
+            auto const vectorOf = [](V128 const& vector) {
+                return std::pair<std::string_view, std::vector<uint64_t>> {
+                    "v128.const", { vector.lanes[0], vector.lanes[1] }
+                };
+            };
+            switch (shape)
+            {
+                case SimdShape::Unary:
+                    body = v128ConstOf(a);
+                    expected = vectorOf(isoline::numerics::simdUnaryKernel(info.opcode)(a));
+                    break;
+                case SimdShape::Binary:
+                    body = code::code({ v128ConstOf(a), v128ConstOf(b) });
+                    expected = vectorOf(isoline::numerics::simdBinaryKernel(info.opcode)(a, b));
+                    break;
+                case SimdShape::Ternary:
+                    body = code::code({ v128ConstOf(a), v128ConstOf(b), v128ConstOf(c) });
+                    expected = vectorOf(isoline::numerics::simdTernaryKernel(info.opcode)(a, b, c));
+                    break;
+                case SimdShape::Test:
+                    body = v128ConstOf(a);
+                    expected = { "i32.const", { isoline::numerics::simdTestKernel(info.opcode)(a).bits } };
+                    break;
+                default:
+                    body = code::code({ v128ConstOf(a), code::i32Const(count) });
+                    expected = vectorOf(
+                        isoline::numerics::simdShiftKernel(info.opcode)(a, static_cast<uint32_t>(count)));
+                    break;
+            }
+            body = code::code({ body, isoline::compiler::translation::testing::opcodeBytes(info.opcode) });
+            auto const result = isoline::binary::signatureInfo(info.signature).resultKinds().front();
+            for (auto const mode: { ExecutionMode::Deterministic, ExecutionMode::Production })
+            {
+                auto const translated = translateOf(
+                    oneFunction(FuncType { .params = {},
+                                           .results = { isoline::binary::ValueType { .kind = result } } },
+                                {},
+                                body),
+                    Options { .mode = mode });
+                REQUIRE(translated->function.has_value());
+                auto& function = *translated->function;
+                passes.run(function);
+                auto const returned = returnedConstantOf(function);
+                if (mode == ExecutionMode::Production && info.proposal == isoline::Feature::RelaxedSimd)
+                {
+                    // madd and nmadd are the fused multiply-add there, choice 0, which folds; every other
+                    // relaxed instruction is a production operation, the target's choice, which stays.
+                    if (std::string_view { info.text }.contains("madd"))
+                        CHECK(returned
+                              == vectorOf(isoline::numerics::evaluateRelaxed(
+                                  info.opcode, 0, std::array { a, b, c })));
+                    else
+                        CHECK(returned.first != "v128.const");
+                }
+                else
+                    CHECK(returned == expected);
+            }
+        }
+    }
+    // 218 generated rows but the six splats, which no kernel computes: a splat of a constant stays.
+    CHECK(folded == 212);
+    auto const splat =
+        translateOf(oneFunction(FuncType { .params = {}, .results = { isoline::binary::V128 } },
+                                {},
+                                code::code({ code::i32Const(7),
+                                             isoline::compiler::translation::testing::opcodeBytes(
+                                                 isoline::binary::Opcode::I8x16Splat) })));
+    REQUIRE(splat->function.has_value());
+    passes.run(*splat->function);
+    CHECK(returnedConstantOf(*splat->function).first == "i8x16.splat");
 }

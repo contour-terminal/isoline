@@ -9,11 +9,13 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <variant>
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
+#include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
@@ -365,6 +367,21 @@ std::expected<void, CompileError> checkValueType(binary::ValueType const& type,
                                                  std::optional<uint32_t> function) noexcept
 {
     return checkValueTypeIn(type, function, translatedFeatures());
+}
+
+std::expected<void, CompileError> checkValuesLowered(intermediate::Function const& function,
+                                                     machine::Architecture target,
+                                                     uint32_t codeIndex) noexcept
+{
+    if (!refusesModules(Feature::Simd, target))
+        return {};
+    auto const values = std::views::iota(uint32_t { 0 }, function.valueCount());
+    if (std::ranges::none_of(values, [&](uint32_t value) {
+            return function.typeOf(intermediate::ValueId { value }) == intermediate::Type::V128;
+        }))
+        return {};
+    return std::unexpected { CompileError {
+        .code = CompileErrorCode::UnsupportedFeature, .feature = Feature::Simd, .function = codeIndex } };
 }
 
 machine::WideValues wideValuesOf(validate::ValidatedModule const& module)

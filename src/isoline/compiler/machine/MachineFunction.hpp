@@ -25,6 +25,7 @@
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
+#include <isoline/compiler/machine/WideValues.hpp>
 
 namespace isoline::compiler::machine
 {
@@ -248,30 +249,38 @@ enum class LocationKind : uint8_t
 {
     None,     ///< No place: a value the register allocator has not placed.
     Register, ///< A physical register.
-    Slot,     ///< An 8-byte stack slot of the frame.
+    Slot,     ///< A stack slot of the frame: 8 bytes, or a vector's 16 (Location::width).
 };
 
 /// Where a value lives at a point of an allocated function: a physical register, or a stack slot named by its
 /// byte offset from the frame's bottom (the stack pointer every call leaves from, FrameLayout). A slot holds
-/// one 64-bit word whatever the class: an integer, a pointer, a Ref or a float's bits.
+/// one 64-bit word whatever the class (an integer, a pointer, a Ref or a float's bits), or a V128's 16 bytes:
+/// its width says which, and what a move of the value moves.
 struct Location
 {
     LocationKind kind = LocationKind::None;               ///< Which kind of place.
     RegisterClass registerClass = RegisterClass::General; ///< The class of the value it holds.
-    uint32_t index = 0; ///< The register's number in its class, or the slot's byte offset.
+    uint32_t index = 0;                  ///< The register's number in its class, or the slot's byte offset.
+    ValueWidth width = ValueWidth::Word; ///< How wide the value it holds is.
 
-    /// The location of @p reg.
-    [[nodiscard]] static constexpr Location of(PhysicalRegister reg) noexcept
+    /// The location of @p reg, holding a value of @p width.
+    [[nodiscard]] static constexpr Location of(PhysicalRegister reg,
+                                               ValueWidth width = ValueWidth::Word) noexcept
     {
         return Location { .kind = LocationKind::Register,
                           .registerClass = reg.registerClass,
-                          .index = reg.number };
+                          .index = reg.number,
+                          .width = width };
     }
 
-    /// The slot at @p offset bytes from the frame's bottom, holding a value of @p registerClass.
-    [[nodiscard]] static constexpr Location slot(RegisterClass registerClass, uint32_t offset) noexcept
+    /// The slot at @p offset bytes from the frame's bottom, holding a value of @p registerClass and @p width.
+    [[nodiscard]] static constexpr Location slot(RegisterClass registerClass,
+                                                 uint32_t offset,
+                                                 ValueWidth width = ValueWidth::Word) noexcept
     {
-        return Location { .kind = LocationKind::Slot, .registerClass = registerClass, .index = offset };
+        return Location {
+            .kind = LocationKind::Slot, .registerClass = registerClass, .index = offset, .width = width
+        };
     }
 
     /// The physical register it names (kind Register).
@@ -376,8 +385,11 @@ class MachineFunction
     MachineFunction& operator=(MachineFunction const&) = delete;
     ~MachineFunction() = default;
 
-    /// A new virtual register of @p registerClass.
+    /// A new virtual register of @p registerClass, a word wide.
     [[nodiscard]] VirtualRegister createVirtualRegister(RegisterClass registerClass);
+
+    /// A new virtual register of @p registerClass, of values @p width wide: a V128's is Float and Vector.
+    [[nodiscard]] VirtualRegister createVirtualRegister(RegisterClass registerClass, ValueWidth width);
 
     /// How many virtual registers there are.
     [[nodiscard]] uint32_t virtualRegisterCount() const noexcept
@@ -387,6 +399,13 @@ class MachineFunction
 
     /// The class of @p reg (Require: one of the function's).
     [[nodiscard]] RegisterClass registerClass(VirtualRegister reg) const noexcept;
+
+    /// The width of @p reg's values (Require: one of the function's).
+    [[nodiscard]] ValueWidth width(VirtualRegister reg) const noexcept;
+
+    /// Whether any of its virtual registers holds a vector: whether its frame takes the wide rate (P5b
+    /// Decision D5).
+    [[nodiscard]] WideValues wideValues() const noexcept;
 
     /// The name of @p reg, with its class.
     [[nodiscard]] RegisterName name(VirtualRegister reg) const noexcept
@@ -496,6 +515,8 @@ class MachineFunction
     ContextReload _contextReload;
     ContextSlot _contextSlot;
     std::pmr::vector<RegisterClass> _registerClasses;
+    std::pmr::vector<ValueWidth> _registerWidths; ///< Per virtual register, its values' width.
+    uint32_t _vectorRegisters = 0;                ///< How many of them are Vector wide.
     std::pmr::vector<MachineBlock> _blocks;
     std::pmr::vector<MachineInstruction> _instructions;
     std::pmr::vector<MachineOperand> _operands;

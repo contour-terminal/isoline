@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/KnownBits.hpp>
@@ -305,6 +306,10 @@ namespace
 
         std::expected<machine::MachineFunction, CompileError> run()
         {
+            // A value no row of this target lowers is refused before anything reads its type.
+            if (auto lowered = checkValuesLowered(_function, machine::Architecture::X64, _context.codeIndex);
+                !lowered)
+                return std::unexpected { lowered.error() };
             readSignature();
             return countUses()
                 .and_then([this] { return decide(); })

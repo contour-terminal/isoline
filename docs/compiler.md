@@ -406,8 +406,8 @@ ends the compile, and the load is refused `CompileRefused` with `CompileErrorCod
 
 ## P5b
 
-Deferred to roadmap row P5b, each a `Deferred` row of `CompilerFeatureTable` refused `UnsupportedFeature`:
-SIMD, relaxed SIMD and exception handling (with the exception roots above).
+Deferred to roadmap row P5b, a `Deferred` row of `CompilerFeatureTable` refused `UnsupportedFeature`: exception
+handling (with the exception roots above). SIMD and relaxed SIMD are `Intermediate` (P5b Task 18), as below.
 Typed function references are `Staged`: compiled on both targets, but left out of `compiledFeatures()` until
 their row flips with tail calls' (Decision D2), as `return_call_ref` needs both.
 
@@ -464,6 +464,27 @@ are one flags chain on each target, with nothing that writes the flags between i
 halves of the left value copied, then `add` and `adc` (`sub`, `sbb`); on arm64 `adds` and `adc` (`subs`, `sbc`). The
 multiplications are x86-64's one-operand `mul` and `imul`, the product in `rdx:rax`, and arm64's `mul` (a `madd` of
 the zero register) for the low half and `umulh` or `smulh` for the high one.
+
+SIMD and relaxed SIMD are `Intermediate` (P5b Task 18): `translate()` admits them, and every target refuses their
+modules until its lowering lands (Tasks 20–26 stage the rows per target). A v128 is `Type::V128`, a Float-class
+value 16 bytes wide (Decision D4): it takes the float argument and result registers, a 16-byte stack slot at a
+16-byte offset past them, a 16-byte spill slot at a 16-byte offset of a spill area that starts 16-aligned, and a
+function of one takes the frame rule's wide rate (D5). Every vector instruction without an immediate is one IR
+operation of its own name, generated from `Opcodes.def` into `intermediate/SimdOperations.def`
+(`isoline_generate_simd_operations`, kept current by the test `simd-operations.uptodate`); the ones with an
+immediate are hand-written rows: `v128.const` (its two words), `i8x16.shuffle` (sixteen lane immediates),
+`extract_lane` and `replace_lane` (a lane, its width, an extract's extension and scalar type), and the memory
+accesses `load_vector` (a `VectorLoad`: plain, splat, zero or extend), `load_lane`, `store_lane` and a `store` of a
+V128, each through its own `check_memory` of the bytes it moves. Deterministic mode follows every vector operation
+that may make a NaN with `canonicalize_nan_vector` of its lane type (D13, `translation::VectorNanTable`). A relaxed
+instruction is its `RelaxedTranslationTable` row's deterministic operation in Deterministic mode, the one of its own
+name, which computes the text's deterministic profile as the interpreters' kernels do, and its production operation
+in Production mode: the fused multiply-adds for madd and nmadd (choice 0), a `*_production` operation whose choice
+the target's selection row names for the rest (D14). Constant folding evaluates every generated operation a numerics
+kernel computes by that kernel, the fused multiply-adds by their relaxed choice and `canonicalize_nan_vector` lane by
+lane; a production operation stays. At the host boundary a v128 is a RawValue cell's two words, the low 64 bits
+first (`machine::HostCellTable`), and stubs stay word-only. Each target's selection rows of the vector operations are
+`Unlowered`, and its selection refuses a function of any V128 value before it reads one (`checkValuesLowered()`).
 
 ## Compile memory and the artifact cap
 

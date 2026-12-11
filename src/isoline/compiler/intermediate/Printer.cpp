@@ -82,7 +82,8 @@ namespace
             if (field == ImmediateField::Target || field == ImmediateField::ArgumentCount)
                 continue;
             auto const& fieldRow = immediateFieldRow(field);
-            if (field == ImmediateField::Type && value <= std::to_underlying(LastType))
+            if ((field == ImmediateField::Type || field == ImmediateField::Lanes)
+                && value <= std::to_underlying(LastType))
                 std::format_to(std::back_inserter(text),
                                "{}{}={}",
                                separator,
@@ -94,6 +95,12 @@ namespace
                                separator,
                                fieldRow.name,
                                contextValueRow(static_cast<ContextValue>(value)).name);
+            else if (field == ImmediateField::VectorLoad && value <= std::to_underlying(LastVectorLoad))
+                std::format_to(std::back_inserter(text),
+                               "{}{}={}",
+                               separator,
+                               fieldRow.name,
+                               vectorLoadRow(static_cast<VectorLoad>(value)).name);
             else
                 std::format_to(std::back_inserter(text), "{}{}={}", separator, fieldRow.name, value);
             separator = ", ";

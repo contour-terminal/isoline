@@ -82,9 +82,10 @@ namespace
         { .type = OperandType::F64, .admits = maskOf(Type::F64) },
         { .type = OperandType::Ref, .admits = maskOf(Type::Ref) },
         { .type = OperandType::Pointer, .admits = maskOf(Type::Pointer) },
+        { .type = OperandType::V128, .admits = maskOf(Type::V128) },
         { .type = OperandType::Integer, .admits = IndexTypes },
-        { .type = OperandType::Float,
-          .admits = static_cast<TypeMask>(maskOf(Type::F32) | maskOf(Type::F64)) },
+        { .type = OperandType::Float, .admits = FloatTypes },
+        { .type = OperandType::Number, .admits = LaneTypes },
         { .type = OperandType::Any, .admits = AnyType },
         { .type = OperandType::Wasm, .admits = WasmTypes },
         { .type = OperandType::SameAsOperand0, .admits = 0 },
@@ -595,13 +596,32 @@ namespace
                 if (!type && _function.typeOf(operands[0]) != context.type)
                     return std::unexpected { VerifierErrorCode::OperandType };
             }
-            if (schema.width == AccessWidth::None)
-                return {};
+            // A vector's float lanes are F32 or F64.
+            if (auto const lanes = immediateOf(instruction, ImmediateField::Lanes);
+                lanes && !holds(FloatTypes, static_cast<Type>(*lanes)))
+                return std::unexpected { VerifierErrorCode::ImmediateValue };
+            auto const size = immediateOf(instruction, ImmediateField::Size).value_or(0);
+            // A lane lies within the vector: its index counts lanes of its width, at most a word.
+            if (auto const lane = immediateOf(instruction, ImmediateField::Lane))
+                if (size > typeRow(Type::I64).bytes || (*lane + 1) * size > VectorBytes)
+                    return std::unexpected { VerifierErrorCode::ImmediateValue };
+            switch (schema.width)
+            {
+                case AccessWidth::None:
+                case AccessWidth::OfLane: return {};
+                case AccessWidth::OfVectorLoad: {
+                    auto const load = immediateOf(instruction, ImmediateField::VectorLoad).value_or(0);
+                    if (size != vectorLoadRow(static_cast<VectorLoad>(load)).bytes)
+                        return std::unexpected { VerifierErrorCode::ImmediateValue };
+                    return {};
+                }
+                case AccessWidth::OfType:
+                case AccessWidth::OfValue: break;
+            }
             auto const accessType =
                 schema.width == AccessWidth::OfType ? *type : _function.typeOf(operands[1]);
-            if (!holds(NumberTypes, accessType))
+            if (!holds(StoredTypes, accessType))
                 return std::unexpected { VerifierErrorCode::OperandType };
-            auto const size = immediateOf(instruction, ImmediateField::Size).value_or(0);
             auto const bytes = typeRow(accessType).bytes;
             auto const isSignExtended = immediateOf(instruction, ImmediateField::Extension)
                                         == std::optional { uint64_t { std::to_underlying(Extension::Sign) } };

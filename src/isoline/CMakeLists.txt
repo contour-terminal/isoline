@@ -928,6 +928,7 @@ if(ISOLINE_TESTING)
         "CompiledRoots"
         "Compiler|300"
         "ConstantDivision"
+        "ConstantFolding"
         "ConstantExpression"
         "ContextLayout"
         "ControlFlowGuard"

@@ -126,6 +126,12 @@ class Builder
 
     VirtualRegister general() { return _function.createVirtualRegister(RegisterClass::General); }
     VirtualRegister floating() { return _function.createVirtualRegister(RegisterClass::Float); }
+    /// A v128's virtual register: Float class, 16 bytes wide (P5b Decision D4).
+    VirtualRegister vector()
+    {
+        return _function.createVirtualRegister(RegisterClass::Float,
+                                               isoline::compiler::machine::ValueWidth::Vector);
+    }
 
     uint32_t constant(BlockId block, VirtualRegister reg, int64_t value = 0)
     {
@@ -2773,4 +2779,75 @@ TEST_CASE("FrameLayout.contextSlotKeptWithoutTheReloadRow")
     CHECK(MachineFunction { memory, ContextReload::AfterEveryCall }.contextSlotBytes()
           == isoline::compiler::machine::ContextSlotBytes);
     CHECK(MachineFunction { memory, ContextReload::None }.contextSlotBytes() == 0);
+}
+
+namespace
+{
+
+/// @p count values of the Float class live at once, each of @p width, and a general result.
+Build floatsLiveAtOnce(uint32_t count, isoline::compiler::machine::ValueWidth width)
+{
+    return [count, width](Builder& b) {
+        auto& f = b.function();
+        auto const block = f.createBlock(Hotness::Normal);
+        auto values = std::vector<VirtualRegister> {};
+        for (auto const index: std::views::iota(0U, count))
+        {
+            values.push_back(f.createVirtualRegister(RegisterClass::Float, width));
+            b.constantFloat(block, values.back(), index);
+        }
+        for (auto const value: values)
+            b.copyFloat(block, f.createVirtualRegister(RegisterClass::Float, width), value);
+        auto const result = b.general();
+        b.constant(block, result);
+        b.ret(block, result);
+    };
+}
+
+} // namespace
+
+TEST_CASE("LinearScan.vectorSpillsTakeSixteenByteSlotsWithinTheWideBound")
+{
+    // A v128 spilled takes a 16-byte slot, at a 16-byte offset from the frame's bottom: the spill area starts
+    // 16-aligned once any such slot exists, and a word never shares one (P5b Decision D4; Task 2's review). A
+    // function that involves a v128 is held to the frame rule's wide rate, one of words only to the narrow
+    // one (D5).
+    using isoline::compiler::machine::LocationKind;
+    using isoline::compiler::machine::ValueWidth;
+    onEachRegisterFile([&](isoline::compiler::machine::ITarget const& target) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const spilled = 3U;
+        auto const count = registerCount(target, RegisterClass::Float) + spilled;
+        auto const allocation =
+            allocateAndCheck(floatsLiveAtOnce(count, ValueWidth::Vector), memory, target, 64);
+        auto const& frame = *allocation.frame;
+        CHECK(frame.spillOffset % 16 == 0);
+        CHECK(frame.spillBytes >= uint64_t { 16 } * spilled);
+        auto vectorSlots = 0;
+        for (auto const& move: allMoves(allocation.after))
+            for (auto const& location: { move.from, move.to })
+            {
+                if (location.kind != LocationKind::Slot || location.width != ValueWidth::Vector)
+                    continue;
+                ++vectorSlots;
+                CHECK(location.index % 16 == 0);
+                CHECK(location.index >= frame.spillOffset);
+                CHECK(location.index + 16 <= frame.spillOffset + frame.spillBytes);
+            }
+        CHECK(vectorSlots >= 2 * static_cast<int>(spilled)); // each stored and reloaded
+    });
+    SECTION("the wide rate bounds a function of v128 values, the narrow one a function of words")
+    {
+        auto const rule =
+            FrameRule { .bytesPerStackValue = 4, .bytesPerWideStackValue = 64, .frameOverhead = 0 };
+        auto const target = FakeTarget { rule };
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const count = registerCount(target, RegisterClass::Float) + 3;
+        auto const vectors = allocateBuilt(floatsLiveAtOnce(count, ValueWidth::Vector), target, 4, memory);
+        CHECK(vectors.frame.has_value());
+        auto const words = allocateBuilt(floatsLiveAtOnce(count, ValueWidth::Word), target, 4, memory);
+        REQUIRE_FALSE(words.frame.has_value());
+        CHECK(words.frame.error().code == CompileErrorCode::FrameTooLarge);
+        CHECK(words.frame.error().limit == 16);
+    }
 }

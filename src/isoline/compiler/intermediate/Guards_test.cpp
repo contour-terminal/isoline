@@ -238,11 +238,12 @@ TEST_CASE("Guards.onlyTheGuardPageGuardsMayFault")
     }
     for (auto const& row: GuardedUseTable)
     {
-        auto const memoryAccess = row.operation == Operation::Load || row.operation == Operation::Store
-                                  || row.operation == Operation::AtomicLoad
-                                  || row.operation == Operation::AtomicStore
-                                  || row.operation == Operation::AtomicReadModifyWrite
-                                  || row.operation == Operation::AtomicCompareExchange;
+        auto const memoryAccess =
+            row.operation == Operation::Load || row.operation == Operation::Store
+            || row.operation == Operation::AtomicLoad || row.operation == Operation::AtomicStore
+            || row.operation == Operation::AtomicReadModifyWrite
+            || row.operation == Operation::AtomicCompareExchange || row.operation == Operation::LoadVector
+            || row.operation == Operation::LoadLane || row.operation == Operation::StoreLane;
         CHECK((row.faultingRoot == FaultingRoot::Admitted) == memoryAccess);
     }
 }

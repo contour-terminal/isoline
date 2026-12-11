@@ -22,6 +22,7 @@
 
 #include <isoline/binary/Module.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/arm64/Immediates.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
@@ -332,14 +333,16 @@ namespace
 
     static_assert(
         [] {
-            if (SelectFormTable.size() != static_cast<std::size_t>(intermediate::LastType) + 1)
+            // Every type but V128, whose select is the SIMD lowering's (P5b Task 24): selection refuses a
+            // function of one first (checkValuesLowered()).
+            if (SelectFormTable.size() != static_cast<std::size_t>(Type::V128))
                 return false;
             for (auto const index: std::views::iota(std::size_t { 0 }, SelectFormTable.size()))
                 if (static_cast<std::size_t>(SelectFormTable[index].type) != index)
                     return false;
             return true;
         }(),
-        "SelectFormTable must hold one row per Type, at the index of its enumerator");
+        "SelectFormTable must hold one row per Type but V128, at the index of its enumerator");
 
     /// Which roots a shift folds into as a shifted-register operand.
     enum class ShiftRoots : uint8_t
@@ -576,6 +579,11 @@ namespace
 
         std::expected<machine::MachineFunction, CompileError> run()
         {
+            // A value no row of this target lowers is refused before anything reads its type.
+            if (auto lowered =
+                    checkValuesLowered(_function, machine::Architecture::Arm64, _context.codeIndex);
+                !lowered)
+                return std::unexpected { lowered.error() };
             readSignature();
             return countUses()
                 .and_then([this] { return decide(); })
@@ -1495,8 +1503,9 @@ namespace
         void emitSelect(uint32_t index, ConditionCode condition)
         {
             auto const operands = operandsOf(index);
-            auto const form =
-                SelectFormTable[static_cast<std::size_t>(_function.instruction(index).type)].form;
+            auto const type = static_cast<std::size_t>(_function.instruction(index).type);
+            Require(type < SelectFormTable.size());
+            auto const form = SelectFormTable[type].form;
             _writer.emit(form,
                          { _writer.def(resultOf(index)),
                            use(operands[0]),

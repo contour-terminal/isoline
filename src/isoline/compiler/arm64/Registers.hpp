@@ -725,11 +725,10 @@ inline constexpr auto StackRuleRow = machine::StackRule {
     .saveAreaAlignment = 16,
 };
 
-// The Float column saves 8 bytes because AAPCS64 preserves only the low 64 bits of v8–v15, which holds while
-// no value is wider than a double. The rows say so (PreservedWidth::Low64), and machine::calleeSavedFor()
-// keeps a v128 out of v8–v15 across a call (P5b Decision D4); the allocator must ask it, per value, before
-// intermediate::Type gains one (F9).
-static_assert(intermediate::LastType == intermediate::Type::Pointer,
-              "a vector type needs the upper halves of v8–v15 saved: revisit StackRuleRow first");
+// The Float column saves 8 bytes because AAPCS64 preserves only the low 64 bits of v8–v15, and no caller may
+// keep more in them across a call. The rows say so (PreservedWidth::Low64), and machine::calleeSavedFor()
+// keeps a v128 out of v8–v15 across a call (P5b Decision D4): the register allocator clobbers them at every
+// call of a function of vectors (LinearScan.cpp's forEachPartlyPreserved(), F9), so no vector's upper half
+// needs saving.
 
 } // namespace isoline::compiler::arm64

@@ -20,6 +20,8 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/binary/MemoryAccess.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
@@ -2073,4 +2075,108 @@ TEST_CASE("BoundsChecks.randomProgramsUnderGuardPages")
     }
     CHECK(totals.count(PassStatistic::ChecksProvedByMinimum) > 0);
     CHECK(totals.count(PassStatistic::IndexChecksProvedByDominator) > 0);
+}
+
+namespace
+{
+
+/// The bytes of vector instruction @p opcode: its prefix and its sub-opcode.
+Bytes vectorOpcode(isoline::binary::Opcode opcode)
+{
+    auto const& info = isoline::binary::opcodeInfo(opcode);
+    return code({ { info.prefix }, isoline::binary::testing::encodeU32(info.code) });
+}
+
+/// v128.const of sixteen zero bytes.
+Bytes zeroVector()
+{
+    return code({ vectorOpcode(isoline::binary::Opcode::V128Const), Bytes(16, 0x00) });
+}
+
+/// One vector access of memory 0 at offset @p offset of the address @p address pushes: a load's result
+/// dropped, a store's or a lane's vector a zero one.
+Bytes vectorAccessOf(isoline::binary::Opcode opcode, Bytes const& address, uint64_t offset)
+{
+    auto const* access = isoline::binary::memoryAccessOf(opcode);
+    REQUIRE(access != nullptr);
+    auto const isLoad = access->access == isoline::binary::MemoryAccessKind::Load;
+    auto const hasLane = access->shape == isoline::binary::VectorShape::Lane;
+    auto const vector = !isLoad || hasLane ? zeroVector() : Bytes {};
+    auto const lane = hasLane ? Bytes { 0x00 } : Bytes {};
+    return code({ address,
+                  vector,
+                  vectorOpcode(opcode),
+                  memargOf(0, offset),
+                  lane,
+                  isLoad ? isoline::binary::testing::drop() : Bytes {} });
+}
+
+/// A module of one memory of one page and one function of an i32 parameter whose body is @p body.
+ModuleBuilder onePageFunction(Bytes body)
+{
+    auto builder = ModuleBuilder {};
+    builder.memory(memoryOf(1))
+        .type(FuncType { .params = { isoline::binary::I32 }, .results = {} })
+        .function(0, {}, std::move(body));
+    return builder;
+}
+
+} // namespace
+
+TEST_CASE("BoundsChecks.vectorAccessesUseTheirWidth")
+{
+    // A vector access is checked, proved and widened by the bytes it moves (P5b Task 18): 16 for v128.load
+    // and v128.store, 8 or 4 for an extending, splat or zero load, a lane's width for a lane's load or store.
+    using enum isoline::binary::Opcode;
+    SECTION("a constant index is proved by the minimum only when the access's width ends within it")
+    {
+        for (auto const& [opcode, width]: std::to_array<std::pair<isoline::binary::Opcode, uint64_t>>({
+                 { V128Load, 16 },
+                 { V128Store, 16 },
+                 { V128Load16x4S, 8 },
+                 { V128Load64Splat, 8 },
+                 { V128Load32Zero, 4 },
+                 { V128Load8Lane, 1 },
+                 { V128Load32Lane, 4 },
+                 { V128Store64Lane, 8 },
+             }))
+            for (auto const& [index, elided]: std::array { std::pair { PageBytes - width, true },
+                                                           std::pair { PageBytes - width + 1, false } })
+            {
+                INFO(isoline::binary::opcodeInfo(opcode).text << " at " << index);
+                auto const body = vectorAccessOf(
+                    opcode, isoline::binary::testing::i32Const(static_cast<int32_t>(index)), 0);
+                auto const optimized = optimize(onePageFunction(body), SpectreGuard::Enabled);
+                CHECK(optimized.countOf(Operation::CheckMemory) == (elided ? 0U : 1U));
+                CHECK(optimized.countOf(Operation::InBoundsAddress) == (elided ? 1U : 0U));
+                CHECK(optimized.counted(PassStatistic::ChecksProvedByMinimum) == (elided ? 1U : 0U));
+            }
+    }
+    SECTION("a v128.load's check covers the eight bytes of an i64.load at its offset 8")
+    {
+        auto const body = code({ vectorAccessOf(V128Load, isoline::binary::testing::localGet(0), 0),
+                                 isoline::binary::testing::localGet(0),
+                                 { 0x29 },
+                                 memargOf(0, 8),
+                                 isoline::binary::testing::drop() });
+        auto const optimized = optimize(onePageFunction(body), SpectreGuard::Disabled);
+        CHECK(optimized.countOf(Operation::CheckMemory) == 1);
+        CHECK(optimized.counted(PassStatistic::ChecksMovedFromDominatingAddress) == 1);
+    }
+    SECTION("an i32.load's check is widened to the sixteen bytes of a v128.load after it")
+    {
+        auto const body = code({ isoline::binary::testing::localGet(0),
+                                 { 0x28 },
+                                 memargOf(0, 0),
+                                 isoline::binary::testing::drop(),
+                                 vectorAccessOf(V128Load, isoline::binary::testing::localGet(0), 0) });
+        auto const optimized = optimize(onePageFunction(body), SpectreGuard::Enabled);
+        CHECK(optimized.countOf(Operation::CheckMemory) == 1);
+        CHECK(optimized.counted(PassStatistic::ChecksWidened) == 1);
+        auto const& function = optimized.function();
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+            for (auto const index: function.block(BlockId { block }).instructions)
+                if (function.instruction(index).operation == Operation::CheckMemory)
+                    CHECK(function.immediates(function.instruction(index).immediates)[2] == 16);
+    }
 }

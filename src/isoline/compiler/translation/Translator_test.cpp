@@ -724,9 +724,9 @@ TEST_CASE("Translator.refusesPastItsCaps")
     }
     SECTION("a deferred feature")
     {
-        // A v128 local: SIMD is P5b's.
-        auto const simd = oneFunction(FuncType {}, { isoline::binary::V128 }, {});
-        CHECK(refusalOf(*translateOf(simd)).code == CompileErrorCode::UnsupportedFeature);
+        // An exnref local: exception handling is P5b's.
+        auto const exceptions = oneFunction(FuncType {}, { isoline::binary::ExnRef }, {});
+        CHECK(refusalOf(*translateOf(exceptions)).code == CompileErrorCode::UnsupportedFeature);
     }
 }
 
@@ -1182,9 +1182,9 @@ TEST_CASE("Translator.callRefChecksNullOnly")
 
 TEST_CASE("Translator.deferredTypesAreRefusedWhereTheyAppear")
 {
-    // A v128 or an exception reference at each position translation meets one: refused UnsupportedFeature,
-    // never translated as a word it cannot represent. (A typed function reference is staged now,
-    // P5b Decision D2, and translated.)
+    // An exception reference at each position translation meets one: refused UnsupportedFeature, never
+    // translated as a word it cannot represent. (A typed function reference is staged now, P5b Decision D2,
+    // and translated; a v128 too, since P5b Task 18.)
     auto const exceptionReference = isoline::binary::ExnRef;
     struct Case
     {
@@ -1192,27 +1192,11 @@ TEST_CASE("Translator.deferredTypesAreRefusedWhereTheyAppear")
         std::function<ModuleBuilder()> build;
     };
     auto const cases = std::vector<Case> {
-        { "a v128 parameter",
-          [&] {
-              return oneFunction(FuncType { .params = { isoline::binary::V128 }, .results = {} }, {}, {});
-          } },
-        { "a v128 result",
-          [&] {
-              return oneFunction(
-                  FuncType { .params = {}, .results = { isoline::binary::V128 } }, {}, { 0x00 });
-          } },
         { "an opcode of a deferred feature",
           [&] {
               return oneFunction(FuncType { .params = {}, .results = {} },
                                  {},
-                                 code({ { 0xFD, 0x0C }, Bytes(16, 0x00), { 0x1A } }));
-          } },
-        { "a v128 global",
-          [&] {
-              auto builder = oneFunction(FuncType { .params = {}, .results = {} }, {}, { 0x23, 0x00, 0x1A });
-              builder.global(isoline::binary::GlobalType { .type = isoline::binary::V128 },
-                             code({ { 0xFD, 0x0C }, Bytes(16, 0x00) }));
-              return builder;
+                                 { 0x1F, 0x40, 0x00, 0x0B }); // try_table with no clause
           } },
         { "global.set of an exnref global",
           [&] {
@@ -1225,30 +1209,12 @@ TEST_CASE("Translator.deferredTypesAreRefusedWhereTheyAppear")
           } },
         { "ref.null of the exception heap",
           [&] { return oneFunction(FuncType { .params = {}, .results = {} }, {}, { 0xD0, 0x69, 0x1A }); } },
-        { "a call of a v128 result",
-          [&] {
-              auto builder = ModuleBuilder {};
-              builder.type(FuncType { .params = {}, .results = {} });
-              builder.type(FuncType { .params = {}, .results = { isoline::binary::V128 } });
-              builder.function(0, {}, { 0x10, 0x01, 0x1A }).function(1, {}, { 0x00 });
-              return builder;
-          } },
         { "a call of an exnref parameter",
           [&] {
               auto builder = ModuleBuilder {};
               builder.type(FuncType { .params = {}, .results = {} });
               builder.type(FuncType { .params = { exceptionReference }, .results = {} });
               builder.function(0, {}, { 0xD0, 0x69, 0x10, 0x01 }).function(1, {}, {});
-              return builder;
-          } },
-        { "a call_indirect of a v128 result",
-          [&] {
-              auto builder = ModuleBuilder {};
-              builder.type(FuncType { .params = {}, .results = {} });
-              builder.type(FuncType { .params = {}, .results = { isoline::binary::V128 } });
-              builder.function(0, {}, { 0x41, 0x00, 0x11, 0x01, 0x00, 0x1A });
-              builder.table(
-                  isoline::binary::TableType { .limits = Limits { .min = 1, .max = std::nullopt } });
               return builder;
           } },
         { "a call_indirect of an exnref parameter",
@@ -1260,20 +1226,6 @@ TEST_CASE("Translator.deferredTypesAreRefusedWhereTheyAppear")
               builder.table(
                   isoline::binary::TableType { .limits = Limits { .min = 1, .max = std::nullopt } });
               return builder;
-          } },
-        { "a call_ref of a v128 result",
-          [&] {
-              auto builder = ModuleBuilder {};
-              builder.type(FuncType { .params = {}, .results = {} });
-              builder.type(FuncType { .params = {}, .results = { isoline::binary::V128 } });
-              builder.function(0, {}, { 0xD2, 0x01, 0x14, 0x01, 0x1A }).function(1, {}, { 0x00 });
-              builder.element({ 0x03, 0x00, 0x01, 0x01 });
-              return builder;
-          } },
-        { "a block of a v128 result",
-          [&] {
-              return oneFunction(
-                  FuncType { .params = {}, .results = {} }, {}, { 0x02, 0x7B, 0x00, 0x0B, 0x1A });
           } },
         { "a block of an exnref parameter",
           [&] {
@@ -1671,4 +1623,308 @@ TEST_CASE("Translator.returnCallOfAWasmImportJumpsThroughTheRow")
   (func (param i32) (result i32) (return_call $own (local.get 0))))
 )" };
     CHECK(contextReloadOf(*translatedText(SameModule, 1)->module) == ContextReload::None);
+}
+
+// --- Vectors (P5b Task 18) -------------------------------------------------------------------------------
+
+namespace
+{
+
+/// Function @p codeIndex of the module @p wat spells, translated in @p mode with every feature translation
+/// lowers; it must translate.
+std::unique_ptr<Translated> vectorText(std::string_view wat, ExecutionMode mode, uint32_t codeIndex = 0)
+{
+    auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto translated = translateOf(*bytes, Options { .mode = mode, .codeIndex = codeIndex });
+    if (translated->error)
+        FAIL(isoline::compiler::describe(*translated->error));
+    REQUIRE(translated->function.has_value());
+    return translated;
+}
+
+/// The value a line of the Printer's text defines: "vN" of "  vN = ...".
+std::string_view definedBy(std::string_view line)
+{
+    auto const begin = line.find('v');
+    auto const end = line.find(' ', begin);
+    REQUIRE(begin != std::string_view::npos);
+    REQUIRE(end != std::string_view::npos);
+    return line.substr(begin, end - begin);
+}
+
+/// The text format's name of a value of @p kind, a number or a v128.
+std::string_view spelledKind(isoline::binary::ValueKind kind)
+{
+    using isoline::binary::ValueKind;
+    switch (kind)
+    {
+        case ValueKind::I32: return "i32";
+        case ValueKind::I64: return "i64";
+        case ValueKind::F32: return "f32";
+        case ValueKind::F64: return "f64";
+        case ValueKind::V128: return "v128";
+        case ValueKind::Ref: break;
+    }
+    FAIL("no number or vector");
+    return "";
+}
+
+/// A module of one function applying vector instruction @p info, which takes no immediate, to its
+/// parameters, one per operand, and returning its result.
+std::string appliedToParameters(isoline::binary::OpcodeInfo const& info)
+{
+    auto params = std::string {};
+    auto operands = std::string {};
+    auto const& signature = isoline::binary::signatureInfo(info.signature);
+    for (auto const [position, kind]: core::views::enumerate(signature.paramKinds()))
+    {
+        params += std::format(" {}", spelledKind(kind));
+        operands += std::format(" (local.get {})", position);
+    }
+    return std::format("(module (func (param{}) (result {}) ({}{})))",
+                       params,
+                       spelledKind(signature.resultKinds().front()),
+                       info.text,
+                       operands);
+}
+
+/// Whether @p info is a vector instruction that takes no immediate.
+bool isPlainVector(isoline::binary::OpcodeInfo const& info)
+{
+    return (info.proposal == isoline::Feature::Simd || info.proposal == isoline::Feature::RelaxedSimd)
+           && info.immediate == isoline::binary::ImmediateKind::None;
+}
+
+} // namespace
+
+TEST_CASE("Translator.vectorLoadsGoThroughCheckMemory")
+{
+    // Every vector access checks its own width, as a scalar one does: checkMemory's span is the bytes it
+    // moves (16 for v128.load and v128.store, 8 for an extending load and a 64-bit splat or zero load, 4 and
+    // 1 for the narrower ones, a lane's width for a lane's load or store), and the access takes the address
+    // the check returned, with that size. A lane's access names its lane.
+    struct Case
+    {
+        std::string_view instruction; ///< The instruction, as the text format spells it with its lane.
+        uint64_t width;               ///< The bytes it moves.
+        std::string_view access;      ///< The operation that moves them.
+        std::string_view lane;        ///< Its lane immediate, as the Printer spells it; empty for none.
+    };
+    for (auto const& [instruction, width, access, lane]: std::to_array<Case>({
+             { "v128.load", 16, "load_vector", "" },
+             { "v128.load8x8_s", 8, "load_vector", "" },
+             { "v128.load16x4_u", 8, "load_vector", "" },
+             { "v128.load32x2_s", 8, "load_vector", "" },
+             { "v128.load64_zero", 8, "load_vector", "" },
+             { "v128.load32_zero", 4, "load_vector", "" },
+             { "v128.load8_splat", 1, "load_vector", "" },
+             { "v128.load16_splat", 2, "load_vector", "" },
+             { "v128.load32_splat", 4, "load_vector", "" },
+             { "v128.load64_splat", 8, "load_vector", "" },
+             { "v128.load8_lane 15", 1, "load_lane", "lane=15" },
+             { "v128.load16_lane 7", 2, "load_lane", "lane=7" },
+             { "v128.load32_lane 3", 4, "load_lane", "lane=3" },
+             { "v128.load64_lane 1", 8, "load_lane", "lane=1" },
+             { "v128.store", 16, "store", "" },
+             { "v128.store8_lane 9", 1, "store_lane", "lane=9" },
+             { "v128.store16_lane 6", 2, "store_lane", "lane=6" },
+             { "v128.store32_lane 2", 4, "store_lane", "lane=2" },
+             { "v128.store64_lane 0", 8, "store_lane", "lane=0" },
+         }))
+    {
+        INFO(instruction);
+        auto const isLoad = instruction.starts_with("v128.load");
+        auto const takesVector = !isLoad || !lane.empty();
+        auto const applied =
+            std::format("({} (local.get 0){})", instruction, takesVector ? " (local.get 1)" : "");
+        auto const wat = std::format("(module (memory 1) (func (param i32 v128) {}))",
+                                     isLoad ? std::format("(drop {})", applied) : applied);
+        auto const translated = vectorText(wat, ExecutionMode::Production);
+        auto const text = translated->text();
+        INFO(text);
+        auto const lines = linesOf(text);
+        CHECK(countOf(text, "check_memory") == 1);
+        auto const check = operationLine(lines, "check_memory");
+        CHECK(lines[check].contains(std::format("check_memory v0, ")));
+        CHECK(lines[check].ends_with(std::format("[memory=0, offset=0, span={}]", width)));
+        auto const at = operationLine(lines, access);
+        CHECK(at > check);
+        CHECK(lines[at].contains(std::format("{} {}", access, definedBy(lines[check]))));
+        CHECK(lines[at].contains(std::format("size={}", width)));
+        if (!lane.empty())
+            CHECK(lines[at].contains(lane));
+    }
+}
+
+TEST_CASE("Translator.deterministicCanonicalizesEveryLane")
+{
+    // Deterministic mode follows every vector operation that may make a NaN with canonicalizeNanVector of its
+    // result's lane type (P5b Decision D13): f32x4's and f64x2's arithmetic, square root, rounding, min and
+    // max, the conversions between the two widths, and the relaxed madd, nmadd, min and max, whose
+    // deterministic profile computes them so. Nothing else, and nothing in Production mode: the bit
+    // operations (abs, neg, pmin, pmax) and the integer conversions keep what their lanes hold.
+    /// The lane type an instruction's NaNs are canonicalized as, by an oracle of the instruction's name.
+    auto const canonicalizedAs = [](std::string_view text) -> std::optional<std::string_view> {
+        if (text == "f32x4.demote_f64x2_zero")
+            return "f32";
+        if (text == "f64x2.promote_low_f32x4")
+            return "f64";
+        for (auto const& [prefix, lanes]: std::to_array<std::pair<std::string_view, std::string_view>>(
+                 { { "f32x4.", "f32" }, { "f64x2.", "f64" } }))
+        {
+            if (!text.starts_with(prefix))
+                continue;
+            auto const operation = text.substr(prefix.size());
+            for (auto const producing: { "add",
+                                         "sub",
+                                         "mul",
+                                         "div",
+                                         "sqrt",
+                                         "min",
+                                         "max",
+                                         "ceil",
+                                         "floor",
+                                         "trunc",
+                                         "nearest",
+                                         "relaxed_madd",
+                                         "relaxed_nmadd",
+                                         "relaxed_min",
+                                         "relaxed_max" })
+                if (operation == producing)
+                    return lanes;
+        }
+        return std::nullopt;
+    };
+    auto canonicalized = 0;
+    for (auto const& info: isoline::binary::OpcodeTable)
+    {
+        if (!isPlainVector(info)
+            || isoline::binary::signatureInfo(info.signature).resultKinds().front()
+                   != isoline::binary::ValueKind::V128)
+            continue;
+        INFO(info.text);
+        auto const wat = appliedToParameters(info);
+        auto const deterministic = vectorText(wat, ExecutionMode::Deterministic)->text();
+        auto const production = vectorText(wat, ExecutionMode::Production)->text();
+        INFO(deterministic);
+        CHECK(countOf(production, "canonicalize_nan_vector") == 0);
+        auto const lanes = canonicalizedAs(info.text);
+        if (!lanes)
+        {
+            CHECK(countOf(deterministic, "canonicalize_nan_vector") == 0);
+            continue;
+        }
+        ++canonicalized;
+        CHECK(countOf(deterministic, "canonicalize_nan_vector") == 1);
+        auto const lines = linesOf(deterministic);
+        auto const made = operationLine(lines, info.text);
+        CHECK(deterministic.contains(
+            std::format("= canonicalize_nan_vector {} [lanes={}]\n", definedBy(lines[made]), *lanes)));
+    }
+    // Eleven of each width, the two conversions, and four relaxed ones of each width.
+    CHECK(canonicalized == 2 + (2 * 11) + (2 * 4));
+}
+
+TEST_CASE("Translator.relaxedFollowsTheMode")
+{
+    // A relaxed instruction is its RelaxedTranslationTable row's deterministic operation in Deterministic
+    // mode, the one of its own name, which computes the wg-3.0 text's deterministic profile, and the row's
+    // production operation in Production mode: the choice the target's selection row names, or the fused
+    // multiply-add (P5b Decision D14). Every relaxed instruction has its row.
+    auto const productionOf = std::to_array<std::pair<std::string_view, std::string_view>>({
+        { "i8x16.relaxed_swizzle", "i8x16.relaxed_swizzle_production" },
+        { "i32x4.relaxed_trunc_f32x4_s", "i32x4.relaxed_trunc_f32x4_s_production" },
+        { "i32x4.relaxed_trunc_f32x4_u", "i32x4.relaxed_trunc_f32x4_u_production" },
+        { "i32x4.relaxed_trunc_f64x2_s_zero", "i32x4.relaxed_trunc_f64x2_s_zero_production" },
+        { "i32x4.relaxed_trunc_f64x2_u_zero", "i32x4.relaxed_trunc_f64x2_u_zero_production" },
+        { "f32x4.relaxed_madd", "f32x4.fused_multiply_add" },
+        { "f32x4.relaxed_nmadd", "f32x4.fused_negated_multiply_add" },
+        { "f64x2.relaxed_madd", "f64x2.fused_multiply_add" },
+        { "f64x2.relaxed_nmadd", "f64x2.fused_negated_multiply_add" },
+        { "i8x16.relaxed_laneselect", "i8x16.relaxed_laneselect_production" },
+        { "i16x8.relaxed_laneselect", "i16x8.relaxed_laneselect_production" },
+        { "i32x4.relaxed_laneselect", "i32x4.relaxed_laneselect_production" },
+        { "i64x2.relaxed_laneselect", "i64x2.relaxed_laneselect_production" },
+        { "f32x4.relaxed_min", "f32x4.relaxed_min_production" },
+        { "f32x4.relaxed_max", "f32x4.relaxed_max_production" },
+        { "f64x2.relaxed_min", "f64x2.relaxed_min_production" },
+        { "f64x2.relaxed_max", "f64x2.relaxed_max_production" },
+        { "i16x8.relaxed_q15mulr_s", "i16x8.relaxed_q15mulr_s_production" },
+        { "i16x8.relaxed_dot_i8x16_i7x16_s", "i16x8.relaxed_dot_i8x16_i7x16_s_production" },
+        { "i32x4.relaxed_dot_i8x16_i7x16_add_s", "i32x4.relaxed_dot_i8x16_i7x16_add_s_production" },
+    });
+    auto relaxed = std::size_t { 0 };
+    for (auto const& info: isoline::binary::OpcodeTable)
+    {
+        if (info.proposal != isoline::Feature::RelaxedSimd)
+            continue;
+        INFO(info.text);
+        ++relaxed;
+        auto const found =
+            std::ranges::find(productionOf, info.text, &std::pair<std::string_view, std::string_view>::first);
+        REQUIRE(found != productionOf.end());
+        auto const wat = appliedToParameters(info);
+        auto const deterministic = vectorText(wat, ExecutionMode::Deterministic)->text();
+        auto const production = vectorText(wat, ExecutionMode::Production)->text();
+        INFO(deterministic << "\n" << production);
+        CHECK(countOf(deterministic, std::format("= {} v", info.text)) == 1);
+        CHECK(countOf(deterministic, std::format("= {} v", found->second)) == 0);
+        CHECK(countOf(production, std::format("= {} v", found->second)) == 1);
+        CHECK(countOf(production, std::format("= {} v", info.text)) == 0);
+    }
+    CHECK(relaxed == productionOf.size());
+}
+
+TEST_CASE("Translator.vectorImmediatesReachTheirOperations")
+{
+    // v128.const's sixteen bytes become two words, the lower first, and i8x16.shuffle's sixteen lane indices
+    // sixteen immediates; a lane's extract names the lane, its width, its extension and its scalar type, a
+    // lane's replace the lane and its width; a v128 global, local, select and call carry a V128 value.
+    constexpr auto Wat = std::string_view { R"((module
+  (global $g (mut v128) (v128.const i64x2 0 0))
+  (func $callee (param v128) (result v128) (local.get 0))
+  (func (param v128 v128 i32) (result i32)
+    (local v128)
+    (local.set 3 (v128.const i64x2 0x0706050403020100 0x0F0E0D0C0B0A0908))
+    (global.set $g (i8x16.shuffle 31 0 30 1 29 2 28 3 27 4 26 5 25 6 24 7 (local.get 0) (local.get 3)))
+    (local.set 3 (i16x8.replace_lane 5 (local.get 1) (local.get 2)))
+    (local.set 3 (call $callee (select (local.get 3) (global.get $g) (local.get 2))))
+    (i32.add (i8x16.extract_lane_s 15 (local.get 3)) (i32x4.extract_lane 3 (local.get 3)))))
+)" };
+    auto const text = vectorText(Wat, ExecutionMode::Production, 1)->text();
+    INFO(text);
+    CHECK(text.contains("= v128.const [value=506097522914230528, value=1084818905618843912]\n"));
+    CHECK(text.contains("= i8x16.shuffle v0, v"));
+    CHECK(text.contains("[shuffle_lane=31, shuffle_lane=0, shuffle_lane=30, shuffle_lane=1, shuffle_lane=29, "
+                        "shuffle_lane=2, shuffle_lane=28, shuffle_lane=3, shuffle_lane=27, shuffle_lane=4, "
+                        "shuffle_lane=26, shuffle_lane=5, shuffle_lane=25, shuffle_lane=6, shuffle_lane=24, "
+                        "shuffle_lane=7]\n"));
+    CHECK(text.contains("= replace_lane v1, v2 [lane=5, size=2]\n"));
+    CHECK(text.contains("[lane=15, size=1, extension=1, type=i32]\n"));
+    CHECK(text.contains("[lane=3, size=4, extension=0, type=i32]\n"));
+    CHECK(text.contains("store_global v"));
+    CHECK(text.contains("= load_global [global=0, type=v128]\n"));
+    CHECK(text.contains("= select v"));
+    CHECK(text.contains("= call v"));
+}
+
+TEST_CASE("Translator.everyVectorInstructionTranslates")
+{
+    // Every instruction of SIMD and relaxed SIMD that takes no immediate translates, in both modes, to an
+    // operation of its own name in Deterministic mode (a relaxed one's production operation in Production
+    // mode), and its function verifies.
+    auto plain = 0;
+    for (auto const& info: isoline::binary::OpcodeTable)
+    {
+        if (!isPlainVector(info))
+            continue;
+        INFO(info.text);
+        ++plain;
+        auto const wat = appliedToParameters(info);
+        CHECK(
+            vectorText(wat, ExecutionMode::Deterministic)->text().contains(std::format("= {} v", info.text)));
+        std::ignore = vectorText(wat, ExecutionMode::Production);
+    }
+    CHECK(plain == 218);
 }

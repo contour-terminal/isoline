@@ -321,3 +321,53 @@ ISOLINE_OPERATION(ReturnCall, "return_call", Variadic, None, Control, Function)
 ISOLINE_OPERATION(ReturnCallIndirect, "return_call_indirect", PointerVariadic, None, Control, CallIndirect)
 ISOLINE_OPERATION(ReturnCallReference, "return_call_reference", PointerVariadic, None, Control, TypeIndex)
 ISOLINE_OPERATION(Trap, "trap", None, None, Control, Trap)
+
+// Vectors (P5b Task 18, Decisions D4, D11, D13, D14): a V128 is one value of the Float register class.
+// v128.const's immediates are its low 64 bits, then its high ones. i8x16.shuffle's sixteen immediates are
+// the bytes of its two operands, 0 to 15 the first's and 16 to 31 the second's, that the result's bytes take,
+// its lowest first. extractLane [lane, size, extension, type] reads the lane of `size` bytes at `lane`,
+// extended to the scalar `type` (an i8 or i16 lane to an I32, signed or not, every other lane as it is);
+// replaceLane [lane, size] writes its scalar operand's low `size` bytes into that lane. loadVector [memory,
+// size, vector_load] reads `size` bytes at its guarded address as its VectorLoad says; loadLane and storeLane
+// [memory, size, lane] read or write one lane of `size` bytes there, loadLane passing the other lanes of its
+// vector through; v128.store is a store of a V128 value of size 16. canonicalizeNanVector [lanes] replaces each
+// NaN lane of the float lane type by its canonical NaN, the way canonicalizeNan does a scalar's
+// (Deterministic). The fused multiply-adds compute a * b + c and -(a * b) + c lane by lane, rounded once: the
+// production operations of relaxed madd and nmadd (RelaxedTranslationTable), choice 0 of RelaxedResults.hpp
+// (R_fmadd = 1). A relaxed operation's production row computes the choice of RelaxedResults.hpp the target's
+// selection row names, a normative one; its deterministic row is SimdOperations.def's of its own name.
+ISOLINE_OPERATION(V128Const, "v128.const", None, V128, Pure, Vector)
+ISOLINE_OPERATION(Shuffle, "i8x16.shuffle", V128V128, V128, Pure, Shuffle)
+ISOLINE_OPERATION(ExtractLane, "extract_lane", V128, FromImmediate, Pure, ExtractLane)
+ISOLINE_OPERATION(ReplaceLane, "replace_lane", V128Number, V128, Pure, ReplaceLane)
+ISOLINE_OPERATION(LoadVector, "load_vector", Pointer, V128, ReadsMemory, LoadVector)
+ISOLINE_OPERATION(LoadLane, "load_lane", PointerV128, V128, ReadsMemory, LaneAccess)
+ISOLINE_OPERATION(StoreLane, "store_lane", PointerV128, None, WritesMemory, LaneAccess)
+ISOLINE_OPERATION(CanonicalizeNanVector, "canonicalize_nan_vector", V128, SameAsOperand0, Pure, LaneType)
+ISOLINE_OPERATION(FusedMultiplyAddF32x4, "f32x4.fused_multiply_add", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(FusedNegatedMultiplyAddF32x4, "f32x4.fused_negated_multiply_add", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(FusedMultiplyAddF64x2, "f64x2.fused_multiply_add", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(FusedNegatedMultiplyAddF64x2, "f64x2.fused_negated_multiply_add", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I8x16RelaxedSwizzleProduction, "i8x16.relaxed_swizzle_production", V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I32x4RelaxedTruncF32x4SProduction, "i32x4.relaxed_trunc_f32x4_s_production", V128, V128, Pure, None)
+ISOLINE_OPERATION(I32x4RelaxedTruncF32x4UProduction, "i32x4.relaxed_trunc_f32x4_u_production", V128, V128, Pure, None)
+ISOLINE_OPERATION(I32x4RelaxedTruncF64x2SZeroProduction, "i32x4.relaxed_trunc_f64x2_s_zero_production", V128, V128, Pure, None)
+ISOLINE_OPERATION(I32x4RelaxedTruncF64x2UZeroProduction, "i32x4.relaxed_trunc_f64x2_u_zero_production", V128, V128, Pure, None)
+ISOLINE_OPERATION(I8x16RelaxedLaneselectProduction, "i8x16.relaxed_laneselect_production", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I16x8RelaxedLaneselectProduction, "i16x8.relaxed_laneselect_production", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I32x4RelaxedLaneselectProduction, "i32x4.relaxed_laneselect_production", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I64x2RelaxedLaneselectProduction, "i64x2.relaxed_laneselect_production", V128V128V128, V128, Pure, None)
+ISOLINE_OPERATION(F32x4RelaxedMinProduction, "f32x4.relaxed_min_production", V128V128, V128, Pure, None)
+ISOLINE_OPERATION(F32x4RelaxedMaxProduction, "f32x4.relaxed_max_production", V128V128, V128, Pure, None)
+ISOLINE_OPERATION(F64x2RelaxedMinProduction, "f64x2.relaxed_min_production", V128V128, V128, Pure, None)
+ISOLINE_OPERATION(F64x2RelaxedMaxProduction, "f64x2.relaxed_max_production", V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I16x8RelaxedQ15mulrSProduction, "i16x8.relaxed_q15mulr_s_production", V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I16x8RelaxedDotI8x16I7x16SProduction, "i16x8.relaxed_dot_i8x16_i7x16_s_production", V128V128, V128, Pure, None)
+ISOLINE_OPERATION(I32x4RelaxedDotI8x16I7x16AddSProduction, "i32x4.relaxed_dot_i8x16_i7x16_add_s_production", V128V128V128, V128, Pure, None)
+
+// The vector instructions without an immediate, one row each, generated from Opcodes.def
+// (SimdOperations.def); each is Pure and takes no immediate.
+#define ISOLINE_SIMD_OPERATION(name, text, operands, result, proposal) \
+    ISOLINE_OPERATION(name, text, operands, result, Pure, None)
+#include <isoline/compiler/intermediate/SimdOperations.def>
+#undef ISOLINE_SIMD_OPERATION

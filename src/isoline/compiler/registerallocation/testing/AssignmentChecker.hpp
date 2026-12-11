@@ -284,8 +284,11 @@ namespace detail
                               * machine::MaximumRegistersPerClass)
                                  + location.index
                            : NoValue;
+            // A slot lies within the spill area, at a multiple of its width: 8 bytes, or a vector's 16.
+            auto const bytes = machine::bytesOf(location.width);
             if (location.kind != machine::LocationKind::Slot || location.index < _frame.spillOffset
-                || location.index % 8 != 0 || location.index >= _frame.spillOffset + _frame.spillBytes)
+                || location.index % bytes != 0
+                || uint64_t { location.index } + bytes > _frame.spillOffset + _frame.spillBytes)
                 return NoValue;
             return RegisterPlaces + static_cast<uint32_t>((location.index - _frame.spillOffset) / 8);
         }
@@ -611,7 +614,7 @@ namespace detail
         return std::unexpected { AssignmentFault { .kind = AssignmentFaultKind::ConstraintBroken } };
     auto const& host = target.conventionRow(machine::hostConvention(target.description()));
     if (!machine::checkFrame(
-            target.frameRule(), target.stackRule(), host, frameCost, machine::WideValues::No, frame))
+            target.frameRule(), target.stackRule(), host, frameCost, after.wideValues(), frame))
         return std::unexpected { AssignmentFault { .kind = AssignmentFaultKind::FrameRefused } };
     if (!machine::checkOutgoingArea(after, frame))
         return std::unexpected { AssignmentFault { .kind = AssignmentFaultKind::OutgoingTooSmall } };
