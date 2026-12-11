@@ -290,3 +290,4 @@ A defect there is fixed in core-cpp, released, and re-vendored with `MODE=sync` 
 - Format C++ with `clang-format` (version 22, as CI uses) after every change.
 - Commits: a Conventional Commits subject; the message ends with a `Signed-off-by:` line.
 - Changes land with tests, and the build stays clean under `-Werror` and clang-tidy.
+- Agent sessions coordinate through GitHub alone, by [docs/agent-protocol.md](docs/agent-protocol.md): read it first.
