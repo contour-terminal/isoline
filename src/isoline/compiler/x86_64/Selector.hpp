@@ -162,6 +162,7 @@ enum class EmitterKind : uint8_t
     InterruptFlagAddress,   ///< The interrupt flag's address, loaded from the execution state.
     StoreContext,           ///< The step countdown stored.
     Poll,             ///< The Poll pseudo-instruction on a copy of the countdown and the flag's address.
+    PollCountdown,    ///< The PollCountdown pseudo-instruction on a copy of the countdown.
     PollStored,       ///< The PollStored pseudo-instruction.
     EnterFrame,       ///< chargeFrame().
     LeaveFrame,       ///< releaseFrame().

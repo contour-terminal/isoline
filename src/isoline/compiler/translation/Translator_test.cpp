@@ -77,6 +77,7 @@ using isoline::compiler::CompileCancellation;
 using isoline::compiler::CompileError;
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::CompileLimits;
+using isoline::compiler::ObserverPolls;
 using isoline::compiler::PoolCheck;
 using isoline::compiler::intermediate::BlockId;
 using isoline::compiler::intermediate::Function;
@@ -308,6 +309,114 @@ TEST_CASE("Translator.stepCountdownIsALoopParameter")
                         "  v3 = interrupt_flag_address\n"
                         "  v4 = poll v2, v3 [site=1]\n"
                         "  jump b1(v4)\n"));
+}
+
+namespace
+{
+
+/// One loop whose back edges are counted by how they poll (BackEdgePolls.hpp): the module's last function,
+/// (param i32), is the loop; $f is a defined function of no params and results, unless the row imports it.
+struct BackEdgeRow
+{
+    std::string_view name;                                ///< What it shows.
+    std::string wat;                                      ///< The module.
+    uint32_t codeIndex = 1;                               ///< The loop function, by its code index.
+    ExecutionMode mode = ExecutionMode::Production;       ///< The compile's mode.
+    ObserverPolls observerPolls = ObserverPolls::Omitted; ///< The compile's observer polls.
+    std::size_t interruptTested = 0;                      ///< Back edges polled with `poll`.
+    std::size_t countdownOnly = 0;                        ///< Back edges polled with `poll_countdown`.
+};
+
+/// The module of a defined `$f`, a tag `$t` and the loop function whose body is @p loop.
+std::string moduleAround(std::string_view loop)
+{
+    return std::format("(module (type $v (func)) (tag $t) (table 1 funcref) (elem declare func $f)"
+                       " (func $f (type $v)) (func (param i32) {}))",
+                       loop);
+}
+
+} // namespace
+
+TEST_CASE("Translator.aLoopThatAlwaysCallsLeavesTheInterruptToTheCallee")
+{
+    // #42 item 1: in Production code without observer polls, a back edge that a call of a defined function
+    // dominates within its loop's body charges its step but leaves the interrupt flag to that callee's entry
+    // poll, which every iteration runs before it. Every other back edge tests both, whichever instruction
+    // makes it (br, br_if, br_table, a try_table catch clause), and only a direct call of a defined function
+    // covers.
+    auto const calling = moduleAround("(loop $l (call $f) (br $l))");
+    auto const rows = std::vector<BackEdgeRow> {
+        { .name = "a call on every path", .wat = calling, .countdownOnly = 1 },
+        { .name = "a br_if after the call",
+          .wat = moduleAround("(loop $l (call $f) (br_if $l (local.get 0)))"),
+          .countdownOnly = 1 },
+        { .name = "a call on a conditional path",
+          .wat = moduleAround("(loop $l (if (local.get 0) (then (call $f))) (br $l))"),
+          .interruptTested = 1 },
+        { .name = "a back edge before the call",
+          .wat = moduleAround("(loop $l (br_if $l (local.get 0)) (call $f) (br $l))"),
+          .interruptTested = 1,
+          .countdownOnly = 1 },
+        { .name = "a call in a block of the body",
+          .wat = moduleAround("(loop $l (block (call $f)) (br $l))"),
+          .interruptTested = 1 },
+        { .name = "an inner loop after the call, which calls nothing",
+          .wat = moduleAround("(loop $l (call $f) (loop $i (br_if $i (local.get 0))) (br $l))"),
+          .interruptTested = 1,
+          .countdownOnly = 1 },
+        { .name = "a br_table to the loop before the call",
+          .wat = moduleAround("(loop $l (block $b (br_table $l $b (local.get 0))) (call $f) (br $l))"),
+          .interruptTested = 1,
+          .countdownOnly = 1 },
+        { .name = "a br_table to the loop after the call",
+          .wat = moduleAround("(loop $l (call $f) (block $b (br_table $l $b (local.get 0))) (br $l))"),
+          .countdownOnly = 2 },
+        { .name = "a catch clause to the loop before the call",
+          .wat = moduleAround(
+              "(loop $l (try_table (catch_all $l) (if (local.get 0) (then (throw $t)))) (call $f) (br $l))"),
+          .interruptTested = 1,
+          .countdownOnly = 1 },
+        { .name = "a catch clause to the loop after the call",
+          .wat = moduleAround(
+              "(loop $l (call $f) (try_table (catch_all $l) (if (local.get 0) (then (throw $t)))) (br $l))"),
+          .countdownOnly = 2 },
+        { .name = "a call of an import",
+          .wat = R"((module (import "env" "f" (func $f)) (func (param i32) (loop $l (call $f) (br $l)))))",
+          .codeIndex = 0,
+          .interruptTested = 1 },
+        { .name = "a call_indirect",
+          .wat = "(module (type $v (func)) (table 1 funcref) (elem (i32.const 0) $f) (func $f (type $v))"
+                 " (func (param i32) (loop $l (call_indirect (type $v) (i32.const 0)) (br $l))))",
+          .interruptTested = 1 },
+        { .name = "a call_ref",
+          .wat = moduleAround("(loop $l (call_ref $v (ref.func $f)) (br $l))"),
+          .interruptTested = 1 },
+        { .name = "Deterministic",
+          .wat = calling,
+          .mode = ExecutionMode::Deterministic,
+          .interruptTested = 1 },
+        { .name = "with observer polls",
+          .wat = calling,
+          .observerPolls = ObserverPolls::Emitted,
+          .interruptTested = 1 },
+    };
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const bytes = isoline::text::compileText(row.wat, isoline::text::TextLimits {});
+        INFO((bytes ? std::string {} : isoline::text::specMessage(bytes.error())));
+        REQUIRE(bytes.has_value());
+        auto const translated = translateOf(
+            *bytes,
+            Options { .mode = row.mode, .codeIndex = row.codeIndex, .observerPolls = row.observerPolls });
+        REQUIRE(translated->function.has_value());
+        auto const text = translated->text();
+        INFO(text);
+        CHECK(countOf(text, " = poll v") == row.interruptTested);
+        CHECK(countOf(text, " = poll_countdown v") == row.countdownOnly);
+        // A function whose back edges all leave the flag to a callee needs no flag address at all.
+        CHECK(text.contains("interrupt_flag_address") == (row.interruptTested > 0));
+    }
 }
 
 TEST_CASE("Translator.anEdgeStoresTheCountdownForItselfAlone")

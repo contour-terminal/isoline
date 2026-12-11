@@ -283,13 +283,13 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
     // What the invocation saves on its own frame and both exits restore (Decision "Per-invocation state").
     auto const savedEntryStackPointer = state.entryStackPointer;
     auto const savedFaultResume = state.faultResume;
-    auto const savedLimit = state.nativeStackLimit;
+    auto const savedFloor = state.nativeStackFloor;
     auto const savedDepth = state.callDepthLeft;
     auto const savedPending = state.pending;
     auto const restore = [&] {
         state.entryStackPointer = savedEntryStackPointer;
         state.faultResume = savedFaultResume;
-        state.nativeStackLimit = savedLimit;
+        state.nativeStackFloor = savedFloor;
         state.pending = savedPending;
     };
     if (binding.invocations == 0)
@@ -305,13 +305,14 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
         if (_config.mode == runtime::ExecutionMode::Deterministic
             && !hasRoom(stackAddress, floor, _config.nativeStackBytes))
             return exhausted();
-        state.nativeStackLimit = nativeStackLimitOf(stackAddress, _config.nativeStackBytes, *lowest);
+        state.nativeStackFloor = nativeStackFloorOf(stackAddress, _config.nativeStackBytes, *lowest);
         state.callDepthLeft = store.limits().maxCallDepth;
     }
     auto const& compiled = code.compiled();
     auto const codeIndex = callee.codeIndex;
-    auto const entryBytes = EntryOverheadBytes + compiled.adapterAreaBytes.at(codeIndex) + StubReserve;
-    if (!hasRoom(stackAddress, state.nativeStackLimit, entryBytes))
+    // The floor holds the stub reserve already: the entry and its adapter's area must fit above it.
+    auto const entryBytes = EntryOverheadBytes + compiled.adapterAreaBytes.at(codeIndex);
+    if (!hasRoom(stackAddress, state.nativeStackFloor, entryBytes))
     {
         restore();
         state.callDepthLeft = savedDepth;

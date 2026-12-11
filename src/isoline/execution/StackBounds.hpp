@@ -157,9 +157,9 @@ namespace detail
     return detail::multiplyAdd(limits.maxNestedInvocations, NestedInvocationBytes, bytes);
 }
 
-/// The limit an outermost invocation entering at @p entry sets for every prologue
-/// (ExecutionState::nativeStackLimit): max(@p entry − @p grant, @p lowest + StubReserve), so that it takes no
-/// more than its grant and never runs into the thread's end; the subtraction saturates at 0.
+/// The limit an outermost invocation entering at @p entry sets for every prologue: max(@p entry − @p grant,
+/// @p lowest + StubReserve), so that it takes no more than its grant and never runs into the thread's end;
+/// the subtraction saturates at 0.
 /// @param entry The stack pointer at the entry.
 /// @param grant The native stack the invocation is granted (CompiledExecutorConfig::nativeStackBytes).
 /// @param lowest The thread's lowest usable address (IStackBounds).
@@ -170,6 +170,21 @@ namespace detail
 {
     auto const granted = entry > grant ? entry - static_cast<std::uintptr_t>(grant) : std::uintptr_t { 0 };
     return std::max(granted, lowest + static_cast<std::uintptr_t>(StubReserve));
+}
+
+/// What an outermost invocation entering at @p entry stores for every prologue to compare against
+/// (ExecutionState::nativeStackFloor): its limit (nativeStackLimitOf()) with StubReserve folded in, which
+/// every prologue keeps free below its frame, so that a prologue's check adds its own frame's bytes alone.
+/// The sum cannot wrap: the limit is an address of the thread's stack, at least StubReserve below its entry.
+/// @param entry The stack pointer at the entry.
+/// @param grant The native stack the invocation is granted (CompiledExecutorConfig::nativeStackBytes).
+/// @param lowest The thread's lowest usable address (IStackBounds).
+/// @return The floor: the lowest address a frame may reach.
+[[nodiscard]] constexpr std::uintptr_t nativeStackFloorOf(std::uintptr_t entry,
+                                                          uint64_t grant,
+                                                          std::uintptr_t lowest) noexcept
+{
+    return nativeStackLimitOf(entry, grant, lowest) + static_cast<std::uintptr_t>(StubReserve);
 }
 
 } // namespace isoline::execution

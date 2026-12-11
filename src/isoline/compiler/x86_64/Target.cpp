@@ -48,6 +48,7 @@ namespace
         { Pseudo::LoadIncomingGeneral, "load-incoming-general" },
         { Pseudo::LoadIncomingFloat, "load-incoming-float" },
         { Pseudo::Poll, "poll" },
+        { Pseudo::PollCountdown, "poll-countdown" },
         { Pseudo::PollStored, "poll-stored" },
         { Pseudo::CallDirect, "call-direct" },
         { Pseudo::CallDispatched, "call-dispatched" },

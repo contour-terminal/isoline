@@ -124,6 +124,7 @@ target_sources(isoline_core
             registerallocation/ParallelMoves.hpp
             registerallocation/SpillSlots.hpp
             translation/Atomics.hpp
+            translation/BackEdgePolls.hpp
             translation/ExceptionTranslation.hpp
             translation/LoopAssignments.hpp
             translation/MemoryTranslation.hpp

@@ -91,8 +91,9 @@ results never sit in a frame: `CallHost` marshals them through `ExecutionState`'
 Only the outermost entry sets the native limit, `max(entry − nativeStackBytes, lowest + StubReserve)`, the
 thread's lowest usable address from the injected `IStackBounds`, kept across entries by the store's binding
 while its answer key (RLIMIT_STACK's soft limit on POSIX systems) holds and the entry stays within the stack
-range it was asked from. Every prologue checks `rsp − (frameBytes + StubReserve)` against it before it allocates
-the frame and traps `CallStackExhausted`. Frames past a page are allocated a page at a time, each page touched,
+range it was asked from. It is stored with `StubReserve` folded in (`ExecutionState::nativeStackFloor`), so that
+every prologue checks `rsp − frameBytes` against that floor (on arm64, `ldr`, `add` of the frame's bytes,
+`cmp sp, x16`, `b.lo`) before it allocates the frame and traps `CallStackExhausted`. Frames past a page are allocated a page at a time, each page touched,
 and when the frame's rest and what the code touches below it first (a poll's slow path, a call's return
 address) pass a page, the new `rsp` is touched too, as Windows' guard pages require. `requiredNativeStack()`
 and its constants are published in [embedding.md](embedding.md#deterministic-mode).
@@ -119,8 +120,45 @@ decrements nothing.
 
 Cranelift's epoch check, at the pinned Wasmtime, is 3 instructions a back edge on arm64 (`ldr; cmp; b.hs`, its
 epoch pointer and deadline kept in registers). Isoline's fourth is the step charge, which epoch interruption does
-not make. Every back edge and function entry tests the flag at every poll (spec §7), so an interrupt is seen
-within one poll; a shorter form that tested it only every N polls was rejected for that reason.
+not make. Every function entry, and every back edge but those below, tests the flag at every poll (spec §7), so
+an interrupt is seen within one poll; a shorter form that tested it only every N polls was rejected for that
+reason.
+
+### Back edges that call
+
+A loop whose every iteration calls a function tests the flag in that callee's entry poll anyway, so its own
+back edge may leave the test out (#42 item 1). The rule (`translation/BackEdgePolls.hpp`):
+
+- **The step charge stays at every back edge**, in every mode: a step limit traps after the same guest code in
+  every engine, with the same memory. Only the interrupt test moves.
+- **Only in Production code compiled without observer polls** (`ObserverPolls::Omitted`). Deterministic code and
+  code with observer polls test the flag at every back edge, as the reference does.
+- **Only a back edge that a call dominates within its loop's body**: a `call` of a function the module defines,
+  made at the loop's own level (not inside a `block`, `if`, `try_table` or inner loop of the body), translated
+  before the branch. Nothing in the body reaches a later instruction without passing that call, since a branch
+  out of a nested construct goes to its end, back to the header, or out of the loop. A call on a conditional
+  path covers nothing.
+- **Only a callee whose entry is known to test the flag**: `call` of a defined function, whose code this compile
+  makes with `PollStored` at `FunctionEntry` before anything else (`CallFormTable`'s `entryPoll` column,
+  `CalleeEntryPoll::WhenDefined`). `call` of an import, `call_indirect` and `call_ref` may enter a host function
+  or another module's code and cover nothing; a tail call leaves the loop.
+
+Such an edge is `PollCountdown` (`poll_countdown` in the IR): the countdown tested and charged, the same slow path.
+With no flag to test, its loop needs no `InterruptFlagAddress` either, which a loop that calls would otherwise
+reload after every call:
+
+| Target | A covered back edge | Instructions |
+|---|---|---|
+| x86-64 | `sub countdown, 1; jb exhausted` | 2 |
+| arm64 | `cbz countdown, slow; sub countdown, countdown, #1` | 2 |
+
+**Why it is safe.** Every cycle of the function's control flow still passes a flag test: a cycle through a
+covered back edge passes the call that covers it, whose callee tests the flag at its entry. An interrupt is
+asynchronous, so the trap comes at that callee's entry, at most one iteration after the back edge that would
+have seen it, and nothing a guest or embedder can observe changes. At a countdown of 0 the slow path polls the
+store in full, so an interrupt still beats `StepLimitExceeded` there; and an observer still sees every back edge
+if such code runs under one (possible only for a module without `ObserverOnly` sites), since an observed store
+lends a countdown of 0 and every poll takes the slow path.
 
 The flag's load is only a hint: acting on an interrupt goes through `PollSlow` → `Store::poll`, which reads
 the interrupter's state with acquire ordering, so the argument holds on every target. The slow path keeps

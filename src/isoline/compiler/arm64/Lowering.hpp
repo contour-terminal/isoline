@@ -28,15 +28,16 @@
 // undoes the codes in reverse wherever it unwinds past the prologue: set_fp then restores sp from x29 before
 // any save is read, so sp may move in the body (the poll slow path's saves below it) unrecorded. Before it,
 // the entry's steps in the reference's order: the FunctionEntry poll, the call depth, the stack values, then
-// the native stack check of sp − (totalBytes + StubReserveBytes) against ExecutionState::nativeStackLimit, so
-// that nothing is allocated past the limit. The epilogue reverses it: mov sp, x29, the saves, ldp x29, x30,
-// [sp], #N, then the stack arguments the caller passed popped (StackArgumentCleanup::Callee: add sp after the
-// autiasp, so that it authenticates at the sp the entry signed against), ret. A caller subtracts them again
-// after its call. A tail call (P5b Decision D7, FunctionLowering::tailCall()) restores the saves and the
-// frame record the same way, moves its stack arguments into its caller's incoming area from the top down, and
-// branches with sp where its callee's caller expects it: b to a function of the module, br x16 to a row's
-// code, moved into x16 right before it (verifyTailBranches()); the code from the restored frame to the branch
-// is a frame description of its own, recording nothing, and the function's resumes after it.
+// the native stack check of sp − totalBytes against ExecutionState::nativeStackFloor (the limit with
+// StubReserveBytes folded in), so that nothing is allocated past the limit. The epilogue reverses it: mov sp,
+// x29, the saves, ldp x29, x30, [sp], #N, then the stack arguments the caller passed popped
+// (StackArgumentCleanup::Callee: add sp after the autiasp, so that it authenticates at the sp the entry
+// signed against), ret. A caller subtracts them again after its call. A tail call (P5b Decision D7,
+// FunctionLowering::tailCall()) restores the saves and the frame record the same way, moves its stack
+// arguments into its caller's incoming area from the top down, and branches with sp where its callee's caller
+// expects it: b to a function of the module, br x16 to a row's code, moved into x16 right before it
+// (verifyTailBranches()); the code from the restored frame to the branch is a frame description of its own,
+// recording nothing, and the function's resumes after it.
 //
 // Windows arm64 unwinding wants a contiguous prologue (Task 1's carry C12, settled with P7): the entry's
 // steps use x16, x17 and the entry countdown's x15 alone (EntryCountdown) and leave sp, x29 and every
@@ -258,7 +259,7 @@ inline constexpr auto FrameCountPair =
 
 static_assert(layoutOf(FrameCountPair[1]).offset == layoutOf(FrameCountPair[0]).offset + 8
                   && layoutOf(FrameCountPair[0]).size == 8 && layoutOf(FrameCountPair[1]).size == 4
-                  && layoutOf(ExecutionStateField::NativeStackLimit).offset
+                  && layoutOf(ExecutionStateField::NativeStackFloor).offset
                          == layoutOf(FrameCountPair[1]).offset + 8
                   && layoutOf(FrameCountPair[0]).offset % 8 == 0
                   && layoutOf(ExecutionStateField::CallDepthPadding).offset
@@ -348,6 +349,7 @@ class FunctionLowering final: public IPseudoExpander
         LocalLabel resume {};          ///< Where it returns to.
         uint32_t instruction = 0;      ///< The instruction it belongs to.
         runtime::TrapCode code {};     ///< TrapSubject: its trap.
+        runtime::PollSite site {};     ///< PollSlow: the poll's site.
         std::optional<machine::PhysicalRegister>
             reg {}; ///< TrapSubject: the subject; PollSlow: the countdown.
         /// TrapSubject: the step countdown it stores first; none when the state holds it.
@@ -379,11 +381,13 @@ class FunctionLowering final: public IPseudoExpander
     void nativeStackCheck(IAssembler& assembler);
     void buildFrame(IAssembler& assembler);
     void leaveFrame(IAssembler& assembler);
-    /// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address.
+    /// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address; a
+    /// Pseudo::PollCountdown's countdown alone, which tests no flag.
     struct PollRegisters
     {
         machine::PhysicalRegister steps; ///< The countdown.
-        machine::PhysicalRegister flag;  ///< The interrupt flag's address (Operation::InterruptFlagAddress).
+        /// The interrupt flag's address (Operation::InterruptFlagAddress); none for a PollCountdown.
+        std::optional<machine::PhysicalRegister> flag;
     };
     void poll(IAssembler& assembler, uint32_t instruction, std::optional<PollRegisters> registers);
     void pollSlowPath(IAssembler& assembler, OutOfLinePath const& path);

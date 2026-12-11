@@ -174,6 +174,7 @@ inline constexpr auto CountdownRuleTable = std::to_array<CountdownRuleRow>({
     { .operation = Operation::StoreContext, .rule = CountdownRule::Stores },
     { .operation = Operation::TrapCountdown, .rule = CountdownRule::TrapsStore },
     { .operation = Operation::Poll, .rule = CountdownRule::Changes },
+    { .operation = Operation::PollCountdown, .rule = CountdownRule::Changes },
     { .operation = Operation::PollStored, .rule = CountdownRule::ReadsStored },
     { .operation = Operation::EnterFrame, .rule = CountdownRule::TrapSite },
     // A tail call's callee reads the countdown its caller stored, at its FunctionEntry poll.

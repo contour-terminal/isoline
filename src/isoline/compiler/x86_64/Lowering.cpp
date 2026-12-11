@@ -2324,26 +2324,29 @@ void enterFrame(FunctionEmitter& emitter)
         if (entry->charge == EntryStep::Runs)
             entryCharge(emitter, entry->frameCost, exhausted);
     }
-    // The native stack check, before anything is allocated: rsp must stay at or above the limit plus (body +
-    // reserve). The limit is an address of the thread's stack (nativeStackLimitOf()), so adding a reserve
-    // that fits an imm32 never wraps, and an rsp below the reserve is below the sum too: limit + reserve,
-    // then one compare. A larger reserve takes rsp − reserve, a borrow included, against the limit. rax and
-    // r11 carry no argument of the internal convention.
-    auto const reserve = body + StubReserveBytes;
-    auto const limit = at(Gpr::R15, offsetOf(ExecutionStateField::NativeStackLimit));
-    if (reserve <= Int32Maximum)
+    // The native stack check, before anything is allocated: rsp must stay at or above the limit plus (reserve
+    // + body). The floor is the limit with the reserve folded in (ExecutionState::nativeStackFloor), an
+    // address of the thread's stack (nativeStackFloorOf()), so adding a body that fits an imm32 never wraps,
+    // and an rsp below the body is below the sum too: floor + body, then one compare; no body, rsp against
+    // the floor in memory. A larger body takes rsp − body, a borrow included, against the floor. rax and r11
+    // carry no argument of the internal convention.
+    auto const floor = at(Gpr::R15, offsetOf(ExecutionStateField::NativeStackFloor));
+    if (body == 0)
+        assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rsp), floor });
+    else if (body <= Int32Maximum)
     {
-        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), limit });
-        assembler.emit(Mnemonic::Add64RI, { gpr(Gpr::Rax), immediate(static_cast<int64_t>(reserve)) });
+        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), floor });
+        assembler.emit(body <= Int8Maximum ? Mnemonic::Add64RI8 : Mnemonic::Add64RI,
+                       { gpr(Gpr::Rax), immediate(static_cast<int64_t>(body)) });
         assembler.emit(Mnemonic::Cmp64RR, { gpr(Gpr::Rsp), gpr(Gpr::Rax) });
     }
     else
     {
         assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rax), gpr(Gpr::Rsp) });
-        assembler.emit(Mnemonic::Mov64RI, { gpr(Gpr::R11), immediate(static_cast<int64_t>(reserve)) });
+        assembler.emit(Mnemonic::Mov64RI, { gpr(Gpr::R11), immediate(static_cast<int64_t>(body)) });
         assembler.emit(Mnemonic::Sub64RR, { gpr(Gpr::Rax), gpr(Gpr::R11) });
         assembler.jumpTo(exhausted, ConditionCode::Below);
-        assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rax), limit });
+        assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rax), floor });
     }
     assembler.jumpTo(exhausted, ConditionCode::Below);
     for (auto const reg: pushed)
@@ -2531,18 +2534,17 @@ void tailShufflePath(FunctionEmitter& emitter, OutOfLinePath const& path)
 
 namespace
 {
-    /// Where a Pseudo::Poll's site immediate is: after its countdown and the interrupt flag's address
-    /// (Pseudos::PollLayout); a Pseudo::PollStored's is its first operand.
-    constexpr auto PollSiteAfterRegisters = std::size_t { 2 };
-
-    /// The site of Pseudo::Poll or Pseudo::PollStored @p instruction: its immediate, past the countdown
-    /// register @p steps and the flag's when it has them.
+    /// The site of Pseudo::Poll, PollCountdown or PollStored @p instruction: its immediate, past the
+    /// registers it has (@p registers: the countdown, and the flag's address but for a PollCountdown).
     [[nodiscard]] runtime::PollSite pollSiteOf(FunctionEmitter& emitter,
                                                uint32_t instruction,
-                                               std::optional<PhysicalRegister> steps)
+                                               std::optional<PollRegisters> const& registers)
     {
         auto const operands = emitter.function().operands(instruction);
-        return static_cast<runtime::PollSite>(immediateOf(operands[steps ? PollSiteAfterRegisters : 0]));
+        auto position = std::size_t { 0 };
+        if (registers)
+            position = registers->flag ? 2 : 1;
+        return static_cast<runtime::PollSite>(immediateOf(operands[position]));
     }
 
     /// Whether a poll's fast path at @p site counts the countdown down: what its PollSiteTable row charges.
@@ -2578,17 +2580,22 @@ void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<PollRegi
     auto const resume = assembler.label();
     auto const exhausted = assembler.label();
     auto const steps = registers.transform([](PollRegisters const& both) { return both.steps; });
-    if (registers)
-        assembler.emit(Mnemonic::Cmp8MI, { at(static_cast<Gpr>(registers->flag.number)), immediate(0) });
-    else
+    auto const site = pollSiteOf(emitter, instruction, registers);
+    // A PollCountdown tests no flag: a callee's entry poll covers it (translation/BackEdgePolls.hpp).
+    if (!registers || registers->flag)
     {
-        assembler.emit(Mnemonic::Mov64RM,
-                       { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
-        assembler.emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
+        if (registers)
+            assembler.emit(Mnemonic::Cmp8MI, { at(static_cast<Gpr>(registers->flag->number)), immediate(0) });
+        else
+        {
+            assembler.emit(Mnemonic::Mov64RM,
+                           { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
+            assembler.emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
+        }
+        assembler.jumpTo(slow, ConditionCode::NotEqual);
     }
-    assembler.jumpTo(slow, ConditionCode::NotEqual);
     // A site that charges nothing (an Atomic poll) goes slow at a countdown of 0 without borrowing.
-    if (!chargesStep(pollSiteOf(emitter, instruction, steps)))
+    if (!chargesStep(site))
         pollSlowAtZero(assembler, steps, slow);
     else
     {
@@ -2608,13 +2615,14 @@ void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<PollRegi
                                   .resume = resume,
                                   .exhausted = exhausted,
                                   .instruction = instruction,
+                                  .site = site,
                                   .reg = steps });
 }
 
 void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
 {
     auto& assembler = emitter.assembler();
-    auto const site = pollSiteOf(emitter, path.instruction, path.reg);
+    auto const site = path.site;
     // The borrow poll() took undone, at the entry an exhausted countdown takes; a site charging nothing took
     // none.
     if (chargesStep(site))
@@ -3498,6 +3506,10 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
             poll(*this,
                  instruction,
                  PollRegisters { .steps = registerOf(operands[0]), .flag = registerOf(operands[1]) });
+            return;
+        case Pseudo::PollCountdown:
+            poll(
+                *this, instruction, PollRegisters { .steps = registerOf(operands[0]), .flag = std::nullopt });
             return;
         case Pseudo::PollStored: poll(*this, instruction, std::nullopt); return;
         case Pseudo::CallDirect: {

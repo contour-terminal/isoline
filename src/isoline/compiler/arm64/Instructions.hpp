@@ -57,6 +57,10 @@ enum class Pseudo : uint8_t
     /// The poll fast path on its countdown (a General UseDef) at its site (an Immediate), the slow path out
     /// of line; then the host convention's clobbers (its slow path calls a stub).
     Poll,
+    /// Poll without the interrupt flag's test: the countdown (a General UseDef) tested and charged at its
+    /// site (an Immediate), the same slow path out of line; then the host convention's clobbers. A loop back
+    /// edge a callee's entry poll covers (translation/BackEdgePolls.hpp).
+    PollCountdown,
     /// The poll fast path on the stored countdown at its site (an Immediate); then the host's clobbers.
     PollStored,
     /// On a condition (an Immediate) of the flags before it, to a trap site of its code (an Immediate); a
@@ -466,6 +470,8 @@ namespace pseudoRows
                                                     .results = Host.integerResults.size() };
     /// Poll's: its countdown, the interrupt flag's address and its site, the Safepoint's clobbers.
     inline constexpr auto PollLayout = CallLayout { .lead = 3 };
+    /// PollCountdown's: its countdown and its site, the Safepoint's clobbers.
+    inline constexpr auto PollCountdownLayout = CallLayout { .lead = 2 };
     /// PollStored's: its site, the Safepoint's clobbers.
     inline constexpr auto PollStoredLayout = CallLayout { .lead = 1 };
 
@@ -482,6 +488,8 @@ namespace pseudoRows
         std::array {
             detail::general(OperandRole::UseDef), detail::general(OperandRole::Use), detail::NotRead },
         Safepoint);
+    inline constexpr auto PollCountdown = detail::callRows<PollCountdownLayout.size()>(
+        PollCountdownLayout, std::array { detail::general(OperandRole::UseDef), detail::NotRead }, Safepoint);
     inline constexpr auto PollStored = detail::callRows<PollStoredLayout.size()>(
         PollStoredLayout, std::array { detail::NotRead }, Safepoint);
     // A trap site's last row: the step countdown its trap path stores, when the selection named one
@@ -563,6 +571,7 @@ inline constexpr auto PseudoTable = std::to_array<PseudoRow>({
       .name = "LoadIncomingFloat",
       .constraints = pseudoRows::LoadIncomingFloat },
     { .pseudo = Pseudo::Poll, .name = "Poll", .constraints = pseudoRows::Poll },
+    { .pseudo = Pseudo::PollCountdown, .name = "PollCountdown", .constraints = pseudoRows::PollCountdown },
     { .pseudo = Pseudo::PollStored, .name = "PollStored", .constraints = pseudoRows::PollStored },
     { .pseudo = Pseudo::TrapIf, .name = "TrapIf", .constraints = pseudoRows::TrapIf },
     { .pseudo = Pseudo::TrapIfSubject, .name = "TrapIfSubject", .constraints = pseudoRows::TrapIfSubject },

@@ -18,7 +18,7 @@ ExecutionState stepsLeft 8 8
 ExecutionState stackValuesLeft 16 8
 ExecutionState callDepthLeft 24 4
 ExecutionState callDepthPadding 28 4
-ExecutionState nativeStackLimit 32 8
+ExecutionState nativeStackFloor 32 8
 ExecutionState entryStackPointer 40 8
 ExecutionState stubs 48 8
 ExecutionState dispatch 56 8

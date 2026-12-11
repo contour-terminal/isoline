@@ -626,21 +626,27 @@ TEST_CASE("Arm64Atomics.backEdgePollsLoadTheFlagOnce")
     // (Operation::InterruptFlagAddress): ldrb w16, [xN], N not x16. A loop that calls nothing leaves the
     // address with its constants (HoistLoopConstants), so no ldr from the execution state's flag field stays
     // between its header and its back edge; a loop around a call hoists nothing, and loads it where it polls.
+    // In Production code that call covers the back edge, which tests no flag at all (#42 item 1).
+    using isoline::runtime::ExecutionMode;
     struct Row
     {
         std::string_view name;
+        ExecutionMode mode;       ///< The compile's mode.
         std::size_t addressLoads; ///< ldr xN, [x28, #InterruptFlag] within the loop.
+        std::size_t flagLoads;    ///< ldrb w16, [xN] within the loop.
     };
-    auto const config = isoline::execution::testing::configFor(Architecture::Arm64,
-                                                               isoline::runtime::ExecutionMode::Production,
-                                                               CpuFeatures {}.with(CpuFeature::Lse));
     auto const cases = isoline::execution::testing::loops::loopCases();
     constexpr auto FlagWord =
         isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::InterruptFlag).offset / 8;
-    for (auto const& row: std::to_array<Row>(
-             { { "counting down", 0 }, { "a window of atomic words", 0 }, { "a loop around a call", 1 } }))
+    for (auto const& row:
+         std::to_array<Row>({ { "counting down", ExecutionMode::Production, 0, 1 },
+                              { "a window of atomic words", ExecutionMode::Production, 0, 1 },
+                              { "a loop around a call", ExecutionMode::Deterministic, 1, 1 },
+                              { "a loop around a call", ExecutionMode::Production, 0, 0 } }))
     {
-        CAPTURE(row.name);
+        CAPTURE(row.name, row.mode);
+        auto const config = isoline::execution::testing::configFor(
+            Architecture::Arm64, row.mode, CpuFeatures {}.with(CpuFeature::Lse));
         auto const found =
             std::ranges::find(cases, row.name, &isoline::execution::testing::loops::LoopCase::name);
         REQUIRE(found != cases.end());
@@ -683,7 +689,7 @@ TEST_CASE("Arm64Atomics.backEdgePollsLoadTheFlagOnce")
         auto const addressLoads = static_cast<std::size_t>(std::ranges::count_if(body, isAddressLoad));
         auto const flagLoads = static_cast<std::size_t>(std::ranges::count_if(body, isFlagLoad));
         CHECK(addressLoads == row.addressLoads);
-        CHECK(flagLoads == 1U);
+        CHECK(flagLoads == row.flagLoads);
     }
 }
 
