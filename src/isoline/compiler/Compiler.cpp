@@ -362,13 +362,13 @@ namespace
             {
                 // Each function's slots were held to the cap as it was placed: nothing is refused here. The
                 // landing pads are its lowering's (P5b Tasks 14 and 15).
-                auto functions = std::vector<FunctionSites> {};
+                auto functionSites = std::vector<FunctionSites> {};
                 for (auto const& placed: _placed)
-                    functions.push_back(FunctionSites { .codeIndex = placed.codeIndex,
-                                                        .handlers = placed.handlers,
-                                                        .catches = placed.catches,
-                                                        .sites = placed.sites });
-                auto tables = buildExceptionTables(functions, _config.limits);
+                    functionSites.push_back(FunctionSites { .codeIndex = placed.codeIndex,
+                                                            .handlers = placed.handlers,
+                                                            .catches = placed.catches,
+                                                            .sites = placed.sites });
+                auto tables = buildExceptionTables(functionSites, _config.limits);
                 Require(tables.has_value());
                 compiled.exceptionSites = std::move(tables->exceptionSites);
                 compiled.handlers = std::move(tables->handlers);
