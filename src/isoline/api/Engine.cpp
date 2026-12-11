@@ -327,7 +327,7 @@ ValidationProof::ValidationProof(Key /*key*/,
                                  LoadLimits const& limits):
     _module { std::move(module) }, _moduleHash { moduleHash }, _identity { identity }, _limits { limits }
 {
-    ISOLINE_PRECONDITION(_module != nullptr);
+    Require(_module != nullptr);
 }
 
 std::expected<std::vector<std::byte>, LoadError> Engine::precompile(

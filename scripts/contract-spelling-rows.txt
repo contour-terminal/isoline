@@ -9,6 +9,7 @@
 # lambda is its enclosing function's. The rows were made by spelling every check as a contract and
 # building the native lane: its static_assert named each function below.
 api/Engine.cpp | Engine::loadObject | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+api/Engine.cpp | ValidationProof::ValidationProof | 1 | a throwing interface
 api/EngineChoice.cpp | chooseEngine | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 api/ExecutionEngines.cpp | compileFor | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 api/Imports.cpp | Imports::define | 4 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -360,10 +361,12 @@ compiler/x86_64/Trampoline.cpp | X64Target::emitEntryAdapter | 2 | calls a funct
 execution/AlternateSignalStack.cpp | AlternateSignalStack::create | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CodeRegistry.cpp | CodeRegistry::CodeRegistry | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CodeRegistry.cpp | CodeRegistry::add | 1 | a throwing interface
+execution/CompiledCodeIndex.cpp | CompiledCodeIndex::add | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CompiledExecutor.cpp | abruptOf | 1 | a throwing interface
 execution/CompiledExecutor.cpp | CompiledExecutor::admitModule | 2 | a throwing interface
 execution/CompiledExecutor.cpp | CompiledExecutor::bindingOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CompiledExecutor.cpp | CompiledExecutor::enter | 6 | calls a function that may throw
+execution/CompiledRoots.cpp | CompiledRoots::appendExceptionRoots | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CompiledModuleCode.cpp | CompiledModuleCode::create | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CompiledModuleCode.cpp | CompiledModuleCode::CompiledModuleCode | 2 | a throwing interface
 execution/CompiledModuleCode.cpp | CompiledModuleCode::function | 1 | a throwing interface
