@@ -2734,3 +2734,43 @@ TEST_CASE("FrameLayout.contextSlotOnlyWhereCrossInstanceTailCallsExist")
         CHECK(frame.calleeSaved == plain.calleeSaved);
     }
 }
+
+TEST_CASE("FrameLayout.contextSlotKeptWithoutTheReloadRow")
+{
+    // The frame's context slot is the function's own (MachineFunction::contextSlotBytes()), not its module's
+    // ContextReload's: a function may keep the slot without reloading its context after every call (P5b-b's
+    // try_table functions, whose landing pads read it), and its frame then has the slot as a reloading one's
+    // does, while its saves are the plain WasmInternal row's. A frame sized by the reload alone would leave
+    // such a function's slot to its saved registers.
+    using isoline::compiler::machine::ContextReload;
+    using isoline::compiler::machine::ContextSlot;
+    auto const frameOf = [](ContextReload reload, ContextSlot slot) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto function = MachineFunction { memory, reload, slot };
+        CHECK(function.contextSlotBytes() == isoline::compiler::machine::contextSlotBytesOf(slot));
+        auto builder = Builder { function, defaultTarget };
+        auto const block = function.createBlock(Hotness::Normal);
+        auto const x = builder.general();
+        builder.constant(block, x, 1);
+        builder.ret(block, x);
+        auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
+        auto const cancellation = CompileCancellation {};
+        auto frame = LinearScanAllocator { CompileLimits {} }.allocate(
+            function, defaultTarget, 64, CancellationInterruption { cancellation }, *allocationArena);
+        REQUIRE(frame.has_value());
+        return *frame;
+    };
+    auto const plain = frameOf(ContextReload::None, ContextSlot::None);
+    auto const reloading = frameOf(ContextReload::AfterEveryCall, ContextSlot::Kept);
+    auto const kept = frameOf(ContextReload::None, ContextSlot::Kept);
+    CHECK(plain.contextSlotBytes == 0);
+    CHECK(kept.contextSlotBytes == isoline::compiler::machine::ContextSlotBytes);
+    CHECK(kept.contextSlotBytes == reloading.contextSlotBytes);
+    CHECK(kept.totalBytes == reloading.totalBytes);
+    CHECK(kept.calleeSaved == plain.calleeSaved);
+    // The one-argument constructor keeps the slot exactly where the module reloads.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    CHECK(MachineFunction { memory, ContextReload::AfterEveryCall }.contextSlotBytes()
+          == isoline::compiler::machine::ContextSlotBytes);
+    CHECK(MachineFunction { memory, ContextReload::None }.contextSlotBytes() == 0);
+}

@@ -1399,6 +1399,83 @@ TEST_CASE("Contract.indirectCallsHostAndGuest")
     }
 }
 
+TEST_CASE("Contract.tailCallOrderMatchesTheReference")
+{
+    // A tail call of a host import (return_call of it, and return_call_indirect through a table row of it)
+    // releases the caller's frame before the host runs (P5b Decision D7): inside the host, the stack values
+    // still charged and the polls taken so far are the reference's, and so are the poll sequence, the results
+    // and the steps after. Observed, so that every poll reaches the store.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Tail = std::string_view { R"((module
+  (import "host" "f" (func $h (param i32) (result i32)))
+  (type $t (func (param i32) (result i32)))
+  (table 2 funcref) (elem (i32.const 0) $h $g)
+  (func $g (param i32) (result i32) (local i64 i64 i64)
+    (return_call $h (i32.add (local.get 0) (i32.const 1))))
+  (func $viaTable (param i32) (result i32) (local i64)
+    (return_call_indirect (type $t) (i32.mul (local.get 0) (i32.const 3)) (i32.const 0)))
+  (func $selfThenHost (param i32) (result i32) (local i64 i64)
+    (if (result i32) (local.get 0)
+      (then (return_call $selfThenHost (i32.sub (local.get 0) (i32.const 1))))
+      (else (return_call_indirect (type $t) (i32.const 40) (i32.const 1)))))
+  (func (param i32) (result i32) (local i64)
+    (i32.add (i32.add (call $g (local.get 0)) (call $viaTable (local.get 0)))
+             (call $selfThenHost (i32.const 4)))))
+)" };
+    struct Seen
+    {
+        uint64_t charged = 0;  ///< The stack values charged as the host runs.
+        std::size_t polls = 0; ///< The polls taken before it.
+        uint32_t argument = 0; ///< What it was given.
+
+        [[nodiscard]] bool operator==(Seen const&) const = default;
+    };
+    auto const run = [&](auto const& call) {
+        auto seen = std::make_shared<std::vector<Seen>>();
+        auto recorder = std::make_shared<PollRecorder>();
+        auto const host = [seen, recorder](HostContext& context,
+                                           std::span<Value const> arguments,
+                                           std::span<Value> results) -> HostOutcome {
+            auto const argument = std::get<I32>(arguments[0]).bits;
+            seen->push_back(Seen { .charged = context.store().chargedStackValues(),
+                                   .polls = recorder->sites().size(),
+                                   .argument = argument });
+            results[0] = i32(argument + 1000);
+            return {};
+        };
+        auto const options = InstanceOptions {
+            .observer = recorder.get(),
+            .imports = hostImport(isoline::binary::FuncType { .params = { isoline::binary::I32 },
+                                                              .results = { isoline::binary::I32 } },
+                                  host)
+        };
+        auto outcome = call(options);
+        return std::tuple { std::move(outcome), *seen, recorder->sites() };
+    };
+    auto const [reference, referenceSeen, referencePolls] = run([&](InstanceOptions const& options) {
+        auto const ran = runReference(moduleOf(Tail), 3, std::vector { i32(5) }, options);
+        return std::pair { ran.outcome, ran.steps };
+    });
+    for (auto const mode: { Production, Deterministic })
+    {
+        CAPTURE(mode);
+        auto const [compiledRun, compiledSeen, compiledPolls] = run([&](InstanceOptions const& options) {
+            auto instance = compiled(Tail, options, mode);
+            auto called = instance->call(3, std::vector { i32(5) });
+            CHECK(instance->store().chargedStackValues() == 0);
+            return std::pair { std::move(called), instance->store().used(Limit::Steps) };
+        });
+        CHECK(compiledRun.first == reference.first);
+        CHECK(compiledRun.second == reference.second);
+        CHECK(compiledSeen == referenceSeen);
+        CHECK(compiledPolls == referencePolls);
+    }
+    REQUIRE(reference.first.has_value());
+    CHECK(*reference.first == std::vector { i32((6 + 1000) + (15 + 1000) + (41 + 1000)) });
+    CHECK(referenceSeen.size() == 3);
+}
+
 TEST_CASE("Contract.invokesAHostFunctionDirectly")
 {
     // The embedder invokes an imported host function through the compiled executor: the callee's

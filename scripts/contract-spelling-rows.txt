@@ -325,6 +325,9 @@ compiler/x86_64/Lowering.cpp | truncSatF64ToU64 | 1 | a throwing interface
 compiler/x86_64/Lowering.cpp | checkMemoryIndex32 | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | clampAddress32 | 2 | a throwing interface
 compiler/x86_64/Lowering.cpp | unguardedAddress32 | 1 | calls a function that may throw
+compiler/x86_64/Lowering.cpp | emitTailCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Lowering.cpp | tailOperandsOf | 2 | a throwing interface
+compiler/x86_64/Lowering.cpp | tailShufflePath | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | emitCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | savedRegistersOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | callStubNow | 2 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -345,7 +348,7 @@ compiler/x86_64/Selector.cpp | FunctionSelection::compareFolded | 2 | a throwing
 compiler/x86_64/Selector.cpp | FunctionSelection::emitArithmetic | 3 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitMemory | 9 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitState | 2 | calls a function that may throw
-compiler/x86_64/Selector.cpp | FunctionSelection::emitControl | 4 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Selector.cpp | FunctionSelection::emitControl | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::emitSequence | 4 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitReturn | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Target.cpp | X64Target::conventionRow | 1 | a throwing interface

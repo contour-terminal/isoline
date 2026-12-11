@@ -96,6 +96,7 @@ namespace
         {
             case Immediate::None: return 0;
             case Immediate::Bits8: return 1;
+            case Immediate::Bits16: return 2;
             case Immediate::Bits32:
             case Immediate::Relative32: return 4;
             case Immediate::Bits64: return 8;
@@ -397,6 +398,7 @@ namespace
         {
             case OperandKind::Unsigned8:
             case OperandKind::Rounding:
+            case OperandKind::Unsigned16:
             case OperandKind::Unsigned32: return machine::Immediate { .value = static_cast<int64_t>(field) };
             case OperandKind::Predicate:
             case OperandKind::VexPredicate:

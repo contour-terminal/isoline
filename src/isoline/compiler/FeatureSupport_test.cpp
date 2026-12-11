@@ -76,15 +76,13 @@ constexpr auto DeferredFeatures =
 /// none since P5b Task 7 staged tail calls on arm64.
 constexpr auto IntermediateFeatures = FeatureSet::none();
 
-/// The features P5b compiles on both targets but does not yet offer (Decision D2): typed function references
-/// and wide arithmetic, whose rows flip with TailCall's in the gate task (return_call_ref needs both of the
-/// first, and each flip carries its gate).
-constexpr auto StagedFeatures =
-    FeatureSet::none().with(Feature::TypedFunctionReferences).with(Feature::WideArithmetic);
-
-/// The features staged on one target alone (#175): tail calls, lowered on arm64 (P5b Task 7) before x86-64
-/// (Task 6).
-constexpr auto StagedOnArm64Alone = FeatureSet::none().with(Feature::TailCall);
+/// The features P5b compiles on both targets but does not yet offer (Decision D2): typed function references,
+/// wide arithmetic and tail calls (P5b Tasks 6 and 7), whose rows flip together in the gate task, Task 9
+/// (return_call_ref needs the first and the last, and each flip carries its gate).
+constexpr auto StagedFeatures = FeatureSet::none()
+                                    .with(Feature::TypedFunctionReferences)
+                                    .with(Feature::WideArithmetic)
+                                    .with(Feature::TailCall);
 
 /// (ref null 0): a nullable reference to the module's first type.
 constexpr auto RefNullType0 = concreteRef(0, Nullable::Yes);
@@ -179,12 +177,9 @@ TEST_CASE("FeatureSupport.tableIsComplete")
             case CompilerSupport::Staged:
                 staged = staged.with(row.feature);
                 CHECK(row.plan == "P5b");
-                // Tail calls are staged on arm64 alone (P5b Task 7, before x86-64's Task 6); every other row
-                // on both targets.
-                CHECK(row.lowered
-                      == (StagedOnArm64Alone.has(row.feature)
-                              ? isoline::compiler::NoTarget.with(Architecture::Arm64)
-                              : EveryTarget));
+                // No row is staged for one target alone: tail calls, the first, are lowered by both since P5b
+                // Task 6 (stagedOnOneTargetIsRefusedOnTheOther drives a table that stages one).
+                CHECK(row.lowered == EveryTarget);
                 break;
             case CompilerSupport::Compiled:
                 compiled = compiled.with(row.feature);
@@ -195,22 +190,17 @@ TEST_CASE("FeatureSupport.tableIsComplete")
     }
     CHECK(deferred == DeferredFeatures);
     CHECK(intermediate == IntermediateFeatures);
-    CHECK(staged == StagedFeatures.with(Feature::TailCall));
-    // checkModule() refuses what no target lowers yet, Intermediate as Deferred, on every target alike, and
-    // a feature staged on one target alone on the other.
+    CHECK(staged == StagedFeatures);
+    // checkModule() refuses what no target lowers yet, Intermediate as Deferred, on every target alike.
     for (auto const& target: ArchitectureTable)
     {
-        auto const oneTarget =
-            target.architecture == Architecture::Arm64 ? FeatureSet::none() : StagedOnArm64Alone;
         for (auto const& row: CompilerFeatureTable)
             CHECK(isoline::compiler::refusesModules(row.feature, target.architecture)
-                  == (deferred.has(row.feature) || intermediate.has(row.feature)
-                      || oneTarget.has(row.feature)));
+                  == (deferred.has(row.feature) || intermediate.has(row.feature)));
         CHECK(moduleFeatures(target.architecture)
               == compiled.with(Feature::TypedFunctionReferences)
                      .with(Feature::WideArithmetic)
-                     .with(target.architecture == Architecture::Arm64 ? Feature::TailCall
-                                                                      : Feature::TypedFunctionReferences));
+                     .with(Feature::TailCall));
     }
     // Every plan's feature, and the ones another plan already compiles (P21b's threads): every Feature today.
     CHECK(isoline::compiler::plannedFeatures() == FeatureSet::all());
@@ -241,7 +231,7 @@ TEST_CASE("FeatureSupport.refusesByUseNotBySet")
     {
         INFO(info.text);
         auto const checked = checkOpcode(info.opcode, 0);
-        CHECK(checked.has_value() == moduleFeatures().with(Feature::TailCall).includes(info.required));
+        CHECK(checked.has_value() == moduleFeatures().includes(info.required));
         if (!checked)
         {
             REQUIRE(checked.error().feature.has_value());
@@ -398,17 +388,14 @@ TEST_CASE("FeatureSupport.typedReferencesSkipsOnlyTailCalls")
         INFO(isoline::binary::opcodeInfo(opcode).text);
         CHECK(checkOpcode(opcode, 0).has_value());
     }
-    // Translation admits it; checkModule() admits its module where tail calls are lowered (arm64, P5b Task
-    // 7) and refuses it elsewhere, naming tail calls.
+    // Translation admits it, and checkModule() its module on both targets, which lower tail calls since P5b
+    // Tasks 6 (x86-64) and 7 (arm64).
     CHECK(checkOpcode(Opcode::ReturnCallRef, 4).has_value());
     auto tailCallRef = ModuleBuilder {};
     tailCallRef.type(FuncType {})
         .type(FuncType { .params = { RefNullType0 }, .results = {} })
         .function(1, {}, { 0x20, 0x00, 0x15, 0x00 }); // local.get 0; return_call_ref 0
-    auto const tailCallModule = validated(tailCallRef);
-    CHECK(checkModule(*tailCallModule, Architecture::Arm64).has_value());
-    CHECK(checkModule(*tailCallModule, Architecture::X64)
-          == std::unexpected { unsupported(Feature::TailCall, 0) });
+    CHECK(checkOnEveryTarget(*validated(tailCallRef)).has_value());
     // The positions only a typed reference reached: initializers and ref.null's heap, and a concrete type in
     // an imported global, a table and a segment.
     struct Row
@@ -720,8 +707,8 @@ TEST_CASE("FrameRule.wideRateCoversWideValues")
 
 TEST_CASE("FeatureSupport.typedReferencesCompiled")
 {
-    // P5b Task 7's gate on arm64, Decisions D2 and D7: a target that lowers tail calls and typed function
-    // references runs their spec files whole. tests/spec/compiled-skips.txt (whose rows the spec tests add to
+    // P5b Tasks 6 and 7, Decisions D2 and D7: a target that lowers tail calls and typed function references
+    // runs their spec files whole. tests/spec/compiled-skips.txt (whose rows the spec tests add to
     // each file's pin, on the target a row names or on every one) counts no skip of a function-references or
     // tail-call file there: the skips that remain name the other target alone. Their rows stay Staged until
     // the gate task flips them on both targets (Task 9).
@@ -766,7 +753,7 @@ TEST_CASE("FeatureSupport.typedReferencesCompiled")
         isoline::compiler::CompilerFeatureTable[static_cast<std::size_t>(Feature::TailCall)];
     auto const& references =
         isoline::compiler::CompilerFeatureTable[static_cast<std::size_t>(Feature::TypedFunctionReferences)];
-    CHECK(tailCalls.lowered.contains(Architecture::Arm64));
+    CHECK(tailCalls.lowered == EveryTarget);
     for (auto const [index, spelling]: core::views::enumerate(Spellings))
     {
         INFO(spelling.name);

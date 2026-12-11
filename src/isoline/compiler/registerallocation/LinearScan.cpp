@@ -2145,16 +2145,20 @@ namespace
     }
 
     /// The frame from its bottom: the outgoing area, the spill slots, the saved registers and the context
-    /// slot of a module that reloads its context (@p contextSlotBytes, P5b Decision D7), the caller's frame
-    /// pointer, the return address.
+    /// slot of @p contextSlotBytes (the function's own, MachineFunction::contextSlotBytes(): a module that
+    /// reloads its context keeps one, and a function may keep one without reloading, P5b Decision D7), the
+    /// caller's frame pointer, the return address. The saved set is @p reload's internal row's.
     [[nodiscard]] FrameLayout frameOf(machine::ITarget const& target,
                                       RegisterSet written,
                                       uint64_t outgoing,
                                       uint64_t spillBytes,
+                                      machine::ContextReload reload,
                                       uint64_t contextSlotBytes)
     {
         auto const& host = target.conventionRow(machine::hostConvention(target.description()));
-        auto const& internal = target.conventionRow(machine::Convention::WasmInternal);
+        // The module's internal convention: the context-reload row preserves no InstanceContext register,
+        // which such a function keeps in its context slot instead.
+        auto const& internal = target.internalConventionRow(reload);
         auto const stack = target.stackRule();
         auto saved = RegisterSet {};
         for (auto const registerClass: { RegisterClass::General, RegisterClass::Float })
@@ -2346,7 +2350,7 @@ namespace
         auto const spillBytes =
             placements.slotBytes() + (sequential.scratch == ScratchSlot::Used ? uint64_t { SlotBytes } : 0);
         auto const frame = frameOf(
-            target, written, outgoing, spillBytes, machine::contextSlotBytesOf(function.contextReload()));
+            target, written, outgoing, spillBytes, function.contextReload(), function.contextSlotBytes());
         auto const& host = target.conventionRow(machine::hostConvention(target.description()));
         if (auto checked = machine::checkFrame(
                                target.frameRule(), target.stackRule(), host, frameCost, FunctionValues, frame)

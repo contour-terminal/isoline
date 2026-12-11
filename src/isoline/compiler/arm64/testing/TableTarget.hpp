@@ -80,6 +80,11 @@ class TableTarget final: public machine::ITarget
     {
         return _inner.conventionRow(convention);
     }
+    [[nodiscard]] machine::ConventionRow const& internalConventionRow(
+        machine::ContextReload reload) const noexcept override
+    {
+        return _inner.internalConventionRow(reload);
+    }
     [[nodiscard]] std::span<machine::PhysicalRegister const> allocatable(
         machine::RegisterClass registerClass) const noexcept override
     {

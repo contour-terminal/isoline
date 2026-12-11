@@ -108,6 +108,12 @@ class ITarget
     /// @param convention WasmInternal, Safepoint or the host convention (Require).
     [[nodiscard]] virtual ConventionRow const& conventionRow(Convention convention) const = 0;
 
+    /// The target's internal convention for a module of @p reload (P5b Decision D7): its WasmInternal row, or
+    /// the context-reload one, which does not preserve the InstanceContext register. What a function's frame
+    /// saves by, and its calls are made under.
+    /// @param reload Whether the module's functions reload the InstanceContext register after every call.
+    [[nodiscard]] virtual ConventionRow const& internalConventionRow(ContextReload reload) const noexcept = 0;
+
     /// The registers of @p registerClass the allocator may assign, in its order of preference.
     [[nodiscard]] virtual std::span<PhysicalRegister const> allocatable(
         RegisterClass registerClass) const noexcept = 0;

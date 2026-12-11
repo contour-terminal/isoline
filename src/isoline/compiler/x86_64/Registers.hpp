@@ -15,6 +15,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -560,6 +561,11 @@ inline constexpr auto X64StackRule = machine::StackRule {
     .framePointerBytes = 8,
     .saveAreaAlignment = 1,
 };
+
+/// The most bytes of stack arguments an x86-64 function pops as it returns (callee-pop, P5b Decision D7):
+/// what `ret imm16`'s immediate holds. A signature past it (some 8'190 parameters, beyond the default
+/// DecodeLimits) is refused FrameTooLarge, a limit of this target alone (arm64 pops any size).
+inline constexpr auto X64PoppedBytesLimit = uint32_t { std::numeric_limits<uint16_t>::max() };
 
 /// x86-64's code limit (ITarget::codeLimit()): what its call and jmp rel32 reach, 2 GiB − 1.
 inline constexpr auto X64CodeLimit =

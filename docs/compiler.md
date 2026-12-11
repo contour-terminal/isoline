@@ -420,22 +420,38 @@ constexpr set of the `Compiled` rows on every host. That is how a feature's x86-
 the first stages its row for its own target, with `tests/spec/compiled-skips.txt` rows naming the other target
 for the spec commands still skipped there, and the second completes the column.
 
-Tail calls are `Intermediate` (P5b Task 5): `translate()` admits them, `checkModule()` refuses their modules
-`UnsupportedFeature` as it does a deferred feature's, and both `compiledFeatures()` and `moduleFeatures()` leave
-them out until the targets lower them (Tasks 6 and 7, after which the row is `Staged`; the gate task, Task 9,
-flips it to `Compiled`). Every call instruction is a row of `translation::CallFormTable`: a tail call makes its
-call's checks, then `leave_frame` and its terminator, `return_call`, `return_call_indirect` or
-`return_call_reference` (Decision D7), and the verifier refuses a tail call that does not come right after
-`leave_frame`. Each target's selection rows of the three terminators are `Unlowered` until then: a terminator that
-reaches selection is refused, never compiled. What the targets build on is data, in place: the `WasmInternal` rows
-say callee-pop (`StackArgumentCleanup::Callee`), a module with a cross-instance tail call (`return_call_indirect`,
-`return_call_ref`, a `return_call` of an import) is `ContextReload::AfterEveryCall`
-(`CompiledCode::contextReload`, an object section of its own), and its frames reserve the context slot
-(`contextSlot()`: x86-64 `[rbp − 8]`, arm64 `[x29 + 16]`). What Tasks 6 and 7 lower: the callee's pop of its stack
-arguments, the context's store to its slot at entry and reload after every call, and such a module's calls under
-the context-reload `WasmInternal` row (`internalConventionRow()`), which does not preserve r14/x27. A `Compiler`
-may be configured with any feature its plans compile (`plannedFeatures()`), a module of one it does not compile
-yet being refused by use: P5's codegen corpus compiles to P5's bytes under every planned feature
+Tail calls are `Staged` on both targets (P5b Tasks 5, 6 and 7): their modules compile for x86-64 and arm64, and
+`compiledFeatures()` leaves them out until the gate task, Task 9, flips the row. Every call instruction is a row of
+`translation::CallFormTable`: a tail call makes its call's checks, then `leave_frame` and its terminator,
+`return_call`, `return_call_indirect` or `return_call_reference` (Decision D7), and the verifier refuses a tail call
+that does not come right after `leave_frame`.
+
+On x86-64 the `WasmInternal` convention is callee-pop (`StackArgumentCleanup::Callee`): a function returns by
+`ret imm16`, popping its own stack arguments (a signature of more than 65'535 bytes of them is refused
+`FrameTooLarge`), and a caller, an entry adapter among them, subtracts them again after a call that passed any, so
+that every call still leaves from the frame's bottom; a call whose arguments all fit in registers is P5's. A tail call
+evaluates its arguments into its own outgoing area, as a call does, then restores the callee-saved registers from
+their slots (`mov`, never `pop`) and passes on the hidden result pointer it was given. One that keeps its
+stack-argument area moves the arguments above the frame link and leaves by `lea rsp, [rbp]; pop rbp` and its jump:
+`jmp rel32` to another function, `rex.w jmp r11` to a dispatch row's code or to the function's own entry, which
+Windows x64's unwinder reads as an epilogue. One that resizes the area (areas are 16-byte units) copies the frame link
+by the difference and switches `rbp` to it out of line, in a link-only code range of its own (pushed `rbp`, `rbp`
+established), then moves the arguments and jumps alike; it reserves twice the callee's area as its outgoing area, so
+that the moved link never lands on an argument still to move, and nothing is ever written below `rsp`. A tail call
+through a dispatch row takes `r14` from the row and jumps to its code; a host row (code null) is called out of line
+instead, its results returned by the function's own epilogue, the frame released before the call as the reference
+releases it. A jump leaves the shadow stack as the chain's first call left it, so CET needs nothing. A tail call
+reserves compile memory as its call does (`CompileWeightOpcodes`: `return_call` a call, `return_call_indirect` and
+`return_call_ref` a `call_indirect`); no weight probe of its own measures it yet (`Hostile_test.cpp`'s
+`weightProbes()`).
+
+A module with a cross-instance tail call (`return_call_indirect`, `return_call_ref`, a `return_call` of an import) is
+`ContextReload::AfterEveryCall` (`CompiledCode::contextReload`, an object section of its own): each of its functions
+pushes `r14` into its frame's context slot (`contextSlot()`: x86-64 `[rbp − 8]`, the first push below the saved
+`rbp`, which the epilogue pops; arm64 `[x29 + 16]`), reloads it from there after every call, and calls and saves
+under the context-reload `WasmInternal` row (`ITarget::internalConventionRow()`), which does not preserve
+`r14`/`x27`. A `Compiler` may be configured with any feature its plans compile (`plannedFeatures()`), a module of one
+it does not compile yet being refused by use: P5's codegen corpus compiles to P5's bytes under every planned feature
 (`Compiler.p5CorpusIsByteIdenticalAtAll`).
 
 Wide arithmetic is `Staged` too (P5b Decision D9): compiled on both targets, its row flips with tail calls' and

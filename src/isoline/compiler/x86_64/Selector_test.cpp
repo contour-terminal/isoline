@@ -657,7 +657,7 @@ TEST_CASE("Selector.everyRowIsExercised")
     }
     for (auto const& row: SelectionTable)
     {
-        // An Unlowered row refuses rather than selects (Compiler.selectionRefusesTailCallsOnEveryTarget).
+        // An Unlowered row refuses rather than selects (Compiler.selectionRefusesTailCallsOnArm64).
         if (row.emitter.kind == isoline::compiler::x86_64::EmitterKind::Unlowered)
             continue;
         INFO("row never selected: " << row.name);

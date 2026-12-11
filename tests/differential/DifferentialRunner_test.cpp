@@ -2112,7 +2112,7 @@ TEST_CASE("Differential.refusesOnlyDeferredFeaturesAsInconclusive")
 {
     // An UnsupportedFeature of a feature the compiler defers on the target compiled for is Inconclusive; of
     // one it says that target compiles, or any other error, a refusal: a Finding. A feature staged on one
-    // target alone (#175: tail calls, on arm64 first) is deferred on the other only.
+    // target alone (#175) is deferred on the other only.
     using compiler::CompileError;
     using compiler::CompileErrorCode;
     using compiler::machine::Architecture;
@@ -2137,10 +2137,11 @@ TEST_CASE("Differential.refusesOnlyDeferredFeaturesAsInconclusive")
               == (compiler::refusesModules(Feature::TailCall, target) ? LoweringRefusal::DeferredFeature
                                                                       : LoweringRefusal::Refused));
     }
-    // Tail calls are staged on arm64 alone: an x86-64 refusal of them is deferred, an arm64 one a finding.
+    // Tail calls are lowered on both targets since P5b Tasks 6 (x86-64) and 7 (arm64): a refusal of them is a
+    // finding on either.
     auto const tailCall =
         CompileError { .code = CompileErrorCode::UnsupportedFeature, .feature = Feature::TailCall };
-    CHECK(refusalOf(tailCall, Architecture::X64) == LoweringRefusal::DeferredFeature);
+    CHECK(refusalOf(tailCall, Architecture::X64) == LoweringRefusal::Refused);
     CHECK(refusalOf(tailCall, Architecture::Arm64) == LoweringRefusal::Refused);
 }
 

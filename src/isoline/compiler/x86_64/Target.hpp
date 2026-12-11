@@ -45,6 +45,9 @@ class X64Target final: public machine::ITarget
 
     [[nodiscard]] machine::ConventionRow const& conventionRow(machine::Convention convention) const override;
 
+    [[nodiscard]] machine::ConventionRow const& internalConventionRow(
+        machine::ContextReload reload) const noexcept override;
+
     [[nodiscard]] std::span<machine::PhysicalRegister const> allocatable(
         machine::RegisterClass registerClass) const noexcept override;
 
