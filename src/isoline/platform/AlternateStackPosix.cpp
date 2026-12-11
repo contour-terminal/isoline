@@ -22,6 +22,12 @@ namespace
 {
     static_assert(sizeof(pthread_t) == sizeof(std::uintptr_t), "a thread is a word on every POSIX row");
 
+    /// pthread_self(), called through a pointer the optimizer must load at every call: glibc declares it
+    /// const, so that once link-time optimization devirtualizes and inlines currentThread(), two reads
+    /// around a host call that switched fibers (the CallHost stub's) could fold into one, and a fiber resumed
+    /// on another thread would go unseen.
+    pthread_t (*const volatile threadSelf)() = &pthread_self;
+
     /// The calling thread's sigaltstack, or nothing when the system refuses to report it.
     [[nodiscard]] std::expected<stack_t, int> installedStack() noexcept
     {
@@ -82,7 +88,7 @@ namespace
 
         [[nodiscard]] std::uintptr_t currentThread() const noexcept override
         {
-            return std::bit_cast<std::uintptr_t>(pthread_self());
+            return std::bit_cast<std::uintptr_t>(threadSelf());
         }
 
       private:

@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <isoline/compiler/ContextLayout.hpp>
@@ -15,6 +16,7 @@
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/platform/AlternateStack.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -41,11 +43,17 @@ struct CompiledExecutorConfig
     /// @param nativeStackBytes The native stack an outermost invocation is granted.
     /// @param guardPageLayout The layout of the store it serves (runtime::Store::guardPageLayout()), which
     ///        the guard-page code it runs must rely on; std::nullopt where the store checks explicitly.
+    /// @param preparedThreads The alternate signal stacks of the threads that run its code, which a thread
+    ///        resuming it must have prepared (isThreadPrepared()); null where no thread needs preparing.
     explicit CompiledExecutorConfig(
         runtime::ExecutionMode mode,
         uint64_t nativeStackBytes = uint64_t { 1 } << 20,
-        std::optional<runtime::MemoryLayout> guardPageLayout = std::nullopt) noexcept:
-        mode { mode }, nativeStackBytes { nativeStackBytes }, guardPageLayout { guardPageLayout }
+        std::optional<runtime::MemoryLayout> guardPageLayout = std::nullopt,
+        std::shared_ptr<platform::IAlternateStack const> preparedThreads = nullptr) noexcept:
+        mode { mode },
+        nativeStackBytes { nativeStackBytes },
+        guardPageLayout { guardPageLayout },
+        preparedThreads { std::move(preparedThreads) }
     {
     }
 
@@ -60,6 +68,10 @@ struct CompiledExecutorConfig
     /// for exactly this layout (checked), and the store must have it (checked), so that every memory the code
     /// reaches provides what the code relies on. Explicit code runs under any.
     std::optional<runtime::MemoryLayout> guardPageLayout;
+    /// The alternate signal stacks of the threads that run its code: guard-page code takes its faults on
+    /// them, so compiled code resumed on another thread than the one it suspended on requires that thread
+    /// prepared (Engine::prepareThread(), P12 reconciliation item 21); null where no thread needs preparing.
+    std::shared_ptr<platform::IAlternateStack const> preparedThreads;
 };
 
 /// Why a CompiledExecutor could not be created.
@@ -126,11 +138,16 @@ enum class ExecutorError : uint8_t
 /// (P5 Decision "Per-invocation state"). Each invocation saves {entryStackPointer, faultResume,
 /// callDepthLeft, the stack values left at its entry, pending} on its own C++ frame and restores them on both
 /// ways out of the trampoline, so that a nested trap gives back the depth and stack its dropped frames held,
-/// and the outer invocation's trap exit finds its own entry stack pointer. Only the outermost invocation
-/// starts the depth count and sets the native stack limit, max(entry − grant, lowest + StubReserve); every
-/// entry, nested or not, first checks that the trampoline, its adapter's area and the stub reserve fit above
-/// that limit, and refuses the call with Trap{CallStackExhausted} before any poll when they do not
-/// (Trap{StackBoundsUnavailable} when an outermost entry's thread does not report its stack bounds).
+/// and the outer invocation's trap exit finds its own entry stack pointer. The first compiled invocation on
+/// any stack starts the depth count, which every other carries on from, on every stack (P12 D6). The
+/// outermost invocation on the current stack (the store's runtime::ExecutionContext: the thread's own, or a
+/// fiber's) sets that stack's native stack limit, max(entry − grant, lowest + StubReserve), from the
+/// context's range, or from IStackBounds for the thread's own stack only; every entry, nested or not, first
+/// checks that the trampoline, its adapter's area and the stub reserve fit above that limit, and refuses the
+/// call with Trap{CallStackExhausted} before any poll when they do not (Trap{StackBoundsUnavailable} when an
+/// outermost entry's thread does not report its stack bounds). A trap exit gives back its own frames, net
+/// of what other stacks gained while this one waited in its host calls (NativeStackState's foreign counts,
+/// which the CallHost stub, StackSwitch::MayYield, keeps along with the stack's own fields of the state).
 ///
 /// The embedder's callbacks reached from generated code run on the stack it left: the poll observer
 /// (PollSlow) and the memory allocator a memory.grow calls (MemoryGrow) run within the stub reserve

@@ -23,11 +23,14 @@
 
 #include <isoline/compiler/HostScratch.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/execution/AlternateSignalStack.hpp>
+#include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/InlineCells.hpp>
 #include <isoline/execution/Unwinder.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
+#include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RawValue.hpp>
@@ -77,7 +80,8 @@ namespace
             _state { &state },
             _record { static_cast<ExecutorRecord*>(state.executorState) },
             _declared { rowOf(stub).settles },
-            _settles { settlesOn(_declared, *_record->gate) }
+            _settles { settlesOn(_declared, *_record->gate) },
+            _stackSwitch { rowOf(stub).stackSwitch }
         {
             ISOLINE_PRECONDITION(_record != nullptr);
             if (_settles == Settles::Yes)
@@ -135,6 +139,34 @@ namespace
         /// The executor's record.
         [[nodiscard]] ExecutorRecord& record() const noexcept { return *_record; }
 
+        /// Runs @p work, which may switch the store's stack (a host call), keeping the calling stack's state
+        /// across it (StackState): restored as soon as it returned, before anything reads it (an exception's
+        /// unwind walks from the exit frame); then the thread it returned on, which may be another than it
+        /// left on, synchronizes itself through @p code, as a thread first reaching code other than through
+        /// the trampoline does (ISealedCode::synchronizeThisThread(): an isb on arm64, nothing where
+        /// instruction fetch is coherent). Only a StackSwitch::MayYield stub's call does. The outcome
+        /// fields are checked, not kept: nothing is pending (ExecutionState::pending) and no Abrupt is
+        /// recorded (ExecutorRecord::abrupt) before the work, nor after it, since another stack's compiled
+        /// code that ran meanwhile had its executor take its own before it switched back;
+        /// ExecutionState::resume is read by generated code straight after the stub that wrote it returned,
+        /// never across a call into the runtime, so it holds nothing to keep or check.
+        /// @param code The calling code's.
+        /// @param work The work; it does not throw, as no stub does.
+        /// @return What it returned.
+        template <typename Work>
+        [[nodiscard]] auto mayYield(CompiledModuleCode const& code, Work&& work) const noexcept
+        {
+            ISOLINE_PRECONDITION(_stackSwitch == StackSwitch::MayYield);
+            ISOLINE_PRECONDITION(!_record->abrupt.has_value());
+            auto const kept = StackState { *_state, *_record->store, _record->preparedThreads };
+            auto outcome = std::forward<Work>(work)();
+            kept.restore(*_state, *_record->store);
+            code.synchronizeThisThread();
+            ISOLINE_PRECONDITION(_state->pending.kind == compiler::PendingKind::None
+                                 && !_record->abrupt.has_value());
+            return outcome;
+        }
+
         /// The stub did its work, with @p value.
         [[nodiscard]] static StubResult done(uint64_t value = 0) noexcept
         {
@@ -167,10 +199,93 @@ namespace
             return declared;
         }
 
+        /// What a StackSwitch::MayYield call keeps of the stack that called it, on that stack's own frame:
+        /// the fields of ExecutionState that are the calling stack's, which another stack's compiled
+        /// invocations overwrite while this one waits (P12 D6), and the store-wide counts, whose change
+        /// meanwhile is other stacks' (NativeStackState's foreign counts), and the thread it ran on, which
+        /// the stack may come back on another of (a fiber resumed elsewhere).
+        class StackState
+        {
+          public:
+            /// Keeps @p state's per-stack fields, @p store's counts and the calling thread. Pre (checked):
+            /// nothing is pending.
+            /// @param preparedThreads The stacks a thread resuming the code must have prepared; null for
+            /// none.
+            StackState(ExecutionState const& state,
+                       runtime::Store& store,
+                       platform::IAlternateStack const* preparedThreads) noexcept:
+                _preparedThreads { preparedThreads },
+                _thread { preparedThreads != nullptr ? preparedThreads->currentThread()
+                                                     : std::uintptr_t { 0 } },
+                _context { &store.executionContext() },
+                _entryStackPointer { state.entryStackPointer },
+                _faultResume { state.faultResume },
+                _nativeStackLimit { state.nativeStackLimit },
+                _exitFramePointer { state.exitFramePointer },
+                _exitReturnAddress { state.exitReturnAddress },
+                _callDepthLeft { state.callDepthLeft },
+                _chargedStackValues { store.chargedStackValues() },
+                _foreignCallDepth { _context->nativeStack().foreignCallDepth },
+                _foreignStackValues { _context->nativeStack().foreignStackValues }
+            {
+                // Generated code leaves nothing pending across a call into the runtime: a switch carries
+                // none.
+                ISOLINE_PRECONDITION(state.pending.kind == compiler::PendingKind::None);
+            }
+
+            /// Restores the kept fields to @p state, and counts what the store-wide counts changed by
+            /// meanwhile as other stacks'. Pre (checked): @p store runs on the stack it ran on when kept: a
+            /// host function that switched stacks switched back before it returned; and a thread the stack
+            /// came back on in place of the one it left is prepared (P12 reconciliation item 21: the
+            /// embedder's contract, as for any thread that enters). Only a thread change asks the system,
+            /// so a call that stays on its thread pays no system call. The outcome fields are not restored
+            /// (mayYield()).
+            void restore(ExecutionState& state, runtime::Store& store) const noexcept
+            {
+                auto const& storeContext = std::as_const(store).executionContext();
+                ISOLINE_PRECONDITION(&storeContext == _context);
+                // Read anew (IAlternateStack::currentThread()), which no compiler folds across the switch the
+                // host function may have made, link-time optimization included: the POSIX row calls glibc's
+                // const pthread_self() through a volatile pointer.
+                ISOLINE_PRECONDITION(_preparedThreads == nullptr
+                                     || _preparedThreads->currentThread() == _thread
+                                     || isThreadPrepared(*_preparedThreads));
+                state.entryStackPointer = _entryStackPointer;
+                state.faultResume = _faultResume;
+                state.nativeStackLimit = _nativeStackLimit;
+                state.exitFramePointer = _exitFramePointer;
+                state.exitReturnAddress = _exitReturnAddress;
+                // This stack's own nested invocations each gave back what they took: the whole difference is
+                // other stacks', set absolutely, so that a nested call's update is not counted twice.
+                auto& native = _context->nativeStack();
+                native.foreignCallDepth =
+                    _foreignCallDepth
+                    + (static_cast<int64_t>(_callDepthLeft) - static_cast<int64_t>(state.callDepthLeft));
+                native.foreignStackValues = _foreignStackValues
+                                            + (static_cast<int64_t>(store.chargedStackValues())
+                                               - static_cast<int64_t>(_chargedStackValues));
+            }
+
+          private:
+            platform::IAlternateStack const* _preparedThreads; ///< What a resuming thread must have prepared.
+            std::uintptr_t _thread;                            ///< The thread the call was made on, if asked.
+            runtime::ExecutionContext* _context;               ///< The stack the call was made on.
+            std::uintptr_t _entryStackPointer;
+            std::uintptr_t _faultResume;
+            std::uintptr_t _nativeStackLimit;
+            std::uintptr_t _exitFramePointer;
+            std::uintptr_t _exitReturnAddress;
+            uint32_t _callDepthLeft;      ///< The store-wide depth left, as the call began.
+            uint64_t _chargedStackValues; ///< The store's charged stack values, as the call began.
+            int64_t _foreignCallDepth;    ///< The stack's foreign depth, as the call began.
+            int64_t _foreignStackValues;  ///< The stack's foreign stack values, as the call began.
+        };
+
         ExecutionState* _state;
         ExecutorRecord* _record;
-        Settles _declared; ///< What the stub's row says.
-        Settles _settles;  ///< Whether this call settles: Yes or No, WhenObserved resolved.
+        Settles _declared;        ///< What the stub's row says.
+        Settles _settles;         ///< Whether this call settles: Yes or No, WhenObserved resolved.
+        StackSwitch _stackSwitch; ///< What the stub's row says.
     };
 
     /// What a refused grow returns: -1 as an I64, which translation narrows for a 32-bit memory or table.
@@ -586,6 +701,10 @@ StubResult callHost(ExecutionState* state, InstanceContext const* context, uint6
     auto const& host = store.function(static_cast<runtime::FuncAddr>(function));
     auto const& type = store.type(host.typeId);
     ISOLINE_INVARIANT(std::max(type.params.size(), type.results.size()) <= state->hostScratchCapacity);
+    auto const& instanceCode = call.record().instanceCode;
+    ISOLINE_INVARIANT(context->moduleInstance < instanceCode.size()
+                      && instanceCode[context->moduleInstance] != nullptr);
+    auto const& callerCode = *instanceCode[context->moduleInstance];
     try
     {
         auto values = InlineCells<runtime::Value> { type.params.size() + type.results.size() };
@@ -595,8 +714,10 @@ StubResult callHost(ExecutionState* state, InstanceContext const* context, uint6
         for (auto const [index, parameter]: core::views::enumerate(type.params))
             arguments[static_cast<std::size_t>(index)] =
                 runtime::decodeValue(scratch[static_cast<std::size_t>(index)], parameter);
-        auto const done = runtime::callHostFunction(
-            store, *call.record().executor, host, context->moduleInstance, arguments, results);
+        auto const done = call.mayYield(callerCode, [&] {
+            return runtime::callHostFunction(
+                store, *call.record().executor, host, context->moduleInstance, arguments, results);
+        });
         if (!done)
         {
             // A host's exception unwinds from the dispatched call's site that took the host path (P5b D15).

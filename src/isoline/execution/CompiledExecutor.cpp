@@ -56,6 +56,19 @@ namespace
         return abrupt;
     }
 
+    /// What is left of a store-wide count an entry started from with @p atEntry left, once other stacks
+    /// gained @p foreign of it (or gave it back, negative) while this one waited in host calls (P12 D6).
+    /// @param atEntry What was left at the entry.
+    /// @param foreign What other stacks gained since.
+    /// @param limit The count's limit: what is left never exceeds it.
+    /// @return What is left now.
+    [[nodiscard]] uint64_t netOf(uint64_t atEntry, int64_t foreign, uint64_t limit) noexcept
+    {
+        auto const left = static_cast<int64_t>(atEntry) - foreign;
+        ISOLINE_INVARIANT(left >= 0 && std::cmp_less_equal(left, limit));
+        return static_cast<uint64_t>(left);
+    }
+
     /// A refusal before anything ran, as the thread's stack bounds are unknown: no poll, no charge.
     [[nodiscard]] std::unexpected<runtime::Abrupt> unavailable() noexcept
     {
@@ -111,7 +124,11 @@ bool hostRunsGuardPageCode() noexcept
 CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExecutor& executor):
     store { &store },
     gate { store },
-    record { .store = &store, .executor = &executor, .gate = &gate, .codeIndex = &codeIndex },
+    record { .store = &store,
+             .executor = &executor,
+             .gate = &gate,
+             .codeIndex = &codeIndex,
+             .preparedThreads = executor.config().preparedThreads.get() },
     state { .interruptFlag = store.interrupter()->flagForGeneratedCode(),
             .stubs = stubEntries().data(),
             .dispatch = &store.dispatchView(),
@@ -140,11 +157,11 @@ std::expected<std::unique_ptr<CompiledExecutor>, ExecutorError> CompiledExecutor
         return std::unexpected { ExecutorError::GrantBelowRequired };
     if (!stackBounds.lowestUsableAddress())
         return std::unexpected { ExecutorError::StackBoundsUnavailable };
-    return std::unique_ptr<CompiledExecutor> { new CompiledExecutor { config, stackBounds } };
+    return std::unique_ptr<CompiledExecutor> { new CompiledExecutor { std::move(config), stackBounds } };
 }
 
 CompiledExecutor::CompiledExecutor(CompiledExecutorConfig config, IStackBounds const& stackBounds) noexcept:
-    _config { config }, _stackBounds { &stackBounds }
+    _config { std::move(config) }, _stackBounds { &stackBounds }
 {
 }
 
@@ -230,7 +247,11 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
     binding.codeIndex.add(code->compiled(), reinterpret_cast<std::uintptr_t>(code->at(0)));
     prepared->code = std::move(code);
     if (binding.instances.size() <= moduleInstance)
+    {
         binding.instances.resize(std::size_t { moduleInstance } + 1);
+        binding.record.instanceCode.resize(std::size_t { moduleInstance } + 1);
+    }
+    binding.record.instanceCode[moduleInstance] = prepared->code.get();
     binding.instances[moduleInstance] = std::move(prepared);
 }
 
@@ -292,21 +313,46 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
         state.nativeStackLimit = savedLimit;
         state.pending = savedPending;
     };
+    // The stack this entry runs on (P12 D6): the thread's own, or a fiber's.
+    auto& context = store.executionContext();
+    auto& native = context.nativeStack();
     if (binding.invocations == 0)
     {
-        // Only the outermost entry sets the limit and starts the depth count; a nested one carries on from
-        // its caller's, so that depth spans every invocation in progress.
-        // The thread's end is asked for here only: a nested entry runs on the thread its outermost one
-        // checked, under the limit that one set.
-        auto const lowest = binding.stack.lowestUsableAddress(stackAddress);
+        // The first compiled invocation on any stack starts the depth count; every other one carries on
+        // from it, so that the depth spans every invocation in progress, on every stack, suspended ones too.
+        state.callDepthLeft = store.limits().maxCallDepth;
+    }
+    if (native.entries == 0)
+    {
+        // Only the outermost entry on this stack sets its limit; a nested one runs under the one its
+        // outermost entry set, which the stack keeps (below). The range of a fiber stack Isoline placed is
+        // the context's, never cached; the thread's own stack, and a fiber stack the system placed (no range:
+        // WindowsFiber), are asked of the bounds through KnownStackBounds, which asks again for a stack
+        // address outside the range it kept, as a fiber's is.
+        auto const range = context.stackRange();
+        Require(!range || range->contains(stackAddress));
+        auto const lowest = range ? std::expected<std::uintptr_t, StackBoundsError> { range->lowest }
+                                  : binding.stack.lowestUsableAddress(stackAddress);
         if (!lowest)
-            return unavailable(); // No limit can be set without the thread's end: nothing ran.
+        {
+            state.callDepthLeft = savedDepth;
+            return unavailable(); // No limit can be set without the stack's end: nothing ran.
+        }
         auto const floor = *lowest + static_cast<std::uintptr_t>(StubReserve);
         if (_config.mode == runtime::ExecutionMode::Deterministic
             && !hasRoom(stackAddress, floor, _config.nativeStackBytes))
+        {
+            state.callDepthLeft = savedDepth;
             return exhausted();
+        }
         state.nativeStackLimit = nativeStackLimitOf(stackAddress, _config.nativeStackBytes, *lowest);
-        state.callDepthLeft = store.limits().maxCallDepth;
+        native.stackLimit = state.nativeStackLimit;
+    }
+    else
+    {
+        // The state may hold another stack's limit: one whose compiled frames this stack's host call resumed,
+        // and which suspended again before the call nested this entry.
+        state.nativeStackLimit = native.stackLimit;
     }
     auto const& compiled = code.compiled();
     auto const codeIndex = callee.codeIndex;
@@ -327,19 +373,33 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
     // amended: here, not in the entry adapters, since every entry and every exit passes this frame), and
     // registers its frames' exception roots for its run (P5b D16), at the depth it runs at: counted first.
     auto const exitFrame = ExitFrameScope { state };
+    // What other stacks gained while this one waited in its host calls (the CallHost stub's StackSwitch),
+    // from here on: the share of the depth and the stack values that is not this entry's to give back.
+    auto const entryForeignDepth = native.foreignCallDepth;
+    auto const entryForeignValues = native.foreignStackValues;
+    ++native.entries;
     ++binding.invocations;
-    auto const roots = CompiledRoots { binding.codeIndex, state, binding.invocations };
+    // The roots' depth is the stack's own: other stacks' invocations begin and end while this one waits in a
+    // host call, never in LIFO order with it (P12 item 13).
+    auto const roots = CompiledRoots { binding.codeIndex, state, native.entries };
     auto const registration = runtime::ExceptionRootsRegistration { store, roots };
     auto const entry = trampoline != nullptr ? trampoline : code.trampoline();
     auto const status =
         entry(&state, &instance.context, code.adapter(codeIndex), code.function(codeIndex), values.data());
     --binding.invocations;
+    --native.entries;
+    // A host function that switched stacks switched back before it returned (StubCall).
+    auto const& storeContext = std::as_const(store).executionContext();
+    Require(&storeContext == &context);
+    auto const foreignDepth = native.foreignCallDepth - entryForeignDepth;
+    auto const foreignValues = native.foreignStackValues - entryForeignValues;
     if (status == std::to_underlying(compiler::EntryStatus::Pending))
     {
         // The frames the trap exit dropped gave nothing back: the entry's values are what is charged again,
-        // and the depth is the entry's.
-        state.stackValuesLeft = entryValues;
-        state.callDepthLeft = entryDepth;
+        // and the depth is the entry's, each net of what other stacks gained meanwhile.
+        state.stackValuesLeft = netOf(entryValues, foreignValues, store.limits().maxStackValues);
+        state.callDepthLeft =
+            static_cast<uint32_t>(netOf(entryDepth, foreignDepth, store.limits().maxCallDepth));
         gate.settle(record.lent,
                     runtime::Lease { .steps = state.stepsLeft, .stackValues = state.stackValuesLeft });
         auto const abrupt = abruptOf(state.pending, record);
@@ -347,7 +407,7 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
         return std::unexpected { abrupt };
     }
     Require(status == std::to_underlying(compiler::EntryStatus::Returned));
-    Require(state.callDepthLeft == entryDepth);
+    Require(state.callDepthLeft == netOf(entryDepth, foreignDepth, store.limits().maxCallDepth));
     gate.settle(record.lent,
                 runtime::Lease { .steps = state.stepsLeft, .stackValues = state.stackValuesLeft });
     restore();

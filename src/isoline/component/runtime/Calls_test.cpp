@@ -33,6 +33,7 @@
 #include <isoline/component/runtime/testing/ResourceDoubles.hpp>
 #include <isoline/component/runtime/testing/StackThread.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/runtime/ExecutionContext.hpp>
 
 using isoline::component::binary::BorrowType;
 using isoline::component::binary::CanonBuiltin;
@@ -69,6 +70,7 @@ using isoline::component::runtime::testing::callWith;
 using isoline::component::runtime::testing::coreModule;
 using isoline::component::runtime::testing::embedderFailure;
 using isoline::component::runtime::testing::Engines;
+using isoline::component::runtime::testing::enginesWithCompiled;
 using isoline::component::runtime::testing::functionType;
 using isoline::component::runtime::testing::guestToGuest;
 using isoline::component::runtime::testing::Harness;
@@ -751,10 +753,24 @@ TEST_CASE("Calls.nestingPastTheLimitTraps")
 TEST_CASE("Calls.stackPerHop", "[.][measure]")
 {
     // Prints what one component hop costs of the stack in this build, for docs/embedding.md's table.
-    auto const engine = GENERATE(from_range(Engines));
+    auto const engine = GENERATE(from_range(enginesWithCompiled()));
     auto const cost = measureHop(engine);
-    std::cout << std::format("component hop: {} bytes per hop, {} bytes base\n", cost.bytesPerHop, cost.base);
+    std::cout << std::format("component hop ({}): {} bytes per hop, {} bytes base\n",
+                             static_cast<int>(engine),
+                             cost.bytesPerHop,
+                             cost.base);
     CHECK(cost.bytesPerHop > 0);
+}
+
+TEST_CASE("Calls.hopCostTableCoversThisBuild")
+{
+    // runtime::buildHopCost() is twice the most Calls.stackPerHop and Typed.stackPerDirectReentryHop
+    // measured for this build flavour: never below what one hop measures now.
+    auto const engine = GENERATE(from_range(enginesWithCompiled()));
+    auto const measured = measureHop(engine);
+    auto const table = isoline::runtime::buildHopCost();
+    CHECK(measured.bytesPerHop <= table.bytesPerHop);
+    CHECK(measured.base <= table.base);
 }
 
 TEST_CASE("Calls.oneInvocationScopePerCall")

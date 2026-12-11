@@ -58,6 +58,13 @@ namespace
             return std::nullopt;
         return StackSizes { .stackBytes = *stackBytes, .reservation = *reservation };
     }
+
+    /// Whether @p area holds a signal frame of @p stacks' system: MinimumMultiple × its minimum.
+    [[nodiscard]] bool holdsASignalFrame(platform::StackArea const& area,
+                                         platform::IAlternateStack const& stacks) noexcept
+    {
+        return area.bytes / AlternateSignalStack::MinimumMultiple >= stacks.minimumBytes();
+    }
 } // namespace
 
 std::expected<std::unique_ptr<AlternateSignalStack>, AlternateSignalStackError> AlternateSignalStack::create(
@@ -153,7 +160,7 @@ std::expected<std::shared_ptr<AlternateSignalStack>, AlternateSignalStackError> 
                 if (live.owner == thread && live.area == current.area)
                     if (auto stack = live.stack.lock(); stack)
                         return stack;
-            if (current.area.bytes / AlternateSignalStack::MinimumMultiple >= stacks->minimumBytes())
+            if (holdsASignalFrame(current.area, *stacks))
                 return nullptr;
             break;
         }
@@ -168,6 +175,18 @@ std::expected<std::shared_ptr<AlternateSignalStack>, AlternateSignalStackError> 
     auto shared = std::shared_ptr<AlternateSignalStack> { std::move(*created) };
     _live.push_back(LiveStack { .owner = owner, .area = area, .stack = shared });
     return shared;
+}
+
+bool isThreadPrepared(platform::IAlternateStack const& stacks) noexcept
+{
+    switch (stacks.query())
+    {
+        case platform::AlternateStackState::NotNeeded: return true;
+        case platform::AlternateStackState::Installed:
+            return holdsASignalFrame(stacks.current().area, stacks);
+        case platform::AlternateStackState::None: break;
+    }
+    return false;
 }
 
 } // namespace isoline::execution

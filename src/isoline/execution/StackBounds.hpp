@@ -5,7 +5,8 @@
 // calling thread's stack ends, injected as IStackBounds so that a test can stand in another, and the
 // published arithmetic that turns a store's limits into the stack its invocations need and the limit every
 // prologue checks. The platform's half of ThreadStackBounds is CMake-selected (StackBoundsPosix.cpp,
-// StackBoundsMacOS.cpp, StackBoundsWindows.cpp).
+// StackBoundsMacOS.cpp, StackBoundsWindows.cpp). Each stack has its own limit (P12 D6): a fiber's range is
+// its runtime::ExecutionContext's, and IStackBounds answers for the thread's own stack only.
 
 #include <algorithm>
 #include <cstdint>
@@ -137,12 +138,13 @@ namespace detail
     }
 } // namespace detail
 
-/// The native stack an outermost invocation needs so that a store's static limits always fire before the
-/// native one (P5 Decision "Native stack limit"): bytesPerValue(@p values) × maxStackValues + frameOverhead ×
-/// maxCallDepth + maxNestedInvocations × NestedInvocationBytes + StubReserve + EntryOverheadBytes, saturated
-/// at the largest uint64_t. A host function gets whatever stack is left beyond it. Code that involves a v128
-/// takes the wide rate (P5b Decision D5): a store whose grant covers only the narrow figure runs scalar
-/// modules, and in Deterministic mode refuses a wide one at instantiation (NativeGrantBelowRequired).
+/// The native stack an outermost invocation on one stack (the thread's, or a fiber's) needs so that a store's
+/// static limits always fire before the native one (P5 Decision "Native stack limit"): bytesPerValue(@p
+/// values) × maxStackValues + frameOverhead × maxCallDepth + maxNestedInvocations × NestedInvocationBytes +
+/// StubReserve + EntryOverheadBytes, saturated at the largest uint64_t. A host function gets whatever stack
+/// is left beyond it. Code that involves a v128 takes the wide rate (P5b Decision D5): a store whose grant
+/// covers only the narrow figure runs scalar modules, and in Deterministic mode refuses a wide one at
+/// instantiation (NativeGrantBelowRequired).
 /// @param rule The target's frame rule.
 /// @param limits The store's limits.
 /// @param values Whether the code the invocation may reach involves a v128.

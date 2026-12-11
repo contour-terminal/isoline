@@ -2,6 +2,8 @@
 #include <core/Utils.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 
 #include <array>
 #include <cstddef>
@@ -2981,7 +2983,8 @@ TEST_CASE("Typed.stackPerDirectReentryHop", "[.][measure]")
     // (TypedFunction, ComponentInstance::callDirect()), between depth 10 and 40.
     constexpr auto Shallow = uint32_t { 10 };
     constexpr auto Deep = uint32_t { 40 };
-    auto harness = ApiHarness {};
+    auto const engine = GENERATE(from_range(isoline::component::runtime::testing::enginesWithCompiled()));
+    auto harness = ApiHarness { engine };
     auto linker = Linker { ComponentConfig {} };
     auto rec = std::optional<TypedFunction<uint32_t(uint32_t)>> {};
     auto probed = std::uintptr_t { 0 };
@@ -3025,7 +3028,8 @@ TEST_CASE("Typed.stackPerDirectReentryHop", "[.][measure]")
     REQUIRE(succeeded);
     REQUIRE(shallow > deep);
     REQUIRE(top > atZero);
-    std::cout << std::format("direct re-entry hop: {} bytes per hop, {} bytes base\n",
+    std::cout << std::format("direct re-entry hop ({}): {} bytes per hop, {} bytes base\n",
+                             static_cast<int>(engine),
                              (shallow - deep) / (Deep - Shallow),
                              top - atZero);
 }

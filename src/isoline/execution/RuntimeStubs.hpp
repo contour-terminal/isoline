@@ -27,6 +27,7 @@
 
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/execution/CompiledCodeIndex.hpp>
+#include <isoline/platform/AlternateStack.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/PollGate.hpp>
@@ -36,6 +37,8 @@
 
 namespace isoline::execution
 {
+
+class CompiledModuleCode;
 
 /// What a stub returns as StubResult::status, zero-extended to the 64-bit word generated code tests whole: no
 /// narrower part of the word is left unspecified at the boundary (I8).
@@ -75,6 +78,16 @@ enum class Settles : uint8_t
     WhenObserved,
 };
 
+/// Whether a stub may switch the store's stack (P12 D6): run a host function that suspends the fiber it runs
+/// on, or resumes another, so that other stacks' compiled invocations run, and sit suspended, while it waits.
+enum class StackSwitch : uint8_t
+{
+    Never, ///< It runs to its end on the stack that called it, and nothing else runs meanwhile.
+    /// It may: its call keeps the stack's per-stack state of ExecutionState on its own frame and restores it
+    /// before it returns (StubCall). Only a stub that Settles::Yes may, as only a settled budget is switched.
+    MayYield,
+};
+
 /// The executor's per-store record, which ExecutionState::executorState points at: what the stubs reach the
 /// store through. One per store and executor, shared by the invocations host functions nest.
 struct ExecutorRecord
@@ -84,6 +97,14 @@ struct ExecutorRecord
     runtime::PollGate* gate = nullptr;          ///< The store's poll gate, which lends and settles.
     /// Every module's code the executor runs, which the stubs that unwind walk compiled frames by (unwind()).
     CompiledCodeIndex const* codeIndex = nullptr;
+    /// The alternate signal stacks a thread resuming the store's compiled code must have prepared
+    /// (CompiledExecutorConfig::preparedThreads); null where no thread needs preparing.
+    platform::IAlternateStack const* preparedThreads = nullptr;
+    /// Per instance address, the code of each instance the executor prepared; null for the others. What the
+    /// thread a StackSwitch::MayYield call returns on synchronizes itself through before the calling code
+    /// goes on (CompiledModuleCode::synchronizeThisThread()): it may have come back on another thread, a
+    /// fiber resumed there, and go on to call code sealed while it was away.
+    std::vector<CompiledModuleCode const*> instanceCode {};
     runtime::Lease lent {};                   ///< The lease outstanding: what the gate last lent.
     std::optional<runtime::Abrupt> abrupt {}; ///< The Abrupt of the stub that returned Pending last.
     /// What ExecutionState::hostScratch points at: max(params, results) cells of the widest host function of
@@ -168,6 +189,7 @@ struct RuntimeStubRow
     compiler::RuntimeStub stub; ///< The stub; equal to the row's index.
     std::string_view name;      ///< Its name.
     Settles settles;            ///< Whether it settles the budget around its work.
+    StackSwitch stackSwitch;    ///< Whether it may switch the store's stack while it works.
     StubEntry entry;            ///< Its function.
 };
 
@@ -398,29 +420,53 @@ compiler::StubResult throwReference(compiler::ExecutionState* state,
 
 /// Every runtime stub, in compiler::RuntimeStub's order.
 inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
-    { compiler::RuntimeStub::PollSlow, "PollSlow", Settles::Yes, &pollSlow },
-    { compiler::RuntimeStub::MemoryGrow, "MemoryGrow", Settles::No, &memoryGrow },
-    { compiler::RuntimeStub::MemoryFill, "MemoryFill", Settles::Yes, &memoryFill },
-    { compiler::RuntimeStub::MemoryCopy, "MemoryCopy", Settles::Yes, &memoryCopy },
-    { compiler::RuntimeStub::MemoryInit, "MemoryInit", Settles::Yes, &memoryInit },
-    { compiler::RuntimeStub::DataDrop, "DataDrop", Settles::No, &dataDrop },
-    { compiler::RuntimeStub::TableGrow, "TableGrow", Settles::No, &tableGrow },
-    { compiler::RuntimeStub::TableFill, "TableFill", Settles::Yes, &tableFill },
-    { compiler::RuntimeStub::TableCopy, "TableCopy", Settles::Yes, &tableCopy },
-    { compiler::RuntimeStub::TableInit, "TableInit", Settles::Yes, &tableInit },
-    { compiler::RuntimeStub::ElementDrop, "ElementDrop", Settles::No, &elementDrop },
-    { compiler::RuntimeStub::TableGet, "TableGet", Settles::No, &tableGet },
-    { compiler::RuntimeStub::TableSet, "TableSet", Settles::No, &tableSet },
-    { compiler::RuntimeStub::CallHost, "CallHost", Settles::Yes, &callHost },
-    { compiler::RuntimeStub::FloatRound, "FloatRound", Settles::No, &floatRound },
-    { compiler::RuntimeStub::AtomicWait32, "AtomicWait32", Settles::WhenObserved, &atomicWait32 },
-    { compiler::RuntimeStub::AtomicWait64, "AtomicWait64", Settles::WhenObserved, &atomicWait64 },
-    { compiler::RuntimeStub::AtomicNotify, "AtomicNotify", Settles::No, &atomicNotify },
-    { compiler::RuntimeStub::SharedMemoryFill, "SharedMemoryFill", Settles::Yes, &sharedMemoryFill },
-    { compiler::RuntimeStub::SharedMemoryCopy, "SharedMemoryCopy", Settles::Yes, &sharedMemoryCopy },
-    { compiler::RuntimeStub::SharedMemoryInit, "SharedMemoryInit", Settles::Yes, &sharedMemoryInit },
-    { compiler::RuntimeStub::Throw, "Throw", Settles::Yes, &throwException },
-    { compiler::RuntimeStub::ThrowReference, "ThrowReference", Settles::Yes, &throwReference },
+    { compiler::RuntimeStub::PollSlow, "PollSlow", Settles::Yes, StackSwitch::Never, &pollSlow },
+    { compiler::RuntimeStub::MemoryGrow, "MemoryGrow", Settles::No, StackSwitch::Never, &memoryGrow },
+    { compiler::RuntimeStub::MemoryFill, "MemoryFill", Settles::Yes, StackSwitch::Never, &memoryFill },
+    { compiler::RuntimeStub::MemoryCopy, "MemoryCopy", Settles::Yes, StackSwitch::Never, &memoryCopy },
+    { compiler::RuntimeStub::MemoryInit, "MemoryInit", Settles::Yes, StackSwitch::Never, &memoryInit },
+    { compiler::RuntimeStub::DataDrop, "DataDrop", Settles::No, StackSwitch::Never, &dataDrop },
+    { compiler::RuntimeStub::TableGrow, "TableGrow", Settles::No, StackSwitch::Never, &tableGrow },
+    { compiler::RuntimeStub::TableFill, "TableFill", Settles::Yes, StackSwitch::Never, &tableFill },
+    { compiler::RuntimeStub::TableCopy, "TableCopy", Settles::Yes, StackSwitch::Never, &tableCopy },
+    { compiler::RuntimeStub::TableInit, "TableInit", Settles::Yes, StackSwitch::Never, &tableInit },
+    { compiler::RuntimeStub::ElementDrop, "ElementDrop", Settles::No, StackSwitch::Never, &elementDrop },
+    { compiler::RuntimeStub::TableGet, "TableGet", Settles::No, StackSwitch::Never, &tableGet },
+    { compiler::RuntimeStub::TableSet, "TableSet", Settles::No, StackSwitch::Never, &tableSet },
+    { compiler::RuntimeStub::CallHost, "CallHost", Settles::Yes, StackSwitch::MayYield, &callHost },
+    { compiler::RuntimeStub::FloatRound, "FloatRound", Settles::No, StackSwitch::Never, &floatRound },
+    { compiler::RuntimeStub::AtomicWait32,
+      "AtomicWait32",
+      Settles::WhenObserved,
+      StackSwitch::Never,
+      &atomicWait32 },
+    { compiler::RuntimeStub::AtomicWait64,
+      "AtomicWait64",
+      Settles::WhenObserved,
+      StackSwitch::Never,
+      &atomicWait64 },
+    { compiler::RuntimeStub::AtomicNotify, "AtomicNotify", Settles::No, StackSwitch::Never, &atomicNotify },
+    { compiler::RuntimeStub::SharedMemoryFill,
+      "SharedMemoryFill",
+      Settles::Yes,
+      StackSwitch::Never,
+      &sharedMemoryFill },
+    { compiler::RuntimeStub::SharedMemoryCopy,
+      "SharedMemoryCopy",
+      Settles::Yes,
+      StackSwitch::Never,
+      &sharedMemoryCopy },
+    { compiler::RuntimeStub::SharedMemoryInit,
+      "SharedMemoryInit",
+      Settles::Yes,
+      StackSwitch::Never,
+      &sharedMemoryInit },
+    { compiler::RuntimeStub::Throw, "Throw", Settles::Yes, StackSwitch::Never, &throwException },
+    { compiler::RuntimeStub::ThrowReference,
+      "ThrowReference",
+      Settles::Yes,
+      StackSwitch::Never,
+      &throwReference },
 });
 
 static_assert(
@@ -432,6 +478,15 @@ static_assert(
         return index == static_cast<std::size_t>(compiler::LastRuntimeStub) + 1;
     }(),
     "RuntimeStubTable must hold one row per RuntimeStub, at the index of its enumerator");
+
+static_assert(
+    [] {
+        for (auto const& row: RuntimeStubTable)
+            if (row.stackSwitch == StackSwitch::MayYield && row.settles != Settles::Yes)
+                return false;
+        return true;
+    }(),
+    "a stub that may switch the store's stack settles the budget: only a settled budget is switched");
 
 /// The row of @p stub.
 [[nodiscard]] constexpr RuntimeStubRow const& rowOf(compiler::RuntimeStub stub) noexcept

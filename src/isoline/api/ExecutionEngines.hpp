@@ -21,6 +21,7 @@
 #include <isoline/execution/Profiler.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/platform/AlternateStack.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Limits.hpp>
@@ -44,6 +45,8 @@ struct ExecutorRequest
     EngineConfig const& config;                 ///< The engine's configuration.
     runtime::StoreLimits const& limits;         ///< The store's effective limits.
     execution::IStackBounds const& stackBounds; ///< Where the thread's stack ends; outlives the executor.
+    /// The threads' alternate signal stacks (Engine::alternateStack()).
+    std::shared_ptr<platform::IAlternateStack> const& alternateStack;
 };
 
 /// A store's executor, or why the engine cannot make one for the store.

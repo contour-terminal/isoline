@@ -130,4 +130,12 @@ class AlternateSignalStacks
     std::vector<LiveStack> _live; ///< The stacks installed; expired ones pruned.
 };
 
+/// Whether the calling thread may run guard-mode code: the system needs no alternate signal stack, or the
+/// thread has one large enough for a signal frame (MinimumMultiple × minimumBytes()): Isoline's, which a live
+/// Engine::prepareThread() token installed, or its own. What compiled code resumed on another thread requires
+/// (P12 reconciliation item 21: preparing the thread stays the embedder's contract).
+/// @param stacks The calling thread's alternate signal stack.
+/// @return Whether it is prepared.
+[[nodiscard]] bool isThreadPrepared(platform::IAlternateStack const& stacks) noexcept;
+
 } // namespace isoline::execution

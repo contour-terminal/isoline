@@ -369,7 +369,7 @@ execution/CompiledCodeIndex.cpp | CompiledCodeIndex::add | 2 | allocates (std::b
 execution/CompiledExecutor.cpp | abruptOf | 1 | a throwing interface
 execution/CompiledExecutor.cpp | CompiledExecutor::admitModule | 2 | a throwing interface
 execution/CompiledExecutor.cpp | CompiledExecutor::bindingOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-execution/CompiledExecutor.cpp | CompiledExecutor::enter | 6 | calls a function that may throw
+execution/CompiledExecutor.cpp | CompiledExecutor::enter | 8 | calls a function that may throw
 execution/CompiledRoots.cpp | CompiledRoots::appendExceptionRoots | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CompiledModuleCode.cpp | CompiledModuleCode::create | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CompiledModuleCode.cpp | CompiledModuleCode::CompiledModuleCode | 2 | a throwing interface

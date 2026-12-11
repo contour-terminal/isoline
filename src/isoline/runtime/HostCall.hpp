@@ -27,7 +27,8 @@ namespace isoline::runtime
 /// the Wasm caller; unwinding it is the executor's.
 ///
 /// Precondition (checked): @p function is a host function; @p args and @p results are exactly as wide as
-/// its params and results.
+/// its params and results; the host function returns on the execution context it was called on (a switch
+/// onto another, ExecutionContextSwitch, ended before it returned).
 /// @param store The store it runs in.
 /// @param executor What executes the guest code the host may invoke through its HostContext.
 /// @param function The host function.

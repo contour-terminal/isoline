@@ -319,9 +319,13 @@ namespace
           .code = &compiledCode,
           .executor = [](ExecutorRequest const& request) -> ExecutorOutcome {
               return execution::CompiledExecutor::create(
-                         execution::CompiledExecutorConfig { request.config.mode,
-                                                             request.config.nativeStackBytes,
-                                                             guardPageLayoutOf(request.config) },
+                         execution::CompiledExecutorConfig {
+                             request.config.mode,
+                             request.config.nativeStackBytes,
+                             guardPageLayoutOf(request.config),
+                             // Guard-page code takes its faults on the thread's alternate signal stack: a
+                             // thread resuming it must have been prepared (Engine::prepareThread()).
+                             request.config.guardPages ? request.alternateStack : nullptr },
                          request.limits,
                          request.stackBounds)
                   .transform([](std::unique_ptr<execution::CompiledExecutor> executor) {

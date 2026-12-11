@@ -64,6 +64,7 @@
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
+#include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -568,8 +569,9 @@ namespace
             _context { context },
             _thread { thread },
             _config { agentConfigOf(context.options) },
-            _executor { makeExecutor(context.options.engine, _config, _limits, _stackBounds) },
             _boundsEngine { boundsEngineOf(_config) },
+            _executor { makeExecutor(
+                context.options.engine, _config, _limits, _stackBounds, _boundsEngine.get()) },
             _allocator { _boundsEngine ? _boundsEngine->defaultMemoryAllocator()
                                        : std::make_unique<runtime::HeapMemoryAllocator>() },
             _store { _limits,
@@ -687,10 +689,19 @@ namespace
             SpecEngine const& engine,
             isoline::api::EngineConfig const& config,
             runtime::StoreLimits const& limits,
-            execution::IStackBounds const& stackBounds)
+            execution::IStackBounds const& stackBounds,
+            isoline::api::Engine const* boundsEngine)
         {
-            auto executor = engine.row->executor(api::engines::ExecutorRequest {
-                .config = config, .limits = limits, .stackBounds = stackBounds });
+            // Guard-page code takes its faults on the alternate signal stack the bounds engine prepares the
+            // thread with; explicit checks take none.
+            auto const alternateStack = boundsEngine != nullptr
+                                            ? boundsEngine->alternateStack()
+                                            : std::shared_ptr<platform::IAlternateStack> {};
+            auto executor =
+                engine.row->executor(api::engines::ExecutorRequest { .config = config,
+                                                                     .limits = limits,
+                                                                     .stackBounds = stackBounds,
+                                                                     .alternateStack = alternateStack });
             if (!executor)
                 throw std::runtime_error { std::format("the engine made no executor (error {})",
                                                        std::to_underlying(executor.error())) };
@@ -2030,9 +2041,9 @@ namespace
         isoline::api::EngineConfig _config;        ///< What the engine's code is made under.
         runtime::StoreLimits _limits;              ///< The store's, which its executor is made for.
         execution::ThreadStackBounds _stackBounds; ///< The running thread's stack, as its executor reads it.
-        std::unique_ptr<runtime::ICodeExecutor> _executor;
         /// Guard mode's engine of the compiled language (boundsEngineOf()); null for explicit checks.
         std::unique_ptr<isoline::api::Engine const> _boundsEngine;
+        std::unique_ptr<runtime::ICodeExecutor> _executor;
         std::unique_ptr<runtime::IMemoryAllocator> _allocator; ///< The store's memories' allocator.
         runtime::Store _store;
         isoline::api::Engine _engine;
