@@ -142,9 +142,9 @@ struct ExecutionState
     void (*sharedFillBytes)(std::byte*, uint8_t, uint64_t) noexcept = nullptr;
     /// The frame pointer of the generated code that called a stub that may walk its frames last (Throw,
     /// ThrowReference, CallHost; P5b D17): where the unwinder's walk of the frame-pointer chain starts. Code
-    /// that records sites writes it before each such call (arm64 since P5b Task 15), and the executor's
-    /// ExitFrameScope saves the outer one and restores it on every exit, so that a walk after a nested
-    /// invocation returned still starts at the outer exit.
+    /// that records sites writes it before each such call (both targets since P5b Tasks 14 and 15), and the
+    /// executor's ExitFrameScope saves the outer one and restores it on every exit, so that a walk after a
+    /// nested invocation returned still starts at the outer exit.
     std::uintptr_t exitFramePointer = 0;
     /// The return address of that call's site, written with exitFramePointer: the first site the walk looks
     /// up.

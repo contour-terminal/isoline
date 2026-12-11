@@ -380,12 +380,14 @@ compiler/x86_64/Lowering.cpp | tailOperandsOf | 2 | a throwing interface
 compiler/x86_64/Lowering.cpp | tailShufflePath | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | emitCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | savedRegistersOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/x86_64/Lowering.cpp | callStubNow | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Lowering.cpp | callStubNow | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Lowering.cpp | throwStub | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | Assembler::emit | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | allocateStack | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | signatureOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | repMovsb | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | FunctionEmitter::expand | 2 | a throwing interface
+compiler/x86_64/Lowering.cpp | FunctionEmitter::enterBlock | 1 | calls a function that may throw
 compiler/x86_64/LoweringAtomics.cpp | checkAlignment | 1 | calls a function that may throw
 compiler/x86_64/LoweringAtomics.cpp | readModifyWriteInMemory | 1 | calls a function that may throw
 compiler/x86_64/LoweringAtomics.cpp | readModifyWriteInMemoryImmediate | 1 | calls a function that may throw
@@ -402,10 +404,12 @@ compiler/x86_64/Selector.cpp | FunctionSelection::emitControl | 5 | allocates (s
 compiler/x86_64/Selector.cpp | FunctionSelection::emitSequence | 4 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitReturn | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::recordSafepoint | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Selector.cpp | FunctionSelection::recordDiscardedSite | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Target.cpp | X64Target::conventionRow | 1 | a throwing interface
 compiler/x86_64/Target.cpp | X64Target::constraints | 1 | a throwing interface
 compiler/x86_64/Target.cpp | X64Target::select | 1 | a throwing interface
 compiler/x86_64/Target.cpp | emitMove | 2 | a throwing interface
+compiler/x86_64/Target.cpp | recordLandingPads | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryTrampoline | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryAdapter | 2 | calls a function that may throw
 execution/AlternateSignalStack.cpp | AlternateSignalStack::create | 2 | allocates (std::bad_alloc reaches the P17 boundary)

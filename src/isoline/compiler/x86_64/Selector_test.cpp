@@ -320,6 +320,20 @@ std::vector<Example> examples()
     imports.importFunction("host", "f", 1);
     imports.function(0, {}, code({ localGet(0), isoline::binary::testing::call(0), { 0x1A } }));
     result.push_back(Example { .name = "a call of an import", .module = std::move(imports), .options = {} });
+    // A throw with its payload, caught in its own frame (P5b Decision D15): the pad reads the caught value
+    // (caughtValue's row).
+    auto caught = ModuleBuilder {};
+    caught.type(FuncType { .params = {}, .results = {} });
+    caught.type(FuncType { .params = { i32 }, .results = {} });
+    caught.tag(1);
+    caught.function(0,
+                    {},
+                    code({ { 0x02, 0x7F },                         // block $h (result i32)
+                           { 0x1F, 0x40, 0x01, 0x00, 0x00, 0x00 }, // try_table (catch $e $h)
+                           i32Const(7),
+                           { 0x08, 0x00 },                 // throw $e
+                           { 0x0B, 0x00, 0x0B, 0x1A } })); // end; unreachable; end; drop
+    result.push_back(Example { .name = "a throw caught", .module = std::move(caught), .options = {} });
     result.push_back(Example {
         .name = "an unused constant, removed",
         .module = moduleOf(i32, i32, code({ i32Const(3), { 0x1A } })),

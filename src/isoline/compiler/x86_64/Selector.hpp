@@ -183,8 +183,16 @@ enum class EmitterKind : uint8_t
     Switch,           ///< The Switch pseudo-instruction.
     Return,           ///< The results to their registers or the result area; the Return pseudo-instruction.
     Trap,             ///< The Trap pseudo-instruction.
-    EntryPoll,        ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
-    EntryCharge,      ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
+    /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
+    /// cell.
+    CaughtValue,
+    /// throw (P5b Decision D15): its payload to the host scratch, the Throw stub of its tag, then
+    /// Pseudo::ThrowExit.
+    Throw,
+    /// throw_ref (P5b Decision D15): the ThrowReference stub of its exnref, then Pseudo::ThrowExit.
+    ThrowReference,
+    EntryPoll,   ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
+    EntryCharge, ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
     /// An operation x86-64 does not lower: selection refuses it UnsupportedFeature, naming the feature its
     /// parameter holds, before anything of it is emitted. No row is one today (the tail-call terminators'
     /// were, until P5b Task 6 lowered them); checkModule() refuses such a feature's modules first, so only a

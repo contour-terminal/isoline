@@ -312,7 +312,7 @@ ISOLINE_SELECTION(SharedFillMemory,  CallStub,          NarrowSharedMemoryFill, 
 ISOLINE_SELECTION(CallStub,          CallStub,          Any,               Baseline, 8,  special(CallStub))
 ISOLINE_SELECTION(TrapIf,            TrapIf,            Any,               Baseline, 2,  special(TrapIf))
 ISOLINE_SELECTION(TrapIfSubject,     TrapIfSubject,     Any,               Baseline, 2,  special(TrapIfSubject))
-ISOLINE_SELECTION(CaughtValue,        CaughtValue,       Any,                    Baseline, 0,  unlowered(isoline::Feature::ExceptionHandling))
+ISOLINE_SELECTION(CaughtValue,        CaughtValue,       Any,                    Baseline, 2,  special(EmitterKind::CaughtValue))
 ISOLINE_SELECTION(Jump,              Jump,              Any,               Baseline, 2,  special(Jump))
 ISOLINE_SELECTION(BranchCompare,     Branch,            CompareIntoBranch, Baseline, 2,  special(CompareBranch))
 ISOLINE_SELECTION(Branch,            Branch,            Any,               Baseline, 3,  special(Branch))
@@ -321,8 +321,8 @@ ISOLINE_SELECTION(Return,            Return,            Any,               Basel
 ISOLINE_SELECTION(ReturnCall,        ReturnCall,        Any,               Baseline, 6,  special(EmitterKind::TailCall))
 ISOLINE_SELECTION(ReturnCallIndirect, ReturnCallIndirect, Any,             Baseline, 10, special(EmitterKind::TailCallIndirect))
 ISOLINE_SELECTION(ReturnCallReference, ReturnCallReference, Any,           Baseline, 10, special(EmitterKind::TailCallIndirect))
-ISOLINE_SELECTION(Throw,             Throw,             Any,               Baseline, 0,  unlowered(isoline::Feature::ExceptionHandling))
-ISOLINE_SELECTION(ThrowReference,    ThrowReference,    Any,               Baseline, 0,  unlowered(isoline::Feature::ExceptionHandling))
+ISOLINE_SELECTION(Throw,             Throw,             Any,               Baseline, 8,  special(EmitterKind::Throw))
+ISOLINE_SELECTION(ThrowReference,    ThrowReference,    Any,               Baseline, 7,  special(EmitterKind::ThrowReference))
 ISOLINE_SELECTION(Trap,              Trap,              Any,               Baseline, 1,  special(Trap))
 
 // Vectors (P5b Task 18): no row lowers them yet, on either target, so each refuses UnsupportedFeature naming its

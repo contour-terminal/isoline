@@ -48,8 +48,8 @@ enum class StubStatus : uint8_t
     Pending,  ///< ExecutionState::pending holds PendingKind::StubAbrupt; the Abrupt is in the ExecutorRecord.
     /// A compiled frame catches the stub's exception: generated code is to go on where
     /// ExecutionState::resume says (compiler::ResumeTarget), never past the stub's call. Returned only by the
-    /// stubs that unwind, where a frame's try_table catches: arm64's lowering takes it (P5b Task 15), and
-    /// x86-64 compiles no try_table until its own (Task 14).
+    /// stubs that unwind, where a frame's try_table catches: both targets' lowerings take it (P5b Tasks 14
+    /// and 15).
     Resume,
 };
 

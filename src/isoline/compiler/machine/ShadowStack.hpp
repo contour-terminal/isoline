@@ -65,9 +65,8 @@ struct ShadowStackRow
                                               ///< compiler/x86_64/Encodings.def).
     std::span<std::byte const> unwindCode;    ///< unwind encoded, likewise.
     /// An exception's resume (P5b Decision D15): the pop of exactly as many entries as the unwinder left
-    /// native frames (compiler::ResumeTarget::physicalFrames), whose count the backend loads first (arm64:
-    /// into w17); nothing where the process runs on no shadow stack. Empty where the backend has none yet
-    /// (x86-64's is P5b Task 14's).
+    /// native frames (compiler::ResumeTarget::physicalFrames), whose count the backend loads first (x86-64:
+    /// into rax; arm64: into w17); nothing where the process runs on no shadow stack.
     std::span<std::string_view const> pop;
     std::span<std::byte const> popCode; ///< pop encoded, likewise.
 };
@@ -110,6 +109,26 @@ inline constexpr auto IntelCetUnwind = std::to_array<std::string_view>({
     "je .done",
     "sub rax, rcx",
     "shr rax, 3",
+    "je .done",
+    "mov ecx, 255",
+    ".loop: cmp rax, rcx",
+    "jbe .last",
+    "incsspq rcx",
+    "sub rax, rcx",
+    "jmp .loop",
+    ".last: incsspq rax",
+});
+
+/// x86-64's pop of an exception's resume (P5b Decision D15), the count of entries in rax: nothing where
+/// shadow stacks are off (rdsspq is a no-op there and leaves rcx 0, and incsspq would fault) or for no
+/// entry; otherwise the entries, each the return address of one native frame the unwinder left, popped by
+/// incsspq at most 255 at a time, so that the catching frame's ret meets its own entry on top.
+inline constexpr auto IntelCetPop = std::to_array<std::string_view>({
+    "xor ecx, ecx",
+    "rdsspq rcx",
+    "test rcx, rcx",
+    "je .done",
+    "test rax, rax",
     "je .done",
     "mov ecx, 255",
     ".loop: cmp rax, rcx",
@@ -219,7 +238,7 @@ inline constexpr auto ShadowStackTable = std::to_array<ShadowStackRow>({
       .unwind = IntelCetUnwind,
       .saveCode = {},
       .unwindCode = {},
-      .pop = {},
+      .pop = IntelCetPop,
       .popCode = {} },
     { .architecture = Architecture::Arm64,
       .kind = ShadowStackKind::ArmGcs,

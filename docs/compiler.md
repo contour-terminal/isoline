@@ -422,10 +422,14 @@ for the spec commands still skipped there, and the second completes the column.
 
 Tail calls are `Staged` on both targets (P5b Tasks 5, 6 and 7): their modules compile for x86-64 and arm64, and
 `compiledFeatures()` leaves them out until the gate task, Task 9, flips the row. Exception handling is `Staged` on
-arm64 alone (P5b Task 15) until x86-64 lowers it (Task 14).
-Every call instruction is a row of `translation::CallFormTable`: a tail call makes its call's checks, then
-`leave_frame` and its terminator, `return_call`, `return_call_indirect` or `return_call_reference` (Decision D7),
-and the verifier refuses a tail call that does not come right after `leave_frame`.
+both targets (P5b Tasks 14 and 15), and the gate task, Task 17, flips its row. On x86-64 a throw stores its payload
+to the host scratch and calls its stub, a call with exception edges clobbers every register, its landing pads start
+with `endbr64` and reload `r14` from the context slot, and a stub that may unwind (`Throw`, `ThrowReference`,
+`CallHost`) records the exit frame first and goes on to the function's resume sequence on `Resume` (P5b Decisions
+D15 and D17). Every call instruction is a row of
+`translation::CallFormTable`: a tail call makes its call's checks, then `leave_frame` and its terminator,
+`return_call`, `return_call_indirect` or `return_call_reference` (Decision D7), and the verifier refuses a tail call
+that does not come right after `leave_frame`.
 
 On x86-64 the `WasmInternal` convention is callee-pop (`StackArgumentCleanup::Callee`): a function returns by
 `ret imm16`, popping its own stack arguments (a signature of more than 65'535 bytes of them is refused

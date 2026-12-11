@@ -333,9 +333,11 @@ TEST_CASE("StackMaps.noTablesWithoutExceptionHandling")
     // Safepoints are keyed on the compile's features, not on what a module uses (P5b Decisions D6, D15): an
     // exception may unwind through any frame of a store whose engine runs exception handling. Without the
     // feature in the set, no site, handler, clause, pad, map or slot, and no frame with a spill range:
-    // P5b-a's output. With it, a module that uses no exception handling compiles to the same code bytes, and
-    // every call of compiled code is a site with an empty map (no roots, nothing to catch); the records grow,
-    // never the code.
+    // P5b-a's output. With it, every call of compiled code is a site with an empty map (no roots, nothing to
+    // catch), and a module that uses no exception handling compiles to the same code bytes on a target that
+    // does not lower the feature yet; on one that does (x86-64 since P5b Task 14), its host-call paths record
+    // the exit frame and take Resume too (P5b Decision D17), since an exception may cross them, so the code
+    // grows there, and only there the records alone do not.
     constexpr auto Wat = R"((module
   (import "m" "f" (func $f (param i32) (result i32)))
   (type $t (func (param i32) (result i32)))

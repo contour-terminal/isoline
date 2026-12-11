@@ -567,10 +567,9 @@ TEST_CASE("MemoryTranslation.importedEntitiesComeFirst")
 TEST_CASE("MemoryTranslation.tablesOfExceptionReferencesTranslate")
 {
     // A table of exception references, met by each instruction that names one, in either of its table
-    // positions: translated, as exception handling is (P5b Task 11), while checkModule() refuses the module
-    // on x86-64 until its lowering (Task 14) and admits it on arm64, which stages it (Task 15). (A table of
-    // typed function references is staged now, P5b Decision D2, and translated; call_indirect cannot name a
-    // table of exnref.)
+    // positions: translated, as exception handling is (P5b Task 11), and checkModule() admits the module on
+    // both targets, which stage it (P5b Tasks 14 and 15). (A table of typed function references is staged
+    // now, P5b Decision D2, and translated; call_indirect cannot name a table of exnref.)
     auto const exceptionReference = isoline::binary::ExnRef;
     auto const bodies = std::to_array<Bytes>({
         code({ i32Const(0), withIndices(Opcode::TableGet, { 1 }), drop() }),
@@ -589,14 +588,9 @@ TEST_CASE("MemoryTranslation.tablesOfExceptionReferencesTranslate")
         builder.element({ 0x05, 0x69, 0x00 }); // passive, of exnref, empty
         auto const translated = translateOf(builder);
         CHECK(translated->function.has_value());
-        auto const checked = isoline::compiler::checkModule(*translated->module,
-                                                            isoline::compiler::machine::Architecture::X64);
-        REQUIRE_FALSE(checked.has_value());
-        CHECK(checked.error().code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
-        CHECK(checked.error().feature == isoline::Feature::ExceptionHandling);
-        CHECK(isoline::compiler::checkModule(*translated->module,
-                                             isoline::compiler::machine::Architecture::Arm64)
-                  .has_value());
+        for (auto const architecture: { isoline::compiler::machine::Architecture::X64,
+                                        isoline::compiler::machine::Architecture::Arm64 })
+            CHECK(isoline::compiler::checkModule(*translated->module, architecture).has_value());
     }
 }
 

@@ -504,6 +504,14 @@ class Writer
     /// stores (trapsStore()), if one is named.
     void emitTrap(Pseudo pseudo, std::initializer_list<machine::MachineOperand> operands) const;
 
+    /// Names what the calls written from now on clobber (emitCall()): every register where the call being
+    /// selected is a safepoint with exception edges (P5b Decision D15), whose landing pads find every value
+    /// in a slot; the convention's unpreserved ones otherwise, as P5's calls do.
+    void callsClobber(machine::ClobberScope scope) noexcept { _callClobbers = scope; }
+
+    /// What the calls written now clobber (callsClobber()).
+    [[nodiscard]] machine::ClobberScope callClobbers() const noexcept { return _callClobbers; }
+
     /// What @p reg's high half holds after the instructions written to the block so far: Zero when the last
     /// of them that wrote it was a 32-bit form (RecentZeroExtensions).
     [[nodiscard]] HighHalf highHalfOf(machine::VirtualRegister reg) const noexcept
@@ -532,7 +540,8 @@ class Writer
 
     machine::MachineFunction* _function;
     machine::BlockId _block;
-    std::optional<machine::VirtualRegister> _trapCountdown {}; ///< What trapsStore() named.
+    std::optional<machine::VirtualRegister> _trapCountdown {};                ///< What trapsStore() named.
+    machine::ClobberScope _callClobbers = machine::ClobberScope::Unpreserved; ///< What callsClobber() named.
     /// clampZero()'s constant, once added: a cache, hence mutable.
     mutable std::optional<machine::ConstantOperand> _clampZero {};
 
@@ -1065,6 +1074,15 @@ machine::VirtualRegister callStub(Writer const& writer,
                                   RuntimeStub stub,
                                   std::span<machine::VirtualRegister const> operands);
 
+/// A throw's stub call (P5b Decision D15), a terminator: runtime stub @p stub (Throw or ThrowReference) with
+/// the execution state, the instance context and @p operands (each a 64-bit word), under the host convention,
+/// then Pseudo::ThrowExit on its status: the resume sequence for Resume, the trap exit for anything else. The
+/// stub's call is the throw's safepoint; its exception edges are its block's, which the caller sets.
+void throwStub(Writer const& writer,
+               CallConventions const& conventions,
+               RuntimeStub stub,
+               std::span<machine::VirtualRegister const> operands);
+
 /// The outgoing bytes a stub call under @p host with @p operands operands needs: its stack arguments and,
 /// for a convention that returns StubResult through memory, the result area.
 [[nodiscard]] uint32_t stubOutgoingBytes(machine::ConventionRow const& host,
@@ -1169,6 +1187,9 @@ struct OutOfLinePath
     Kind kind = Kind::TrapSubject; ///< Which.
     machine::CodeLabel label {};   ///< Where it starts.
     machine::CodeLabel resume {};  ///< Where it returns to (PollSlow, HostCall).
+    /// HostCall, where the function records exception sites: the dispatched call's in-line return address,
+    /// its site, which the host path's CallHost records as its exit (P5b Decision D15).
+    std::optional<machine::CodeLabel> site {};
     /// PollSlow and EntryPoll: where an exhausted countdown enters, its borrow undone, before label.
     machine::CodeLabel exhausted {};
     /// CopyMemory and FillMemory: where a range past its offset span (copyOffsetSpanOf()) enters to be
@@ -1249,6 +1270,25 @@ class FunctionEmitter
     /// Defers @p path until after the body.
     void defer(OutOfLinePath const& path) { _deferred.push_back(path); }
 
+    /// Whether the function records exception sites, so that its stub calls that may unwind record the exit
+    /// frame and take Resume (P5b Decisions D15, D17): where it has safepoints at all.
+    [[nodiscard]] bool recordsExits() const noexcept { return !_function->safepoints().empty(); }
+
+    /// The label a stub's status that may be Resume (P5b Decision D15) takes when it is not StubSucceeded, in
+    /// rax: on to the resume sequence for Resume, else to the pending exit (finish() emits it, once named).
+    [[nodiscard]] machine::CodeLabel unwoundExit();
+
+    /// Enters landing pad @p block, whose label was just bound: endbr64, then r14 from the context slot
+    /// (P5b Decision D15). Nothing for a block that is no landing pad.
+    void enterBlock(machine::BlockId block);
+
+    /// Whether @p block is a landing pad: the target of an exception edge, which the resume sequence enters
+    /// by an indirect jump.
+    [[nodiscard]] bool isLandingPad(machine::BlockId block) const noexcept
+    {
+        return _landingPads[std::to_underlying(block)] == BlockEntry::LandingPad;
+    }
+
     /// The prologue (enterFrame()).
     void prologue();
 
@@ -1293,8 +1333,18 @@ class FunctionEmitter
         Emitted, ///< Yes.
     };
 
+    /// How control enters a block.
+    enum class BlockEntry : uint8_t
+    {
+        Direct,     ///< By branches and fall-through alone.
+        LandingPad, ///< An exception's landing pad (P5b Decision D15): by the resume sequence's jmp.
+    };
+
     /// Emits the trap sites of @p phase and, unless @p pending omits it, its pending exit.
     void emitExits(FramePhase phase, PendingExit pending);
+
+    /// The resume sequence, at unwoundExit() (P5b Decision D15).
+    void resumeSequence();
 
     Assembler* _assembler;
     machine::MachineFunction const* _function;
@@ -1305,6 +1355,8 @@ class FunctionEmitter
     std::pmr::vector<TrapSite> _trapSites;
     std::pmr::vector<OutOfLinePath> _deferred;
     std::array<machine::CodeLabel, FramePhaseCount> _pendingExits; ///< Per FramePhase.
+    std::optional<machine::CodeLabel> _unwoundExit {};             ///< unwoundExit(), once named.
+    std::pmr::vector<BlockEntry> _landingPads;                     ///< Per block, how it is entered.
 };
 
 /// A stack allocation: the bytes taken, and the bytes the code under it touches below the new rsp before it

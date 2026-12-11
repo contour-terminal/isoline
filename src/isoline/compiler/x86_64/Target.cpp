@@ -61,6 +61,7 @@ namespace
         { Pseudo::TailCallDirect, "tail-call-direct" },
         { Pseudo::TailCallDispatched, "tail-call-dispatched" },
         { Pseudo::Entry, "entry" },
+        { Pseudo::ThrowExit, "throw-exit" },
     });
 
     static_assert(
@@ -285,17 +286,21 @@ namespace
     /// (a jump to the block after it in the layout, no move before it), where that block's does. A jump to a
     /// block that starts where the next block's code starts falls through, however many such blocks lie
     /// between: a block that only passes an edge on, its moves resolved to none.
+    /// A landing pad always emits its entry (FunctionEmitter::enterBlock()).
     /// @param function The machine function, allocated.
     /// @param layout Its blocks in their order.
+    /// @param emitter Its emitter, which knows its landing pads.
     /// @param memory What the result allocates from.
     /// @return Per block, the layout position its code starts at; layout.size() past its end.
     [[nodiscard]] std::pmr::vector<std::size_t> codeStartsOf(machine::MachineFunction const& function,
                                                              std::span<machine::BlockId const> layout,
+                                                             FunctionEmitter const& emitter,
                                                              std::pmr::memory_resource& memory)
     {
         auto const emitsNothing = [&](std::size_t position) {
             auto const instructions = function.instructions(layout[position]);
             if (instructions.size() != 1 || position + 1 >= layout.size()
+                || emitter.isLandingPad(layout[position])
                 || !function.movesBefore(instructions.front()).empty()
                 || mnemonicOf(function.instruction(instructions.front()).opcode) != Mnemonic::Jmp)
                 return false;
@@ -310,6 +315,29 @@ namespace
             starts[std::to_underlying(layout[position])] = start;
         }
         return starts;
+    }
+} // namespace
+
+namespace
+{
+    /// Records each safepoint's landing pads of @p function, encoded into @p buffer with @p blockLabels, in
+    /// its exception edges' order (P5b Decision D15): the safepoint is its block's call or throw's stub call
+    /// (machine::exceptionSourceOf()).
+    void recordLandingPads(machine::MachineFunction const& function,
+                           std::span<machine::CodeLabel const> blockLabels,
+                           machine::CodeBuffer& buffer)
+    {
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+            for (auto const& edge: function.edges(machine::BlockId { block }))
+                if (edge.kind == machine::EdgeKind::Exceptional)
+                {
+                    auto const source = machine::exceptionSourceOf(function, machine::BlockId { block });
+                    Require(source.has_value());
+                    auto const offset = buffer.labelOffset(blockLabels[std::to_underlying(edge.target)]);
+                    Require(offset.has_value());
+                    buffer.recordLandingPad(function.instructions(machine::BlockId { block })[*source],
+                                            *offset);
+                }
     }
 } // namespace
 
@@ -349,7 +377,7 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
     emitter.prologue();
     auto const rotated = machine::latchesBeforeHeaders(function, graph, *order, opcodeOf(Mnemonic::Jmp));
     auto const blocks = rotated.blocks();
-    auto const codeStarts = codeStartsOf(function, blocks, memory);
+    auto const codeStarts = codeStartsOf(function, blocks, emitter, memory);
     auto copies = SlotCopies {};
     for (auto const [position, block]: core::views::enumerate(blocks))
     {
@@ -357,6 +385,7 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
                               ? std::optional { blocks[static_cast<std::size_t>(position) + 1] }
                               : std::nullopt;
         assembler.bind(blockLabels[std::to_underlying(block)]);
+        emitter.enterBlock(block);
         copies.forget();
         // The register whose 32-bit zero ZF holds, set by the instruction just emitted (ZeroFlagWriters).
         auto zeroFlagOf = std::optional<machine::RegisterName> {};
@@ -407,6 +436,7 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
     }
     if (auto finished = emitter.finish(poll); !finished)
         return finished;
+    recordLandingPads(function, blockLabels, buffer);
     emitConstants(buffer, function.constants(), constantLabels);
     if (assembler.failure())
         return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,

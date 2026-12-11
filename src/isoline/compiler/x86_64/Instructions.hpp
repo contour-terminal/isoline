@@ -107,10 +107,14 @@ enum class Pseudo : uint8_t
     /// before the frame is allocated: whether the FunctionEntry poll runs (an Immediate, 0 or 1), whether the
     /// frame is charged (0 or 1), and its cost. It emits nothing where it stands.
     Entry,
+    /// Terminator: after a throw's stub call (P5b Decision D15), its status (a Use fixed to rax): Resume
+    /// through the resume sequence to the landing pad the unwinder chose, anything else through the pending
+    /// exit. A throw never goes on past its stub.
+    ThrowExit,
 };
 
 /// The last Pseudo enumerator.
-inline constexpr auto LastPseudo = Pseudo::Entry;
+inline constexpr auto LastPseudo = Pseudo::ThrowExit;
 
 /// How a tail call reaches its callee (P5b Decision D7): its TailCallDirect's second Immediate.
 enum class TailJump : uint8_t
@@ -470,6 +474,8 @@ struct PseudoConstraints
         detail::Positions::Each,
         detail::Positions::None);
     static constexpr auto Entry = std::to_array({ detail::NotRead, detail::NotRead, detail::NotRead });
+    static constexpr auto ThrowExit =
+        std::to_array({ detail::fixedTo(machine::OperandRole::Use, Host.integerResults[0]) });
     static constexpr auto CopyMemory =
         std::to_array({ detail::NotRead,
                         detail::NotRead,
@@ -539,6 +545,7 @@ struct PseudoConstraints
         TailCallDirect,
         TailCallDispatched,
         Entry,
+        ThrowExit,
     });
     static_assert(Table.size() == PseudoCount, "PseudoConstraints::Table must hold one row per Pseudo");
 };
