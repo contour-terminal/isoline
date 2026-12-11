@@ -804,6 +804,52 @@ TEST_CASE("RuntimeStubs.callHostPollsAsTheReference")
     }
 }
 
+TEST_CASE("RuntimeStubs.callHostUnwindsTheHostsException")
+{
+    // A host function that throws, called from compiled code two frames deep: callHost() hands the host's
+    // exception to unwound() (P5b D15), whose uncaught side leaves it pending, so the invocation ends Thrown
+    // with that exception, as the reference's does, in the reference's steps. Nothing writes the exit frame
+    // pointer yet (ContextLayout.hpp, P5b Task 14), so today the walk starts at no frame; once Task 14 writes
+    // it, this case walks the two compiled frames.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Throwing = std::string_view { R"((module
+  (import "host" "throw" (func $throw))
+  (func $inner (call $throw))
+  (func (call $inner)))
+)" };
+    auto thrown = std::vector<isoline::runtime::ExnAddr> {};
+    auto const importsOf = [&thrown](isoline::runtime::Store& store) {
+        auto const tag = store.addTag(store.internType(isoline::binary::FuncType {}));
+        REQUIRE(tag.has_value());
+        auto const throwing =
+            [&thrown, tag = *tag](isoline::runtime::HostContext& context,
+                                  std::span<Value const> /*arguments*/,
+                                  std::span<Value> /*results*/) noexcept -> std::expected<void, Abrupt> {
+            auto const exception = context.addException(tag, {});
+            if (!exception)
+                return std::unexpected { exception.error() };
+            thrown.push_back(*exception);
+            return std::unexpected { Abrupt { isoline::runtime::Thrown { .exception = *exception } } };
+        };
+        auto const address =
+            store.addHostFunction(isoline::binary::FuncType {}, isoline::runtime::makeHostFunction(throwing));
+        REQUIRE(address.has_value());
+        return std::vector { isoline::runtime::ExternValue { .kind = isoline::binary::ExternKind::Func,
+                                                             .address = *address } };
+    };
+    auto const reference = runReference(moduleOf(Throwing), 1, {}, InstanceOptions { .imports = importsOf });
+    REQUIRE(thrown.size() == 1);
+    REQUIRE_FALSE(reference.outcome.has_value());
+    CHECK(reference.outcome.error() == Abrupt { isoline::runtime::Thrown { .exception = thrown[0] } });
+    auto instance = instanceOf(Throwing, InstanceOptions { .imports = importsOf });
+    auto const called = instance->call(1, {});
+    REQUIRE(thrown.size() == 2);
+    REQUIRE_FALSE(called.has_value());
+    CHECK(called.error() == Abrupt { isoline::runtime::Thrown { .exception = thrown[1] } });
+    CHECK(instance->store().used(isoline::runtime::Limit::Steps) == reference.steps);
+}
+
 TEST_CASE("RuntimeStubs.compiledCopyTakesTheStubsChecks")
 {
     // memory.copy in compiled code: a copy of one granule within both memories, with a step lent and no

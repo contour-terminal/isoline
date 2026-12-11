@@ -532,3 +532,37 @@ TEST_CASE("Unwind.interruptDuringUnwindTraps")
         CHECK(fixture.state.callDepthLeft == StartDepth);
     }
 }
+
+TEST_CASE("Unwind.interruptWhileMatchingTraps")
+{
+    // An interrupted store, its first Unwind poll inside a try_table of the thrower rather than after a
+    // frame: the labels out to the try_table reach UnwindPollItems, or its clause, which does not match,
+    // does. Either poll traps Interrupted before the clause catches or the frame is left: nothing released.
+    auto const architecture = eachArchitecture();
+    auto const labelsToTheClause = GENERATE(
+        as<uint32_t> {}, static_cast<uint32_t>(UnwindPollItems), static_cast<uint32_t>(UnwindPollItems - 1));
+    INFO(labelsToTheClause << " labels before the clause");
+    auto const frames = std::vector<SyntheticFrame> {
+        { .kind = SiteKind::Throw,
+          .labelDepth = labelsToTheClause,
+          .tries = { { .labelDepth = 1,
+                       .clauses = { SyntheticClause { .kind = CatchKind::Catch, .tag = 1 } } } },
+          .frameCost = 5 },
+        { .kind = SiteKind::Call, .labelDepth = 0, .frameCost = 6 },
+    };
+    auto fixture = Fixture {};
+    fixture.charge(frames);
+    auto const context = InstanceContext { .tags = fixture.tags.data() };
+    auto linked = link(architecture, frames, FirstBase, &context, fixture.state);
+    auto index = CompiledCodeIndex {};
+    index.add(linked.code, linked.base);
+    auto const exception = fixture.exceptionOf(fixture.tags[0]);
+    fixture.store.interrupter()->interrupt();
+    auto const unwound =
+        isoline::execution::unwind(fixture.store, fixture.gate, fixture.state, index, exception);
+    REQUIRE_FALSE(unwound.has_value());
+    CHECK(unwound.error() == Abrupt { Trap { TrapCode::Interrupted } });
+    CHECK(fixture.polls.count(PollSite::Unwind) == 1);
+    CHECK(fixture.store.chargedStackValues() == frames[0].frameCost + frames[1].frameCost);
+    CHECK(fixture.state.callDepthLeft == StartDepth - 2);
+}
