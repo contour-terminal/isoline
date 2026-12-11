@@ -195,6 +195,20 @@ static_assert(meta::firstMisplacedRow<differential::LastEngineSet>(EngineSetGene
                                                         EngineSet engines,
                                                         std::span<GeneratorMode const> modes);
 
+/// differentialModule() whose GeneratorMode::Compiled modules draw from @p compiledFeatures
+/// (GeneratorLimits::compiledFeatures): what a committed input replays with, the set it names.
+/// @param input The input, split.
+/// @param row The lane.
+/// @param engines The engine set.
+/// @param modes The generator modes to pick from; none for the lane's own.
+/// @param compiledFeatures The features a compiled-mode module draws from.
+/// @return The module's bytes.
+[[nodiscard]] std::vector<std::byte> differentialModule(DifferentialInput const& input,
+                                                        DifferentialLaneRow const& row,
+                                                        EngineSet engines,
+                                                        std::span<GeneratorMode const> modes,
+                                                        FeatureSet compiledFeatures);
+
 /// How many of a lane's runs the differential target observes: one in eight (P5 Decision "Differential
 /// lanes"), since the observer forces the slow path of every poll, and the rest keep the fast paths fuzzed.
 inline constexpr auto DifferentialObservers = differential::ObserverPlan { .observedOneIn = 8 };
@@ -246,6 +260,9 @@ struct DifferentialSelection
     std::span<GeneratorMode const> modes;
     /// Its participants in a lane, the reference first; none for the engine set's own (EngineSets).
     std::function<std::vector<differential::Participant>(differential::Lane)> participants;
+    /// The features its GeneratorMode::Compiled modules draw from: the live fuzzer's, or the set a committed
+    /// input names (GeneratorLimits::compiledFeatures).
+    FeatureSet compiledFeatures = CompiledGeneratorFeatures;
 };
 
 /// runDifferential() of @p selection: its lanes, its participants, its modules' generator modes.
@@ -404,6 +421,14 @@ inline constexpr auto CompileFuzzBudget = uint64_t { 256 } << 20;
 /// @return The verdict; or, for a compile error that is a finding (RawCompileFindings, or any for a generated
 ///         module), the error as text.
 [[nodiscard]] std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const> input);
+
+/// runCompile() whose generated module draws from @p compiledFeatures (GeneratorLimits::compiledFeatures):
+/// what a committed input replays with, the set it names.
+/// @param input The fuzzer's bytes.
+/// @param compiledFeatures The features a generated module draws from.
+/// @return As runCompile().
+[[nodiscard]] std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const> input,
+                                                                    FeatureSet compiledFeatures);
 
 /// The most bytes an x86-64 instruction takes.
 inline constexpr auto LongestInstructionBytes = std::size_t { 15 };

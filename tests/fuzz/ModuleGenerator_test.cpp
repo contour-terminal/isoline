@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <memory_resource>
@@ -985,10 +986,92 @@ struct EdgeTally
 };
 
 /// The digest ModuleGenerator.rareEdgesGenerateAsBefore pins: of the generator's modules before the edge
-/// seeds were added (AccessEdges). GeneratorMode::Compiled's candidates are the compiled engine's features
-/// (CompiledGeneratorFeatures), so a feature whose row flips to Compiled changes that mode's draws and this
-/// digest with them.
+/// seeds were added (AccessEdges), its GeneratorMode::Compiled modules within RareEdgesFeatures.
 constexpr auto RareEdgesDigest = uint64_t { 0x0FF8'9BE6'F4B3'937C };
+
+/// The features RareEdgesDigest's GeneratorMode::Compiled modules draw from
+/// (GeneratorLimits::compiledFeatures): the set it was pinned under, spelled out, and not the live
+/// CompiledGeneratorFeatures, which follows the compiler's feature table, so that no row's flip changes the
+/// digest (P5CompiledGeneratorFeatures).
+constexpr auto RareEdgesFeatures = FeatureSet::none()
+                                       .with(Feature::SignExtension)
+                                       .with(Feature::NonTrappingFloatToInt)
+                                       .with(Feature::MultiValue)
+                                       .with(Feature::ReferenceTypes)
+                                       .with(Feature::BulkMemory)
+                                       .with(Feature::ExtendedConst)
+                                       .with(Feature::MultiMemory)
+                                       .with(Feature::Memory64)
+                                       .with(Feature::BranchHinting)
+                                       .with(Feature::Annotations)
+                                       .with(Feature::CustomPageSizes);
+static_assert(RareEdgesFeatures == fuzz::P5CompiledGeneratorFeatures);
+
+/// The seeds RareEdgesDigest is of.
+constexpr auto RareEdgesSeeds = uint32_t { 300 };
+
+/// The digests of @p mode's modules of the first RareEdgesSeeds entropies under @p limits, little-endian.
+[[nodiscard]] std::vector<std::byte> modeDigests(GeneratorMode mode, GeneratorLimits const& limits)
+{
+    auto digests = std::vector<std::byte> {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, RareEdgesSeeds))
+    {
+        auto const digest = differential::memoryDigest(generateModule(entropyOf(index), limits, mode));
+        for (auto const shift: std::views::iota(0U, 8U))
+            digests.push_back(static_cast<std::byte>((digest >> (8U * shift)) & 0xFFU));
+    }
+    return digests;
+}
+
+/// What RareEdgesDigest is of: the modules of the first RareEdgesSeeds entropies in every mode, the compiled
+/// mode's within @p compiledFeatures (RareEdgesFeatures, for the pinned digest). The other modes' digests,
+/// which follow no feature set a test names, are made once.
+[[nodiscard]] uint64_t rareEdgesDigestOf(FeatureSet compiledFeatures)
+{
+    static auto const fixedModes = [] {
+        auto digests = modeDigests(GeneratorMode::Harness, GeneratorLimits {});
+        std::ranges::copy(modeDigests(GeneratorMode::Oracle, GeneratorLimits {}),
+                          std::back_inserter(digests));
+        return digests;
+    }();
+    auto digests = fixedModes;
+    std::ranges::copy(
+        modeDigests(GeneratorMode::Compiled, GeneratorLimits { .compiledFeatures = compiledFeatures }),
+        std::back_inserter(digests));
+    return differential::memoryDigest(digests);
+}
+
+/// One flip of P5b's gate tasks: the rows it turns Compiled (Tasks 9, 17 and 28).
+struct TableFlip
+{
+    std::string_view name;
+    std::vector<Feature> features;
+};
+
+/// The flips P5b's gate tasks make, each its own: those that turn GeneratorMode::Compiled's candidates over.
+[[nodiscard]] std::vector<TableFlip> gateFlips()
+{
+    return {
+        { .name = "tail calls", .features = { Feature::TailCall } },
+        { .name = "typed function references", .features = { Feature::TypedFunctionReferences } },
+        { .name = "wide arithmetic", .features = { Feature::WideArithmetic } },
+        { .name = "exception handling", .features = { Feature::ExceptionHandling } },
+        { .name = "vectors", .features = { Feature::Simd, Feature::RelaxedSimd } },
+    };
+}
+
+/// A test-local copy of the compiler's feature table with @p flip's rows Compiled, on every target.
+[[nodiscard]] std::array<compiler::CompilerFeatureRow, FeatureCount> flippedTable(TableFlip const& flip)
+{
+    auto table = compiler::CompilerFeatureTable;
+    for (auto const feature: flip.features)
+    {
+        auto& row = table[static_cast<std::size_t>(feature)];
+        row.support = compiler::CompilerSupport::Compiled;
+        row.lowered = compiler::EveryTarget;
+    }
+    return table;
+}
 
 /// Whether @p call trapped out of bounds of a memory.
 [[nodiscard]] bool isOutOfBounds(differential::Observation const& call)
@@ -1060,18 +1143,56 @@ TEST_CASE("ModuleGenerator.rareEdgesGenerateAsBefore")
 {
     // AccessEdges::Rare draws exactly what the generator drew before the edge seeds: every committed input
     // (tests/fuzz/regressions/differential) still generates the module it was found with. The digest is of
-    // the modules of the first seeds in every mode, from before the edge seeds were added.
-    constexpr auto Seeds = uint32_t { 300 };
-    auto digests = std::vector<std::byte> {};
-    for (auto const mode: { GeneratorMode::Harness, GeneratorMode::Oracle, GeneratorMode::Compiled })
-        for (auto const index: std::views::iota(uint32_t { 0 }, Seeds))
-        {
-            auto const digest =
-                differential::memoryDigest(generateModule(entropyOf(index), GeneratorLimits {}, mode));
-            for (auto const shift: std::views::iota(0U, 8U))
-                digests.push_back(static_cast<std::byte>((digest >> (8U * shift)) & 0xFFU));
-        }
-    CHECK(differential::memoryDigest(digests) == RareEdgesDigest);
+    // the modules of the first seeds in every mode, from before the edge seeds were added, the compiled
+    // mode's within the set it was pinned under: no row's flip in the compiler's feature table changes it.
+    CHECK(rareEdgesDigestOf(RareEdgesFeatures) == RareEdgesDigest);
+}
+
+TEST_CASE("ModuleGenerator.pinnedFeaturesIgnoreTableFlips")
+{
+    // Each of P5b's gate flips, made in a test-local copy of the compiler's feature table, changes the live
+    // set GeneratorMode::Compiled would draw from, and with it the pinned digest: the digest test fails the
+    // moment it reads the live table again (its mutation). Generated within the set it names, the digest is
+    // what it was, whatever the table says.
+    for (auto const& flip: gateFlips())
+    {
+        INFO(flip.name);
+        auto const table = flippedTable(flip);
+        auto const flipped = fuzz::compiledGeneratorFeaturesOf(table);
+        CHECK(flipped != RareEdgesFeatures);
+        CHECK(rareEdgesDigestOf(flipped) != RareEdgesDigest);
+    }
+    // The live table is one more: today's flips leave the pinned set as it is.
+    CHECK(fuzz::compiledGeneratorFeaturesOf(compiler::CompilerFeatureTable)
+          == fuzz::CompiledGeneratorFeatures);
+    CHECK(rareEdgesDigestOf(RareEdgesFeatures) == RareEdgesDigest);
+}
+
+TEST_CASE("ModuleGenerator.compiledFeaturesNameTheCompiledModesSet")
+{
+    // GeneratorLimits::compiledFeatures is what GeneratorMode::Compiled draws from, and the other modes
+    // ignore it: their GeneratorFeatures follow no table. A set without wide arithmetic never writes its
+    // instructions.
+    auto const narrow = GeneratorLimits { .compiledFeatures = RareEdgesFeatures };
+    auto const wide = GeneratorLimits { .compiledFeatures = RareEdgesFeatures.with(Feature::WideArithmetic) };
+    constexpr auto Seeds = uint32_t { 100 };
+    auto differs = false;
+    auto wideInstructions = 0;
+    for (auto const index: std::views::iota(uint32_t { 0 }, Seeds))
+    {
+        for (auto const mode: { GeneratorMode::Harness, GeneratorMode::Oracle })
+            CHECK(generateModule(entropyOf(index), narrow, mode)
+                  == generateModule(entropyOf(index), wide, mode));
+        auto const module = generateModule(entropyOf(index), narrow, GeneratorMode::Compiled);
+        differs = differs || module != generateModule(entropyOf(index), wide, GeneratorMode::Compiled);
+        auto const validated = loaded(module, index);
+        for (auto const& function: validated->module().code)
+            for (auto const& instruction: function.body)
+                if (binary::opcodeInfo(instruction.opcode).required.has(Feature::WideArithmetic))
+                    ++wideInstructions;
+    }
+    CHECK(differs);
+    CHECK(wideInstructions == 0);
 }
 
 TEST_CASE("ModuleGenerator.biasedAccessesReachEveryEdge")

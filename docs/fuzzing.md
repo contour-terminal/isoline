@@ -601,10 +601,38 @@ Every finding becomes a committed input and a unit test in the task that owns th
 - The input goes to `tests/fuzz/regressions/<target>/`, under a name that says what it is (for example,
   `timeout-reentry-fanout.bin`). `FuzzRegressions.everyInputPasses` and `<target>.replay` replay it in every
   unit run, and every later run starts from it.
+- An input of the `differential` or `compile` target names its feature set: an `input <target>/<file> <set>` line
+  in `tests/fuzz/regressions/pinned-features.txt` (below), the set the fuzzer drew from where it was found.
+  `FuzzRegressions.everyInputPasses` fails for an input of those targets without one.
 - A divergence's module goes to `tests/differential/regressions/` too:
   `isoline-fuzz-module crash-… tests/differential/regressions` (or the shrunk `<seed>.wasm`), which
   `CorpusReplay.everyRegressionAgrees` keeps checking on every engine.
 - The unit test that pins the fix goes with the code it fixes.
+
+## Pinned feature sets
+
+The generator's `GeneratorMode::Compiled` draws from `GeneratorLimits::compiledFeatures`. The live fuzzer's is
+`CompiledGeneratorFeatures` (`tests/fuzz/ModuleGenerator.hpp`): `GeneratorFeatures` without every row of
+`compiler::CompilerFeatureTable` that is not `Compiled`. So each row's flip grows the candidates, and the same
+entropy generates another module: a drift no test could tell from a generator regression. Every generated input the
+repository pins therefore names the set it was pinned under, and no flip changes it:
+
+- A digest test generates within a constant of its own, spelled out: `ModuleGenerator.rareEdgesGenerateAsBefore`
+  within `RareEdgesFeatures` (P5's compiled features, `P5CompiledGeneratorFeatures`).
+- A committed input of a target that replays through the generator (`differential`, `compile`) names its set in
+  `tests/fuzz/regressions/pinned-features.txt`, beside the target directories rather than in one, which libFuzzer
+  would read as an input. `set <name> <feature>…` names a set by `FeatureTable`'s names, and
+  `input <target>/<file> <set>` pins an input to a set defined above it. The unit replay
+  (`FuzzRegressions.everyInputPasses`) and the tests that read one input (`DifferentialFuzzer.boundsTheWideFunctionTail`)
+  generate within it. A new input names the live `CompiledGeneratorFeatures` of the commit it was found on, with a
+  new `set` line when none spells it.
+- A campaign, a smoke run and `<target>.replay` start from the same inputs as corpus, under the live set: they fuzz
+  what the compiler offers now.
+
+`ModuleGenerator.pinnedFeaturesIgnoreTableFlips` makes each of P5b's gate flips (`TailCall`,
+`TypedFunctionReferences`, `WideArithmetic`, `ExceptionHandling`, `Simd` with `RelaxedSimd`) in a test-local copy of
+the table: the live set it yields changes the pinned digest, which is what the digest test would do if it read the
+table again; the pinned set keeps it.
 
 ## Guard pages
 
@@ -616,7 +644,8 @@ the process's fault handler, which the target installs at initialization. Its mo
 straddling the end, the end, the top of the address space, an i32 wrapped from an i64 whose upper word is not
 zero), a quarter of the static offsets the guard's (guard − size, guard), so that the faults and the explicit
 checks the layout leaves are both reached. `AccessEdges::Rare`, every other target's, generates what it did
-before (`ModuleGenerator.rareEdgesGenerateAsBefore`), so the committed inputs keep their modules.
+before (`ModuleGenerator.rareEdgesGenerateAsBefore`), so the committed inputs keep their modules, each within its
+pinned feature set ("Pinned feature sets").
 
 It runs without a sanitizer (P7 Decision "Sanitizers coexist by mode"): CMake builds it only where
 `ISOLINE_SANITIZE` is empty, in `clang-fuzz` and in the replay builds, and libFuzzer runs it with

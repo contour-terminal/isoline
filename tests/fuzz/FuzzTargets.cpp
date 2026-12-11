@@ -85,7 +85,8 @@ namespace
         DifferentialInput const& input,
         std::span<std::byte const> seed)
     {
-        auto const module = differentialModule(input, row, selection.engines, selection.modes);
+        auto const module =
+            differentialModule(input, row, selection.engines, selection.modes, selection.compiledFeatures);
         // Loaded once: the limits are sized from the same module the participants observe.
         auto const loaded = differential::loadForComparison(module);
         if (!loaded)
@@ -176,8 +177,18 @@ std::vector<std::byte> differentialModule(DifferentialInput const& input,
                                           EngineSet engines,
                                           std::span<GeneratorMode const> modes)
 {
+    return differentialModule(input, row, engines, modes, CompiledGeneratorFeatures);
+}
+
+std::vector<std::byte> differentialModule(DifferentialInput const& input,
+                                          DifferentialLaneRow const& row,
+                                          EngineSet engines,
+                                          std::span<GeneratorMode const> modes,
+                                          FeatureSet compiledFeatures)
+{
     auto limits = DifferentialGeneratorLimits;
     limits.nans = row.nans;
+    limits.compiledFeatures = compiledFeatures;
     limits.accessEdges = EngineSetGenerations[std::to_underlying(engines)].accessEdges;
     return generateModule(input.moduleEntropy, limits, generatorModeFor(row, modes, input.seed));
 }
@@ -347,6 +358,12 @@ CompileInput splitCompileInput(std::span<std::byte const> input) noexcept
 
 std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const> input)
 {
+    return runCompile(input, CompiledGeneratorFeatures);
+}
+
+std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const> input,
+                                                      FeatureSet compiledFeatures)
+{
     auto const request = splitCompileInput(input);
     auto generated = std::vector<std::byte> {};
     auto bytes = request.moduleBytes;
@@ -354,6 +371,7 @@ std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const>
     {
         auto limits = DifferentialGeneratorLimits;
         limits.nans = request.nans;
+        limits.compiledFeatures = compiledFeatures;
         generated = generateModule(request.moduleBytes, limits, GeneratorMode::Compiled);
         bytes = generated;
     }

@@ -20,6 +20,8 @@
 #include <vector>
 
 #include "FuzzTargets.hpp"
+#include "ModuleGenerator.hpp"
+#include "PinnedInputs.hpp"
 #include "Seeds.hpp"
 #include <Corpus.hpp>
 #include <DifferentialRunner.hpp>
@@ -49,11 +51,22 @@ namespace
     return { bytes.begin(), bytes.end() };
 }
 
+/// Whether a target's inputs replay through the generator, so that each names its feature set
+/// (fuzz::PinnedFeaturesFile).
+enum class ReplaysThroughGenerator : uint8_t
+{
+    No,
+    Yes,
+};
+
 /// A target's committed inputs, and what runs one: whether it passes.
 struct RegressionRow
 {
-    std::string_view directory;                                     ///< Under tests/fuzz/regressions/.
-    std::function<std::string(std::span<std::byte const>)> failure; ///< Empty when the input passes.
+    std::string_view directory;                                      ///< Under tests/fuzz/regressions/.
+    ReplaysThroughGenerator generated = ReplaysThroughGenerator::No; ///< Whether its inputs name their set.
+    /// Empty when the input passes, run with the features its compiled-mode modules draw from: those it
+    /// names, for a target whose inputs replay through the generator.
+    std::function<std::string(std::span<std::byte const>, FeatureSet)> failure;
 };
 
 /// Each target's regressions, one row per target.
@@ -64,28 +77,32 @@ struct RegressionRow
     };
     return {
         { .directory = "differential",
+          .generated = ReplaysThroughGenerator::Yes,
           .failure =
-              [](std::span<std::byte const> input) {
-                  auto const outcome = fuzz::runDifferential(input, fuzz::LaneSelection::Active);
+              [](std::span<std::byte const> input, FeatureSet compiledFeatures) {
+                  auto const outcome = fuzz::runDifferential(
+                      input, fuzz::DifferentialSelection { .compiledFeatures = compiledFeatures });
                   return outcome ? std::string {}
                                  : outcome.error().participant + " in " + outcome.error().field;
               } },
         { .directory = "load",
           .failure =
-              [=](std::span<std::byte const> input) {
+              [=](std::span<std::byte const> input, FeatureSet) {
                   return describeLoad(fuzz::runLoad(input, fuzz::LoadCompileBudget));
               } },
         { .directory = "text",
-          .failure = [=](std::span<std::byte const> input) { return describeLoad(fuzz::runText(input)); } },
+          .failure = [=](std::span<std::byte const> input,
+                         FeatureSet) { return describeLoad(fuzz::runText(input)); } },
         { .directory = "compile",
+          .generated = ReplaysThroughGenerator::Yes,
           .failure =
-              [](std::span<std::byte const> input) {
-                  auto const verdict = fuzz::runCompile(input);
+              [](std::span<std::byte const> input, FeatureSet compiledFeatures) {
+                  auto const verdict = fuzz::runCompile(input, compiledFeatures);
                   return verdict ? std::string {} : verdict.error();
               } },
         { .directory = "disassembler",
           .failure =
-              [](std::span<std::byte const> input) {
+              [](std::span<std::byte const> input, FeatureSet) {
                   auto const verdict = fuzz::runDisassembly(input);
                   return verdict ? std::string {} : verdict.error();
               } },
@@ -99,6 +116,34 @@ struct RegressionRow
     REQUIRE(text.has_value());
     auto const bytes = std::as_bytes(std::span { *text });
     return { bytes.begin(), bytes.end() };
+}
+
+/// The committed inputs' root: tests/fuzz/regressions/.
+[[nodiscard]] std::filesystem::path regressionsRoot()
+{
+    return std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "fuzz" / "regressions";
+}
+
+/// The committed inputs' feature sets: fuzz::PinnedFeaturesFile.
+[[nodiscard]] std::vector<fuzz::PinnedInput> pinnedInputs()
+{
+    auto const text =
+        core::platform::NativeFileSystem::instance().readFile(regressionsRoot() / fuzz::PinnedFeaturesFile);
+    REQUIRE(text.has_value());
+    auto const parsed = fuzz::parsePinnedInputs(*text);
+    if (!parsed)
+        UNSCOPED_INFO(parsed.error());
+    REQUIRE(parsed.has_value());
+    return *parsed;
+}
+
+/// The features committed input @p path (`<target>/<file>`) names.
+[[nodiscard]] FeatureSet pinnedFeaturesOf(std::string_view path)
+{
+    auto const features = fuzz::pinnedFeaturesOf(pinnedInputs(), path);
+    INFO(path << " names no feature set in " << fuzz::PinnedFeaturesFile);
+    REQUIRE(features.has_value());
+    return *features;
 }
 
 } // namespace
@@ -255,18 +300,86 @@ TEST_CASE("DifferentialFuzzer.enginesAgreeOnGeneratedModules")
 
 TEST_CASE("FuzzRegressions.everyInputPasses")
 {
-    auto const root = std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "fuzz" / "regressions";
+    // An input that replays through the generator does so within the features it names, so that a row's flip
+    // in the compiler's feature table does not change what it replays.
+    auto const root = regressionsRoot();
+    auto const pinned = pinnedInputs();
     for (auto const& row: regressionRows())
     {
         auto inputs = 0;
         for (auto const& entry: std::filesystem::directory_iterator { root / row.directory })
         {
             INFO(entry.path().string());
-            CHECK(row.failure(fileBytes(entry.path())).empty());
+            auto const path = std::string { row.directory } + "/" + entry.path().filename().string();
+            auto const features = fuzz::pinnedFeaturesOf(pinned, path);
+            CHECK(features.has_value() == (row.generated == ReplaysThroughGenerator::Yes));
+            CHECK(row.failure(fileBytes(entry.path()), features.value_or(fuzz::CompiledGeneratorFeatures))
+                      .empty());
             ++inputs;
         }
         INFO(row.directory);
         CHECK(inputs > 0);
+    }
+}
+
+TEST_CASE("FuzzRegressions.pinnedSetsAreTheirOwn")
+{
+    // Every input the file pins exists, and the set every input before P5b's first flip names is P5's
+    // compiled features, spelled out: what GeneratorMode::Compiled drew from when they were found.
+    for (auto const& input: pinnedInputs())
+    {
+        INFO(input.path);
+        CHECK(std::filesystem::is_regular_file(regressionsRoot() / input.path));
+        CHECK(fuzz::GeneratorFeatures.includes(input.compiledFeatures));
+    }
+    CHECK(pinnedFeaturesOf("differential/timeout-wide-functions-production.bin")
+          == fuzz::P5CompiledGeneratorFeatures);
+}
+
+TEST_CASE("PinnedInputs.parsesSetsAndInputs")
+{
+    auto const parsed = fuzz::parsePinnedInputs("# a comment\n"
+                                                "\n"
+                                                "set narrow multi-value  memory64\n"
+                                                "set none-but-mvp\n"
+                                                "input differential/a.bin narrow\n");
+    REQUIRE_FALSE(parsed.has_value()); // A set names at least one feature.
+    auto const inputs = fuzz::parsePinnedInputs("# a comment\n"
+                                                "\n"
+                                                "set narrow multi-value  memory64\n"
+                                                "input differential/a.bin narrow\n"
+                                                "input compile/b.bin narrow");
+    REQUIRE(inputs.has_value());
+    REQUIRE(inputs->size() == 2);
+    auto const narrow = FeatureSet::none().with(Feature::MultiValue).with(Feature::Memory64);
+    CHECK(fuzz::pinnedFeaturesOf(*inputs, "differential/a.bin") == narrow);
+    CHECK(fuzz::pinnedFeaturesOf(*inputs, "compile/b.bin") == narrow);
+    CHECK_FALSE(fuzz::pinnedFeaturesOf(*inputs, "compile/c.bin").has_value());
+}
+
+TEST_CASE("PinnedInputs.refusesWhatItCannotRead")
+{
+    // Each refusal names its line.
+    struct Case
+    {
+        std::string_view text;
+        std::string_view error;
+    };
+    for (auto const& [text, error]: std::to_array<Case>({
+             { .text = "set a memory65", .error = "line 1: 'memory65' names no feature" },
+             { .text = "set a memory64\nset a memory64", .error = "line 2: set 'a' is defined twice" },
+             { .text = "input differential/a.bin a", .error = "line 1: 'a' names no set defined above" },
+             { .text = "set a memory64\ninput x a\ninput x a", .error = "line 3: input 'x' is pinned twice" },
+             { .text = "input x",
+               .error = "line 1: expected 'set <name> <feature>...' or 'input <target>/<file> <set>'" },
+             { .text = "features memory64",
+               .error = "line 1: expected 'set <name> <feature>...' or 'input <target>/<file> <set>'" },
+         }))
+    {
+        INFO(text);
+        auto const parsed = fuzz::parsePinnedInputs(text);
+        REQUIRE_FALSE(parsed.has_value());
+        CHECK(parsed.error() == error);
     }
 }
 
@@ -305,10 +418,15 @@ TEST_CASE("DifferentialFuzzer.boundsTheWideFunctionTail")
     // The input of 7,875 empty functions that timed out on the arm64 runner under ASan (P6's campaign): each
     // is compiled or lowered by every participant, work no step charges, so the tail of extra functions is
     // capped at what fits the timeout's share.
-    auto const input = fileBytes(std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "fuzz"
-                                 / "regressions" / "differential" / "timeout-wide-functions-production.bin");
+    // It replays within the features it names, which no row's flip changes.
+    constexpr auto Path = std::string_view { "differential/timeout-wide-functions-production.bin" };
+    auto const input = fileBytes(regressionsRoot() / Path);
     auto const& production = fuzz::DifferentialLanes[std::to_underlying(differential::Lane::Production)];
-    auto const module = fuzz::differentialModule(fuzz::splitDifferentialInput(input), production);
+    auto const module = fuzz::differentialModule(fuzz::splitDifferentialInput(input),
+                                                 production,
+                                                 fuzz::EngineSet::Explicit,
+                                                 {},
+                                                 pinnedFeaturesOf(Path));
     auto const loaded = differential::loadForComparison(module);
     REQUIRE(loaded.has_value());
     auto const functions = (*loaded)->module().code.size();

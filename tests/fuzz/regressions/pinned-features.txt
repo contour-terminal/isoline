@@ -1,0 +1,42 @@
+# The feature set every committed input of a generating target (differential, compile) replays under: what its
+# GeneratorMode::Compiled modules draw from (GeneratorLimits::compiledFeatures), in place of the live fuzzer's
+# CompiledGeneratorFeatures, which follows the compiler's feature table. So a row's flip changes no committed
+# input's module (docs/fuzzing.md, "Pinned feature sets"). Read by tests/fuzz/PinnedInputs.hpp.
+#
+# `set <name> <feature>...` names a set by FeatureTable's names; `input <target>/<file> <set>` pins an input to a
+# set defined above it. A new input names the set it was found under: the live CompiledGeneratorFeatures of the
+# commit it was found on, a new `set` line when no line here spells it.
+
+# P5's compiled features (P5CompiledGeneratorFeatures): what every input found before P5b's first flip drew from.
+set p5 sign-extension nontrapping-float-to-int multi-value reference-types bulk-memory extended-const multi-memory memory64 branch-hinting annotations custom-page-sizes
+
+input compile/generated-artifact-cap-13685f68e5bf.bin p5
+input compile/generated-artifact-cap-141545285132.bin p5
+input compile/generated-artifact-cap-198a91a1482e.bin p5
+input compile/generated-artifact-cap-1f0102ef80d0.bin p5
+input compile/generated-artifact-cap-1f17a2035d72.bin p5
+input compile/generated-artifact-cap-2d5995950c67.bin p5
+input compile/generated-artifact-cap-56306f9da646.bin p5
+input compile/generated-artifact-cap-6eb2ce64914e.bin p5
+input compile/generated-artifact-cap-72a822083028.bin p5
+input compile/generated-artifact-cap-99acc9e4e290.bin p5
+input compile/generated-artifact-cap-a77e2683cd38.bin p5
+input compile/generated-artifact-cap-aa728f499df5.bin p5
+input compile/generated-artifact-cap-afd16b4ebdc6.bin p5
+input compile/generated-artifact-cap-b06d087efc2e.bin p5
+input compile/generated-artifact-cap-cb8c4204f84b.bin p5
+input compile/generated-artifact-cap-e246cd5e2734.bin p5
+input compile/generated-artifact-cap-eee44b4c5df4.bin p5
+input compile/generated-artifact-cap-fc08a83309dd.bin p5
+input compile/generated-artifact-cap-ff4a167fae4b.bin p5
+input compile/generated-empty.bin p5
+input compile/raw-empty-module.bin p5
+input differential/seed-0-empty.bin p5
+input differential/seed-1-ff.bin p5
+input differential/timeout-global-get-tail-call-loop.bin p5
+input differential/timeout-long-body-tail-call.bin p5
+input differential/timeout-reentry-fanout-production.bin p5
+input differential/timeout-reentry-fanout.bin p5
+input differential/timeout-sweep-per-throw-a.bin p5
+input differential/timeout-sweep-per-throw-b.bin p5
+input differential/timeout-wide-functions-production.bin p5

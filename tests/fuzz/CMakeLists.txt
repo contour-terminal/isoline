@@ -3,8 +3,8 @@
 # The fuzz targets (docs/fuzzing.md): the module generator, the seeds, what each target does with one input, and
 # the eight tools' command lines (FuzzTools.hpp), as a library the unit tests, the tools and the entry points share.
 
-add_library(isoline_fuzz STATIC FuzzRowOptions.cpp FuzzTargets.cpp FuzzTools.cpp ModuleGenerator.cpp Seeds.cpp
-            ThreadsGenerator.cpp ThreadsLanes.cpp)
+add_library(isoline_fuzz STATIC FuzzRowOptions.cpp FuzzTargets.cpp FuzzTools.cpp ModuleGenerator.cpp PinnedInputs.cpp
+            Seeds.cpp ThreadsGenerator.cpp ThreadsLanes.cpp)
 target_include_directories(isoline_fuzz PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(isoline_fuzz PUBLIC isoline_differential isoline::text core::cli)
 isoline_apply_target_policy(isoline_fuzz)
