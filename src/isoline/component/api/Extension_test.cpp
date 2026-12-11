@@ -281,7 +281,7 @@ class ExtensionHost
             Named,
             [this](Borrow<Surface> self,
                    std::vector<uint8_t> bytes) noexcept -> std::expected<void, isoline::api::HostFailure> {
-                auto* const object = surfaces.find(self.rep());
+                auto* const object = surfaces.find(self.hostRep());
                 if (object == nullptr)
                     return std::unexpected { hostFailure(HostError::UnknownSurface) };
                 object->bytes.insert(object->bytes.end(), bytes.begin(), bytes.end());
@@ -339,7 +339,7 @@ class ExtensionHost
                                    Named,
                                    [this](HostComponentContext& context, Own<Surface> presented) noexcept
                                        -> std::expected<void, isoline::api::HostFailure> {
-                                       if (auto const* const object = surfaces.find(presented.rep()))
+                                       if (auto const* const object = surfaces.find(presented.hostRep()))
                                            journal.presented.push_back(object->bytes);
                                        if (_options.present == PresentPolicy::Forget)
                                            return {};

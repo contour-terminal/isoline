@@ -98,9 +98,11 @@ namespace
         }(),
         "LayoutRuleTable must hold one row per ValueKind, in its order, despecialized as the arena says");
 
-    /// The two pointer widths a layout is computed for: 32-bit addresses for the ABI (D14), 64-bit
-    /// ones for the size limit only.
-    constexpr auto PointerBytes = std::to_array<uint64_t>({ 4, 8 });
+    /// The pointer types a layout is computed for, both at once (P12 D16): each footprint below is
+    /// indexed by one, as PointerTypeTable is.
+    constexpr auto PointerTypes = std::to_array<PointerType>({ PointerType::I32, PointerType::I64 });
+
+    static_assert(PointerTypes.size() == PointerTypeTable.size());
 
     /// A size and an alignment at one pointer width, wide enough that no sum of them wraps: every
     /// child is below MaxValueByteSize, a type has fewer than 2^32 children, so a sum stays below
@@ -111,8 +113,8 @@ namespace
         uint64_t alignment = 1;
     };
 
-    /// The footprints of one type, at each width of PointerBytes.
-    using Footprints = std::array<Footprint, PointerBytes.size()>;
+    /// The footprints of one type, one per pointer type, by its index.
+    using Footprints = std::array<Footprint, PointerTypes.size()>;
 
     /// definitions.py's align_to, for a power-of-two @p alignment.
     [[nodiscard]] constexpr uint64_t alignTo(uint64_t offset, uint64_t alignment) noexcept
@@ -123,8 +125,11 @@ namespace
     /// The footprints a laid-out child has.
     [[nodiscard]] Footprints footprintsOf(Layout const& layout) noexcept
     {
-        return Footprints { Footprint { .size = layout.size, .alignment = layout.alignment },
-                            Footprint { .size = layout.size64, .alignment = layout.alignment64 } };
+        auto footprints = Footprints {};
+        for (auto const width: std::views::iota(std::size_t { 0 }, PointerTypes.size()))
+            footprints[width] = Footprint { .size = elementSize(layout, PointerTypes[width]),
+                                            .alignment = elementAlignment(layout, PointerTypes[width]) };
+        return footprints;
     }
 
     /// The bytes of a variant's discriminant (definitions.py's discriminant_type): u8 up to 256 cases,
@@ -197,22 +202,63 @@ namespace
             ++_steps;
             auto const& layout = _done[id->value];
             if (layout.pointers == PointerContent::Held)
-                _layout.pointers = PointerContent::Held;
+                holdPointers();
             return layout;
         }
 
-        /// Appends @p flat to the type's flat list, which stops after MaxFlatKept entries: the one
-        /// place a flattening is truncated.
-        void appendFlat(std::span<CoreValueKind const> flat)
+        /// Marks the type as holding a pointer. Its 64-bit flattening is built from here on, starting as a
+        /// copy of the 32-bit one, which it equals up to the first pointer: a type without one does the
+        /// flat work of one pointer type only.
+        void holdPointers()
         {
-            for (auto const kind: flat.first(std::min(flat.size(), MaxFlatKept - _layout.flat.size())))
+            if (_layout.pointers == PointerContent::Held)
+                return;
+            _layout.pointers = PointerContent::Held;
+            _steps += _layout.flat.size();
+            _layout.flat64 = _layout.flat;
+        }
+
+        /// Whether the type's flat list of @p pointer is built: the 32-bit one always, the 64-bit one once
+        /// a pointer is inside (holdPointers()).
+        [[nodiscard]] bool isBuilt(PointerType pointer) const noexcept
+        {
+            return pointer == PointerType::I32 || _layout.pointers == PointerContent::Held;
+        }
+
+        /// The type's flat list of @p pointer, while it is built (isBuilt()); finish() drops the 64-bit
+        /// one when no pointer is inside.
+        [[nodiscard]] std::vector<CoreValueKind>& flatOf(PointerType pointer) noexcept
+        {
+            return pointer == PointerType::I64 ? _layout.flat64 : _layout.flat;
+        }
+
+        /// Appends @p flat to the type's flat list of @p pointer, which stops after MaxFlatKept entries:
+        /// the one place a flattening is truncated.
+        void appendFlat(PointerType pointer, std::span<CoreValueKind const> flat)
+        {
+            if (!isBuilt(pointer))
+                return;
+            auto& out = flatOf(pointer);
+            for (auto const kind: flat.first(std::min(flat.size(), MaxFlatKept - out.size())))
             {
                 ++_steps;
-                _layout.flat.push_back(kind);
+                out.push_back(kind);
             }
         }
 
-        void pushFlat(CoreValueKind kind) { appendFlat(std::span { &kind, 1 }); }
+        /// Appends a child's flattening to the type's, for each pointer type.
+        void appendFlat(Layout const& child)
+        {
+            for (auto const pointer: PointerTypes)
+                appendFlat(pointer, flattening(child, pointer));
+        }
+
+        /// Appends one flat type, the same for each pointer type.
+        void pushFlat(CoreValueKind kind)
+        {
+            for (auto const pointer: PointerTypes)
+                appendFlat(pointer, std::span { &kind, 1 });
+        }
 
         [[nodiscard]] std::expected<Layout, LayoutError> finish(Footprints const& footprints)
         {
@@ -226,6 +272,16 @@ namespace
             _layout.size64 = static_cast<uint32_t>(wide.size);
             _layout.alignment64 = static_cast<uint32_t>(wide.alignment);
             _layout.flatShape = _layout.flat.size() > MaxFlatParams ? FlatShape::Overflows : FlatShape::Fits;
+            _layout.flatShape64 =
+                _layout.flat64.size() > MaxFlatParams ? FlatShape::Overflows : FlatShape::Fits;
+            if (_layout.pointers != PointerContent::Held)
+            {
+                // Without a pointer both layouts are one: the accessors read the 32-bit members.
+                _layout.flat64.clear();
+                _layout.flat64.shrink_to_fit();
+                _layout.fieldOffsets64.clear();
+                _layout.fieldOffsets64.shrink_to_fit();
+            }
             return std::move(_layout);
         }
 
@@ -244,13 +300,17 @@ namespace
 
         [[nodiscard]] std::expected<Layout, LayoutError> pointerPair()
         {
-            _layout.pointers = PointerContent::Held;
-            pushFlat(CoreValueKind::I32);
-            pushFlat(CoreValueKind::I32);
+            // definitions.py's flatten_type and elem_size of a string or a list: a pointer and a length,
+            // each of the memory's pointer type.
+            holdPointers();
             auto footprints = Footprints {};
-            for (auto const width: std::views::iota(std::size_t { 0 }, PointerBytes.size()))
-                footprints[width] =
-                    Footprint { .size = 2 * PointerBytes[width], .alignment = PointerBytes[width] };
+            for (auto const width: std::views::iota(std::size_t { 0 }, PointerTypes.size()))
+            {
+                auto const& row = pointerTypeRow(PointerTypes[width]);
+                auto const pair = std::array { row.flat, row.flat };
+                appendFlat(PointerTypes[width], pair);
+                footprints[width] = Footprint { .size = uint64_t { 2 } * row.bytes, .alignment = row.bytes };
+            }
             return finish(footprints);
         }
 
@@ -269,11 +329,12 @@ namespace
             // definitions.py's elem_size_record and alignment_record, and flatten_record.
             auto footprints = Footprints {};
             _layout.fieldOffsets.reserve(fields.size());
+            _layout.fieldOffsets64.reserve(fields.size());
             for (auto const& field: fields)
             {
                 auto const& layout = child(field);
                 auto const childFootprints = footprintsOf(layout);
-                for (auto const width: std::views::iota(std::size_t { 0 }, PointerBytes.size()))
+                for (auto const width: std::views::iota(std::size_t { 0 }, PointerTypes.size()))
                 {
                     auto& footprint = footprints[width];
                     footprint.size = alignTo(footprint.size, childFootprints[width].alignment)
@@ -285,7 +346,9 @@ namespace
                     return finish(footprints);
                 _layout.fieldOffsets.push_back(
                     static_cast<uint32_t>(footprints.front().size - childFootprints.front().size));
-                appendFlat(layout.flat);
+                _layout.fieldOffsets64.push_back(
+                    static_cast<uint32_t>(footprints.back().size - childFootprints.back().size));
+                appendFlat(layout);
             }
             for (auto& footprint: footprints)
                 footprint.size = alignTo(footprint.size, footprint.alignment);
@@ -307,22 +370,30 @@ namespace
                     continue;
                 auto const& layout = child(payload);
                 auto const caseFootprints = footprintsOf(layout);
-                for (auto const width: std::views::iota(std::size_t { 0 }, PointerBytes.size()))
+                for (auto const width: std::views::iota(std::size_t { 0 }, PointerTypes.size()))
                 {
                     auto& footprint = payloadFootprints[width];
                     footprint.size = std::max(footprint.size, caseFootprints[width].size);
                     footprint.alignment = std::max(footprint.alignment, caseFootprints[width].alignment);
                 }
-                auto const shared = std::min(layout.flat.size(), _layout.flat.size() - 1);
-                for (auto const position: std::views::iota(std::size_t { 0 }, shared))
+                // Joined per pointer type: a pointer of i64 joins an i32 case to i64, one of i32 does not.
+                for (auto const pointer: PointerTypes)
                 {
-                    ++_steps;
-                    _layout.flat[1 + position] = joined(_layout.flat[1 + position], layout.flat[position]);
+                    if (!isBuilt(pointer))
+                        continue;
+                    auto& out = flatOf(pointer);
+                    auto const caseFlat = flattening(layout, pointer);
+                    auto const shared = std::min(caseFlat.size(), out.size() - 1);
+                    for (auto const position: std::views::iota(std::size_t { 0 }, shared))
+                    {
+                        ++_steps;
+                        out[1 + position] = joined(out[1 + position], caseFlat[position]);
+                    }
+                    appendFlat(pointer, caseFlat.subspan(shared));
                 }
-                appendFlat(std::span { layout.flat }.subspan(shared));
             }
             auto footprints = Footprints {};
-            for (auto const width: std::views::iota(std::size_t { 0 }, PointerBytes.size()))
+            for (auto const width: std::views::iota(std::size_t { 0 }, PointerTypes.size()))
             {
                 auto& footprint = footprints[width];
                 auto const& payloadFootprint = payloadFootprints[width];
@@ -333,6 +404,8 @@ namespace
             }
             _layout.payloadOffset = static_cast<uint32_t>(
                 alignTo(_layout.discriminantBytes, payloadFootprints.front().alignment));
+            _layout.payloadOffset64 =
+                static_cast<uint32_t>(alignTo(_layout.discriminantBytes, payloadFootprints.back().alignment));
             return finish(footprints);
         }
 
@@ -348,11 +421,12 @@ namespace
                 footprint.size *= length;
             if (!layout.flat.empty())
             {
+                // Both flat lists grow by the same count per copy: they fill up together.
                 for ([[maybe_unused]] auto const copy: std::views::iota(uint32_t { 0 }, length))
                 {
                     if (_layout.flat.size() == MaxFlatKept)
                         break;
-                    appendFlat(layout.flat);
+                    appendFlat(layout);
                 }
             }
             return finish(footprints);
@@ -391,12 +465,14 @@ std::expected<LayoutTable, LayoutError> computeLayouts(types::TypeArena const& a
     return table.extend(arena).transform([&] { return std::move(table); });
 }
 
-FlatShape flatParamsShape(LayoutTable const& layouts, types::FunctionTypeInfo const& function)
+FlatShape flatParamsShape(LayoutTable const& layouts,
+                          types::FunctionTypeInfo const& function,
+                          PointerType pointer)
 {
     auto count = std::size_t { 0 };
     for (auto const& [label, param]: function.params)
     {
-        count += layouts[param].flat.size();
+        count += flattening(layouts[param], pointer).size();
         if (count > MaxFlatParams)
             return FlatShape::Overflows;
     }
@@ -405,30 +481,32 @@ FlatShape flatParamsShape(LayoutTable const& layouts, types::FunctionTypeInfo co
 
 CoreSignature flattenFunction(LayoutTable const& layouts,
                               types::FunctionTypeInfo const& function,
+                              AbiOptions const& options,
                               FlattenContext context)
 {
-    // definitions.py's flatten_functype, synchronous, with 32-bit addresses.
+    // definitions.py's flatten_functype, synchronous: a spilled tuple's pointer is of the memory's type.
     Require(function.asyncness == binary::Asyncness::Sync);
+    auto const pointer = pointerTypeRow(options.pointer).flat;
     auto signature = CoreSignature {};
-    if (flatParamsShape(layouts, function) == FlatShape::Overflows)
-        signature.params = { CoreValueKind::I32 };
+    if (flatParamsShape(layouts, function, options.pointer) == FlatShape::Overflows)
+        signature.params = { pointer };
     else
     {
         for (auto const& [label, param]: function.params)
         {
-            auto const& flat = layouts[param].flat;
+            auto const flat = flattening(layouts[param], options.pointer);
             signature.params.insert(signature.params.end(), flat.begin(), flat.end());
         }
     }
     if (!function.result)
         return signature;
-    auto const& flat = layouts[*function.result].flat;
+    auto const flat = flattening(layouts[*function.result], options.pointer);
     if (flat.size() <= MaxFlatResults)
-        signature.results = flat;
+        signature.results.assign(flat.begin(), flat.end());
     else if (context == FlattenContext::Lift)
-        signature.results = { CoreValueKind::I32 };
+        signature.results = { pointer };
     else
-        signature.params.push_back(CoreValueKind::I32);
+        signature.params.push_back(pointer);
     return signature;
 }
 

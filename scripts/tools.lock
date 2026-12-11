@@ -330,10 +330,10 @@ source.component-wasmtime.features-from = directives
 
 # The component cut: the language Isoline's component layer accepts is what the pinned wasm-tools validates
 # with these features: the core cut, less the shared memories of threads (which the core suites never
-# reach, and Isoline does not implement), with the component model and the two gates Isoline implements
+# reach, and Isoline does not implement), with the component model and the gates Isoline implements
 # (src/isoline/component/Features.hpp); every other gate is off, as `wasm3` resets them. A command whose
 # verdict the cut changes is skipped for the gate (or core feature) that gives the suite's verdict back.
-component.cut.features = wasm3,-gc,-threads,wide-arithmetic,compact-imports,custom-page-sizes,component-model,cm-map,cm-implements
+component.cut.features = wasm3,-gc,-threads,wide-arithmetic,compact-imports,custom-page-sizes,component-model,cm-map,cm-implements,cm-fixed-length-lists,cm64
 
 # Mull (docs/mutation-testing.md): mutation testing, run natively on Apple silicon. Its runner (and reporter), and the
 # IR frontend plugin the instrumented build loads, built for LLVM 23. Mull's Linux releases are packages (.deb, .rpm),

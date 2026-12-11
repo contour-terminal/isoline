@@ -207,10 +207,11 @@ namespace
         {
             Require(type.value < context.layouts.size());
             auto const& layout = context.layouts[type.value];
-            footprint.size = alignTo(footprint.size, layout.alignment);
+            auto const alignment = elementAlignment(layout, context.pointer);
+            footprint.size = alignTo(footprint.size, alignment);
             footprint.offsets.push_back(footprint.size);
-            footprint.size += layout.size;
-            footprint.alignment = std::max(footprint.alignment, layout.alignment);
+            footprint.size += elementSize(layout, context.pointer);
+            footprint.alignment = std::max(footprint.alignment, alignment);
         }
         footprint.size = alignTo(footprint.size, footprint.alignment);
         return footprint;
@@ -224,9 +225,10 @@ namespace
         {
             Require(type.value < context.layouts.size());
             auto const& layout = context.layouts[type.value];
-            if (layout.flatShape == FlatShape::Overflows)
+            if (flatShapeOf(layout, context.pointer) == FlatShape::Overflows)
                 return MaxFlatParams + 1;
-            length = std::min(length + layout.flat.size(), std::size_t { MaxFlatParams } + 1);
+            length = std::min(length + flattening(layout, context.pointer).size(),
+                              std::size_t { MaxFlatParams } + 1);
         }
         return length;
     }
@@ -251,7 +253,7 @@ namespace
         explicit FlatSource(std::span<isoline::api::Value const> flat) noexcept: _flat { flat } {}
 
         /// The next core value's bits, read as @p want: the low bits of the joined slot it travels in.
-        [[nodiscard]] std::expected<uint64_t, Trap> bits(uint32_t /*address*/,
+        [[nodiscard]] std::expected<uint64_t, Trap> bits(uint64_t /*address*/,
                                                          std::size_t /*bytes*/,
                                                          CoreValueKind want)
         {
@@ -264,22 +266,23 @@ namespace
         }
 
         /// Enters a variant whose discriminant is the next core value.
+        /// @param flat The variant's flattening.
         /// @return The position of its discriminant, for leaveCases().
-        [[nodiscard]] std::size_t enterCases(Layout const& layout) noexcept
+        [[nodiscard]] std::size_t enterCases(std::span<CoreValueKind const> flat) noexcept
         {
             if (_windowDepth++ == 0)
             {
-                _window = layout.flat;
+                _window = flat;
                 _windowStart = _next;
             }
             return _next;
         }
 
         /// Leaves the variant entered at @p start: the slots its case did not read are skipped.
-        void leaveCases(std::size_t start, Layout const& layout) noexcept
+        void leaveCases(std::size_t start, std::span<CoreValueKind const> flat) noexcept
         {
-            ISOLINE_PRECONDITION(_next <= start + layout.flat.size());
-            _next = start + layout.flat.size();
+            ISOLINE_PRECONDITION(_next <= start + flat.size());
+            _next = start + flat.size();
             --_windowDepth;
         }
 
@@ -316,7 +319,7 @@ namespace
         explicit MemorySource(LiftContext& context) noexcept: _context { &context } {}
 
         /// The @p bytes bytes at @p address.
-        [[nodiscard]] std::expected<uint64_t, Trap> bits(uint32_t address,
+        [[nodiscard]] std::expected<uint64_t, Trap> bits(uint64_t address,
                                                          std::size_t bytes,
                                                          CoreValueKind /*want*/)
         {
@@ -328,8 +331,11 @@ namespace
             return _context->polls.copied(*_context->memory, bytes).transform([value] { return value; });
         }
 
-        [[nodiscard]] static std::size_t enterCases(Layout const& /*layout*/) noexcept { return 0; }
-        static void leaveCases(std::size_t /*start*/, Layout const& /*layout*/) noexcept {}
+        [[nodiscard]] static std::size_t enterCases(std::span<CoreValueKind const> /*flat*/) noexcept
+        {
+            return 0;
+        }
+        static void leaveCases(std::size_t /*start*/, std::span<CoreValueKind const> /*flat*/) noexcept {}
 
       private:
         LiftContext* _context;
@@ -342,7 +348,7 @@ namespace
       public:
         explicit FlatSink(std::vector<isoline::api::Value>& out) noexcept: _out { &out } {}
 
-        [[nodiscard]] std::expected<void, Trap> put(uint32_t /*address*/,
+        [[nodiscard]] std::expected<void, Trap> put(uint64_t /*address*/,
                                                     std::size_t /*bytes*/,
                                                     CoreValueKind flat,
                                                     uint64_t bits)
@@ -351,21 +357,24 @@ namespace
             return {};
         }
 
-        [[nodiscard]] std::size_t enterCases(Layout const& /*layout*/) const noexcept { return _out->size(); }
+        [[nodiscard]] std::size_t enterCases(std::span<CoreValueKind const> /*flat*/) const noexcept
+        {
+            return _out->size();
+        }
 
-        /// Widens the payload of the variant whose discriminant is at @p start into its joined slots, and
-        /// pads the slots its case left empty.
-        void leaveCases(std::size_t start, Layout const& layout)
+        /// Widens the payload of the variant whose discriminant is at @p start into its joined slots, the
+        /// variant's flattening @p flat, and pads the slots its case left empty.
+        void leaveCases(std::size_t start, std::span<CoreValueKind const> flat)
         {
             auto& out = *_out;
-            Require(out.size() <= start + layout.flat.size());
+            Require(out.size() <= start + flat.size());
             for (auto const position: std::views::iota(start + 1, out.size()))
             {
-                auto const joined = layout.flat[position - start];
+                auto const joined = flat[position - start];
                 Require(travelsIn(coreKindOf(out[position]), joined));
                 out[position] = valueOf(joined, bitsOf(out[position]));
             }
-            for (auto const joined: std::span { layout.flat }.subspan(out.size() - start))
+            for (auto const joined: flat.subspan(out.size() - start))
                 out.push_back(valueOf(joined, 0));
         }
 
@@ -379,7 +388,7 @@ namespace
       public:
         explicit MemorySink(LiftContext& context) noexcept: _context { &context } {}
 
-        [[nodiscard]] std::expected<void, Trap> put(uint32_t address,
+        [[nodiscard]] std::expected<void, Trap> put(uint64_t address,
                                                     std::size_t bytes,
                                                     CoreValueKind /*flat*/,
                                                     uint64_t bits)
@@ -390,8 +399,11 @@ namespace
             return _context->polls.copied(*_context->memory, bytes);
         }
 
-        [[nodiscard]] static std::size_t enterCases(Layout const& /*layout*/) noexcept { return 0; }
-        static void leaveCases(std::size_t /*start*/, Layout const& /*layout*/) noexcept {}
+        [[nodiscard]] static std::size_t enterCases(std::span<CoreValueKind const> /*flat*/) noexcept
+        {
+            return 0;
+        }
+        static void leaveCases(std::size_t /*start*/, std::span<CoreValueKind const> /*flat*/) noexcept {}
 
       private:
         LiftContext* _context;
@@ -404,7 +416,7 @@ namespace
     struct Child
     {
         TypeId type {};       ///< The child's type.
-        uint32_t address = 0; ///< In memory, its address; else 0.
+        uint64_t address = 0; ///< In memory, its address; else 0.
     };
 
     /// A compound being walked, one child at a time: the walk's stack holds one per nesting level, so
@@ -412,7 +424,7 @@ namespace
     struct Compound
     {
         TypeId type {};                   ///< Its type.
-        uint32_t address = 0;             ///< In memory, its address (a list's, its block's); else 0.
+        uint64_t address = 0;             ///< In memory, its address (a list's, its block's); else 0.
         uint32_t count = 0;               ///< Its children to walk.
         uint32_t next = 0;                ///< The next of them.
         std::size_t cases = 0;            ///< For a variant, the source's or sink's enterCases() token.
@@ -442,7 +454,8 @@ namespace
                                       .valueOffset = static_cast<uint32_t>(entry.offsets[1]) };
         }
         auto const& layout = context.layouts[type.children[0]->value];
-        return ElementFootprint { .size = layout.size, .alignment = layout.alignment };
+        return ElementFootprint { .size = elementSize(layout, context.pointer),
+                                  .alignment = elementAlignment(layout, context.pointer) };
     }
 
     /// The element type of a list whose elements are scalars, which lift and lower as one copy.
@@ -463,27 +476,27 @@ namespace
         auto const& layout = context.layouts[compound.type.value];
         switch (valueShapeRow(type.kind).shape)
         {
+            // The compound was checked to lie in memory: no child's address wraps.
             case ValueShape::Fields:
                 return Child { .type = *type.children[index],
-                               .address = compound.address + layout.fieldOffsets[index] };
+                               .address = compound.address + fieldOffset(layout, context.pointer, index) };
             case ValueShape::FixedList:
                 return Child { .type = *type.children.front(),
                                .address = compound.address
-                                          + (index * context.layouts[type.children.front()->value].size) };
+                                          + (uint64_t { index }
+                                             * elementSize(context.layouts[type.children.front()->value],
+                                                           context.pointer)) };
             case ValueShape::Cases:
                 return Child { .type = *compound.payload,
-                               .address = compound.address + layout.payloadOffset };
+                               .address = compound.address + payloadOffsetOf(layout, context.pointer) };
             case ValueShape::List:
-                // The block was checked to lie in memory: no element's address wraps.
                 return Child { .type = *type.children.front(),
-                               .address = static_cast<uint32_t>(compound.address
-                                                                + (uint64_t { index } * compound.stride)) };
+                               .address = compound.address + (uint64_t { index } * compound.stride) };
             case ValueShape::Map:
                 // A key at its entry's start, a value at the entry's value offset.
                 return Child { .type = *type.children[index % 2],
-                               .address = static_cast<uint32_t>(
-                                   compound.address + (uint64_t { index / 2 } * compound.stride)
-                                   + (uint64_t { index % 2 } * compound.valueOffset)) };
+                               .address = compound.address + (uint64_t { index / 2 } * compound.stride)
+                                          + (uint64_t { index % 2 } * compound.valueOffset) };
             default: break; // uncovered(exhaustive-switch)
         }
         Require(false);
@@ -580,8 +593,8 @@ namespace
     /// definitions.py's load_list_from_range's checks, in order and in 64-bit arithmetic: the list's
     /// bytes at most MaxListByteLength, its block aligned and in memory.
     [[nodiscard]] std::expected<void, Trap> checkList(LiftContext& context,
-                                                      uint32_t address,
-                                                      uint32_t length,
+                                                      uint64_t address,
+                                                      uint64_t length,
                                                       ElementFootprint const& element)
     {
         return canonical::checkList(context, address, length, element.size, element.alignment);
@@ -599,7 +612,7 @@ namespace
         }
 
         /// Lifts one value of @p type, at @p address in memory.
-        [[nodiscard]] std::expected<void, Trap> lift(TypeId type, uint32_t address)
+        [[nodiscard]] std::expected<void, Trap> lift(TypeId type, uint64_t address)
         {
             if (auto entered = enter(type, address, Placement::Primary); !entered)
                 return entered;
@@ -613,9 +626,8 @@ namespace
                     // end() allocates nothing, so the budget cannot refuse it: no step to check.
                     _builder->end();
                     if (valueShapeRow(context().arena[done.type].kind).shape == ValueShape::Cases)
-                        onSource(done.placement, [&](auto& source) {
-                            source.leaveCases(done.cases, context().layouts[done.type.value]);
-                        });
+                        onSource(done.placement,
+                                 [&](auto& source) { source.leaveCases(done.cases, flatOf(done.type)); });
                     continue;
                 }
                 auto const placement = top.placement;
@@ -641,8 +653,14 @@ namespace
             return body(*_source);
         }
 
+        /// The flattening of @p type with the context's pointer type.
+        [[nodiscard]] std::span<CoreValueKind const> flatOf(TypeId type) const noexcept
+        {
+            return flattening(context().layouts[type.value], context().pointer);
+        }
+
         [[nodiscard]] std::expected<uint64_t, Trap> readBits(Placement placement,
-                                                             uint32_t address,
+                                                             uint64_t address,
                                                              std::size_t bytes,
                                                              CoreValueKind want)
         {
@@ -658,7 +676,7 @@ namespace
         }
 
         /// Builds a leaf of @p type, or opens a compound.
-        [[nodiscard]] std::expected<void, Trap> enter(TypeId id, uint32_t address, Placement placement)
+        [[nodiscard]] std::expected<void, Trap> enter(TypeId id, uint64_t address, Placement placement)
         {
             Require(id.value < context().layouts.size());
             auto const& type = context().arena[id];
@@ -722,7 +740,7 @@ namespace
                 }
                 case ValueShape::Cases: {
                     auto const start =
-                        onSource(placement, [&](auto& source) { return source.enterCases(layout); });
+                        onSource(placement, [&](auto& source) { return source.enterCases(flatOf(id)); });
                     auto const discriminant = readBits(placement, address, bytes, CoreValueKind::I32);
                     if (!discriminant)
                         return std::unexpected { discriminant.error() };
@@ -763,32 +781,37 @@ namespace
         }
 
         /// A string's or a list's pointer and length (definitions.py's lift_flat_string and
-        /// lift_flat_list; load_string and load_list).
-        [[nodiscard]] std::expected<std::pair<uint32_t, uint32_t>, Trap> pointerPair(Placement placement,
-                                                                                     uint32_t address)
+        /// lift_flat_list; load_string and load_list), each of the memory's pointer type: ptr_size bytes in
+        /// memory, a `ptr_type` core value flat.
+        [[nodiscard]] std::expected<std::pair<uint64_t, uint64_t>, Trap> pointerPair(Placement placement,
+                                                                                     uint64_t address)
         {
-            auto const pointer = readBits(placement, address, 4, CoreValueKind::I32);
+            auto const& row = pointerTypeRow(context().pointer);
+            auto const pointer = readBits(placement, address, row.bytes, row.flat);
             if (!pointer)
                 return std::unexpected { pointer.error() };
-            return readBits(placement, address + 4, 4, CoreValueKind::I32).transform([&](uint64_t length) {
-                return std::pair { static_cast<uint32_t>(*pointer), static_cast<uint32_t>(length) };
-            });
+            return readBits(placement, address + row.bytes, row.bytes, row.flat)
+                .transform([&](uint64_t length) { return std::pair { *pointer, length }; });
         }
 
         /// Lifts a list or a map (load_list_from_range): checked whole before the builder charges for its
         /// elements; a list of scalars copied at once, any other walked element by element.
         [[nodiscard]] std::expected<void, Trap> enterList(TypeId id,
                                                           DefinedType const& type,
-                                                          uint32_t address,
+                                                          uint64_t address,
                                                           Placement placement)
         {
             auto const pair = pointerPair(placement, address);
             if (!pair)
                 return std::unexpected { pair.error() };
-            auto const [block, length] = *pair;
+            auto const [block, guestLength] = *pair;
             auto const element = elementFootprint(context(), type);
-            if (auto inList = checkList(context(), block, length, element); !inList)
+            if (auto inList = checkList(context(), block, guestLength, element); !inList)
                 return inList;
+            // Every value type takes a byte at least, so a list checkList() admitted has at most
+            // MaxListByteLength elements, whatever the pointer type's width.
+            Require(element.size != 0);
+            auto const length = static_cast<uint32_t>(guestLength);
             _builder->begin(length);
             if (auto begun = checked(); !begun)
                 return begun;
@@ -811,7 +834,7 @@ namespace
 
         /// Copies the elements of the list of scalars begin() opened from @p block, in api::BulkPollBytes
         /// granules straight into the values, polling after each.
-        [[nodiscard]] std::expected<void, Trap> liftPacked(TypeId element, uint32_t block)
+        [[nodiscard]] std::expected<void, Trap> liftPacked(TypeId element, uint64_t block)
         {
             auto const& row = valueShapeRow(context().arena[element].kind);
             auto const flat = context().layouts[element.value].flat.front();
@@ -826,7 +849,7 @@ namespace
                 auto const count =
                     std::min<std::size_t>(elements.size() - copied, isoline::api::BulkPollBytes);
                 auto const granule = elements.subspan(copied, count);
-                if (auto read = memory.read(static_cast<uint32_t>(block + copied), granule); !read)
+                if (auto read = memory.read(block + copied, granule); !read)
                     return read;
                 if (auto lifted = liftInPlace(row, flat, granule); !lifted)
                     return lifted;
@@ -850,9 +873,9 @@ namespace
     struct PendingPair
     {
         Placement placement = Placement::Primary; ///< Where it goes.
-        uint32_t address = 0;                     ///< In memory, its address; else 0.
-        uint32_t pointer = 0;                     ///< The block's address.
-        uint32_t length = 0;                      ///< Its elements, or a string's tagged code units.
+        uint64_t address = 0;                     ///< In memory, its address; else 0.
+        uint64_t pointer = 0;                     ///< The block's address.
+        uint64_t length = 0;                      ///< Its elements, or a string's tagged code units.
     };
 
     /// Writes values as it walks the destination types and the source values side by side (D9): the
@@ -868,7 +891,7 @@ namespace
         }
 
         /// Lowers @p value as @p type, at @p address in memory.
-        [[nodiscard]] std::expected<void, Trap> lower(TypeId type, ValueView value, uint32_t address)
+        [[nodiscard]] std::expected<void, Trap> lower(TypeId type, ValueView value, uint64_t address)
         {
             if (auto entered = enter(type, value, address, Placement::Primary); !entered)
                 return entered;
@@ -881,7 +904,9 @@ namespace
                     _stack.pop_back();
                     if (valueShapeRow(context().arena[done.compound.type].kind).shape == ValueShape::Cases)
                         onSink(done.compound.placement, [&](auto& sink) {
-                            sink.leaveCases(done.compound.cases, context().layouts[done.compound.type.value]);
+                            sink.leaveCases(
+                                done.compound.cases,
+                                flattening(context().layouts[done.compound.type.value], context().pointer));
                         });
                     if (done.pair)
                     {
@@ -932,22 +957,25 @@ namespace
         }
 
         [[nodiscard]] std::expected<void, Trap> write(
-            Placement placement, uint32_t address, std::size_t bytes, CoreValueKind flat, uint64_t bits)
+            Placement placement, uint64_t address, std::size_t bytes, CoreValueKind flat, uint64_t bits)
         {
             return onSink(placement, [&](auto& sink) { return sink.put(address, bytes, flat, bits); });
         }
 
+        /// Writes a pointer pair (definitions.py's store_list and lower_flat_list): each half of the memory's
+        /// pointer type.
         [[nodiscard]] std::expected<void, Trap> putPair(PendingPair const& pair)
         {
-            return write(pair.placement, pair.address, 4, CoreValueKind::I32, pair.pointer).and_then([&] {
-                return write(pair.placement, pair.address + 4, 4, CoreValueKind::I32, pair.length);
+            auto const& row = pointerTypeRow(context().pointer);
+            return write(pair.placement, pair.address, row.bytes, row.flat, pair.pointer).and_then([&] {
+                return write(pair.placement, pair.address + row.bytes, row.bytes, row.flat, pair.length);
             });
         }
 
         /// Writes a leaf of @p type, or opens a compound.
         [[nodiscard]] std::expected<void, Trap> enter(TypeId id,
                                                       ValueView value,
-                                                      uint32_t address,
+                                                      uint64_t address,
                                                       Placement placement)
         {
             Require(id.value < context().layouts.size());
@@ -997,7 +1025,9 @@ namespace
                     Require(caseIndex < caseCount(type));
                     auto const payload = casePayload(type, caseIndex);
                     Require(payload.has_value() == value.payload().has_value());
-                    auto const start = onSink(placement, [&](auto& sink) { return sink.enterCases(layout); });
+                    auto const start = onSink(placement, [&](auto& sink) {
+                        return sink.enterCases(flattening(layout, context().pointer));
+                    });
                     if (auto put = write(placement, address, bytes, CoreValueKind::I32, caseIndex); !put)
                         return put;
                     _stack.emplace_back(Compound { .type = id,
@@ -1033,32 +1063,31 @@ namespace
         /// Lowers a list or a map (store_list_into_range): its block allocated and checked, a list of
         /// scalars written at once, any other's elements walked into it, then its pointer pair written.
         [[nodiscard]] std::expected<void, Trap> enterList(
-            TypeId id, DefinedType const& type, ValueView value, uint32_t address, Placement placement)
+            TypeId id, DefinedType const& type, ValueView value, uint64_t address, Placement placement)
         {
             Require(context().memory != nullptr);
             auto const element = elementFootprint(context(), type);
-            // In 64-bit arithmetic: a map's 2^31 entries or more have more children than 32 bits count.
+            // In 64-bit arithmetic: a map's 2^31 entries or more have more children than 32 bits count, and a
+            // child count below 2^32 times an element below MaxValueByteSize stays below 2^60.
             auto const children = uint64_t { value.childCount() };
             auto const length = type.kind == ValueKind::Map ? children / 2 : children;
             auto const bytes = length * element.size;
             // Each element is below MaxValueByteSize, but a host list may hold more than any 32-bit memory.
-            if (bytes > std::numeric_limits<uint32_t>::max())
+            if (context().pointer == PointerType::I32 && bytes > std::numeric_limits<uint32_t>::max())
                 return std::unexpected { trapOf(
                     TrapCode::OutOfBounds,
                     std::format("a list of {} bytes, more than any 32-bit memory holds", bytes)) };
-            auto const block =
-                reallocate(*context().memory, 0, 0, element.alignment, static_cast<uint32_t>(bytes));
+            auto const block = reallocate(*context().memory, 0, 0, element.alignment, bytes);
             if (!block)
                 return std::unexpected { block.error() };
-            // Past the guard both counts fit 32 bits: an element is a byte at least, a map entry two.
-            auto const pair = PendingPair { .placement = placement,
-                                            .address = address,
-                                            .pointer = *block,
-                                            .length = static_cast<uint32_t>(length) };
+            // Past the guard both counts fit the pointer type: an element is a byte at least, a map entry
+            // two.
+            auto const pair = PendingPair {
+                .placement = placement, .address = address, .pointer = *block, .length = length
+            };
             if (auto const scalar = scalarElement(context(), type); scalar)
             {
-                if (auto written = lowerPacked(*scalar, value, *block, static_cast<uint32_t>(bytes));
-                    !written)
+                if (auto written = lowerPacked(*scalar, value, *block, bytes); !written)
                     return written;
                 return putPair(pair);
             }
@@ -1077,8 +1106,8 @@ namespace
         /// BlockWriter::BufferBytes, not one per element.
         [[nodiscard]] std::expected<void, Trap> lowerPacked(TypeId element,
                                                             ValueView value,
-                                                            uint32_t block,
-                                                            uint32_t size)
+                                                            uint64_t block,
+                                                            uint64_t size)
         {
             auto const& row = valueShapeRow(context().arena[element].kind);
             auto const flat = context().layouts[element.value].flat.front();
@@ -1120,7 +1149,7 @@ namespace
         auto lifter = Lifter<Source> { context, source, builder };
         for (auto const index: std::views::iota(std::size_t { 0 }, types.size()))
         {
-            auto const address = addresses.empty() ? 0 : static_cast<uint32_t>(addresses[index]);
+            auto const address = addresses.empty() ? 0 : addresses[index];
             if (auto lifted = lifter.lift(types[index], address); !lifted)
                 return std::unexpected { std::move(lifted.error()) };
         }
@@ -1136,13 +1165,13 @@ namespace
                                                      std::span<TypeId const> types,
                                                      std::span<ValueView const> values,
                                                      TupleFootprint const& footprint,
-                                                     uint32_t address)
+                                                     uint64_t address)
     {
         auto sink = MemorySink { context };
         auto lowerer = Lowerer<MemorySink> { context, sink };
         for (auto const index: std::views::iota(std::size_t { 0 }, types.size()))
         {
-            auto const at = static_cast<uint32_t>(address + footprint.offsets[index]);
+            auto const at = address + footprint.offsets[index];
             if (auto stored = lowerer.lower(types[index], values[index], at); !stored)
                 return stored;
         }
@@ -1166,10 +1195,12 @@ std::expected<void, Trap> BulkPolls::pollGranules(IGuestMemoryAccess& memory, ui
 }
 
 std::expected<void, Trap> listTrap(
-    LiftContext& context, uint32_t address, uint32_t length, uint64_t elementSize, uint32_t alignment)
+    LiftContext& context, uint64_t address, uint64_t length, uint64_t elementSize, uint32_t alignment)
 {
     Require(context.memory != nullptr);
-    auto const bytes = uint64_t { length } * elementSize;
+    // As checkList(): a length past MaxListByteLength is refused before it is multiplied, so nothing wraps.
+    auto const bytes =
+        length <= MaxListByteLength ? length * elementSize : uint64_t { MaxListByteLength } + 1;
     if (bytes > MaxListByteLength)
         return std::unexpected { trapOf(TrapCode::OutOfBounds,
                                         std::format("a list of {} elements of {} bytes, more than the {} a "
@@ -1190,7 +1221,7 @@ Trap builderTrap(LiftContext const& context, ValueError const& error)
     return trapOf(TrapCode::LiveValueBytes, store->limit());
 }
 
-BlockWriter::BlockWriter(LiftContext& context, uint32_t block, uint32_t size) noexcept:
+BlockWriter::BlockWriter(LiftContext& context, uint64_t block, uint64_t size) noexcept:
     _context { &context }, _block { block }, _size { size }
 {
     ISOLINE_PRECONDITION(context.memory != nullptr);
@@ -1263,14 +1294,14 @@ std::expected<void, Trap> BlockWriter::flush()
         return {};
     auto& memory = *_context->memory;
     auto const count = std::exchange(_filled, 0);
-    auto const address = static_cast<uint32_t>(_block + _flushed);
+    auto const address = _block + _flushed;
     _flushed += count;
     if (auto written = memory.write(address, _lease->bytes().first(count)); !written)
         return written;
     return _context->polls.copied(memory, count);
 }
 
-void BlockWriter::moveTo(uint32_t block, uint32_t size) noexcept
+void BlockWriter::moveTo(uint64_t block, uint64_t size) noexcept
 {
     ISOLINE_PRECONDITION(_filled == 0 && _flushed <= size);
     _block = block;
@@ -1294,16 +1325,16 @@ std::expected<Values, Trap> liftFlat(LiftContext& context,
     Require(maxFlat <= MaxFlatParams);
     if (flatLength(context, types) > maxFlat)
     {
-        // definitions.py's lift_flat_values: the one core value points at the tuple.
-        Require(flat.size() == 1 && coreKindOf(flat.front()) == CoreValueKind::I32);
-        return load(context, types, static_cast<uint32_t>(bitsOf(flat.front())));
+        // definitions.py's lift_flat_values: the one core value, of the pointer type, points at the tuple.
+        Require(flat.size() == 1);
+        return load(context, types, pointerBits(context.pointer, flat.front()));
     }
     Require(flat.size() == flatLength(context, types));
     auto source = FlatSource { flat };
     return liftAll(context, types, source, {});
 }
 
-std::expected<Values, Trap> load(LiftContext& context, std::span<types::TypeId const> types, uint32_t address)
+std::expected<Values, Trap> load(LiftContext& context, std::span<types::TypeId const> types, uint64_t address)
 {
     Require(context.memory != nullptr);
     auto const footprint = footprintOf(context, types);
@@ -1321,7 +1352,7 @@ std::expected<std::vector<isoline::api::Value>, Trap> lowerFlat(LiftContext& con
                                                                 std::span<types::TypeId const> types,
                                                                 std::span<ValueView const> values,
                                                                 uint32_t maxFlat,
-                                                                std::optional<uint32_t> resultPointer)
+                                                                std::optional<uint64_t> resultPointer)
 {
     Require(maxFlat <= MaxFlatParams && types.size() == values.size());
     auto out = std::vector<isoline::api::Value> {};
@@ -1346,16 +1377,15 @@ std::expected<std::vector<isoline::api::Value>, Trap> lowerFlat(LiftContext& con
     {
         // Each type is below MaxValueByteSize, but many of them together may pass what any 32-bit memory
         // holds: no realloc could return such a block.
-        if (footprint.size > std::numeric_limits<uint32_t>::max())
+        if (context.pointer == PointerType::I32 && footprint.size > std::numeric_limits<uint32_t>::max())
             return std::unexpected { trapOf(
                 TrapCode::OutOfBounds,
                 std::format("a tuple of {} bytes, more than any 32-bit memory holds", footprint.size)) };
-        auto allocated =
-            reallocate(*context.memory, 0, 0, footprint.alignment, static_cast<uint32_t>(footprint.size));
+        auto allocated = reallocate(*context.memory, 0, 0, footprint.alignment, footprint.size);
         if (!allocated)
             return std::unexpected { std::move(allocated.error()) };
         address = *allocated;
-        out.emplace_back(isoline::api::I32 { *allocated });
+        out.push_back(pointerValue(context.pointer, *allocated));
     }
     else if (auto inRange = checkRange(*address, footprint.size, footprint.alignment, context.memory->size());
              !inRange)
@@ -1365,7 +1395,7 @@ std::expected<std::vector<isoline::api::Value>, Trap> lowerFlat(LiftContext& con
     return out;
 }
 
-std::expected<void, Trap> store(LiftContext& context, types::TypeId type, ValueView value, uint32_t address)
+std::expected<void, Trap> store(LiftContext& context, types::TypeId type, ValueView value, uint64_t address)
 {
     Require(context.memory != nullptr);
     auto const types = std::array { type };

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/binary/Types.hpp>
 #include <isoline/component/Features.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/binary/Component.hpp>
@@ -287,6 +288,25 @@ TEST_CASE("ComponentReader.forms")
     CHECK(refused(R"wat((component binary "\00asm" (x)))wat").code == TextErrorCode::UnexpectedToken);
 }
 
+TEST_CASE("ComponentReader.resourceRepresentation")
+{
+    // Any core value type reads, as wasmparser reads a ValType: the validator refuses all but i32 and i64.
+    using isoline::component::binary::ResourceTypeDefinition;
+    using isoline::component::binary::TypeDefinition;
+    auto const repOf = [](std::string_view source) {
+        auto const pool = pooled(source);
+        REQUIRE(pool.components[0].definitions.size() == 1);
+        auto const& type = std::get<TypeDefinition>(pool.components[0].definitions[0]);
+        return std::get<ResourceTypeDefinition>(type.type).rep;
+    };
+    CHECK(repOf("(component (type (resource (rep i32))))") == isoline::binary::I32);
+    CHECK(repOf("(component (type (resource (rep i64))))") == isoline::binary::I64);
+    CHECK(repOf("(component (type (resource (rep f32))))") == isoline::binary::F32);
+    CHECK(repOf("(component (type (resource (rep v128))))") == isoline::binary::V128);
+    CHECK(repOf("(component (type (resource (rep externref))))") == isoline::binary::ExternRef);
+    CHECK(repOf("(component (type (resource (rep (ref null func)))))") == isoline::binary::FuncRef);
+}
+
 TEST_CASE("ComponentReader.binaryFormThatDoesNotDecode")
 {
     // Read rather than compiled, which keeps a binary form verbatim: the decoder's own message is the
@@ -333,7 +353,7 @@ TEST_CASE("ComponentReader.refusals")
         { .source = "(component (type (flags 1)))", .code = TextErrorCode::UnexpectedToken },
         { .source = R"wat((component (type (func (param "a")))))wat",
           .code = TextErrorCode::UnexpectedToken },
-        { .source = "(component (type (resource (rep v128))))", .code = TextErrorCode::UnexpectedToken },
+        { .source = "(component (type (resource (rep i33))))", .code = TextErrorCode::UnknownOperator },
         { .source = "(component (type (resource (x))))", .code = TextErrorCode::UnexpectedToken },
         { .source = "(component (core type (struct)))", .code = TextErrorCode::UnknownOperator },
         { .source = "(component (core type (func (param i33))))", .code = TextErrorCode::UnknownOperator },

@@ -48,6 +48,7 @@ using isoline::component::canonical::Utf16Tag;
 using isoline::component::canonical::ValueBuilder;
 using isoline::component::canonical::ValueError;
 using isoline::component::canonical::ValueErrorCode;
+using isoline::component::canonical::ValueNode;
 using isoline::component::canonical::Values;
 using isoline::component::canonical::ValueView;
 using isoline::component::types::DefinedType;
@@ -1667,4 +1668,16 @@ TEST_CASE("Values.inPlaceSteps")
                       CHECK(builder.packedElements().empty());
                   })
           == ValueErrorCode::Unbalanced);
+}
+
+TEST_CASE("Values.handleNodeStaysTwentyFourBytes")
+{
+    // A `(rep i64)` resource's representation takes the payload whole; its type the node's padding.
+    CHECK(sizeof(ValueNode) == 24);
+    auto types = Types {};
+    auto const own = types.handle(ValueKind::Own);
+    auto const resource = ResourceValue { .type = ResourceTypeIndex { 0xFFFF'FFFF }, .rep = 0x1'0000'0002 };
+    auto const values = build(types, { own }, [&](ValueBuilder& builder) { builder.resource(resource); });
+    CHECK(values.root(0).resource() == resource);
+    CHECK(values.root(0).resource().rep == 0x1'0000'0002);
 }

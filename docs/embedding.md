@@ -958,7 +958,7 @@ the store instantiates, from a host function a start function calls, is refused 
 
 **Typed bindings.** `component::api::typed` (`Typed.hpp`) puts C++ types over the same calls, one
 `TypeOf<T>` row per type: `bool`, the integers, `float`, `double`, `char32_t`, `std::string`,
-`std::vector<T>` (`list`), `std::optional<T>`, `std::tuple<T…>`, `std::expected<T, E>` (`result`, with
+`std::vector<T>` (`list`), `std::array<T, N>` (`list<T, N>`, a fixed-length list), `std::optional<T>`, `std::tuple<T…>`, `std::expected<T, E>` (`result`, with
 `Unit` for a case without payload), `std::map<K, V>` (a duplicated key read from a guest keeps its last
 value), records and enums and flags the embedder describes by specializing `Record`, `Enum` and `Flags`,
 `std::variant` of `Case<"label", T>` alternatives, and `Own<R>` and `Borrow<R>` for the host resource type
@@ -978,6 +978,16 @@ resources)` checks that an `Own<R>` or `Borrow<R>` of an `R` bound in `resources
 resource type; a resource the guest defines, which no `HostResourceType` stands for, matches by kind. `HostResourceTable<T>` keeps the host's objects behind their reps: a rep carries its slot
 and the slot's generation, so an erased object's rep finds nothing however the slot is reused, and a slot
 whose generations run out is retired; a full table is a `Handles` trap.
+
+**64-bit memories.** A component whose canonical options name a 64-bit memory (`cm64`, 🐘) passes its
+pointers and lengths as `i64`, and a resource it defines with `(rep i64)` has 64-bit reps:
+`canonical::ResourceValue::rep` is a `uint64_t`. A host resource type's rep stays a `uint32_t` in the
+host's API (`HostResourceTable`, `HostResourceType`'s destructor, and `Own<R>::hostRep()` and
+`Borrow<R>::hostRep()`); `Own<R>::rep()` and `Borrow<R>::rep()` return the whole `uint64_t`, since a guest's
+resource may hold any rep it chooses. Every borrow flattens to an `i32`, as wasmparser flattens it, so a
+borrow lowered into the component that implements its `(rep i64)` resource traps
+(`RepresentationTooWide`) when its rep passes 32 bits, rather than arriving truncated. A typed call of a function lifted with a
+64-bit memory takes the `Values` route, as the direct route is 32-bit only.
 
 ## Precompiled code and the cache
 

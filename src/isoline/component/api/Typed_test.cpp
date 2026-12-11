@@ -25,6 +25,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/component/api/CallError.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
@@ -80,6 +81,7 @@ using isoline::component::binary::CoreSort;
 using isoline::component::binary::DefinedValueType;
 using isoline::component::binary::EnumType;
 using isoline::component::binary::ExternDesc;
+using isoline::component::binary::FixedListType;
 using isoline::component::binary::FlagsType;
 using isoline::component::binary::FunctionTypeDefinition;
 using isoline::component::binary::LabeledType;
@@ -89,6 +91,7 @@ using isoline::component::binary::OptionType;
 using isoline::component::binary::OwnType;
 using isoline::component::binary::PrimitiveValueType;
 using isoline::component::binary::RecordType;
+using isoline::component::binary::ResourceTypeDefinition;
 using isoline::component::binary::ResultType;
 using isoline::component::binary::Sort;
 using isoline::component::binary::TupleType;
@@ -432,6 +435,8 @@ class GuestTypes
             return static_cast<PrimitiveValueType>(type.kind);
         if (type.kind == ValueKind::List)
             return anonymous(ListType { .element = of(*type.children[0]) });
+        if (type.kind == ValueKind::FixedList)
+            return anonymous(FixedListType { .element = of(*type.children[0]), .length = type.length });
         if (type.kind == ValueKind::Option)
             return anonymous(OptionType { .type = of(*type.children[0]) });
         if (type.kind == ValueKind::Result)
@@ -1063,22 +1068,23 @@ template <typename T>
 
 /// Calls @p relay's export both ways with each of @p samples, its host echo of either route: a typed call
 /// (the direct route) and a call of the dynamic API (the canonical one), each value coming back as it went.
+/// The component and the linker take @p config's gated features.
 template <typename T, typename Build>
-void checkRoutesMeet(std::vector<T> const& samples, Build const& build)
+void checkRoutesMeet(std::vector<T> const& samples, Build const& build, ComponentConfig const& config = {})
 {
     auto harness = ApiHarness {};
     for (auto const echoRoute: { std::string_view { "typed" }, std::string_view { "values" } })
     {
         INFO(echoRoute);
         INFO(typeid(T).name());
-        auto linker = Linker { ComponentConfig {} };
+        auto linker = Linker { config };
         auto const spec = valueOf(functionType<T(T)>(linker));
         if (echoRoute == "typed")
             require(linker.defineFunction(
                 "echo", spec, makeTypedHostFunction<T(T)>([](T value) noexcept { return value; })));
         else
             require(linker.defineFunction("echo", spec, std::make_shared<ValuesEcho<T>>()));
-        auto const component = harness.load(build(linker, spec));
+        auto const component = harness.load(build(linker, spec), config);
         auto store = harness.store();
         auto instance = instanceOf(store.instantiate(component, linker));
         auto relay = bound<T(T)>(instance, "relay");
@@ -1135,6 +1141,91 @@ TEST_CASE("Typed.directRoutesMeetTheCanonicalOnes")
     checkRoutesMeet<std::map<std::string, int32_t>>({ { { "errors", -1 }, { "warnings", 3 } } },
                                                     &flatRelayComponent<std::map<std::string, int32_t>>);
     checkRoutesMeet<Event>(sampleEvents(), &relayComponent);
+}
+
+TEST_CASE("Typed.fixedListRow")
+{
+    // 🔧: std::array<T, N> is `list<T, N>`, laid out as N fields of T and flattened element by element; it
+    // crosses the direct route as the canonical one lifts and lowers it, spilled results included.
+    using Words = std::array<uint32_t, 3>;
+    using Named = std::tuple<std::string, std::array<uint8_t, 2>>;
+    STATIC_REQUIRE(TypeOf<Words>::flattening().size() == 3);
+    STATIC_REQUIRE(TypeOf<Words>::shape().size == 12);
+    STATIC_REQUIRE(TypeOf<Words>::shape().alignment == 4);
+    STATIC_REQUIRE(TypeOf<std::array<std::string, 2>>::flattening().size() == 4);
+    STATIC_REQUIRE(TypeOf<Named>::shape().size == 12);
+    // As the canonical layout and flattening of the types the rows intern.
+    checkDirectShape<Words>();
+    checkDirectShape<Named>();
+    auto const config = ComponentConfig { .features = isoline::component::ComponentFeatureSet::wasi03().with(
+                                              isoline::component::ComponentFeature::FixedLengthLists) };
+    checkRoutesMeet<Words>({ Words { 1, 0xdead'beef, 3 } }, &flatRelayComponent<Words>, config);
+    checkRoutesMeet<Named>(
+        { Named { "ab", { 7, 9 } }, Named { "", { 0, 255 } } }, &flatRelayComponent<Named>, config);
+
+    // A list of another length or element type is not the row's.
+    auto linker = Linker { config };
+    auto const words = typeIn<Words>(linker);
+    CHECK(TypeOf<Words>::matches(linker.types(), words));
+    CHECK_FALSE(TypeOf<std::array<uint32_t, 2>>::matches(linker.types(), words));
+    CHECK_FALSE(TypeOf<std::array<int32_t, 3>>::matches(linker.types(), words));
+    CHECK_FALSE(TypeOf<std::vector<uint32_t>>::matches(linker.types(), words));
+}
+
+TEST_CASE("Typed.memory64CallerTakesValuesRoute")
+{
+    // 🐘: the direct route is 32-bit only, so a function lifted with an i64 memory has no direct plan, and
+    // its typed caller takes the Values route, which passes the list as an i64 pointer and length.
+    using Sum = uint32_t(std::vector<uint8_t>);
+    auto harness = ApiHarness {};
+    auto const config = ComponentConfig { .features = isoline::component::ComponentFeatureSet::wasi03().with(
+                                              isoline::component::ComponentFeature::Memory64) };
+    auto linker = Linker { config };
+    auto builder = ComponentBuilder {};
+    auto guest = GuestTypes { builder, linker.types() };
+    auto const type = guest.function(valueOf(functionType<Sum>(linker)));
+    auto const core = builder.coreInstantiate(builder.coreModule(coreModule(R"((module
+      (memory (export "mem") i64 1)
+      (global $next (mut i64) (i64.const 1024))
+      (func (export "realloc") (param i64 i64 i64 i64) (result i64)
+        (local $at i64)
+        (local.set $at (global.get $next))
+        (global.set $next (i64.add (local.get $at) (local.get 3)))
+        (local.get $at))
+      (func (export "sum") (param $at i64) (param $length i64) (result i32)
+        (local $total i32)
+        (block $done
+          (loop $next
+            (br_if $done (i64.eqz (local.get $length)))
+            (local.set $total (i32.add (local.get $total) (i32.load8_u (local.get $at))))
+            (local.set $at (i64.add (local.get $at) (i64.const 1)))
+            (local.set $length (i64.sub (local.get $length) (i64.const 1)))
+            (br $next)))
+        (local.get $total))))")),
+                                              {});
+    std::ignore = builder.exportItem(
+        "sum",
+        Sort::Func,
+        builder.canonLift(builder.aliasCoreExport(core, "sum", CoreSort::Func),
+                          { option(isoline::component::binary::CanonOptionKind::Memory,
+                                   builder.aliasCoreExport(core, "mem", CoreSort::Memory)),
+                            option(isoline::component::binary::CanonOptionKind::Realloc,
+                                   builder.aliasCoreExport(core, "realloc", CoreSort::Func)) },
+                          type));
+    auto const component = harness.load(builder.build(), config);
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(component, linker));
+
+    auto const function = instance.function("sum");
+    REQUIRE(function.has_value());
+    REQUIRE(function->has_value());
+    auto const typedSignature = isoline::component::canonical::CoreSignature {
+        .params = { isoline::component::binary::CoreValueKind::I32,
+                    isoline::component::binary::CoreValueKind::I32 },
+        .results = { isoline::component::binary::CoreValueKind::I32 }
+    };
+    CHECK_FALSE(instance.planDirect(**function, typedSignature, 1).has_value());
+    CHECK(valueOf(bound<Sum>(instance, "sum")(std::vector<uint8_t> { 1, 2, 3 })) == 6);
 }
 
 TEST_CASE("Typed.mapKeepsLastDuplicate")
@@ -1263,14 +1354,14 @@ class PaneWorld
                 linker,
                 "take",
                 [this](HostComponentContext& context, Own<Pane> own) noexcept {
-                    auto const rep = own.rep();
+                    auto const rep = own.hostRep();
                     drops.push_back(isoline::component::api::typed::drop(context.store(), own).has_value());
                     drops.push_back(isoline::component::api::typed::drop(context.store(), own).has_value());
                     return rep;
                 },
                 resources),
             defineTyped<uint32_t(Own<Pane>)>(
-                linker, "forget", [](Own<Pane> const& own) noexcept { return own.rep(); }, resources),
+                linker, "forget", [](Own<Pane> const& own) noexcept { return own.hostRep(); }, resources),
             defineTyped<Own<Pane>(uint32_t)>(
                 linker,
                 "give",
@@ -1292,9 +1383,12 @@ class PaneWorld
                 },
                 resources),
             defineTyped<uint32_t(Own<Tab>)>(
-                linker, "take-tab", [](Own<Tab> const& own) noexcept { return own.rep(); }, resources),
+                linker, "take-tab", [](Own<Tab> const& own) noexcept { return own.hostRep(); }, resources),
             defineTyped<uint32_t(Own<Pane>, char32_t)>(
-                linker, "mark", [](Own<Pane> const& own, char32_t) noexcept { return own.rep(); }, resources),
+                linker,
+                "mark",
+                [](Own<Pane> const& own, char32_t) noexcept { return own.hostRep(); },
+                resources),
             defineTyped<uint32_t(std::vector<Own<Pane>>)>(
                 linker,
                 "count",
@@ -1305,7 +1399,7 @@ class PaneWorld
             defineTyped<uint32_t(std::optional<Borrow<Pane>>)>(
                 linker,
                 "maybe",
-                [](std::optional<Borrow<Pane>> const& lent) noexcept { return lent ? lent->rep() : 0U; },
+                [](std::optional<Borrow<Pane>> const& lent) noexcept { return lent ? lent->hostRep() : 0U; },
                 resources),
             defineTyped<void(std::optional<Borrow<Pane>>)>(
                 linker, "skip", [](std::optional<Borrow<Pane>> const&) noexcept {}, resources),
@@ -1326,7 +1420,7 @@ class PaneWorld
         auto const imports = relays(builder, guest, functions);
         auto const peekType = guest.function(
             defineTyped<uint32_t(Borrow<Pane>)>(
-                linker, "peek", [](Borrow<Pane> lent) noexcept { return lent.rep(); }, resources)
+                linker, "peek", [](Borrow<Pane> lent) noexcept { return lent.hostRep(); }, resources)
                 .second);
         auto const peekImport = builder.import("peek", ExternDesc { .sort = Sort::Func, .index = peekType });
         auto const lowered = builder.coreInlineExports({
@@ -1936,6 +2030,47 @@ TEST_CASE("Typed.dropThatTrapsConsumes")
     CHECK(failureOf(isoline::component::api::typed::drop(store, bad)) == ComponentCallFailure::Trap);
     CHECK(bad.isEmpty());
     CHECK(store.isLockedDown());
+}
+
+TEST_CASE("Typed.guestWideRepIsData")
+{
+    // A guest's `(rep i64)` resource (🐘) of a representation of 2^32 or more reaches the host whole:
+    // Own<R>::rep() and Borrow<R>::rep() return the value the guest chose, which is data, not a
+    // precondition.
+    auto builder = ComponentBuilder {};
+    auto const r = builder.type(TypeDefinition {
+        .type = ResourceTypeDefinition { .rep = isoline::binary::I64, .destructor = std::nullopt } });
+    auto const exported = builder.exportItem("r", Sort::Type, r);
+    auto const own =
+        builder.type(TypeDefinition { .type = DefinedValueType { OwnType { .resource = exported } } });
+    auto const builtins = builder.coreInlineExports(
+        { CoreInlineExport { .name = "new",
+                             .sort = CoreSort::Func,
+                             .index = builder.canon(CanonDefinition { .builtin = CanonBuiltin::ResourceNew,
+                                                                      .immediates = { r },
+                                                                      .options = {},
+                                                                      .result = std::nullopt }) } });
+    auto const maker = builder.coreInstantiate(builder.coreModule(coreModule(R"((module
+      (import "r" "new" (func $new (param i64) (result i32)))
+      (func (export "make") (result i32) (call $new (i64.const 0x1_0000_0002)))))")),
+                                               { { "r", builtins } });
+    std::ignore = builder.exportItem("make",
+                                     Sort::Func,
+                                     builder.canonLift(builder.aliasCoreExport(maker, "make", CoreSort::Func),
+                                                       {},
+                                                       isoline::component::runtime::testing::functionType(
+                                                           builder, {}, TypeIndex { .index = own })));
+    auto const config = ComponentConfig { .features = isoline::component::ComponentFeatureSet::wasi03().with(
+                                              isoline::component::ComponentFeature::Memory64) };
+    auto harness = ApiHarness {};
+    auto const component = harness.load(builder.build(), config);
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(component, Linker { config }));
+    auto made = valueOf(bound<Own<GuestThing>()>(instance, "make")());
+    CHECK(made.rep() == 0x1'0000'0002);
+    CHECK(made.borrow().rep() == 0x1'0000'0002);
+    REQUIRE(isoline::component::api::typed::drop(store, made).has_value());
+    CHECK(made.isEmpty());
 }
 
 TEST_CASE("Typed.matchesComparesLabels")

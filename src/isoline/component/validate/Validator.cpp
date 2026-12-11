@@ -65,19 +65,10 @@ namespace
     /// 0.263.0 src/limits.rs:78.
     constexpr auto MaxFixedListElements = uint32_t { 1'073'741'824 };
 
-    /// The type of every address of a 32-bit memory, the only one P11 admits (🐘 is refused).
-    constexpr auto PointerType = isoline::binary::I32;
-
-    // A stream's or future's payload rules (no `borrow`, no `stream<char>`) and a fixed-length list's
-    // checks past its length are unreachable while their gates are not implemented; P12 and the
-    // fixed-length lists row add what they need when they flip them.
+    // A stream's or future's payload rules (no `borrow`, no `stream<char>`) are unreachable while async is
+    // not implemented; P12 adds what it needs when it flips the gate.
     static_assert(componentFeatureRow(ComponentFeature::Async).p11 != Implementation::Implemented,
                   "implementing async needs the stream and future payload rules here");
-    static_assert(componentFeatureRow(ComponentFeature::FixedLengthLists).p11 != Implementation::Implemented,
-                  "implementing fixed-length lists needs their validation here reviewed and tested");
-    // 🐘 is refused, so a canonical memory is a 32-bit one and every pointer an i32.
-    static_assert(componentFeatureRow(ComponentFeature::Memory64).p11 != Implementation::Implemented,
-                  "implementing cm64 needs 64-bit pointers in the canonical options here");
 
     /// The labels of one type, or the names of one scope's imports or exports, so far, for the
     /// uniqueness rule: each by its canonical form, mapped to its first spelling, which a conflict
@@ -345,6 +336,11 @@ namespace
         return isoline::binary::I32; // uncovered(exhaustive-switch)
     }
 
+    /// The representations a resource may have (component.rs:620-633): every other core value type
+    /// decodes, and validation refuses it.
+    constexpr auto ResourceRepresentations =
+        std::to_array<binary::CoreValueKind>({ binary::CoreValueKind::I32, binary::CoreValueKind::I64 });
+
     /// The steps of a binary search for a name of @p bytes bytes among @p entries names: at most
     /// bit_width(entries) comparisons, each of the name and one byte more at most, a step per
     /// SubtypingBytesPerStep bytes, as the relation charges the names it compares.
@@ -447,6 +443,8 @@ namespace
         std::optional<uint32_t> memory {};                  ///< The core memory, if given.
         std::optional<uint32_t> realloc {};                 ///< The core realloc function, if given.
         std::optional<uint32_t> postReturn {};              ///< The core post-return function, if given.
+        /// The memory's pointer type (P12 D16): i64 for a 64-bit memory (🐘); i32 for a 32-bit one or none.
+        canonical::PointerType pointer = canonical::PointerType::I32;
     };
 
     /// Whether an item of sort type made an extern of its own entry, as an export does, or shares the
@@ -1306,7 +1304,6 @@ namespace
                 else if constexpr (std::is_same_v<Alternative, binary::ListType>)
                     return elements(ValueKind::List, { alternative.element }, nominal, position);
                 else if constexpr (std::is_same_v<Alternative, binary::FixedListType>)
-                // uncovered-begin(fixed-length-lists): unreachable while the gate above refuses 🔧.
                 {
                     if (alternative.length < 1)
                         return std::unexpected { plainError(ValidationErrorCode::EmptyFixedList, position) };
@@ -1326,7 +1323,6 @@ namespace
                                                        .nominal = nominal },
                                   position);
                 }
-                // uncovered-end(fixed-length-lists)
                 else if constexpr (std::is_same_v<Alternative, binary::TupleType>)
                     return tuple(alternative, nominal, position);
                 else if constexpr (std::is_same_v<Alternative, binary::FlagsType>)
@@ -1601,31 +1597,33 @@ namespace
         // 🐘); a destructor of core type [rep] -> []; then a fresh resource the component defines.
         if (current().kind != binary::ScopeKind::Component)
             return std::unexpected { plainError(ValidationErrorCode::ResourceOutsideComponent, position) };
-        if (type.rep == binary::CoreValueKind::I64
-            && !validationAdmits(_features, ComponentFeature::Memory64))
+        if (type.rep == isoline::binary::I64 && !validationAdmits(_features, ComponentFeature::Memory64))
             return std::unexpected { ValidationError { .code = ValidationErrorCode::ResourceRepresentationI64,
                                                        .position = position,
                                                        .disabled = ComponentFeature::Memory64 } };
-        if (type.rep != binary::CoreValueKind::I32 && type.rep != binary::CoreValueKind::I64)
+        auto const representation = std::ranges::find(ResourceRepresentations, type.rep, coreValueOf);
+        if (representation == ResourceRepresentations.end())
             return std::unexpected { plainError(ValidationErrorCode::InvalidResourceRepresentation,
                                                 position) };
+        // From here on the representation is the validated kind, never the decoded type.
+        auto const rep = *representation;
         if (type.destructor)
         {
             auto const destructor = coreFunctionAt(*type.destructor, position);
             if (!destructor)
                 return std::unexpected { destructor.error() };
             auto const& signature = _arena[*destructor];
-            if (signature.params != std::vector { coreValueOf(type.rep) } || !signature.results.empty())
+            if (signature.params != std::vector { type.rep } || !signature.results.empty())
                 return std::unexpected { indexError(
                     ValidationErrorCode::DestructorSignature, *type.destructor, position) };
         }
         auto const resource =
-            _arena.newResource(types::ResourceTypeInfo { .rep = type.rep, .destructor = type.destructor });
+            _arena.newResource(types::ResourceTypeInfo { .rep = rep, .destructor = type.destructor });
         if (!resource)
             return std::unexpected { limitError(resource.error(), position) };
         if (auto pushed = pushType(TypeIdentity { .type = *resource }, position); !pushed)
             return pushed;
-        addLocalResource(*resource, type.rep);
+        addLocalResource(*resource, rep);
         return {};
     }
 
@@ -3561,8 +3559,8 @@ namespace
                                                          DefinitionPosition position)
     {
         // check_options (component.rs:2652-2875): each option in order, each at most once, one string
-        // encoding, a 32-bit memory; `async` is gated and a callback needs it; a realloc needs the
-        // memory and has core type [i32 i32 i32 i32] -> [i32].
+        // encoding, a 32-bit memory or a 64-bit one under 🐘; `async` is gated and a callback needs it; a
+        // realloc needs the memory and has core type [p p p p] -> [p], p the memory's pointer type.
         using binary::CanonOptionKind;
         auto checked = CanonicalOptions {};
         auto hasCallback = false;
@@ -3604,6 +3602,7 @@ namespace
                     {
                         if (auto admitted = admit(GatedForm::Memory64CanonicalMemory, position); !admitted)
                             return std::unexpected { admitted.error() };
+                        checked.pointer = canonical::PointerType::I64;
                     }
                     checked.memory = option.index;
                     break;
@@ -3634,8 +3633,8 @@ namespace
             if (!realloc)
                 return std::unexpected { realloc.error() };
             auto const& signature = _arena[*realloc];
-            if (signature.params != std::vector(4, PointerType)
-                || signature.results != std::vector { PointerType })
+            auto const pointer = coreValueOf(canonical::pointerTypeRow(checked.pointer).flat);
+            if (signature.params != std::vector(4, pointer) || signature.results != std::vector { pointer })
                 return std::unexpected { plainError(ValidationErrorCode::ReallocSignature, position) };
         }
         return checked;
@@ -3673,10 +3672,11 @@ namespace
         // number of parameters, and any_of runs only after Fits, over at most MaxFlatParams of them.
         // Swapped, any_of would walk every parameter of every lowering and lifting, so n canonical
         // definitions of one n-parameter function type would cost n^2.
-        auto const paramsNeedMemory =
-            canonical::flatParamsShape(_layouts, signature) == canonical::FlatShape::Overflows
-            || std::ranges::any_of(signature.params,
-                                   [&](auto const& param) { return holdsPointer(param.second); });
+        auto const paramsNeedMemory = canonical::flatParamsShape(_layouts, signature, options.pointer)
+                                          == canonical::FlatShape::Overflows
+                                      || std::ranges::any_of(signature.params, [&](auto const& param) {
+                                             return holdsPointer(param.second);
+                                         });
         if (paramsNeedMemory)
         {
             if (auto required = isLower ? requireMemory() : requireRealloc(); !required)
@@ -3689,13 +3689,15 @@ namespace
                 if (auto required = requireRealloc(); !required)
                     return std::unexpected { required.error() };
             }
-            if (_layouts[*signature.result].flat.size() > canonical::MaxFlatResults)
+            if (canonical::flattening(_layouts[*signature.result], options.pointer).size()
+                > canonical::MaxFlatResults)
             {
                 if (auto required = requireMemory(); !required)
                     return std::unexpected { required.error() };
             }
         }
-        auto const flat = canonical::flattenFunction(_layouts, signature, context);
+        auto const flat = canonical::flattenFunction(
+            _layouts, signature, canonical::AbiOptions { .pointer = options.pointer }, context);
         auto lowered = isoline::binary::FuncType {};
         for (auto const kind: flat.params)
             lowered.params.push_back(coreValueOf(kind));

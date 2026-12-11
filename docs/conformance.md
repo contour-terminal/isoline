@@ -190,7 +190,7 @@ The oracle is wasm-tools 1.263.0, whose component model submodule is at `1a743de
 only for a reason of `SkipReasons` (`tests/spec/SpecCheck.hpp`), which the runner refuses any other of:
 
 - a rule of the importer's `FILE_SKIPS` skips a whole file: `async (P12)` for the async tests, `gated
-  <emoji>` for a gate Isoline refuses (🧵②, 🐘, 📝, 🔧, 🪙), `core feature cut <name>` for GC and custom
+  <emoji>` for a gate Isoline refuses (🧵②, 📝, 🪙), `core feature cut <name>` for GC and custom
   descriptors, `legacy text indices` for the legacy text syntax;
 - the component cut (`component.cut.features` in `scripts/tools.lock`: the core cut less shared memories,
   with the component model and the gates Isoline implements) changes a command's verdict: it is skipped
@@ -267,14 +267,12 @@ component-model async/wait-during-callback: 2 × async (P12)
 component-model async/zero-length: 27 × async (P12)
 component-model binary/binary: 4 × async (P12)
 component-model binary/binary: 3 × core feature cut gc
-component-model binary/binary: 1 × gated 🔧
 component-model binary/binary: 11 × upstream nyi.txt
 component-model validation/indicies: 2 × async (P12)
 component-model validation/indicies: 1 × gated 🧵
 component-model validation/instantiation: 1 × core feature cut threads
 component-model validation/kebab: 1 × upstream nyi.txt
 component-model validation/max-value-size: 1 × async (P12)
-component-model validation/max-value-size: 7 × gated 🔧
 component-model values/post-return: 5 × async (P12)
 component-model values/post-return: 61 × upstream nyi.txt
 component-model values/variants: 5 × async (P12)
@@ -293,7 +291,6 @@ component-wasm-tools attribute-order: 5 × gated 🔗
 component-wasm-tools canon-names: 21 × gated 🔗
 component-wasm-tools custom-descriptors: 7 × core feature cut custom-descriptors
 component-wasm-tools error-context/error-context: 9 × gated 📝
-component-wasm-tools fixed-length-lists: 7 × gated 🔧
 component-wasm-tools gc/enum-types: 2 × core feature cut gc
 component-wasm-tools gc/error-context: 2 × core feature cut gc
 component-wasm-tools gc/flag-types: 2 × core feature cut gc
@@ -318,15 +315,10 @@ component-wasm-tools legacy-indices: 8 × legacy text indices
 component-wasm-tools map: 3 × async (P12)
 component-wasm-tools map: 1 × gated 📝
 component-wasm-tools max-value-size: 1 × async (P12)
-component-wasm-tools max-value-size: 8 × gated 🔧
-component-wasm-tools memory64/async: 8 × gated 🐘
-component-wasm-tools memory64/context: 9 × gated 🐘
-component-wasm-tools memory64/list: 1 × gated 🐘
-component-wasm-tools memory64/memory64: 1 × gated 🐘
-component-wasm-tools memory64/realloc: 3 × gated 🐘
-component-wasm-tools memory64/resources: 7 × gated 🐘
-component-wasm-tools memory64/string: 1 × gated 🐘
-component-wasm-tools memory64/waitable-set: 6 × gated 🐘
+component-wasm-tools memory64/async: 6 × async (P12)
+component-wasm-tools memory64/async: 2 × gated 📝
+component-wasm-tools memory64/context: 9 × async (P12)
+component-wasm-tools memory64/waitable-set: 6 × async (P12)
 component-wasm-tools naming: 2 × async (P12)
 component-wasm-tools naming: 22 × gated 📡
 component-wasm-tools nested-names: 1 × gated 🪺

@@ -465,7 +465,7 @@ struct StoreState final: runtime::IHostOwnSink
     std::shared_ptr<void const> alive = std::make_shared<char const>('\0');
     /// The owns the host holds, by (runtime type, rep), with how many of each (R12): what a lift to the
     /// host or hostResource(Own) adds, and a drop or a lowering to the guest takes.
-    std::map<std::pair<uint32_t, uint32_t>, uint32_t> hostOwns {};
+    std::map<std::pair<uint32_t, uint64_t>, uint32_t> hostOwns {};
     uint64_t hostOwnCount = 0;      ///< The owns hostOwns counts together, at most limits.maxHostOwns.
     std::size_t chargedEntries = 0; ///< The entries of hostOwns charged to the live-bytes budget.
     /// The host resource types that stand for the store's guest resource types outside it

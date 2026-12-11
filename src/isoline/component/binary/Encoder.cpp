@@ -482,7 +482,7 @@ namespace
         {
             auto const& resource = std::get<ResourceTypeDefinition>(definition.type);
             out.byte(ResourceTypeForm);
-            out.byte(CoreValueKindTable[static_cast<std::size_t>(resource.rep)].byte);
+            coreValueType(out, resource.rep);
             if (resource.destructor)
             {
                 out.byte(Present);

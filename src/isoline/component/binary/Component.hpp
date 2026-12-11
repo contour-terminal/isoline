@@ -789,8 +789,10 @@ struct InstanceTypeDefinition
 /// A resource type: `resourcetype` of Binary.md.
 struct ResourceTypeDefinition
 {
-    CoreValueKind rep = CoreValueKind::I32; ///< Its representation; validation requires i32.
-    std::optional<uint32_t> destructor;     ///< The core function that destroys one, if any.
+    /// Its representation: any core value type, as wasmparser reads a `ValType`; validation requires
+    /// i32, or i64 under 🐘, and resolves it to a CoreValueKind.
+    isoline::binary::ValueType rep = isoline::binary::I32;
+    std::optional<uint32_t> destructor; ///< The core function that destroys one, if any.
 
     /// Two definitions are equal when their representations and destructors are.
     bool operator==(ResourceTypeDefinition const&) const = default;

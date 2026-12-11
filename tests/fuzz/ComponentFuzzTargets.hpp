@@ -44,13 +44,13 @@ inline constexpr auto ExitUsage = 2;
 [[nodiscard]] std::expected<void, std::string> runDecode(std::span<std::byte const> input);
 
 /// component_lift: lifts one of a fixed table of signatures (LiftSignatures) from fuzzed core values and
-/// a fuzzed memory, in a fuzzed string encoding, under a budget of a mebibyte. A lift that succeeds must
-/// hold exactly what it charged, lower again into a fresh memory and lift back to equal values, and give
-/// its charge back when destroyed.
+/// a fuzzed memory of a fuzzed pointer type, in a fuzzed string encoding, under a budget of a mebibyte. A
+/// lift that succeeds must hold exactly what it charged, lower again into a fresh memory and lift back to
+/// equal values, and give its charge back when destroyed.
 ///
-/// The input, in order: one byte naming the signature, one the string encoding, MaxFlatParams core values
-/// of eight little-endian bytes each (each cut to its kind's width), and the memory's bytes; what is
-/// missing is zero.
+/// The input, in order: one byte naming the signature; one the string encoding, whose bit 7 selects a
+/// 64-bit memory (🐘: i64 pointers and lengths); MaxFlatParams core values of eight little-endian bytes
+/// each (each cut to its kind's width); and the memory's bytes. What is missing is zero.
 /// @param input The bytes.
 /// @return Nothing, or the oracle it broke.
 [[nodiscard]] std::expected<void, std::string> runLift(std::span<std::byte const> input);

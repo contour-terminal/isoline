@@ -23,7 +23,7 @@ namespace isoline::component::canonical::testing
 /// One read or write a FakeGuestMemory saw.
 struct MemoryAccess
 {
-    uint32_t address = 0; ///< Its first byte.
+    uint64_t address = 0; ///< Its first byte.
     uint64_t length = 0;  ///< Its bytes.
 
     /// Two accesses are equal when both members are.
@@ -33,11 +33,11 @@ struct MemoryAccess
 /// One reallocate() a FakeGuestMemory saw.
 struct Reallocation
 {
-    uint32_t old = 0;       ///< The block resized.
-    uint32_t oldSize = 0;   ///< Its size.
-    uint32_t alignment = 0; ///< The alignment asked.
-    uint32_t newSize = 0;   ///< The size asked.
-    uint32_t result = 0;    ///< The address returned.
+    uint64_t old = 0;       ///< The block resized.
+    uint64_t oldSize = 0;   ///< Its size.
+    uint64_t alignment = 0; ///< The alignment asked.
+    uint64_t newSize = 0;   ///< The size asked.
+    uint64_t result = 0;    ///< The address returned.
 
     /// Two reallocations are equal when every member is.
     bool operator==(Reallocation const&) const = default;
@@ -48,11 +48,11 @@ struct FakeGuestMemoryOptions
 {
     std::size_t size = 4096; ///< The memory's bytes at first.
     /// Where reallocate() starts handing out blocks: each is the next free address aligned as asked.
-    uint32_t heapStart = 1024;
+    uint64_t heapStart = 1024;
     /// The poll() that returns Interrupted, counting from 1; never when empty.
     std::optional<uint32_t> interruptAtPoll {};
     /// What the first reallocate() calls return, in order, instead of a block: a misbehaving `realloc`.
-    std::vector<uint32_t> forcedResults {};
+    std::vector<uint64_t> forcedResults {};
     /// The reallocate() that returns 0xffff'fff0, past every end, counting from 1; never when empty.
     std::optional<uint32_t> misbehaveAtReallocation {};
     /// The read() that fails OutOfBounds, counting from 1: a memory that errs; never when empty.
@@ -81,7 +81,7 @@ class FakeGuestMemory final: public IGuestMemoryAccess
     }
 
   protected:
-    [[nodiscard]] std::expected<void, Trap> readAccess(uint32_t address, std::span<std::byte> out) override
+    [[nodiscard]] std::expected<void, Trap> readAccess(uint64_t address, std::span<std::byte> out) override
     {
         if (auto inRange = checkRange(address, out.size(), 1, _bytes.size()); !inRange)
             return inRange;
@@ -92,7 +92,7 @@ class FakeGuestMemory final: public IGuestMemoryAccess
         return {};
     }
 
-    [[nodiscard]] std::expected<void, Trap> writeAccess(uint32_t address,
+    [[nodiscard]] std::expected<void, Trap> writeAccess(uint64_t address,
                                                         std::span<std::byte const> bytes) override
     {
         if (auto inRange = checkRange(address, bytes.size(), 1, _bytes.size()); !inRange)
@@ -105,15 +105,15 @@ class FakeGuestMemory final: public IGuestMemoryAccess
     }
 
   public:
-    [[nodiscard]] std::expected<uint32_t, Trap> reallocate(uint32_t old,
-                                                           uint32_t oldSize,
-                                                           uint32_t alignment,
-                                                           uint32_t newSize) override
+    [[nodiscard]] std::expected<uint64_t, Trap> reallocate(uint64_t old,
+                                                           uint64_t oldSize,
+                                                           uint64_t alignment,
+                                                           uint64_t newSize) override
     {
         auto const misbehaves = _misbehaveAtReallocation == _reallocations.size() + 1;
         if (_reallocations.size() < _forcedResults.size() || misbehaves)
         {
-            auto const forced = misbehaves ? 0xffff'fff0 : _forcedResults[_reallocations.size()];
+            auto const forced = misbehaves ? uint64_t { 0xffff'fff0 } : _forcedResults[_reallocations.size()];
             _reallocations.push_back(Reallocation { .old = old,
                                                     .oldSize = oldSize,
                                                     .alignment = alignment,
@@ -121,7 +121,7 @@ class FakeGuestMemory final: public IGuestMemoryAccess
                                                     .result = forced });
             return forced;
         }
-        auto const result = (uint64_t { _next } + alignment - 1) / alignment * alignment;
+        auto const result = (_next + alignment - 1) / alignment * alignment;
         auto const end = result + newSize;
         if (end > _bytes.size())
         {
@@ -136,13 +136,10 @@ class FakeGuestMemory final: public IGuestMemoryAccess
             std::ranges::copy(std::span { _bytes }.subspan(old, kept),
                               _bytes.begin() + static_cast<std::ptrdiff_t>(result));
         }
-        _next = static_cast<uint32_t>(end);
-        _reallocations.push_back(Reallocation { .old = old,
-                                                .oldSize = oldSize,
-                                                .alignment = alignment,
-                                                .newSize = newSize,
-                                                .result = static_cast<uint32_t>(result) });
-        return static_cast<uint32_t>(result);
+        _next = end;
+        _reallocations.push_back(Reallocation {
+            .old = old, .oldSize = oldSize, .alignment = alignment, .newSize = newSize, .result = result });
+        return result;
     }
 
     [[nodiscard]] std::expected<void, Trap> poll() override
@@ -161,7 +158,7 @@ class FakeGuestMemory final: public IGuestMemoryAccess
     [[nodiscard]] std::span<std::byte> bytes() noexcept { return _bytes; }
 
     /// Copies @p bytes to @p address, recording nothing: a test's setup.
-    void put(uint32_t address, std::span<std::byte const> bytes)
+    void put(uint64_t address, std::span<std::byte const> bytes)
     {
         std::ranges::copy(bytes, std::span { _bytes }.subspan(address).begin());
     }
@@ -180,9 +177,9 @@ class FakeGuestMemory final: public IGuestMemoryAccess
 
   private:
     std::vector<std::byte> _bytes;
-    uint32_t _next;
+    uint64_t _next;
     std::optional<uint32_t> _interruptAtPoll;
-    std::vector<uint32_t> _forcedResults;
+    std::vector<uint64_t> _forcedResults;
     std::optional<uint32_t> _misbehaveAtReallocation;
     std::optional<uint32_t> _failAtRead;
     std::optional<uint32_t> _failAtWrite;
@@ -195,46 +192,56 @@ class FakeGuestMemory final: public IGuestMemoryAccess
 };
 
 /// A large IGuestMemoryAccess that holds only its first bytes: every byte past them reads as zero and
-/// takes no host memory, so a test can lie about lengths in a memory of a gibibyte and see what the host
-/// allocates for them. Its reallocate() hands out blocks past the bytes held and writes there are
-/// dropped.
+/// takes no host memory, so a test can lie about lengths in a memory of a gibibyte, or address one past
+/// 4 GiB, and see what the host allocates for them. Its reallocate() hands out blocks from a heap start,
+/// past the bytes held by default; writes there are recorded and dropped.
 class ZeroGuestMemory final: public IGuestMemoryAccess
 {
   public:
     /// A memory of @p size bytes whose first @p held bytes are kept, zero-filled.
-    ZeroGuestMemory(uint64_t size, std::size_t held): _size { size }, _held(held), _next { held } {}
+    ZeroGuestMemory(uint64_t size, std::size_t held): ZeroGuestMemory { size, held, held } {}
+
+    /// A memory of @p size bytes whose first @p held bytes are kept, zero-filled, whose reallocate() hands
+    /// out blocks from @p heapStart on.
+    ZeroGuestMemory(uint64_t size, std::size_t held, uint64_t heapStart):
+        _size { size }, _held(held), _next { heapStart }
+    {
+    }
 
   protected:
-    [[nodiscard]] std::expected<void, Trap> readAccess(uint32_t address, std::span<std::byte> out) override
+    [[nodiscard]] std::expected<void, Trap> readAccess(uint64_t address, std::span<std::byte> out) override
     {
         if (auto inRange = checkRange(address, out.size(), 1, _size); !inRange)
             return inRange;
         _readBytes += out.size();
         for (auto const index: std::views::iota(std::size_t { 0 }, out.size()))
-            out[index] = uint64_t { address } + index < _held.size() ? _held[address + index] : std::byte {};
+            out[index] = address + index < _held.size() ? _held[address + index] : std::byte {};
         return {};
     }
 
-    [[nodiscard]] std::expected<void, Trap> writeAccess(uint32_t address,
+    [[nodiscard]] std::expected<void, Trap> writeAccess(uint64_t address,
                                                         std::span<std::byte const> bytes) override
     {
         if (auto inRange = checkRange(address, bytes.size(), 1, _size); !inRange)
             return inRange;
+        _writes.push_back(MemoryAccess { .address = address, .length = bytes.size() });
         for (auto const index: std::views::iota(std::size_t { 0 }, bytes.size()))
-            if (uint64_t { address } + index < _held.size())
+            if (address + index < _held.size())
                 _held[address + index] = bytes[index];
         return {};
     }
 
   public:
-    [[nodiscard]] std::expected<uint32_t, Trap> reallocate(uint32_t /*old*/,
-                                                           uint32_t /*oldSize*/,
-                                                           uint32_t alignment,
-                                                           uint32_t newSize) override
+    [[nodiscard]] std::expected<uint64_t, Trap> reallocate(uint64_t old,
+                                                           uint64_t oldSize,
+                                                           uint64_t alignment,
+                                                           uint64_t newSize) override
     {
         auto const result = (_next + alignment - 1) / alignment * alignment;
         _next = result + newSize;
-        return static_cast<uint32_t>(result);
+        _reallocations.push_back(Reallocation {
+            .old = old, .oldSize = oldSize, .alignment = alignment, .newSize = newSize, .result = result });
+        return result;
     }
 
     [[nodiscard]] std::expected<void, Trap> poll() override
@@ -248,10 +255,16 @@ class ZeroGuestMemory final: public IGuestMemoryAccess
 
   public:
     /// Copies @p bytes to @p address, inside the bytes held: a test's setup.
-    void put(uint32_t address, std::span<std::byte const> bytes)
+    void put(uint64_t address, std::span<std::byte const> bytes)
     {
         std::ranges::copy(bytes, std::span { _held }.subspan(address).begin());
     }
+
+    /// The writes so far.
+    [[nodiscard]] std::vector<MemoryAccess> const& writes() const noexcept { return _writes; }
+
+    /// The reallocations so far.
+    [[nodiscard]] std::vector<Reallocation> const& reallocations() const noexcept { return _reallocations; }
 
     /// The bytes read so far.
     [[nodiscard]] uint64_t readBytes() const noexcept { return _readBytes; }
@@ -265,6 +278,8 @@ class ZeroGuestMemory final: public IGuestMemoryAccess
     uint64_t _next;
     uint64_t _readBytes = 0;
     uint32_t _polls = 0;
+    std::vector<MemoryAccess> _writes {};
+    std::vector<Reallocation> _reallocations {};
 };
 
 /// A HandleOps over one table of handles, as definitions.py's Table holds them (slot 0 unused, every

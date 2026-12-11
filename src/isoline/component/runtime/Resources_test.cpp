@@ -13,7 +13,9 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/api/Types.hpp>
 #include <isoline/component/Limits.hpp>
+#include <isoline/component/binary/Component.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/Builtins.hpp>
@@ -29,9 +31,13 @@ using isoline::component::canonical::Trap;
 using isoline::component::canonical::TrapCode;
 using isoline::component::canonical::trapOf;
 using isoline::component::runtime::BorrowScope;
+using isoline::component::runtime::BuiltinBinding;
 using isoline::component::runtime::GuestImplementor;
 using isoline::component::runtime::HandleEntry;
 using isoline::component::runtime::Lender;
+using isoline::component::runtime::makeResourceDrop;
+using isoline::component::runtime::makeResourceNew;
+using isoline::component::runtime::makeResourceRep;
 using isoline::component::runtime::MayLeave;
 using isoline::component::runtime::Ownership;
 using isoline::component::runtime::ResourceBindings;
@@ -508,7 +514,7 @@ TEST_CASE("Handles.destructorReentersTheInstance")
     REQUIRE(resourceNew(host, instance, r, 2).has_value());
 
     auto reentered = std::vector<uint32_t> {};
-    host.onDestructor = [&](uint32_t rep) -> std::expected<void, Trap> {
+    host.onDestructor = [&](uint64_t rep) -> std::expected<void, Trap> {
         if (rep != 1)
             return {};
         // The dropped slot is free, and the next new takes it.
@@ -532,7 +538,7 @@ TEST_CASE("Handles.destructorReentersTheInstance")
 
     SECTION("a destructor's trap is the drop's, the handle gone")
     {
-        host.onDestructor = [](uint32_t) -> std::expected<void, Trap> {
+        host.onDestructor = [](uint64_t) -> std::expected<void, Trap> {
             return std::unexpected { trapOf(TrapCode::CannotEnter) };
         };
         CHECK(trapIn(resourceDrop(host, instance, r, 2)).code == TrapCode::CannotEnter);
@@ -650,7 +656,7 @@ TEST_CASE("Handles.matchDefinitions")
             return lifted.transform([](ResourceValue const& handle) { return handle.rep; });
         };
 
-        auto outcome = std::expected<uint32_t, Trap> { 0U };
+        auto outcome = std::expected<uint64_t, Trap> { 0U };
         switch (vector.op)
         {
             case Op::New: outcome = resourceNew(host, instance, type, vector.argument); break;
@@ -688,10 +694,71 @@ TEST_CASE("Handles.matchDefinitions")
         for (auto const rep: recorder->destroyed)
             destroyed.push_back(rep);
         for (auto const& call: host.destructorCalls)
-            destroyed.push_back(call.rep);
+            destroyed.push_back(static_cast<int64_t>(call.rep));
         CHECK(destroyed
               == (vector.destroyed == NoRep ? std::vector<int64_t> {}
                                             : std::vector<int64_t> { vector.destroyed }));
     }
     taskScope.end();
+}
+
+TEST_CASE("Handles.borrowIntoImplementorOfAWideRep")
+{
+    // A `(rep i64)` resource's borrow lowered into its implementor is its representation, as an i32: the
+    // validator flattens every borrow to i32, as wasmparser 0.262 does. A representation past 32 bits
+    // traps, never truncated; one that fits passes whole.
+    auto host = FakeBuiltinHost {};
+    auto& resources = host.resources();
+    auto const implementor = resources.instances().add();
+    auto const r = createType(host,
+                              GuestImplementor { .componentInstance = implementor,
+                                                 .rep = isoline::component::binary::CoreValueKind::I64 });
+    auto const bindings = bindingsOf(r);
+    auto taskScope = TaskScope { resources.tasks() };
+    auto intoImplementor =
+        ResourceOperations { resources, implementor, bindings, BorrowScope { taskScope.id() } };
+
+    auto const wide = ResourceValue { .type = r, .rep = 0x1'0000'0002, .ownership = Ownership::Borrow };
+    auto const trap = trapIn(intoImplementor.lowerBorrow(ArenaR, wide));
+    CHECK(trap.code == TrapCode::RepresentationTooWide);
+    CHECK(trap.message() == "resource representation 4294967298 does not fit a borrow's i32");
+    auto const widest = ResourceValue { .type = r, .rep = 0xFFFF'FFFF, .ownership = Ownership::Borrow };
+    CHECK(valueIn(intoImplementor.lowerBorrow(ArenaR, widest)) == 0xFFFF'FFFF);
+    CHECK(resources.tasks().find(taskScope.id())->borrowCount == 0);
+}
+
+TEST_CASE("Resources.repI64RoundTrip")
+{
+    // A `(rep i64)` resource (🐘): resource.new takes an i64 and resource.rep returns it, all 64 bits of it.
+    auto core = CoreStore {};
+    auto host = FakeBuiltinHost {};
+    auto const instance = host.resources().instances().add();
+    auto const type = createType(host,
+                                 GuestImplementor { .componentInstance = instance,
+                                                    .rep = isoline::component::binary::CoreValueKind::I64 });
+    auto const index = valueIn(resourceNew(host, instance, type, 0x1'0000'0002));
+    CHECK(valueIn(resourceRep(host, instance, type, index)) == 0x1'0000'0002);
+
+    auto const i64 = isoline::api::ValueType { .kind = isoline::api::ValueKind::I64 };
+    auto const i32 = isoline::api::ValueType { .kind = isoline::api::ValueKind::I32 };
+    auto const binding = BuiltinBinding { .host = host, .instance = instance, .type = type };
+    auto const create = makeResourceNew(binding);
+    CHECK(create.type == isoline::api::FuncType { .params = { i64 }, .results = { i32 } });
+    auto const rep = makeResourceRep(binding);
+    CHECK(rep.type == isoline::api::FuncType { .params = { i32 }, .results = { i64 } });
+    CHECK(makeResourceDrop(binding).type == isoline::api::FuncType { .params = { i32 }, .results = {} });
+
+    // Through a core store, as a guest's core code calls them.
+    auto defined = core.store.define(create.type, create.function);
+    REQUIRE(defined.has_value());
+    auto const args = std::array<isoline::api::Value, 1> { isoline::api::I64 { .bits = 0x2'0000'0003 } };
+    auto made = std::vector<isoline::api::Value>(1);
+    REQUIRE(core.store.call(*defined, args, made).has_value());
+    auto const madeIndex = std::get<isoline::api::I32>(made[0]).bits;
+    auto read = core.store.define(rep.type, rep.function);
+    REQUIRE(read.has_value());
+    auto const readArgs = std::array<isoline::api::Value, 1> { isoline::api::I32 { .bits = madeIndex } };
+    auto repOut = std::vector<isoline::api::Value>(1);
+    REQUIRE(core.store.call(*read, readArgs, repOut).has_value());
+    CHECK(repOut[0] == isoline::api::Value { isoline::api::I64 { .bits = 0x2'0000'0003 } });
 }

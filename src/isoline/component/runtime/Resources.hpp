@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Assert.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <expected>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -15,6 +18,7 @@
 
 #include <isoline/api/Extern.hpp>
 #include <isoline/component/Limits.hpp>
+#include <isoline/component/binary/Component.hpp>
 #include <isoline/component/canonical/LiftLower.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
@@ -38,6 +42,16 @@ class IHostResourceDestructor
     virtual void destroy(uint32_t rep) noexcept = 0;
 };
 
+/// A host resource type's representation, as a handle holds it: one the host gave, a uint32_t (checked),
+/// while a guest's `(rep i64)` resource may have any 64-bit one.
+/// @param rep The representation a handle or a handle value holds.
+/// @return It, as the host's API passes it.
+[[nodiscard]] inline uint32_t hostRepresentation(uint64_t rep) noexcept
+{
+    Require(rep <= std::numeric_limits<uint32_t>::max());
+    return static_cast<uint32_t>(rep);
+}
+
 /// A host resource type's identity: one token shared by every copy of one api::HostResourceType, so
 /// two imports a host defines from one type are one resource type (how `resource1-again` aliases
 /// `resource1`). Compared by address, never by name. The api layer re-exports it.
@@ -52,6 +66,8 @@ struct GuestImplementor
     uint32_t componentInstance = 0; ///< The component instance that implements it.
     /// Its `dtor`, the core function that destroys one; none for a resource without a destructor.
     std::optional<isoline::api::Function> destructor {};
+    /// Its `(rep …)`: i32, or i64 (🐘), which `resource.new`, `resource.rep` and the destructor pass.
+    binary::CoreValueKind rep = binary::CoreValueKind::I32;
 };
 
 /// A resource type a host defines.
@@ -64,6 +80,16 @@ struct HostImplementor
 /// Who implements a resource type: a component instance or the host (definitions.py's ResourceType's
 /// `impl` and `dtor`).
 using ResourceImplementor = std::variant<GuestImplementor, HostImplementor>;
+
+/// The core type a resource type's representation is passed as: a guest's `(rep …)`; a host's is i32.
+/// @param implementor The resource type's implementor.
+/// @return I32 or I64.
+[[nodiscard]] inline binary::CoreValueKind representationOf(ResourceImplementor const& implementor) noexcept
+{
+    if (auto const* const guest = std::get_if<GuestImplementor>(&implementor))
+        return guest->rep;
+    return binary::CoreValueKind::I32;
+}
 
 /// The runtime resource types of one ComponentStore (D5): one per execution of a resource definition,
 /// so two instances of one component have two, never equal however alike; and one per host resource

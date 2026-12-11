@@ -2257,3 +2257,131 @@ TEST_CASE("Validator.declaredCoreTypesKeepToTheEngine")
         requiredCoreFeature(ValidationError { .code = ValidationErrorCode::LimitExceeded, .position = {} })
             .has_value());
 }
+
+namespace
+{
+/// The validation of @p pool under @p features.
+[[nodiscard]] Validated validatedUnder(ComponentPool pool, ComponentFeatureSet features)
+{
+    auto coreModules = CoreModuleValidator {};
+    return validateComponent(std::move(pool), features, ComponentLimits {}, coreModules);
+}
+
+/// A module of memory "memory64" of i64 addresses, memory "memory" of i32 ones, "realloc64" of
+/// [i64 i64 i64 i64] -> [i64] and "realloc32" of [i32 i32 i32 i32] -> [i32].
+[[nodiscard]] Bytes memory64Library()
+{
+    using isoline::binary::I64;
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { I64, I64, I64, I64 }, .results = { I64 } })
+        .type(FuncType { .params = { I32, I32, I32, I32 }, .results = { I32 } })
+        .function(0, {}, { 0x20, 0x00 }) // local.get 0
+        .function(1, {}, { 0x20, 0x00 })
+        .memory(Limits { .min = 1, .max = std::nullopt, .addressType = isoline::binary::AddressType::I64 })
+        .memory(Limits { .min = 1, .max = std::nullopt })
+        .exportEntity("memory64", ExternKind::Memory, 0)
+        .exportEntity("memory", ExternKind::Memory, 1)
+        .exportFunction("realloc64", 0)
+        .exportFunction("realloc32", 1);
+    return moduleBytes(builder);
+}
+
+/// A component of memory64Library() lowering an import "f" of @p type with @p options: core memory 0 is
+/// the 64-bit one, 1 the 32-bit one; core function 0 realloc64, 1 realloc32, 2 the lowering of
+/// component function 0, the import.
+[[nodiscard]] ComponentPool memory64Lowering(TypeDefinition type, std::vector<CanonOption> options)
+{
+    auto builder = ComponentBuilder {};
+    std::ignore = builder.coreModule(memory64Library());
+    std::ignore = builder.coreInstantiate(0, {});
+    std::ignore = builder.aliasCoreExport(0, "memory64", CoreSort::Memory);
+    std::ignore = builder.aliasCoreExport(0, "memory", CoreSort::Memory);
+    std::ignore = builder.aliasCoreExport(0, "realloc64", CoreSort::Func);
+    std::ignore = builder.aliasCoreExport(0, "realloc32", CoreSort::Func);
+    auto const signature = builder.type(std::move(type));
+    std::ignore = builder.import("f", ExternDesc { .sort = Sort::Func, .index = signature });
+    std::ignore = builder.canonLower(0, std::move(options));
+    return builder.pool();
+}
+
+/// Validation's features with 🐘.
+[[nodiscard]] ComponentFeatureSet memory64Features()
+{
+    return ComponentFeatureSet::defaults().with(isoline::component::ComponentFeature::Memory64);
+}
+} // namespace
+
+TEST_CASE("Validator.memory64ReallocSignature")
+{
+    // check_options with cm64: a realloc's core type is [p p p p] -> [p], p the memory's pointer type.
+    auto const stringResult = function({}, PrimitiveValueType::String);
+    auto const with = [&](uint32_t memory, uint32_t realloc) {
+        return validatedUnder(memory64Lowering(stringResult,
+                                               { option(CanonOptionKind::Memory, memory),
+                                                 option(CanonOptionKind::Realloc, realloc) }),
+                              memory64Features());
+    };
+    CHECK(with(0, 0).has_value());
+    CHECK(with(1, 1).has_value());
+    for (auto const& refused: { with(0, 1), with(1, 0) })
+    {
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().code == isoline::component::validate::ValidationErrorCode::ReallocSignature);
+        CHECK(specMessage(refused.error())
+              == "canonical option `realloc` uses a core function with an incorrect signature");
+    }
+}
+
+TEST_CASE("Validator.memory64LowerSignature")
+{
+    // flatten_functype with an i64 memory: a string parameter is an i64 pointer and an i64 length.
+    auto const stringParam = function({ LabeledType { .label = "x", .type = PrimitiveValueType::String } });
+    auto const result = validatedUnder(memory64Lowering(stringParam, { option(CanonOptionKind::Memory, 0) }),
+                                       memory64Features());
+    REQUIRE(result.has_value());
+    auto const& component = **result;
+    auto const& functions = component.scopes.front().coreFunctions;
+    REQUIRE(functions.size() == 3);
+    CHECK(component.types[functions[2]]
+          == FuncType { .params = { isoline::binary::I64, isoline::binary::I64 }, .results = {} });
+    // With the 32-bit memory, the same function lowers to i32s.
+    auto const narrow = validatedUnder(memory64Lowering(stringParam, { option(CanonOptionKind::Memory, 1) }),
+                                       memory64Features());
+    REQUIRE(narrow.has_value());
+    CHECK((*narrow)->types[(*narrow)->scopes.front().coreFunctions[2]]
+          == FuncType { .params = { I32, I32 }, .results = {} });
+}
+
+TEST_CASE("Validator.fixedLengthListRules")
+{
+    // 🔧: at least one element, at most MAX_WASM_FIXED_LENGTH_LIST_ELEMENTS, flattened length times.
+    using isoline::component::ComponentFeature;
+    using isoline::component::binary::FixedListType;
+    using isoline::component::validate::ValidationErrorCode;
+    auto const features = ComponentFeatureSet::defaults().with(ComponentFeature::FixedLengthLists);
+    auto const listOf = [&](uint32_t length) {
+        auto builder = withLibrary();
+        auto const list =
+            builder.type(defined(FixedListType { .element = PrimitiveValueType::U8, .length = length }));
+        auto const signature = builder.type(function({ LabeledType { .label = "x", .type = at(list) } }));
+        std::ignore = builder.import("f", ExternDesc { .sort = Sort::Func, .index = signature });
+        std::ignore = builder.canonLower(0, {});
+        return validatedUnder(builder.pool(), features);
+    };
+    auto const empty = listOf(0);
+    REQUIRE_FALSE(empty.has_value());
+    CHECK(empty.error().code == ValidationErrorCode::EmptyFixedList);
+    CHECK(specMessage(empty.error()) == "Fixed-length lists must have more than zero elements");
+    auto const tooLong = listOf(1'073'741'825);
+    REQUIRE_FALSE(tooLong.has_value());
+    CHECK(tooLong.error().code == ValidationErrorCode::FixedListTooLong);
+    auto const four = listOf(4);
+    REQUIRE(four.has_value());
+    auto const& component = **four;
+    CHECK(component.types[component.scopes.front().coreFunctions.back()]
+          == FuncType { .params = std::vector(4, I32), .results = {} });
+    // Without the feature, refused at its type.
+    auto builder = withLibrary();
+    std::ignore = builder.type(defined(FixedListType { .element = PrimitiveValueType::U8, .length = 4 }));
+    CHECK(refusal(builder.pool()).disabled == ComponentFeature::FixedLengthLists);
+}

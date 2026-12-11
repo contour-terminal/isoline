@@ -51,27 +51,149 @@ enum class PointerContent : uint8_t
     Held, ///< A string, list or map somewhere inside it, itself included.
 };
 
+/// The type of a canonical memory's addresses (definitions.py's ptr_type): the pointers and lengths of
+/// strings and lists, and `realloc`'s parameters and result, are of it (P12 D16).
+enum class PointerType : uint8_t
+{
+    I32, ///< A 32-bit memory's.
+    I64, ///< A 64-bit memory's (🐘).
+};
+
+/// One row of PointerTypeTable: a pointer type and what it makes of the canonical ABI.
+struct PointerTypeRow
+{
+    PointerType type;           ///< The pointer type; equal to the row's index.
+    uint8_t bytes;              ///< definitions.py's ptr_size: a pointer's and a length's bytes in memory.
+    binary::CoreValueKind flat; ///< The core type a pointer or a length flattens to.
+    uint64_t utf16Tag; ///< definitions.py's utf16_tag: the latin1+utf16 tag bit of a code unit count.
+};
+
+/// Every pointer type, one row per PointerType enumerator, in enumerator order.
+inline constexpr auto PointerTypeTable = std::to_array<PointerTypeRow>({
+    { .type = PointerType::I32,
+      .bytes = 4,
+      .flat = binary::CoreValueKind::I32,
+      .utf16Tag = uint64_t { 1 } << 31U },
+    { .type = PointerType::I64,
+      .bytes = 8,
+      .flat = binary::CoreValueKind::I64,
+      .utf16Tag = uint64_t { 1 } << 63U },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: PointerTypeTable)
+        {
+            if (static_cast<std::size_t>(row.type) != index)
+                return false;
+            if (row.utf16Tag != uint64_t { 1 } << ((8U * row.bytes) - 1U))
+                return false;
+            ++index;
+        }
+        return true;
+    }(),
+    "PointerTypeTable must hold one row per PointerType, at the index of its enumerator");
+
+/// The row of a pointer type.
+/// @param type A pointer type.
+/// @return Its row in PointerTypeTable.
+[[nodiscard]] constexpr PointerTypeRow const& pointerTypeRow(PointerType type) noexcept
+{
+    return PointerTypeTable[static_cast<std::size_t>(type)];
+}
+
 /// How the canonical ABI lays out one value type (CanonicalABI.md, "Alignment", "Element Size" and
-/// "Flattening"), with 32-bit pointers unless a member says otherwise (D14).
+/// "Flattening"), for both pointer types: each 64-bit member is the 32-bit one's counterpart, and the
+/// accessors below pick one by PointerType.
 ///
 /// A compound's flat list is built from its children's and stops after MaxFlatParams + 1 entries, so
-/// a type of exponentially many leaves costs a constant; its size and alignment are still exact.
+/// a type of exponentially many leaves costs a constant; its size and alignment are still exact. A
+/// type without a pointer inside lays out the same for both pointer types, so its 64-bit flattening
+/// and field offsets are not kept: the accessors answer with the 32-bit ones.
 struct Layout
 {
-    uint32_t size = 0;                              ///< definitions.py's elem_size(t, 'i32').
-    uint32_t alignment = 1;                         ///< definitions.py's alignment(t, 'i32').
-    std::vector<binary::CoreValueKind> flat {};     ///< flatten_type(t), up to MaxFlatParams + 1 entries.
-    FlatShape flatShape = FlatShape::Fits;          ///< Whether flat holds all of flatten_type(t).
-    uint8_t discriminantBytes = 0;                  ///< A variant's discriminant width (1, 2 or 4); else 0.
-    std::vector<uint32_t> fieldOffsets {};          ///< A record's or a tuple's field offsets, in order.
-    uint32_t payloadOffset = 0;                     ///< A variant's payload offset; else 0.
-    uint32_t size64 = 0;                            ///< elem_size(t, 'i64'): only for the size limit (D14).
-    uint32_t alignment64 = 1;                       ///< alignment(t, 'i64'), which size64 is built from.
+    uint32_t size = 0;                          ///< definitions.py's elem_size(t, 'i32').
+    uint32_t alignment = 1;                     ///< definitions.py's alignment(t, 'i32').
+    std::vector<binary::CoreValueKind> flat {}; ///< flatten_type(t) of i32, up to MaxFlatParams + 1 entries.
+    FlatShape flatShape = FlatShape::Fits;      ///< Whether flat holds all of flatten_type(t).
+    uint8_t discriminantBytes = 0;              ///< A variant's discriminant width (1, 2 or 4); else 0.
+    std::vector<uint32_t> fieldOffsets {};      ///< A record's or a tuple's field offsets, in order.
+    uint32_t payloadOffset = 0;                 ///< A variant's payload offset; else 0.
+    uint32_t size64 = 0;                        ///< elem_size(t, 'i64'), which the size limit holds too.
+    uint32_t alignment64 = 1;                   ///< alignment(t, 'i64').
     PointerContent pointers = PointerContent::None; ///< Whether a pointer is inside it.
+    /// flatten_type(t) of i64, as flat; filled only when pointers is Held.
+    std::vector<binary::CoreValueKind> flat64 {};
+    FlatShape flatShape64 = FlatShape::Fits; ///< Whether flat64 holds all of it.
+    std::vector<uint32_t> fieldOffsets64 {}; ///< fieldOffsets of i64; filled only when pointers is Held.
+    uint32_t payloadOffset64 = 0;            ///< payloadOffset of i64.
 
     /// Two layouts are equal when every member is.
     bool operator==(Layout const&) const = default;
 };
+
+/// A value type's size in memory (definitions.py's elem_size(t, ptr_type)).
+/// @param layout The type's layout.
+/// @param pointer The memory's pointer type.
+/// @return Its size in bytes.
+[[nodiscard]] inline uint32_t elementSize(Layout const& layout, PointerType pointer) noexcept
+{
+    return pointer == PointerType::I64 ? layout.size64 : layout.size;
+}
+
+/// A value type's alignment in memory (definitions.py's alignment(t, ptr_type)).
+/// @param layout The type's layout.
+/// @param pointer The memory's pointer type.
+/// @return Its alignment, a power of two.
+[[nodiscard]] inline uint32_t elementAlignment(Layout const& layout, PointerType pointer) noexcept
+{
+    return pointer == PointerType::I64 ? layout.alignment64 : layout.alignment;
+}
+
+/// A value type's flattening (definitions.py's flatten_type with a memory of @p pointer).
+/// @param layout The type's layout.
+/// @param pointer The memory's pointer type.
+/// @return Its flat core types, up to MaxFlatParams + 1 of them.
+[[nodiscard]] inline std::span<binary::CoreValueKind const> flattening(Layout const& layout,
+                                                                       PointerType pointer) noexcept
+{
+    return pointer == PointerType::I64 && layout.pointers == PointerContent::Held ? layout.flat64
+                                                                                  : layout.flat;
+}
+
+/// Whether a value type's flattening fits.
+/// @param layout The type's layout.
+/// @param pointer The memory's pointer type.
+/// @return Whether flattening() holds all of it.
+[[nodiscard]] inline FlatShape flatShapeOf(Layout const& layout, PointerType pointer) noexcept
+{
+    return pointer == PointerType::I64 && layout.pointers == PointerContent::Held ? layout.flatShape64
+                                                                                  : layout.flatShape;
+}
+
+/// The offset of a record's or a tuple's field.
+/// @param layout The record's layout.
+/// @param pointer The memory's pointer type.
+/// @param index A field's index (checked by the vector's precondition).
+/// @return Its offset from the record's start.
+[[nodiscard]] inline uint32_t fieldOffset(Layout const& layout,
+                                          PointerType pointer,
+                                          std::size_t index) noexcept
+{
+    return pointer == PointerType::I64 && layout.pointers == PointerContent::Held
+               ? layout.fieldOffsets64[index]
+               : layout.fieldOffsets[index];
+}
+
+/// The offset of a variant's payload.
+/// @param layout The variant's layout.
+/// @param pointer The memory's pointer type.
+/// @return Its offset from the variant's start.
+[[nodiscard]] inline uint32_t payloadOffsetOf(Layout const& layout, PointerType pointer) noexcept
+{
+    return pointer == PointerType::I64 ? layout.payloadOffset64 : layout.payloadOffset;
+}
 
 /// Why a value type has no layout.
 enum class LayoutErrorCode : uint8_t
@@ -191,21 +313,34 @@ struct CoreSignature
     bool operator==(CoreSignature const&) const = default;
 };
 
+/// The canonical options a function's core signature depends on (definitions.py's flatten_functype
+/// `opts`).
+struct AbiOptions
+{
+    PointerType pointer = PointerType::I32; ///< The `memory` option's pointer type; I32 without one.
+};
+
 /// Whether a function's parameters fit MaxFlatParams flat core values, or spill to one pointer.
 /// @param layouts The layouts of the arena that holds @p function's types.
 /// @param function A function type.
+/// @param pointer The memory's pointer type.
 /// @return Fits when the parameters' flattenings, concatenated, are at most MaxFlatParams long.
-[[nodiscard]] FlatShape flatParamsShape(LayoutTable const& layouts, types::FunctionTypeInfo const& function);
+[[nodiscard]] FlatShape flatParamsShape(LayoutTable const& layouts,
+                                        types::FunctionTypeInfo const& function,
+                                        PointerType pointer);
 
 /// The core signature of a synchronous function (definitions.py's flatten_functype without
 /// `async`): the parameters flat up to MaxFlatParams, else one pointer; the result flat up to
-/// MaxFlatResults, else a pointer, returned by a lift and passed last by a lower.
+/// MaxFlatResults, else a pointer, returned by a lift and passed last by a lower. Pointers, lengths and
+/// the spill pointers are of @p options' pointer type.
 /// @param layouts The layouts of the arena that holds @p function's types.
 /// @param function A synchronous function type (checked; P12 flattens async ones).
+/// @param options The canonical options it crosses with.
 /// @param context Which way it crosses.
 /// @return Its core signature.
 [[nodiscard]] CoreSignature flattenFunction(LayoutTable const& layouts,
                                             types::FunctionTypeInfo const& function,
+                                            AbiOptions const& options,
                                             FlattenContext context);
 
 } // namespace isoline::component::canonical

@@ -1010,8 +1010,9 @@ class ComponentSkipsTest(unittest.TestCase):
     def test_file_skips(self):
         self.assertEqual(importer.fileSkipOf("component-model", "async/forward"), "async (P12)")
         self.assertEqual(importer.fileSkipOf("component-wasm-tools", "gc/gc"), "core feature cut gc")
-        self.assertEqual(importer.fileSkipOf("component-wasm-tools", "fixed-length-lists"), "gated 🔧")
-        self.assertIsNone(importer.fileSkipOf("component-wasm-tools", "fixed-length-lists-too"))
+        # A gate Isoline implements skips no file: its files run (P12 D16).
+        self.assertIsNone(importer.fileSkipOf("component-wasm-tools", "fixed-length-lists"))
+        self.assertIsNone(importer.fileSkipOf("component-wasm-tools", "memory64/list"))
         self.assertIsNone(importer.fileSkipOf("component-model", "values/strings"))
 
 

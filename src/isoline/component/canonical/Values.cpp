@@ -295,9 +295,6 @@ namespace
         return kind == ValueKind::Own ? Ownership::Own : Ownership::Borrow;
     }
 
-    /// The bits a handle node's payload packs a resource into.
-    constexpr auto RepresentationBits = 32U;
-
     /// The payload type of case @p caseIndex of the variant, option or result @p type.
     [[nodiscard]] std::optional<TypeId> casePayload(types::DefinedType const& type,
                                                     uint32_t caseIndex) noexcept
@@ -693,9 +690,8 @@ uint32_t ValueView::flagBits() const
 ResourceValue ValueView::resource() const
 {
     Require(_form == ViewForm::Node && shapeRow().shape == ValueShape::Handle);
-    auto const bits = node().payload;
-    return ResourceValue { .type = ResourceTypeIndex { static_cast<uint32_t>(bits >> RepresentationBits) },
-                           .rep = static_cast<uint32_t>(bits),
+    return ResourceValue { .type = ResourceTypeIndex { node().aux },
+                           .rep = node().payload,
                            .ownership = ownershipOf(kind()) };
 }
 
@@ -1128,8 +1124,10 @@ std::expected<void, ValueError> ValueBuilder::buildResource(ResourceValue value)
             std::format("expected {}, given {}",
                         kindText(slot->kind),
                         OwnershipTexts[static_cast<std::size_t>(value.ownership)])) };
-    auto const payload = (uint64_t { value.type.value } << RepresentationBits) | value.rep;
-    if (auto pushed = pushNode(ValueNode { .type = slot->type, .kind = slot->kind, .payload = payload }, 0);
+    if (auto pushed = pushNode(
+            ValueNode {
+                .type = slot->type, .kind = slot->kind, .payload = value.rep, .aux = value.type.value },
+            0);
         !pushed)
         return pushed;
     completed();

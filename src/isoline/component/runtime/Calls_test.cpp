@@ -1193,7 +1193,7 @@ TEST_CASE("Calls.guestMemoryChecksEveryAccess")
     auto const instance = harness.instance();
     auto const& f = liftedExport(store, instance, "f");
     auto memory = isoline::component::runtime::GuestMemory {
-        store, *f.options.memory, f.options.realloc, store.instanceState(instance), viewing
+        store, *f.options.memory, f.options.realloc, f.options.pointer, store.instanceState(instance), viewing
     };
     CHECK(memory.size() == 65536);
     auto two = std::array<std::byte, 2> {};
@@ -1241,9 +1241,12 @@ TEST_CASE("Calls.guestMemoryViewFollowsTheMemory")
     auto& store = *harness.store;
     auto const instance = harness.instance();
     auto const& f = liftedExport(store, instance, "f");
-    auto memory = isoline::component::runtime::GuestMemory {
-        store, *f.options.memory, f.options.realloc, store.instanceState(instance), MemoryViewing::Whole
-    };
+    auto memory = isoline::component::runtime::GuestMemory { store,
+                                                             *f.options.memory,
+                                                             f.options.realloc,
+                                                             f.options.pointer,
+                                                             store.instanceState(instance),
+                                                             MemoryViewing::Whole };
     auto two = std::array { std::byte { 7 }, std::byte { 9 } };
     CHECK(memory.size() == 65536);
     CHECK(memory.write(10, two).has_value());

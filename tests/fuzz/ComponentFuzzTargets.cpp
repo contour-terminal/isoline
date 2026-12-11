@@ -58,6 +58,8 @@ namespace
     using isoline::component::canonical::LiveBytesBudget;
     using isoline::component::canonical::lowerFlat;
     using isoline::component::canonical::MaxFlatParams;
+    using isoline::component::canonical::PointerType;
+    using isoline::component::canonical::pointerTypeRow;
     using isoline::component::canonical::ScratchPool;
     using isoline::component::canonical::StringEncoding;
     using isoline::component::canonical::ValueView;
@@ -78,6 +80,10 @@ namespace
 
     /// Where the memory a lift lowers into hands out its blocks: past what a seed's pointers name.
     constexpr auto LoweredHeapStart = uint32_t { 1024 };
+
+    /// The bit of an input's second byte that selects a 64-bit memory (🐘); its other bits choose the
+    /// encoding.
+    constexpr auto Memory64Bit = uint8_t { 0x80 };
 
     /// The string encodings an input's second byte chooses among.
     constexpr auto Encodings = std::to_array<StringEncoding>({
@@ -117,6 +123,9 @@ namespace
             auto const variants = compound(ValueKind::List, { variant });
             auto const nested = compound(ValueKind::List, { variants });
             auto const map = compound(ValueKind::Map, { string, option });
+            auto const halves = fixedList(u16, 3);
+            auto const fixedBytes = fixedList(u8, 2);
+            auto const named = compound(ValueKind::Tuple, { string, fixedBytes });
             _signatures = {
                 { u8, u16, u32, s64, f32, f64, character, boolean },
                 { string },
@@ -127,6 +136,9 @@ namespace
                 { map },
                 // Seventeen core values: the parameters spill to a tuple in memory, one pointer naming it.
                 { record, record, record, record, record, record },
+                // Fixed-length lists (🔧): flat element by element.
+                { halves },
+                { named },
             };
             auto layouts = computeLayouts(_arena);
             if (!layouts)
@@ -157,6 +169,12 @@ namespace
         [[nodiscard]] TypeId compound(ValueKind kind, std::vector<std::optional<TypeId>> children)
         {
             return intern(DefinedType { .kind = kind, .children = std::move(children) });
+        }
+
+        [[nodiscard]] TypeId fixedList(TypeId element, uint32_t length)
+        {
+            return intern(
+                DefinedType { .kind = ValueKind::FixedList, .children = { element }, .length = length });
         }
 
         [[nodiscard]] TypeId labelled(ValueKind kind,
@@ -227,21 +245,23 @@ namespace
         return isoline::runtime::I32 {};
     }
 
-    /// The core value kinds @p types flatten to, as liftFlat() takes them: their flattenings joined, or one
-    /// i32 pointer when they pass MaxFlatParams.
+    /// The core value kinds @p types flatten to under @p pointer, as liftFlat() takes them: their
+    /// flattenings joined, or one pointer of @p pointer when they pass MaxFlatParams.
     [[nodiscard]] std::vector<CoreValueKind> flatKinds(LayoutTable const& layouts,
-                                                       std::span<TypeId const> types)
+                                                       std::span<TypeId const> types,
+                                                       PointerType pointer)
     {
         auto kinds = std::vector<CoreValueKind> {};
         for (auto const type: types)
         {
             auto const& layout = layouts[type];
-            if (layout.flatShape != FlatShape::Fits)
-                return { CoreValueKind::I32 };
-            kinds.insert(kinds.end(), layout.flat.begin(), layout.flat.end());
+            if (flatShapeOf(layout, pointer) != FlatShape::Fits)
+                return { pointerTypeRow(pointer).flat };
+            auto const flat = flattening(layout, pointer);
+            kinds.insert(kinds.end(), flat.begin(), flat.end());
         }
         if (kinds.size() > MaxFlatParams)
-            return { CoreValueKind::I32 };
+            return { pointerTypeRow(pointer).flat };
         return kinds;
     }
 
@@ -250,8 +270,8 @@ namespace
     {
         explicit LiftSide(FakeGuestMemoryOptions options): memory { std::move(options) } {}
 
-        /// A context over this side, in @p encoding.
-        [[nodiscard]] LiftContext context(StringEncoding encoding)
+        /// A context over this side, in @p encoding, with a memory of @p pointer.
+        [[nodiscard]] LiftContext context(StringEncoding encoding, PointerType pointer)
         {
             auto const& types = liftTypes();
             return LiftContext { .arena = types.arena(),
@@ -260,7 +280,8 @@ namespace
                                  .encoding = encoding,
                                  .budget = budget,
                                  .handles = handles,
-                                 .scratch = scratch };
+                                 .scratch = scratch,
+                                 .pointer = pointer };
         }
 
         FakeGuestMemory memory;
@@ -299,9 +320,10 @@ namespace
         LiftSide& destination,
         std::span<TypeId const> signature,
         std::span<isoline::runtime::Value const> flat,
-        StringEncoding encoding)
+        StringEncoding encoding,
+        PointerType pointer)
     {
-        auto sourceContext = source.context(encoding);
+        auto sourceContext = source.context(encoding, pointer);
         auto const values = liftFlat(sourceContext, signature, flat, MaxFlatParams);
         if (!values)
             return {};
@@ -309,7 +331,7 @@ namespace
             return std::unexpected { std::format("the values hold {} bytes, the budget charged {}",
                                                  values->hostBytes(),
                                                  source.budget->live()) };
-        auto destinationContext = destination.context(encoding);
+        auto destinationContext = destination.context(encoding, pointer);
         auto const roots = rootsOf(*values);
         auto const lowered = lowerFlat(destinationContext, signature, roots, MaxFlatParams, std::nullopt);
         if (!lowered)
@@ -388,7 +410,9 @@ std::expected<void, std::string> runLift(std::span<std::byte const> input)
     auto const& types = liftTypes();
     auto reader = InputReader { input };
     auto const signature = types.signature(reader.byte());
-    auto const encoding = Encodings[reader.byte() % Encodings.size()];
+    auto const options = reader.byte();
+    auto const encoding = Encodings[(options & ~Memory64Bit) % Encodings.size()];
+    auto const pointer = (options & Memory64Bit) != 0 ? PointerType::I64 : PointerType::I32;
     auto words = std::array<uint64_t, MaxFlatParams> {};
     for (auto& word: words)
         word = reader.word();
@@ -399,12 +423,13 @@ std::expected<void, std::string> runLift(std::span<std::byte const> input)
     if (!source.memory.write(0, memoryBytes))
         return std::unexpected { std::string { "the fuzzed memory could not be written" } };
     auto flat = std::vector<isoline::runtime::Value> {};
-    auto const kinds = flatKinds(types.layouts(), signature);
+    auto const kinds = flatKinds(types.layouts(), signature, pointer);
     for (auto const index: std::views::iota(std::size_t { 0 }, kinds.size()))
         flat.push_back(coreValue(kinds[index], words[index]));
 
     auto destination = LiftSide { FakeGuestMemoryOptions { .size = 64, .heapStart = LoweredHeapStart } };
-    if (auto const roundTrip = liftRoundTrip(source, destination, signature, flat, encoding); !roundTrip)
+    if (auto const roundTrip = liftRoundTrip(source, destination, signature, flat, encoding, pointer);
+        !roundTrip)
         return roundTrip;
     if (source.budget->live() != 0 || destination.budget->live() != 0)
         return std::unexpected { std::format("destroyed values keep {} and {} bytes charged",

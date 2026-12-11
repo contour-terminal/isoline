@@ -83,7 +83,7 @@ namespace
         return next.fetch_add(1, std::memory_order_relaxed);
     }
 
-    using HostOwnKey = std::pair<uint32_t, uint32_t>;
+    using HostOwnKey = std::pair<uint32_t, uint64_t>;
 
     /// Makes the live-bytes budget hold HostOwnEntryBytes per entry of the host's owns table: it charges
     /// what entries were added, refusing when the budget is full, and releases what entries were removed.
@@ -695,7 +695,7 @@ StoreState::~StoreState()
         if (host == nullptr || host->destructor == nullptr)
             continue;
         for ([[maybe_unused]] auto const each: std::views::iota(uint32_t { 0 }, count))
-            host->destructor->destroy(key.second);
+            host->destructor->destroy(runtime::hostRepresentation(key.second));
     }
     runtime.liveBytes()->release(chargedEntries * HostOwnEntryBytes);
 }
@@ -878,7 +878,7 @@ std::expected<void, ComponentCallError> ComponentStore::drop(ResourceValue value
             [&](runtime::HostImplementor const& host) -> std::expected<void, ComponentCallError> {
                 // Host code only: a host resource is destroyed even in a locked-down store.
                 if (host.destructor != nullptr)
-                    host.destructor->destroy(value.rep);
+                    host.destructor->destroy(runtime::hostRepresentation(value.rep));
                 return {};
             },
             [&](runtime::GuestImplementor const& guest) -> std::expected<void, ComponentCallError> {

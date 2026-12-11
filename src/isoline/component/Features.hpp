@@ -67,8 +67,9 @@ struct ComponentFeatureRow
 ///
 /// P11 implements what WASI adopted up to 0.3.2 bar concurrency: map and implements, the latter
 /// gating external-id too, as wasm-tools has no feature of its own for it (wasmparser 0.263.0
-/// src/validator/component.rs:4785-4790). Async is decoded and refused by validation until P12; every
-/// other gate is refused. Every name is a flag of wasmparser 0.263.0's src/features.rs.
+/// src/validator/component.rs:4785-4790). P12 adds fixed-length lists and 64-bit component memories
+/// (P12 D16). Async is decoded and refused by validation until P12 implements it; every other gate is
+/// refused. Every name is a flag of wasmparser 0.263.0's src/features.rs.
 inline constexpr auto ComponentFeatureTable = std::to_array<ComponentFeatureRow>({
     { .feature = ComponentFeature::Async,
       .gate = "🔀",
@@ -118,7 +119,7 @@ inline constexpr auto ComponentFeatureTable = std::to_array<ComponentFeatureRow>
     { .feature = ComponentFeature::FixedLengthLists,
       .gate = "🔧",
       .name = "cm-fixed-length-lists",
-      .p11 = Implementation::Refused,
+      .p11 = Implementation::Implemented,
       .refusal = "requires the component model fixed-length lists feature" },
     { .feature = ComponentFeature::ErrorContext,
       .gate = "📝",
@@ -133,7 +134,7 @@ inline constexpr auto ComponentFeatureTable = std::to_array<ComponentFeatureRow>
     { .feature = ComponentFeature::Memory64,
       .gate = "🐘",
       .name = "cm64",
-      .p11 = Implementation::Refused,
+      .p11 = Implementation::Implemented,
       .refusal = "requires the component model 64-bit feature" },
     { .feature = ComponentFeature::GettersSetters,
       .gate = "📡",

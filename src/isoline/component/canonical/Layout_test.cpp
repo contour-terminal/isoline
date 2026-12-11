@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <format>
 #include <optional>
@@ -16,11 +17,18 @@
 
 using isoline::component::ComponentLimits;
 using isoline::component::binary::CoreValueKind;
+using isoline::component::canonical::AbiOptions;
 using isoline::component::canonical::computeLayouts;
 using isoline::component::canonical::CoreSignature;
+using isoline::component::canonical::elementAlignment;
+using isoline::component::canonical::elementSize;
+using isoline::component::canonical::fieldOffset;
+using isoline::component::canonical::flatParamsShape;
 using isoline::component::canonical::FlatShape;
+using isoline::component::canonical::flatShapeOf;
 using isoline::component::canonical::FlattenContext;
 using isoline::component::canonical::flattenFunction;
+using isoline::component::canonical::flattening;
 using isoline::component::canonical::LayoutError;
 using isoline::component::canonical::LayoutErrorCode;
 using isoline::component::canonical::layoutMessage;
@@ -29,6 +37,8 @@ using isoline::component::canonical::MaxFlagLabels;
 using isoline::component::canonical::MaxFlatParams;
 using isoline::component::canonical::MaxValueByteSize;
 using isoline::component::canonical::PointerContent;
+using isoline::component::canonical::PointerType;
+using isoline::component::canonical::pointerTypeRow;
 using isoline::component::types::DefinedType;
 using isoline::component::types::FunctionTypeInfo;
 using isoline::component::types::SharedName;
@@ -305,8 +315,8 @@ TEST_CASE("Layout.matchesReferenceFlattening")
     };
     for (auto const& row: rows)
     {
-        CHECK(flattenFunction(layouts, row.function, FlattenContext::Lift) == row.lifted);
-        CHECK(flattenFunction(layouts, row.function, FlattenContext::Lower) == row.lowered);
+        CHECK(flattenFunction(layouts, row.function, AbiOptions {}, FlattenContext::Lift) == row.lifted);
+        CHECK(flattenFunction(layouts, row.function, AbiOptions {}, FlattenContext::Lower) == row.lowered);
     }
 }
 
@@ -369,23 +379,25 @@ TEST_CASE("Layout.flattenFunctionSpills")
     auto const layouts = types.layouts();
 
     auto const seventeenParams = functionOf(std::vector<TypeId>(17, u32), std::nullopt);
-    CHECK(flattenFunction(layouts, seventeenParams, FlattenContext::Lift)
+    CHECK(flattenFunction(layouts, seventeenParams, AbiOptions {}, FlattenContext::Lift)
           == CoreSignature { .params = { I32 }, .results = {} });
     auto const sixteenParams = functionOf(std::vector<TypeId>(16, u32), std::nullopt);
-    CHECK(flattenFunction(layouts, sixteenParams, FlattenContext::Lift).params == std::vector(16, I32));
+    CHECK(flattenFunction(layouts, sixteenParams, AbiOptions {}, FlattenContext::Lift).params
+          == std::vector(16, I32));
     // One parameter that flattens to 17 values spills as 17 parameters do.
-    CHECK(flattenFunction(layouts, functionOf({ wide }, std::nullopt), FlattenContext::Lower).params
+    CHECK(flattenFunction(layouts, functionOf({ wide }, std::nullopt), AbiOptions {}, FlattenContext::Lower)
+              .params
           == std::vector { I32 });
 
     auto const pairResult = functionOf({ u32 }, pair);
-    CHECK(flattenFunction(layouts, pairResult, FlattenContext::Lift)
+    CHECK(flattenFunction(layouts, pairResult, AbiOptions {}, FlattenContext::Lift)
           == CoreSignature { .params = { I32 }, .results = { I32 } });
-    CHECK(flattenFunction(layouts, pairResult, FlattenContext::Lower)
+    CHECK(flattenFunction(layouts, pairResult, AbiOptions {}, FlattenContext::Lower)
           == CoreSignature { .params = { I32, I32 }, .results = {} });
     auto const both = functionOf(std::vector<TypeId>(17, u32), pair);
-    CHECK(flattenFunction(layouts, both, FlattenContext::Lower)
+    CHECK(flattenFunction(layouts, both, AbiOptions {}, FlattenContext::Lower)
           == CoreSignature { .params = { I32, I32 }, .results = {} });
-    CHECK(flattenFunction(layouts, functionOf({}, u32), FlattenContext::Lower)
+    CHECK(flattenFunction(layouts, functionOf({}, u32), AbiOptions {}, FlattenContext::Lower)
           == CoreSignature { .params = {}, .results = { I32 } });
 }
 
@@ -536,4 +548,79 @@ TEST_CASE("Layout.refusalStopsAtTheLimit")
     // The table ends before the refused type, and refuses it again.
     CHECK(table.all().size() == types.arena().valueTypeCount() - 1);
     CHECK_FALSE(table.extend(types.arena()).has_value());
+}
+
+TEST_CASE("Layout.pointerTypeTableMatchesReference")
+{
+    // definitions.py's ptr_size and utf16_tag: 4 bytes and bit 31 for i32, 8 bytes and bit 63 for i64.
+    CHECK(pointerTypeRow(PointerType::I32).bytes == 4);
+    CHECK(pointerTypeRow(PointerType::I32).flat == CoreValueKind::I32);
+    CHECK(pointerTypeRow(PointerType::I32).utf16Tag == 0x8000'0000U);
+    CHECK(pointerTypeRow(PointerType::I64).bytes == 8);
+    CHECK(pointerTypeRow(PointerType::I64).flat == CoreValueKind::I64);
+    CHECK(pointerTypeRow(PointerType::I64).utf16Tag == uint64_t { 1 } << 63U);
+}
+
+TEST_CASE("Layout.flatteningByPointerType")
+{
+    auto types = Types {};
+    auto const u8 = types.primitive(ValueKind::U8);
+    auto const u32 = types.primitive(ValueKind::U32);
+    auto const string = types.primitive(ValueKind::String);
+    auto const withString = types.tuple({ u8, string });
+    auto const result = types.wrap(ValueKind::Result, { u32, string });
+    auto const layouts = types.layouts();
+
+    CHECK(std::ranges::equal(flattening(layouts[string], PointerType::I64), std::vector { I64, I64 }));
+    CHECK(std::ranges::equal(flattening(layouts[string], PointerType::I32), std::vector { I32, I32 }));
+    CHECK(
+        std::ranges::equal(flattening(layouts[withString], PointerType::I64), std::vector { I32, I64, I64 }));
+    // The discriminant, then the join of u32's i32 and the string pointer's i64, then its length.
+    CHECK(std::ranges::equal(flattening(layouts[result], PointerType::I64), std::vector { I32, I64, I64 }));
+    CHECK(std::ranges::equal(flattening(layouts[result], PointerType::I32), std::vector { I32, I32, I32 }));
+    CHECK(flatShapeOf(layouts[result], PointerType::I64) == FlatShape::Fits);
+    // No pointer, no copy: the 32-bit flattening serves both.
+    CHECK(layouts[u32].flat64.empty());
+    CHECK(std::ranges::equal(flattening(layouts[u32], PointerType::I64), std::vector { I32 }));
+}
+
+TEST_CASE("Layout.sizeAlignmentByPointerType")
+{
+    auto types = Types {};
+    auto const u8 = types.primitive(ValueKind::U8);
+    auto const u16 = types.primitive(ValueKind::U16);
+    auto const string = types.primitive(ValueKind::String);
+    auto const withString = types.tuple({ u8, string });
+    auto const fixed = types.fixedList(u16, 3);
+    auto const layouts = types.layouts();
+
+    CHECK(elementSize(layouts[string], PointerType::I64) == 16);
+    CHECK(elementAlignment(layouts[string], PointerType::I64) == 8);
+    CHECK(elementSize(layouts[string], PointerType::I32) == 8);
+    CHECK(elementAlignment(layouts[string], PointerType::I32) == 4);
+    CHECK(elementSize(layouts[withString], PointerType::I64) == 24);
+    CHECK(fieldOffset(layouts[withString], PointerType::I64, 1) == 8);
+    CHECK(fieldOffset(layouts[withString], PointerType::I32, 1) == 4);
+    CHECK(elementSize(layouts[fixed], PointerType::I64) == 6);
+    CHECK(elementAlignment(layouts[fixed], PointerType::I64) == 2);
+}
+
+TEST_CASE("Layout.flattenFunctionMemory64")
+{
+    auto types = Types {};
+    auto const u8 = types.primitive(ValueKind::U8);
+    auto const u32 = types.primitive(ValueKind::U32);
+    auto const bytes = types.wrap(ValueKind::List, { u8 });
+    auto const layouts = types.layouts();
+    auto const options = AbiOptions { .pointer = PointerType::I64 };
+
+    auto const echo = functionOf({ bytes }, bytes);
+    CHECK(flattenFunction(layouts, echo, options, FlattenContext::Lift)
+          == CoreSignature { .params = { I64, I64 }, .results = { I64 } });
+    CHECK(flattenFunction(layouts, echo, options, FlattenContext::Lower)
+          == CoreSignature { .params = { I64, I64, I64 }, .results = {} });
+    auto const seventeen = functionOf(std::vector<TypeId>(17, u32), std::nullopt);
+    CHECK(flattenFunction(layouts, seventeen, options, FlattenContext::Lift)
+          == CoreSignature { .params = { I64 }, .results = {} });
+    CHECK(flatParamsShape(layouts, seventeen, PointerType::I64) == FlatShape::Overflows);
 }
