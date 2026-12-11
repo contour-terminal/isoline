@@ -105,6 +105,7 @@ target_sources(isoline_core
             FiberStack.hpp
             FiberStackAllocator.hpp
             ShadowStackAllocator.hpp
+            SwitchFiberAbi.hpp
             "${PROJECT_BINARY_DIR}/include/isoline/fiber/FiberBackendChoice.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/fiber/FiberSanitizerChoice.hpp")
 
