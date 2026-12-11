@@ -38,7 +38,7 @@ void CompiledRoots::appendExceptionRoots(runtime::ExceptionRoots& roots) const
     // The walk starts at the exit frame of the innermost invocation, whichever it is: run for an outer one
     // while a nested one is in progress, it would read the nested one's frames for its own, counting them
     // twice and the outer's never. A sweep runs under no host function, so only the innermost's ever runs.
-    ISOLINE_INVARIANT(*_invocations == _depth);
+    Require(*_invocations == _depth);
     // The cells counted first, so that the values are reserved once, as the interpreter's roots are.
     auto cells = std::size_t { 0 };
     auto counter = FrameWalker { *_index, *_state };

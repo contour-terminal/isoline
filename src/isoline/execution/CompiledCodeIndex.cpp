@@ -32,14 +32,14 @@ void CompiledCodeIndex::add(compiler::CompiledCode const& code, std::uintptr_t b
     if (position != _entries.end() && position->begin == base)
     {
         // A second instance of a module already added: its code is sealed once, at the same address.
-        ISOLINE_PRECONDITION(position->code == &code);
+        Require(position->code == &code);
         return;
     }
     // The code after it begins at or past its end, the code before it ends at or before its start.
     auto const nextBegin =
         position != _entries.end() ? position->begin : std::numeric_limits<std::uintptr_t>::max();
     auto const previousEnd = position != _entries.begin() ? std::prev(position)->end : 0;
-    ISOLINE_PRECONDITION(entry.end <= nextBegin && previousEnd <= base);
+    Require(entry.end <= nextBegin && previousEnd <= base);
     _entries.insert(position, entry);
 }
 
