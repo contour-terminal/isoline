@@ -4,8 +4,10 @@
 # the threads benchmarks, linking the pinned prebuilt Wasmtime C API (scripts/tools.lock's wasmtime-c-api).
 # Built only where the archive can be linked as it is: a Release configuration (the archive is built against
 # the release CRT, so never MSVC's /MDd), no sanitizer (Rust's code is not instrumented, and no Isoline test
-# binary may link it), and the host's own architecture (the archive is the host's). Where it is not built,
-# ISOLINE_WASMTIME_THREADS_RUNNER_SKIPPED says why, and the T2 test and benchmark.py skip Wasmtime, naming it.
+# binary may link it), no CET marking (ISOLINE_SHADOW_STACK refuses an unmarked input at link, and the
+# archive's objects carry no IBT or SHSTK property), and the host's own architecture (the archive is the
+# host's). Where it is not built, ISOLINE_WASMTIME_THREADS_RUNNER_SKIPPED says why, and the T2 test and
+# benchmark.py skip Wasmtime, naming it.
 #
 # Included before tests/ and benchmarks/, so that both see whether the target exists.
 
@@ -24,6 +26,8 @@ function(isoline_wasmtime_threads_runner_refusal outVariable)
         set(refusal "the build type is '${CMAKE_BUILD_TYPE}', not Release")
     elseif(ISOLINE_SANITIZE)
         set(refusal "the build runs the ${ISOLINE_SANITIZE} sanitizer")
+    elseif(ISOLINE_SHADOW_STACK)
+        set(refusal "the build marks every input for CET and refuses an unmarked one at link, which the archive is")
     elseif(CMAKE_CROSSCOMPILING)
         set(refusal "the build is a cross build, and the archive is the host's")
     elseif(CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "Debug")
