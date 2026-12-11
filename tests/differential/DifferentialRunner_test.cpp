@@ -361,7 +361,6 @@ constexpr auto SpecCosts = std::to_array<SpecCost>({
     { .module = "wasm3/core/global/global.0.wasm", .milliseconds = 13'128 },
     { .module = "wasm3/core/multi-memory/memory_trap0/memory_trap0.0.wasm", .milliseconds = 6'876 },
     { .module = "wasm3/core/names/names.4.wasm", .milliseconds = 6'088 },
-    { .module = "derived/wasm3/core/br_table/br_table.0.wasm", .milliseconds = 5'694 },
     { .module = "wasm3/core/labels/labels.0.wasm", .milliseconds = 5'457 },
     { .module = "wasm3/core/multi-memory/float_exprs1/float_exprs1.0.wasm", .milliseconds = 4'934 },
     { .module = "wasm3/core/left-to-right/left-to-right.0.wasm", .milliseconds = 4'672 },

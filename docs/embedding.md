@@ -1579,7 +1579,10 @@ being the target's, with these constants (generated, checked by `PublishedLimits
 code involves a `v128` takes `bytesPerWideStackValue` instead, for every value (`requiredNativeStack(rule,
 limits, WideValues::Yes)`): the engine and store checks above take the narrow rate, so in Deterministic mode
 `Store::instantiate` refuses such a module with `NativeGrantBelowRequired` when the grant covers only the
-narrow figure, before anything is added to the store. Scalar modules keep the narrow figure. `StubReserve` is the stack every
+narrow figure, before anything is added to the store. That is the wide grant, checked per module by the executor's
+`admitModule()` (P5b Decision D5), which instantiation asks before it allocates anything; an engine that admits
+every module (the interpreters) never refuses it. Scalar modules keep the narrow figure, and so does wide
+arithmetic, whose 128-bit values are pairs of `i64` halves: only a `v128` makes a module wide. `StubReserve` is the stack every
 prologue keeps free below its frame, for a callee's entry and the deepest runtime stub that is not a host call
 (`StackBounds.stubReserveCoversEveryStub` measures each). `NestedInvocationBytes` is what a host function that
 invokes the guest again adds below its caller (`Store.compiledNestingStackCostIsPublished` measures it, for a

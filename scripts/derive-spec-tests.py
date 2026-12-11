@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Derives spec scripts the compiled engine can run from imported ones that use a feature it defers.
 
-The compiler defers typed function references and exception handling to P5b, so the spec runner skips every
-command on a module that uses either (tests/spec/compiled-skips.txt), however few of the module's fields do.
+The compiler defers exception handling to P5b, so the spec runner skips every command on a module that uses it
+(tests/spec/compiled-skips.txt), however few of the module's fields do.
 Each row of tests/spec/derived/files.txt, `<source> <path> <skips>`, names an imported file, the verbatim
 tests/spec/<source>/<path>/<name>.wast, whose derivation lives in tests/spec/derived/<source>/<path>/: the
 script with every such use stripped, where stripping keeps the rest meaningful (DERIVATION), and the oracle
@@ -41,13 +41,11 @@ import tempfile
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
 
-# The uses of a feature the compiler defers that a field's text shows: a reference to a concrete or a
-# non-nullable heap (typed function references), the instructions of typed function references, and tags,
-# exception references and their instructions (exception handling).
+# The uses of a feature the compiler defers that a field's text shows: tags, exception references and their
+# instructions (exception handling). Typed function references left the set when their row flipped to Compiled
+# (P5b Task 9), and with them the derivations that stripped nothing else.
 DEFERRED = re.compile(
-    r"\(ref\s+(?!null\s+(?:func|extern)\s*\))"
-    r"|\b(?:call_ref|return_call_ref|br_on_null|br_on_non_null|ref\.as_non_null)\b"
-    r"|\(tag\b|\bthrow(?:_ref)?\b|\btry_table\b|\bexnref\b|\(ref\s+null\s+exn\s*\)"
+    r"\(tag\b|\bthrow(?:_ref)?\b|\btry_table\b|\bexnref\b|\(ref\s+null\s+exn\s*\)"
 )
 
 # The commands whose modules no engine compiles: kept whatever their modules use.

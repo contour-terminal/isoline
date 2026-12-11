@@ -399,10 +399,12 @@ ends the compile, and the load is refused `CompileRefused` with `CompileErrorCod
 
 ## P5b
 
-No row of `CompilerFeatureTable` is `Deferred` any more: SIMD and relaxed SIMD are `Intermediate` (P5b Task 18), and
-exception handling (with the exception roots above) is `Compiled` since the P5b-b gate (Task 17), as below.
-Typed function references are `Staged`: compiled on both targets, but left out of `compiledFeatures()` until
-their row flips with tail calls' (Decision D2), as `return_call_ref` needs both.
+No row of `CompilerFeatureTable` is `Deferred` any more: SIMD and relaxed SIMD are `Intermediate` (P5b Task 18), as
+below, and exception handling (with the exception roots above) is `Compiled` since the P5b-b gate (Task 17). P5b-a's
+three rows, typed function references, tail calls and wide arithmetic, are `Compiled` on both targets since its gate
+(P5b Task 9, Decision D2): they flipped together, as `return_call_ref` needs both of the first two, and the compiled
+engine offers them (`compiledFeatures()`), so their code reaches the identity, the cache key and the object format
+(Decision D19: the payload's `WideValues` and `ContextReload` sections, format version 5).
 
 A row is staged per target: its `lowered` column names the architectures whose lowering of it is complete (none
 for `Deferred` and `Intermediate`, at least one for `Staged`, every one for `Compiled`; a `static_assert` holds
@@ -413,13 +415,18 @@ constexpr set of the `Compiled` rows on every host. That is how a feature's x86-
 the first stages its row for its own target, with `tests/spec/compiled-skips.txt` rows naming the other target
 for the spec commands still skipped there, and the second completes the column.
 
-Tail calls are `Staged` on both targets (P5b Tasks 5, 6 and 7): their modules compile for x86-64 and arm64, and
-`compiledFeatures()` leaves them out until the gate task, Task 9, flips the row. Exception handling compiles on
+Tail calls are compiled on both targets (P5b Tasks 5, 6 and 7, flipped by Task 9). Exception handling compiles on
 both targets (P5b Tasks 14 and 15), and the gate task, Task 17, flipped its row to `Compiled`; how it compiles is
 [*Exception handling (P5b-b)*](#exception-handling-p5b-b) below. Every call instruction is a row of
 `translation::CallFormTable`: a tail call makes its call's checks, then `leave_frame` and its terminator,
 `return_call`, `return_call_indirect` or `return_call_reference` (Decision D7), and the verifier refuses a tail call
 that does not come right after `leave_frame`.
+
+**Tail-call order** (Decision D7) is the reference's `tailCall`: the step countdown is stored first, as for a call;
+then an indirect call's checks (the table bound, a null, the type) trap with the frame still charged, as
+`call_indirect`'s do; then `leave_frame` releases the frame, and the terminator jumps. The callee's entry poll and
+its frame charge follow, as for any entry. A check that traps finds the countdown already stored, and nothing
+between the store and `leave_frame` changes it, so it leaves the countdown the reference leaves.
 
 On x86-64 the `WasmInternal` convention is callee-pop (`StackArgumentCleanup::Callee`): a function returns by
 `ret imm16`, popping its own stack arguments (a signature of more than 65'535 bytes of them is refused
@@ -440,18 +447,36 @@ reserves compile memory as its call does (`CompileWeightOpcodes`: `return_call` 
 `return_call_ref` a `call_indirect`); no weight probe of its own measures it yet (`Hostile_test.cpp`'s
 `weightProbes()`).
 
+On arm64 the `WasmInternal` convention is callee-pop too: a function pops its stack arguments by `add sp` before
+`ret` (any size, through `movz`/`movk w17` and `add sp, sp, w17, uxtw` past an immediate's reach, so arm64 has no
+popped-bytes limit), and a caller, the entry adapter among them, subtracts them again after a call. The shuffle
+restores the callee-saved registers from their slots and the frame record into `x29`/`x30`, moves the stack
+arguments into the caller's incoming area, and moves `sp` from the frame's bottom straight to the callee's entry,
+never past it, so that no argument is below `sp` at any instruction. Where no stack argument moves, the canonical
+epilogue's `autiasp` authenticates `x30` at the entry `sp`; where one does, the entry `sp` is never `sp` again, and
+`x30` is authenticated against it in `x16` (`autia1716`, HINT space). `x16` and `x17` are the expansions' scratch,
+so a dispatched callee's code is computed into `x11` and moved into `x16` as the last instruction before `br x16`
+(BTYPE 01, which `bti c` and `paciasp` accept); the machine verifier refuses any other write of them in between
+(`verifyTailBranches()`). From the restored frame to the branch, the code range is described as "frame restored"
+(no record, the return address in `x30`).
+
 A module with a cross-instance tail call (`return_call_indirect`, `return_call_ref`, a `return_call` of an import),
 or with a `try_table`, whose frames the unwinder reads the instance of from their context slot
 (`translation::ContextSlotReaders`, P5b D6), is `ContextReload::AfterEveryCall` (`CompiledCode::contextReload`, an object section of its own): each of its functions
 pushes `r14` into its frame's context slot (`contextSlot()`: x86-64 `[rbp − 8]`, the first push below the saved
 `rbp`, which the epilogue pops; arm64 `[x29 + 16]`), reloads it from there after every call, and calls and saves
 under the context-reload `WasmInternal` row (`ITarget::internalConventionRow()`), which does not preserve
-`r14`/`x27`. A `Compiler` may be configured with any feature its plans compile (`plannedFeatures()`), a module of one
-it does not compile yet being refused by use: the codegen corpus compiles to the bytes of `compiledFeatures()` under
-every planned feature (`Compiler.p5CorpusIsByteIdenticalAtAll`).
+`r14`/`x27`. A cross-instance tail call would otherwise return to its caller's caller with the callee's instance
+context; other modules keep P5's bytes, because a dispatched call already restores the context
+(`RestoreInstanceContext`) and a direct call reaches only its own module. A `Compiler` may be configured with any
+feature its plans compile (`plannedFeatures()`), a module of one it does not compile yet being refused by use: the
+codegen corpus compiles to the bytes of `compiledFeatures()` under every planned feature
+(`Compiler.p5CorpusIsByteIdenticalAtAll`).
 
-Wide arithmetic is `Staged` too (P5b Decision D9): compiled on both targets, its row flips with tail calls' and
-typed function references' in the gate task, which carries its performance cells and fuzz campaign. Each instruction
+Wide arithmetic is compiled on both targets too (P5b Decision D9), flipped with tail calls and typed function
+references by the gate task, which carries its performance cells and fuzz campaign. Its 128-bit values are pairs of
+`i64` halves, never a `v128`, so it keeps the narrow frame rate: the wide rule (`wideValuesOf()`, D5) is that only a
+function involving a `v128` makes its module's frames wide. Each instruction
 is one IR operation of two results, a 128-bit value's low half and then its high half (`ResultRule::Multiple`, typed
 by the instruction's signature), and constant folding evaluates it through the interpreters' kernels,
 `numerics::add128`, `sub128`, `mulWideS` and `mulWideU` (`WideFoldingTable`): a folded instruction becomes the

@@ -54,8 +54,8 @@ inline constexpr auto NoTarget = machine::ArchitectureSet {};
 inline constexpr auto EveryTarget = machine::ArchitectureSet::every();
 
 /// Every Feature's support by the compiler, in enumerator order. The deferred ones are P5b's
-/// ("compiler language completion"); threads is compiled since P21b. The api refuses to construct a compiled
-/// engine whose FeatureSet is not within compiledFeatures().
+/// ("compiler language completion"); threads is compiled since P21b, and P5b-a's rows since its gate. The api
+/// refuses to construct a compiled engine whose FeatureSet is not within compiledFeatures().
 inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
     { .feature = Feature::SignExtension,
       .support = CompilerSupport::Compiled,
@@ -85,17 +85,17 @@ inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
       .support = CompilerSupport::Intermediate,
       .lowered = NoTarget,
       .plan = "P5b" },
-    // Staged on both targets (P5b Tasks 6 and 7): the flip to Compiled is Task 9's.
+    // P5b-a's rows, lowered by both targets (P5b Tasks 3, 4, 6 and 7), flipped together by its gate (Task 9).
     { .feature = Feature::TailCall,
-      .support = CompilerSupport::Staged,
-      .lowered = NoTarget.with(machine::Architecture::Arm64).with(machine::Architecture::X64),
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
       .plan = "P5b" },
     { .feature = Feature::ExtendedConst,
       .support = CompilerSupport::Compiled,
       .lowered = EveryTarget,
       .plan = "P5" },
     { .feature = Feature::TypedFunctionReferences,
-      .support = CompilerSupport::Staged,
+      .support = CompilerSupport::Compiled,
       .lowered = EveryTarget,
       .plan = "P5b" },
     { .feature = Feature::MultiMemory,
@@ -120,7 +120,7 @@ inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
       .lowered = EveryTarget,
       .plan = "P5" },
     { .feature = Feature::WideArithmetic,
-      .support = CompilerSupport::Staged,
+      .support = CompilerSupport::Compiled,
       .lowered = EveryTarget,
       .plan = "P5b" },
     { .feature = Feature::CompactImports,

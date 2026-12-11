@@ -1,4 +1,0 @@
-commands 12
-0 4 wasm unreached-valid.0.wasm
-9 62 wasm unreached-valid.9.wasm
-11 81 wasm unreached-valid.11.wasm
