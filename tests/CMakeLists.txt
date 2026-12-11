@@ -687,6 +687,16 @@ if(Python3_Interpreter_FOUND)
     # executable memory or installs a fault handler (scripts/check-engine-free.py), read with nm, or dumpbin
     # where there is none. The probe links core-cpp statically; on a shared build the script refuses to run,
     # since the probe alone would hide the libraries' symbols. And the checker's own fixtures.
+    # Portable ranges: no first-party source uses a C++23 range adaptor that a supported standard library lacks
+    # (scripts/check-portable-ranges.py; Apple's libc++ lacks views::chunk, enumerate, stride and others, which
+    # libstdc++ and MSVC's STL have, so only the macOS lane would notice, after review). And its fixtures.
+    add_test(NAME check-portable-ranges
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-portable-ranges.py"
+                     --root "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(check-portable-ranges PROPERTIES LABELS lint)
+    add_test(NAME check-portable-ranges-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-portable-ranges_test.py")
+    set_tests_properties(check-portable-ranges-selftest PROPERTIES LABELS lint)
     add_test(NAME check-engine-free-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-engine-free_test.py")
     set_tests_properties(check-engine-free-selftest PROPERTIES LABELS lint)

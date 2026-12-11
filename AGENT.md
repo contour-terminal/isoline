@@ -5,6 +5,10 @@ worked examples (`TerminalSession`, `Renderer`, `WrapPending`, …) name types i
 (<https://github.com/contour-terminal/contour>). The rules apply to Isoline unchanged.
 
 - Prefer C++23: `constexpr`, `std::ranges`, `std::format`, `std::expected`, structured bindings
+- …but only the C++23 range adaptors every supported standard library has: Apple's libc++ (the macOS lane)
+  lacks `views::chunk`, `enumerate`, `stride`, `slide`, `adjacent`, `pairwise`, `zip_transform`,
+  `cartesian_product` and `as_const`. Use `core::views::enumerate` and `std::views::iota`; the `lint` label's
+  `check-portable-ranges` (`scripts/check-portable-ranges.py`) holds the list and its replacements.
 - C-style loops are forbidden; use range-based for loops exclusively
 - Use `std::views::iota` and other views for generating and transforming ranges
 - Use `std::span` for passing arrays and contiguous sequences
