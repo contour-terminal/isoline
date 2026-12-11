@@ -28,6 +28,14 @@ using canonical::trapOf;
 namespace
 {
 
+    /// The trap of a task with no caller to report to: one whose caller went away (detachCaller()). Only a
+    /// task on threads of its own has one to lose (checked).
+    [[nodiscard]] Trap detachedTrap(LiftedFunction const* function)
+    {
+        Require(function != nullptr);
+        return trapOf(TrapCode::CannotEnter);
+    }
+
     /// Whether @p task may enter @p instance (definitions.py's has_backpressure, negated).
     [[nodiscard]] bool mayEnter(Task const& task, ComponentInstanceState const& instance) noexcept
     {
@@ -65,7 +73,9 @@ namespace
         }
         [[nodiscard]] bool operator()(TaskResolved const& p) const noexcept
         {
-            return p.task->state() == Task::State::Resolved;
+            // One that ended resolved, or ended with its thread's error, which that thread's resumer reports.
+            auto const* task = p.tasks->find(p.task);
+            return task == nullptr || task->state() == Task::State::Resolved;
         }
     };
 
@@ -101,16 +111,20 @@ std::expected<void, Trap> Task::resolve()
 
 std::expected<CallArguments, CallError> Task::start()
 {
-    Require(_caller != nullptr && _state == State::Initial);
+    Require(_state == State::Initial);
+    if (_caller == nullptr)
+        return std::unexpected { CallError { detachedTrap(_function) } };
     _state = State::Started;
     return _caller->start();
 }
 
 std::expected<void, CallError> Task::returnResult(canonical::Values result)
 {
-    Require(_caller != nullptr);
+    // A resolved task's caller may have gone since (D15): it traps TaskResolved, whatever became of it.
     if (auto resolvable = checkResolvable(); !resolvable)
         return std::unexpected { CallError { std::move(resolvable.error()) } };
+    if (_caller == nullptr)
+        return std::unexpected { CallError { detachedTrap(_function) } };
     if (auto resolved = _caller->resolve(std::move(result)); !resolved)
         return resolved;
     _state = State::Resolved;
@@ -119,11 +133,13 @@ std::expected<void, CallError> Task::returnResult(canonical::Values result)
 
 std::expected<void, CallError> Task::cancel()
 {
-    Require(_caller != nullptr);
+    // definitions.py's Task.cancel checks the task itself first, as returnResult() does.
     if (_state != State::CancelDelivered)
         return std::unexpected { CallError { trapOf(TrapCode::TaskNotCancelled) } };
     if (auto resolvable = checkResolvable(); !resolvable)
         return std::unexpected { CallError { std::move(resolvable.error()) } };
+    if (_caller == nullptr)
+        return std::unexpected { CallError { detachedTrap(_function) } };
     if (auto resolved = _caller->resolve(std::nullopt); !resolved)
         return resolved;
     _state = State::Resolved;
@@ -146,20 +162,27 @@ CancelDelivery Task::deliverPendingCancel() noexcept
 
 Task& TaskTable::begin(uint32_t instance, TaskExclusivity exclusivity)
 {
-    return start(instance, exclusivity, nullptr);
+    return insert(Task { TaskId { _next }, instance, exclusivity, nullptr });
 }
 
 Task& TaskTable::begin(uint32_t instance, TaskExclusivity exclusivity, ITaskCaller& caller)
 {
-    return start(instance, exclusivity, &caller);
+    return insert(Task { TaskId { _next }, instance, exclusivity, &caller });
 }
 
-Task& TaskTable::start(uint32_t instance, TaskExclusivity exclusivity, ITaskCaller* caller)
+Task& TaskTable::begin(uint32_t instance,
+                       TaskExclusivity exclusivity,
+                       ITaskCaller& caller,
+                       LiftedFunction const& function)
+{
+    return insert(Task { TaskId { _next }, instance, exclusivity, caller, function, *this });
+}
+
+Task& TaskTable::insert(Task const& task)
 {
     // So that end() never allocates.
     _free.reserve(RecycledRecords);
-    auto const id = TaskId { _next };
-    auto task = Task { id, instance, exclusivity, caller };
+    auto const id = task.id();
     auto place = _tasks.end();
     if (_free.empty())
         place = _tasks.try_emplace(id.value, task).first;
@@ -177,6 +200,12 @@ Task& TaskTable::start(uint32_t instance, TaskExclusivity exclusivity, ITaskCall
 }
 
 Task* TaskTable::find(TaskId id) noexcept
+{
+    auto const found = _tasks.find(id.value);
+    return found != _tasks.end() ? &found->second : nullptr;
+}
+
+Task const* TaskTable::find(TaskId id) const noexcept
 {
     auto const found = _tasks.find(id.value);
     return found != _tasks.end() ? &found->second : nullptr;
@@ -207,24 +236,37 @@ void TaskTable::endAll() noexcept
     _tasks.clear();
 }
 
-Thread::Thread(Scheduler& scheduler,
-               Task& task,
-               fiber::FiberStack const& stack,
-               std::optional<uint32_t> nestingCap,
-               ThreadEntry entry) noexcept:
-    _scheduler { &scheduler },
-    _task { &task },
-    _context { scheduler._switcher->fiberContext(stack, nestingCap) },
-    _entry { std::move(entry) }
+Thread::FiberSeat::FiberSeat(IStackSwitcher const& switcher,
+                             fiber::FiberStack const& stack,
+                             std::optional<uint32_t> nestingCap):
+    context { switcher.fiberContext(stack, nestingCap) }
+{
+}
+
+Thread::Thread(Scheduler& scheduler, Task& task, ThreadBody body) noexcept:
+    _scheduler { &scheduler }, _task { &task }, _body { std::move(body) }
 {
     ++_task->_threadCount;
 }
 
 Thread::~Thread()
 {
+    // A step's loop state undoes its effects on the instance (its thread-table index, its set wait) while
+    // the thread is whole.
+    _body = ThreadEntry {};
     --_task->_threadCount;
     if (_task->_implicitThread == this)
         _task->_implicitThread = nullptr;
+    // A task on threads of its own ends with its last one, resolved or not.
+    if (_task->_threadCount == 0 && _task->_endsIn != nullptr)
+        _task->_endsIn->end(_task->_id);
+}
+
+std::expected<std::optional<Park>, CallError> Thread::run()
+{
+    if (auto* const entry = std::get_if<ThreadEntry>(&_body))
+        return (*entry)(*this).transform([] { return std::optional<Park> {}; });
+    return std::get<ThreadStep>(_body)(*this);
 }
 
 bool Thread::ready() const noexcept
@@ -249,7 +291,7 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<WaitOutcome, Trap> Thread::block(std::op
         _state = ThreadState::Suspended;
     _switchTo = switchTo;
     _cancellable = cancellable;
-    auto const signal = _fiber->suspend();
+    auto const signal = _seat->fiber->suspend();
     _cancellable = Cancellable::No;
     if (signal == fiber::ResumeSignal::Unwind)
         return std::unexpected { trapOf(TrapCode::Unwound) };

@@ -23,6 +23,7 @@
 
 #include <isoline/api/Engine.hpp>
 #include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/runtime/AsyncBuiltins.hpp>
 #include <isoline/component/runtime/Calls.hpp>
 #include <isoline/fiber/FiberBackend.hpp>
 #include <isoline/fiber/FiberBackendChoice.hpp>
@@ -337,8 +338,11 @@ struct ComponentStore::Instantiation
                     resolved.postReturn =
                         std::get<isoline::api::Function>(slot(frame, binary::Sort::CoreFunc, option.index));
                     break;
-                case binary::CanonOptionKind::Async:                           // uncovered(async-option)
-                case binary::CanonOptionKind::Callback: Require(false); break; // uncovered(async-option)
+                case binary::CanonOptionKind::Async: resolved.abi = canonical::AsyncOption::Async; break;
+                case binary::CanonOptionKind::Callback:
+                    resolved.callback =
+                        std::get<isoline::api::Function>(slot(frame, binary::Sort::CoreFunc, option.index));
+                    break;
             }
         }
         return resolved;
@@ -500,7 +504,7 @@ struct ComponentStore::Instantiation
             return fail(InstantiationFailureKind::ImportMismatch); // uncovered(validated-slot)
         auto const side = sideOf(frame);
         auto options = resolve(frame, step.options);
-        auto const abi = canonical::AbiOptions { .pointer = options.pointer };
+        auto const abi = options.abiOptions();
         auto function =
             std::make_shared<LoweredFunction>(store, side, step.type, std::move(options), *callee);
         auto defined = define(loweredCoreType(side, step.type, abi), function);
@@ -525,13 +529,24 @@ struct ComponentStore::Instantiation
     [[nodiscard]] std::expected<void, InstantiationFailure> run(Frame& frame, DefineBuiltin const& step)
     {
         auto const& row = builtinHandlerRow(step.builtin);
-        Require(row.support == BuiltinSupport::Implemented && !step.immediates.empty());
-        auto const* type =
-            std::get_if<ResourceTypeIndex>(&slot(frame, binary::Sort::Type, step.immediates.front()));
-        if (type == nullptr)
-            return fail(InstantiationFailureKind::ImportMismatch); // uncovered(validated-slot)
-        auto const builtin =
-            row.factory(BuiltinBinding { .host = store, .instance = frame.instance, .type = *type });
+        Require(row.support == BuiltinSupport::Implemented);
+        auto type = ResourceTypeIndex {};
+        if (row.operand == BuiltinOperand::ResourceType)
+        {
+            Require(!step.immediates.empty());
+            auto const* resource =
+                std::get_if<ResourceTypeIndex>(&slot(frame, binary::Sort::Type, step.immediates.front()));
+            if (resource == nullptr)
+                return fail(InstantiationFailureKind::ImportMismatch); // uncovered(validated-slot)
+            type = *resource;
+        }
+        auto const builtin = row.factory(BuiltinBinding { .host = store,
+                                                          .instance = frame.instance,
+                                                          .type = type,
+                                                          .side = sideOf(frame),
+                                                          .options = resolve(frame, step.options),
+                                                          .valueType = step.valueType,
+                                                          .table = std::nullopt });
         auto defined = define(builtin.type, builtin.function);
         if (!defined)
             return std::unexpected { std::move(defined.error()) };
@@ -709,7 +724,12 @@ ComponentStore::~ComponentStore()
     // D13 and reconciliation item 9: no guest code runs again, every suspended thread's frames end, and only
     // then go the records they may still name.
     lockDown();
-    _scheduler.unwindAll();
+    {
+        // A thread blocked inside a guest call resumes on its fiber's context with invocations in progress,
+        // which charge a running step budget (P12 D6): the unwind holds one, as a host entry would.
+        auto const scope = _store->openInvocation();
+        _scheduler.unwindAll();
+    }
     // The calls of the unwound threads end with them, unresolved.
     _resources.tasks().endAll();
     // The host calls' records go with the tasks; a completion posting after this does nothing.
@@ -1019,6 +1039,13 @@ LiftedFunction const& ComponentStore::lifted(LiftedRef function) const noexcept
     return _lifted[function.index];
 }
 
+std::expected<void, CallError> ComponentStore::returnFromTask(Task& task,
+                                                              BuiltinBinding const& binding,
+                                                              std::span<isoline::api::Value const> flatArgs)
+{
+    return deliverTaskReturn(*this, task, binding, flatArgs);
+}
+
 std::expected<void, Trap> ComponentStore::callGuestDestructor(GuestImplementor const& implementor,
                                                               uint32_t callerInstance,
                                                               uint64_t rep)
@@ -1036,9 +1063,15 @@ std::expected<void, Trap> ComponentStore::callGuestDestructor(GuestImplementor c
             ? isoline::api::Value { isoline::api::I64 { rep } }
             : isoline::api::Value { isoline::api::I32 { static_cast<uint32_t>(rep) } }
     };
-    enterCall();
-    auto called = _store->call(*implementor.destructor, args, {});
-    leaveCall();
+    // A synchronous call's task of its own, innermost while it runs: a `task.return` in it traps rather than
+    // resolve the task whose code dropped the own (Wasmtime 51 enters a sync call around it too).
+    auto const called = [&] {
+        auto const task = TaskInProgress { _resources.tasks(), _scheduler, implementor.componentInstance };
+        enterCall();
+        auto result = _store->call(*implementor.destructor, args, {});
+        leaveCall();
+        return result;
+    }();
     if (!called)
         return std::unexpected { asTrap(fromCallError(called.error(), _pendingTrap)) };
     if (auto pending = _pendingTrap.take())

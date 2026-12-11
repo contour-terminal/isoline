@@ -21,6 +21,7 @@ target_sources(isoline_component
         validate/CoreTypes.cpp
         validate/Names.cpp
         validate/Subtyping.cpp
+        runtime/AsyncBuiltins.cpp
         runtime/Builtins.cpp
         runtime/HandleTable.cpp
         runtime/ComponentPlan.cpp
@@ -56,6 +57,7 @@ target_sources(isoline_component
             validate/Names.hpp
             validate/Subtyping.hpp
             validate/ValidatedComponent.hpp
+            runtime/AsyncBuiltins.hpp
             runtime/Builtins.hpp
             runtime/HandleTable.hpp
             runtime/ComponentPlan.hpp
@@ -79,7 +81,7 @@ target_sources(isoline_component
 target_compile_features(isoline_component PUBLIC cxx_std_23)
 target_link_libraries(isoline_component PUBLIC isoline::core)
 # The scheduler's switch sites (scripts/check-thread-local.py's SWITCH_SITES): never inlined (D7).
-set_property(SOURCE runtime/Scheduler.cpp runtime/Threads.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+set_property(SOURCE runtime/Calls.cpp runtime/Scheduler.cpp runtime/Threads.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              "${ISOLINE_FIBER_SWITCH_SITE_DEFINITION}")
 isoline_apply_target_policy(isoline_component)
 # After the policy, as isoline_core: its checks are spelled through the contracts seam too.

@@ -41,52 +41,117 @@ Scheduler::~Scheduler()
     ISOLINE_PRECONDITION(_threads.empty());
 }
 
+Task* Scheduler::currentTask() const noexcept
+{
+    return _current != nullptr ? _current->innermostTask() : _hostTask;
+}
+
+Task* Scheduler::exchangeCurrentTask(Task* task) noexcept
+{
+    return std::exchange(_current != nullptr ? _current->_innermost : _hostTask, task);
+}
+
 std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createThread(Task& task, ThreadEntry entry)
 {
     if (_threads.size() >= _config.maxThreads)
         return std::unexpected { trapOf(TrapCode::Threads, _config.maxThreads) };
+    auto stack = allocateStack();
+    if (!stack)
+        return std::unexpected { std::move(stack.error()) };
+    auto place = _threads.end();
+    try
+    {
+        place = _threads.emplace(_threads.end(), *this, task, ThreadBody { std::move(entry) });
+    }
+    catch (...)
+    {
+        // The stack goes back with its charge.
+        _stacks->release(std::move(*stack));
+        throw;
+    }
+    place->_place = place;
+    // From here on the stack is the fiber's: seat() gives it back to the pool on any failure.
+    auto seated = std::expected<void, Trap> {};
+    try
+    {
+        seated = seat(*place, std::move(*stack));
+    }
+    catch (...)
+    {
+        _threads.erase(place);
+        throw;
+    }
+    if (!seated)
+    {
+        _threads.erase(place);
+        return std::unexpected { std::move(seated.error()) };
+    }
+    return std::ref(*place);
+}
+
+std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createWorkerThread(Task& task, ThreadStep step)
+{
+    if (_threads.size() >= _config.maxThreads)
+        return std::unexpected { trapOf(TrapCode::Threads, _config.maxThreads) };
+    auto const place = _threads.emplace(_threads.end(), *this, task, ThreadBody { std::move(step) });
+    place->_place = place;
+    return std::ref(*place);
+}
+
+std::expected<fiber::FiberStack, Trap> Scheduler::allocateStack()
+{
     auto stack = _stacks->allocate(fiber::FiberStackConfig { .usableBytes = _config.stackBytes });
     if (!stack)
         return std::unexpected { refusalOf(stack.error(), _config.stackBudgetBytes) };
-    auto place = _threads.end();
+    return std::move(*stack);
+}
+
+std::expected<void, Trap> Scheduler::seat(Thread& thread, fiber::FiberStack stack)
+{
+    Require(!thread._seat.has_value());
     auto main = std::function<void(fiber::Fiber&)> {};
     try
     {
-        place = _threads.emplace(_threads.end(), *this, task, *stack, _config.nestingCap, std::move(entry));
         // It holds only the thread's address, which every standard library keeps in place.
-        main = [self = &*place](fiber::Fiber& /*fiber*/) {
-            self->_outcome = self->_entry(*self);
-            self->_state = ThreadState::Exited;
+        main = [self = &thread](fiber::Fiber& /*fiber*/) {
+            self->_outcome = self->run();
+            if (!self->_outcome || !*self->_outcome)
+                self->_state = ThreadState::Exited;
         };
     }
     catch (...)
     {
         // The stack goes back with its charge.
-        if (place != _threads.end())
-            _threads.erase(place);
-        _stacks->release(std::move(*stack));
+        _stacks->release(std::move(stack));
         throw;
     }
-    auto& thread = *place;
-    thread._place = place;
-    // From here on the stack is the fiber's: Fiber::create() gives it back to the pool on any failure.
+    thread._seat.emplace(*_switcher, stack, _config.nestingCap);
+    // Fiber::create() gives the stack back to the pool on any failure, a throw included.
     auto made = std::expected<std::unique_ptr<fiber::Fiber>, fiber::FiberError> {};
     try
     {
-        made = fiber::Fiber::create(*_backend, std::move(*stack), std::move(main), *_stacks);
+        made = fiber::Fiber::create(*_backend, std::move(stack), std::move(main), *_stacks);
     }
     catch (...)
     {
-        _threads.erase(place);
+        thread._seat.reset();
         throw;
     }
     if (!made)
     {
-        _threads.erase(place);
+        thread._seat.reset();
         return std::unexpected { refusalOf(made.error(), _config.stackBudgetBytes) };
     }
-    thread._fiber = std::move(*made);
-    return std::ref(thread);
+    thread._seat->fiber = std::move(*made);
+    return {};
+}
+
+void Scheduler::park(Thread& thread, Park const& park) noexcept
+{
+    _stacks->release(fiber::Fiber::retire(std::move(thread._seat->fiber)));
+    thread._seat.reset();
+    thread._cancellable = park.cancellable;
+    thread.startWaiting(park.ready);
 }
 
 std::expected<void, CallError> Scheduler::resume(Thread& thread)
@@ -105,21 +170,43 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<void, CallError> Scheduler::resumeWith(T
         auto& current = *next;
         Require(current._state == ThreadState::Suspended || current._state == ThreadState::Waiting);
         if (current._state == ThreadState::Waiting)
+        {
+            // Out of the waiting list once: a release of it below must not unlink it again.
             stopWaiting(current);
+            current._state = ThreadState::Suspended;
+        }
+        if (!current._seat)
+        {
+            // A worker-fiber thread between core calls (D1): a worker fiber for this one, from the pool.
+            current._cancellable = Cancellable::No;
+            auto seated = allocateStack().and_then(
+                [&](fiber::FiberStack stack) { return seat(current, std::move(stack)); });
+            if (!seated)
+            {
+                release(current);
+                return std::unexpected { CallError { std::move(seated.error()) } };
+            }
+        }
         current._state = ThreadState::Running;
         current._life = Thread::Life::Started;
         current._resumer = _current;
         auto* const previous = std::exchange(_current, &current);
-        auto const state = _switcher->resume(current._context, *current._fiber, signal);
+        auto const state = _switcher->resume(current._seat->context, *current._seat->fiber, signal);
         _current = previous;
         signal = fiber::ResumeSignal::Continue;
         next = std::exchange(current._switchTo, nullptr);
         if (state == fiber::FiberState::Finished)
         {
             auto outcome = std::move(current._outcome);
+            if (outcome && *outcome)
+            {
+                // A worker-fiber thread's step parked: its fiber goes back, and it waits with none.
+                park(current, **outcome);
+                continue;
+            }
             release(current);
             if (!outcome)
-                return outcome;
+                return std::unexpected { std::move(outcome.error()) };
         }
     }
     return {};
@@ -166,8 +253,11 @@ std::expected<void, CallError> Scheduler::runInstanceUntil(uint32_t instance, Re
 
 Thread* Scheduler::firstReady(std::optional<uint32_t> instance) const noexcept
 {
+    // With an instance, definitions.py picks from inst.threads (2122-2125): only a thread that entered it,
+    // which has an index there; one still waiting to enter has none.
     for (auto* thread = _waitFirst; thread != nullptr; thread = thread->_waitNext)
-        if (isReady(thread->_ready) && (!instance || thread->task().instance() == *instance))
+        if (isReady(thread->_ready)
+            && (!instance || (thread->task().instance() == *instance && thread->index().has_value())))
             return thread;
     return nullptr;
 }
@@ -212,11 +302,11 @@ void Scheduler::unwindAll() noexcept
     ISOLINE_PRECONDITION(_current == nullptr);
     _unwinding = Unwinding::Yes;
     // Each pass releases the first live thread: a started one unwinds to its end (its blocks return
-    // Unwound and suspend no more), a fresh one never runs.
+    // Unwound and suspend no more), a fresh one never runs, and a parked worker-fiber thread has no frames.
     while (!_threads.empty())
     {
         auto& thread = _threads.front();
-        if (thread._life == Thread::Life::Fresh)
+        if (thread._life == Thread::Life::Fresh || !thread._seat)
         {
             release(thread);
             continue;
@@ -256,7 +346,8 @@ void Scheduler::release(Thread& thread) noexcept
 {
     if (thread._state == ThreadState::Waiting)
         stopWaiting(thread);
-    _stacks->release(fiber::Fiber::retire(std::move(thread._fiber)));
+    if (thread._seat)
+        _stacks->release(fiber::Fiber::retire(std::move(thread._seat->fiber)));
     _threads.erase(thread._place);
 }
 

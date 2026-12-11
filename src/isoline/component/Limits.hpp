@@ -91,9 +91,10 @@ struct ComponentLimits
     /// Per ComponentStore: the owns the host holds (R12), each lifted to the host or made by
     /// hostResource(); their table is charged to maxLiveValueBytes too.
     uint32_t maxHostOwns = 1'000'000;
-    /// Per ComponentStore: the live component threads, each on its own fiber (D4); one more traps
-    /// `thread.new-indirect`, and refuses a task's implicit thread before it starts. It bounds the
-    /// address space the store's fiber stacks reserve: maxThreads x the reservation of one.
+    /// Per ComponentStore: the live component threads (D4), a callback-lifted task parked between its core
+    /// calls included, which holds no fiber while parked; one more traps `thread.new-indirect`, and refuses
+    /// a task's implicit thread before it starts. It bounds the address space the store's fiber stacks
+    /// reserve: at most maxThreads x the reservation of one.
     uint32_t maxThreads = 1'024;
     /// The host stack bytes each fiber reserves above its engine's guest part (D4): lift/lower's scratch,
     /// the interpreter loop, the built-ins and the nested component hops, which a realtime store fits to
@@ -346,8 +347,9 @@ inline constexpr auto LimitTable = std::to_array<ComponentLimitRow>({
     // Isoline's own (D4): Wasmtime 51 caps a store's live fibers at 64 (runtime/fiber.rs).
     { .limit = ComponentLimit::Threads,
       .name = "maxThreads",
-      .rule = "live component threads of one ComponentStore, each on its own fiber; one more traps "
-              "`thread.new-indirect`, and refuses a task's implicit thread before it starts",
+      .rule = "live component threads of one ComponentStore, parked callback tasks included, which hold no "
+              "fiber; one more traps `thread.new-indirect`, and refuses a task's implicit thread before it "
+              "starts",
       .message = "threads count exceeds limit of {}",
       .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.maxThreads; } },
     { .limit = ComponentLimit::FiberHostReserve,

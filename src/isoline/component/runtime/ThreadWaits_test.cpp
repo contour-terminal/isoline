@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The waits that take a thread (Waitable::waitForPendingEvent, WaitableSet::wait and waitFromCallback) and a
-// task's start, return and cancel through its ITaskCaller.
+// The waits that take a thread (Waitable::waitForPendingEvent and WaitableSet::wait) and a task's
+// start, return and cancel through its ITaskCaller.
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdint>
@@ -31,14 +31,11 @@ using isoline::component::canonical::ValueBuilder;
 using isoline::component::canonical::Values;
 using isoline::component::runtime::CallArguments;
 using isoline::component::runtime::CallError;
-using isoline::component::runtime::CanBlock;
 using isoline::component::runtime::CancelDelivery;
 using isoline::component::runtime::CancelHandle;
 using isoline::component::runtime::Cancellable;
-using isoline::component::runtime::ComponentInstanceState;
 using isoline::component::runtime::Event;
 using isoline::component::runtime::EventCode;
-using isoline::component::runtime::HandleBudget;
 using isoline::component::runtime::ITaskCaller;
 using isoline::component::runtime::Subtask;
 using isoline::component::runtime::SyncWaiter;
@@ -87,6 +84,8 @@ enum class Resolution : uint8_t
 class FakeCaller final: public ITaskCaller
 {
   public:
+    void taskBegun(CancelHandle /*handle*/) noexcept override {}
+
     [[nodiscard]] std::expected<CallArguments, CallError> start() override
     {
         ++started;
@@ -227,84 +226,6 @@ TEST_CASE("Waitables.setWaitNeverDeliversTheCancellation")
     CHECK(*outcome == Event { .code = EventCode::Subtask, .p1 = 1, .p2 = 2 });
     CHECK(task.state() == Task::State::PendingCancel);
     CHECK(set.waiting() == 0);
-}
-
-TEST_CASE("Waitables.waitFromCallbackIsCancellableWhileItWaits")
-{
-    // A callback's WAIT is the one wait a cancellation may wake (definitions.py: the callback loop sets
-    // `thread.cancellable` around its YIELD and WAIT only).
-    isoline::fiber::testing::requireFiberBackends();
-    auto harness = SchedulerHarness {};
-    auto budget = HandleBudget { 16 };
-    auto instance = ComponentInstanceState { budget, 16, 4, CanBlock::Yes };
-    auto set = WaitableSet {};
-    auto member = TestWaitable {};
-    member.join(&set);
-    auto outcome = WaitOutcome {};
-    auto afterwards = Cancellable::Yes;
-    auto& thread = harness.thread(waiting(outcome, [&](Thread& self) {
-        auto event = set.waitFromCallback(self, instance);
-        afterwards = self.cancellable();
-        return event;
-    }));
-    REQUIRE(harness.scheduler().resume(thread));
-    CHECK(thread.cancellable() == Cancellable::Yes);
-    member.setPendingEvent([] { return Event { .code = EventCode::Subtask, .p1 = 1, .p2 = 2 }; });
-    CHECK(harness.scheduler().tick() == TickOutcome::Ran);
-    REQUIRE(outcome.has_value());
-    CHECK(*outcome == Event { .code = EventCode::Subtask, .p1 = 1, .p2 = 2 });
-    CHECK(afterwards == Cancellable::No);
-}
-
-TEST_CASE("Waitables.waitFromCallbackWaitsForTheExclusiveLock")
-{
-    isoline::fiber::testing::requireFiberBackends();
-    auto harness = SchedulerHarness {};
-    auto budget = HandleBudget { 16 };
-    auto instance = ComponentInstanceState { budget, 16, 4, CanBlock::Yes };
-    auto set = WaitableSet {};
-    auto member = TestWaitable {};
-    member.join(&set);
-    auto outcome = WaitOutcome {};
-    auto& thread =
-        harness.thread(waiting(outcome, [&](Thread& self) { return set.waitFromCallback(self, instance); }));
-    auto& holder = harness.thread([](Thread&) -> std::expected<void, CallError> { return {}; });
-    REQUIRE(harness.scheduler().resume(thread));
-    CHECK(set.waiting() == 1);
-    instance.exclusiveThread = &holder;
-    member.setPendingEvent([] { return Event { .code = EventCode::Subtask, .p1 = 1, .p2 = 2 }; });
-    // An event, but the lock is held.
-    CHECK(harness.scheduler().tick() == TickOutcome::Idle);
-    instance.exclusiveThread = nullptr;
-    CHECK(harness.scheduler().tick() == TickOutcome::Ran);
-    REQUIRE(outcome.has_value());
-    CHECK(*outcome == Event { .code = EventCode::Subtask, .p1 = 1, .p2 = 2 });
-    CHECK(set.waiting() == 0);
-}
-
-TEST_CASE("Waitables.waitFromCallbackDeliversAPendingCancel")
-{
-    isoline::fiber::testing::requireFiberBackends();
-    auto harness = SchedulerHarness {};
-    auto budget = HandleBudget { 16 };
-    auto instance = ComponentInstanceState { budget, 16, 4, CanBlock::Yes };
-    auto set = WaitableSet {};
-    auto member = TestWaitable {};
-    member.join(&set);
-    member.setPendingEvent([] { return Event { .code = EventCode::Subtask, .p1 = 1, .p2 = 2 }; });
-    auto outcome = WaitOutcome {};
-    auto& thread =
-        harness.thread(waiting(outcome, [&](Thread& self) { return set.waitFromCallback(self, instance); }));
-    auto& task = thread.task();
-    task.markStarted();
-    REQUIRE(harness.scheduler().resume(thread));
-    task.markPendingCancel();
-    CHECK(harness.scheduler().tick() == TickOutcome::Ran);
-    // The cancel goes first; the member's event stays for the next wait.
-    REQUIRE(outcome.has_value());
-    CHECK(*outcome == Event { .code = EventCode::TaskCancelled, .p1 = 0, .p2 = 0 });
-    CHECK(task.state() == Task::State::CancelDelivered);
-    CHECK(member.hasPendingEvent());
 }
 
 TEST_CASE("Waitables.unwoundWaitsEndTheirScopes")

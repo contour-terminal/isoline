@@ -26,6 +26,7 @@
 namespace isoline::component::runtime
 {
 
+class IStackSwitcher;
 class Scheduler;
 class Subtask;
 class Task;
@@ -33,6 +34,8 @@ class Thread;
 class Waitable;
 class WaitableSet;
 struct ComponentInstanceState;
+struct LiftedFunction;
+class TaskTable;
 
 /// Where a thread is (definitions.py's Thread: running, suspended, waiting on its ready function, or done).
 enum class ThreadState : uint8_t
@@ -119,10 +122,12 @@ struct SubtaskResolved
     Subtask const* subtask = nullptr; ///< The subtask.
 };
 
-/// Ready once the task resolved.
+/// Ready once the task resolved, or ended: the resumer of a thread that ended it unresolved reports that
+/// thread's error.
 struct TaskResolved
 {
-    Task const* task = nullptr; ///< The task.
+    TaskTable const* tasks = nullptr; ///< The table the task is in.
+    TaskId task {};                   ///< The task: by id, as a task on threads of its own ends with them.
 };
 
 /// What a waiting thread waits for (definitions.py's ready functions, as data). Each alternative names what
@@ -145,12 +150,45 @@ using ReadyPredicate = std::variant<Always,
 /// A std::function, since Apple's libc++ has no std::move_only_function.
 using ThreadEntry = std::function<std::expected<void, CallError>(Thread&)>;
 
+/// Where one core call of a worker-fiber thread left it (D1): waiting on @c ready, with no fiber, until a
+/// resume gives it a worker fiber for its next core call.
+struct Park
+{
+    ReadyPredicate ready;                      ///< What it waits for.
+    Cancellable cancellable = Cancellable::No; ///< Whether a cancellation may wake it.
+};
+
+/// What a worker-fiber thread runs for each core call, on a worker fiber of its own for that call (D1): a
+/// callback-lifted implicit thread's next step of its loop, whose state between calls lives in the callable,
+/// never on a fiber. Its outcome is where the call left the thread: parked, or exited (nullopt), or the
+/// error the resume that saw it returns. A std::function, as ThreadEntry is.
+using ThreadStep = std::function<std::expected<std::optional<Park>, CallError>(Thread&)>;
+
+/// What a thread runs: a stackful thread's entry, on the fiber it keeps for life, or a worker-fiber thread's
+/// step, on a worker fiber per core call (D1).
+using ThreadBody = std::variant<ThreadEntry, ThreadStep>;
+
+/// What a caller cancels a call through (definitions.py's OnCancel, as data): the task it names.
+struct CancelHandle
+{
+    TaskId task {}; ///< The callee's task.
+
+    /// Two handles are equal when they name one task.
+    bool operator==(CancelHandle const&) const = default;
+};
+
 /// Who made a task's call (definitions.py's on_start and on_resolve): it supplies the arguments and takes
 /// the results. Owned by whoever made the call, and outlives the task's use of it.
 class ITaskCaller
 {
   public:
     virtual ~ITaskCaller() = default;
+
+    /// The callee's task began with this as its caller, before the callee runs (definitions.py's OnCancel,
+    /// as the caller gets it): one whose frames hold it detaches the task when it goes
+    /// (Task::detachCaller()).
+    /// @param handle The task's cancel handle.
+    virtual void taskBegun(CancelHandle handle) noexcept = 0;
 
     /// definitions.py's on_start: the arguments, one root per parameter of the callee's type.
     /// @return Them; or why the caller cannot supply them.
@@ -168,15 +206,6 @@ class ITaskCaller
     ITaskCaller& operator=(ITaskCaller const&) = default;
     ITaskCaller(ITaskCaller&&) = default;
     ITaskCaller& operator=(ITaskCaller&&) = default;
-};
-
-/// What a caller cancels a call through (definitions.py's OnCancel, as data): the task it names.
-struct CancelHandle
-{
-    TaskId task {}; ///< The callee's task.
-
-    /// Two handles are equal when they name one task.
-    bool operator==(CancelHandle const&) const = default;
 };
 
 /// A component call in progress (definitions.py's Task): what its borrows count on and its threads belong to.
@@ -205,6 +234,28 @@ class Task
     {
     }
 
+    /// The task of a call of @p function on threads of its own, which ends with its last thread.
+    /// @param id Its id.
+    /// @param exclusivity Whether it runs under the instance's exclusive lock.
+    /// @param caller Who made the call.
+    /// @param function The lifted function called: its type and options, which `task.return` checks.
+    /// @param table The table it ends itself in when its last thread is released.
+    /// @param instance The callee's component instance, @p function's.
+    Task(TaskId id,
+         uint32_t instance,
+         TaskExclusivity exclusivity,
+         ITaskCaller& caller,
+         LiftedFunction const& function,
+         TaskTable& table) noexcept:
+        _id { id },
+        _instance { instance },
+        _exclusivity { exclusivity },
+        _caller { &caller },
+        _function { &function },
+        _endsIn { &table }
+    {
+    }
+
     /// @return Its id.
     [[nodiscard]] TaskId id() const noexcept { return _id; }
     /// @return Where the call is.
@@ -218,6 +269,16 @@ class Task
     [[nodiscard]] uint32_t threadCount() const noexcept { return _threadCount; }
     /// @return Whether it runs under its instance's exclusive lock.
     [[nodiscard]] bool needsExclusive() const noexcept { return _exclusivity == TaskExclusivity::Exclusive; }
+    /// @return The lifted function a call on threads of its own calls; null for any other task.
+    [[nodiscard]] LiftedFunction const* function() const noexcept { return _function; }
+    /// @return Whether it has a caller to report to: false for a synchronous call on its caller's stack, and
+    ///         once detachCaller() ran.
+    [[nodiscard]] bool hasCaller() const noexcept { return _caller != nullptr; }
+
+    /// Forgets its caller, which goes away (Review Focus B1): a caller whose frames unwind, as a sync lower's
+    /// stack Subtask, is never resolved after; a resolution of the task still unresolved then traps
+    /// CannotEnter, one of the task resolved already TaskResolved.
+    void detachCaller() noexcept { _caller = nullptr; }
 
     /// Binds the thread it began on, once (checked).
     /// @param thread The thread.
@@ -234,15 +295,15 @@ class Task
     /// definitions.py's Task.return_ (`task.return`): hands @p result to its caller and resolves it.
     /// @param result The results.
     /// @return Nothing; TaskResolved when it resolved already, or BorrowOutstanding while a borrow lent to it
-    ///         is held, the caller not called and the task unchanged; or the caller's error, the task
-    ///         unresolved. Precondition (checked): it has a caller.
+    ///         is held, then CannotEnter when its caller went (detachCaller()), the caller not called and the
+    ///         task unchanged; or the caller's error, the task unresolved.
     /// @throws std::bad_alloc When a trap's message cannot be stored.
     [[nodiscard]] std::expected<void, CallError> returnResult(canonical::Values result);
 
     /// definitions.py's Task.cancel (`task.cancel`): tells its caller it was cancelled and resolves it.
-    /// @return Nothing; TaskNotCancelled unless its cancellation was delivered, or BorrowOutstanding while a
-    ///         borrow lent to it is held, the caller not called and the task unchanged; or the caller's
-    ///         error, the task unresolved. Precondition (checked): it has a caller.
+    /// @return Nothing; TaskNotCancelled unless its cancellation was delivered, TaskResolved or
+    ///         BorrowOutstanding as returnResult(), then CannotEnter when its caller went, the caller not
+    ///         called and the task unchanged; or the caller's error, the task unresolved.
     /// @throws std::bad_alloc When a trap's message cannot be stored.
     [[nodiscard]] std::expected<void, CallError> cancel();
 
@@ -278,6 +339,8 @@ class Task
     uint32_t _instance;
     TaskExclusivity _exclusivity;
     ITaskCaller* _caller; ///< Who made the call; null for a synchronous call on the caller's stack.
+    LiftedFunction const* _function = nullptr; ///< The function a call on threads of its own calls.
+    TaskTable* _endsIn = nullptr; ///< Where it ends itself with its last thread; null to be ended by end().
     State _state = State::Initial;
     Thread* _implicitThread = nullptr;
     uint32_t _threadCount = 0; ///< Its live threads.
@@ -309,10 +372,29 @@ class TaskTable
     /// @throws std::bad_alloc When it cannot be stored.
     [[nodiscard]] Task& begin(uint32_t instance, TaskExclusivity exclusivity, ITaskCaller& caller);
 
+    /// Starts the task of a call of @p function that @p caller made, run on threads of its own (P12 Task
+    /// 4c's liftCall()): it ends itself when its last thread is released, resolved or not, and end() is
+    /// called only for one that never had a thread.
+    /// @param instance The callee's component instance, @p function's.
+    /// @param exclusivity Whether it runs under the instance's exclusive lock.
+    /// @param caller Who made the call; until detachCaller(), it outlives the task's resolution.
+    /// @param function The lifted function called; outlives the task.
+    /// @return It.
+    /// @throws std::bad_alloc When it cannot be stored.
+    [[nodiscard]] Task& begin(uint32_t instance,
+                              TaskExclusivity exclusivity,
+                              ITaskCaller& caller,
+                              LiftedFunction const& function);
+
     /// The task @p id names, if in progress.
     /// @param id Any id.
     /// @return It; null when it ended or never was.
     [[nodiscard]] Task* find(TaskId id) noexcept;
+
+    /// The task @p id names, if in progress.
+    /// @param id Any id.
+    /// @return It; null when it ended or never was.
+    [[nodiscard]] Task const* find(TaskId id) const noexcept;
 
     /// Task::resolve() of the task @p id names.
     /// @param id A task in progress (checked).
@@ -336,8 +418,10 @@ class TaskTable
     [[nodiscard]] std::size_t recycled() const noexcept { return _free.size(); }
 
   private:
-    /// begin() of a task @p caller made, if any.
-    [[nodiscard]] Task& start(uint32_t instance, TaskExclusivity exclusivity, ITaskCaller* caller);
+    /// Keeps @p task, whose id is the next one, as begin() does.
+    /// @param task The task.
+    /// @return It, kept.
+    [[nodiscard]] Task& insert(Task const& task);
 
     using Records = std::unordered_map<uint64_t, Task>;
 
@@ -346,31 +430,27 @@ class TaskTable
     uint64_t _next = 1;
 };
 
-/// A component thread (definitions.py's Thread): a fiber, its execution context, and where it stands. Made
-/// and released by a Scheduler, which resumes it; it blocks itself, on its own fiber, through the members
-/// below, each of which checks that it runs before it changes anything. Neither copied nor moved: its fiber
-/// and its scheduler hold its address.
+/// A component thread (definitions.py's Thread): what it runs, the fiber it runs on while it has one, with
+/// that fiber's execution context, and where it stands. Made and released by a Scheduler, which resumes it
+/// and gives it its fiber; it blocks itself, on its fiber, through the members below, each of which checks
+/// that it runs before it changes anything. Neither copied nor moved: its fiber and its scheduler hold its
+/// address.
 class Thread
 {
   public:
-    /// A thread of @p task, not started (Suspended), on a fiber of @p stack; @p task counts it until it is
+    /// A thread of @p task, not started (Suspended), with no fiber yet; @p task counts it until it is
     /// released.
     /// @param scheduler The scheduler that runs it; outlives it.
     /// @param task Its task; outlives it.
-    /// @param stack Its fiber's stack, which its execution context covers.
-    /// @param nestingCap Its execution context's nesting cap.
-    /// @param entry What it runs on its fiber.
-    Thread(Scheduler& scheduler,
-           Task& task,
-           fiber::FiberStack const& stack,
-           std::optional<uint32_t> nestingCap,
-           ThreadEntry entry) noexcept;
+    /// @param body What it runs: an entry on a fiber of its own, or a step on a worker fiber per core call.
+    Thread(Scheduler& scheduler, Task& task, ThreadBody body) noexcept;
 
     Thread(Thread const&) = delete;
     Thread(Thread&&) = delete;
     Thread& operator=(Thread const&) = delete;
     Thread& operator=(Thread&&) = delete;
-    /// Leaves its task: one thread fewer, and no longer its implicit thread.
+    /// Destroys what it runs first (a step's loop state may name it), then leaves its task: one thread fewer,
+    /// and no longer its implicit thread.
     ~Thread();
 
     /// @return Where it is.
@@ -454,6 +534,29 @@ class Thread
         Started, ///< Resumed at least once.
     };
 
+    /// The fiber it runs on, and that fiber's execution context (D6), made together from one stack.
+    struct FiberSeat
+    {
+        /// The context of a fiber on @p stack, made by @p switcher, before the fiber is made.
+        /// @param switcher What runs the fiber, which makes its context (IStackSwitcher::fiberContext()).
+        /// @param stack The fiber's stack; it is not referenced afterwards.
+        /// @param nestingCap The context's nesting cap.
+        FiberSeat(IStackSwitcher const& switcher,
+                  fiber::FiberStack const& stack,
+                  std::optional<uint32_t> nestingCap);
+
+        isoline::runtime::ExecutionContext context; ///< Its stack's context.
+        std::unique_ptr<fiber::Fiber> fiber {};     ///< The fiber; set once made.
+    };
+
+    /// Runs its body once on its fiber: an entry to its end (it exits), or a step for one core call.
+    /// @return Where it left the thread: parked, or exited (nullopt); or its error.
+    [[nodiscard]] std::expected<std::optional<Park>, CallError> run();
+
+    /// The innermost task of its stack (Scheduler::currentTask()).
+    /// @return The innermost call's on its stack; its own task when none is in progress there.
+    [[nodiscard]] Task* innermostTask() const noexcept { return _innermost != nullptr ? _innermost : _task; }
+
     /// Switches out of its fiber, to the loop that resumed it, which resumes @p switchTo next if given.
     /// Checks that it runs before it changes anything; then, unless the scheduler unwinds or a pending
     /// cancellation is delivered, waits on @p ready (Waiting) or, without one, suspends (Suspended).
@@ -470,17 +573,19 @@ class Thread
 
     Scheduler* _scheduler;
     Task* _task;
-    isoline::runtime::ExecutionContext _context; ///< Its fiber's context.
-    ThreadEntry _entry;                          ///< What it runs on its fiber.
-    std::unique_ptr<fiber::Fiber> _fiber {};     ///< Its fiber; set once made.
-    std::list<Thread>::iterator _place {};       ///< Where its scheduler keeps it.
+    ThreadBody _body;                  ///< What it runs.
+    std::optional<FiberSeat> _seat {}; ///< Its fiber while it has one: a worker thread's only in a core call.
+    std::list<Thread>::iterator _place {}; ///< Where its scheduler keeps it.
+    Task* _innermost =
+        nullptr; ///< The innermost call's task on its stack, if one runs there besides its own.
     ThreadState _state = ThreadState::Suspended;
-    ReadyPredicate _ready {};                   ///< What it waits for, while Waiting.
-    Thread* _resumer = nullptr;                 ///< The thread whose loop resumed it; null for the host.
-    Thread* _switchTo = nullptr;                ///< The thread its loop resumes next, if any.
-    Thread* _waitPrevious = nullptr;            ///< The thread before it in the waiting list.
-    Thread* _waitNext = nullptr;                ///< The thread after it in the waiting list.
-    std::expected<void, CallError> _outcome {}; ///< Its entry's outcome, once Exited.
+    ReadyPredicate _ready {};        ///< What it waits for, while Waiting.
+    Thread* _resumer = nullptr;      ///< The thread whose loop resumed it; null for the host.
+    Thread* _switchTo = nullptr;     ///< The thread its loop resumes next, if any.
+    Thread* _waitPrevious = nullptr; ///< The thread before it in the waiting list.
+    Thread* _waitNext = nullptr;     ///< The thread after it in the waiting list.
+    /// Its body's last outcome: an entry's once Exited, a step's once its core call ended.
+    std::expected<std::optional<Park>, CallError> _outcome {};
     std::optional<uint32_t> _index {};          ///< Its index in its instance's thread table.
     std::array<uint64_t, 2> _storage {};        ///< Its context slots.
     Cancellable _cancellable = Cancellable::No; ///< Whether a cancellation may wake it, while it blocks.

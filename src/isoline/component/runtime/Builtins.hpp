@@ -7,15 +7,20 @@
 #include <expected>
 #include <memory>
 #include <optional>
+#include <span>
 
 #include <isoline/api/Types.hpp>
 #include <isoline/component/binary/Component.hpp>
 #include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/runtime/CallSides.hpp>
 #include <isoline/component/runtime/Resources.hpp>
 #include <isoline/component/runtime/Threads.hpp>
 
 namespace isoline::component::runtime
 {
+
+struct BuiltinBinding;
+class Task;
 
 /// What a canonical built-in reaches of its store while a core instance calls it. Task 15's
 /// ComponentStore implements it; tests use a fake.
@@ -35,6 +40,22 @@ class IBuiltinHost
     /// The component thread that runs now: what a blocking built-in suspends.
     /// @return It; null on the host's stack, where nothing may block.
     [[nodiscard]] virtual Thread* currentThread() const noexcept = 0;
+
+    /// The task whose code runs now: the innermost call in progress on the current stack (definitions.py's
+    /// current_task(), Scheduler::currentTask()).
+    /// @return It; null on the host's stack outside a call.
+    [[nodiscard]] virtual Task* currentTask() const noexcept = 0;
+
+    /// `task.return`'s delivery, once taskReturn() checked it: lifts @p task's result from @p flatArgs with
+    /// @p binding's options and hands it to the task's caller (returnToCaller()).
+    /// @param task The current task, lifted with `async`, whose result type and options @p binding matches.
+    /// @param binding The `task.return` built-in's binding.
+    /// @param flatArgs The core arguments: the result's flattening.
+    /// @return Nothing; or a lift's trap, TaskResolved, BorrowOutstanding, CannotEnter, or the caller's
+    ///         failure.
+    /// @throws std::bad_alloc When the host cannot allocate.
+    [[nodiscard]] virtual std::expected<void, CallError> returnFromTask(
+        Task& task, BuiltinBinding const& binding, std::span<isoline::api::Value const> flatArgs) = 0;
 
     /// Runs a guest resource type's destructor on @p rep, as `resource.drop` does: the destructor lifted
     /// into its implementing instance and lowered into @p callerInstance (definitions.py's
@@ -97,13 +118,25 @@ enum class BuiltinSupport : uint8_t
     Implemented,   ///< Instantiation makes a core function of it.
 };
 
-/// What a built-in's core function is made for: its store, the instance that defines it, and the
-/// runtime resource type its type index names there.
+/// What a built-in's core function is made for: its store, the instance that defines it, what its
+/// immediates name there, and its canonical options resolved.
 struct BuiltinBinding
 {
-    IBuiltinHost& host;        ///< The store; outlives the function.
-    uint32_t instance = 0;     ///< The component instance whose `canon` defines it.
-    ResourceTypeIndex type {}; ///< The runtime resource type of its type index.
+    IBuiltinHost& host;         ///< The store; outlives the function.
+    uint32_t instance = 0;      ///< The component instance whose `canon` defines it.
+    ResourceTypeIndex type {};  ///< The runtime resource type of its type index, for a resource built-in.
+    InstanceSide side {};       ///< The defining instance's types and bindings.
+    ResolvedOptions options {}; ///< Its canonical options, resolved.
+    /// The value type its `resultlist` names, in the side's arena: `task.return`'s result, if any.
+    std::optional<types::TypeId> valueType {};
+    std::optional<isoline::api::Table> table {}; ///< The table it reads (`thread.new-indirect`, Task 5).
+};
+
+/// What a built-in's type-index immediate names, which instantiation resolves into its BuiltinBinding.
+enum class BuiltinOperand : uint8_t
+{
+    None,         ///< Nothing.
+    ResourceType, ///< Its first immediate is a resource type: BuiltinBinding::type.
 };
 
 /// A built-in's core function: its core type and implementation, for api::Store::define().
@@ -123,6 +156,7 @@ struct BuiltinHandlerRow
     binary::CanonBuiltin builtin; ///< The built-in; equal to its enumerator, past Lift and Lower.
     BuiltinSupport support;       ///< Whether P11 runs it.
     BuiltinFactory factory;       ///< What makes its core function; null when Unimplemented.
+    BuiltinOperand operand = BuiltinOperand::None; ///< What its type-index immediate names.
 };
 
 /// The core function of `resource.new`: (rep) -> (i32 index), its rep the resource type's `(rep …)`.
@@ -131,6 +165,9 @@ struct BuiltinHandlerRow
 [[nodiscard]] BuiltinFunction makeResourceDrop(BuiltinBinding const& binding);
 /// The core function of `resource.rep`: (i32 index) -> (rep), its rep the resource type's `(rep …)`.
 [[nodiscard]] BuiltinFunction makeResourceRep(BuiltinBinding const& binding);
+/// The core function of `task.return` (AsyncBuiltins.cpp): its result's flattening -> (). Precondition: the
+/// binding has a store.
+[[nodiscard]] BuiltinFunction makeTaskReturn(BuiltinBinding const& binding);
 
 /// The first built-in BuiltinHandlerTable holds: `lift` and `lower` are not built-ins of their own but
 /// how functions cross (Task 15).
@@ -143,23 +180,30 @@ inline constexpr auto FirstHandledBuiltin = binary::CanonBuiltin::ResourceNew;
 {
     return BuiltinHandlerRow { .builtin = builtin,
                                .support = BuiltinSupport::Unimplemented,
-                               .factory = nullptr };
+                               .factory = nullptr,
+                               .operand = BuiltinOperand::None };
 }
 
 /// Every canonical built-in past `lift` and `lower`, in enumerator order, with what runs it.
 inline constexpr auto BuiltinHandlerTable = std::to_array<BuiltinHandlerRow>({
     { .builtin = binary::CanonBuiltin::ResourceNew,
       .support = BuiltinSupport::Implemented,
-      .factory = &makeResourceNew },
+      .factory = &makeResourceNew,
+      .operand = BuiltinOperand::ResourceType },
     { .builtin = binary::CanonBuiltin::ResourceDrop,
       .support = BuiltinSupport::Implemented,
-      .factory = &makeResourceDrop },
+      .factory = &makeResourceDrop,
+      .operand = BuiltinOperand::ResourceType },
     { .builtin = binary::CanonBuiltin::ResourceRep,
       .support = BuiltinSupport::Implemented,
-      .factory = &makeResourceRep },
+      .factory = &makeResourceRep,
+      .operand = BuiltinOperand::ResourceType },
     unimplemented(binary::CanonBuiltin::BackpressureInc),
     unimplemented(binary::CanonBuiltin::BackpressureDec),
-    unimplemented(binary::CanonBuiltin::TaskReturn),
+    { .builtin = binary::CanonBuiltin::TaskReturn,
+      .support = BuiltinSupport::Implemented,
+      .factory = &makeTaskReturn,
+      .operand = BuiltinOperand::None },
     unimplemented(binary::CanonBuiltin::TaskCancel),
     unimplemented(binary::CanonBuiltin::ContextGet),
     unimplemented(binary::CanonBuiltin::ContextSet),

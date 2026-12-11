@@ -30,17 +30,24 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/component/Features.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/binary/Component.hpp>
 #include <isoline/component/binary/Decoder.hpp>
+#include <isoline/component/binary/Encoder.hpp>
 #include <isoline/component/binary/testing/Builder.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/Calls.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/testing/Concurrency.hpp>
+#include <isoline/component/testing/StagedFeatures.hpp>
+#include <isoline/component/text/ComponentReader.hpp>
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/text/SExpression.hpp>
+#include <isoline/text/TextError.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -151,6 +158,7 @@ struct HarnessOptions
     isoline::api::StoreLimits storeLimits {};                                        ///< Its store caps.
     ComponentLimits limits {};        ///< The store's caps; it loads under the defaults.
     ConcurrencyConfig concurrency {}; ///< When the store's calls run on a fiber, and its tick order.
+    ComponentFeatureSet features = ComponentFeatureSet::wasi03(); ///< The gated features it loads under.
 };
 
 /// An engine, a component loaded on it, and a component store of that engine.
@@ -165,7 +173,12 @@ class Harness
         loader { engine },
         validator { engine }
     {
-        auto loaded = api::Component::load(engine, bytes, api::ComponentConfig {}, loader, validator);
+        auto loaded =
+            api::Component::load(engine,
+                                 bytes,
+                                 api::ComponentConfig { .features = options.features, .limits = {} },
+                                 loader,
+                                 validator);
         if (!loaded)
         {
             if (auto const* invalid = std::get_if<validate::ValidationError>(&loaded.error()))
@@ -207,6 +220,37 @@ class Harness
     std::optional<api::Component> component {};
     std::unique_ptr<ComponentStore> store {};
 };
+
+/// The binary of the component @p text, REQUIREd to read.
+/// @param text A component in the text format.
+/// @return Its binary.
+[[nodiscard]] inline std::vector<std::byte> componentOfText(std::string_view text)
+{
+    auto const tree = isoline::text::parseSExpressions(text, {});
+    if (!tree)
+        FAIL("unreadable at " << tree.error().position.line << ":" << tree.error().position.column << ": "
+                              << isoline::text::specMessage(tree.error()));
+    auto const reader =
+        isoline::component::text::ComponentReader { {}, ComponentLimits {}, ComponentFeatureSet::defaults() };
+    auto const pool = reader.read(*tree, tree->firstTopLevel());
+    if (!pool)
+        FAIL("unreadable at " << pool.error().position.line << ":" << pool.error().position.column << ": "
+                              << isoline::text::specMessage(pool.error()));
+    return binary::encodeComponent(*pool);
+}
+
+/// The options of a harness of P12's staged features (the component model's async half) on @p engine.
+/// @param engine The engine.
+/// @param fibers When its calls run on a fiber.
+/// @return The options.
+[[nodiscard]] inline HarnessOptions stagedOptions(isoline::api::ExecutionEngine engine,
+                                                  FiberPolicy fibers = FiberPolicy::Static)
+{
+    return HarnessOptions { .engine = engine,
+                            .concurrency = concurrencyOf(fibers),
+                            .features = isoline::component::testing::admittingStaged(
+                                ComponentFeatureSet::wasi03().with(ComponentFeature::StackfulAsync)) };
+}
 
 /// The imports of a root plan that imports @p functions, in order.
 /// @param functions The host functions.

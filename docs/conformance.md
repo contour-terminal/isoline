@@ -206,6 +206,13 @@ only for a reason of `SkipReasons` (`tests/spec/SpecCheck.hpp`), which the runne
   canonical ABI does otherwise at that line;
 - and every command that uses a skipped module, for its root's reason.
 
+`task.return`'s options match its task's when the string encodings are equal and, where `task.return` names
+a memory, the memory is the lift's; one that names none matches a lift with a memory. The pin's
+`LiftOptions.equal` (definitions.py:599-601, which `canon_task_return` checks at 2296) compares the memory
+too, so it traps there; Wasmtime 51 rules as Isoline does (`concurrent.rs`, `task_return`), which its
+`cross-abi-calls` test needs: a lift with a memory returns a scalar result through a `task.return` without
+one.
+
 Two Wasmtime tests are not imported: `same-instance-call.wast` expects an entry check the pin's
 `definitions.py` does not make, and `big-strings.wast` strings past its `MAX_STRING_BYTE_LENGTH`.
 

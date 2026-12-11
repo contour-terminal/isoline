@@ -47,6 +47,7 @@ SWITCH_SITE_MARK = "ISOLINE_FIBER_SWITCH_SITE"
 # row here, which review sees.
 SWITCH_SITES = {
     "api/Store.cpp": {"resumeFiber"},
+    "component/runtime/Calls.cpp": {"liftCall"},
     "component/runtime/Scheduler.cpp": {"resumeWith"},
     "component/runtime/Threads.cpp": {"block"},
     "fiber/Fiber.cpp": {"switchIntoFiber", "switchOutOfFiber", "switchOutForGood"},

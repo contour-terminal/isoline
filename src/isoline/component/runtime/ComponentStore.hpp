@@ -457,6 +457,13 @@ class ComponentStore final: public IBuiltinHost
     /// @copydoc IBuiltinHost::currentThread
     [[nodiscard]] Thread* currentThread() const noexcept override { return _scheduler.currentThread(); }
 
+    /// @copydoc IBuiltinHost::currentTask
+    [[nodiscard]] Task* currentTask() const noexcept override { return _scheduler.currentTask(); }
+
+    /// @copydoc IBuiltinHost::returnFromTask
+    [[nodiscard]] std::expected<void, CallError> returnFromTask(
+        Task& task, BuiltinBinding const& binding, std::span<isoline::api::Value const> flatArgs) override;
+
     /// The store-wide budget of live lifted values (maxLiveValueBytes).
     [[nodiscard]] std::shared_ptr<canonical::LiveBytesBudget> const& liveBytes() const noexcept
     {

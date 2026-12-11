@@ -38,6 +38,19 @@ struct ResolvedOptions
     canonical::StringEncoding encoding = canonical::StringEncoding::Utf8; ///< `string-encoding`.
     /// The pointer type of `memory`'s addresses (P12 D16); I32 without one.
     canonical::PointerType pointer = canonical::PointerType::I32;
+    canonical::AsyncOption abi =
+        canonical::AsyncOption::Sync;                  ///< `async`: whether it crosses asynchronously.
+    std::optional<isoline::api::Function> callback {}; ///< `callback`, if given: a stackless lift.
+
+    /// The options its core signature depends on (flattenFunction()).
+    /// @return Them.
+    [[nodiscard]] canonical::AbiOptions abiOptions() const noexcept
+    {
+        return canonical::AbiOptions { .async = abi,
+                                       .callback = callback ? canonical::CallbackOption::Present
+                                                            : canonical::CallbackOption::None,
+                                       .pointer = pointer };
+    }
 };
 
 /// What one side of a canonical call is typed in and bound by: the component's arena and layouts, and

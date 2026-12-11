@@ -1252,7 +1252,7 @@ Every cap a component, its store and its calls are held to, with its default:
 - `maxCoreMatchingSteps` (10000000): steps of all core instantiations of one validation: one per import looked up and matched, and per export or inline export measured, plus one per 64 bytes of the names its lookups compare.
 - `maxNestedCalls` (80): invocations in progress at once in one ComponentStore's core store: the outermost component call and each hop back into a guest; one more traps CallStackExhausted.
 - `maxHostOwns` (1000000): owns one ComponentStore's host holds at once, each lifted to a host function or a call's caller or made by hostResource(); one more fails the call ResourceExhausted.
-- `maxThreads` (1024): live component threads of one ComponentStore, each on its own fiber; one more traps `thread.new-indirect`, and refuses a task's implicit thread before it starts.
+- `maxThreads` (1024): live component threads of one ComponentStore, parked callback tasks included, which hold no fiber; one more traps `thread.new-indirect`, and refuses a task's implicit thread before it starts.
 - `fiberHostReserveBytes` (1048576): host stack bytes each fiber reserves above its engine's guest part (D4), charged to maxFiberStackBytes while its stack is live or pooled.
 - `maxFiberStackBytes` (1073741824): host reserves of the live and pooled fiber stacks of one ComponentStore together, each charged before its stack is mapped and released when the pool returns the stack to the OS.
 <!-- component-limits:end -->

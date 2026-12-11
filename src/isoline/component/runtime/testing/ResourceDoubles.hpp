@@ -132,6 +132,16 @@ class FakeBuiltinHost final: public IBuiltinHost
     [[nodiscard]] ResourceStore& resources() noexcept override { return _resources; }
     [[nodiscard]] canonical::PendingTrap& pendingTrap() noexcept override { return _pending; }
     [[nodiscard]] Thread* currentThread() const noexcept override { return thread; }
+    [[nodiscard]] Task* currentTask() const noexcept override { return task; }
+
+    [[nodiscard]] std::expected<void, CallError> returnFromTask(
+        Task& returning,
+        BuiltinBinding const& /*binding*/,
+        std::span<isoline::api::Value const> /*flatArgs*/) override
+    {
+        returned.push_back(returning.id());
+        return {};
+    }
 
     [[nodiscard]] std::expected<void, Trap> callGuestDestructor(GuestImplementor const& implementor,
                                                                 uint32_t callerInstance,
@@ -148,6 +158,8 @@ class FakeBuiltinHost final: public IBuiltinHost
     std::function<std::expected<void, Trap>(uint64_t rep)> onDestructor {};
     std::vector<DestructorCall> destructorCalls {}; ///< Every guest destructor call, in order.
     Thread* thread = nullptr;                       ///< What currentThread() answers.
+    Task* task = nullptr;                           ///< What currentTask() answers.
+    std::vector<TaskId> returned {};                ///< The task of every returnFromTask(), in order.
 
   private:
     ResourceStore _resources;
