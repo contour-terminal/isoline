@@ -904,7 +904,7 @@ namespace
                 return Outside;
             auto const body = frameBodyOf(subject, frame, *function);
             if (!body)
-                return std::unexpected { body.error() }; // uncovered(checked by frame-bodies)
+                return std::unexpected { body.error() }; // uncovered(frame-bodies-checked-before)
             auto const spill = FrameRange { .begin = frame.spillOffset,
                                             .end = int64_t { frame.spillOffset } + frame.spillBytes };
             if (spill.begin < body->bottom || spill.end > 0
