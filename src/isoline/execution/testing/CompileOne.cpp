@@ -289,6 +289,15 @@ std::expected<std::unique_ptr<CompiledInstance>, compiler::CompileError> Compile
         std::move(module), std::move(*code), std::move(options) } };
 }
 
+std::unique_ptr<CompiledInstance> CompiledInstance::fromCode(
+    std::shared_ptr<validate::ValidatedModule const> module,
+    std::shared_ptr<CompiledModuleCode const> code,
+    InstanceOptions options)
+{
+    return std::unique_ptr<CompiledInstance> { new CompiledInstance {
+        std::move(module), std::move(code), std::move(options) } };
+}
+
 CompiledInstance::CompiledInstance(std::shared_ptr<validate::ValidatedModule const> module,
                                    std::shared_ptr<CompiledModuleCode const> code,
                                    InstanceOptions options):

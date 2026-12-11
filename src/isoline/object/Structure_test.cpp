@@ -213,6 +213,91 @@ void splitFrameAt(CompiledCode& code, std::size_t index, ReturnAddressSigning si
     return static_cast<uint32_t>(code.code.size());
 }
 
+/// The first exception site of @p code whose handler chain holds two try_tables: a call inside nested ones.
+[[nodiscard]] isoline::compiler::ExceptionSite& nestedSiteOf(CompiledCode& code)
+{
+    auto const found = std::ranges::find_if(code.exceptionSites, [&](auto const& site) {
+        return site.innermostHandler != isoline::compiler::NoHandler
+               && code.handlers[site.innermostHandler].parent != isoline::compiler::NoHandler;
+    });
+    REQUIRE(found != code.exceptionSites.end());
+    return *found;
+}
+
+/// The first handler of @p code with a parent: a try_table inside another.
+[[nodiscard]] isoline::compiler::HandlerRecord& nestedHandlerOf(CompiledCode& code)
+{
+    auto const found = std::ranges::find_if(
+        code.handlers, [](auto const& handler) { return handler.parent != isoline::compiler::NoHandler; });
+    REQUIRE(found != code.handlers.end());
+    return *found;
+}
+
+/// The first catch clause of @p code that catches by tag.
+[[nodiscard]] isoline::compiler::CatchRecord& taggedClauseOf(CompiledCode& code)
+{
+    auto const found = std::ranges::find_if(
+        code.catches, [](auto const& clause) { return isoline::binary::catchesByTag(clause.kind); });
+    REQUIRE(found != code.catches.end());
+    return *found;
+}
+
+/// The first stack map of @p code with a slot.
+[[nodiscard]] isoline::compiler::StackMapEntry& mapWithSlotsOf(CompiledCode& code)
+{
+    auto const found =
+        std::ranges::find_if(code.stackMaps, [](auto const& map) { return map.slotCount != 0; });
+    REQUIRE(found != code.stackMaps.end());
+    return *found;
+}
+
+/// The frame of @p code that holds the safepoint @p offset.
+[[nodiscard]] FrameDescription& frameHolding(CompiledCode& code, uint32_t offset)
+{
+    auto const found = std::ranges::find_if(code.frames, [&](FrameDescription const& frame) {
+        return offset > frame.functionOffset && offset < frame.functionOffset + frame.functionBytes;
+    });
+    REQUIRE(found != code.frames.end());
+    return *found;
+}
+
+/// The own frame of the function of code index @p codeIndex of @p code.
+[[nodiscard]] FrameDescription& frameOfFunction(CompiledCode& code, uint32_t codeIndex)
+{
+    REQUIRE(codeIndex < code.functionOffsets.size());
+    return code.frames[frameStartingAt(code, code.functionOffsets[codeIndex])];
+}
+
+/// The first prologue record with @p operation of the own frame of @p code's function of code index
+/// @p codeIndex.
+[[nodiscard]] isoline::compiler::UnwindRecord& recordOfFunction(CompiledCode& code,
+                                                                uint32_t codeIndex,
+                                                                UnwindOperation operation)
+{
+    auto const& frame = frameOfFunction(code, codeIndex);
+    auto records = std::span { code.unwindRecords }.subspan(frame.firstRecord, frame.recordCount);
+    auto const found = std::ranges::find(records, operation, &isoline::compiler::UnwindRecord::operation);
+    REQUIRE(found != records.end());
+    return *found;
+}
+
+/// The first exception site of @p code without a handler.
+[[nodiscard]] isoline::compiler::ExceptionSite& siteWithoutHandlerOf(CompiledCode& code)
+{
+    auto const found = std::ranges::find(code.exceptionSites,
+                                         isoline::compiler::NoHandler,
+                                         &isoline::compiler::ExceptionSite::innermostHandler);
+    REQUIRE(found != code.exceptionSites.end());
+    return *found;
+}
+
+/// Which module a defect is made in.
+enum class DefectSample : uint8_t
+{
+    Plain,      ///< DefectModule, compiled without exception handling: no exception record.
+    Exceptions, ///< ExceptionModule, compiled with it: sites, handlers, clauses, pads, maps and slots.
+};
+
 /// One defect: the target its code is compiled for, what is broken in it (or in the target it is loaded for),
 /// and the rule that refuses it, with its error.
 struct DefectRow
@@ -223,6 +308,7 @@ struct DefectRow
     void (*apply)(CompiledCode& code, TargetDescription& target) = nullptr; ///< Breaks it.
     std::string_view rule;                                                  ///< The rule that refuses it.
     PayloadError error;                                                     ///< With this error.
+    DefectSample sample = DefectSample::Plain;                              ///< The module it is made in.
 };
 
 constexpr auto X64 = Architecture::X64;
@@ -1111,63 +1197,363 @@ constexpr auto Defects = std::to_array<DefectRow>({
       },
       "target-values",
       PayloadError::ValueMismatch },
-    // exception-records: refused whole until D19's checks read them
-    { "an exception site",
-      X64,
-      SystemV,
-      [](CompiledCode& code, TargetDescription&) { code.exceptionSites.emplace_back(); },
-      "exception-records",
-      PayloadError::ExceptionRecordsUnchecked },
-    { "a handler that is its own parent",
+    // spill-ranges
+    { "a spill range on the trampoline's frame",
       X64,
       SystemV,
       [](CompiledCode& code, TargetDescription&) {
-          auto handler = isoline::compiler::HandlerRecord {};
-          handler.parent = 0;
-          code.handlers.push_back(handler);
+          code.frames[frameStartingAt(code, code.trampolineOffset)].spillBytes = 8;
       },
-      "exception-records",
-      PayloadError::ExceptionRecordsUnchecked },
-    { "a catch clause",
-      X64,
-      SystemV,
-      [](CompiledCode& code, TargetDescription&) { code.catches.emplace_back(); },
-      "exception-records",
-      PayloadError::ExceptionRecordsUnchecked },
-    { "a landing pad",
-      X64,
-      SystemV,
-      [](CompiledCode& code, TargetDescription&) { code.landingPads.push_back(code.functionOffsets[0]); },
-      "exception-records",
-      PayloadError::ExceptionRecordsUnchecked },
-    { "a stack map past its slots",
+      "spill-ranges",
+      PayloadError::SlotOutOfFrame },
+    { "a spill range past its frame",
       X64,
       SystemV,
       [](CompiledCode& code, TargetDescription&) {
-          auto map = isoline::compiler::StackMapEntry {};
-          map.slotCount = 1'000;
-          code.stackMaps.push_back(map);
+          frameHolding(code, mapWithSlotsOf(code).codeOffset).spillBytes = 1U << 30;
       },
-      "exception-records",
-      PayloadError::ExceptionRecordsUnchecked },
-    { "a stack-map slot",
+      "spill-ranges",
+      PayloadError::SlotOutOfFrame,
+      DefectSample::Exceptions },
+    { "a spill range below its frame",
+      Arm64,
+      Apple,
+      [](CompiledCode& code, TargetDescription&) {
+          frameHolding(code, mapWithSlotsOf(code).codeOffset).spillOffset =
+              std::numeric_limits<int32_t>::min();
+      },
+      "spill-ranges",
+      PayloadError::SlotOutOfFrame,
+      DefectSample::Exceptions },
+    { "a positive spill offset on x86-64: the return address, above the frame pointer",
       X64,
       SystemV,
-      [](CompiledCode& code, TargetDescription&) { code.stackMapSlots.push_back(-8); },
-      "exception-records",
-      PayloadError::ExceptionRecordsUnchecked },
-    { "a spill range's offset",
+      [](CompiledCode& code, TargetDescription&) {
+          frameHolding(code, mapWithSlotsOf(code).codeOffset).spillOffset = 8;
+      },
+      "spill-ranges",
+      PayloadError::SlotOutOfFrame,
+      DefectSample::Exceptions },
+    { "a spill range over the context slot",
       X64,
       SystemV,
-      [](CompiledCode& code, TargetDescription&) { code.frames.back().spillOffset = -16; },
-      "exception-records",
-      PayloadError::ExceptionRecordsUnchecked },
-    { "a spill range's bytes",
+      [](CompiledCode& code, TargetDescription&) {
+          frameHolding(code, mapWithSlotsOf(code).codeOffset).spillOffset = -8;
+      },
+      "spill-ranges",
+      PayloadError::SlotOutOfFrame,
+      DefectSample::Exceptions },
+    { "a spill range below a body whose allocation is gone",
       X64,
       SystemV,
-      [](CompiledCode& code, TargetDescription&) { code.frames.front().spillBytes = 8; },
-      "exception-records",
-      PayloadError::ExceptionRecordsUnchecked },
+      [](CompiledCode& code, TargetDescription&) {
+          auto const& map = mapWithSlotsOf(code);
+          auto const function =
+              static_cast<uint32_t>(std::ranges::upper_bound(code.functionOffsets, map.codeOffset)
+                                    - code.functionOffsets.begin() - 1);
+          recordOfFunction(code, function, UnwindOperation::AllocateSmall).size = 0;
+      },
+      "spill-ranges",
+      PayloadError::SlotOutOfFrame,
+      DefectSample::Exceptions },
+    // frame-bodies
+    { "an allocation past the frame its cost allows",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          recordOfFunction(code, nestedSiteOf(code).codeIndex, UnwindOperation::AllocateSmall).size =
+              1U << 31;
+      },
+      "frame-bodies",
+      PayloadError::FrameBodyInvalid,
+      DefectSample::Exceptions },
+    { "a frame pointer above where the stack pointer moved",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          recordOfFunction(code, nestedSiteOf(code).codeIndex, UnwindOperation::SetFramePointer).size = 1'000;
+      },
+      "frame-bodies",
+      PayloadError::FrameBodyInvalid,
+      DefectSample::Exceptions },
+    { "an arm64 save past the frame",
+      Arm64,
+      Apple,
+      [](CompiledCode& code, TargetDescription&) {
+          recordOfFunction(code, nestedSiteOf(code).codeIndex, UnwindOperation::SaveRegisterPair).size =
+              4'000;
+      },
+      "frame-bodies",
+      PayloadError::FrameBodyInvalid,
+      DefectSample::Exceptions },
+    { "an arm64 frame whose frame pointer is never set",
+      Arm64,
+      Apple,
+      [](CompiledCode& code, TargetDescription&) {
+          recordOfFunction(code, nestedSiteOf(code).codeIndex, UnwindOperation::SetFramePointer).operation =
+              UnwindOperation::SignReturnAddress;
+      },
+      "frame-bodies",
+      PayloadError::FrameBodyInvalid,
+      DefectSample::Exceptions },
+    // handlers
+    { "a handler its own parent",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          auto& handler = nestedHandlerOf(code);
+          handler.parent = static_cast<uint32_t>(&handler - code.handlers.data());
+      },
+      "handlers",
+      PayloadError::ParentNotBeforeIndex,
+      DefectSample::Exceptions },
+    { "a handler's clauses past the clause table",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          code.handlers.front().clausesBegin = static_cast<uint32_t>(code.catches.size());
+      },
+      "handlers",
+      PayloadError::IndexOutOfRange,
+      DefectSample::Exceptions },
+    { "a handler's label depth not past its parent's",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          auto& handler = nestedHandlerOf(code);
+          handler.labelDepth = code.handlers[handler.parent].labelDepth;
+      },
+      "handlers",
+      PayloadError::IndexOutOfRange,
+      DefectSample::Exceptions },
+    { "a root handler of label depth 0",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.handlers.front().labelDepth = 0; },
+      "handlers",
+      PayloadError::IndexOutOfRange,
+      DefectSample::Exceptions },
+    { "a clause's tag past the module's",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { taggedClauseOf(code).tag = 1; },
+      "handlers",
+      PayloadError::IndexOutOfRange,
+      DefectSample::Exceptions },
+    { "a handler in code without a context slot",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          code.handlers.push_back({ .labelDepth = 1, .parent = isoline::compiler::NoHandler });
+      },
+      "handlers",
+      PayloadError::ValueMismatch },
+    // stack-maps
+    { "stack maps out of order",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          REQUIRE(code.stackMaps.size() >= 2);
+          std::swap(code.stackMaps[0], code.stackMaps[1]);
+      },
+      "stack-maps",
+      PayloadError::NotAscending,
+      DefectSample::Exceptions },
+    { "a map's slots past the slot table",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          mapWithSlotsOf(code).firstSlot = static_cast<uint32_t>(code.stackMapSlots.size());
+      },
+      "stack-maps",
+      PayloadError::IndexOutOfRange,
+      DefectSample::Exceptions },
+    { "a slot of no map",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.stackMapSlots.push_back(code.stackMapSlots.back()); },
+      "stack-maps",
+      PayloadError::CountMismatch,
+      DefectSample::Exceptions },
+    { "a gap before a map's slots, inside the slot table",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          auto& map = mapWithSlotsOf(code);
+          code.stackMapSlots.insert(code.stackMapSlots.begin() + map.firstSlot,
+                                    code.stackMapSlots[map.firstSlot]);
+          ++map.firstSlot;
+      },
+      "stack-maps",
+      PayloadError::CountMismatch,
+      DefectSample::Exceptions },
+    { "a map's items past its function's frame cost",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.stackMaps.front().opaqueCount = 1U << 30; },
+      "stack-maps",
+      PayloadError::IndexOutOfRange,
+      DefectSample::Exceptions },
+    { "a safepoint in an adapter",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          code.stackMaps.back().codeOffset = code.adapterOffsets.back() + 1;
+      },
+      "stack-maps",
+      PayloadError::SafepointOutsideFrame,
+      DefectSample::Exceptions },
+    { "a slot below its spill range",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          auto const& map = mapWithSlotsOf(code);
+          code.stackMapSlots[map.firstSlot] = frameHolding(code, map.codeOffset).spillOffset - 8;
+      },
+      "stack-maps",
+      PayloadError::SlotOutsideSpillRange,
+      DefectSample::Exceptions },
+    // exception-sites
+    { "sites out of order",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          REQUIRE(code.exceptionSites.size() >= 2);
+          std::swap(code.exceptionSites[0], code.exceptionSites[1]);
+      },
+      "exception-sites",
+      PayloadError::NotAscending,
+      DefectSample::Exceptions },
+    { "a site outside its function",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          auto& site = nestedSiteOf(code);
+          site.codeIndex = site.codeIndex == 0 ? 1 : 0;
+      },
+      "exception-sites",
+      PayloadError::SafepointOutsideFrame,
+      DefectSample::Exceptions },
+    { "a site's function past the module's",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          code.exceptionSites.front().codeIndex = static_cast<uint32_t>(code.functionOffsets.size());
+      },
+      "exception-sites",
+      PayloadError::IndexOutOfRange,
+      DefectSample::Exceptions },
+    { "a site's handler past the handlers",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          nestedSiteOf(code).innermostHandler = static_cast<uint32_t>(code.handlers.size());
+      },
+      "exception-sites",
+      PayloadError::IndexOutOfRange,
+      DefectSample::Exceptions },
+    { "a site's stack map at another address",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          auto& site = nestedSiteOf(code);
+          site.stackMap = site.stackMap == 0 ? 1 : 0;
+      },
+      "exception-sites",
+      PayloadError::ValueMismatch,
+      DefectSample::Exceptions },
+    { "a site one landing pad short of its chain",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { --nestedSiteOf(code).landingPadCount; },
+      "exception-sites",
+      PayloadError::CountMismatch,
+      DefectSample::Exceptions },
+    { "a site's label depth past what its function's body can open",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { nestedSiteOf(code).labelDepth = 1U << 30; },
+      "exception-sites",
+      PayloadError::IndexOutOfRange,
+      DefectSample::Exceptions },
+    { "a site with handlers marked Discarded",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          nestedSiteOf(code).kind = isoline::compiler::SiteKind::Discarded;
+      },
+      "exception-sites",
+      PayloadError::ValueMismatch,
+      DefectSample::Exceptions },
+    { "a site with opaque items marked Discarded",
+      Arm64,
+      Apple,
+      [](CompiledCode& code, TargetDescription&) {
+          auto& site = siteWithoutHandlerOf(code);
+          REQUIRE(code.stackMaps[site.stackMap].opaqueCount != 0);
+          site.kind = isoline::compiler::SiteKind::Discarded;
+      },
+      "exception-sites",
+      PayloadError::ValueMismatch,
+      DefectSample::Exceptions },
+    { "a gap before a site's landing pads, inside the pad table",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { ++nestedSiteOf(code).firstLandingPad; },
+      "exception-sites",
+      PayloadError::CountMismatch,
+      DefectSample::Exceptions },
+    { "a landing pad of no site",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.landingPads.push_back(code.landingPads.back()); },
+      "exception-sites",
+      PayloadError::CountMismatch,
+      DefectSample::Exceptions },
+    { "an x86-64 landing pad one byte past its endbr64",
+      X64,
+      Windows,
+      [](CompiledCode& code, TargetDescription&) { ++code.landingPads[nestedSiteOf(code).firstLandingPad]; },
+      "exception-sites",
+      PayloadError::LandingPadEntryMismatch,
+      DefectSample::Exceptions },
+    { "an arm64 landing pad off its instruction alignment",
+      Arm64,
+      Apple,
+      [](CompiledCode& code, TargetDescription&) {
+          code.landingPads[nestedSiteOf(code).firstLandingPad] += 2;
+      },
+      "exception-sites",
+      PayloadError::LandingPadEntryMismatch,
+      DefectSample::Exceptions },
+    { "an arm64 landing pad past its bti j",
+      Arm64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          code.landingPads[nestedSiteOf(code).firstLandingPad] += 4;
+      },
+      "exception-sites",
+      PayloadError::LandingPadEntryMismatch,
+      DefectSample::Exceptions },
+    { "an arm64 landing pad past its context reload",
+      Arm64,
+      Windows,
+      [](CompiledCode& code, TargetDescription&) {
+          code.landingPads[nestedSiteOf(code).firstLandingPad] += 4;
+      },
+      "exception-sites",
+      PayloadError::LandingPadEntryMismatch,
+      DefectSample::Exceptions },
+    { "a landing pad in its function's prologue",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          auto const& site = nestedSiteOf(code);
+          code.landingPads[site.firstLandingPad] = code.functionOffsets[site.codeIndex];
+      },
+      "exception-sites",
+      PayloadError::LandingPadOutsideFunction,
+      DefectSample::Exceptions },
     // call-targets
     { "call target mid-function",
       X64,
@@ -1215,12 +1601,48 @@ struct Sample
     CompiledCode code;                                                ///< Its code.
 };
 
-/// The defect module compiled in guard-page mode for (@p architecture, @p abi).
-[[nodiscard]] Sample sampleFor(std::string_view wat, Architecture architecture, OperatingSystemAbi abi)
+/// @p wat compiled in guard-page mode for (@p architecture, @p abi), with exception handling where
+/// @p sample says.
+[[nodiscard]] Sample sampleFor(std::string_view wat,
+                               Architecture architecture,
+                               OperatingSystemAbi abi,
+                               DefectSample sample = DefectSample::Plain)
 {
     auto module = isoline::execution::testing::moduleOf(wat);
-    auto code = compiled(*module, configOf(architecture, abi, isoline::compiler::BoundsMode::GuardPages));
+    auto config = configOf(architecture, abi, isoline::compiler::BoundsMode::GuardPages);
+    if (sample == DefectSample::Exceptions)
+        config = isoline::object::testing::withExceptionHandling(config);
+    auto code = compiled(*module, config);
     return Sample { .module = std::move(module), .code = std::move(code) };
+}
+
+/// The module @p row's defect is made in, compiled for its target.
+[[nodiscard]] Sample sampleOf(DefectRow const& row)
+{
+    auto const wat =
+        row.sample == DefectSample::Exceptions ? isoline::object::testing::ExceptionModule : DefectModule;
+    return sampleFor(wat, row.architecture, row.abi, row.sample);
+}
+
+/// ExceptionModule compiled with exception handling for (@p architecture, @p abi), accepted as it is.
+[[nodiscard]] Sample exceptionSampleFor(Architecture architecture, OperatingSystemAbi abi)
+{
+    auto sample =
+        sampleFor(isoline::object::testing::ExceptionModule, architecture, abi, DefectSample::Exceptions);
+    auto const accepted = checkStructure(sample.code, *sample.module, sample.code.config.target);
+    if (!accepted)
+        FAIL("refused with " << isoline::object::toString(accepted.error()));
+    REQUIRE_FALSE(sample.code.exceptionSites.empty());
+    REQUIRE_FALSE(sample.code.stackMapSlots.empty());
+    return sample;
+}
+
+/// The error checkStructure() refuses @p sample with (REQUIRE: it refuses it).
+[[nodiscard]] PayloadError refusalOf(Sample const& sample)
+{
+    auto const result = checkStructure(sample.code, *sample.module, sample.code.config.target);
+    REQUIRE_FALSE(result.has_value());
+    return result.error();
 }
 
 /// The name of the first rule that refuses @p code under @p module and @p target; empty where none does.
@@ -1253,6 +1675,14 @@ TEST_CASE("Structure.acceptsCompilerOutput")
                 if (!result)
                     FAIL_CHECK("refused with " << isoline::object::toString(result.error()));
             }
+
+    // The exception records of a module that throws and catches, compiled with exception handling.
+    for (auto const& [architecture, abi]: isoline::object::testing::Targets)
+    {
+        INFO("exceptions for architecture " << std::to_underlying(architecture) << ", ABI "
+                                            << std::to_underlying(abi));
+        [[maybe_unused]] auto const sample = exceptionSampleFor(architecture, abi);
+    }
 
     // A step countdown in a frame slot no compile records, within its function's frame.
     auto sample = sampleFor(DefectModule, Architecture::X64, OperatingSystemAbi::SystemV);
@@ -1310,7 +1740,7 @@ TEST_CASE("Structure.rules")
 {
     auto const& row = GENERATE(from_range(Defects));
     INFO(row.defect);
-    auto sample = sampleFor(DefectModule, row.architecture, row.abi);
+    auto sample = sampleOf(row);
     auto target = sample.code.config.target;
     REQUIRE(checkStructure(sample.code, *sample.module, target).has_value());
     row.apply(sample.code, target);
@@ -1341,5 +1771,169 @@ TEST_CASE("Structure.everyRuleIsExercised")
     {
         INFO(isoline::object::toString(static_cast<PayloadError>(error)));
         CHECK(std::ranges::contains(Defects, static_cast<PayloadError>(error), &DefectRow::error));
+    }
+}
+
+// ---- the exception records (P5b D19)
+// --------------------------------------------------------------------------------------
+
+TEST_CASE("StackMapValidation.everySafepointInARange")
+{
+    // Every safepoint the compiler records, a site's and its stack map's, lies strictly inside its function's
+    // own frame, on every target; one moved out of it, into an adapter or the trampoline, is refused.
+    for (auto const& [architecture, abi]: isoline::object::testing::Targets)
+    {
+        INFO("architecture " << std::to_underlying(architecture) << ", ABI " << std::to_underlying(abi));
+        auto sample = exceptionSampleFor(architecture, abi);
+        auto& code = sample.code;
+        for (auto const& site: code.exceptionSites)
+        {
+            auto const& frame = frameOfFunction(code, site.codeIndex);
+            CHECK(site.returnOffset > frame.functionOffset);
+            CHECK(site.returnOffset < frame.functionOffset + frame.functionBytes);
+            CHECK(code.stackMaps[site.stackMap].codeOffset == site.returnOffset);
+        }
+
+        auto inAdapter = sample;
+        inAdapter.code.stackMaps.back().codeOffset = inAdapter.code.adapterOffsets.back() + 1;
+        CHECK(refusalOf(inAdapter) == PayloadError::SafepointOutsideFrame);
+
+        // A site and its map moved together into the trampoline, past every function.
+        auto inTrampoline = sample;
+        inTrampoline.code.exceptionSites.back().returnOffset = inTrampoline.code.trampolineOffset + 1;
+        inTrampoline.code.stackMaps.back().codeOffset = inTrampoline.code.trampolineOffset + 1;
+        CHECK(refusalOf(inTrampoline) == PayloadError::SafepointOutsideFrame);
+
+        // A site at its function's first byte, where no return address lies.
+        auto atEntry = sample;
+        auto& site = atEntry.code.exceptionSites.front();
+        auto const entry = atEntry.code.functionOffsets[site.codeIndex];
+        site.returnOffset = entry;
+        atEntry.code.stackMaps[site.stackMap].codeOffset = entry;
+        CHECK(refusalOf(atEntry) == PayloadError::SafepointOutsideFrame);
+    }
+}
+
+TEST_CASE("StackMapValidation.slotOutsideSpillRangeRefused")
+{
+    // A slot is one word, all of it inside its frame's spill range: one below it, one past its end and one
+    // straddling its end are refused; the range's first and last words are not.
+    for (auto const architecture: { Architecture::X64, Architecture::Arm64 })
+    {
+        INFO("architecture " << std::to_underlying(architecture));
+        auto const sample = exceptionSampleFor(architecture, OperatingSystemAbi::SystemV);
+        auto with = [&](auto const& place) {
+            auto copy = sample;
+            auto& map = mapWithSlotsOf(copy.code);
+            auto const& frame = frameHolding(copy.code, map.codeOffset);
+            REQUIRE(frame.spillBytes >= 8);
+            copy.code.stackMapSlots[map.firstSlot] =
+                place(frame.spillOffset, static_cast<int32_t>(frame.spillOffset + frame.spillBytes));
+            return copy;
+        };
+        CHECK(checkStructure(with([](int32_t begin, int32_t) { return begin; }).code,
+                             *sample.module,
+                             sample.code.config.target)
+                  .has_value());
+        CHECK(checkStructure(with([](int32_t, int32_t end) { return end - 8; }).code,
+                             *sample.module,
+                             sample.code.config.target)
+                  .has_value());
+        CHECK(refusalOf(with([](int32_t begin, int32_t) { return begin - 8; }))
+              == PayloadError::SlotOutsideSpillRange);
+        CHECK(refusalOf(with([](int32_t, int32_t end) { return end; }))
+              == PayloadError::SlotOutsideSpillRange);
+        CHECK(refusalOf(with([](int32_t, int32_t end) { return end - 4; }))
+              == PayloadError::SlotOutsideSpillRange);
+    }
+}
+
+TEST_CASE("SiteValidation.landingPadOutsideFunctionRefused")
+{
+    // A landing pad lies in the body of its site's function, where resuming finds the frame built: one in
+    // another function, one in its own prologue and one at its frame's end are refused.
+    for (auto const architecture: { Architecture::X64, Architecture::Arm64 })
+    {
+        INFO("architecture " << std::to_underlying(architecture));
+        auto const sample = exceptionSampleFor(architecture, OperatingSystemAbi::SystemV);
+        auto with = [&](auto const& place) {
+            auto copy = sample;
+            auto const& site = nestedSiteOf(copy.code);
+            REQUIRE(site.landingPadCount != 0);
+            copy.code.landingPads[site.firstLandingPad] =
+                place(copy.code, frameOfFunction(copy.code, site.codeIndex));
+            return copy;
+        };
+        CHECK(refusalOf(with([](CompiledCode const& code, FrameDescription const& frame) {
+                  // The first function's body, which the site's function is not.
+                  REQUIRE(frame.functionOffset != code.functionOffsets.front());
+                  return code.functionOffsets.front() + 1;
+              }))
+              == PayloadError::LandingPadOutsideFunction);
+        CHECK(refusalOf(with([](CompiledCode const&, FrameDescription const& frame) {
+                  REQUIRE(frame.prologueBytes != 0);
+                  return frame.functionOffset + frame.prologueBytes - 1;
+              }))
+              == PayloadError::LandingPadOutsideFunction);
+        CHECK(refusalOf(with([](CompiledCode const&, FrameDescription const& frame) {
+                  return frame.functionOffset + frame.functionBytes;
+              }))
+              == PayloadError::LandingPadOutsideFunction);
+    }
+}
+
+TEST_CASE("HandlerValidation.parentNotBeforeIndexRefused")
+{
+    // A handler's parent is an index below its own, so that every chain ends: a handler its own parent, and
+    // one whose parent comes after it, are refused.
+    auto const sample = exceptionSampleFor(Architecture::X64, OperatingSystemAbi::SystemV);
+    REQUIRE(sample.code.handlers.size() >= 2);
+
+    auto own = sample;
+    auto& nested = nestedHandlerOf(own.code);
+    nested.parent = static_cast<uint32_t>(&nested - own.code.handlers.data());
+    CHECK(refusalOf(own) == PayloadError::ParentNotBeforeIndex);
+
+    auto later = sample;
+    later.code.handlers.front().parent = static_cast<uint32_t>(later.code.handlers.size() - 1);
+    CHECK(refusalOf(later) == PayloadError::ParentNotBeforeIndex);
+}
+
+TEST_CASE("SiteValidation.indexOutOfBoundsRefused")
+{
+    // Each index the unwinder follows lies inside what it indexes, or a label depth within the labels open
+    // where it is read.
+    struct IndexRow
+    {
+        std::string_view index;            ///< The index made out of bounds.
+        void (*apply)(CompiledCode& code); ///< Makes it so.
+    };
+    auto const rows = std::to_array<IndexRow>({
+        { "clause",
+          [](CompiledCode& code) {
+              nestedHandlerOf(code).clausesBegin = static_cast<uint32_t>(code.catches.size());
+          } },
+        { "tag", [](CompiledCode& code) { taggedClauseOf(code).tag = 1; } },
+        { "labelDepth",
+          [](CompiledCode& code) {
+              auto& site = nestedSiteOf(code);
+              site.labelDepth = code.handlers[site.innermostHandler].labelDepth - 1;
+          } },
+        { "landing pad",
+          [](CompiledCode& code) {
+              nestedSiteOf(code).firstLandingPad = static_cast<uint32_t>(code.landingPads.size());
+          } },
+        { "stack map",
+          [](CompiledCode& code) {
+              nestedSiteOf(code).stackMap = static_cast<uint32_t>(code.stackMaps.size());
+          } },
+    });
+    auto const sample = exceptionSampleFor(Architecture::X64, OperatingSystemAbi::SystemV);
+    for (auto const& row: rows)
+    {
+        INFO(row.index);
+        auto defective = sample;
+        row.apply(defective.code);
+        CHECK(refusalOf(defective) == PayloadError::IndexOutOfRange);
     }
 }

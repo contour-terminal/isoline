@@ -11,10 +11,12 @@
 #include <cstring>
 #include <expected>
 #include <functional>
+#include <iterator>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
@@ -23,8 +25,10 @@
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/HostScratch.hpp>
 #include <isoline/compiler/IndirectTargets.hpp>
+#include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/Target.hpp>
@@ -57,6 +61,10 @@ namespace
 
     /// The bytes of a stack slot a FrameSlot location names: the step countdown, 64 bits.
     constexpr auto SlotBytes = int64_t { 8 };
+
+    /// The bytes of a root cell a stack-map slot names: one RefWord, which execution::CompiledRoots reads as
+    /// one 64-bit word (P5b D16).
+    constexpr auto RootCellBytes = int64_t { sizeof(uint64_t) };
 
     // ---- per-architecture rows
     // -------------------------------------------------------------------------------
@@ -155,6 +163,34 @@ namespace
                       == meta::NoMisplacedRow,
                   "ArchitectureRows must hold one row per Architecture, at the index of its enumerator");
 
+    /// The instruction every landing pad of one architecture starts with (P5b D15), per
+    /// BranchTargetEnforcement: the word at the pad, little-endian, and the alignment of its offset.
+    struct LandingPadEntryRow
+    {
+        Architecture architecture; ///< The architecture; equal to the row's index.
+        uint32_t alignment = 1;    ///< The alignment of a pad's offset: its instructions'.
+        /// The pad's first word, by the code's BranchTargetEnforcement.
+        std::array<uint32_t, std::to_underlying(compiler::LastBranchTargetEnforcement) + 1> firstWord {};
+    };
+
+    /// x86-64's `endbr64` (F3 0F 1E FA), on every row: a NOP where IBT is off.
+    constexpr auto Endbr64 = uint32_t { 0xfa1e0ff3 };
+    /// arm64's `bti j`, where the row pads its jump targets.
+    constexpr auto BtiJ = uint32_t { 0xd503249f };
+    /// arm64's `ldr x27, [x29, #16]`: the context reload from the frame's context slot, where it does not.
+    constexpr auto ReloadContext = uint32_t { 0xf9400bbb };
+
+    /// Every Architecture, at its enumerator's index.
+    constexpr auto LandingPadEntries = std::to_array<LandingPadEntryRow>({
+        { .architecture = Architecture::X64, .alignment = 1, .firstWord = { Endbr64, Endbr64 } },
+        { .architecture = Architecture::Arm64, .alignment = 4, .firstWord = { ReloadContext, BtiJ } },
+    });
+
+    static_assert(meta::firstMisplacedRow<compiler::machine::LastArchitecture>(
+                      LandingPadEntries, &LandingPadEntryRow::architecture)
+                      == meta::NoMisplacedRow,
+                  "LandingPadEntries must hold one row per Architecture, at the index of its enumerator");
+
     /// Which register file an unwind record's register lies in.
     enum class RecordRegisterFile : uint8_t
     {
@@ -163,35 +199,70 @@ namespace
         Vector,  ///< The vector registers.
     };
 
-    /// One UnwindOperation: the register file its record names registers of, and how many, from
-    /// registerNumber up (FrameDescription.hpp's descriptions).
-    struct OperationRegistersRow
+    /// Where a prologue record stores what it saves, from the stack pointer as its instruction leaves it.
+    enum class SaveSlot : uint8_t
     {
-        UnwindOperation operation; ///< The operation; equal to the row's index.
-        RecordRegisterFile file;   ///< The file of the registers its record names.
-        uint8_t registers = 0;     ///< How many it names: 0, 1, or 2 for a pair.
+        None,                   ///< It stores nothing.
+        AtStackPointer,         ///< At the stack pointer, which it just moved (a push, a pre-index stp).
+        AtStackPointerPlusSize, ///< Its size bytes above the stack pointer (a store at [sp, #size]).
     };
 
-    /// Every UnwindOperation, at its enumerator's index.
+    /// One UnwindOperation: the register file its record names registers of, and how many, from
+    /// registerNumber up (FrameDescription.hpp's descriptions); and where it stores what it saves, and how
+    /// many bytes, which the frame body checks hold inside the frame (frameBodyOf()).
+    struct OperationRegistersRow
+    {
+        UnwindOperation operation;      ///< The operation; equal to the row's index.
+        RecordRegisterFile file;        ///< The file of the registers its record names.
+        uint8_t registers = 0;          ///< How many it names: 0, 1, or 2 for a pair.
+        SaveSlot slot = SaveSlot::None; ///< Where it stores them.
+        uint8_t savedBytes = 0;         ///< The bytes it stores there.
+    };
+
+    /// Every UnwindOperation, at its enumerator's index. SaveXmm128's size is from the stack pointer at the
+    /// end of the fixed allocation, which its record follows in prologue order (x86-64 Trampoline.cpp).
     constexpr auto OperationRegisters = std::to_array<OperationRegistersRow>({
         { .operation = UnwindOperation::PushNonvolatile,
           .file = RecordRegisterFile::General,
-          .registers = 1 },
+          .registers = 1,
+          .slot = SaveSlot::AtStackPointer,
+          .savedBytes = 8 },
         { .operation = UnwindOperation::SetFramePointer,
           .file = RecordRegisterFile::General,
           .registers = 1 },
         { .operation = UnwindOperation::AllocateSmall, .file = RecordRegisterFile::None },
         { .operation = UnwindOperation::AllocateLarge, .file = RecordRegisterFile::None },
-        { .operation = UnwindOperation::SaveXmm128, .file = RecordRegisterFile::Vector, .registers = 1 },
-        { .operation = UnwindOperation::SaveFramePointerPair, .file = RecordRegisterFile::None },
+        { .operation = UnwindOperation::SaveXmm128,
+          .file = RecordRegisterFile::Vector,
+          .registers = 1,
+          .slot = SaveSlot::AtStackPointerPlusSize,
+          .savedBytes = 16 },
+        { .operation = UnwindOperation::SaveFramePointerPair,
+          .file = RecordRegisterFile::None,
+          .slot = SaveSlot::AtStackPointer,
+          .savedBytes = 16 },
         { .operation = UnwindOperation::SaveRegisterPair,
           .file = RecordRegisterFile::General,
-          .registers = 2 },
-        { .operation = UnwindOperation::SaveFloatPair, .file = RecordRegisterFile::Vector, .registers = 2 },
+          .registers = 2,
+          .slot = SaveSlot::AtStackPointerPlusSize,
+          .savedBytes = 16 },
+        { .operation = UnwindOperation::SaveFloatPair,
+          .file = RecordRegisterFile::Vector,
+          .registers = 2,
+          .slot = SaveSlot::AtStackPointerPlusSize,
+          .savedBytes = 16 },
         { .operation = UnwindOperation::AllocateStack, .file = RecordRegisterFile::None },
         { .operation = UnwindOperation::SignReturnAddress, .file = RecordRegisterFile::None },
-        { .operation = UnwindOperation::SaveRegister, .file = RecordRegisterFile::General, .registers = 1 },
-        { .operation = UnwindOperation::SaveFloat, .file = RecordRegisterFile::Vector, .registers = 1 },
+        { .operation = UnwindOperation::SaveRegister,
+          .file = RecordRegisterFile::General,
+          .registers = 1,
+          .slot = SaveSlot::AtStackPointerPlusSize,
+          .savedBytes = 8 },
+        { .operation = UnwindOperation::SaveFloat,
+          .file = RecordRegisterFile::Vector,
+          .registers = 1,
+          .slot = SaveSlot::AtStackPointerPlusSize,
+          .savedBytes = 8 },
     });
 
     static_assert(meta::firstMisplacedRow<compiler::LastUnwindOperation>(OperationRegisters,
@@ -661,21 +732,343 @@ namespace
         return {};
     }
 
-    /// No exception records: every exception section empty and every frame's spill range zero. An interim
-    /// rule until P5b's D19 checks land (Task 17), which replace it: until then nothing vouches for the
-    /// records' contents (a handler its own parent, a slot outside its frame), so the unwinder must never
-    /// read any. No compile writes any before exception handling compiles, so nothing legitimate is refused.
-    [[nodiscard]] Checked checkExceptionRecords(StructureSubject const& subject)
+    // ---- exception records (P5b D15, D16, D19)
+    // ----------------------------------------------------------------
+
+    /// Whether @p offset lies strictly inside @p frame: past its first byte (a return address follows its
+    /// call) and before its end.
+    [[nodiscard]] bool strictlyInside(FrameDescription const& frame, uint32_t offset) noexcept
+    {
+        return offset > frame.functionOffset && offset < endOf(frame);
+    }
+
+    /// The code index of the function whose own frame is @p frame; none where @p frame starts no function (an
+    /// adapter's, the trampoline's, or an entry-poll frame).
+    [[nodiscard]] std::optional<std::size_t> functionOfFrame(CompiledCode const& code,
+                                                             FrameDescription const& frame) noexcept
+    {
+        auto const found = std::ranges::lower_bound(code.functionOffsets, frame.functionOffset);
+        if (found == code.functionOffsets.end() || *found != frame.functionOffset)
+            return std::nullopt;
+        return static_cast<std::size_t>(found - code.functionOffsets.begin());
+    }
+
+    /// The own frame of the function of code index @p codeIndex (in range): the frame that starts at its
+    /// offset. Only for the rules after "frames", which found one for every function (allStartFrames()).
+    [[nodiscard]] FrameDescription const& frameOfFunction(CompiledCode const& code, uint32_t codeIndex)
+    {
+        auto const found = std::ranges::lower_bound(
+            code.frames, code.functionOffsets[codeIndex], {}, &FrameDescription::functionOffset);
+        ISOLINE_INVARIANT(found != code.frames.end()
+                          && found->functionOffset == code.functionOffsets[codeIndex]);
+        return *found;
+    }
+
+    /// The own frame of a function that holds @p offset strictly inside it; null where no function's does.
+    [[nodiscard]] FrameDescription const* functionFrameHolding(CompiledCode const& code,
+                                                               uint32_t offset) noexcept
+    {
+        auto const after =
+            std::ranges::upper_bound(code.frames, offset, {}, &FrameDescription::functionOffset);
+        if (after == code.frames.begin())
+            return nullptr;
+        auto const& frame = *std::prev(after);
+        if (!strictlyInside(frame, offset) || !functionOfFrame(code, frame))
+            return nullptr;
+        return &frame;
+    }
+
+    /// A range of a frame, in bytes from its frame pointer.
+    struct FrameRange
+    {
+        int64_t begin = 0; ///< Its first byte.
+        int64_t end = 0;   ///< Past its last byte.
+
+        /// Whether both share a byte.
+        [[nodiscard]] bool overlaps(FrameRange const& other) const noexcept
+        {
+            return begin < other.end && other.begin < end;
+        }
+    };
+
+    /// What a function's prologue records say of its frame, from its frame pointer: the body the unwinder
+    /// resumes a landing pad in, from the stack pointer it sets (frame pointer minus
+    /// compiler::frameBodyBytes()) up to the frame pointer, the frame from there to the stack pointer at its
+    /// entry, and where its saves lie.
+    struct FrameBody
+    {
+        int64_t bottom = 0;            ///< The body's stack pointer: minus frameBodyBytes().
+        int64_t top = 0;               ///< The entry's stack pointer: what the frame spans above.
+        std::vector<FrameRange> saves; ///< Every save's bytes, each inside [bottom, top).
+    };
+
+    /// The frame body of the function @p function, whose own frame is @p frame: its records replayed as
+    /// compiler::frameBodyBytes() replays them, checked where that one trusts them. Exactly one record sets
+    /// the frame pointer, at most as far above the stack pointer as it moved; the stack pointer moves no
+    /// further than the target's frame rule lets the function's frame span (its frame cost's); and every save
+    /// lies inside the frame, between the body's stack pointer and the entry's.
+    /// @return The body; or FrameBodyInvalid.
+    [[nodiscard]] std::expected<FrameBody, PayloadError> frameBodyOf(StructureSubject const& subject,
+                                                                     FrameDescription const& frame,
+                                                                     std::size_t function)
+    {
+        constexpr auto Invalid = std::unexpected { PayloadError::FrameBodyInvalid };
+        auto const& code = subject.code;
+        auto const* const backend = compiler::machine::targetRowOf(subject.target.architecture);
+        if (backend == nullptr)
+            return Invalid; // uncovered(no-backend): checkTargetValues() refused it before.
+        auto const limit = compiler::machine::maximumFrameBytes(
+            backend->frameRule, code.frameCosts[function], code.wideValues);
+        auto const records = std::span { code.unwindRecords }.subspan(frame.firstRecord, frame.recordCount);
+        // How far the stack pointer moved below the entry's after a record; never past the limit, so the sums
+        // stay far from wrapping.
+        auto const movedAfter = [](uint64_t moved, compiler::UnwindRecord const& record) noexcept {
+            switch (compiler::UnwindStackEffectTable[std::to_underlying(record.operation)].effect)
+            {
+                case compiler::StackEffect::PushesWord: return moved + 8;
+                case compiler::StackEffect::MovesBySize: return moved + record.size;
+                case compiler::StackEffect::None:
+                case compiler::StackEffect::SetsFramePointer: break;
+            }
+            return moved;
+        };
+        auto moved = uint64_t { 0 };
+        auto framePointer = std::optional<uint64_t> {}; // how far below the entry's stack pointer
+        for (auto const& record: records)
+        {
+            moved = movedAfter(moved, record);
+            if (moved > limit)
+                return Invalid;
+            if (compiler::UnwindStackEffectTable[std::to_underlying(record.operation)].effect
+                == compiler::StackEffect::SetsFramePointer)
+            {
+                if (framePointer || record.size > moved)
+                    return Invalid;
+                framePointer = moved - record.size;
+            }
+        }
+        if (!framePointer)
+            return Invalid;
+        auto body = FrameBody { .bottom = -static_cast<int64_t>(moved - *framePointer),
+                                .top = static_cast<int64_t>(*framePointer),
+                                .saves = {} };
+        moved = 0;
+        for (auto const& record: records)
+        {
+            moved = movedAfter(moved, record);
+            auto const& row = OperationRegisters[std::to_underlying(record.operation)];
+            if (row.slot == SaveSlot::None)
+                continue;
+            auto const stackPointer = static_cast<int64_t>(*framePointer) - static_cast<int64_t>(moved);
+            auto const begin =
+                stackPointer + (row.slot == SaveSlot::AtStackPointerPlusSize ? int64_t { record.size } : 0);
+            auto const save = FrameRange { .begin = begin, .end = begin + row.savedBytes };
+            if (save.begin < body.bottom || save.end > body.top)
+                return Invalid;
+            body.saves.push_back(save);
+        }
+        return body;
+    }
+
+    /// The frame bodies of the functions the unwinder resumes in or reads roots from: where the code has
+    /// exception sites, every function's own frame (a site's landing pad resumes at its body's stack
+    /// pointer), and the frame of every spill range (frameBodyOf()).
+    [[nodiscard]] Checked checkFrameBodies(StructureSubject const& subject)
     {
         auto const& code = subject.code;
-        auto const sectionsEmpty = code.exceptionSites.empty() && code.handlers.empty()
-                                   && code.catches.empty() && code.landingPads.empty()
-                                   && code.stackMaps.empty() && code.stackMapSlots.empty();
-        auto const spills = std::ranges::any_of(code.frames, [](FrameDescription const& frame) {
-            return frame.spillOffset != 0 || frame.spillBytes != 0;
-        });
-        if (!sectionsEmpty || spills)
-            return std::unexpected { PayloadError::ExceptionRecordsUnchecked };
+        for (auto const& frame: code.frames)
+        {
+            auto const function = functionOfFrame(code, frame);
+            if (!function || (code.exceptionSites.empty() && frame.spillBytes == 0))
+                continue;
+            if (auto const body = frameBodyOf(subject, frame, *function); !body)
+                return std::unexpected { body.error() };
+        }
+        return {};
+    }
+
+    /// The spill ranges: each non-empty one on a function's own frame (the compile gives no other one:
+    /// Compiler's placeSafepoints()), inside its body below the frame pointer, where the roots' cells are
+    /// spill slots (P5b D16), and over none of its saves (on x86-64 the context slot among them). An empty
+    /// range names no slot, whatever its offset.
+    [[nodiscard]] Checked checkSpillRanges(StructureSubject const& subject)
+    {
+        constexpr auto Outside = std::unexpected { PayloadError::SlotOutOfFrame };
+        auto const& code = subject.code;
+        for (auto const& frame: code.frames)
+        {
+            if (frame.spillBytes == 0)
+                continue;
+            auto const function = functionOfFrame(code, frame);
+            if (!function)
+                return Outside;
+            auto const body = frameBodyOf(subject, frame, *function);
+            if (!body)
+                return std::unexpected { body.error() }; // uncovered(checked by frame-bodies)
+            auto const spill = FrameRange { .begin = frame.spillOffset,
+                                            .end = int64_t { frame.spillOffset } + frame.spillBytes };
+            if (spill.begin < body->bottom || spill.end > 0
+                || std::ranges::any_of(body->saves,
+                                       [&](FrameRange const& save) { return save.overlaps(spill); }))
+                return Outside;
+        }
+        return {};
+    }
+
+    /// The handlers and their clauses: each handler's parent an index below its own (so that every chain
+    /// ends, walked iteratively), its clauses inside the clause table and its label depth past its parent's
+    /// (so at least 1: its own label); each clause that catches by tag naming a tag of the module; and
+    /// handlers only in code that keeps its context slot, which the unwinder matches tags through
+    /// (execution::unwind()'s contextOf()).
+    [[nodiscard]] Checked checkHandlers(StructureSubject const& subject)
+    {
+        constexpr auto OutOfRange = std::unexpected { PayloadError::IndexOutOfRange };
+        auto const& code = subject.code;
+        if (!code.handlers.empty() && code.contextReload != compiler::machine::ContextReload::AfterEveryCall)
+            return std::unexpected { PayloadError::ValueMismatch };
+        for (auto const [index, handler]: core::views::enumerate(code.handlers))
+        {
+            if (handler.parent != compiler::NoHandler && std::cmp_greater_equal(handler.parent, index))
+                return std::unexpected { PayloadError::ParentNotBeforeIndex };
+            if (uint64_t { handler.clausesBegin } + handler.clausesCount > code.catches.size())
+                return OutOfRange;
+            auto const enclosing = handler.parent == compiler::NoHandler
+                                       ? uint32_t { 0 }
+                                       : code.handlers[handler.parent].labelDepth;
+            if (handler.labelDepth <= enclosing)
+                return OutOfRange;
+        }
+        auto const& module = subject.module.module();
+        auto const tags = module.importedCount(binary::ExternKind::Tag) + module.tags.size();
+        for (auto const& clause: code.catches)
+            if (binary::catchesByTag(clause.kind) && clause.tag >= tags)
+                return OutOfRange;
+        return {};
+    }
+
+    /// The stack maps: strictly ascending by safepoint, each safepoint strictly inside its function's own
+    /// frame, each map's slots the run after the previous map's (so that every slot is checked once, and
+    /// every slot is some map's), every slot a whole word inside that frame's spill range, and its items,
+    /// slots and opaque ones, no more than its function's frame cost (the stack values its root set is
+    /// among), so that a sweep's count stays the reference's order.
+    [[nodiscard]] Checked checkStackMaps(StructureSubject const& subject)
+    {
+        auto const& code = subject.code;
+        auto const& maps = code.stackMaps;
+        if (std::ranges::adjacent_find(maps, std::greater_equal {}, &compiler::StackMapEntry::codeOffset)
+            != maps.end())
+            return std::unexpected { PayloadError::NotAscending };
+        auto nextSlot = uint64_t { 0 };
+        for (auto const& map: maps)
+        {
+            if (uint64_t { map.firstSlot } + map.slotCount > code.stackMapSlots.size())
+                return std::unexpected { PayloadError::IndexOutOfRange };
+            if (map.firstSlot != nextSlot)
+                return std::unexpected { PayloadError::CountMismatch };
+            nextSlot += map.slotCount;
+            auto const* const frame = functionFrameHolding(code, map.codeOffset);
+            if (frame == nullptr)
+                return std::unexpected { PayloadError::SafepointOutsideFrame };
+            auto const function = *functionOfFrame(code, *frame);
+            if (uint64_t { map.slotCount } + map.opaqueCount > code.frameCosts[function])
+                return std::unexpected { PayloadError::IndexOutOfRange };
+            auto const spillBegin = int64_t { frame->spillOffset };
+            auto const spillEnd = spillBegin + int64_t { frame->spillBytes };
+            for (auto const slot: std::span { code.stackMapSlots }.subspan(map.firstSlot, map.slotCount))
+                if (slot < spillBegin || int64_t { slot } + RootCellBytes > spillEnd)
+                    return std::unexpected { PayloadError::SlotOutsideSpillRange };
+        }
+        if (nextSlot != code.stackMapSlots.size())
+            return std::unexpected { PayloadError::CountMismatch };
+        return {};
+    }
+
+    /// Whether @p site holds what its kind's records may (compiler::SiteKindTable): a Discarded site, a
+    /// native frame only (P5b D7), no label, handler, landing pad, slot or opaque item.
+    [[nodiscard]] bool recordsFitKind(CompiledCode const& code, compiler::ExceptionSite const& site) noexcept
+    {
+        if (compiler::siteKindRow(site.kind).records == compiler::SiteRecords::Kept)
+            return true;
+        auto const& map = code.stackMaps[site.stackMap];
+        return site.labelDepth == 0 && site.innermostHandler == compiler::NoHandler
+               && site.landingPadCount == 0 && map.slotCount == 0 && map.opaqueCount == 0;
+    }
+
+    /// Whether the landing pad at @p pad starts with the instruction its target row begins every pad with,
+    /// on its instruction alignment, and that instruction inside @p frame (LandingPadEntries).
+    [[nodiscard]] bool startsAsALandingPad(StructureSubject const& subject,
+                                           FrameDescription const& frame,
+                                           uint32_t pad) noexcept
+    {
+        auto const& code = subject.code;
+        auto const& row = LandingPadEntries[std::to_underlying(subject.target.architecture)];
+        if (pad % row.alignment != 0 || uint64_t { pad } + WordBytes > endOf(frame))
+            return false;
+        auto const word = wordAt(code.code, pad);
+        return word && *word == row.firstWord[std::to_underlying(code.branchTargets)];
+    }
+
+    /// The exception sites: strictly ascending by return address (the unwinder binary-searches them), each
+    /// strictly inside its function's own frame; its innermost handler, stack map and landing pads in
+    /// range, its label depth within its handler's and what its function's body can open (one label per
+    /// instruction at most); its records what its kind's may hold (recordsFitKind()); its stack map at its
+    /// own return address; its landing pads the run after the previous site's, one per clause along its
+    /// handler chain, each inside the body of its function (past the prologue, before the frame's end), where
+    /// resuming finds the frame built, and each starting as its target row starts a pad; and every landing
+    /// pad some site's.
+    [[nodiscard]] Checked checkExceptionSites(StructureSubject const& subject)
+    {
+        constexpr auto OutOfRange = std::unexpected { PayloadError::IndexOutOfRange };
+        auto const& code = subject.code;
+        auto const& sites = code.exceptionSites;
+        auto const& bodies = subject.module.module().code;
+        if (std::ranges::adjacent_find(sites, std::greater_equal {}, &compiler::ExceptionSite::returnOffset)
+            != sites.end())
+            return std::unexpected { PayloadError::NotAscending };
+        // Each handler's clauses along its chain, itself included: parents first, as checkHandlers() ensured.
+        auto chainClauses = std::vector<uint64_t>(code.handlers.size(), 0);
+        for (auto const [index, handler]: core::views::enumerate(code.handlers))
+            chainClauses[static_cast<std::size_t>(index)] =
+                handler.clausesCount
+                + (handler.parent == compiler::NoHandler ? 0 : chainClauses[handler.parent]);
+        auto nextPad = uint64_t { 0 };
+        for (auto const& site: sites)
+        {
+            if (site.codeIndex >= code.functionOffsets.size() || site.codeIndex >= bodies.size())
+                return OutOfRange;
+            auto const& frame = frameOfFunction(code, site.codeIndex);
+            if (!strictlyInside(frame, site.returnOffset))
+                return std::unexpected { PayloadError::SafepointOutsideFrame };
+            if (site.labelDepth > bodies[site.codeIndex].body.size())
+                return OutOfRange;
+            auto clauses = uint64_t { 0 };
+            if (site.innermostHandler != compiler::NoHandler)
+            {
+                if (site.innermostHandler >= code.handlers.size()
+                    || code.handlers[site.innermostHandler].labelDepth > site.labelDepth)
+                    return OutOfRange;
+                clauses = chainClauses[site.innermostHandler];
+            }
+            if (site.stackMap >= code.stackMaps.size()
+                || uint64_t { site.firstLandingPad } + site.landingPadCount > code.landingPads.size())
+                return OutOfRange;
+            if (code.stackMaps[site.stackMap].codeOffset != site.returnOffset || !recordsFitKind(code, site))
+                return std::unexpected { PayloadError::ValueMismatch };
+            if (site.firstLandingPad != nextPad || site.landingPadCount != clauses)
+                return std::unexpected { PayloadError::CountMismatch };
+            nextPad += site.landingPadCount;
+            auto const bodyBegin = uint64_t { frame.functionOffset } + frame.prologueBytes;
+            for (auto const pad:
+                 std::span { code.landingPads }.subspan(site.firstLandingPad, site.landingPadCount))
+            {
+                if (pad < bodyBegin || pad >= endOf(frame))
+                    return std::unexpected { PayloadError::LandingPadOutsideFunction };
+                if (!startsAsALandingPad(subject, frame, pad))
+                    return std::unexpected { PayloadError::LandingPadEntryMismatch };
+            }
+        }
+        if (nextPad != code.landingPads.size())
+            return std::unexpected { PayloadError::CountMismatch };
         return {};
     }
 
@@ -692,7 +1085,11 @@ namespace
         { .name = "unwind-table", .check = &checkUnwindTable },
         { .name = "data-ranges", .check = &checkDataRanges },
         { .name = "target-values", .check = &checkTargetValues },
-        { .name = "exception-records", .check = &checkExceptionRecords },
+        { .name = "frame-bodies", .check = &checkFrameBodies },
+        { .name = "spill-ranges", .check = &checkSpillRanges },
+        { .name = "handlers", .check = &checkHandlers },
+        { .name = "stack-maps", .check = &checkStackMaps },
+        { .name = "exception-sites", .check = &checkExceptionSites },
     });
 } // namespace
 

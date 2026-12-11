@@ -163,6 +163,15 @@ class CompiledInstance
         InstanceOptions options = {},
         IrRewrite rewrite = {});
 
+    /// Instantiates @p code, compiled from @p module and sealed already (the code of a precompiled payload,
+    /// say, decoded and sealed by the test), through a CompiledExecutor of its mode (Require: the executor is
+    /// created, and the instance is).
+    /// @return The instance.
+    [[nodiscard]] static std::unique_ptr<CompiledInstance> fromCode(
+        std::shared_ptr<validate::ValidatedModule const> module,
+        std::shared_ptr<CompiledModuleCode const> code,
+        InstanceOptions options = {});
+
     CompiledInstance(CompiledInstance const&) = delete;
     CompiledInstance(CompiledInstance&&) = delete;
     CompiledInstance& operator=(CompiledInstance const&) = delete;

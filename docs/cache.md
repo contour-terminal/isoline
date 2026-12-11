@@ -165,7 +165,7 @@ of variable length is decoded before the MAC:
    module hash.
 
 **Versioning.** There is no migration and no forward compatibility: any change to the envelope, or to the
-payload's sections, bumps the format version (now `3`), the build identity already separates builds, and an
+payload's sections, bumps the format version (now `4`, since the exception records' loader checks: P5b D19), the build identity already separates builds, and an
 object of an unknown version is a miss.
 
 ## The payload
@@ -222,13 +222,49 @@ byte is sealed executable: function and frame ranges and their agreement, record
 against the register file, `RUNTIME_FUNCTION` entries sorted and in range with their unwind data inside the
 table, and, on a Windows target, the table ending exactly where the code does (no byte follows it). A payload that decodes but lies about itself is `StructureInvalid`.
 
-The exception sections (`ExceptionSites` to `StackMapSlots`, and a frame's spill range) are decoded and
-range-checked like the rest, but until P5b's D19 checks land (sites and maps sorted and inside their frames,
-handler parents before their children, every index in bounds, every slot inside its frame's spill range) no
-structure check vouches for their contents, so an object that carries any (a non-empty exception section, or a
-frame's non-zero spill range) is `StructureInvalid` (`ExceptionRecordsUnchecked`). Nothing legitimate is
-refused: nothing compiles exception handling yet, so every compile writes them empty. The task that turns
-exception handling on replaces the refusal with the checks.
+The exception sections (`ExceptionSites` to `StackMapSlots`, and each frame's spill range: P5b D15, D16)
+carry what the unwinder and the exception sweep read of the code when it is loaded from an object: every call
+site an exception may unwind through, by its return address, with its `SiteKind`, its function, its open
+labels, its innermost `try_table`, its landing pads and its stack map; every `try_table` (its label depth, its
+parent and its run of clauses); every clause (its kind and tag); the landing pads; the stack maps (each
+safepoint's run of root-cell slots and its opaque count); and the slots. Version 4 added a site's landing-pad
+count. The structure checks hold them to what the unwinder and the sweep read (D19), so that a MAC-valid
+object's records make them read and write nothing outside the code, its frames and the module. Records and
+code share one MAC, so a forger of records could forge code too: the checks keep a load memory-safe on what
+the records claim, as the rest of the structure checks do, and do not vouch for the instructions.
+
+- where the code has sites, each function's prologue records describe a frame body the unwinder may resume
+  a landing pad in (it sets the stack pointer from `frameBodyBytes()`): exactly one record sets the frame
+  pointer, the stack pointer moves no further than the frame rule lets the function's frame cost span, and
+  every save lies inside the frame (`FrameBodyInvalid`);
+- a non-empty spill range lies on a function's own frame, inside its body below the frame pointer, and over
+  none of its saves, the context slot among them on x86-64 (`SlotOutOfFrame`);
+- every handler's parent is an index below its own, so that every chain is acyclic and walks iteratively
+  (`ParentNotBeforeIndex`); its clauses lie inside the clause table, its label depth is past its parent's
+  (at least 1 for a root), and a clause that catches by tag names a tag of the module (`IndexOutOfRange`);
+  handlers appear only in code that keeps its context slot (`ValueMismatch`);
+- the stack maps ascend strictly; every safepoint lies inside its function's own frame
+  (`SafepointOutsideFrame`); each map's slots are the run after the previous map's (`CountMismatch`); its
+  slots and opaque items are no more than its function's frame cost (`IndexOutOfRange`); every slot is a
+  whole word inside that frame's spill range (`SlotOutsideSpillRange`);
+- the sites ascend strictly and each lies inside its function's own frame (`SafepointOutsideFrame`); its
+  function, innermost handler, stack map and landing pads are in range, its label depth is within what its
+  function's body can open, and its innermost handler's within its own (`IndexOutOfRange`); its stack map is
+  at its return address, and a site whose kind keeps no records (`Discarded`: `SiteKindTable`'s `records`
+  column) has no label, handler, landing pad, slot or opaque item (`ValueMismatch`); its landing pads are the
+  run after the previous site's, one per clause along its handler chain (`CountMismatch`), each inside the
+  body of its function past the prologue (`LandingPadOutsideFunction`), and each starting with the
+  instruction its target row begins every pad with: `endbr64` on x86-64, and on arm64, word-aligned, `bti j`
+  where the row pads and `ldr x27, [x29, #16]` where it does not (`LandingPadEntryMismatch`).
+
+The checks take O(n log n) in the records: a binary search per site and map, no chain walked per site, no pad
+or slot read twice.
+
+**Unchecked by design.** What only the instructions could tell is left unchecked, since the loader does not
+disassemble: a site row deleted for a genuine call (the unwinder's invariant then ends the process at the next
+throw through it); every site row removed (the code then reads as compiled without exception handling, its
+frames unwound without handlers and its roots not swept); and a kind flipped between `Call` and `Throw`, or to
+`Discarded` on a site with nothing to drop, which changes what is counted, not what is read.
 
 ## What a load re-checks
 
