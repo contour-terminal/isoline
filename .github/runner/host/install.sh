@@ -107,7 +107,9 @@ for kind in "${!IMAGE_FILES[@]}"; do
     podman build --pull=missing -t "localhost/isoline-runner-$kind:$version" -f "${IMAGE_FILES[$kind]}" \
       --build-arg TOOLCHAIN_URLS="$toolchainUrls" --build-arg BASE="$GCC14_CHECK_IMAGE" .)
 done
-podmanAs image prune -f
+# The layers the builds left: a running slot's image is in use and stays (podman then exits 125, measured on the laptop
+# 2026-12-11), which must not stop the install.
+podmanAs image prune -f || echo "some unused images stay: a running container still uses them" >&2
 
 # Each image's fingerprints are the ones it was built to share, or the cache is shared with nobody: the Fedora image's
 # compilers are this host's, the GCC 14 image's g++-14 is the local check image's.
@@ -155,7 +157,8 @@ install -m 0644 "$here/isoline-pace-node.service" /etc/systemd/system/isoline-pa
 # The retired CI cache, a pace-kv of the pinned release on port 6675, and its slice: the fleet is the one cache now.
 if [ -e /etc/systemd/system/isoline-ci-cache.service ]; then
   systemctl disable --now isoline-ci-cache.service
-  rm -f /etc/systemd/system/isoline-ci-cache.service /etc/systemd/system/isoline-cache.slice
+  rm -rf /etc/systemd/system/isoline-ci-cache.service /etc/systemd/system/isoline-ci-cache.service.d \
+    /etc/systemd/system/isoline-cache.slice
   rm -rf /usr/local/libexec/isoline-runner/pace /var/lib/private/isoline-ci-cache /var/lib/isoline-ci-cache
 fi
 # A cap lowered under what the slots use now would OOM-kill the jobs they run (measured: two, 2026-12-10).
