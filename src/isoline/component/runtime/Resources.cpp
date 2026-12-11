@@ -197,14 +197,40 @@ std::expected<std::reference_wrapper<ResourceHandle>, Trap> resourceHandleAt(Res
     auto entry = resources.instances()[instance].handles.get(index);
     if (!entry)
         return std::unexpected { std::move(entry.error()) };
-    // Every entry get() returns is a resource handle while FreeSlot is the only other kind. P12 adds
-    // Waitable, WaitableSet, Subtask, stream and future ends and ErrorContext: an entry of those kinds
-    // must trap WrongHandleType here, never reach this std::get.
-    static_assert(std::variant_size_v<HandleEntry> == 2, "P12: trap on the other handle kinds here");
-    auto& handle = std::get<ResourceHandle>(entry->get());
-    if (handle.type != type)
-        return std::unexpected { wrongHandleType(resources.types(), index, type, handle.type) };
-    return std::ref(handle);
+    auto* const handle = std::get_if<ResourceHandle>(&entry->get());
+    if (handle == nullptr)
+        return std::unexpected { wrongHandleKind(
+            index, ImplementorWords[resources.types()[type].index()], entry->get()) };
+    if (handle->type != type)
+        return std::unexpected { wrongHandleType(resources.types(), index, type, handle->type) };
+    return std::ref(*handle);
+}
+
+std::expected<Waitable*, Trap> waitableAt(InstanceTables& instances,
+                                          uint32_t instance,
+                                          uint32_t index,
+                                          WaitableKind kind)
+{
+    auto entry = instances[instance].handles.get(index);
+    if (!entry)
+        return std::unexpected { std::move(entry.error()) };
+    auto const* const waitable = std::get_if<WaitableEntry>(&entry->get());
+    if (waitable == nullptr || waitable->kind != kind)
+        return std::unexpected { wrongHandleKind(
+            index, WaitableKindWords[static_cast<std::size_t>(kind)], entry->get()) };
+    return waitable->waitable;
+}
+
+std::expected<WaitableSet*, Trap> waitableSetAt(InstanceTables& instances, uint32_t instance, uint32_t index)
+{
+    auto entry = instances[instance].handles.get(index);
+    if (!entry)
+        return std::unexpected { std::move(entry.error()) };
+    auto const* const set = std::get_if<WaitableSetEntry>(&entry->get());
+    if (set == nullptr)
+        return std::unexpected { wrongHandleKind(
+            index, handleKindWords(HandleEntry { WaitableSetEntry {} }), entry->get()) };
+    return set->set;
 }
 
 HandleTable& ResourceOperations::table() noexcept

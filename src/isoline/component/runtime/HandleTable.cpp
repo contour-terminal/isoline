@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <string_view>
 #include <utility>
 #include <variant>
 
@@ -16,6 +17,18 @@
 
 namespace isoline::component::runtime
 {
+
+std::string_view handleKindWords(HandleEntry const& entry) noexcept
+{
+    if (auto const* const waitable = std::get_if<WaitableEntry>(&entry))
+        return WaitableKindWords[static_cast<std::size_t>(waitable->kind)];
+    return HandleKindWords[entry.index()];
+}
+
+Trap wrongHandleKind(uint32_t index, std::string_view expected, HandleEntry const& found)
+{
+    return canonical::trapOf(canonical::TrapCode::WrongHandleType, index, expected, handleKindWords(found));
+}
 
 namespace
 {

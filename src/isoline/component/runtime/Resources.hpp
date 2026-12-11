@@ -377,6 +377,29 @@ class ResourceStore
 [[nodiscard]] std::expected<std::reference_wrapper<ResourceHandle>, Trap> resourceHandleAt(
     ResourceStore& resources, uint32_t instance, ResourceTypeIndex type, uint32_t index);
 
+/// The waitable at @p index of @p instance's table, if it is one of @p kind: what the waitable
+/// built-ins check first.
+/// @param instances The store's instance tables.
+/// @param instance The instance whose table it is (checked).
+/// @param index The guest's handle index.
+/// @param kind The kind expected.
+/// @return The waitable; or UnknownHandle, or WrongHandleType for any other entry.
+/// @throws std::bad_alloc When a trap's message cannot be stored.
+[[nodiscard]] std::expected<Waitable*, Trap> waitableAt(InstanceTables& instances,
+                                                        uint32_t instance,
+                                                        uint32_t index,
+                                                        WaitableKind kind);
+
+/// The waitable set at @p index of @p instance's table: what the waitable-set built-ins check first.
+/// @param instances The store's instance tables.
+/// @param instance The instance whose table it is (checked).
+/// @param index The guest's handle index.
+/// @return The set; or UnknownHandle, or WrongHandleType for any other entry.
+/// @throws std::bad_alloc When a trap's message cannot be stored.
+[[nodiscard]] std::expected<WaitableSet*, Trap> waitableSetAt(InstanceTables& instances,
+                                                              uint32_t instance,
+                                                              uint32_t index);
+
 /// The scope a side's borrows belong to (definitions.py's LiftLowerContext.borrow_scope): the Task of
 /// the call a callee is entered by, where borrows are lowered; the Subtask of the call a caller makes,
 /// where borrows are lifted; none where no borrow may pass (a `realloc`, a result).

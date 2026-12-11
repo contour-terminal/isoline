@@ -43,6 +43,7 @@ using isoline::component::runtime::Ownership;
 using isoline::component::runtime::ResourceBindings;
 using isoline::component::runtime::resourceDrop;
 using isoline::component::runtime::ResourceHandle;
+using isoline::component::runtime::resourceHandleAt;
 using isoline::component::runtime::resourceNew;
 using isoline::component::runtime::ResourceOperations;
 using isoline::component::runtime::resourceRep;
@@ -51,6 +52,11 @@ using isoline::component::runtime::ResourceTypeTable;
 using isoline::component::runtime::Subtask;
 using isoline::component::runtime::Task;
 using isoline::component::runtime::TaskId;
+using isoline::component::runtime::waitableAt;
+using isoline::component::runtime::WaitableEntry;
+using isoline::component::runtime::WaitableKind;
+using isoline::component::runtime::waitableSetAt;
+using isoline::component::runtime::WaitableSetEntry;
 using isoline::component::runtime::testing::CoreStore;
 using isoline::component::runtime::testing::DestructorCall;
 using isoline::component::runtime::testing::FakeBuiltinHost;
@@ -253,6 +259,50 @@ TEST_CASE("Handles.everyMisuseTraps")
         CHECK(resources.instances()[b].handles.length() == 1);
         taskScope.end();
     }
+}
+
+TEST_CASE("Handles.waitableKindsTrapWrongHandleType")
+{
+    // D8: a handle table holds waitables and waitable sets beside resources, and each lookup traps on
+    // another kind than its own, never reading the entry as its own.
+    auto host = FakeBuiltinHost {};
+    auto& resources = host.resources();
+    auto const a = resources.instances().add();
+    auto const type = createType(host, guestImplementor(a));
+    auto& table = resources.instances()[a].handles;
+    REQUIRE(valueIn(table.add(WaitableSetEntry { .set = nullptr })) == 1);
+    REQUIRE(valueIn(table.add(WaitableEntry { .kind = WaitableKind::ReadableStream, .waitable = nullptr }))
+            == 2);
+    REQUIRE(valueIn(resourceNew(host, a, type, 100)) == 3);
+
+    auto found = resourceHandleAt(resources, a, type, 1);
+    REQUIRE_FALSE(found);
+    CHECK(found.error().code == TrapCode::WrongHandleType);
+    CHECK(found.error().message().starts_with("handle index 1 used with the wrong type"));
+    CHECK(
+        found.error().message()
+        == "handle index 1 used with the wrong type, expected guest-defined resource but found waitable set");
+    CHECK(trapIn(resourceHandleAt(resources, a, type, 2)).message()
+          == "handle index 2 used with the wrong type, expected guest-defined resource but found readable "
+             "stream end");
+    CHECK(trapIn(resourceDrop(host, a, type, 2)).code == TrapCode::WrongHandleType);
+    CHECK(resourceHandleAt(resources, a, type, 3).has_value());
+
+    // The waitable lookups trap on a resource, a set, and a waitable of another kind.
+    CHECK(trapIn(waitableAt(resources.instances(), a, 3, WaitableKind::Subtask)).message()
+          == "handle index 3 used with the wrong type, expected subtask but found resource");
+    CHECK(trapIn(waitableAt(resources.instances(), a, 1, WaitableKind::Subtask)).message()
+          == "handle index 1 used with the wrong type, expected subtask but found waitable set");
+    CHECK(
+        trapIn(waitableAt(resources.instances(), a, 2, WaitableKind::WritableStream)).message()
+        == "handle index 2 used with the wrong type, expected writable stream end but found readable stream "
+           "end");
+    CHECK(trapIn(waitableSetAt(resources.instances(), a, 2)).message()
+          == "handle index 2 used with the wrong type, expected waitable set but found readable stream end");
+    CHECK(trapIn(waitableAt(resources.instances(), a, 4, WaitableKind::Subtask)).code
+          == TrapCode::UnknownHandle);
+    CHECK(valueIn(waitableAt(resources.instances(), a, 2, WaitableKind::ReadableStream)) == nullptr);
+    CHECK(valueIn(waitableSetAt(resources.instances(), a, 1)) == nullptr);
 }
 
 TEST_CASE("Handles.borrowOutlivingItsCall")
