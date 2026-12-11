@@ -2117,8 +2117,10 @@ isoline::api::EngineConfig engineConfigOf(FeatureSet const& features,
         config.codeMemory = execution::testing::sharedSystemCodeMemory();
     if (auto const rule = execution::hostFrameRule();
         rule && engine.mode == runtime::ExecutionMode::Deterministic)
-        config.nativeStackBytes =
-            execution::requiredNativeStack(*rule, runtime::StoreLimits {}, compiler::machine::WideValues::No);
+        // The wide rate (P5b Decision D5), so that the SIMD files are not refused NativeGrantBelowRequired
+        // in Deterministic mode once they compile.
+        config.nativeStackBytes = execution::requiredNativeStack(
+            *rule, runtime::StoreLimits {}, compiler::machine::WideValues::Yes);
     if (engine.guardPages)
         config.guardPages = isoline::api::GuardPageMode { .layout = layoutOf(*engine.guardPages),
                                                           .faultHandler = std::move(faultHandler) };

@@ -662,7 +662,10 @@ uint64_t compiledNativeStackBytes() noexcept
 {
     auto const rule = execution::hostFrameRule();
     Require(rule.has_value());
-    return execution::requiredNativeStack(*rule, FuzzLimits, compiler::machine::WideValues::No);
+    // The wide rate (P5b Decision D5): a module of v128 values is refused a narrower grant in Deterministic
+    // mode (admitModule()), and the generator's vector lanes reach the compiled participants once SIMD
+    // compiles.
+    return execution::requiredNativeStack(*rule, FuzzLimits, compiler::machine::WideValues::Yes);
 }
 
 std::size_t compiledThreadStackBytes() noexcept
