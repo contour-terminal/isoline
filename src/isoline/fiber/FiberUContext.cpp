@@ -28,6 +28,7 @@
 #include <isoline/fiber/FiberError.hpp>
 #include <isoline/fiber/FiberStack.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/platform/ShadowStackStatus.hpp>
 
 namespace isoline::fiber
 {
@@ -140,19 +141,36 @@ namespace
     class UContextFiberBackend final: public IFiberBackend
     {
       public:
+        /// @param processShadowStack Whether this process runs on a shadow stack
+        ///        (platform::IShadowStackStatus::enforcement()).
+        explicit UContextFiberBackend(platform::ShadowStackEnforcement processShadowStack) noexcept:
+            _processShadowStack { processShadowStack }
+        {
+        }
+
         /// @copydoc IFiberBackend::kind
         [[nodiscard]] FiberBackend kind() const noexcept override { return FiberBackend::UContext; }
 
         /// @copydoc IFiberBackend::prepare
-        /// An OS-placed stack is refused (Unsupported): the context needs its bounds; a refused getcontext is
-        /// SystemRefused.
+        /// An OS-placed stack is refused (Unsupported): the context needs its bounds. So is every stack while
+        /// the process runs on a shadow stack, and a stack that carries one (Unsupported, the row's
+        /// UnderShadowStack::Refused): the C library's contexts switch the stack but not its shadow stack,
+        /// and the process is asked as well as the stack, since an allocator need not attach one. A refused
+        /// getcontext is SystemRefused.
         [[nodiscard]] std::expected<std::unique_ptr<IFiberSwitcher>, FiberError> prepare(
             FiberStack& stack, FiberMain main, void* argument) noexcept override
         {
             if (stack.placement() != StackPlacement::Isoline)
                 return std::unexpected { FiberError::Unsupported };
+            if (_processShadowStack == platform::ShadowStackEnforcement::Enforced
+                || !runsUnderItsShadowStack(kind(), stack))
+                return std::unexpected { FiberError::Unsupported };
             return UContextSwitcher::make(stack, main, argument);
         }
+
+      private:
+        platform::ShadowStackEnforcement
+            _processShadowStack; ///< Whether this process runs on a shadow stack.
     };
 } // namespace
 
@@ -160,7 +178,7 @@ namespace detail
 {
     IFiberBackend& fiberBackendInstance(FiberBackendTag<FiberBackend::UContext> /*tag*/) noexcept
     {
-        static auto backend = UContextFiberBackend {};
+        static auto backend = UContextFiberBackend { platform::makeSystemShadowStackStatus()->enforcement() };
         return backend;
     }
 } // namespace detail

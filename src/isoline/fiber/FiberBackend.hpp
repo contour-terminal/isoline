@@ -35,8 +35,10 @@ inline constexpr auto LastFiberBackend = FiberBackend::UContext;
 /// Whether a backend runs fibers while the process runs on a shadow stack (Intel CET, the arm64 GCS).
 enum class UnderShadowStack : uint8_t
 {
-    Runs,    ///< It does: it switches the fiber's shadow stack itself, or the OS does.
-    Refused, ///< It does not: prepare() refuses a stack that carries a shadow stack, with Unsupported.
+    Runs, ///< It does: it switches the fiber's shadow stack itself, or the OS does.
+    /// It does not: its prepare() refuses, with Unsupported, every stack while the process runs on a shadow
+    /// stack and a stack that carries one; Fiber::create refuses the latter before preparing.
+    Refused,
 };
 
 /// One backend: D3's table as data.
@@ -76,12 +78,12 @@ inline constexpr auto FiberBackendTable = std::to_array<FiberBackendRow>({
       .name = "ucontext",
       .stackPlacement = StackPlacement::Isoline,
       .underShadowStack = UnderShadowStack::Refused,
-      .notes =
-          "Linux and FreeBSD on any other architecture (s390x, ...; the interpreters only): makecontext and "
-          "swapcontext, a signal-mask system call per switch; the FP environment carried across it; no "
-          "uc_link, the fiber's last switch being its own; refused while the process runs on a shadow stack, "
-          "whose switch "
-          "the C library's contexts do not keep" },
+      .notes = "Linux and FreeBSD on any other architecture (s390x, ...; the interpreters only): "
+               "makecontext and swapcontext, a signal-mask system call per switch; "
+               "the FP environment carried across it; "
+               "no uc_link, the fiber's last switch being its own; "
+               "refused while the process runs on a shadow stack, "
+               "whose switch the C library's contexts do not keep" },
 });
 
 static_assert(meta::firstMisplacedRow<LastFiberBackend>(FiberBackendTable, &FiberBackendRow::backend)
@@ -97,7 +99,9 @@ static_assert(meta::firstMisplacedRow<LastFiberBackend>(FiberBackendTable, &Fibe
 }
 
 /// Whether @p backend runs a fiber on @p stack: false where its row refuses the shadow stack @p stack
-/// carries.
+/// carries. The stack alone answers it, as Fiber::create asks before preparing; the process is asked by the
+/// refusing backend's own prepare(), since an allocator that attaches no shadow stack leaves a stack
+/// without one on a process that runs on one.
 /// @param backend The backend.
 /// @param stack The fiber's stack.
 /// @return Whether it does.
