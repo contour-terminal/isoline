@@ -42,6 +42,7 @@
 #include <isoline/compiler/arm64/DivisionOverflow.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
+#include <isoline/compiler/arm64/ShufflePatterns.hpp>
 #include <isoline/compiler/arm64/VectorSequences.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
@@ -183,8 +184,15 @@ enum class EmitterKind : uint8_t
     /// canonicalizeNanVector of the lane type its immediate names: the CanonicalizeNanSingles or
     /// CanonicalizeNanDoubles sequence.
     CanonicalizeNanVector,
+    VectorLoad,  ///< loadVector by its VectorLoad: ldur q, s or d, ld1r of its address, or ldur d and an
+                 ///< extension.
+    LaneLoad,    ///< loadLane: the vector copied, then ld1 of one lane at the address.
+    LaneStore,   ///< storeLane: st1 of one lane at the address.
+    ExtractLane, ///< extractLane: umov, smov, or mov of a float lane, by its size, extension and type.
+    ReplaceLane, ///< replaceLane: the vector copied, then ins of the scalar into its lane.
+    Shuffle,     ///< i8x16.shuffle by ShufflePatternTable's cheapest match (P5b Decision D12).
     /// v128.const: a vector modified immediate (movi, mvni, fmov) where both halves are one it writes (P5b
-    /// Decision D11), else each half synthesized in a General register and moved in (fmov d, ins d[1]).
+    /// Decision D11), else Pseudo::LoadVectorConstant from the module's pool.
     VectorConstant,
     // The control group, which starts here, branches; every kind before it computes a value.
     Jump,           ///< b (form), its arguments the edge's.

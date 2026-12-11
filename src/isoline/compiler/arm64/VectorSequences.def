@@ -160,4 +160,37 @@ ISOLINE_ARM64_VECTOR_SEQUENCE(CanonicalizeNanDoubles,
     step(FcmeqTwoDoubles, { Res, Op0, Op0 }), constant(G0, 0x7FF8'0000'0000'0000),
     step(DupGeneralTwoDoublewords, { V0, G0 }), step(BslSixteenBytes, { Res, Op0, V0 }))
 
+// Relaxed SIMD (P5b Decision D14). madd and nmadd: the text's deterministic profile unfused (a * b rounded,
+// then c added or the product subtracted from c); production fused, the accumulator c copied into the result
+// and fmla or fmls of it (fused on every target, ruled 2026-12-11 on #90).
+ISOLINE_ARM64_VECTOR_SEQUENCE(MultiplyAddSingles,
+    step(FmulFourSingles, { V0, Op0, Op1 }), step(FaddFourSingles, { Res, V0, Op2 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(NegatedMultiplyAddSingles,
+    step(FmulFourSingles, { V0, Op0, Op1 }), step(FsubFourSingles, { Res, Op2, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(MultiplyAddDoubles,
+    step(FmulTwoDoubles, { V0, Op0, Op1 }), step(FaddTwoDoubles, { Res, V0, Op2 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(NegatedMultiplyAddDoubles,
+    step(FmulTwoDoubles, { V0, Op0, Op1 }), step(FsubTwoDoubles, { Res, Op2, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(FusedMultiplyAddSingles,
+    step(OrrSixteenBytes, { Res, Op2, Op2 }), step(FmlaFourSingles, { Res, Op0, Op1 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(FusedNegatedMultiplyAddSingles,
+    step(OrrSixteenBytes, { Res, Op2, Op2 }), step(FmlsFourSingles, { Res, Op0, Op1 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(FusedMultiplyAddDoubles,
+    step(OrrSixteenBytes, { Res, Op2, Op2 }), step(FmlaTwoDoubles, { Res, Op0, Op1 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(FusedNegatedMultiplyAddDoubles,
+    step(OrrSixteenBytes, { Res, Op2, Op2 }), step(FmlsTwoDoubles, { Res, Op0, Op1 }))
+
+// The dot products at R_idot 0 (choice 2 of both, normative): each byte pair's products, signed by signed, the
+// even and odd ones apart (uzp1, uzp2), each pair's sum saturated to i16 (sqadd); _add_s then sums those pairs
+// into i32 lanes exactly (saddlp) and adds c, wrapping.
+ISOLINE_ARM64_VECTOR_SEQUENCE(DotBytes,
+    step(SmullEightHalfwords, { V0, Op0, Op1 }), step(Smull2EightHalfwords, { V1, Op0, Op1 }),
+    step(Uzp1EightHalfwords, { V2, V0, V1 }), step(Uzp2EightHalfwords, { V3, V0, V1 }),
+    step(SqaddEightHalfwords, { Res, V2, V3 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(DotBytesAdd,
+    step(SmullEightHalfwords, { V0, Op0, Op1 }), step(Smull2EightHalfwords, { V1, Op0, Op1 }),
+    step(Uzp1EightHalfwords, { V2, V0, V1 }), step(Uzp2EightHalfwords, { V3, V0, V1 }),
+    step(SqaddEightHalfwords, { V4, V2, V3 }), step(SaddlpFourWords, { V5, V4 }),
+    step(AddFourWords, { Res, V5, Op2 }))
+
 // clang-format on

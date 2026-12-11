@@ -83,8 +83,8 @@ inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
       .lowered = NoTarget.with(machine::Architecture::Arm64),
       .plan = "P5b" },
     { .feature = Feature::RelaxedSimd,
-      .support = CompilerSupport::Intermediate,
-      .lowered = NoTarget,
+      .support = CompilerSupport::Staged,
+      .lowered = NoTarget.with(machine::Architecture::Arm64),
       .plan = "P5b" },
     // P5b-a's rows, lowered by both targets (P5b Tasks 3, 4, 6 and 7), flipped together by its gate (Task 9).
     { .feature = Feature::TailCall,

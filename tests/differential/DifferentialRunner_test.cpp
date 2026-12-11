@@ -633,10 +633,13 @@ enum class Engines : uint8_t
     CompiledGuard,
 };
 
-/// The participants of @p engines in @p lane.
-[[nodiscard]] std::vector<Participant> participantsOf(Engines engines, Lane lane)
+/// The participants of @p engines in @p lane, the reference computing @p relaxed's choices.
+[[nodiscard]] std::vector<Participant> participantsOf(
+    Engines engines,
+    Lane lane,
+    numerics::RelaxedChoicePolicy const& relaxed = numerics::RelaxedChoicePolicy::deterministic())
 {
-    auto participants = std::vector<Participant> { referenceParticipant() };
+    auto participants = std::vector<Participant> { referenceParticipant(relaxed) };
     switch (engines)
     {
         case Engines::Every: return everyEngine(lane);
@@ -687,6 +690,34 @@ Verdict requireLaneAgreement(std::span<std::byte const> module,
     if (lanes.isExcluded != nullptr && lanes.isExcluded(what, lane))
         return Verdict::Agree;
     auto const floats = lane == Lane::Production ? lanes.productionFloats : ArgumentFloats::Any;
+    // Lane 2 compares compiled code against the reference at the compiled engine's relaxed choices (P5b
+    // Decision D14), and the interpreters, which compute the deterministic profile in both modes, against it
+    // at that profile: two runs where the two differ (arm64's fused madd).
+    auto const policy = compiledRelaxedPolicy();
+    if (lane == Lane::Production && hasCompiledEngine() && engines != Engines::Interpreters
+        && !(policy == numerics::RelaxedChoicePolicy::deterministic()))
+    {
+        if (engines == Engines::Every)
+        {
+            auto const interpreted =
+                DifferentialRunner {
+                    participantsOf(Engines::Interpreters, lane), lane, limits, plan, EveryRunObserved, floats
+                }
+                    .run(module, seed);
+            requireNoFinding(interpreted, what);
+        }
+        auto const compiled =
+            DifferentialRunner { participantsOf(
+                                     engines == Engines::Every ? Engines::Compiled : engines, lane, policy),
+                                 lane,
+                                 limits,
+                                 plan,
+                                 EveryRunObserved,
+                                 floats }
+                .run(module, seed);
+        requireNoFinding(compiled, what);
+        return verdictOf(compiled);
+    }
     auto const runner =
         DifferentialRunner { participantsOf(engines, lane), lane, limits, plan, EveryRunObserved, floats };
     auto const outcome = runner.run(module, seed);
@@ -954,6 +985,16 @@ TEST_CASE("Differential.specLane2HoldsWhateverTheSeed")
         for (auto const shift: std::views::iota(uint64_t { 1 }, SeedShifts + 1))
             runs.push_back(ShiftedSeed { .binary = &binary, .shift = shift });
     }
+    // Where the compiled engine's relaxed choices are not the deterministic profile's (arm64's fused madd,
+    // P5b Decision D14), it is compared against a reference at its own choices, and the interpreters against
+    // one at the profile, as requireLaneAgreement() does: two runs.
+    auto const policy = compiledRelaxedPolicy();
+    using Participants = std::vector<Participant>;
+    auto const participantSets =
+        hasCompiledEngine() && !(policy == numerics::RelaxedChoicePolicy::deterministic())
+            ? std::vector<Participants> { participantsOf(Engines::Interpreters, Lane::Production),
+                                          participantsOf(Engines::Compiled, Lane::Production, policy) }
+            : std::vector<Participants> { everyEngine(Lane::Production) };
     auto failures = std::vector<std::string> {};
     for (auto const& [binary, shift]:
          sampledPartOf(std::span<ShiftedSeed const> { runs }, thisEntrysPart(), [](ShiftedSeed const& run) {
@@ -961,17 +1002,20 @@ TEST_CASE("Differential.specLane2HoldsWhateverTheSeed")
          }))
     {
         auto const seed = seedBytes(binary->seed + shift);
-        auto const runner =
-            DifferentialRunner { everyEngine(Lane::Production), Lane::Production, FuzzLimits,
-                                 interruptionFor(seed),         EveryRunObserved, ArgumentFloats::NanFree };
-        if (auto const outcome = runner.run(binary->bytes, seed); !outcome)
-            failures.push_back(std::format("{} (shift {}): {} diverges in {}: expected {}, got {}",
-                                           binary->path.string(),
-                                           shift,
-                                           outcome.error().participant,
-                                           outcome.error().field,
-                                           outcome.error().expected,
-                                           outcome.error().actual));
+        for (auto const& participants: participantSets)
+        {
+            auto const runner =
+                DifferentialRunner { participants,          Lane::Production, FuzzLimits,
+                                     interruptionFor(seed), EveryRunObserved, ArgumentFloats::NanFree };
+            if (auto const outcome = runner.run(binary->bytes, seed); !outcome)
+                failures.push_back(std::format("{} (shift {}): {} diverges in {}: expected {}, got {}",
+                                               binary->path.string(),
+                                               shift,
+                                               outcome.error().participant,
+                                               outcome.error().field,
+                                               outcome.error().expected,
+                                               outcome.error().actual));
+        }
     }
     for (auto const& failure: failures)
         UNSCOPED_INFO(failure);
@@ -2464,10 +2508,12 @@ TEST_CASE("Differential.refusesOnlyDeferredFeaturesAsInconclusive")
     for (auto const target: { Architecture::X64, Architecture::Arm64 })
     {
         CAPTURE(static_cast<int>(target));
-        CHECK(
-            refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature, .feature = Feature::Simd },
-                      target)
-            == LoweringRefusal::DeferredFeature);
+        // SIMD and relaxed SIMD are staged on arm64 alone (P5b Tasks 25 and 26): deferred on x86-64 only.
+        for (auto const feature: { Feature::Simd, Feature::RelaxedSimd })
+            CHECK(refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature, .feature = feature },
+                            target)
+                  == (target == Architecture::Arm64 ? LoweringRefusal::Refused
+                                                    : LoweringRefusal::DeferredFeature));
         CHECK(refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature,
                                        .feature = Feature::MultiValue },
                         target)

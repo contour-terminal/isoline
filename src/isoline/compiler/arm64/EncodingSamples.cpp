@@ -70,6 +70,10 @@ namespace
         std::to_array<int32_t>({ 0, 4, -4, 32'764, -32'768, 1'048'572, -1'048'576 });
     constexpr auto ShortLabelDistances = std::span { LabelDistances }.first(5);
 
+    /// Where a label lies from an ldr q of its page offset (FixupKind::PageOffset16): 16-byte aligned, within
+    /// the page the buffer starts.
+    constexpr auto PageOffsetDistances = std::to_array<int32_t>({ 0, 16, -16, 4080 });
+
     /// The displacements a memory operand takes, by its field: in access units for a scaled one.
     constexpr auto ScaledOffsetUnits = std::to_array<int64_t>({ 0, 1, 0x555, 4095 });
     constexpr auto UnscaledOffsets = std::to_array<int64_t>({ 0, 1, -1, -8, 16, 255, -256 });
@@ -285,8 +289,10 @@ namespace
     SlotValues labelValues(Field field, std::pmr::memory_resource& memory)
     {
         auto values = SlotValues { &memory };
-        auto const distances =
-            field == Field::Immediate14 ? ShortLabelDistances : std::span { LabelDistances };
+        auto const distances = field == Field::Immediate14 ? ShortLabelDistances
+                               : field == Field::Immediate12
+                                   ? std::span<int32_t const> { PageOffsetDistances }
+                                   : std::span<int32_t const> { LabelDistances };
         for (auto const distance: distances)
             values.push_back({ .operand = LabelOperand {}, .labelDistance = distance });
         return values;
@@ -549,7 +555,19 @@ namespace
                 return std::string {
                     ConditionNames[static_cast<std::size_t>(std::get<machine::Immediate>(operand).value)]
                 };
-            case OperandRole::Label: return std::format("#{}", sample.labelDistance);
+            case OperandRole::Label: {
+                // A label behind the instruction lies |distance| bytes before it, from the buffer's start
+                // (encodeSample()): adrp names the pages between them, ldr q of a page offset the label's
+                // offset in its page (P5b Decision D11).
+                auto const site =
+                    sample.labelDistance <= 0 ? int64_t { -sample.labelDistance } : int64_t { 0 };
+                auto const target = site + sample.labelDistance;
+                if (field == Field::AddressImmediate)
+                    return std::format("#{}", (target & ~int64_t { 0xFFF }) - (site & ~int64_t { 0xFFF }));
+                if (field == Field::Immediate12)
+                    return std::format("#{}", target & int64_t { 0xFFF });
+                return std::format("#{}", sample.labelDistance);
+            }
             case OperandRole::Memory: return addressText(slot, field, std::get<MemoryOperand>(operand));
         }
         return {}; // uncovered(role-without-case)

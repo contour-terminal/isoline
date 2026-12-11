@@ -1533,6 +1533,12 @@ namespace
                 case EmitterKind::VectorSequence:
                 case EmitterKind::CanonicalizeNanVector:
                 case EmitterKind::VectorConstant:
+                case EmitterKind::VectorLoad:
+                case EmitterKind::LaneLoad:
+                case EmitterKind::LaneStore:
+                case EmitterKind::ExtractLane:
+                case EmitterKind::ReplaceLane:
+                case EmitterKind::Shuffle:
                 case EmitterKind::Switch:
                 case EmitterKind::Return:
                 case EmitterKind::Trap:
@@ -2450,6 +2456,272 @@ namespace
 
         void emitRow(SelectionRow const& row, uint32_t index);
 
+        /// The address of the vector access at @p index, of @p bytes, as a base register alone, which ld1r,
+        /// ld1 and st1 of a lane take (and every vector access, for uniformity of a guard-page address):
+        /// explicit code's clamped pointer less its bias (accessAddressOf()'s [pointer, #-bias]); a
+        /// guard-page address's sum (indexedAccess()), its operand still one that may fault, so that its
+        /// fault site is recorded.
+        [[nodiscard]] MachineOperand vectorAccessBaseOf(uint32_t index, uint8_t bytes)
+        {
+            auto const immediates = immediatesOf(index);
+            if (auto const& indexed = _indexed[std::to_underlying(operandsOf(index)[0])])
+            {
+                auto access =
+                    indexedAccess(_writer, *indexed, static_cast<uint32_t>(immediates[0]), bytes).operand;
+                if (access.index.kind != machine::RegisterKind::None)
+                {
+                    auto const base = _writer.create(RegisterClass::General);
+                    _writer.emit(
+                        Mnemonic::AddExtendedX,
+                        { _writer.def(base),
+                          machine::RegisterOperand { .name = access.base, .role = machine::OperandRole::Use },
+                          machine::RegisterOperand { .name = access.index,
+                                                     .role = machine::OperandRole::Use },
+                          immediate(UnsignedExtendWord) });
+                    access.base = _machine.name(base);
+                }
+                else if (access.displacement != 0)
+                    access.base = _machine.name(addConstant(_writer,
+                                                            VirtualRegister { access.base.number },
+                                                            static_cast<uint64_t>(access.displacement)));
+                access.index = {};
+                access.displacement = 0;
+                access.extension = machine::IndexExtension::None;
+                return access;
+            }
+            auto const address =
+                std::get<machine::MemoryOperand>(accessAddressOf(index, AccessAddress::Unscaled));
+            if (address.displacement == 0)
+                return address;
+            auto const base = _writer.create(RegisterClass::General);
+            _writer.emit(
+                Mnemonic::SubImmediateX,
+                { _writer.def(base),
+                  machine::RegisterOperand { .name = address.base, .role = machine::OperandRole::Use },
+                  immediate(-address.displacement),
+                  immediate(0) });
+            return _writer.at(base);
+        }
+
+        /// The memory operand of the vector access at @p index of @p bytes by an unscaled load (ldur q, s,
+        /// d): explicit code's [pointer, #-bias] itself; a guard-page address's base alone
+        /// (vectorAccessBaseOf()).
+        [[nodiscard]] MachineOperand vectorAccessOperandOf(uint32_t index, uint8_t bytes)
+        {
+            if (_indexed[std::to_underlying(operandsOf(index)[0])])
+                return vectorAccessBaseOf(index, bytes);
+            return accessAddressOf(index, AccessAddress::Unscaled);
+        }
+
+        /// loadVector at @p index: [memory, size, vector_load] (EmitterKind::VectorLoad).
+        void emitVectorLoad(uint32_t index)
+        {
+            using intermediate::VectorLoad;
+            auto const immediates = immediatesOf(index);
+            auto const load = static_cast<VectorLoad>(immediates[2]);
+            auto const result = resultOf(index);
+            /// The extension each extending load's eight bytes take into wider lanes.
+            auto const extension = [&]() -> std::optional<Mnemonic> {
+                switch (load)
+                {
+                    case VectorLoad::Extend8x8S: return Mnemonic::SshllEightHalfwords;
+                    case VectorLoad::Extend8x8U: return Mnemonic::UshllEightHalfwords;
+                    case VectorLoad::Extend16x4S: return Mnemonic::SshllFourWords;
+                    case VectorLoad::Extend16x4U: return Mnemonic::UshllFourWords;
+                    case VectorLoad::Extend32x2S: return Mnemonic::SshllTwoDoublewords;
+                    case VectorLoad::Extend32x2U: return Mnemonic::UshllTwoDoublewords;
+                    default: return std::nullopt;
+                }
+            }();
+            if (extension)
+            {
+                auto const half = _writer.createVector();
+                _writer.emit(Mnemonic::LdurD, { _writer.def(half), vectorAccessOperandOf(index, 8) });
+                _writer.emit(*extension, { _writer.def(result), _writer.use(half) });
+                return;
+            }
+            switch (load)
+            {
+                case VectorLoad::Plain:
+                    _writer.emit(Mnemonic::LdurQ, { _writer.def(result), vectorAccessOperandOf(index, 16) });
+                    return;
+                // A scalar load writes the register's other bits 0.
+                case VectorLoad::Zero32:
+                    _writer.emit(Mnemonic::LdurS, { _writer.def(result), vectorAccessOperandOf(index, 4) });
+                    return;
+                case VectorLoad::Zero64:
+                    _writer.emit(Mnemonic::LdurD, { _writer.def(result), vectorAccessOperandOf(index, 8) });
+                    return;
+                default: break;
+            }
+            // Every other VectorLoad is a splat: one element into every lane, ld1r of its address.
+            auto const splat = [&] {
+                switch (load)
+                {
+                    case VectorLoad::Splat8: return Mnemonic::Ld1rSixteenBytes;
+                    case VectorLoad::Splat16: return Mnemonic::Ld1rEightHalfwords;
+                    case VectorLoad::Splat32: return Mnemonic::Ld1rFourWords;
+                    default: return Mnemonic::Ld1rTwoDoublewords;
+                }
+            }();
+            _writer.emit(
+                splat,
+                { _writer.def(result), vectorAccessBaseOf(index, static_cast<uint8_t>(immediates[1])) });
+        }
+
+        /// loadLane or storeLane at @p index: [memory, size, lane] (EmitterKind::LaneLoad, LaneStore).
+        void emitLaneAccess(EmitterKind kind, uint32_t index)
+        {
+            auto const immediates = immediatesOf(index);
+            auto const size = immediates[1];
+            auto const lane = static_cast<int64_t>(immediates[2]);
+            auto const at = static_cast<std::size_t>(std::countr_zero(size));
+            Require(at < 4); // a lane of 1, 2, 4 or 8 bytes
+            auto const vector = registerOf(operandsOf(index)[1]);
+            auto const address = vectorAccessBaseOf(index, static_cast<uint8_t>(size));
+            if (kind == EmitterKind::LaneStore)
+            {
+                auto const forms = std::to_array({ Mnemonic::St1LaneByte,
+                                                   Mnemonic::St1LaneHalfword,
+                                                   Mnemonic::St1LaneWord,
+                                                   Mnemonic::St1LaneDoubleword });
+                _writer.emit(forms[at], { _writer.use(vector), immediate(lane), address });
+                return;
+            }
+            auto const forms = std::to_array({ Mnemonic::Ld1LaneByte,
+                                               Mnemonic::Ld1LaneHalfword,
+                                               Mnemonic::Ld1LaneWord,
+                                               Mnemonic::Ld1LaneDoubleword });
+            auto const result = resultOf(index);
+            _writer.emit(Mnemonic::OrrSixteenBytes,
+                         { _writer.def(result), _writer.use(vector), _writer.use(vector) });
+            _writer.emit(forms[at], { _writer.useDef(result), immediate(lane), address });
+        }
+
+        /// extractLane at @p index: [lane, size, extension, type] (EmitterKind::ExtractLane).
+        void emitExtractLane(uint32_t index)
+        {
+            auto const immediates = immediatesOf(index);
+            auto const lane = static_cast<int64_t>(immediates[0]);
+            auto const size = immediates[1];
+            auto const extension = static_cast<intermediate::Extension>(immediates[2]);
+            auto const type = static_cast<Type>(immediates[3]);
+            auto const vector = use(operandsOf(index)[0]);
+            auto const form = [&] {
+                switch (type)
+                {
+                    case Type::F32: return Mnemonic::DupScalarWord;
+                    case Type::F64: return Mnemonic::DupScalarDoubleword;
+                    case Type::I64: return Mnemonic::UmovDoubleword;
+                    default: break;
+                }
+                auto const isSigned = extension == intermediate::Extension::Sign;
+                if (size == 1)
+                    return isSigned ? Mnemonic::SmovWByte : Mnemonic::UmovByte;
+                if (size == 2)
+                    return isSigned ? Mnemonic::SmovWHalfword : Mnemonic::UmovHalfword;
+                return Mnemonic::UmovWord;
+            }();
+            _writer.emit(form, { _writer.def(resultOf(index)), vector, immediate(lane) });
+        }
+
+        /// replaceLane at @p index: [lane, size] (EmitterKind::ReplaceLane): the vector copied, then the
+        /// scalar's low size bytes into its lane, from a General register or a Float one's lane 0.
+        void emitReplaceLane(uint32_t index)
+        {
+            auto const immediates = immediatesOf(index);
+            auto const lane = static_cast<int64_t>(immediates[0]);
+            auto const size = immediates[1];
+            auto const operands = operandsOf(index);
+            auto const result = resultOf(index);
+            _writer.emit(Mnemonic::OrrSixteenBytes,
+                         { _writer.def(result), use(operands[0]), use(operands[0]) });
+            auto const at = static_cast<std::size_t>(std::countr_zero(size));
+            Require(at < 4);
+            if (_machine.registerClass(registerOf(operands[1])) == RegisterClass::Float)
+            {
+                auto const forms = std::to_array({ Mnemonic::InsElementByte,
+                                                   Mnemonic::InsElementHalfword,
+                                                   Mnemonic::InsElementWord,
+                                                   Mnemonic::InsElementDoubleword });
+                _writer.emit(forms[at],
+                             { _writer.useDef(result), immediate(lane), use(operands[1]), immediate(0) });
+                return;
+            }
+            auto const forms = std::to_array({ Mnemonic::InsGeneralByte,
+                                               Mnemonic::InsGeneralHalfword,
+                                               Mnemonic::InsGeneralWord,
+                                               Mnemonic::InsGeneralDoubleword });
+            _writer.emit(forms[at], { _writer.useDef(result), immediate(lane), use(operands[1]) });
+        }
+
+        /// i8x16.shuffle at @p index, by ShufflePatternTable's cheapest pattern (EmitterKind::Shuffle).
+        void emitShuffle(uint32_t index)
+        {
+            auto lanes = ShuffleLanes {};
+            for (auto const [position, lane]: core::views::enumerate(immediatesOf(index)))
+                lanes[static_cast<std::size_t>(position)] = static_cast<uint8_t>(lane);
+            auto const match = selectShuffle(lanes);
+            auto const& row = ShufflePatternTable[std::to_underlying(match.pattern)];
+            auto const operands = operandsOf(index);
+            auto const first = use(operands[match.first]);
+            auto const second = use(operands[match.second]);
+            auto const result = resultOf(index);
+            // The table's indices, a pool constant: of one operand's bytes, or of both.
+            auto const indices = [&](uint8_t less) {
+                auto words = std::array<uint64_t, 2> {};
+                for (auto const [position, lane]: core::views::enumerate(lanes))
+                    words[static_cast<std::size_t>(position) / 8] |=
+                        uint64_t { static_cast<uint8_t>(lane - less) }
+                        << (8 * (static_cast<std::size_t>(position) % 8));
+                auto const reg = _writer.createVector();
+                _writer.emit(Pseudo::LoadVectorConstant,
+                             { _writer.def(reg),
+                               immediate(static_cast<int64_t>(words[0])),
+                               immediate(static_cast<int64_t>(words[1])) });
+                return reg;
+            };
+            switch (row.shape)
+            {
+                case ShuffleShape::Copy:
+                    _writer.emit(row.form, { _writer.def(result), first, first });
+                    return;
+                case ShuffleShape::Dup:
+                    _writer.emit(row.form, { _writer.def(result), first, immediate(match.parameter) });
+                    return;
+                case ShuffleShape::Ext:
+                    _writer.emit(row.form,
+                                 { _writer.def(result), first, second, immediate(match.parameter) });
+                    return;
+                case ShuffleShape::Rev16:
+                case ShuffleShape::Rev32:
+                case ShuffleShape::Rev64: _writer.emit(row.form, { _writer.def(result), first }); return;
+                case ShuffleShape::Insert:
+                    _writer.emit(Mnemonic::OrrSixteenBytes, { _writer.def(result), first, first });
+                    _writer.emit(row.form,
+                                 { _writer.useDef(result),
+                                   immediate(match.parameter),
+                                   second,
+                                   immediate(match.sourceLane) });
+                    return;
+                case ShuffleShape::TableOne: {
+                    auto const table = indices(static_cast<uint8_t>(match.first * 16));
+                    _writer.emit(row.form, { _writer.def(result), first, _writer.use(table) });
+                }
+                    return;
+                case ShuffleShape::TableTwo: {
+                    // The pair v30/v31 by the row's fixed constraints: the first operand fixed to v30, the
+                    // second to v31 after the explicit operands (P5b Decision D12).
+                    auto const table = indices(0);
+                    _writer.emit(
+                        row.form,
+                        { _writer.def(result), use(operands[0]), _writer.use(table), use(operands[1]) });
+                }
+                    return;
+                default: _writer.emit(row.form, { _writer.def(result), first, second }); return;
+            }
+        }
+
         /// v128.const at @p index (EmitterKind::VectorConstant).
         void emitVectorConstant(uint32_t index)
         {
@@ -2463,17 +2735,11 @@ namespace
                              { _writer.def(result), immediate(static_cast<int64_t>(low)) });
                 return;
             }
-            // Every other constant synthesized, a half at a time (the module's pool is P5b Task 26's).
-            auto const halves =
-                std::array { _writer.create(RegisterClass::General), _writer.create(RegisterClass::General) };
-            for (auto const [half, value]: core::views::enumerate(std::array { low, high }))
-                _writer.emit(Pseudo::MoveConstant,
-                             { _writer.def(halves[static_cast<std::size_t>(half)]),
-                               immediate(static_cast<int64_t>(value)),
-                               immediate(std::to_underlying(OperandWidth::X64)) });
-            _writer.emit(Mnemonic::FmovDX, { _writer.def(result), _writer.use(halves[0]) });
-            _writer.emit(Mnemonic::InsGeneralDoubleword,
-                         { _writer.useDef(result), immediate(1), _writer.use(halves[1]) });
+            // Every other constant is the module pool's, which adrp and ldr q reach (P5b Decision D11).
+            _writer.emit(Pseudo::LoadVectorConstant,
+                         { _writer.def(result),
+                           immediate(static_cast<int64_t>(low)),
+                           immediate(static_cast<int64_t>(high)) });
         }
 
         /// The vector sequence @p sequence of the instruction at @p index: each step's form of its operands,
@@ -3236,6 +3502,12 @@ namespace
                              index);
                 return;
             case EmitterKind::VectorConstant: emitVectorConstant(index); return;
+            case EmitterKind::VectorLoad: emitVectorLoad(index); return;
+            case EmitterKind::LaneLoad:
+            case EmitterKind::LaneStore: emitLaneAccess(emitter.kind, index); return;
+            case EmitterKind::ExtractLane: emitExtractLane(index); return;
+            case EmitterKind::ReplaceLane: emitReplaceLane(index); return;
+            case EmitterKind::Shuffle: emitShuffle(index); return;
             // uncovered-begin(unlowered-refused-before-emission)
             case EmitterKind::Unlowered:
                 // Refused before emitRow(): no row of this kind emits anything.

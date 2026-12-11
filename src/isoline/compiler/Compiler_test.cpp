@@ -1083,6 +1083,13 @@ TEST_CASE("Compiler.selectionRefusesVectorsOnEveryTarget")
     auto const target = isoline::compiler::machine::createTarget(config.target);
     REQUIRE(target.has_value());
     auto const compiled = Compiler { config, **target, arena, cancellation }.compile(*module);
+    // A target that lowers both (arm64, since P5b Task 26) compiles it.
+    if (!isoline::compiler::refusesModules(isoline::Feature::Simd, config.target.architecture)
+        && !isoline::compiler::refusesModules(isoline::Feature::RelaxedSimd, config.target.architecture))
+    {
+        CHECK(compiled.has_value());
+        return;
+    }
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().feature
           == (isoline::compiler::refusesModules(isoline::Feature::Simd, config.target.architecture)

@@ -474,8 +474,10 @@ them):
 
 | Targets | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed |
 |---|---|---|---|---|---|
-| x86-64, arm64 | Production | 39'878 | 36 | 24'766 | 0 |
-| x86-64, arm64 | Deterministic | 39'878 | 36 | 24'766 | 0 |
+| x86-64 | Production | 39'878 | 36 | 24'766 | 0 |
+| x86-64 | Deterministic | 39'878 | 36 | 24'766 | 0 |
+| arm64 | Production | 64'644 | 36 | 0 | 0 |
+| arm64 | Deterministic | 64'644 | 36 | 0 | 0 |
 
 **On guard pages.** The compiled engine runs the whole suite, the derived scripts included, with its bounds
 checks left to guard pages too (spec §7, opt-in): CTest registers
@@ -491,10 +493,14 @@ the same steps; the totals are the explicit run's, command for command, with no 
 
 | Layout | Targets | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed | Derived commands |
 |---|---|---|---|---|---|---|---|
-| `parity` | x86-64, arm64 | Production | 39'878 | 36 | 24'766 | 0 | 0 |
-| `parity` | x86-64, arm64 | Deterministic | 39'878 | 36 | 24'766 | 0 | 0 |
-| `capped` | x86-64, arm64 | Production | 39'878 | 36 | 24'766 | 0 | 0 |
-| `capped` | x86-64, arm64 | Deterministic | 39'878 | 36 | 24'766 | 0 | 0 |
+| `parity` | x86-64 | Production | 39'878 | 36 | 24'766 | 0 | 0 |
+| `parity` | x86-64 | Deterministic | 39'878 | 36 | 24'766 | 0 | 0 |
+| `parity` | arm64 | Production | 64'644 | 36 | 0 | 0 | 0 |
+| `parity` | arm64 | Deterministic | 64'644 | 36 | 0 | 0 | 0 |
+| `capped` | x86-64 | Production | 39'878 | 36 | 24'766 | 0 | 0 |
+| `capped` | x86-64 | Deterministic | 39'878 | 36 | 24'766 | 0 | 0 |
+| `capped` | arm64 | Production | 64'644 | 36 | 0 | 0 | 0 |
+| `capped` | arm64 | Deterministic | 64'644 | 36 | 0 | 0 | 0 |
 
 ThreadSanitizer's run excludes the `guardpages` label (sanitizer jobs do not run guard mode); AddressSanitizer's
 runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled code

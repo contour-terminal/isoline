@@ -42,6 +42,7 @@
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/arm64/RelaxedChoices.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
@@ -651,6 +652,13 @@ LoweringRefusal refusalOf(compiler::CompileError const& error,
         return LoweringRefusal::Refused;
     return compiler::refusesModules(*error.feature, target) ? LoweringRefusal::DeferredFeature
                                                             : LoweringRefusal::Refused;
+}
+
+numerics::RelaxedChoicePolicy compiledRelaxedPolicy() noexcept
+{
+    if (HostArchitecture == compiler::machine::Architecture::Arm64)
+        return compiler::arm64::arm64RelaxedPolicy();
+    return numerics::RelaxedChoicePolicy::deterministic();
 }
 
 bool hasCompiledEngine() noexcept

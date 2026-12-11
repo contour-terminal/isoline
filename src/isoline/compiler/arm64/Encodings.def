@@ -313,6 +313,8 @@ ISOLINE_ARM64_ENCODING(Br,             0xD61F0000, (FirstSource), (ZeroX), None,
 ISOLINE_ARM64_ENCODING(Blr,            0xD63F0000, (FirstSource), (ZeroX), None, Overwritten, Canonical, None, Unfused, "blr {0}")
 ISOLINE_ARM64_ENCODING(Ret,            0xD65F0000, (fixed(FirstSource, 30)), (), None, Overwritten, Canonical, None, Unfused, "ret x30")
 ISOLINE_ARM64_ENCODING(Adr,            0x10000000, (Destination, AddressImmediate), (ZeroX, Immediate), None, Overwritten, Canonical, None, Unfused, "adr {0}, {1}")
+// adrp of a label's 4 KiB page (FixupKind::Page21, ±4 GiB): the module's constant pool (P5b Decision D11).
+ISOLINE_ARM64_ENCODING(Adrp,           0x90000000, (Destination, AddressImmediate), (ZeroX, Label), None, Overwritten, Canonical, None, Unfused, "adrp {0}, {1}")
 
 // Floating point, single (S) and double (D): arithmetic, roundings explicit in the instruction (FPCR is
 // never written), conversions, compares and moves. No row fuses a multiply and an add: Wasm rounds twice.
@@ -627,6 +629,12 @@ ISOLINE_ARM64_ENCODING(VectorModifiedImmediate, 0x0F000400, (Destination, Vector
 
 // Vector floating point, 4s and 2d: arithmetic, minimum and maximum (NaN-propagating, as Wasm's), roundings
 // explicit in the instruction, comparisons, and conversions to and from integer lanes (toward zero, saturating).
+// Fused multiply-adds of vectors (Fusion RelaxedOnly): relaxed madd and nmadd's production rows alone select
+// them, fused on every target (P5b Decision D14, ruled 2026-12-11 on #90). The accumulator is the destination.
+ISOLINE_ARM64_ENCODING(FmlaFourSingles,         0x0E20CC00, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector4S, Vector4S, Vector4S), None, Kept, Canonical, None, RelaxedOnly, "fmla {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(FmlaTwoDoubles,          0x0E60CC00, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector2D, Vector2D, Vector2D), None, Kept, Canonical, None, RelaxedOnly, "fmla {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(FmlsFourSingles,         0x0EA0CC00, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector4S, Vector4S, Vector4S), None, Kept, Canonical, None, RelaxedOnly, "fmls {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(FmlsTwoDoubles,          0x0EE0CC00, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector2D, Vector2D, Vector2D), None, Kept, Canonical, None, RelaxedOnly, "fmls {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(FaddFourSingles,         0x0E20D400, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector4S, Vector4S, Vector4S), None, Overwritten, Canonical, None, Unfused, "fadd {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(FaddTwoDoubles,          0x0E60D400, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector2D, Vector2D, Vector2D), None, Overwritten, Canonical, None, Unfused, "fadd {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(FsubFourSingles,         0x0EA0D400, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector4S, Vector4S, Vector4S), None, Overwritten, Canonical, None, Unfused, "fsub {0}, {1}, {2}")
@@ -674,6 +682,8 @@ ISOLINE_ARM64_ENCODING(FcvtnTwoSingles,         0x0E616800, (Destination, FirstS
 // index scaled by 1 or 16).
 ISOLINE_ARM64_ENCODING(StrQ,                    0x3D800000, (Transfer, Immediate12), (FloatQ, Offset16), None, Overwritten, Canonical, None, Unfused, "str {0}, {1}")
 ISOLINE_ARM64_ENCODING(LdrQ,                    0x3DC00000, (Transfer, Immediate12), (FloatQ, Offset16), None, Overwritten, Canonical, None, Unfused, "ldr {0}, {1}")
+// ldr q of a label's offset in its page, from x16, where an adrp left its page (FixupKind::PageOffset16).
+ISOLINE_ARM64_ENCODING(LdrQPageOffset,          0x3DC00000, (Destination, Immediate12, fixed(FirstSource, 16)), (FloatQ, Label), None, Overwritten, Canonical, None, Unfused, "ldr {0}, [x16, {1}]")
 ISOLINE_ARM64_ENCODING(SturQ,                   0x3C800000, (Transfer, Immediate9), (FloatQ, Offset16), None, Overwritten, Canonical, None, Unfused, "stur {0}, {1}")
 ISOLINE_ARM64_ENCODING(LdurQ,                   0x3CC00000, (Transfer, Immediate9), (FloatQ, Offset16), None, Overwritten, Canonical, None, Unfused, "ldur {0}, {1}")
 ISOLINE_ARM64_ENCODING(StrQRegister,            0x3CA00800, (Transfer, SecondSource), (FloatQ, Offset16), None, Overwritten, Aliased, None, Unfused, "str {0}, {1}")

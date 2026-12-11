@@ -469,7 +469,31 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         }
         case EmitterKind::CanonicalizeNanVector:
             return { { "FcmeqFourSingles", "FcmeqTwoDoubles" }, { "MoveConstant" }, { "BslSixteenBytes" } };
-        case EmitterKind::VectorConstant: return { { "VectorModifiedImmediate", "FmovDX" } };
+        case EmitterKind::VectorConstant: return { { "VectorModifiedImmediate", "LoadVectorConstant" } };
+        case EmitterKind::VectorLoad:
+            return { { "LdurQ",
+                       "LdurS",
+                       "LdurD",
+                       "Ld1rSixteenBytes",
+                       "Ld1rEightHalfwords",
+                       "Ld1rFourWords",
+                       "Ld1rTwoDoublewords" } };
+        case EmitterKind::LaneLoad:
+            return { { "OrrSixteenBytes" },
+                     { "Ld1LaneByte", "Ld1LaneHalfword", "Ld1LaneWord", "Ld1LaneDoubleword" } };
+        case EmitterKind::LaneStore:
+            return { { "St1LaneByte", "St1LaneHalfword", "St1LaneWord", "St1LaneDoubleword" } };
+        case EmitterKind::ExtractLane:
+            return { { "UmovByte",
+                       "UmovHalfword",
+                       "UmovWord",
+                       "UmovDoubleword",
+                       "SmovWByte",
+                       "SmovWHalfword",
+                       "DupScalarWord",
+                       "DupScalarDoubleword" } };
+        case EmitterKind::ReplaceLane: return { { "OrrSixteenBytes" } };
+        case EmitterKind::Shuffle: return {};
         case EmitterKind::Branch: return { { form }, { alternate } };
         case EmitterKind::BitTestBranch: return { { "Tbz", "Tbnz" }, { "B" } };
         case EmitterKind::ZeroTestBranch: return { { "CbzW", "CbzX", "CbnzW", "CbnzX" }, { "B" } };
@@ -635,7 +659,13 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::Throw:
         case EmitterKind::ThrowReference:
         case EmitterKind::CanonicalizeNanVector:
-        case EmitterKind::VectorConstant: return emitters::special(emitter.kind);
+        case EmitterKind::VectorConstant:
+        case EmitterKind::VectorLoad:
+        case EmitterKind::LaneLoad:
+        case EmitterKind::LaneStore:
+        case EmitterKind::ExtractLane:
+        case EmitterKind::ReplaceLane:
+        case EmitterKind::Shuffle: return emitters::special(emitter.kind);
         case EmitterKind::SwappedBinary: return emitters::swapped(emitter.form);
         case EmitterKind::VectorSequence:
             return emitters::sequence(static_cast<VectorSequence>(emitter.parameter));
@@ -882,10 +912,35 @@ std::vector<Example> vectorExamples()
                                                                 : " i32";
             gets += std::format(" (local.get {})", position);
         }
-        add(std::format("{} of parameters", info.text),
-            std::format("(module (func (param{}){} {} drop))", params, gets, info.text),
-            isoline::runtime::ExecutionMode::Production);
+        for (auto const mode:
+             { isoline::runtime::ExecutionMode::Production, isoline::runtime::ExecutionMode::Deterministic })
+            add(std::format("{} of parameters", info.text),
+                std::format("(module (func (param{}){} {} drop))", params, gets, info.text),
+                mode);
     }
+    // The vector memory accesses, the lanes and the shuffles (P5b Task 26): each of an address in local 0.
+    for (auto const access: std::to_array<std::string_view>({
+             "(drop (v128.load (local.get 0)))",
+             "(drop (v128.load8x8_s (local.get 0)))",
+             "(drop (v128.load16x4_u (local.get 0)))",
+             "(drop (v128.load32_zero (local.get 0)))",
+             "(drop (v128.load64_zero (local.get 0)))",
+             "(drop (v128.load8_splat (local.get 0)))",
+             "(drop (v128.load64_splat (local.get 0)))",
+             "(drop (v128.load16_lane 3 (local.get 0) (v128.const i64x2 0 0)))",
+             "(v128.store32_lane 1 (local.get 0) (v128.const i64x2 0 0))",
+             "(v128.store (local.get 0) (v128.const i64x2 0 0))",
+             "(drop (i32x4.extract_lane 2 (i32x4.splat (local.get 0))))",
+             "(drop (i8x16.extract_lane_s 9 (i32x4.splat (local.get 0))))",
+             "(drop (f64x2.extract_lane 1 (i32x4.splat (local.get 0))))",
+             "(drop (i16x8.replace_lane 5 (i32x4.splat (local.get 0)) (local.get 0)))",
+             "(drop (f32x4.replace_lane 3 (i32x4.splat (local.get 0)) (f32.const 1)))",
+             "(drop (i8x16.shuffle 0 17 2 19 4 21 6 23 8 25 10 27 12 29 14 31 (i32x4.splat (local.get 0)) "
+             "(i32x4.splat (i32.const 7))))",
+         }))
+        add(std::string { access },
+            std::format("(module (memory 1) (func (param i32) {}))", access),
+            isoline::runtime::ExecutionMode::Production);
     add("v128.const of a modified immediate",
         "(module (func (v128.const i32x4 0 0 0 0) drop))",
         isoline::runtime::ExecutionMode::Production);
@@ -1115,6 +1170,29 @@ TEST_CASE("Arm64Selector.tableIsComplete")
         INFO(row.name);
         CHECK(respelled(row.emitter) == row.emitter);
         CHECK(isoline::compiler::arm64::nameOf(row.row) == row.name);
+    }
+    // A fused multiply-add (Fusion RelaxedOnly: fmla, fmls) is relaxed SIMD's production madd and nmadd's
+    // alone (P5b Decision D14), never a Wasm float operation's (P6 Global Constraints).
+    for (auto const& row: table)
+    {
+        auto forms =
+            std::vector<isoline::compiler::arm64::Mnemonic> { row.emitter.form, row.emitter.alternate };
+        if (row.emitter.kind == EmitterKind::VectorSequence)
+        {
+            auto const& sequence = isoline::compiler::arm64::vectorSequenceRow(
+                static_cast<VectorSequence>(row.emitter.parameter));
+            for (auto const& step: std::span { sequence.steps.data(), sequence.count })
+                forms.push_back(step.form);
+        }
+        auto const fuses = std::ranges::any_of(forms, [](isoline::compiler::arm64::Mnemonic form) {
+            return encodingRow(form).fusion == isoline::compiler::arm64::Fusion::RelaxedOnly;
+        });
+        INFO(row.name);
+        CHECK(fuses
+              == (row.root == Operation::FusedMultiplyAddF32x4
+                  || row.root == Operation::FusedNegatedMultiplyAddF32x4
+                  || row.root == Operation::FusedMultiplyAddF64x2
+                  || row.root == Operation::FusedNegatedMultiplyAddF64x2));
     }
     SECTION("a row out of operation order")
     {

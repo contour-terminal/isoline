@@ -44,10 +44,16 @@ enum class FixupKind : uint8_t
     Branch19,
     /// arm64's tbz and tbnz: imm14 at bits 5..18, the displacement over 4 (±32 KiB).
     Branch14,
+    /// arm64's adrp: immhi:immlo at bits 5..23 and 29..30, the 4 KiB pages from the fixup site's page to the
+    /// target's (±4 GiB): how a function reaches its module's constant pool (P5b Decision D11).
+    Page21,
+    /// arm64's ldr q of a 16-byte aligned target's offset within its 4 KiB page: imm12 at bits 10..21, the
+    /// offset over 16, after the adrp of its page (D11's `ldr q, [xN, #:lo12:]`).
+    PageOffset16,
 };
 
 /// The last FixupKind enumerator.
-inline constexpr auto LastFixupKind = FixupKind::Branch14;
+inline constexpr auto LastFixupKind = FixupKind::PageOffset16;
 
 /// Whether a fixup's displacement is signed.
 enum class Signedness : uint8_t
@@ -61,6 +67,11 @@ enum class Anchor : uint8_t
 {
     FixupSite, ///< The fixup's own offset: the start of its field.
     Label,     ///< A label the fixup names (a jump table's).
+    /// The fixup site's 4 KiB page: the displacement is the target's page less the site's (adrp). Offsets
+    /// count from the buffer's start, which the code memory maps at a page's start (ICodeMemory::seal()).
+    Page,
+    /// None: the displacement is the target's offset within its 4 KiB page (the lo12 after an adrp).
+    PageOffset,
 };
 
 /// Where a fixup's field lies: within an instruction, or as data of its own between instructions.
@@ -129,7 +140,23 @@ inline constexpr auto FixupKindTable = std::to_array<FixupKindRow>({
       .partCount = 1,
       .signedness = Signedness::Signed,
       .anchor = Anchor::FixupSite },
+    { .kind = FixupKind::Page21,
+      .name = "page21",
+      .parts = { { { .bitOffset = 29, .width = 2, .sourceShift = 12 },
+                   { .bitOffset = 5, .width = 19, .sourceShift = 14 } } },
+      .partCount = 2,
+      .signedness = Signedness::Signed,
+      .anchor = Anchor::Page },
+    { .kind = FixupKind::PageOffset16,
+      .name = "page-offset16",
+      .parts = { { { .bitOffset = 10, .width = 8, .sourceShift = 4 } } },
+      .partCount = 1,
+      .signedness = Signedness::Unsigned,
+      .anchor = Anchor::PageOffset },
 });
+
+/// The 4 KiB page arm64's adrp counts in (Anchor::Page).
+inline constexpr auto PageBytes = uint64_t { 4096 };
 
 /// The parts of @p row in use.
 [[nodiscard]] constexpr std::span<FixupPart const> partsOf(FixupKindRow const& row) noexcept

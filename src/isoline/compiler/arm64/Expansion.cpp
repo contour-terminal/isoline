@@ -249,6 +249,7 @@ namespace
             case Pseudo::LoadIncomingGeneral:
             case Pseudo::LoadIncomingFloat:
             case Pseudo::LoadIncomingVector:
+            case Pseudo::LoadVectorConstant:
             case Pseudo::Poll:
             case Pseudo::PollStored:
             case Pseudo::TrapIf:

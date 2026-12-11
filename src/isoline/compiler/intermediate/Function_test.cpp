@@ -223,8 +223,9 @@ TEST_CASE("Function.operationTableIsComplete")
         CHECK((found->effect == Effect::MayTrap) == traps);
         CHECK((found->effect == Effect::Pure) == !traps);
     }
-    // 144 scalar ones, and SIMD's 198 without an immediate, staged on arm64 since P5b Task 25.
-    CHECK(numeric == 144 + 198);
+    // 144 scalar ones, SIMD's 198 without an immediate and relaxed SIMD's 20, staged on arm64 since P5b Tasks
+    // 25 and 26.
+    CHECK(numeric == 144 + 198 + 20);
 }
 
 TEST_CASE("Function.buildsBlockParameters")

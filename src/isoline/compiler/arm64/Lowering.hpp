@@ -432,6 +432,7 @@ class FunctionLowering final: public IPseudoExpander
     /// Records the return address of the Wasm call just emitted, instruction @p instruction's, where the
     /// function has safepoints (P5b Decision D16).
     void recordReturnAddress(IAssembler& assembler, uint32_t instruction) const;
+    void loadVectorConstant(IAssembler& assembler, std::span<machine::MachineOperand const> operands);
     void loadIncoming(IAssembler& assembler,
                       std::span<machine::MachineOperand const> operands,
                       Pseudo pseudo);

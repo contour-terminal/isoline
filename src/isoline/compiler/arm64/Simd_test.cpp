@@ -9,6 +9,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -29,6 +30,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/arm64/ShufflePatterns.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/SimdOperations.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -638,5 +640,274 @@ TEST_CASE("Arm64Simd.vectorsCrossEveryBoundaryWhole")
             REQUIRE(result.has_value());
             CHECK(*result == expected);
         }
+    }
+}
+
+namespace
+{
+
+/// The kernel of i8x16.shuffle: byte i of the result is byte lanes[i] of a's and b's concatenation.
+[[nodiscard]] V128 shuffleOf(isoline::compiler::arm64::ShuffleLanes const& lanes, V128 a, V128 b)
+{
+    auto const byteOf = [&](uint8_t index) {
+        auto const& vector = index < 16 ? a : b;
+        auto const at = index % 16U;
+        return static_cast<uint64_t>((vector.lanes[at / 8] >> (8 * (at % 8))) & 0xFF);
+    };
+    auto result = V128 {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { 16 }))
+        result.lanes[index / 8] |= byteOf(lanes[index]) << (8 * (index % 8));
+    return result;
+}
+
+/// i8x16.shuffle's text of @p lanes.
+[[nodiscard]] std::string shuffleText(isoline::compiler::arm64::ShuffleLanes const& lanes)
+{
+    auto text = std::string { "i8x16.shuffle" };
+    for (auto const lane: lanes)
+        text += std::format(" {}", lane);
+    return text;
+}
+
+} // namespace
+
+TEST_CASE("Arm64Simd.shufflePatternsMatchTheKernel")
+{
+    // P5b Decision D12: every row of ShufflePatternTable selected by a shuffle it is the cheapest match of,
+    // in both operand orders where it takes two, and run against the shuffle's kernel; tbl of the pair
+    // v30/v31 by a shuffle no cheaper row matches, with more vectors live than the other registers hold.
+    using isoline::compiler::arm64::ShuffleLanes;
+    using isoline::compiler::arm64::ShufflePatternTable;
+    using isoline::compiler::arm64::ShuffleShape;
+    auto shuffles = std::vector<ShuffleLanes> {};
+    for (auto const& row: ShufflePatternTable)
+    {
+        auto lanes = std::optional<ShuffleLanes> {};
+        switch (row.shape)
+        {
+            case ShuffleShape::Insert: {
+                // The first operand but for its last lane, the second's lane 0.
+                auto inserted = ShuffleLanes {};
+                for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { 16 }))
+                    inserted[index] = static_cast<uint8_t>(index);
+                for (auto const byte: std::views::iota(std::size_t { 0 }, std::size_t { row.laneBytes }))
+                    inserted[16 - row.laneBytes + byte] = static_cast<uint8_t>(16 + byte);
+                lanes = inserted;
+            }
+            break;
+            case ShuffleShape::TableOne:
+                lanes = ShuffleLanes { 3, 9, 1, 14, 0, 0, 7, 12, 5, 2, 11, 6, 15, 4, 8, 13 };
+                break;
+            case ShuffleShape::TableTwo:
+                lanes = ShuffleLanes { 3, 25, 1, 30, 16, 0, 7, 28, 5, 18, 11, 22, 31, 4, 8, 13 };
+                break;
+            default:
+                lanes = isoline::compiler::arm64::detail::lanesOf(
+                    row, 0, 1, isoline::compiler::arm64::detail::parametersOf(row) > 1 ? 1 : 0);
+                break;
+        }
+        REQUIRE(lanes.has_value());
+        INFO(std::to_underlying(row.pattern) << " " << shuffleText(*lanes));
+        auto const match = isoline::compiler::arm64::selectShuffle(*lanes);
+        CHECK(ShufflePatternTable[std::to_underlying(match.pattern)].cost <= row.cost);
+        shuffles.push_back(*lanes);
+        // The same with the operands exchanged.
+        auto swapped = *lanes;
+        for (auto& lane: swapped)
+            lane = static_cast<uint8_t>(lane ^ 16U);
+        shuffles.push_back(swapped);
+    }
+    // Every row is the one selected for some shuffle above.
+    for (auto const& row: ShufflePatternTable)
+    {
+        INFO(static_cast<int>(row.pattern));
+        CHECK(std::ranges::any_of(shuffles, [&](ShuffleLanes const& lanes) {
+            return isoline::compiler::arm64::selectShuffle(lanes).pattern == row.pattern;
+        }));
+    }
+    auto text = std::string { "(module" };
+    for (auto const& lanes: shuffles)
+        text += std::format(" (func (param v128 v128) (result v128) ({} (local.get 0) (local.get 1)))",
+                            shuffleText(lanes));
+    // tbl of two registers while 30 vectors are live, so that v30 and v31 hold others' values around it: each
+    // set first, the shuffle into local 0, then each added to it, one statement at a time.
+    auto locals = std::string {};
+    auto sets = std::string {};
+    auto sums = std::string {};
+    for (auto const index: std::views::iota(2, 32))
+    {
+        locals += " v128";
+        sets += std::format(
+            " (local.set {} (i32x4.add (local.get 0) (i32x4.splat (i32.const {}))))", index, index);
+        sums += std::format(" (local.set 0 (i32x4.add (local.get 0) (local.get {})))", index);
+    }
+    text += std::format(" (func (param v128 v128) (result v128) (local{}){} (local.set 0 ({} (local.get 0) "
+                        "(local.get 1))){} (local.get 0))",
+                        locals,
+                        sets,
+                        shuffleText(shuffles.back()),
+                        sums);
+    text += ")";
+    auto const module = moduleOf(text);
+    for (auto const mode: { ExecutionMode::Deterministic, ExecutionMode::Production })
+    {
+        auto const config = configFor(Architecture::Arm64, mode, {});
+        if (!hostRuns(Architecture::Arm64))
+        {
+            REQUIRE(isoline::execution::testing::compileModule(*module, config).has_value());
+            SKIP("the code is arm64's");
+        }
+        auto instance = CompiledInstance::create(module, config);
+        if (!instance)
+            UNSCOPED_INFO("refused: " << isoline::compiler::describe(instance.error()));
+        REQUIRE(instance.has_value());
+        auto const vectors = vectorsOfEdges();
+        for (auto const [codeIndex, lanes]: core::views::enumerate(shuffles))
+        {
+            INFO(shuffleText(lanes));
+            for (auto const a: vectors)
+            {
+                auto const b = vectorOf(~a.lanes[1], a.lanes[0] ^ 0x0123'4567'89AB'CDEF);
+                auto const result =
+                    (*instance)->call(static_cast<uint32_t>(codeIndex), std::vector<Value> { a, b });
+                REQUIRE(result.has_value());
+                CHECK(show(std::get<V128>(result->front())) == show(shuffleOf(lanes, a, b)));
+            }
+        }
+        // The live vectors' sum: Σ (a + i) over i in 2 … 31 = 30a + 495, beside the shuffle.
+        auto const a = vectorOf(0x0000'0002'0000'0001, 0x0000'0004'0000'0003);
+        auto const b = vectorOf(0x1111'1111'2222'2222, 0x3333'3333'4444'4444);
+        auto expected = shuffleOf(shuffles.back(), a, b);
+        for (auto const lane: std::views::iota(0U, 4U))
+        {
+            auto const shift = 32 * (lane % 2);
+            auto const laneOf = [&](V128 vector) {
+                return static_cast<uint32_t>(vector.lanes[lane / 2] >> shift);
+            };
+            auto const value = laneOf(expected) + (30U * laneOf(a)) + 495U;
+            expected.lanes[lane / 2] = (expected.lanes[lane / 2] & ~(uint64_t { 0xFFFF'FFFF } << shift))
+                                       | (uint64_t { value } << shift);
+        }
+        auto const result =
+            (*instance)->call(static_cast<uint32_t>(shuffles.size()), std::vector<Value> { a, b });
+        REQUIRE(result.has_value());
+        CHECK(show(std::get<V128>(result->front())) == show(expected));
+    }
+}
+
+TEST_CASE("Arm64Simd.constantPoolReachedByAdrp")
+{
+    // P5b Decision D11: a v128.const no modified immediate writes is the module pool's, after every function,
+    // which adrp reaches by page (±4 GiB). Here the first function's constant lies more than 4 MiB away, past
+    // four functions of over 1 MiB each, and the last function shares the first's constant: one entry, once.
+    auto const body = [] {
+        auto text = std::string {};
+        for ([[maybe_unused]] auto const index: std::views::iota(0, 300'000))
+            text += " (local.set 0 (i32.mul (local.get 0) (local.get 1)))";
+        return text;
+    }();
+    auto text = std::string { "(module (func (result v128) (v128.const i32x4 1 2 3 4))" };
+    for ([[maybe_unused]] auto const index: std::views::iota(0, 4))
+        text += std::format(" (func (param i32 i32) (result i32){} (local.get 0))", body);
+    text += " (func (result v128) (i32x4.add (v128.const i32x4 1 2 3 4) (v128.const i32x4 5 6 7 8))))";
+    auto const module = moduleOf(text);
+    auto const config = configFor(Architecture::Arm64, ExecutionMode::Production, {});
+    auto const code = isoline::execution::testing::compileModule(*module, config);
+    if (!code)
+        UNSCOPED_INFO("refused: " << isoline::compiler::describe(code.error()));
+    REQUIRE(code.has_value());
+    auto const& compiled = (*code)->compiled();
+    // The pool: a data range past the functions, two constants of 16 bytes, 16-byte aligned, more than 4 MiB
+    // past the first function.
+    auto const pool = std::ranges::find_if(compiled.dataRanges, [&](auto const& range) {
+        return range.size >= 32 && range.offset > compiled.functionOffsets[4];
+    });
+    REQUIRE(pool != compiled.dataRanges.end());
+    // Its padding to 16 bytes joins the run: the constants are its last 32 bytes, both of them.
+    auto const constants = uint64_t { pool->offset } + pool->size - 32;
+    CHECK(pool->size < 32 + 16);
+    CHECK(constants % 16 == 0);
+    CHECK(constants - compiled.functionOffsets[0] > uint64_t { 4 } << 20);
+    CHECK(compiled.functionOffsets[2] - compiled.functionOffsets[1] > uint64_t { 1 } << 20);
+    if (!hostRuns(Architecture::Arm64))
+        SKIP("the code is arm64's");
+    auto instance = CompiledInstance::create(module, config);
+    REQUIRE(instance.has_value());
+    CHECK((*instance)->call(0, {})
+          == std::expected<std::vector<Value>, Abrupt> {
+              std::vector<Value> { vectorOf(0x0000'0002'0000'0001, 0x0000'0004'0000'0003) } });
+    CHECK((*instance)->call(5, {})
+          == std::expected<std::vector<Value>, Abrupt> {
+              std::vector<Value> { vectorOf(0x0000'0008'0000'0006, 0x0000'000C'0000'000A) } });
+}
+
+namespace
+{
+
+/// The trap a call ended with; none for any other ending.
+[[nodiscard]] std::optional<isoline::runtime::TrapCode> trapOf(
+    std::expected<std::vector<Value>, Abrupt> const& called)
+{
+    if (called)
+        return std::nullopt;
+    auto const* trap = std::get_if<isoline::runtime::Trap>(&called.error());
+    if (trap == nullptr)
+        return std::nullopt;
+    return trap->code;
+}
+
+} // namespace
+
+TEST_CASE("Arm64Simd.vectorAccessStraddlingTheEndTraps")
+{
+    // #71's Review focus 10: a vector access is checked over every byte it touches: v128.load and v128.store
+    // at bytes − 15, load64_lane and load64_zero at bytes − 7, a splat load and a lane store past the end,
+    // all trap, and the accesses one byte lower run; a memory64 v128.load near 2^64 traps rather than wraps.
+    auto const module = moduleOf(R"((module
+  (memory 1)
+  (memory $wide i64 1)
+  (func (param i32) (result v128) (v128.load (local.get 0)))
+  (func (param i32) (v128.store (local.get 0) (v128.const i64x2 -1 -1)))
+  (func (param i32) (result v128) (v128.load64_lane 1 (local.get 0) (v128.const i64x2 0 0)))
+  (func (param i32) (result v128) (v128.load64_zero (local.get 0)))
+  (func (param i32) (result v128) (v128.load32_splat (local.get 0)))
+  (func (param i32) (v128.store16_lane 7 (local.get 0) (v128.const i64x2 -1 -1)))
+  (func (param i64) (result v128) (v128.load $wide (local.get 0)))
+  (func (param i32) (result v128) (v128.load8x8_s (local.get 0))))
+)");
+    for (auto const mode: { ExecutionMode::Deterministic, ExecutionMode::Production })
+    {
+        auto const config = configFor(Architecture::Arm64, mode, {});
+        if (!hostRuns(Architecture::Arm64))
+        {
+            REQUIRE(isoline::execution::testing::compileModule(*module, config).has_value());
+            SKIP("the code is arm64's");
+        }
+        auto instance = CompiledInstance::create(module, config);
+        REQUIRE(instance.has_value());
+        constexpr auto Bytes = uint32_t { 65'536 };
+        auto const at = [](uint32_t address) {
+            return std::vector<Value> { I32 { address } };
+        };
+        auto constexpr OutOfBounds = isoline::runtime::TrapCode::OutOfBoundsMemoryAccess;
+        for (auto const& [codeIndex, width]: std::to_array<std::pair<uint32_t, uint32_t>>(
+                 { { 0, 16 }, { 1, 16 }, { 2, 8 }, { 3, 8 }, { 4, 4 }, { 5, 2 }, { 7, 8 } }))
+        {
+            INFO("function " << codeIndex);
+            CHECK(trapOf((*instance)->call(codeIndex, at(Bytes - width + 1))) == OutOfBounds);
+            CHECK(trapOf((*instance)->call(codeIndex, at(Bytes - 1))) == OutOfBounds);
+            CHECK(trapOf((*instance)->call(codeIndex, at(0xFFFF'FFFF))) == OutOfBounds);
+            CHECK((*instance)->call(codeIndex, at(Bytes - width)).has_value());
+        }
+        // The straddling store wrote nothing: the last 16 bytes are still 0 before the store that fits.
+        auto const loaded = (*instance)->call(0, at(Bytes - 32));
+        REQUIRE(loaded.has_value());
+        CHECK(std::get<V128>(loaded->front()) == V128 {});
+        for (auto const address: { ~uint64_t { 0 } - 7, ~uint64_t { 0 }, uint64_t { Bytes } - 15 })
+        {
+            INFO("memory64 at " << address);
+            CHECK(trapOf((*instance)->call(6, std::vector<Value> { I64 { address } })) == OutOfBounds);
+        }
+        CHECK((*instance)->call(6, std::vector<Value> { I64 { uint64_t { Bytes } - 16 } }).has_value());
     }
 }

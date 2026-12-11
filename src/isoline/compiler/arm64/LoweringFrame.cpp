@@ -1603,6 +1603,17 @@ void FunctionLowering::tailCall(IAssembler& assembler, uint32_t instruction, Pse
     describeBuiltFrame(assembler);
 }
 
+void FunctionLowering::loadVectorConstant(IAssembler& assembler, std::span<MachineOperand const> operands)
+{
+    // The constant's page in x16, then its 16 bytes at their offset in it: ±4 GiB from anywhere in the
+    // module, with no island (P5b Decision D11). The pool is the module's, emitted after its functions.
+    Require(_labels->vectorConstants != nullptr);
+    auto const target = localOf(_labels->vectorConstants->labelOf(
+        static_cast<uint64_t>(immediateOf(operands[1])), static_cast<uint64_t>(immediateOf(operands[2]))));
+    assembler.branchTo(Mnemonic::Adrp, std::to_array({ reg(FirstScratch), label() }), target);
+    assembler.branchTo(Mnemonic::LdrQPageOffset, std::to_array({ operands[0], label() }), target);
+}
+
 void FunctionLowering::loadIncoming(IAssembler& assembler,
                                     std::span<MachineOperand const> operands,
                                     Pseudo pseudo)
@@ -1640,6 +1651,7 @@ void FunctionLowering::expand(IAssembler& assembler,
         case Pseudo::LoadIncomingGeneral:
         case Pseudo::LoadIncomingFloat:
         case Pseudo::LoadIncomingVector: loadIncoming(assembler, operands, pseudo); return;
+        case Pseudo::LoadVectorConstant: loadVectorConstant(assembler, operands); return;
         case Pseudo::Poll:
             poll(assembler,
                  instruction,

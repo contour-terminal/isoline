@@ -218,6 +218,8 @@ ISOLINE_ENUM_TABLE(compiler::arm64::IndexExtensionTable, compiler::machine::Inde
 ISOLINE_ENUM_TABLE(compiler::arm64::OperandWidthTable, compiler::arm64::OperandWidth::X64, compiler::arm64::OperandWidthRow::width)
 ISOLINE_ENUM_TABLE(compiler::arm64::ConstantSynthesisTable, compiler::arm64::SynthesisRule::LogicalThenMovk, compiler::arm64::SynthesisRow::rule)
 ISOLINE_ENUM_TABLE(compiler::arm64::VectorImmediateFormTable, compiler::arm64::LastVectorImmediateForm, compiler::arm64::VectorImmediateFormRow::form)
+ISOLINE_ENUM_TABLE(compiler::arm64::ShufflePatternTable, compiler::arm64::LastShufflePattern, compiler::arm64::ShufflePatternRow::pattern)
+ISOLINE_KEYED_TABLE(compiler::arm64::Arm64RelaxedChoiceTable, "one row per relaxed SIMD operator, keyed by its Opcode in opcode order from numerics::FirstRelaxedOpcode, a subset of Opcode")
 ISOLINE_ENUM_TABLE(compiler::arm64::VectorSequenceTable, compiler::arm64::LastVectorSequence, compiler::arm64::VectorSequenceRow::sequence)
 ISOLINE_KEYED_TABLE(compiler::arm64::ArithmeticImmediateTable, "the arithmetic immediate forms in the order they are tried; a sign repeats, unshifted before shifted")
 ISOLINE_PREFIX_TABLE(compiler::arm64::GeneralRegisterTable, compiler::arm64::GeneralRegister::StackPointer, "the register file: Zero names 31 in a slot that takes the zero register, and has no row")

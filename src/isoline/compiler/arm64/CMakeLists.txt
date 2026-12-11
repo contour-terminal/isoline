@@ -39,7 +39,10 @@ target_sources(isoline_core
             Lowering.hpp
             Registers.hpp
             Selection.def
+            RelaxedChoices.hpp
             Selector.hpp
+            ShufflePatterns.def
+            ShufflePatterns.hpp
             Target.hpp
             VectorModifiedImmediates.def
             VectorSequences.def

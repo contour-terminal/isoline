@@ -208,11 +208,25 @@ std::expected<void, CompileError> CodeBuffer::resolve()
         Require(fixup.site + fieldBytes(row) <= _bytes.size());
         // Offsets are below 2^63 (a buffer of that size cannot exist), so the difference cannot overflow; the
         // addend is a small constant of the encoder's, or a test's, and is checked against wrapping.
-        auto const distance = static_cast<int64_t>(*target) - static_cast<int64_t>(*anchor);
         auto const addend = fixup.request.addend;
-        Require(addend <= 0 || distance <= std::numeric_limits<int64_t>::max() - addend);
-        Require(addend >= 0 || distance >= std::numeric_limits<int64_t>::min() - addend);
-        auto const displacement = distance + addend;
+        auto displacement = int64_t { 0 };
+        if (row.anchor == Anchor::Page || row.anchor == Anchor::PageOffset)
+        {
+            // The target's address is the label's plus the addend (an entry of a pool): its page, or its
+            // offset within it.
+            Require(addend >= 0 && static_cast<uint64_t>(addend) <= std::numeric_limits<uint32_t>::max());
+            auto const reached = *target + static_cast<uint64_t>(addend);
+            displacement = row.anchor == Anchor::Page ? static_cast<int64_t>(reached & ~(PageBytes - 1))
+                                                            - static_cast<int64_t>(*anchor & ~(PageBytes - 1))
+                                                      : static_cast<int64_t>(reached & (PageBytes - 1));
+        }
+        else
+        {
+            auto const distance = static_cast<int64_t>(*target) - static_cast<int64_t>(*anchor);
+            Require(addend <= 0 || distance <= std::numeric_limits<int64_t>::max() - addend);
+            Require(addend >= 0 || distance >= std::numeric_limits<int64_t>::min() - addend);
+            displacement = distance + addend;
+        }
         auto const minimum = minimumDisplacement(row);
         auto const maximum = maximumDisplacement(row);
         if (displacement < minimum || displacement > maximum)

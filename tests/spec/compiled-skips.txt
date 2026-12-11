@@ -6,69 +6,69 @@
 # for the other target first (CompilerFeatureTable's lowered column); a file may have a row for every target and
 # one per architecture, which add up. A file without a row skips none. tests/spec/CMakeLists.txt adds the rows of
 # the host's target to the file's pin for spec.compiled.*; docs/conformance.md pins the totals per target.
-wasm3 core/relaxed-simd/i16x8_relaxed_q15mulr_s 3
-wasm3 core/relaxed-simd/i32x4_relaxed_trunc 1
-wasm3 core/relaxed-simd/i8x16_relaxed_swizzle 6
-wasm3 core/relaxed-simd/relaxed_dot_product 11
-wasm3 core/relaxed-simd/relaxed_laneselect 12
-wasm3 core/relaxed-simd/relaxed_madd_nmadd 19
-wasm3 core/relaxed-simd/relaxed_min_max 25
-wasm3 core/simd/simd_address 45
-wasm3 core/simd/simd_align 54
-wasm3 core/simd/simd_bit_shift 213
-wasm3 core/simd/simd_bitwise 141
-wasm3 core/simd/simd_boolean 261
-wasm3 core/simd/simd_const 456
-wasm3 core/simd/simd_conversions 234
-wasm3 core/simd/simd_f32x4 774
-wasm3 core/simd/simd_f32x4_arith 1806
-wasm3 core/simd/simd_f32x4_cmp 2583
-wasm3 core/simd/simd_f32x4_pmin_pmax 3873
-wasm3 core/simd/simd_f32x4_rounding 177
-wasm3 core/simd/simd_f64x2 795
-wasm3 core/simd/simd_f64x2_arith 1809
-wasm3 core/simd/simd_f64x2_cmp 2661
-wasm3 core/simd/simd_f64x2_pmin_pmax 3873
-wasm3 core/simd/simd_f64x2_rounding 177
-wasm3 core/simd/simd_i16x8_arith 183
-wasm3 core/simd/simd_i16x8_arith2 153
-wasm3 core/simd/simd_i16x8_cmp 435
-wasm3 core/simd/simd_i16x8_extadd_pairwise_i8x16 17
-wasm3 core/simd/simd_i16x8_extmul_i8x16 105
-wasm3 core/simd/simd_i16x8_q15mulr_sat_s 27
-wasm3 core/simd/simd_i16x8_sat_arith 206
-wasm3 core/simd/simd_i32x4_arith 183
-wasm3 core/simd/simd_i32x4_arith2 123
-wasm3 core/simd/simd_i32x4_cmp 435
-wasm3 core/simd/simd_i32x4_dot_i16x8 29
-wasm3 core/simd/simd_i32x4_extadd_pairwise_i16x8 17
-wasm3 core/simd/simd_i32x4_extmul_i16x8 105
-wasm3 core/simd/simd_i32x4_trunc_sat_f32x4 103
-wasm3 core/simd/simd_i32x4_trunc_sat_f64x2 103
-wasm3 core/simd/simd_i64x2_arith 189
-wasm3 core/simd/simd_i64x2_arith2 23
-wasm3 core/simd/simd_i64x2_cmp 103
-wasm3 core/simd/simd_i64x2_extmul_i32x4 105
-wasm3 core/simd/simd_i8x16_arith 123
-wasm3 core/simd/simd_i8x16_arith2 186
-wasm3 core/simd/simd_i8x16_cmp 415
-wasm3 core/simd/simd_i8x16_sat_arith 190
-wasm3 core/simd/simd_int_to_int_extend 229
-wasm3 core/simd/simd_lane 286
-wasm3 core/simd/simd_linking 3
-wasm3 core/simd/simd_load16_lane 33
-wasm3 core/simd/simd_load 31
-wasm3 core/simd/simd_load32_lane 21
-wasm3 core/simd/simd_load64_lane 13
-wasm3 core/simd/simd_load8_lane 49
-wasm3 core/simd/simd_load_extend 86
-wasm3 core/simd/simd_load_splat 114
-wasm3 core/simd/simd_load_zero 29
-wasm3 core/simd/simd_memory-multi 1
-wasm3 core/simd/simd_select 7
-wasm3 core/simd/simd_splat 162
-wasm3 core/simd/simd_store16_lane 33
-wasm3 core/simd/simd_store 19
-wasm3 core/simd/simd_store32_lane 21
-wasm3 core/simd/simd_store64_lane 13
-wasm3 core/simd/simd_store8_lane 49
+wasm3 core/relaxed-simd/i16x8_relaxed_q15mulr_s 3 X64
+wasm3 core/relaxed-simd/i32x4_relaxed_trunc 1 X64
+wasm3 core/relaxed-simd/i8x16_relaxed_swizzle 6 X64
+wasm3 core/relaxed-simd/relaxed_dot_product 11 X64
+wasm3 core/relaxed-simd/relaxed_laneselect 12 X64
+wasm3 core/relaxed-simd/relaxed_madd_nmadd 19 X64
+wasm3 core/relaxed-simd/relaxed_min_max 25 X64
+wasm3 core/simd/simd_address 45 X64
+wasm3 core/simd/simd_align 54 X64
+wasm3 core/simd/simd_bit_shift 213 X64
+wasm3 core/simd/simd_bitwise 141 X64
+wasm3 core/simd/simd_boolean 261 X64
+wasm3 core/simd/simd_const 456 X64
+wasm3 core/simd/simd_conversions 234 X64
+wasm3 core/simd/simd_f32x4 774 X64
+wasm3 core/simd/simd_f32x4_arith 1806 X64
+wasm3 core/simd/simd_f32x4_cmp 2583 X64
+wasm3 core/simd/simd_f32x4_pmin_pmax 3873 X64
+wasm3 core/simd/simd_f32x4_rounding 177 X64
+wasm3 core/simd/simd_f64x2 795 X64
+wasm3 core/simd/simd_f64x2_arith 1809 X64
+wasm3 core/simd/simd_f64x2_cmp 2661 X64
+wasm3 core/simd/simd_f64x2_pmin_pmax 3873 X64
+wasm3 core/simd/simd_f64x2_rounding 177 X64
+wasm3 core/simd/simd_i16x8_arith 183 X64
+wasm3 core/simd/simd_i16x8_arith2 153 X64
+wasm3 core/simd/simd_i16x8_cmp 435 X64
+wasm3 core/simd/simd_i16x8_extadd_pairwise_i8x16 17 X64
+wasm3 core/simd/simd_i16x8_extmul_i8x16 105 X64
+wasm3 core/simd/simd_i16x8_q15mulr_sat_s 27 X64
+wasm3 core/simd/simd_i16x8_sat_arith 206 X64
+wasm3 core/simd/simd_i32x4_arith 183 X64
+wasm3 core/simd/simd_i32x4_arith2 123 X64
+wasm3 core/simd/simd_i32x4_cmp 435 X64
+wasm3 core/simd/simd_i32x4_dot_i16x8 29 X64
+wasm3 core/simd/simd_i32x4_extadd_pairwise_i16x8 17 X64
+wasm3 core/simd/simd_i32x4_extmul_i16x8 105 X64
+wasm3 core/simd/simd_i32x4_trunc_sat_f32x4 103 X64
+wasm3 core/simd/simd_i32x4_trunc_sat_f64x2 103 X64
+wasm3 core/simd/simd_i64x2_arith 189 X64
+wasm3 core/simd/simd_i64x2_arith2 23 X64
+wasm3 core/simd/simd_i64x2_cmp 103 X64
+wasm3 core/simd/simd_i64x2_extmul_i32x4 105 X64
+wasm3 core/simd/simd_i8x16_arith 123 X64
+wasm3 core/simd/simd_i8x16_arith2 186 X64
+wasm3 core/simd/simd_i8x16_cmp 415 X64
+wasm3 core/simd/simd_i8x16_sat_arith 190 X64
+wasm3 core/simd/simd_int_to_int_extend 229 X64
+wasm3 core/simd/simd_lane 286 X64
+wasm3 core/simd/simd_linking 3 X64
+wasm3 core/simd/simd_load16_lane 33 X64
+wasm3 core/simd/simd_load 31 X64
+wasm3 core/simd/simd_load32_lane 21 X64
+wasm3 core/simd/simd_load64_lane 13 X64
+wasm3 core/simd/simd_load8_lane 49 X64
+wasm3 core/simd/simd_load_extend 86 X64
+wasm3 core/simd/simd_load_splat 114 X64
+wasm3 core/simd/simd_load_zero 29 X64
+wasm3 core/simd/simd_memory-multi 1 X64
+wasm3 core/simd/simd_select 7 X64
+wasm3 core/simd/simd_splat 162 X64
+wasm3 core/simd/simd_store16_lane 33 X64
+wasm3 core/simd/simd_store 19 X64
+wasm3 core/simd/simd_store32_lane 21 X64
+wasm3 core/simd/simd_store64_lane 13 X64
+wasm3 core/simd/simd_store8_lane 49 X64

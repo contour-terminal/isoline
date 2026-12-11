@@ -27,6 +27,7 @@
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/VectorConstantPool.hpp>
 
 namespace isoline::binary
 {
@@ -76,6 +77,9 @@ struct ModuleLabels
 {
     std::span<CodeLabel const> functions {}; ///< Per code index, the label of the function's entry.
     CodeLabel trapExit {};                   ///< The trampoline's trap exit.
+    /// The module's vector constants (P5b Decision D11), which the Compiler emits after its functions; none
+    /// for a module the encoding of which reaches no pool (a test's of no vector constant).
+    VectorConstantPool* vectorConstants = nullptr;
 };
 
 /// A code generator for one instruction set and operating-system ABI.
