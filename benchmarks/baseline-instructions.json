@@ -1,6 +1,6 @@
 {
   "isoline-compiled": {
-    "host-to-guest-call": 1130,
+    "host-to-guest-call": 1159,
     "micro-call": 4500057,
     "micro-call_indirect": 11272626,
     "micro-float": 1000078,
@@ -27,7 +27,7 @@
     "shootout-xchacha20": 25553
   },
   "isoline-compiled-guard-capped": {
-    "host-to-guest-call": 1131,
+    "host-to-guest-call": 1160,
     "micro-call": 4400049,
     "micro-call_indirect": 10822623,
     "micro-float": 1000054,
@@ -54,7 +54,7 @@
     "shootout-xchacha20": 23744
   },
   "isoline-compiled-guard-parity": {
-    "host-to-guest-call": 1122,
+    "host-to-guest-call": 1151,
     "micro-call": 4300047,
     "micro-call_indirect": 10122616,
     "micro-float": 1000046,
@@ -81,7 +81,7 @@
     "shootout-xchacha20": 22804
   },
   "isoline-interpreter-switch": {
-    "host-to-guest-call": 1664,
+    "host-to-guest-call": 1626,
     "js-json": 408454740,
     "js-richards": 759019953,
     "js-splay": 355620882,
@@ -112,7 +112,7 @@
     "shootout-xchacha20": 227866
   },
   "isoline-interpreter-switch-gcc": {
-    "host-to-guest-call": 1638,
+    "host-to-guest-call": 1591,
     "micro-call": 41900374,
     "micro-call_indirect": 57124272,
     "micro-float": 10650461,
@@ -168,7 +168,7 @@
     "shootout-xchacha20": 306976
   },
   "isoline-interpreter-tailcall": {
-    "host-to-guest-call": 1559,
+    "host-to-guest-call": 1530,
     "js-json": 336752349,
     "js-richards": 596436625,
     "js-splay": 286613966,
@@ -199,7 +199,7 @@
     "shootout-xchacha20": 164159
   },
   "isoline-interpreter-tailcall-gcc": {
-    "host-to-guest-call": 1597,
+    "host-to-guest-call": 1552,
     "micro-call": 40200382,
     "micro-call_indirect": 54752513,
     "micro-float": 9075475,
@@ -227,7 +227,7 @@
     "shootout-xchacha20": 169205
   },
   "isoline-interpreter-threaded": {
-    "host-to-guest-call": 1604,
+    "host-to-guest-call": 1564,
     "js-json": 358915158,
     "js-richards": 640167533,
     "js-splay": 307212499,
@@ -258,7 +258,7 @@
     "shootout-xchacha20": 189785
   },
   "isoline-interpreter-threaded-gcc": {
-    "host-to-guest-call": 1582,
+    "host-to-guest-call": 1538,
     "micro-call": 37600346,
     "micro-call_indirect": 52324253,
     "micro-float": 8350416,
@@ -314,7 +314,7 @@
     "shootout-xchacha20": 164697
   },
   "isoline-reference": {
-    "host-to-guest-call": 6981,
+    "host-to-guest-call": 8509,
     "micro-call": 269403510,
     "micro-call_indirect": 306579560,
     "micro-float": 98455295,

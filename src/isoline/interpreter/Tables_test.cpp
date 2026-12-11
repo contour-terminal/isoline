@@ -255,7 +255,7 @@ TEST_CASE("Tables.opsMatchReference")
                 harness.store(), harness.executor(), harness.function(2), args, results);
             REQUIRE(invoked.outcome.has_value());
             CHECK(results.front() == Value { I32 { 0xFFFF'FFFF } });
-            CHECK(invoked.refusedGrowth.table == Refusal::Limit);
+            CHECK(invoked.refusedGrowth.table() == Refusal::Limit);
             CHECK(tableOf(harness).size() == LargeElements);
         }
         // Past the type's maximum instead, and granted.
@@ -268,7 +268,7 @@ TEST_CASE("Tables.opsMatchReference")
                 harness.store(), harness.executor(), harness.function(2), args, results);
             REQUIRE(refused.outcome.has_value());
             CHECK(results.front() == Value { I32 { 0xFFFF'FFFF } });
-            CHECK(refused.refusedGrowth.table == Refusal::TypeMaximum);
+            CHECK(refused.refusedGrowth.table() == Refusal::TypeMaximum);
             CHECK(harness.result(2, { I32 { 2 } }) == Value { I32 { LargeElements } });
             CHECK(tableOf(harness).size() == LargeElements + 2);
             CHECK(tableOf(harness).back() == functionOrNull(harness, true));

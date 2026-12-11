@@ -352,7 +352,7 @@ of the table's element type, a reference of another heap or one naming what the 
 included (`ValueMismatch`; `InitValueMismatch` for `growTable()`'s `init`). `growTable()` goes through
 the guest's own path: it is charged against `maxTableElements` and refused as `table.grow` would be
 (`TypeMaximum`, `Limit`, `HostMemory`). A refusal while a call into the store runs (a host function
-growing a table) belongs to that call: it is recorded in the call's `refusedGrowth.table`, as a refused
+growing a table) belongs to that call: it is recorded in the call's `refusedGrowth.table()`, as a refused
 `table.grow` of the guest's is, and a `CallError` the call ends with reports it. Types are in their
 store's form, as `Function::type()` is: a concrete heap names a type of the store. An `exnref` that
 `globalValue()` or `tableGet()` returns is escaped (see *Exceptions*).
@@ -372,7 +372,7 @@ host may pass, not a stored one, and it never equals what comes back; the stored
 `growMemory()` is `memory.grow`'s path, as `growTable()` is `table.grow`'s: charged against
 `maxMemoryBytes`, refused alike (`TypeMaximum` past the memory's maximum or its address type's reach,
 `Limit`, or the memory's own `Embedder` or `HostMemory`), and a refusal during a call is recorded in its
-`refusedGrowth.memory`. Each growth error is a variant of what its call can produce, so a `Refusal`
+`refusedGrowth.memory()`. Each growth error is a variant of what its call can produce, so a `Refusal`
 alternative always means the guest's own refusal: `MemoryGrowthError` is `ForeignHandle` or a `Refusal`,
 `TableGrowthError` adds `InitValueMismatch`. A view of a memory (`memoryRange()`, `memoryView()`, or
 `Instance::memoryRange()`) is valid until the next call into the store or grow of that memory; a view
@@ -451,7 +451,7 @@ A shared memory reserves its *effective maximum* once and never moves: its decla
 `SharedMemoryOptions::maxBytes` (4 GiB by default) for one the host creates, or to what is left of the store's
 `maxMemoryBytes` for a module's own, and to the address space the host can reserve. A grow past it fails, as
 `memory.grow` may; `effectiveMaximumPages()` reports it, and a module's own memory notes the clamp in its
-defining store's `GrowthRecord` (`sharedMaximum`). `SharedMemoryOptions::maxWaiters` (65,536) caps the agents
+defining store's `GrowthRecord` (`sharedMaximum()`). `SharedMemoryOptions::maxWaiters` (65,536) caps the agents
 waiting on it at once; one more traps `WaiterLimitExceeded`.
 
 **Accounting** happens once, when the memory is created. The store whose module defines it charges one memory
@@ -605,7 +605,7 @@ Contour's `IWasmBackend` contract maps onto these as follows:
 |---|---|
 | `CallFailure::Trap` | `CallFailure::Trap`, or `UncaughtException` |
 | `CallFailure::Interrupted` | `CallFailure::Interrupted` |
-| `CallFailure::MemoryGrowthRefused` | `CallFailure::Trap` with `refusedGrowth.memory` `Limit` or `Embedder` (a hosted memory refuses as `Embedder`) |
+| `CallFailure::MemoryGrowthRefused` | `CallFailure::Trap` with `refusedGrowth.memory()` `Limit` or `Embedder` (a hosted memory refuses as `Embedder`) |
 | `CallFailure::HostFailure` | `CallFailure::HostFailure` |
 | `OutOfMemory` at instantiation | `LimitExceeded { Limit::MemoryBytes }`, or `{ Limit::TableElements }` for a table |
 

@@ -44,7 +44,10 @@ using isoline::interpreter::testing::Harness;
 using isoline::interpreter::testing::referenceAndInterpreterOfEachDispatch;
 using isoline::runtime::Abrupt;
 using isoline::runtime::ExternValue;
+using isoline::runtime::F64;
 using isoline::runtime::HostContext;
+using isoline::runtime::I32;
+using isoline::runtime::I64;
 using isoline::runtime::makeHostFunction;
 using isoline::runtime::RawValue;
 using isoline::runtime::Ref;
@@ -455,4 +458,36 @@ TEST_CASE("HostBoundary.hostCalleeSeesTheBottom")
     REQUIRE(seen.size() == 2);
     for (auto const& value: seen)
         CHECK(isBottomNull(value, AbstractHeapType::NoFunc));
+}
+
+TEST_CASE("HostBoundary.onlyReferenceArgumentsAreNormalized")
+{
+    // invokeChecked() normalizes a host's nulls where the function has a reference parameter, wherever it is
+    // among the numbers; a function of numbers alone is entered with its arguments as they are.
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    auto const mixed = std::vector { binary::I32, binary::FuncRef, binary::I64 };
+    auto const numbers = std::vector { binary::I32, binary::I64, binary::F64 };
+    auto module = ModuleBuilder {};
+    module.type(FuncType { .params = mixed, .results = mixed });
+    module.type(FuncType { .params = numbers, .results = numbers });
+    module.function(0, {}, code({ localGet(0), localGet(1), localGet(2) }));
+    module.function(1, {}, code({ localGet(0), localGet(1), localGet(2) }));
+    auto harness = Harness { module, engine };
+
+    // A funcref null of the func heap: of its type, but not its hierarchy's bottom.
+    auto const funcNull =
+        Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::Func }, .address = 0 };
+    auto const mixedResults = harness.outcome(0, { I32 { .bits = 7 }, funcNull, I64 { .bits = 9 } });
+    REQUIRE(mixedResults.has_value());
+    REQUIRE(mixedResults->size() == 3);
+    CHECK(mixedResults->at(0) == Value { I32 { .bits = 7 } });
+    CHECK(isBottomNull(mixedResults->at(1), AbstractHeapType::NoFunc));
+    CHECK(mixedResults->at(2) == Value { I64 { .bits = 9 } });
+
+    auto const numberArgs = std::vector<Value> { I32 { .bits = 0xFFFF'FFFF },
+                                                 I64 { .bits = 0x8000'0000'0000'0001 },
+                                                 F64 { .bits = 0x4009'21FB'5444'2D18 } };
+    auto const numberResults = harness.outcome(1, numberArgs);
+    REQUIRE(numberResults.has_value());
+    CHECK(*numberResults == numberArgs);
 }

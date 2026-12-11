@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
 #include <limits>
 #include <map>
@@ -166,13 +167,6 @@ namespace
                                                     std::span<Refusal const> documented) noexcept
     {
         return std::ranges::find(documented, refusal) != documented.end() ? refusal : Refusal::Embedder;
-    }
-
-    /// Records @p refusal in @p slot unless the scope recorded one of its kind already.
-    void recordFirst(std::optional<Refusal>& slot, Refusal refusal) noexcept
-    {
-        if (!slot)
-            slot = refusal;
     }
 
     /// The refusal to add a memory or a table of @p kind: a store limit as LimitExceeded of
@@ -504,8 +498,7 @@ std::expected<MemAddr, AllocationError> Store::addSharedMemory(binary::MemoryTyp
             // Recorded first and charged after, so that an append that throws leaves no charge behind.
             auto const address = append(_memories, MemoryInstance { std::move(memory), charged });
             _memoryBytes += charged;
-            if (clamp != MaximumClamp::None && !_growthRecord.sharedMaximum)
-                _growthRecord.sharedMaximum = clamp;
+            _growthRecord.recordSharedMaximum(clamp);
             return address;
         });
 }
@@ -835,13 +828,13 @@ std::expected<void, Trap> Store::poll(PollSite site, uint64_t bytes) noexcept
 {
     requireUnobserved();
     ISOLINE_PRECONDITION(_invocationDepth > 0 || isInvocationHeld());
-    ISOLINE_PRECONDITION(_budgetState == BudgetState::Settled);
+    ISOLINE_PRECONDITION(_frameAdmission.budget == BudgetState::Settled);
     if (_pollObserver != nullptr)
     {
         // The observer must not change the store (IPollObserver), as at poll().
-        _pollObservation = PollObservation::Observing;
+        _frameAdmission.observation = PollObservation::Observing;
         _pollObserver->onPoll(site);
-        _pollObservation = PollObservation::Idle;
+        _frameAdmission.observation = PollObservation::Idle;
     }
     if (_interrupt->state() == InterruptState::Interrupted)
         return trap(TrapCode::Interrupted);
@@ -898,11 +891,6 @@ void Store::releaseTrailing(TableAddr firstTable, MemAddr firstMemory) noexcept
     _memories.truncate(firstMemory);
 }
 
-GrowthRecord const& Store::growthRecord() const noexcept
-{
-    return _growthRecord;
-}
-
 TableInstance const& Store::table(TableAddr address) const
 {
     return at(_tables, address);
@@ -956,7 +944,7 @@ std::expected<uint64_t, Refusal> Store::growMemory(MemAddr address, uint64_t del
     {
         auto const grown = shared->grow(deltaPages);
         if (!grown)
-            recordFirst(_growthRecord.memory, grown.error());
+            _growthRecord.recordMemory(grown.error());
         return grown;
     }
     auto const pageBytes = binary::pageSize(instance.type);
@@ -980,7 +968,7 @@ std::expected<uint64_t, Refusal> Store::growMemory(MemAddr address, uint64_t del
                     });
             });
     if (!grown)
-        recordFirst(_growthRecord.memory, grown.error());
+        _growthRecord.recordMemory(grown.error());
     else
         // The memory's contract, not the guest's (ILinearMemory::guardBytes()): what the code relies on
         // must hold after every grow. Checked after the fact, since a grown memory cannot shrink back.
@@ -1009,8 +997,16 @@ std::expected<uint64_t, Refusal> Store::growTable(TableAddr address, uint64_t de
     // where they are.
     instance.refreshView();
     if (!grown)
-        recordFirst(_growthRecord.table, grown.error());
+        _growthRecord.recordTable(grown.error());
     return grown;
+}
+
+void Store::refuseFrame() const noexcept
+{
+    requireUnobserved();
+    ISOLINE_PRECONDITION(_frameAdmission.budget == BudgetState::Settled);
+    // Not reached: FrameAdmission's word is zero exactly when both states are.
+    std::abort();
 }
 
 InvocationScope::InvocationScope(Store& store) noexcept:

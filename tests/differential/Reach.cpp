@@ -26,7 +26,7 @@ void Reach::add(Observation const& observation)
         else
             ++hostFailures;
     }
-    if (observation.growth.memory || observation.growth.table)
+    if (observation.growth.memory() || observation.growth.table())
         ++refusedGrowth;
     bulkGranules += observation.polls[std::to_underlying(runtime::PollSite::BulkGranule)];
     unwinds += observation.polls[std::to_underlying(runtime::PollSite::Unwind)];

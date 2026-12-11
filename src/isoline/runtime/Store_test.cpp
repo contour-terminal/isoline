@@ -1106,14 +1106,14 @@ TEST_CASE("Store.providedMemoryGrowthIsTheEmbeddersCall")
     CHECK(decisions == std::vector { 2 * PageSize, 3 * PageSize });
     CHECK(store.memory(*memory).bytes().size() == 2 * PageSize);
     CHECK(store.growthRecord()
-          == GrowthRecord { .memory = Refusal::Embedder, .table = std::nullopt, .sharedMaximum = {} });
+          == GrowthRecord { { .memory = Refusal::Embedder, .table = std::nullopt, .sharedMaximum = {} } });
 
     // Past the type's maximum the store refuses without asking the embedder.
     CHECK(store.growMemory(*memory, 3) == std::unexpected { Refusal::TypeMaximum });
     CHECK(decisions.size() == 2);
     // The record keeps the first refusal.
     CHECK(store.growthRecord()
-          == GrowthRecord { .memory = Refusal::Embedder, .table = std::nullopt, .sharedMaximum = {} });
+          == GrowthRecord { { .memory = Refusal::Embedder, .table = std::nullopt, .sharedMaximum = {} } });
 }
 
 namespace
@@ -1207,7 +1207,7 @@ TEST_CASE("Store.storageRefusalsAreAttributedToTheEmbedder")
         REQUIRE(memory.has_value());
         CHECK(growingStore.growMemory(*memory, 1) == std::unexpected { row.growth });
         CHECK(growingStore.growthRecord()
-              == GrowthRecord { .memory = row.growth, .table = std::nullopt, .sharedMaximum = {} });
+              == GrowthRecord { { .memory = row.growth, .table = std::nullopt, .sharedMaximum = {} } });
     }
 }
 
@@ -1306,11 +1306,11 @@ TEST_CASE("Store.growthRecordIsPerKind")
 
     CHECK(store.growTable(*table, 1, NullFunction) == std::unexpected { Refusal::Limit });
     CHECK(store.growthRecord()
-          == GrowthRecord { .memory = std::nullopt, .table = Refusal::Limit, .sharedMaximum = {} });
+          == GrowthRecord { { .memory = std::nullopt, .table = Refusal::Limit, .sharedMaximum = {} } });
     // A refused table.grow does not mask a later memory refusal: past its one-page buffer.
     CHECK(store.growMemory(*memory, 1) == std::unexpected { Refusal::Embedder });
     CHECK(store.growthRecord()
-          == GrowthRecord { .memory = Refusal::Embedder, .table = Refusal::Limit, .sharedMaximum = {} });
+          == GrowthRecord { { .memory = Refusal::Embedder, .table = Refusal::Limit, .sharedMaximum = {} } });
 }
 
 TEST_CASE("Store.secondProvidedMemoryIsRefused")
@@ -1458,7 +1458,7 @@ TEST_CASE("Store.growRefusesATailTheMemoryCannotKeep")
         INFO("delta " << delta);
         CHECK(store.growMemory(*address, delta) == std::unexpected { Refusal::Guard });
         CHECK(store.growthRecord()
-              == GrowthRecord { .memory = Refusal::Guard, .table = std::nullopt, .sharedMaximum = {} });
+              == GrowthRecord { { .memory = Refusal::Guard, .table = std::nullopt, .sharedMaximum = {} } });
         CHECK(linear.bytes().empty());
         CHECK(linear.bytes().data() == data);
         CHECK(linear.tailBytes() == MaxAccessWidth);
@@ -1508,7 +1508,7 @@ TEST_CASE("Store.refusalScopeRestoresTheOuterRecord")
         store.addTable(TableType { .element = FuncRef, .limits = between(1, 2) }, NullFunction);
     REQUIRE(table.has_value());
     auto const outerRecord =
-        GrowthRecord { .memory = std::nullopt, .table = Refusal::Limit, .sharedMaximum = {} };
+        GrowthRecord { { .memory = std::nullopt, .table = Refusal::Limit, .sharedMaximum = {} } };
 
     SECTION("the outer record survives a nested refusal")
     {
@@ -1519,7 +1519,7 @@ TEST_CASE("Store.refusalScopeRestoresTheOuterRecord")
             CHECK(store.growTable(*table, 5, NullFunction) == std::unexpected { Refusal::TypeMaximum });
             CHECK(inner.record()
                   == GrowthRecord {
-                      .memory = std::nullopt, .table = Refusal::TypeMaximum, .sharedMaximum = {} });
+                      { .memory = std::nullopt, .table = Refusal::TypeMaximum, .sharedMaximum = {} } });
         }
         CHECK(store.growthRecord() == outerRecord);
     }
@@ -1626,7 +1626,7 @@ TEST_CASE("Store.sharedInvocationRestoresTheRecord", "[memory]")
     REQUIRE(memory.has_value());
     CHECK(store.growMemory(*memory, 1) == std::unexpected { Refusal::Limit });
     auto const before = store.growthRecord();
-    REQUIRE(before == GrowthRecord { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} });
+    REQUIRE(before == GrowthRecord { { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} } });
     {
         auto const held = SharedInvocationScope { store };
         CHECK(store.isInvocationHeld());

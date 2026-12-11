@@ -9,6 +9,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <variant>
 
 #include <isoline/binary/Types.hpp>
@@ -409,17 +411,134 @@ static_assert(meta::firstMisplacedRow<LastMaximumClamp>(MaximumClampTable, &Maxi
 
 /// The first refused grow of a scope, per kind, for the embedder: a refused table.grow never masks a
 /// later memory refusal.
-struct GrowthRecord
+///
+/// One trivially copyable word, a byte per field: every checked invocation saves, clears and restores its
+/// store's record (RefusalScope) and reports a copy of it (InvocationResult), so that each of those copies is
+/// one load and one store rather than one per field (issue #44). A field's byte is its enumerator plus one,
+/// and 0 when it holds none, so that a zeroed record is an empty one.
+class GrowthRecord
 {
-    std::optional<Refusal> memory; ///< The first refused memory.grow's reason, if any.
-    std::optional<Refusal> table;  ///< The first refused table.grow's reason, if any.
-    /// The first shared memory of the scope created with a maximum below its declared one: the clamp note
-    /// (D4), Budget or Reservable, if any.
-    std::optional<MaximumClamp> sharedMaximum;
+  private:
+    // The helpers first: a constant expression may construct a record (GrowthRecord(Fields const&)) only
+    // where they are defined before the constructor that calls them.
+    /// The fields, by the byte of the word each takes.
+    enum class Field : uint8_t
+    {
+        Memory,
+        Table,
+        SharedMaximum,
+    };
 
-    /// Equal when both name the same refusals.
+    /// The bits of @p field's byte within the word.
+    [[nodiscard]] static constexpr unsigned shiftOf(Field field) noexcept
+    {
+        return std::to_underlying(field) * 8U;
+    }
+
+    /// The byte @p value takes as @p field, in its place: its enumerator plus one, or 0 for none (a clamp of
+    /// MaximumClamp::None included).
+    template <typename Enum>
+    [[nodiscard]] static constexpr uint32_t byteOf(Field field, std::optional<Enum> value) noexcept
+    {
+        if constexpr (std::is_same_v<Enum, MaximumClamp>)
+            if (value == MaximumClamp::None)
+                value.reset();
+        return value ? uint32_t { std::to_underlying(*value) + 1U } << shiftOf(field) : 0U;
+    }
+
+    /// @p field's value.
+    template <typename Enum>
+    [[nodiscard]] constexpr std::optional<Enum> read(Field field) const noexcept
+    {
+        auto const byte = static_cast<uint8_t>(_word >> shiftOf(field));
+        if (byte == 0)
+            return std::nullopt;
+        return static_cast<Enum>(byte - 1);
+    }
+
+    /// Sets @p field's byte to @p byte (byteOf()) unless it holds one already.
+    constexpr void recordFirst(Field field, uint32_t byte) noexcept
+    {
+        if (static_cast<uint8_t>(_word >> shiftOf(field)) == 0)
+            _word |= byte;
+    }
+
+  public:
+    /// A record's fields, written whole: what GrowthRecord(Fields const&) makes a record of.
+    struct Fields
+    {
+        std::optional<Refusal> memory; ///< The first refused memory.grow's reason, if any.
+        std::optional<Refusal> table;  ///< The first refused table.grow's reason, if any.
+        /// The first shared memory of the scope created with a maximum below its declared one: the clamp
+        /// note (D4), Budget or Reservable, if any. MaximumClamp::None is none.
+        std::optional<MaximumClamp> sharedMaximum;
+    };
+
+    /// An empty record: no refusal, no clamp.
+    constexpr GrowthRecord() noexcept = default;
+
+    /// A record of @p fields.
+    /// @param fields What it holds.
+    explicit constexpr GrowthRecord(Fields const& fields) noexcept:
+        _word { byteOf<Refusal>(Field::Memory, fields.memory) | byteOf<Refusal>(Field::Table, fields.table)
+                | byteOf<MaximumClamp>(Field::SharedMaximum, fields.sharedMaximum) }
+    {
+    }
+
+    /// The first refused memory.grow's reason.
+    /// @return It; nullopt when none was refused.
+    [[nodiscard]] constexpr std::optional<Refusal> memory() const noexcept
+    {
+        return read<Refusal>(Field::Memory);
+    }
+
+    /// The first refused table.grow's reason.
+    /// @return It; nullopt when none was refused.
+    [[nodiscard]] constexpr std::optional<Refusal> table() const noexcept
+    {
+        return read<Refusal>(Field::Table);
+    }
+
+    /// The clamp of the scope's first shared memory created with a maximum below its declared one (D4).
+    /// @return Budget or Reservable; nullopt when none was clamped.
+    [[nodiscard]] constexpr std::optional<MaximumClamp> sharedMaximum() const noexcept
+    {
+        return read<MaximumClamp>(Field::SharedMaximum);
+    }
+
+    /// Records a refused memory.grow, unless one is recorded already: the first refusal stands.
+    /// @param refusal Why it was refused.
+    constexpr void recordMemory(Refusal refusal) noexcept
+    {
+        recordFirst(Field::Memory, byteOf<Refusal>(Field::Memory, refusal));
+    }
+
+    /// Records a refused table.grow, unless one is recorded already: the first refusal stands.
+    /// @param refusal Why it was refused.
+    constexpr void recordTable(Refusal refusal) noexcept
+    {
+        recordFirst(Field::Table, byteOf<Refusal>(Field::Table, refusal));
+    }
+
+    /// Records a shared memory's clamped maximum, unless one is recorded already: the first clamp stands.
+    /// @param clamp What clamped it; MaximumClamp::None records nothing.
+    constexpr void recordSharedMaximum(MaximumClamp clamp) noexcept
+    {
+        recordFirst(Field::SharedMaximum, byteOf<MaximumClamp>(Field::SharedMaximum, clamp));
+    }
+
+    /// Equal when both name the same refusals and clamp.
     bool operator==(GrowthRecord const&) const = default;
+
+  private:
+    uint32_t _word = 0; ///< The fields, a byte each, at shiftOf() their Field.
 };
+
+static_assert(std::is_trivially_copyable_v<GrowthRecord> && sizeof(GrowthRecord) == sizeof(uint32_t),
+              "a GrowthRecord is copied as one word");
+static_assert(std::to_underlying(LastRefusal) < std::numeric_limits<uint8_t>::max()
+                  && std::to_underlying(LastMaximumClamp) < std::numeric_limits<uint8_t>::max(),
+              "every Refusal and MaximumClamp, plus one, fits a GrowthRecord's byte");
 
 /// What one instantiation will claim of the store's limits beyond the instance itself: its defined
 /// (not imported) memories and tables, their declared minimum sizes, the types it interns anew and

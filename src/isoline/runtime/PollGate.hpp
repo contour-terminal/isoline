@@ -45,14 +45,14 @@ struct Lease
 class PollGate
 {
   public:
-    /// Caches @p store's interrupt, step limit, stack-value limit (StoreLimits::maxStackValues) and
-    /// whether an observer is attached.
+    /// Caches @p store's interrupt, step limit and whether an observer is attached. Not its stack-value limit
+    /// (StoreLimits::maxStackValues), which only lend() and settle() read, and which an interpreter, which
+    /// builds a gate per invocation and never lends, would load for nothing (issue #44).
     /// @param store The store; must outlive the gate.
     explicit PollGate(Store& store) noexcept:
         _store { &store },
         _interrupt { store._interrupt },
         _maxSteps { store._limits.maxSteps },
-        _maxStackValues { store._limits.maxStackValues },
         _path { store._pollObserver != nullptr ? PollPath::ThroughStore : PollPath::Direct }
     {
     }
@@ -84,10 +84,10 @@ class PollGate
     /// @return The lease.
     [[nodiscard]] Lease lend() noexcept
     {
-        Require(_store->_budgetState == BudgetState::Settled);
-        _store->_budgetState = BudgetState::Lent;
+        Require(_store->_frameAdmission.budget == BudgetState::Settled);
+        _store->_frameAdmission.budget = BudgetState::Lent;
         return Lease { .steps = _path == PollPath::Direct ? reload() : 0,
-                       .stackValues = _maxStackValues - _store->_chargedStackValues };
+                       .stackValues = _store->_limits.maxStackValues - _store->_chargedStackValues };
     }
 
     /// Settles a lease: makes what generated code left of it the store's budget again, absolutely, so
@@ -102,13 +102,14 @@ class PollGate
     /// @param left What generated code left of it.
     void settle(Lease const& lent, Lease const& left) noexcept
     {
-        Require(_store->_budgetState == BudgetState::Lent);
+        auto const maxStackValues = _store->_limits.maxStackValues;
+        Require(_store->_frameAdmission.budget == BudgetState::Lent);
         Require(left.steps <= lent.steps);
-        Require(left.stackValues <= _maxStackValues);
+        Require(left.stackValues <= maxStackValues);
         if (_path == PollPath::Direct)
             commit(left.steps);
-        _store->_chargedStackValues = _maxStackValues - left.stackValues;
-        _store->_budgetState = BudgetState::Settled;
+        _store->_chargedStackValues = maxStackValues - left.stackValues;
+        _store->_frameAdmission.budget = BudgetState::Settled;
     }
 
     /// Polls, exactly as Store::poll() does: notifies the observer, checks the interrupt, then charges
@@ -161,7 +162,6 @@ class PollGate
     Store* _store;
     Interrupter const* _interrupt;
     uint64_t _maxSteps;
-    uint64_t _maxStackValues;
     PollPath _path;
 };
 

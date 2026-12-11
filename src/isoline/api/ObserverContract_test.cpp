@@ -24,6 +24,7 @@
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
@@ -400,4 +401,31 @@ TEST_CASE("Contract.Observer.instanceMemoryRange", "[.contract]")
 TEST_CASE("Contract.Observer.memoryRange", "[.contract]")
 {
     refuse("api::Store::memoryRange");
+}
+
+// A frame Requires both states at once (Store::chargeFrame(), releaseFrame()): no observer running, and the
+// budget Settled. With both violated, the frame still ends the process, on the observer's check, which is
+// the one it makes first.
+TEST_CASE("Contract.Observer.chargeFrameWithTheBudgetLent", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto observed = ObservedRuntime {};
+    observed.pollActing([](ObservedRuntime& r) {
+        auto gate = isoline::runtime::PollGate { r.store };
+        std::ignore = gate.lend();
+        std::ignore = r.store.chargeFrame(1);
+    });
+    FAIL("SURVIVED: a poll observer charged a frame with the budget lent");
+}
+TEST_CASE("Contract.Observer.releaseFrameWithTheBudgetLent", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto observed = ObservedRuntime {};
+    REQUIRE(observed.store.chargeFrame(1).has_value());
+    observed.pollActing([](ObservedRuntime& r) {
+        auto gate = isoline::runtime::PollGate { r.store };
+        std::ignore = gate.lend();
+        r.store.releaseFrame(1);
+    });
+    FAIL("SURVIVED: a poll observer released a frame with the budget lent");
 }
