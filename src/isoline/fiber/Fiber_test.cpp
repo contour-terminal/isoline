@@ -448,7 +448,9 @@ TEST_CASE("Fiber.ucontextKeepsRaisedFlags")
     auto stacks = SystemFiberStacks { backend.kind() };
     auto const environment = FloatEnvironmentScope {};
     REQUIRE(std::feclearexcept(FE_ALL_EXCEPT) == 0);
-    REQUIRE(std::feraiseexcept(FE_OVERFLOW) == 0);
+    // FE_INVALID, not FE_OVERFLOW: glibc raises an overflow on arm64 by computing one, which raises
+    // FE_INEXACT too (an overflow is inexact); an invalid operation is exact everywhere.
+    REQUIRE(std::feraiseexcept(FE_INVALID) == 0);
     auto raisedOnEntry = 0;
     auto raisedAfterSuspend = 0;
     auto fiber = fiberOn(backend, stacks, [&](Fiber& self) {
@@ -459,7 +461,7 @@ TEST_CASE("Fiber.ucontextKeepsRaisedFlags")
         raisedAfterSuspend = std::fetestexcept(FE_ALL_EXCEPT);
     });
     CHECK(fiber->resume(ResumeSignal::Continue) == FiberState::Suspended);
-    CHECK(raisedOnEntry == FE_OVERFLOW);
+    CHECK(raisedOnEntry == FE_INVALID);
     CHECK(std::fetestexcept(FE_ALL_EXCEPT) == FE_INEXACT);
     REQUIRE(std::feclearexcept(FE_ALL_EXCEPT) == 0);
     REQUIRE(std::feraiseexcept(FE_DIVBYZERO) == 0);
