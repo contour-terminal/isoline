@@ -158,9 +158,9 @@ static_assert(
         case CompilerSupport::Deferred:
         case CompilerSupport::Intermediate: return row.lowered.empty();
         case CompilerSupport::Staged: return !row.lowered.empty();
-        case CompilerSupport::Compiled: return row.lowered == EveryTarget;
+        case CompilerSupport::Compiled: break; // folded into the tail, which no other case reaches
     }
-    return false;
+    return row.lowered == EveryTarget;
 }
 
 static_assert(std::ranges::all_of(CompilerFeatureTable, lowersAsSupported),
@@ -259,21 +259,30 @@ static_assert(std::ranges::all_of(CompilerFeatureTable, lowersAsSupported),
     return !moduleFeatures(target).has(feature);
 }
 
-/// The features the compiler's plans compile: CompilerFeatureTable's rows whose plan is P5 or P5b, whatever
-/// their support today (the end of P5b compiles every one of them), and the rows another plan already
-/// compiles (threads, P21b's). What a Compiler may be configured with (Compiler's precondition): a module
-/// that uses one not compiled yet is still refused by use (checkModule()), and an engine's features are
-/// narrowed to compiledFeatures() before any Compiler is made, so the bound only keeps out a feature a later
-/// plan adds, while a configuration naming every planned feature compiles today's modules to today's bytes
-/// (Compiler.p5CorpusIsByteIdenticalAtAll). Today that is every Feature.
+/// The features @p rows' plans compile: the rows whose plan is P5 or P5b, whatever their support, and the
+/// rows another plan already compiles; a row of a later plan not compiled yet is left out.
+/// @param rows The rows of a feature table.
 /// @return The set.
-[[nodiscard]] constexpr FeatureSet plannedFeatures() noexcept
+[[nodiscard]] constexpr FeatureSet plannedFeaturesOf(std::span<CompilerFeatureRow const> rows) noexcept
 {
     auto planned = FeatureSet::none();
-    for (auto const& row: CompilerFeatureTable)
+    for (auto const& row: rows)
         if (row.plan == "P5" || row.plan == "P5b" || row.support == CompilerSupport::Compiled)
             planned = planned.with(row.feature);
     return planned;
+}
+
+/// The features the compiler's plans compile: plannedFeaturesOf() CompilerFeatureTable, its rows whose plan
+/// is P5 or P5b, whatever their support today (the end of P5b compiles every one of them), and the rows
+/// another plan already compiles (threads, P21b's). What a Compiler may be configured with (Compiler's
+/// precondition): a module that uses one not compiled yet is still refused by use (checkModule()), and an
+/// engine's features are narrowed to compiledFeatures() before any Compiler is made, so the bound only keeps
+/// out a feature a later plan adds, while a configuration naming every planned feature compiles today's
+/// modules to today's bytes (Compiler.p5CorpusIsByteIdenticalAtAll). Today that is every Feature.
+/// @return The set.
+[[nodiscard]] constexpr FeatureSet plannedFeatures() noexcept
+{
+    return plannedFeaturesOf(CompilerFeatureTable);
 }
 
 } // namespace isoline::compiler

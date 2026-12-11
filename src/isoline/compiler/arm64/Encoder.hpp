@@ -354,10 +354,10 @@ template <auto Check>
 /// enumerator.
 [[nodiscard]] constexpr bool rowsAreWellFormed(std::size_t first, std::size_t last) noexcept
 {
-    for (auto const index: std::views::iota(first, last))
-        if (std::to_underlying(EncodingTable[index].mnemonic) != index || !isWellFormed(EncodingTable[index]))
-            return false;
-    return true;
+    return std::ranges::all_of(std::views::iota(first, last), [](std::size_t index) {
+        return std::to_underlying(EncodingTable[index].mnemonic) == index
+               && isWellFormed(EncodingTable[index]);
+    });
 }
 
 static_assert(everyChunkHolds<rowsAreWellFormed>(),

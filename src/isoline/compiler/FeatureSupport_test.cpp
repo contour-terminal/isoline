@@ -15,6 +15,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <isoline/Features.hpp>
@@ -531,6 +532,91 @@ TEST_CASE("FeatureSupport.compiledFeaturesIgnoreStaging")
             INFO(isoline::featureRow(row.feature).name);
             CHECK(compiledFeaturesOf(stagedOn(row.feature, lowered)) == compiledFeatures());
         }
+    }
+}
+
+TEST_CASE("FeatureSupport.loweredColumnAgreesWithSupport")
+{
+    // lowersAsSupported(), the table's static_assert, at run time: every row as it is, and each support with
+    // a lowered column it must refuse (D2: none for Deferred and Intermediate, at least one for Staged, every
+    // target for Compiled).
+    using isoline::compiler::lowersAsSupported;
+    using isoline::compiler::NoTarget;
+    for (auto const& row: CompilerFeatureTable)
+    {
+        INFO(isoline::featureRow(row.feature).name);
+        CHECK(lowersAsSupported(row));
+    }
+    auto const oneTarget = ArchitectureSet {}.with(Architecture::X64);
+    struct Case
+    {
+        CompilerSupport support;
+        ArchitectureSet lowered;
+        bool agrees;
+    };
+    for (auto const& [support, lowered, agrees]: std::to_array<Case>({
+             { CompilerSupport::Deferred, NoTarget, true },
+             { CompilerSupport::Deferred, oneTarget, false },
+             { CompilerSupport::Intermediate, NoTarget, true },
+             { CompilerSupport::Intermediate, EveryTarget, false },
+             { CompilerSupport::Staged, oneTarget, true },
+             { CompilerSupport::Staged, EveryTarget, true },
+             { CompilerSupport::Staged, NoTarget, false },
+             { CompilerSupport::Compiled, EveryTarget, true },
+             { CompilerSupport::Compiled, oneTarget, false },
+             { CompilerSupport::Compiled, NoTarget, false },
+         }))
+    {
+        INFO("support " << static_cast<int>(support));
+        auto row = CompilerFeatureTable.front();
+        row.support = support;
+        row.lowered = lowered;
+        CHECK(lowersAsSupported(row) == agrees);
+    }
+}
+
+TEST_CASE("FeatureSupport.plannedFeaturesKeepOutALaterPlan")
+{
+    // plannedFeatures(), the Compiler's bound, is plannedFeaturesOf() the table. On a copied row moved to a
+    // later plan: one not compiled yet is left out, whatever its support short of Compiled; one another plan
+    // already compiles (as P21b's threads) is kept; and a P5b row is kept whatever its support, since the end
+    // of P5b compiles it. Every expectation is relative to the other rows (`others`), never to the live
+    // table's own rows, which the plans' tasks change.
+    using isoline::compiler::NoTarget;
+    using isoline::compiler::plannedFeaturesOf;
+    static_assert(isoline::compiler::plannedFeatures() == plannedFeaturesOf(CompilerFeatureTable));
+    auto table = CompilerFeatureTable;
+    auto const others = plannedFeaturesOf(CompilerFeatureTable).without(Feature::Simd);
+    auto& later = table[static_cast<std::size_t>(Feature::Simd)];
+    later.plan = "P30";
+    for (auto const support:
+         { CompilerSupport::Deferred, CompilerSupport::Intermediate, CompilerSupport::Staged })
+    {
+        INFO("support " << static_cast<int>(support));
+        later.support = support;
+        later.lowered = support == CompilerSupport::Staged ? EveryTarget : NoTarget;
+        CHECK(plannedFeaturesOf(table) == others);
+    }
+    later.support = CompilerSupport::Compiled;
+    later.lowered = EveryTarget;
+    CHECK(plannedFeaturesOf(table) == others.with(Feature::Simd));
+    later.plan = "P5b";
+    later.support = CompilerSupport::Deferred;
+    later.lowered = NoTarget;
+    CHECK(plannedFeaturesOf(table) == others.with(Feature::Simd));
+}
+
+TEST_CASE("FeatureSupport.refusesModulesBeforeStaged")
+{
+    // A support refuses modules until it is Staged: Deferred and Intermediate do, Staged and Compiled do not.
+    // Asked at run time, where the table's static_asserts ask only at compile time.
+    for (auto const& [support, refuses]: { std::pair { CompilerSupport::Deferred, true },
+                                           std::pair { CompilerSupport::Intermediate, true },
+                                           std::pair { CompilerSupport::Staged, false },
+                                           std::pair { CompilerSupport::Compiled, false } })
+    {
+        INFO("support " << static_cast<int>(support));
+        CHECK(isoline::compiler::refusesModules(support) == refuses);
     }
 }
 

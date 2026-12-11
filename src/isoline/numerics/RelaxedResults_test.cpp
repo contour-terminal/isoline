@@ -123,6 +123,22 @@ class Generator
 
 } // namespace
 
+TEST_CASE("RelaxedResults.isRelaxedIsTheRelaxedProposal")
+{
+    // isRelaxed() holds for exactly the opcodes of the relaxed SIMD proposal (OpcodeTable's), asked of every
+    // opcode: the ones before the relaxed range and the ones past it too.
+    auto const relaxed = relaxedOpcodes();
+    auto past = std::size_t { 0 };
+    for (auto const& row: OpcodeTable)
+    {
+        INFO(isoline::binary::opcodeInfo(row.opcode).text);
+        CHECK(isoline::numerics::isRelaxed(row.opcode) == std::ranges::contains(relaxed, row.opcode));
+        if (row.opcode > relaxed.back())
+            ++past;
+    }
+    CHECK(past > 0);
+}
+
 TEST_CASE("RelaxedResults.everyRelaxedOpcodeHasChoiceZero")
 {
     // Every relaxed operator has choice 0, [I]'s and Wasmtime's, and its choices are numbered 0 to count - 1

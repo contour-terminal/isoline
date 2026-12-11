@@ -1777,6 +1777,17 @@ TEST_CASE("Arm64Instructions.registerListsNameEveryRegister")
     auto const one = constraintsOf(opcodeOf(Mnemonic::TblOneRegister));
     REQUIRE(one.size() == 3);
     CHECK_FALSE(one[1].fixed.has_value());
+    // constrainedOperandsOf(), the table's static_assert, at run time: the list's further register counted
+    // once, and every row within MaximumConstrainedOperands.
+    using isoline::compiler::arm64::constrainedOperandsOf;
+    using isoline::compiler::arm64::encodingRow;
+    CHECK(constrainedOperandsOf(encodingRow(Mnemonic::TblTwoRegisters)) == two.size());
+    CHECK(constrainedOperandsOf(encodingRow(Mnemonic::TblOneRegister)) == one.size());
+    for (auto const& row: isoline::compiler::arm64::EncodingTable)
+    {
+        INFO(row.name);
+        CHECK(constrainedOperandsOf(row) <= isoline::compiler::arm64::MaximumConstrainedOperands);
+    }
 }
 
 TEST_CASE("Arm64Selector.multiplyAccumulateForms")
