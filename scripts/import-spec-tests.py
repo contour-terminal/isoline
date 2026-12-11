@@ -63,6 +63,7 @@ WastReader.ordinalsMatchWasmTools reads). Run it after editing ordinals.wast or 
 """
 
 import argparse
+import enum
 import importlib.util
 import json
 import os
@@ -1107,6 +1108,13 @@ FEATURE_ROW = re.compile(r'\.gate = "(?P<gate>[^"]+)",\s*\.name = "(?P<name>[^"]
                          r'\.p11 = Implementation::(?P<implementation>\w+)')
 
 
+class Staging(enum.Enum):
+    """Whether a component file runs with the gates Features.hpp stages (Implementation::Staged), as the runner's
+    ComponentFeatureSet::admittingStaged() admits them: STAGED_FILES lists the files that do."""
+    REFUSED = "refused"
+    ADMITTED = "admitted"
+
+
 class Gate:
     """A gated component feature, a row of Features.hpp's ComponentFeatureTable."""
 
@@ -1117,6 +1125,14 @@ class Gate:
 
     def implemented(self):
         return self.implementation == "Implemented"
+
+    def staged(self):
+        """Whether Isoline stages the gate: it validates the gate's forms for a file STAGED_FILES lists only."""
+        return self.implementation == "Staged"
+
+    def admitted(self, staging):
+        """Whether a file of the given Staging runs with the gate: it is implemented, or staged for a staged file."""
+        return self.implemented() or (self.staged() and staging is Staging.ADMITTED)
 
     def reason(self):
         """The skip reason of a command that needs the gate while Isoline refuses it."""
@@ -1230,9 +1246,18 @@ FEATURE_SOURCES = {
     "lock": lambda text, locked: ({}, [feature for feature in locked.split(",") if feature]),
 }
 
-# The component features wasmparser 0.263.0 enables by default (src/features.rs), of those Isoline implements:
-# what a file runs with unless its features switch one off.
-DEFAULT_COMPONENT_FEATURES = ("cm-map", "cm-implements")
+# The component features wasmparser 0.263.0 enables by default (src/features.rs), of those Isoline implements or
+# stages: what a file runs with unless its features switch one off. A staged one (cm-async) is on only for a file
+# STAGED_FILES lists.
+DEFAULT_COMPONENT_FEATURES = ("cm-async", "cm-map", "cm-implements")
+
+# The files that run with the gates Features.hpp stages, while P12 builds their runtime: (source, path). Such a
+# file is skipped by no `async (P12)` rule of FILE_SKIPS, runs with the staged gates its features enable, and
+# the cut gives it those gates. Adding a file is adding a row.
+STAGED_FILES = ()
+
+# The reason FILE_SKIPS skips the files of a staged gate's directory for, which a file STAGED_FILES lists escapes.
+STAGED_SKIP = "async (P12)"
 
 # Isoline's names of the core features a file may switch off, by wasm-tools' name.
 CORE_FEATURE_NAMES = {"exceptions": "exception-handling"}
@@ -1240,8 +1265,8 @@ CORE_FEATURE_NAMES = {"exceptions": "exception-handling"}
 # The files a rule skips whole, every command for one reason: (source, a path or a directory ending in `/`,
 # the reason). A file's own commands are not looked at.
 FILE_SKIPS = (
-    ("component-model", "async/", "async (P12)"),
-    ("component-wasm-tools", "async/", "async (P12)"),
+    ("component-model", "async/", STAGED_SKIP),
+    ("component-wasm-tools", "async/", STAGED_SKIP),
     ("component-wasm-tools", "shared-everything-threads/", "gated 🧵②"),
     ("component-wasm-tools", "error-context/", "gated 📝"),
     ("component-wasm-tools", "gc/", "core feature cut gc"),
@@ -1251,9 +1276,18 @@ FILE_SKIPS = (
 )
 
 
+def stagingOf(source, path):
+    """Whether a file runs with the staged gates: STAGED_FILES lists it."""
+    return Staging.ADMITTED if (source, path) in STAGED_FILES else Staging.REFUSED
+
+
 def fileSkipOf(source, path):
-    """The reason a FILE_SKIPS rule skips every command of a file for, or None."""
+    """The reason a FILE_SKIPS rule skips every command of a file for, or None. A file STAGED_FILES lists escapes
+    the staged gates' rules."""
+    staging = stagingOf(source, path)
     for ruleSource, rulePath, reason in FILE_SKIPS:
+        if reason == STAGED_SKIP and staging is Staging.ADMITTED:
+            continue
         if source == ruleSource and (path == rulePath or (rulePath.endswith("/") and path.startswith(rulePath))):
             return reason
     return None
@@ -1462,31 +1496,49 @@ class ComponentPoisoning(Poisoning):
         return None
 
 
-def componentFeaturesOf(features, gates):
-    """What a file runs with: the runner's `--features` (all, less the core features the file switches off) and
-    `--component-features` (the gates Isoline implements that are on, `none` when none is), from the file's
-    wasm-tools features."""
+def componentFeaturesOn(features):
+    """The component features a file runs with in wasm-tools, from its features: the defaults, as it switches
+    them, and the ones it switches on (core features among them); and the core features it switches off."""
     on = set(DEFAULT_COMPONENT_FEATURES)
     off = []
     for feature in features:
         name = feature.removeprefix("-")
         if feature.startswith("-"):
             on.discard(name)
-            if not any(gate.name == name for gate in gates):
-                if name not in CORE_FEATURE_NAMES:
-                    raise SystemExit(f"the core feature `{name}` is switched off, which CORE_FEATURE_NAMES does not map")
-                off.append(f"-{CORE_FEATURE_NAMES[name]}")
+            off.append(name)
         else:
             on.add(name)
-    implemented = [gate.name for gate in gates if gate.implemented() and gate.name in on]
-    return ",".join(["all", *off]), ",".join(implemented) or "none"
+    return on, off
 
 
-def cutCandidates(features, gates, cut):
+def componentFeaturesOf(features, gates, staging=Staging.REFUSED):
+    """What a file runs with: the runner's `--features` (all, less the core features the file switches off) and
+    `--component-features` (the gates Isoline implements that are on, and the staged ones of a staged file,
+    `none` when none is), from the file's wasm-tools features."""
+    on, switchedOff = componentFeaturesOn(features)
+    off = []
+    for name in switchedOff:
+        if not any(gate.name == name for gate in gates):
+            if name not in CORE_FEATURE_NAMES:
+                raise SystemExit(f"the core feature `{name}` is switched off, which CORE_FEATURE_NAMES does not map")
+            off.append(f"-{CORE_FEATURE_NAMES[name]}")
+    admitted = [gate.name for gate in gates if gate.admitted(staging) and gate.name in on]
+    return ",".join(["all", *off]), ",".join(admitted) or "none"
+
+
+def cutFeaturesOf(cut, features, gates, staging=Staging.REFUSED):
+    """Isoline's wasm-tools features for a file: the cut, the core features the file switches off, and for a
+    staged file the staged gates it runs with."""
+    on, _ = componentFeaturesOn(features)
+    staged = [gate.name for gate in gates if staging is Staging.ADMITTED and gate.staged() and gate.name in on]
+    return ",".join([cut, *[feature for feature in features if feature.startswith("-")], *staged])
+
+
+def cutCandidates(features, gates, cut, staging=Staging.REFUSED):
     """What the cut takes away from a file's features, (wasm-tools feature, reason) in order: each gate Isoline
-    refuses, then every core feature the cut switches off (GC's component half, cm-gc, with GC), then every
-    core feature the file switches on beyond the cut."""
-    candidates = [(gate.name, gate.reason()) for gate in gates if not gate.implemented()]
+    refuses (a staged one, unless the file is staged), then every core feature the cut switches off (GC's
+    component half, cm-gc, with GC), then every core feature the file switches on beyond the cut."""
+    candidates = [(gate.name, gate.reason()) for gate in gates if not gate.admitted(staging)]
     for feature in cut.split(","):
         if feature.startswith("-"):
             candidates.append((feature[1:], f"core feature cut {feature[1:]}"))
@@ -1591,6 +1643,7 @@ def convertComponent(wasmTools, lock, row, checkout, outDir, work, recorded, rea
     wast = checkout / testsDirectory / f"{row.path}.wast"
     script = wast.read_text(encoding="utf-8")
     fileSkip = fileSkipOf(row.source, row.path)
+    staging = stagingOf(row.source, row.path)
     reader = FEATURE_SOURCES[lock[f"source.{row.source}.features-from"]]
     try:
         environment, features = reader(script, lock.get(f"source.{row.source}.features", ""))
@@ -1614,11 +1667,11 @@ def convertComponent(wasmTools, lock, row, checkout, outDir, work, recorded, rea
             checkRestriction(f"{row.source} {row.path}", row.source, skip.reason, commands[skip.ordinal],
                              restrictions.read_text(encoding="utf-8").splitlines() if restrictions.exists() else [])
     fileFeatures = ",".join(features)
-    cutFeatures = ",".join([lock["component.cut.features"], *[feature for feature in features if feature.startswith("-")]])
+    cutFeatures = cutFeaturesOf(lock["component.cut.features"], features, gates, staging)
     failures = set() if fileSkip else wastFailures(wasmTools, wast, features, environment, scanned)
     oracle = ComponentOracle(validatorOf(wasmTools, work), failures)
     poisoning = ComponentPoisoning(f"{row.source} {row.path}", oracle, fileFeatures, cutFeatures,
-                                   cutCandidates(features, gates, lock["component.cut.features"]), row.path in nyiFiles(checkout, testsDirectory))
+                                   cutCandidates(features, gates, lock["component.cut.features"], staging), row.path in nyiFiles(checkout, testsDirectory))
     manifest, binaries, skipped = componentManifest(wast.stem, row, commands, forms, poisoning, fileSkip, recorded,
                                                     reasons, gates, divergences)
     if outDir.exists():
@@ -1628,7 +1681,7 @@ def convertComponent(wasmTools, lock, row, checkout, outDir, work, recorded, rea
     for target, filename in binaries.items():
         shutil.copyfile(work / filename, outDir / target)
     (outDir / f"{wast.stem}.oracle").write_text(manifest, encoding="utf-8", newline="\n")
-    return len(commands), skipped, componentFeaturesOf(features, gates)
+    return len(commands), skipped, componentFeaturesOf(features, gates, staging)
 
 
 def importComponents(wasmTools, lock, given, root):

@@ -729,6 +729,7 @@ and one that deletes a registered table's row, which must fail.
 - `component/validate/Names.cpp`: `SemanticVersionPartWords`, indexed by a version part, no row struct; the words only the file's name errors read
 - `component/validate/Subtyping.cpp`: `ValueKindRuleTable`, indexed by ValueKind; its rows hold the subtyping rules only the file's checker reads
 - `component/validate/Validator.cpp`: `CoreAliasWords`, indexed by ExternKind, no row struct; the words only the file's core export alias refusals read
+- `component/validate/Validator.cpp`: `SyncNames`, rows keyed by NameKind, the extern names whose function may not be async; only the file's asyncNameRule() reads it
 - `component/validate/Validator.cpp`: `Words`, indexed by ValueKind, a prefix up to V128, no row struct; local to coreTypeListText(), the spellings only it reads
 - `runtime/Forwarders.cpp`: `ElementConstants`, keyed by Opcode, a subset: the two constants a forwarder names its element by, read only by the file's forwarder match
 - `binary/Encoder.cpp`: `SectionWriters`, keyed by SectionAnchor; its rows name ModuleEncoder's member functions

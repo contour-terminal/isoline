@@ -69,6 +69,7 @@
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/binary/Decoder.hpp>
 #include <isoline/component/binary/Encoder.hpp>
+#include <isoline/component/testing/StagedFeatures.hpp>
 #include <isoline/component/text/Forms.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/FaultHandler.hpp>
@@ -800,11 +801,13 @@ namespace
     }
 
     /// The gated features a `--component-features` value names: `none`, or feature names (wasm-tools'
-    /// `--features` spellings) joined by commas.
+    /// `--features` spellings) joined by commas. The set admits staged features
+    /// (component::testing::admittingStaged()).
     [[nodiscard]] std::expected<component::ComponentFeatureSet, std::string> componentFeaturesNamed(
         std::string_view value)
     {
-        auto features = component::ComponentFeatureSet::defaults();
+        // The importer names a staged gate only for a file it stages, so the set admits staged features.
+        auto features = component::testing::admittingStaged(component::ComponentFeatureSet::defaults());
         if (value == "none")
             return features;
         for (auto const name: std::views::split(value, ','))

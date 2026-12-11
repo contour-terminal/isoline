@@ -18,6 +18,8 @@
 using isoline::component::ComponentLimits;
 using isoline::component::binary::CoreValueKind;
 using isoline::component::canonical::AbiOptions;
+using isoline::component::canonical::AsyncOption;
+using isoline::component::canonical::CallbackOption;
 using isoline::component::canonical::computeLayouts;
 using isoline::component::canonical::CoreSignature;
 using isoline::component::canonical::elementAlignment;
@@ -29,11 +31,13 @@ using isoline::component::canonical::flatShapeOf;
 using isoline::component::canonical::FlattenContext;
 using isoline::component::canonical::flattenFunction;
 using isoline::component::canonical::flattening;
+using isoline::component::canonical::FlattenOptions;
 using isoline::component::canonical::LayoutError;
 using isoline::component::canonical::LayoutErrorCode;
 using isoline::component::canonical::layoutMessage;
 using isoline::component::canonical::LayoutTable;
 using isoline::component::canonical::MaxFlagLabels;
+using isoline::component::canonical::MaxFlatAsyncParams;
 using isoline::component::canonical::MaxFlatParams;
 using isoline::component::canonical::MaxValueByteSize;
 using isoline::component::canonical::PointerContent;
@@ -401,6 +405,68 @@ TEST_CASE("Layout.flattenFunctionSpills")
           == CoreSignature { .params = {}, .results = { I32 } });
 }
 
+TEST_CASE("Layout.flattenFunctionAsync")
+{
+    // definitions.py's flatten_functype with `async`: a lift's parameters spill past MaxFlatParams and its
+    // result is the callback code or nothing; a lower's spill past MaxFlatAsyncParams, its result goes
+    // through an out pointer, and it returns the subtask's status.
+    auto types = Types {};
+    auto const u32 = types.primitive(ValueKind::U32);
+    auto const pair = types.tuple({ u32, u32 });
+    auto const layouts = types.layouts();
+    auto const asyncOf = [](FunctionTypeInfo function) {
+        function.asyncness = isoline::component::binary::Asyncness::Async;
+        return function;
+    };
+    auto const a = FlattenOptions { AsyncOption::Async, CallbackOption::Present };
+    auto const s = FlattenOptions { AsyncOption::Async, CallbackOption::None };
+
+    auto const fiveU32ToU32 = asyncOf(functionOf(std::vector<TypeId>(5, u32), u32));
+    CHECK(flattenFunction(layouts, fiveU32ToU32, a, FlattenContext::Lift)
+          == CoreSignature { .params = { I32, I32, I32, I32, I32 }, .results = { I32 } });
+    CHECK(flattenFunction(layouts, fiveU32ToU32, s, FlattenContext::Lift)
+          == CoreSignature { .params = { I32, I32, I32, I32, I32 }, .results = {} });
+    CHECK(flattenFunction(layouts, fiveU32ToU32, s, FlattenContext::Lower)
+          == CoreSignature { .params = { I32, I32 }, .results = { I32 } });
+    auto const fourU32NoResult =
+        asyncOf(functionOf(std::vector<TypeId>(MaxFlatAsyncParams, u32), std::nullopt));
+    CHECK(flattenFunction(layouts, fourU32NoResult, s, FlattenContext::Lower)
+          == CoreSignature { .params = { I32, I32, I32, I32 }, .results = { I32 } });
+    // A lift spills only past MaxFlatParams, and its result never spills.
+    auto const seventeenToPair = asyncOf(functionOf(std::vector<TypeId>(17, u32), pair));
+    CHECK(flattenFunction(layouts, seventeenToPair, a, FlattenContext::Lift)
+          == CoreSignature { .params = { I32 }, .results = { I32 } });
+    CHECK(flattenFunction(layouts, seventeenToPair, s, FlattenContext::Lift)
+          == CoreSignature { .params = { I32 }, .results = {} });
+    CHECK(flattenFunction(layouts, seventeenToPair, s, FlattenContext::Lower)
+          == CoreSignature { .params = { I32, I32 }, .results = { I32 } });
+    // A 64-bit memory's spill and out pointers are i64; the status stays i32.
+    auto const s64 = AbiOptions { .async = AsyncOption::Async, .pointer = PointerType::I64 };
+    CHECK(flattenFunction(layouts, fiveU32ToU32, s64, FlattenContext::Lower)
+          == CoreSignature { .params = { I64, I64 }, .results = { I32 } });
+    // An async-typed function lifted or lowered without `async` flattens as a synchronous one.
+    auto const asyncTypedSyncOpts = asyncOf(functionOf(std::vector<TypeId>(17, u32), pair));
+    CHECK(flattenFunction(layouts, asyncTypedSyncOpts, FlattenOptions {}, FlattenContext::Lift)
+          == CoreSignature { .params = { I32 }, .results = { I32 } });
+    CHECK(flattenFunction(layouts, asyncTypedSyncOpts, FlattenOptions {}, FlattenContext::Lower)
+          == CoreSignature { .params = { I32, I32 }, .results = {} });
+}
+
+TEST_CASE("Layout.flatParamsShapeBound")
+{
+    // The parameters fit when their flattenings, together, are at most the bound.
+    auto types = Types {};
+    auto const u32 = types.primitive(ValueKind::U32);
+    auto const pair = types.tuple({ u32, u32 });
+    auto const layouts = types.layouts();
+    auto const four = functionOf(std::vector<TypeId>(4, u32), std::nullopt);
+    auto const fourInPairs = functionOf({ pair, pair, u32 }, std::nullopt);
+    CHECK(flatParamsShape(layouts, four, PointerType::I32, MaxFlatAsyncParams) == FlatShape::Fits);
+    CHECK(flatParamsShape(layouts, fourInPairs, PointerType::I32, MaxFlatAsyncParams)
+          == FlatShape::Overflows);
+    CHECK(flatParamsShape(layouts, fourInPairs, PointerType::I32, MaxFlatParams) == FlatShape::Fits);
+}
+
 TEST_CASE("Layout.elementSize64Boundary")
 {
     // test/validation/max-value-size.wast at the pin: elem_size(t, 'i64') < 2^28 for every type.
@@ -622,5 +688,5 @@ TEST_CASE("Layout.flattenFunctionMemory64")
     auto const seventeen = functionOf(std::vector<TypeId>(17, u32), std::nullopt);
     CHECK(flattenFunction(layouts, seventeen, options, FlattenContext::Lift)
           == CoreSignature { .params = { I64 }, .results = {} });
-    CHECK(flatParamsShape(layouts, seventeen, PointerType::I64) == FlatShape::Overflows);
+    CHECK(flatParamsShape(layouts, seventeen, PointerType::I64, MaxFlatParams) == FlatShape::Overflows);
 }

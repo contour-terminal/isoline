@@ -23,8 +23,8 @@ inline constexpr auto MaxFlatParams = 16U;
 /// more are returned through memory.
 inline constexpr auto MaxFlatResults = 1U;
 
-/// The most core parameters an async lowering passes flat (definitions.py's MAX_FLAT_ASYNC_PARAMS).
-/// P12 reads it; P11 flattens synchronous functions only.
+/// The most core parameters an async lowering passes flat (definitions.py's MAX_FLAT_ASYNC_PARAMS); more
+/// spill to one pointer.
 inline constexpr auto MaxFlatAsyncParams = 4U;
 
 /// The most labels a `flags` type has at the pin (definitions.py's alignment_flags asserts
@@ -313,34 +313,60 @@ struct CoreSignature
     bool operator==(CoreSignature const&) const = default;
 };
 
+/// Whether a function crosses the canonical ABI with the `async` option (definitions.py's `opts.async_`).
+enum class AsyncOption : uint8_t
+{
+    Sync,  ///< No `async` option: the call blocks until it returns.
+    Async, ///< The `async` option: a lift may suspend, a lower returns the subtask's status.
+};
+
+/// Whether an async lift names a `callback` (definitions.py's `opts.callback`): the stackless form,
+/// whose core function returns a callback code, rather than the stackful one, which returns nothing.
+enum class CallbackOption : uint8_t
+{
+    None,    ///< No `callback` option.
+    Present, ///< A `callback` option.
+};
+
 /// The canonical options a function's core signature depends on (definitions.py's flatten_functype
 /// `opts`).
 struct AbiOptions
 {
-    PointerType pointer = PointerType::I32; ///< The `memory` option's pointer type; I32 without one.
+    AsyncOption async = AsyncOption::Sync;          ///< Whether it crosses with `async`.
+    CallbackOption callback = CallbackOption::None; ///< Whether an async lift names a `callback`.
+    PointerType pointer = PointerType::I32;         ///< The `memory` option's pointer type; I32 without one.
 };
 
-/// Whether a function's parameters fit MaxFlatParams flat core values, or spill to one pointer.
+/// The options flattenFunction() keys a core signature on: the canonical options it depends on.
+using FlattenOptions = AbiOptions;
+
+/// Whether a function's parameters fit @p maxFlat flat core values, or spill to one pointer.
 /// @param layouts The layouts of the arena that holds @p function's types.
 /// @param function A function type.
 /// @param pointer The memory's pointer type.
-/// @return Fits when the parameters' flattenings, concatenated, are at most MaxFlatParams long.
+/// @param maxFlat The most flat parameters: MaxFlatParams, or MaxFlatAsyncParams for an async lower
+///                (checked: at most MaxFlatParams, all a layout's flat list is known to hold).
+/// @return Fits when the parameters' flattenings, concatenated, are at most @p maxFlat long.
 [[nodiscard]] FlatShape flatParamsShape(LayoutTable const& layouts,
                                         types::FunctionTypeInfo const& function,
-                                        PointerType pointer);
+                                        PointerType pointer,
+                                        uint32_t maxFlat);
 
-/// The core signature of a synchronous function (definitions.py's flatten_functype without
-/// `async`): the parameters flat up to MaxFlatParams, else one pointer; the result flat up to
-/// MaxFlatResults, else a pointer, returned by a lift and passed last by a lower. Pointers, lengths and
-/// the spill pointers are of @p options' pointer type.
+/// The core signature of a function crossing with @p options (definitions.py's flatten_functype).
+/// Without `async`: the parameters flat up to MaxFlatParams, else one pointer; the result flat up to
+/// MaxFlatResults, else a pointer, returned by a lift and passed last by a lower. With `async`, a lift
+/// takes its parameters so too and returns the callback code with a `callback`, else nothing; a lower
+/// takes its parameters flat up to MaxFlatAsyncParams, else one pointer, then an out pointer for a
+/// result, and returns the subtask's i32 status. Pointers, lengths and the spill and out pointers are of
+/// @p options' pointer type. The function type's own `async` does not matter.
 /// @param layouts The layouts of the arena that holds @p function's types.
-/// @param function A synchronous function type (checked; P12 flattens async ones).
+/// @param function A function type.
 /// @param options The canonical options it crosses with.
 /// @param context Which way it crosses.
 /// @return Its core signature.
 [[nodiscard]] CoreSignature flattenFunction(LayoutTable const& layouts,
                                             types::FunctionTypeInfo const& function,
-                                            AbiOptions const& options,
+                                            FlattenOptions const& options,
                                             FlattenContext context);
 
 } // namespace isoline::component::canonical

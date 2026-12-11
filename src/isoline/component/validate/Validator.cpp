@@ -65,8 +65,9 @@ namespace
     /// 0.263.0 src/limits.rs:78.
     constexpr auto MaxFixedListElements = uint32_t { 1'073'741'824 };
 
-    // A stream's or future's payload rules (no `borrow`, no `stream<char>`) are unreachable while async is
-    // not implemented; P12 adds what it needs when it flips the gate.
+    // A stream's or future's payload rules (no `borrow`, no `stream<char>`) are still missing: staged
+    // admission reaches the types from tests and the spec runner, so P12's 6b adds them before any staged
+    // stream or future file runs, and flips this assertion with them.
     static_assert(componentFeatureRow(ComponentFeature::Async).p11 != Implementation::Implemented,
                   "implementing async needs the stream and future payload rules here");
 
@@ -445,7 +446,44 @@ namespace
         std::optional<uint32_t> postReturn {};              ///< The core post-return function, if given.
         /// The memory's pointer type (P12 D16): i64 for a 64-bit memory (🐘); i32 for a 32-bit one or none.
         canonical::PointerType pointer = canonical::PointerType::I32;
+        canonical::AsyncOption async = canonical::AsyncOption::Sync; ///< Whether `async` was given.
+        std::optional<uint32_t> callback {}; ///< The core callback function, if given.
+
+        /// The options the core signature depends on.
+        [[nodiscard]] canonical::AbiOptions abi() const noexcept
+        {
+            return canonical::AbiOptions { .async = async,
+                                           .callback = callback ? canonical::CallbackOption::Present
+                                                                : canonical::CallbackOption::None,
+                                           .pointer = pointer };
+        }
     };
+
+    /// An extern name kind whose function may not be async, and its refusal when it is.
+    struct SyncNameRow
+    {
+        NameKind kind;            ///< The name kind.
+        ValidationErrorCode code; ///< Its refusal of an async function.
+    };
+
+    /// The extern name kinds whose function may not be async (component.rs:4916-4918): a constructor.
+    constexpr auto SyncNames = std::to_array<SyncNameRow>({
+        { .kind = NameKind::Constructor, .code = ValidationErrorCode::AsyncConstructor },
+    });
+
+    // `[get]` and `[set]` names are refused while 📡 is, so their functions' asyncness is not checked here
+    // yet (component.rs:4996-5003): implementing 📡 gives them rows of SyncNames, AsyncGetter and
+    // AsyncSetter.
+    static_assert(componentFeatureRow(ComponentFeature::GettersSetters).p11 != Implementation::Implemented,
+                  "implementing accessors needs their SyncNames rows");
+
+    /// The core type of an async lift's `callback` (check_lift, component.rs:390-400): [i32 i32 i32] ->
+    /// [i32].
+    [[nodiscard]] isoline::binary::FuncType callbackType()
+    {
+        using isoline::binary::I32;
+        return isoline::binary::FuncType { .params = { I32, I32, I32 }, .results = { I32 } };
+    }
 
     /// Whether an item of sort type made an extern of its own entry, as an export does, or shares the
     /// entry it names, as an instantiation argument and an inline export do (TypeAlloc::with_unique).
@@ -686,6 +724,8 @@ namespace
         [[nodiscard]] std::optional<std::string> resourceFunctionRule(ExternName const& parsed,
                                                                       ExternType const& type,
                                                                       ResourceNames const& resources) const;
+        [[nodiscard]] std::optional<ValidationErrorCode> asyncNameRule(ExternName const& parsed,
+                                                                       ExternType const& type) const;
 
         // Visibility (validate_and_register_named_types).
         [[nodiscard]] bool registerNamed(std::string const* name, ExternKind kind, ExternType const& type);
@@ -731,7 +771,14 @@ namespace
         [[nodiscard]] Result<void> canon(binary::CanonDefinition const& canon, DefinitionPosition position);
         [[nodiscard]] Result<CanonicalOptions> options(std::vector<binary::CanonOption> const& options,
                                                        DefinitionPosition position);
-        [[nodiscard]] Result<isoline::binary::FuncType> lowered(types::FunctionTypeId function,
+        [[nodiscard]] Result<void> taskReturn(binary::CanonDefinition const& canon,
+                                              DefinitionPosition position);
+        [[nodiscard]] Result<void> checkLower(CanonicalOptions const& options,
+                                              DefinitionPosition position) const;
+        [[nodiscard]] Result<void> asyncnessOf(CanonicalOptions const& options,
+                                               types::FunctionTypeInfo const& function,
+                                               DefinitionPosition position) const;
+        [[nodiscard]] Result<isoline::binary::FuncType> lowered(types::FunctionTypeInfo const& signature,
                                                                 CanonicalOptions const& options,
                                                                 canonical::FlattenContext context,
                                                                 DefinitionPosition position);
@@ -1349,11 +1396,13 @@ namespace
                 else if constexpr (std::is_same_v<Alternative, binary::BorrowType>)
                     return handle(ValueKind::Borrow, alternative.resource, nominal, position);
                 else if constexpr (std::is_same_v<Alternative, binary::StreamType>)
-                    // uncovered-begin(async): unreachable while the gate above refuses 🔀.
+                    // uncovered-begin(async): no test declares a stream or future until 6b adds the payload
+                    // rules.
                     return elements(ValueKind::Stream, { alternative.element }, nominal, position);
                 // uncovered-end(async)
                 else if constexpr (std::is_same_v<Alternative, binary::FutureType>)
-                    // uncovered-begin(async): unreachable while the gate above refuses 🔀.
+                    // uncovered-begin(async): no test declares a stream or future until 6b adds the payload
+                    // rules.
                     return elements(ValueKind::Future, { alternative.element }, nominal, position);
                 // uncovered-end(async)
                 else
@@ -2569,6 +2618,8 @@ namespace
                                                  name.name,
                                                  nameErrorMessage(parsed.error()),
                                                  position) };
+        if (auto const refused = asyncNameRule(*parsed, type))
+            return std::unexpected { externError(*refused, kind, name.name, {}, position) };
         if (auto broken = resourceFunctionRule(*parsed, type, resources))
             return std::unexpected { externError(
                 ValidationErrorCode::InvalidExternNameUse, kind, name.name, std::move(*broken), position) };
@@ -2579,6 +2630,19 @@ namespace
                                                  std::move(*previous),
                                                  position) };
         return {};
+    }
+
+    std::optional<ValidationErrorCode> ComponentValidator::asyncNameRule(ExternName const& parsed,
+                                                                         ExternType const& type) const
+    {
+        // ComponentNameContext::validate (component.rs:4914-4918): a constructor's function is checked for
+        // `async` first; one that is no function is resourceFunctionRule()'s.
+        auto const row = std::ranges::find(SyncNames, parsed.kind, &SyncNameRow::kind);
+        auto const* function = std::get_if<types::FunctionTypeId>(&type);
+        if (row == SyncNames.end() || function == nullptr
+            || _arena[*function].asyncness != binary::Asyncness::Async)
+            return std::nullopt;
+        return row->code;
     }
 
     std::optional<std::string> ComponentValidator::resourceFunctionRule(ExternName const& parsed,
@@ -2607,7 +2671,7 @@ namespace
         switch (parsed.kind)
         {
             case NameKind::Constructor: {
-                // An async constructor is refused with its function type, while 🔀 is.
+                // An async constructor was refused by asyncNameRule().
                 if (!signature.result)
                     return ruleText(ResourceNameRule::ConstructorWithoutResult);
                 auto const* result = &_arena[*signature.result];
@@ -3461,7 +3525,25 @@ namespace
                         return std::unexpected { plainError(ValidationErrorCode::PostReturnSignature,
                                                             position) };
                 }
-                auto const expected = lowered(*function, *checked, canonical::FlattenContext::Lift, position);
+                // Then an async lift's form: a callback of callbackType(), or else the stackful one.
+                if (checked->callback)
+                {
+                    auto const callback = coreFunctionAt(*checked->callback, position);
+                    if (!callback)
+                        return std::unexpected { callback.error() };
+                    if (_arena[*callback] != callbackType())
+                        return std::unexpected { plainError(ValidationErrorCode::CallbackSignature,
+                                                            position) };
+                }
+                else if (checked->async == canonical::AsyncOption::Async)
+                {
+                    if (auto admitted = admit(GatedForm::StackfulLift, position); !admitted)
+                        return std::unexpected { admitted.error() };
+                }
+                if (auto checkedAsync = asyncnessOf(*checked, _arena[*function], position); !checkedAsync)
+                    return std::unexpected { checkedAsync.error() };
+                auto const expected =
+                    lowered(_arena[*function], *checked, canonical::FlattenContext::Lift, position);
                 if (!expected)
                     return std::unexpected { expected.error() };
                 if (expected->params != signature.params)
@@ -3487,14 +3569,17 @@ namespace
                 auto const checked = options(canon.options, position);
                 if (!checked)
                     return std::unexpected { checked.error() };
-                // check_lower (component.rs:330-353); a callback without `async` was refused above.
-                if (checked->postReturn)
-                    return std::unexpected { plainError(ValidationErrorCode::PostReturnInLower, position) };
-                return lowered(*function, *checked, canonical::FlattenContext::Lower, position)
+                return checkLower(*checked, position)
+                    .and_then([&] { return asyncnessOf(*checked, _arena[*function], position); })
+                    .and_then([&] {
+                        return lowered(
+                            _arena[*function], *checked, canonical::FlattenContext::Lower, position);
+                    })
                     .and_then([&](isoline::binary::FuncType type) {
                         return pushCoreFunction(std::move(type), position);
                     });
             }
+            case CanonBuiltin::TaskReturn: return taskReturn(canon, position);
             case CanonBuiltin::ResourceNew:
                 // resource_new (component.rs:1408-1413): [rep] -> [i32], of a resource of this component.
                 return localResourceAt(immediate(0), position).and_then([&](binary::CoreValueKind rep) {
@@ -3516,11 +3601,69 @@ namespace
                                                                         .results = { coreValueOf(rep) } },
                                             position);
                 });
-            default: break; // uncovered(gated-builtin)
+            default: break;
         }
-        // Every other built-in is gated by a feature P11 does not implement, refused above.
-        Require(false);
-        return {}; // uncovered(gated-builtin)
+        // Every other built-in is gated by a feature Isoline refuses, refused above, or stages and the set
+        // admits: one whose rules have not landed yet is refused as such, not as a disabled feature.
+        Require(row->gate.has_value());
+        return std::unexpected { ValidationError { .code = ValidationErrorCode::StagedWithoutRules,
+                                                   .position = position,
+                                                   .name = std::string { row->text } } };
+    }
+
+    Result<void> ComponentValidator::taskReturn(binary::CanonDefinition const& canon,
+                                                DefinitionPosition position)
+    {
+        // task_return (component.rs:1452-1500): the result, which may hold no borrow; the options, with no
+        // realloc, post-return, callback or `async`; the core type lowers func(v: result) synchronously.
+        auto signature = types::FunctionTypeInfo {};
+        if (canon.result)
+        {
+            auto const result = valueType(*canon.result, position);
+            if (!result)
+                return std::unexpected { result.error() };
+            if (types::holds(_arena[*result].handles, types::HandleContent::Borrow))
+                return std::unexpected { plainError(ValidationErrorCode::TaskReturnBorrow, position) };
+            signature.params.emplace_back(std::string { "v" }, *result);
+        }
+        auto const checked = options(canon.options, position);
+        if (!checked)
+            return std::unexpected { checked.error() };
+        if (checked->realloc)
+            return std::unexpected { plainError(ValidationErrorCode::TaskReturnRealloc, position) };
+        if (checked->postReturn)
+            return std::unexpected { plainError(ValidationErrorCode::TaskReturnPostReturn, position) };
+        return checkLower(*checked, position)
+            .and_then([&]() -> Result<void> {
+                if (checked->async == canonical::AsyncOption::Async)
+                    return std::unexpected { plainError(ValidationErrorCode::TaskReturnAsync, position) };
+                return {};
+            })
+            .and_then(
+                [&] { return lowered(signature, *checked, canonical::FlattenContext::Lower, position); })
+            .and_then(
+                [&](isoline::binary::FuncType type) { return pushCoreFunction(std::move(type), position); });
+    }
+
+    Result<void> ComponentValidator::checkLower(CanonicalOptions const& options,
+                                                DefinitionPosition position) const
+    {
+        // check_lower (component.rs:330-353): a lowering takes no post-return and no callback.
+        if (options.postReturn)
+            return std::unexpected { plainError(ValidationErrorCode::PostReturnInLower, position) };
+        if (options.callback)
+            return std::unexpected { plainError(ValidationErrorCode::CallbackInLower, position) };
+        return {};
+    }
+
+    Result<void> ComponentValidator::asyncnessOf(CanonicalOptions const& options,
+                                                 types::FunctionTypeInfo const& function,
+                                                 DefinitionPosition position) const
+    {
+        // check_asyncness (component.rs:415-424): the `async` option needs an async function type.
+        if (options.async == canonical::AsyncOption::Async && function.asyncness != binary::Asyncness::Async)
+            return std::unexpected { plainError(ValidationErrorCode::AsyncOptionNeedsAsyncType, position) };
+        return {};
     }
 
     Result<void> ComponentValidator::pushCoreFunction(isoline::binary::FuncType type, DefinitionPosition)
@@ -3559,11 +3702,11 @@ namespace
                                                          DefinitionPosition position)
     {
         // check_options (component.rs:2652-2875): each option in order, each at most once, one string
-        // encoding, a 32-bit memory or a 64-bit one under 🐘; `async` is gated and a callback needs it; a
-        // realloc needs the memory and has core type [p p p p] -> [p], p the memory's pointer type.
+        // encoding, a 32-bit memory or a 64-bit one under 🐘; `async` is gated, a callback needs it and a
+        // post-return refuses it; a realloc needs the memory and has core type [p p p p] -> [p], p the
+        // memory's pointer type.
         using binary::CanonOptionKind;
         auto checked = CanonicalOptions {};
-        auto hasCallback = false;
         auto const once =
             [&](std::optional<uint32_t>& slot, std::string_view word, uint32_t index) -> Result<void> {
             if (slot)
@@ -3572,7 +3715,6 @@ namespace
             slot = index;
             return {};
         };
-        auto callback = std::optional<uint32_t> {};
         for (auto const& option: options)
         {
             auto handled = Result<void> {};
@@ -3613,18 +3755,25 @@ namespace
                 case CanonOptionKind::PostReturn:
                     handled = once(checked.postReturn, "post-return", option.index);
                     break;
-                case CanonOptionKind::Async: handled = admit(GatedForm::AsyncOption, position); break;
+                case CanonOptionKind::Async:
+                    if (checked.async == canonical::AsyncOption::Async)
+                        return std::unexpected { namedError(
+                            ValidationErrorCode::RepeatedOption, "async", {}, position) };
+                    handled = admit(GatedForm::AsyncOption, position);
+                    checked.async = canonical::AsyncOption::Async;
+                    break;
                 case CanonOptionKind::Callback:
-                    handled = once(callback, "callback", option.index);
-                    hasCallback = true;
+                    handled = once(checked.callback, "callback", option.index);
                     break;
             }
             if (!handled)
                 return std::unexpected { handled.error() };
         }
-        // `async` is refused at its option, so a callback here is one without it.
-        if (hasCallback)
+        auto const isAsync = checked.async == canonical::AsyncOption::Async;
+        if (checked.callback && !isAsync)
             return std::unexpected { plainError(ValidationErrorCode::CallbackWithoutAsync, position) };
+        if (checked.postReturn && isAsync)
+            return std::unexpected { plainError(ValidationErrorCode::PostReturnInAsync, position) };
         if (checked.realloc)
         {
             if (!checked.memory)
@@ -3640,12 +3789,12 @@ namespace
         return checked;
     }
 
-    Result<isoline::binary::FuncType> ComponentValidator::lowered(types::FunctionTypeId function,
+    Result<isoline::binary::FuncType> ComponentValidator::lowered(types::FunctionTypeInfo const& signature,
                                                                   CanonicalOptions const& options,
                                                                   canonical::FlattenContext context,
                                                                   DefinitionPosition position)
     {
-        // ComponentFuncType::lower (component_types.rs:1236-1359), synchronously: the signature is
+        // ComponentFuncType::lower (component_types.rs:1242-1376): the signature is
         // canonical::flattenFunction's. A pointer anywhere needs the memory; a lift's parameters and a
         // lower's result that hold one need the realloc, as does a lift whose parameters spill.
         auto const requireMemory = [&]() -> Result<void> {
@@ -3664,19 +3813,22 @@ namespace
             return _layouts[type].pointers == canonical::PointerContent::Held;
         };
         auto const isLower = context == canonical::FlattenContext::Lower;
-        auto const& signature = _arena[function];
+        auto const isAsync = options.async == canonical::AsyncOption::Async;
         layOutCopies();
         // The || is what bounds this scan. Every value type flattens to at least one core value, so
         // flatParamsShape answers Fits only for at most MaxFlatParams parameters, and it stops reading
         // after MaxFlatParams + 1 flat values when it answers Overflows: either way it reads a constant
         // number of parameters, and any_of runs only after Fits, over at most MaxFlatParams of them.
         // Swapped, any_of would walk every parameter of every lowering and lifting, so n canonical
-        // definitions of one n-parameter function type would cost n^2.
-        auto const paramsNeedMemory = canonical::flatParamsShape(_layouts, signature, options.pointer)
-                                          == canonical::FlatShape::Overflows
-                                      || std::ranges::any_of(signature.params, [&](auto const& param) {
-                                             return holdsPointer(param.second);
-                                         });
+        // definitions of one n-parameter function type would cost n^2. An async lower spills past
+        // MaxFlatAsyncParams.
+        auto const maxFlatParams =
+            isLower && isAsync ? canonical::MaxFlatAsyncParams : canonical::MaxFlatParams;
+        auto const paramsNeedMemory =
+            canonical::flatParamsShape(_layouts, signature, options.pointer, maxFlatParams)
+                == canonical::FlatShape::Overflows
+            || std::ranges::any_of(signature.params,
+                                   [&](auto const& param) { return holdsPointer(param.second); });
         if (paramsNeedMemory)
         {
             if (auto required = isLower ? requireMemory() : requireRealloc(); !required)
@@ -3689,15 +3841,22 @@ namespace
                 if (auto required = requireRealloc(); !required)
                     return std::unexpected { required.error() };
             }
-            if (canonical::flattening(_layouts[*signature.result], options.pointer).size()
-                > canonical::MaxFlatResults)
+            // Synchronously a result past MaxFlatResults goes through memory; an async lower's always
+            // does, through its out pointer; an async lift's is given to `task.return`, through memory
+            // when it holds a pointer or spills past MaxFlatParams.
+            auto const resultNeedsMemory = [&] {
+                auto const flat = canonical::flattening(_layouts[*signature.result], options.pointer).size();
+                if (!isAsync)
+                    return flat > canonical::MaxFlatResults;
+                return isLower || flat > canonical::MaxFlatParams || holdsPointer(*signature.result);
+            }();
+            if (resultNeedsMemory)
             {
                 if (auto required = requireMemory(); !required)
                     return std::unexpected { required.error() };
             }
         }
-        auto const flat = canonical::flattenFunction(
-            _layouts, signature, canonical::AbiOptions { .pointer = options.pointer }, context);
+        auto const flat = canonical::flattenFunction(_layouts, signature, options.abi(), context);
         auto lowered = isoline::binary::FuncType {};
         for (auto const kind: flat.params)
             lowered.params.push_back(coreValueOf(kind));
