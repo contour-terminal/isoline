@@ -223,6 +223,14 @@ TEST_CASE("MachineFunction.framesKeepTheStackAtEveryCall")
     CHECK(checkFrame(Rule, stack, systemV, 10, WideValues::No, saving).has_value());
     saving.spillOffset = 8;
     CHECK(isBroken(checkFrame(Rule, stack, systemV, 10, WideValues::No, saving)));
+    // A context slot (P5b Decision D7) is part of the save area: spills that fit below the link alone but
+    // reach into the slot are refused, and fit once the frame counts it.
+    auto withSlot = frame(48, 0, 0, 32);
+    CHECK(checkFrame(Rule, stack, systemV, 10, WideValues::No, withSlot).has_value());
+    withSlot.contextSlotBytes = 8;
+    CHECK(isBroken(checkFrame(Rule, stack, systemV, 10, WideValues::No, withSlot)));
+    withSlot.spillBytes = 24;
+    CHECK(checkFrame(Rule, stack, systemV, 10, WideValues::No, withSlot).has_value());
     // A target without an alignment rule names none.
     auto unaligned = systemV;
     unaligned.stackAlignment = 0;

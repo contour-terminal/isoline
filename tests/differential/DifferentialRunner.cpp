@@ -543,7 +543,7 @@ namespace
         auto const compiler = compiler::Compiler { config, target, arena, cancellation };
         auto compiled = compiler.compile(module);
         if (!compiled)
-            return std::unexpected { refusalOf(compiled.error()) };
+            return std::unexpected { refusalOf(compiled.error(), config.target.architecture) };
         auto sealed = execution::CompiledModuleCode::create(
             std::make_shared<compiler::CompiledCode const>(std::move(*compiled)),
             execution::testing::systemCodeMemory(),
@@ -644,15 +644,13 @@ Participant interpreterParticipant(interpreter::Dispatch dispatch)
     };
 }
 
-LoweringRefusal refusalOf(compiler::CompileError const& error) noexcept
+LoweringRefusal refusalOf(compiler::CompileError const& error,
+                          compiler::machine::Architecture target) noexcept
 {
     if (error.code != compiler::CompileErrorCode::UnsupportedFeature || !error.feature)
         return LoweringRefusal::Refused;
-    auto const row = std::ranges::find(
-        compiler::CompilerFeatureTable, *error.feature, &compiler::CompilerFeatureRow::feature);
-    return row != compiler::CompilerFeatureTable.end() && compiler::refusesModules(row->support)
-               ? LoweringRefusal::DeferredFeature
-               : LoweringRefusal::Refused;
+    return compiler::refusesModules(*error.feature, target) ? LoweringRefusal::DeferredFeature
+                                                            : LoweringRefusal::Refused;
 }
 
 bool hasCompiledEngine() noexcept

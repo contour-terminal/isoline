@@ -329,16 +329,19 @@ inline constexpr auto RawCompileFindings = std::to_array<compiler::CompileErrorC
 });
 
 /// Whether a compile error of a module from @p source is a finding: any for a generated module; for raw
-/// bytes one of RawCompileFindings, an UnsupportedFeature of a feature the compiler does not defer
-/// (refusalOf(): the compiler refused what its CompilerFeatureTable says it compiles), or an ArtifactTooLarge
-/// that is not above @p artifactBound (the code grew past a cap the compiler did not derive).
+/// bytes one of RawCompileFindings, an UnsupportedFeature of a feature the compiler does not defer for
+/// @p target (refusalOf(): the compiler refused what its CompilerFeatureTable says @p target compiles), or an
+/// ArtifactTooLarge that is not above @p artifactBound (the code grew past a cap the compiler did not
+/// derive).
 /// @param source Where the module came from.
 /// @param error The error.
 /// @param artifactBound The cap an ArtifactTooLarge of @p error must name (artifactBoundOf()).
+/// @param target The architecture the module was compiled for.
 /// @return Whether it is.
 [[nodiscard]] bool isCompileFinding(CompileSource source,
                                     compiler::CompileError const& error,
-                                    uint64_t artifactBound) noexcept;
+                                    uint64_t artifactBound,
+                                    compiler::machine::Architecture target) noexcept;
 
 /// The code cap an ArtifactTooLarge @p error of @p module may name: its function's, derived from the
 /// function's shape (compiler::artifactCapOf()); compiler::MaxModuleCodeBytes when it names none (only the

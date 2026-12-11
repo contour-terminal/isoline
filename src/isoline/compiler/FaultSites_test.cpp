@@ -27,6 +27,7 @@
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FaultSite.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/IndirectTargets.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
@@ -268,7 +269,8 @@ TEST_CASE("FaultSites.everyFaultingAccessHasASite")
     // instruction in memory are one site, which faults before it writes. No other instruction records one (a
     // bulk operation's stub call, a wait's and a notify's, access memory in the host).
     for (auto const placement: { Placement::Body, Placement::InLoop })
-        for (auto const& sample: everyCompiledOpcode(placement))
+        for (auto const& sample: everyCompiledOpcode(
+                 placement, isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64)))
         {
             INFO(sample.info->text << (placement == Placement::InLoop ? " in a loop" : ""));
             auto selected = selectOf(sample.module, guardPages());

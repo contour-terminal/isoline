@@ -30,4 +30,4 @@ cache/MacKey.cpp | 2 | a key's secret buffer (detail::SecretBytes), not a memory
 cli/AotVerb.cpp | 1 | a sealed object's bytes, not a memory's
 compiler/arm64/EncodingSamples.cpp | 1 | an assembler buffer, not a memory's bytes
 compiler/arm64/Hardening.cpp | 1 | the code buffer being hardened, not a memory's bytes
-compiler/arm64/Target.cpp | 1 | the code buffer being encoded, its exclusive pairs verified (verifyExclusivePairs()), not a memory's bytes
+compiler/arm64/Target.cpp | 2 | the code buffer being encoded, its exclusive pairs (verifyExclusivePairs()) and its tail branches (verifyTailBranches()) verified, not a memory's bytes

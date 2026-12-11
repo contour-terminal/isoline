@@ -2110,18 +2110,38 @@ TEST_CASE("Differential.aModuleNotComparedIsInconclusive")
 
 TEST_CASE("Differential.refusesOnlyDeferredFeaturesAsInconclusive")
 {
-    // An UnsupportedFeature of a feature the compiler defers is Inconclusive; of one it says it compiles, or
-    // any other error, a refusal: a Finding.
+    // An UnsupportedFeature of a feature the compiler defers on the target compiled for is Inconclusive; of
+    // one it says that target compiles, or any other error, a refusal: a Finding. A feature staged on one
+    // target alone (#175: tail calls, on arm64 first) is deferred on the other only.
     using compiler::CompileError;
     using compiler::CompileErrorCode;
-    CHECK(refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature, .feature = Feature::Simd })
-          == LoweringRefusal::DeferredFeature);
-    CHECK(refusalOf(
-              CompileError { .code = CompileErrorCode::UnsupportedFeature, .feature = Feature::MultiValue })
-          == LoweringRefusal::Refused);
-    CHECK(refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature })
-          == LoweringRefusal::Refused);
-    CHECK(refusalOf(CompileError { .code = CompileErrorCode::FrameTooLarge }) == LoweringRefusal::Refused);
+    using compiler::machine::Architecture;
+    for (auto const target: { Architecture::X64, Architecture::Arm64 })
+    {
+        CAPTURE(static_cast<int>(target));
+        CHECK(
+            refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature, .feature = Feature::Simd },
+                      target)
+            == LoweringRefusal::DeferredFeature);
+        CHECK(refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature,
+                                       .feature = Feature::MultiValue },
+                        target)
+              == LoweringRefusal::Refused);
+        CHECK(refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature }, target)
+              == LoweringRefusal::Refused);
+        CHECK(refusalOf(CompileError { .code = CompileErrorCode::FrameTooLarge }, target)
+              == LoweringRefusal::Refused);
+        auto const tailCall =
+            CompileError { .code = CompileErrorCode::UnsupportedFeature, .feature = Feature::TailCall };
+        CHECK(refusalOf(tailCall, target)
+              == (compiler::refusesModules(Feature::TailCall, target) ? LoweringRefusal::DeferredFeature
+                                                                      : LoweringRefusal::Refused));
+    }
+    // Tail calls are staged on arm64 alone: an x86-64 refusal of them is deferred, an arm64 one a finding.
+    auto const tailCall =
+        CompileError { .code = CompileErrorCode::UnsupportedFeature, .feature = Feature::TailCall };
+    CHECK(refusalOf(tailCall, Architecture::X64) == LoweringRefusal::DeferredFeature);
+    CHECK(refusalOf(tailCall, Architecture::Arm64) == LoweringRefusal::Refused);
 }
 
 TEST_CASE("Comparison.vectorNanLanesOnlyAreNanPayload")

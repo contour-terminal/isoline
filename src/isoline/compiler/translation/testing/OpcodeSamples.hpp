@@ -144,10 +144,14 @@ enum class Placement : uint8_t
     InLoop, ///< In a loop, after a br_if back to it: on a path where a poll changed the countdown.
 };
 
-/// A sample of every instruction of every feature moduleFeatures() holds, in OpcodeTable order. Fails the
-/// test when a compiled numeric row has no operation (numericOperationOf()).
+/// A sample of every instruction of every feature @p features holds, in OpcodeTable order. Fails the test
+/// when a compiled numeric row has no operation (numericOperationOf()).
 /// @param placement Where the instruction runs.
-inline std::vector<OpcodeSample> everyCompiledOpcode(Placement placement = Placement::Body)
+/// @param features The features sampled: moduleFeatures(), what some target lowers, for a target-independent
+///                 test; moduleFeatures(architecture) for one target's lowering, which a feature staged on
+///                 the other target alone (#175: tail calls, on arm64 first) must not reach.
+inline std::vector<OpcodeSample> everyCompiledOpcode(Placement placement = Placement::Body,
+                                                     FeatureSet features = moduleFeatures())
 {
     using binary::I32;
     using binary::testing::drop;
@@ -169,6 +173,13 @@ inline std::vector<OpcodeSample> everyCompiledOpcode(Placement placement = Place
         { Opcode::Call, code({ i32Const(0), binary::testing::call(1), drop() }) },
         { Opcode::CallIndirect, code({ i32Const(0), i32Const(0), { 0x11, 0x01, 0x00 }, drop() }) },
         { Opcode::CallRef, code({ i32Const(0), { 0xD2, 0x01, 0x14, 0x01 }, drop() }) },
+        // The tail calls, each behind an if that is never taken (function 0's type is [] -> []): return_call
+        // of itself, return_call_indirect through table 0 and return_call_ref of a null reference, all of
+        // type 0.
+        { Opcode::ReturnCall, code({ i32Const(0), { 0x04, 0x40, 0x12, 0x00, 0x0B } }) },
+        { Opcode::ReturnCallIndirect,
+          code({ i32Const(0), { 0x04, 0x40 }, i32Const(0), { 0x13, 0x00, 0x00, 0x0B } }) },
+        { Opcode::ReturnCallRef, code({ i32Const(0), { 0x04, 0x40, 0xD0, 0x00, 0x15, 0x00, 0x0B } }) },
         { Opcode::Drop, code({ i32Const(0), drop() }) },
         { Opcode::Select, code({ i32Const(1), i32Const(2), i32Const(0), { 0x1B }, drop() }) },
         { Opcode::SelectTyped,
@@ -249,7 +260,7 @@ inline std::vector<OpcodeSample> everyCompiledOpcode(Placement placement = Place
     auto result = std::vector<OpcodeSample> {};
     for (auto const& info: binary::OpcodeTable)
     {
-        if (!moduleFeatures().includes(info.required))
+        if (!features.includes(info.required))
             continue;
         INFO(info.text);
         auto body = Bytes {};

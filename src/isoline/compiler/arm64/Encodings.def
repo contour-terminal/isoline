@@ -383,6 +383,7 @@ ISOLINE_ARM64_ENCODING(BtiC,           0xD503201F, (fixed(HintNumber, 34)), (), 
 ISOLINE_ARM64_ENCODING(BtiJ,           0xD503201F, (fixed(HintNumber, 36)), (), None, Overwritten, Aliased, None, Unfused, "bti j")
 ISOLINE_ARM64_ENCODING(Paciasp,        0xD503201F, (fixed(HintNumber, 25)), (), None, Overwritten, Aliased, None, Unfused, "paciasp")
 ISOLINE_ARM64_ENCODING(Autiasp,        0xD503201F, (fixed(HintNumber, 29)), (), None, Overwritten, Aliased, None, Unfused, "autiasp")
+ISOLINE_ARM64_ENCODING(Autia1716,      0xD503201F, (fixed(HintNumber, 12)), (), None, Overwritten, Aliased, None, Unfused, "autia1716")
 ISOLINE_ARM64_ENCODING(Csdb,           0xD503201F, (fixed(HintNumber, 20)), (), None, Overwritten, Aliased, None, Unfused, "csdb")
 ISOLINE_ARM64_ENCODING(Isb,            0xD5033FDF, (), (), None, Overwritten, Canonical, None, Unfused, "isb sy")
 ISOLINE_ARM64_ENCODING(Clrex,          0xD5033F5F, (), (), None, Overwritten, Aliased, None, Unfused, "clrex")

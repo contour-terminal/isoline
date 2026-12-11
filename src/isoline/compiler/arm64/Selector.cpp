@@ -235,6 +235,13 @@ namespace
         Yes, ///< The parameter count, each parameter's type, then each result's (CallDispatched's host path).
     };
 
+    /// Whether a call's operands end in the bytes of its stack arguments, as an Immediate.
+    enum class TrailingStackBytes : uint8_t
+    {
+        Omitted,       ///< They do not.
+        WhereItHasAny, ///< They do where it passes any (Pseudo::CallDirect, Pseudo::TailCallDirect).
+    };
+
     /// What a call sequence emits around its pseudo-instruction.
     struct CallShape
     {
@@ -248,7 +255,24 @@ namespace
         /// The outgoing bytes it needs at least: a dispatched call's host path calls CallHost from the same
         /// frame bottom.
         uint32_t minimumOutgoing = 0;
+        /// Whether its stack arguments' bytes follow as an Immediate where it passes any (CallDirect's, which
+        /// subtracts them again after the callee popped them).
+        TrailingStackBytes stackBytes = TrailingStackBytes::Omitted;
     };
+
+    /// The position of argument register @p reg among @p row's argument registers, General then Float
+    /// (Require: one of them): a call's operand position past its layout's lead.
+    [[nodiscard]] std::size_t argumentIndexOf(machine::ConventionRow const& row, PhysicalRegister reg)
+    {
+        for (auto const [position, candidate]: core::views::enumerate(row.integerArguments))
+            if (candidate == reg)
+                return static_cast<std::size_t>(position);
+        for (auto const [position, candidate]: core::views::enumerate(row.floatArguments))
+            if (candidate == reg)
+                return row.integerArguments.size() + static_cast<std::size_t>(position);
+        Require(false); // an argument register is one of its row's
+        return 0;       // uncovered(argument-register-of-another-row)
+    }
 
     /// The outgoing bytes a stub call with @p operands operands needs: none on AAPCS64, which passes every
     /// stub's eight words at most in registers and returns StubResult in x0:x1; derived, so that a row that
@@ -1095,10 +1119,12 @@ namespace
                     auto const& row = _table[_rows[index]];
                     ++_statistics.hits[static_cast<std::size_t>(row.row)];
                     if (row.emitter.kind == EmitterKind::Unlowered)
+                        // uncovered-begin(no-unlowered-row-on-arm64)
                         return std::unexpected { CompileError {
                             .code = CompileErrorCode::UnsupportedFeature,
                             .feature = static_cast<Feature>(row.emitter.parameter),
                             .function = _context.codeIndex } };
+                    // uncovered-end(no-unlowered-row-on-arm64)
                     emitRow(row, index);
                 }
             }
@@ -1136,13 +1162,16 @@ namespace
         {
             auto const entry = _machine.createBlock(intermediate::Hotness::Normal);
             _writer.moveTo(entry);
-            _entryInstruction =
-                _writer.append(Pseudo::Entry, std::array { immediate(0), immediate(0), immediate(0) });
             auto const parameters = _function.operands(_function.block(BlockId { 0 }).parameters);
             auto parameterTypes = std::pmr::vector<Type> { &_memory };
             for (auto const parameter: parameters)
                 parameterTypes.push_back(_function.typeOf(parameter));
             auto const assignment = machine::assignCall(_internal, parameterTypes, _resultTypes, _memory);
+            // The stack arguments' bytes, which the function pops as it returns or tail-calls (Callee).
+            auto entryOperands = std::pmr::vector<MachineOperand>(3, immediate(0), &_memory);
+            if (assignment.arguments.memoryBytes != 0)
+                entryOperands.push_back(immediate(static_cast<int64_t>(assignment.arguments.memoryBytes)));
+            _entryInstruction = _writer.append(Pseudo::Entry, entryOperands);
             auto const copyIn = [&](PhysicalRegister incoming, RegisterClass registerClass) {
                 auto const reg = _writer.create(registerClass);
                 auto const source = MachineOperand { machine::RegisterOperand {
@@ -1384,6 +1413,8 @@ namespace
                 case EmitterKind::Switch:
                 case EmitterKind::Return:
                 case EmitterKind::Trap:
+                case EmitterKind::TailCall:
+                case EmitterKind::TailCallIndirect:
                 case EmitterKind::Unlowered:
                     // Only a comparison's row folds into a branch or a select (the Into patterns).
                     Require(false);
@@ -1585,6 +1616,76 @@ namespace
                 { _writer.use(adjustedPair[0]), _writer.use(adjustedPair[1]), stateAt(FrameCountPair[0]) });
         }
 
+        /// @p shape's arguments at their places of @p assignment: each register argument's Use at its
+        /// register's position of @p operands, each stack argument stored to the outgoing area. arm64 passes
+        /// the result area's pointer in x8, beside the arguments: none shifts.
+        void placeArguments(CallShape const& shape,
+                            machine::CallAssignment const& assignment,
+                            std::pmr::vector<MachineOperand>& operands)
+        {
+            auto const hidden = assignment.arguments.locations.size() - shape.arguments.size();
+            for (auto const [position, argument]: core::views::enumerate(shape.arguments))
+            {
+                auto const& location =
+                    assignment.arguments.locations[hidden + static_cast<std::size_t>(position)];
+                if (auto const* reg = std::get_if<PhysicalRegister>(&location))
+                    operands[shape.layout.argument(argumentIndexOf(shape.convention, *reg))] =
+                        _writer.use(argument.reg);
+                else
+                {
+                    auto const offset = std::get<machine::StackOffset>(location).bytes;
+                    _writer.emit(slotStoreOf(_machine.registerClass(argument.reg)),
+                                 { _writer.use(argument.reg), stackAt(offset) });
+                }
+            }
+        }
+
+        /// The Immediates that follow @p shape's operands: its signature's types (TrailingTypes::Yes), then
+        /// its stack arguments' bytes where it passes any and its shape asks for them.
+        void appendTrailing(CallShape const& shape,
+                            machine::CallAssignment const& assignment,
+                            std::pmr::vector<MachineOperand>& operands)
+        {
+            if (shape.types == TrailingTypes::Yes)
+            {
+                operands.push_back(immediate(static_cast<int64_t>(shape.arguments.size())));
+                for (auto const& argument: shape.arguments)
+                    operands.push_back(immediate(std::to_underlying(argument.type)));
+                for (auto const type: shape.results)
+                    operands.push_back(immediate(std::to_underlying(type)));
+            }
+            if (shape.stackBytes == TrailingStackBytes::WhereItHasAny
+                && assignment.arguments.memoryBytes != 0)
+                operands.push_back(immediate(static_cast<int64_t>(assignment.arguments.memoryBytes)));
+        }
+
+        /// The tail call of @p shape (P5b Decision D7), a terminator: its arguments placed as a call's, the
+        /// stack ones in this frame's outgoing area, which the lowering moves to the caller's incoming area;
+        /// the result area's pointer this function was passed handed on in x8, the callee's results being
+        /// its own; no result, and no edge.
+        void emitTailCall(CallShape const& shape)
+        {
+            auto parameterTypes = std::pmr::vector<Type> { &_memory };
+            for (auto const& argument: shape.arguments)
+                parameterTypes.push_back(argument.type);
+            auto const assignment =
+                machine::assignCall(shape.convention, parameterTypes, _resultTypes, _memory);
+            auto operands = std::pmr::vector<MachineOperand>(shape.layout.size(), immediate(0), &_memory);
+            std::ranges::copy(shape.lead, operands.begin());
+            placeArguments(shape, assignment, operands);
+            if (assignment.resultPointer)
+            {
+                Require(_resultArea.has_value()); // the callee's results are this function's
+                operands[shape.layout.pointer()] = _writer.use(*_resultArea);
+            }
+            operands[shape.layout.clobber()] =
+                machine::ClobberOperand { .convention = shape.convention.convention };
+            appendTrailing(shape, assignment, operands);
+            _machine.setEdges(_writer.block(), {});
+            auto const call = _writer.append(shape.pseudo, operands);
+            _machine.addCallSite(call, std::max(shape.minimumOutgoing, assignment.arguments.memoryBytes));
+        }
+
         /// The internal convention's call of @p shape: stack arguments stored to the outgoing area, the
         /// result area's pointer in x8 when the results need one, the pseudo-instruction with an argument at
         /// each register's position and a result at each result register's, the call site recorded with the
@@ -1599,32 +1700,7 @@ namespace
                 machine::assignCall(shape.convention, parameterTypes, shape.results, _memory);
             auto operands = std::pmr::vector<MachineOperand>(shape.layout.size(), immediate(0), &_memory);
             std::ranges::copy(shape.lead, operands.begin());
-            auto const argumentIndexOf = [&](PhysicalRegister reg) -> std::size_t {
-                auto const& row = shape.convention;
-                for (auto const [position, candidate]: core::views::enumerate(row.integerArguments))
-                    if (candidate == reg)
-                        return static_cast<std::size_t>(position);
-                for (auto const [position, candidate]: core::views::enumerate(row.floatArguments))
-                    if (candidate == reg)
-                        return row.integerArguments.size() + static_cast<std::size_t>(position);
-                Require(false); // an argument register is one of its row's
-                return 0;       // uncovered(argument-register-of-another-row)
-            };
-            // arm64 passes the result area's pointer in x8, beside the arguments: none shifts.
-            auto const hidden = assignment.arguments.locations.size() - shape.arguments.size();
-            for (auto const [position, argument]: core::views::enumerate(shape.arguments))
-            {
-                auto const& location =
-                    assignment.arguments.locations[hidden + static_cast<std::size_t>(position)];
-                if (auto const* reg = std::get_if<PhysicalRegister>(&location))
-                    operands[shape.layout.argument(argumentIndexOf(*reg))] = _writer.use(argument.reg);
-                else
-                {
-                    auto const offset = std::get<machine::StackOffset>(location).bytes;
-                    _writer.emit(slotStoreOf(_machine.registerClass(argument.reg)),
-                                 { _writer.use(argument.reg), stackAt(offset) });
-                }
-            }
+            placeArguments(shape, assignment, operands);
             auto const resultArea = assignment.arguments.memoryBytes;
             if (assignment.resultPointer)
             {
@@ -1656,14 +1732,7 @@ namespace
                                           resultArea + std::get<machine::StackOffset>(location).bytes);
                 }
             }
-            if (shape.types == TrailingTypes::Yes)
-            {
-                operands.push_back(immediate(static_cast<int64_t>(shape.arguments.size())));
-                for (auto const& argument: shape.arguments)
-                    operands.push_back(immediate(std::to_underlying(argument.type)));
-                for (auto const type: shape.results)
-                    operands.push_back(immediate(std::to_underlying(type)));
-            }
+            appendTrailing(shape, assignment, operands);
             auto const call = _writer.append(shape.pseudo, operands);
             _machine.addCallSite(call,
                                  std::max(shape.minimumOutgoing,
@@ -1756,6 +1825,38 @@ namespace
                                                .minimumOutgoing = stubOutgoingBytes(1, _memory) });
             _writer.emit(Pseudo::RestoreInstanceContext, { _writer.use(saved) });
             return values;
+        }
+
+        /// The dispatch row of import @p function and its function address: the address from the instance's
+        /// functions, the row from the store's.
+        [[nodiscard]] std::pair<VirtualRegister, VirtualRegister> importRow(uint64_t function)
+        {
+            auto const functions = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::LdrX,
+                         { _writer.def(functions), contextAt(InstanceContextField::Functions) });
+            auto const address = _writer.create(RegisterClass::General);
+            _writer.emit(
+                Mnemonic::LdrW,
+                { _writer.def(address),
+                  _writer.at(functions, static_cast<int64_t>(function * sizeof(runtime::FuncAddr))) });
+            return { arm64::dispatchRowOf(_writer, dispatchView(), address), address };
+        }
+
+        /// A tail call through the row @p row, of function address @p address: Pseudo::TailCallDispatched,
+        /// its signature's types following for the host path, which calls CallHost from this frame.
+        void emitTailThroughRow(VirtualRegister row,
+                                VirtualRegister address,
+                                std::span<CallValue const> arguments)
+        {
+            auto const lead = std::array { _writer.use(row), _writer.use(address) };
+            emitTailCall(CallShape { .pseudo = Pseudo::TailCallDispatched,
+                                     .layout = pseudoRows::TailDispatchedLayout,
+                                     .convention = _internal,
+                                     .lead = lead,
+                                     .arguments = arguments,
+                                     .results = _resultTypes,
+                                     .types = TrailingTypes::Yes,
+                                     .minimumOutgoing = stubOutgoingBytes(1, _memory) });
         }
 
         /// The store's dispatch view, through the execution state.
@@ -2375,25 +2476,51 @@ namespace
                                                .convention = _internal,
                                                .lead = lead,
                                                .arguments = arguments,
-                                               .results = results }));
+                                               .results = results,
+                                               .stackBytes = TrailingStackBytes::WhereItHasAny }));
             }
                 return;
             case EmitterKind::CallImport: {
-                // The import's function address from the instance's functions, its dispatch row from the
-                // store's.
-                auto const functions = _writer.create(RegisterClass::General);
-                _writer.emit(Mnemonic::LdrX,
-                             { _writer.def(functions), contextAt(InstanceContextField::Functions) });
-                auto const address = _writer.create(RegisterClass::General);
-                _writer.emit(
-                    Mnemonic::LdrW,
-                    { _writer.def(address),
-                      _writer.at(functions,
-                                 static_cast<int64_t>(immediatesOf(index)[0] * sizeof(runtime::FuncAddr))) });
-                auto const rowPointer = arm64::dispatchRowOf(_writer, dispatchView(), address);
+                auto const [rowPointer, address] = importRow(immediatesOf(index)[0]);
                 auto const arguments = callArguments(index, 0);
                 auto const results = resultTypesOf(index);
                 defineAll(index, callThroughRow(rowPointer, address, arguments, results));
+            }
+                return;
+            case EmitterKind::TailCall: {
+                auto const function = immediatesOf(index)[0];
+                auto const arguments = callArguments(index, 0);
+                if (function < _context.importedFunctions)
+                {
+                    // An import's row is gone through as return_call_indirect's: a Wasm import's code is
+                    // jumped to, a host import's called, then this function returns (D7).
+                    auto const [rowPointer, address] = importRow(function);
+                    emitTailThroughRow(rowPointer, address, arguments);
+                    return;
+                }
+                auto const lead =
+                    std::array { immediate(static_cast<int64_t>(function - _context.importedFunctions)) };
+                emitTailCall(CallShape { .pseudo = Pseudo::TailCallDirect,
+                                         .layout = pseudoRows::TailDirectLayout,
+                                         .convention = _internal,
+                                         .lead = lead,
+                                         .arguments = arguments,
+                                         .results = {},
+                                         .stackBytes = TrailingStackBytes::WhereItHasAny });
+            }
+                return;
+            case EmitterKind::TailCallIndirect: {
+                // As CallIndirect: the row checkDispatch or checkFunctionReference returned, and the address
+                // its reference holds, clamped with it.
+                auto const check = definitionOf(operands[0]);
+                Require(check.has_value()
+                        && intermediate::rootGuardOf(_function.instruction(*check).operation)
+                               == Operation::CheckDispatch);
+                auto const address = dispatchAddressOf(_writer,
+                                                       registerOf(operands[0]),
+                                                       registerOf(operandsOf(*check)[0]),
+                                                       _context.config.spectre);
+                emitTailThroughRow(registerOf(operands[0]), address, callArguments(index, 1));
             }
                 return;
             case EmitterKind::CallStub: {

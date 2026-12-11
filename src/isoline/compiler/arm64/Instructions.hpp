@@ -47,7 +47,8 @@ enum class Pseudo : uint8_t
     AllocateStack,
     /// The function's entry, first in its entry block, read by the prologue, which runs it before the frame
     /// is allocated: whether the FunctionEntry poll runs (an Immediate, 0 or 1), whether the frame is charged
-    /// (0 or 1), and its cost. It emits nothing where it stands.
+    /// (0 or 1), and its cost; then, where the function takes stack arguments, their bytes (an Immediate),
+    /// which its returns and tail calls pop (StackArgumentCleanup::Callee). It emits nothing where it stands.
     Entry,
     /// A General Def from an incoming stack argument: its offset above the caller's sp (an Immediate).
     LoadIncomingGeneral,
@@ -77,7 +78,9 @@ enum class Pseudo : uint8_t
     /// Terminator: the epilogue and ret, reading the internal result registers: x0, x1, v0, v1 (each a Use,
     /// or an Immediate where the function returns less).
     Return,
-    /// A call of a function of the module: its code index (an Immediate), then CallLayout's operands.
+    /// A call of a function of the module: its code index (an Immediate), then CallLayout's operands, then
+    /// the bytes of its stack arguments (an Immediate) where it passes any: the callee pops them, and the
+    /// call subtracts them again after it (StackArgumentCleanup::Callee).
     CallDirect,
     /// A call through a dispatch row (a Use in x9) of function address (a Use in x10): compiled code, or the
     /// host-call path; then CallLayout's operands, then its signature's types as Immediates.
@@ -99,10 +102,20 @@ enum class Pseudo : uint8_t
     /// ExclusiveReadModifyWrite's. x16 holds the expected value wrapped to the width, w17 the status; a
     /// mismatch leaves through clrex.
     ExclusiveCompareExchange,
+    /// Terminator: a tail call of a function of the module (P5b Decision D7): its code index (an Immediate),
+    /// then TailDirectLayout's operands, then the bytes of its stack arguments (an Immediate) where it passes
+    /// any. The frame is released, the stack arguments moved to the caller's incoming area, and the callee
+    /// entered by b, returning to this function's caller.
+    TailCallDirect,
+    /// Terminator: a tail call through a dispatch row (a Use in x9) of function address (a Use in x10), then
+    /// TailDispatchedLayout's operands, then its signature's types as Immediates (CallDispatched's): compiled
+    /// code is entered through x16 once the frame is released; a host function (the row's code null) is
+    /// called, then this function returns its results.
+    TailCallDispatched,
 };
 
 /// The last Pseudo enumerator.
-inline constexpr auto LastPseudo = Pseudo::ExclusiveCompareExchange;
+inline constexpr auto LastPseudo = Pseudo::TailCallDispatched;
 
 /// How many pseudo-instructions there are.
 inline constexpr auto PseudoCount = static_cast<std::size_t>(LastPseudo) + 1;
@@ -433,6 +446,18 @@ namespace pseudoRows
 
     inline constexpr auto DirectLayout = wasmCall(1);     ///< CallDirect's: the code index first.
     inline constexpr auto DispatchedLayout = wasmCall(2); ///< CallDispatched's: the row and the address.
+
+    /// A tail call's layout after @p lead leading operands: a Wasm call's without results, which are the
+    /// caller's (its result area's pointer, x8, the caller's own, passed on).
+    constexpr CallLayout wasmTailCall(std::size_t lead) noexcept
+    {
+        auto layout = wasmCall(lead);
+        layout.results = 0;
+        return layout;
+    }
+
+    inline constexpr auto TailDirectLayout = wasmTailCall(1);     ///< TailCallDirect's: the code index.
+    inline constexpr auto TailDispatchedLayout = wasmTailCall(2); ///< TailCallDispatched's: row, address.
     /// CallStub's: the stub, the host's General argument registers, its clobbers, its General results
     /// (StubResult in x0:x1).
     inline constexpr auto StubLayout = CallLayout { .lead = 1,
@@ -491,6 +516,15 @@ namespace pseudoRows
     inline constexpr auto CallStub =
         detail::callRows<StubLayout.size()>(StubLayout, std::array { detail::NotRead }, Host);
     inline constexpr auto RestoreInstanceContext = std::to_array({ detail::general(OperandRole::Use) });
+    // A tail call's rows end in one that is not read: its trailing Immediates (the stack arguments' bytes,
+    // a dispatched one's types) follow the clobber set, whose row takes nothing else.
+    inline constexpr auto TailCallDirect = detail::callRows<TailDirectLayout.size() + 1>(
+        TailDirectLayout, std::array { detail::NotRead }, Internal);
+    inline constexpr auto TailCallDispatched = detail::callRows<TailDispatchedLayout.size() + 1>(
+        TailDispatchedLayout,
+        std::array { detail::fixedTo(OperandRole::Use, DispatchRowRegister),
+                     detail::fixedTo(OperandRole::Use, DispatchAddressRegister) },
+        Internal);
     // The loop writes its result before it reads its operands again, on a retry: Early, so that it shares
     // no register with them.
     inline constexpr auto ExclusiveReadModifyWrite = std::to_array({ detail::general(OperandRole::Early),
@@ -549,6 +583,10 @@ inline constexpr auto PseudoTable = std::to_array<PseudoRow>({
     { .pseudo = Pseudo::ExclusiveCompareExchange,
       .name = "ExclusiveCompareExchange",
       .constraints = pseudoRows::ExclusiveCompareExchange },
+    { .pseudo = Pseudo::TailCallDirect, .name = "TailCallDirect", .constraints = pseudoRows::TailCallDirect },
+    { .pseudo = Pseudo::TailCallDispatched,
+      .name = "TailCallDispatched",
+      .constraints = pseudoRows::TailCallDispatched },
 });
 
 static_assert(

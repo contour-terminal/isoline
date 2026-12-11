@@ -19,6 +19,11 @@ elseif(CASE STREQUAL "duplicate")
     isoline_read_compiled_skips(PREFIX skips HOST X64 ARCHITECTURES ${architectures}
                                 ROWS "wasm3 core/a 3 Arm64" "wasm3 core/a 4 Arm64")
     message(FATAL_ERROR "compiled-skips: two rows of one file and architecture were accepted")
+elseif(CASE STREQUAL "object-outside")
+    # object-outside.txt's rows, read by the same function, its messages naming that file.
+    isoline_read_compiled_skips(PREFIX outside HOST X64 ARCHITECTURES ${architectures}
+                                ROWS "wasm3 core/a 3 X64" "wasm3 core/a 1 X64" FILE tests/spec/object-outside.txt)
+    message(FATAL_ERROR "compiled-skips: two object-outside rows of one file and architecture were accepted")
 elseif(CASE)
     message(FATAL_ERROR "compiled-skips: unknown CASE '${CASE}'")
 endif()

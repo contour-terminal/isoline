@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <sstream>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -68,14 +73,18 @@ constexpr auto DeferredFeatures =
     FeatureSet::none().with(Feature::Simd).with(Feature::RelaxedSimd).with(Feature::ExceptionHandling);
 
 /// The features P5b translates but no target lowers yet (Task 5's ruling, CompilerSupport::Intermediate):
-/// tail calls, until P5b Tasks 6 and 7 lower them (the row then Staged) and the gate task, Task 9, flips it.
-constexpr auto IntermediateFeatures = FeatureSet::none().with(Feature::TailCall);
+/// none since P5b Task 7 staged tail calls on arm64.
+constexpr auto IntermediateFeatures = FeatureSet::none();
 
 /// The features P5b compiles on both targets but does not yet offer (Decision D2): typed function references
 /// and wide arithmetic, whose rows flip with TailCall's in the gate task (return_call_ref needs both of the
 /// first, and each flip carries its gate).
 constexpr auto StagedFeatures =
     FeatureSet::none().with(Feature::TypedFunctionReferences).with(Feature::WideArithmetic);
+
+/// The features staged on one target alone (#175): tail calls, lowered on arm64 (P5b Task 7) before x86-64
+/// (Task 6).
+constexpr auto StagedOnArm64Alone = FeatureSet::none().with(Feature::TailCall);
 
 /// (ref null 0): a nullable reference to the module's first type.
 constexpr auto RefNullType0 = concreteRef(0, Nullable::Yes);
@@ -170,8 +179,12 @@ TEST_CASE("FeatureSupport.tableIsComplete")
             case CompilerSupport::Staged:
                 staged = staged.with(row.feature);
                 CHECK(row.plan == "P5b");
-                // No row is staged for one target alone yet.
-                CHECK(row.lowered == EveryTarget);
+                // Tail calls are staged on arm64 alone (P5b Task 7, before x86-64's Task 6); every other row
+                // on both targets.
+                CHECK(row.lowered
+                      == (StagedOnArm64Alone.has(row.feature)
+                              ? isoline::compiler::NoTarget.with(Architecture::Arm64)
+                              : EveryTarget));
                 break;
             case CompilerSupport::Compiled:
                 compiled = compiled.with(row.feature);
@@ -182,19 +195,29 @@ TEST_CASE("FeatureSupport.tableIsComplete")
     }
     CHECK(deferred == DeferredFeatures);
     CHECK(intermediate == IntermediateFeatures);
-    CHECK(staged == StagedFeatures);
-    // checkModule() refuses what no target lowers yet, Intermediate as Deferred, on every target alike.
+    CHECK(staged == StagedFeatures.with(Feature::TailCall));
+    // checkModule() refuses what no target lowers yet, Intermediate as Deferred, on every target alike, and
+    // a feature staged on one target alone on the other.
     for (auto const& target: ArchitectureTable)
     {
+        auto const oneTarget =
+            target.architecture == Architecture::Arm64 ? FeatureSet::none() : StagedOnArm64Alone;
         for (auto const& row: CompilerFeatureTable)
             CHECK(isoline::compiler::refusesModules(row.feature, target.architecture)
-                  == (deferred.has(row.feature) || intermediate.has(row.feature)));
+                  == (deferred.has(row.feature) || intermediate.has(row.feature)
+                      || oneTarget.has(row.feature)));
         CHECK(moduleFeatures(target.architecture)
-              == compiled.with(Feature::TypedFunctionReferences).with(Feature::WideArithmetic));
+              == compiled.with(Feature::TypedFunctionReferences)
+                     .with(Feature::WideArithmetic)
+                     .with(target.architecture == Architecture::Arm64 ? Feature::TailCall
+                                                                      : Feature::TypedFunctionReferences));
     }
     // Every plan's feature, and the ones another plan already compiles (P21b's threads): every Feature today.
     CHECK(isoline::compiler::plannedFeatures() == FeatureSet::all());
-    CHECK(moduleFeatures() == compiled.with(Feature::TypedFunctionReferences).with(Feature::WideArithmetic));
+    CHECK(moduleFeatures()
+          == compiled.with(Feature::TypedFunctionReferences)
+                 .with(Feature::WideArithmetic)
+                 .with(Feature::TailCall));
     CHECK(compiledFeatures() == compiled);
     static_assert(!compiledFeatures().has(Feature::Simd) && compiledFeatures().has(Feature::Memory64));
 }
@@ -342,10 +365,14 @@ TEST_CASE("FeatureSupport.checksEveryTypePosition")
         { .position = "a body's opcode",
           .build =
               [](ModuleBuilder& builder) {
-                  // return_call 0
-                  builder.function(0, {}, { 0x12, 0x00 });
+                  // v128.const 0, drop: an opcode no target lowers (tail calls are staged on arm64 since P5b
+                  // Task 7, so return_call no longer is one).
+                  auto body = std::vector<uint8_t> { 0xFD, 0x0C };
+                  body.resize(body.size() + 16, 0);
+                  body.push_back(0x1A);
+                  builder.function(0, {}, body);
               },
-          .expected = unsupported(Feature::TailCall, 0) },
+          .expected = unsupported(Feature::Simd, 0) },
     };
     for (auto const& row: rows)
     {
@@ -371,16 +398,17 @@ TEST_CASE("FeatureSupport.typedReferencesSkipsOnlyTailCalls")
         INFO(isoline::binary::opcodeInfo(opcode).text);
         CHECK(checkOpcode(opcode, 0).has_value());
     }
-    // Translation admits it (tail calls are Intermediate); checkModule() refuses its module, naming tail
-    // calls.
+    // Translation admits it; checkModule() admits its module where tail calls are lowered (arm64, P5b Task
+    // 7) and refuses it elsewhere, naming tail calls.
     CHECK(checkOpcode(Opcode::ReturnCallRef, 4).has_value());
     auto tailCallRef = ModuleBuilder {};
     tailCallRef.type(FuncType {})
         .type(FuncType { .params = { RefNullType0 }, .results = {} })
         .function(1, {}, { 0x20, 0x00, 0x15, 0x00 }); // local.get 0; return_call_ref 0
-    auto const refused = checkOnEveryTarget(*validated(tailCallRef));
-    REQUIRE_FALSE(refused.has_value());
-    CHECK(refused.error() == unsupported(Feature::TailCall, 0));
+    auto const tailCallModule = validated(tailCallRef);
+    CHECK(checkModule(*tailCallModule, Architecture::Arm64).has_value());
+    CHECK(checkModule(*tailCallModule, Architecture::X64)
+          == std::unexpected { unsupported(Feature::TailCall, 0) });
     // The positions only a typed reference reached: initializers and ref.null's heap, and a concrete type in
     // an imported global, a table and a segment.
     struct Row
@@ -687,5 +715,63 @@ TEST_CASE("FrameRule.wideRateCoversWideValues")
             auto const perValue = uint64_t { row.expected == WideValues::Yes ? 64U : 32U };
             CHECK(maximumFrameBytes(target.frameRule, Cost, values) == (perValue * Cost) + 256);
         }
+    }
+}
+
+TEST_CASE("FeatureSupport.typedReferencesCompiled")
+{
+    // P5b Task 7's gate on arm64, Decisions D2 and D7: a target that lowers tail calls and typed function
+    // references runs their spec files whole. tests/spec/compiled-skips.txt (whose rows the spec tests add to
+    // each file's pin, on the target a row names or on every one) counts no skip of a function-references or
+    // tail-call file there: the skips that remain name the other target alone. Their rows stay Staged until
+    // the gate task flips them on both targets (Task 9).
+    constexpr auto Files = std::to_array<std::string_view>({ "core/return_call",
+                                                             "core/return_call_indirect",
+                                                             "core/return_call_ref",
+                                                             "core/call_ref",
+                                                             "core/br_on_null",
+                                                             "core/br_on_non_null",
+                                                             "core/ref_as_non_null",
+                                                             "core/local_init" });
+    struct Spelling
+    {
+        Architecture architecture; ///< The target.
+        std::string_view name;     ///< How compiled-skips.txt names it.
+    };
+    constexpr auto Spellings =
+        std::to_array<Spelling>({ { .architecture = Architecture::X64, .name = "X64" },
+                                  { .architecture = Architecture::Arm64, .name = "Arm64" } });
+    auto file = std::ifstream { std::string { ISOLINE_SOURCE_DIR } + "/tests/spec/compiled-skips.txt" };
+    REQUIRE(file.is_open());
+    auto skipsOn = std::array<uint64_t, Spellings.size()> {};
+    auto line = std::string {};
+    while (std::getline(file, line))
+    {
+        if (line.empty() || line.starts_with('#'))
+            continue;
+        auto fields = std::istringstream { line };
+        auto source = std::string {};
+        auto path = std::string {};
+        auto count = uint64_t { 0 };
+        auto architecture = std::string {};
+        fields >> source >> path >> count >> architecture;
+        if (source != "wasm3" || !std::ranges::contains(Files, std::string_view { path }))
+            continue;
+        INFO(line);
+        for (auto const [index, spelling]: core::views::enumerate(Spellings))
+            if (architecture.empty() || architecture == spelling.name)
+                skipsOn[static_cast<std::size_t>(index)] += count;
+    }
+    auto const& tailCalls =
+        isoline::compiler::CompilerFeatureTable[static_cast<std::size_t>(Feature::TailCall)];
+    auto const& references =
+        isoline::compiler::CompilerFeatureTable[static_cast<std::size_t>(Feature::TypedFunctionReferences)];
+    CHECK(tailCalls.lowered.contains(Architecture::Arm64));
+    for (auto const [index, spelling]: core::views::enumerate(Spellings))
+    {
+        INFO(spelling.name);
+        auto const lowered = tailCalls.lowered.contains(spelling.architecture)
+                             && references.lowered.contains(spelling.architecture);
+        CHECK((skipsOn[static_cast<std::size_t>(index)] == 0) == lowered);
     }
 }

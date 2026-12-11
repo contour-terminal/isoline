@@ -2165,7 +2165,7 @@ namespace
         // The frame pointer's save counts before the frame is aligned: a prologue's push of it keeps every
         // call aligned.
         auto const above =
-            stack.savedBytes(saved) + contextSlotBytes + stack.framePointerBytes + stack.returnAddressBytes;
+            stack.saveAreaBytes(saved, contextSlotBytes) + stack.framePointerBytes + stack.returnAddressBytes;
         auto const alignment = std::max<uint64_t>({ stack.alignment, host.stackAlignment, 1 });
         return FrameLayout {
             .totalBytes = alignUp(outgoing + spillBytes + above, alignment),

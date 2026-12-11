@@ -123,6 +123,38 @@ inline constexpr auto SigningPlacementTable = std::to_array<SigningPlacementRow>
       .form = Mnemonic::Autiasp },
 });
 
+/// How a signing scheme authenticates x30 at a tail call whose sp has left the entry's by then (P5b
+/// Decision D7: sp goes from the frame's bottom straight to the callee's entry, so that no stack argument is
+/// ever below it): the form that authenticates x17 against the modifier in x16, a HINT like autiasp.
+struct TailAuthenticationRow
+{
+    ReturnAddressSigning signing; ///< The scheme.
+    Mnemonic form;                ///< Its x16/x17 form.
+};
+
+/// Every scheme an OS row uses, its tail-call form (key B's, autib1716, has no row: no OS row signs with it).
+inline constexpr auto TailAuthenticationTable = std::to_array<TailAuthenticationRow>({
+    { .signing = ReturnAddressSigning::KeyASpModifier, .form = Mnemonic::Autia1716 },
+});
+
+static_assert(std::ranges::all_of(OsHardeningTable,
+                                  [](OsHardeningRow const& row) {
+                                      return row.signing == ReturnAddressSigning::None
+                                             || std::ranges::contains(TailAuthenticationTable,
+                                                                      row.signing,
+                                                                      &TailAuthenticationRow::signing);
+                                  }),
+              "every signing scheme an OS row uses needs its tail-call authentication");
+
+/// The tail-call authentication of @p signing (TailAuthenticationTable); none for an unsigned frame.
+[[nodiscard]] constexpr std::optional<Mnemonic> tailAuthenticationOf(ReturnAddressSigning signing) noexcept
+{
+    auto const found = std::ranges::find(TailAuthenticationTable, signing, &TailAuthenticationRow::signing);
+    if (found == TailAuthenticationTable.end())
+        return std::nullopt;
+    return found->form;
+}
+
 /// What reaches an indirect-branch target, and so which pads it accepts.
 enum class IndirectTarget : uint8_t
 {
@@ -138,6 +170,17 @@ enum class HardeningError : uint8_t
     MissingLandingPad,   ///< A target's first instruction is no pad.
     WrongLandingPadKind, ///< It is a pad that does not accept the branch that reaches it.
     UnsignedReturn, ///< Under a signing row: a frame's entry that does not sign, or a ret not authenticated.
+    /// A tail call's br x16 whose target was not moved into x16 by the instruction right before it: a write
+    /// of the scratch register (an expansion's large immediate) could have come between (P5b Decision D7).
+    ScratchWriteBeforeTailBranch,
+    /// Under a signing row: a tail call's branch (br x16, or a direct tail call's b) not preceded by the
+    /// authentication of x30 (autiasp, or the entry's sp into x16, then mov x17, x30; autia1716;
+    /// mov x30, x17), with nothing but sp's move to the callee's entry (and its constant in w17) between; or
+    /// a label bound between them, which a branch would reach unauthenticated.
+    UnauthenticatedTailBranch,
+    /// A br through another register than x16 or x17: BTYPE 11, which neither a function's entry (bti c,
+    /// paciasp) nor a jump-table target (bti j) accepts where BTI is enforced.
+    BranchOutsideTheScratchPair,
 };
 
 /// A failure of the hardening check, and where.
@@ -231,11 +274,14 @@ static_assert(
 /// Checks @p code against @p row (Require: each target's and label's offset is a word of @p code). Under
 /// LandingPads::Bti every indirect-branch target starts with a pad that accepts its branch (paciasp counts as
 /// bti c). Under a signing scheme every call target, each a frame's entry, starts with the scheme's signing
-/// instruction, every ret is immediately preceded by its authenticating one, and no label is bound at a ret:
-/// a direct branch there would return without authenticating. A ret is found as its word: no other word of
-/// generated code can equal it (a jump-table entry is an offset within the 128 MiB a module spans). The check
-/// is of the code's shape and its labels, not of its flow: what reaches a ret other than by falling into it
-/// from its autiasp is a label, so every way in is covered.
+/// instruction, every ret is preceded by its authenticating one, with at most the callee's pop of its stack
+/// arguments between (StackArgumentCleanup::Callee: one or two add sp, sp, #imm, or past 2^24 bytes movz,
+/// movk of w17 and add sp, sp, w17, uxtw), and no label is bound at a ret or such a pop: a direct branch
+/// there would return without authenticating. Every tail call's br x16 (verifyTailBranches()) keeps the
+/// scratch rule and, under a signing scheme, authenticates first. A ret is found as its word: no other word
+/// of generated code can equal it (a jump-table entry is an offset within the 128 MiB a module spans). The
+/// check is of the code's shape and its labels, not of its flow: what reaches a ret other than by falling
+/// into it from its autiasp is a label, so every way in is covered.
 /// @param code The code of one function, adapter or trampoline, from its start.
 /// @param targets Each target's offset in @p code and kind.
 /// @param labels The offset in @p code of every label bound in it: where a direct branch may land.
@@ -244,6 +290,26 @@ static_assert(
 [[nodiscard]] std::expected<void, HardeningFailure> verifyLandingPads(
     std::span<std::byte const> code,
     std::span<std::pair<uint32_t, IndirectTarget> const> targets,
+    std::span<uint32_t const> labels,
+    OsHardeningRow const& row);
+
+/// Checks every tail call's branch in @p code (P5b Decision D7): each br x16 (a jump table's br is through
+/// x17, a stub's and a call's are blr) and each direct tail call's b of @p directBranches; and that no br
+/// goes through another register (BTYPE 11, which no landing pad of generated code accepts). Right before a
+/// br x16, the target moves into x16 from another register, so that no write of the scratch register follows
+/// the move. Under a signing scheme of @p row, x30 is authenticated before either branch, by autiasp (at the
+/// entry's sp) or by the entry's sp computed into x16 from sp then mov x17, x30; autia1716; mov x30, x17,
+/// with nothing between it and the branch (the move into x16 aside) but sp's move to the callee's entry and
+/// its constant in w17; and no label of @p labels is bound after the authentication's first word up to the
+/// branch.
+/// @param code The code of one function, from its start.
+/// @param directBranches The offset in @p code of every direct tail call's b.
+/// @param labels The offset in @p code of every label bound in it.
+/// @param row The OS's row.
+/// @return Nothing; or the first failure, naming the branch's offset.
+[[nodiscard]] std::expected<void, HardeningFailure> verifyTailBranches(
+    std::span<std::byte const> code,
+    std::span<uint32_t const> directBranches,
     std::span<uint32_t const> labels,
     OsHardeningRow const& row);
 

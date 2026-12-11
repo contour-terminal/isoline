@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Reads tests/spec/compiled-skips.txt's rows: the commands the compiled engine skips beyond files.txt's pins, per
-# file, on every target or on one. Script-mode safe (cmake -P), so that CompiledSkips_test.cmake drives it with
+# file, on every target or on one; and tests/spec/object-outside.txt's, of the same shape (the modules the object
+# route leaves outside it, per file). Script-mode safe (cmake -P), so that CompiledSkips_test.cmake drives it with
 # rows of its own.
 
 ## @brief Reads compiled-skips.txt's rows (`<source> <path> <skips> [<architecture>]`) into the caller's scope:
@@ -15,13 +16,17 @@
 ## @param ARCHITECTURES The architectures a row may name (ISOLINE_COMPILED_ARCHITECTURES: machine::Architecture's
 ##                      enumerators).
 ## @param ROWS The file's rows, comments left out.
+## @param FILE The file the rows are of, as its messages name it; tests/spec/compiled-skips.txt when not given.
 function(isoline_read_compiled_skips)
-    cmake_parse_arguments(PARSE_ARGV 0 arg "" "PREFIX;HOST" "ARCHITECTURES;ROWS")
+    cmake_parse_arguments(PARSE_ARGV 0 arg "" "PREFIX;HOST;FILE" "ARCHITECTURES;ROWS")
+    if(NOT arg_FILE)
+        set(arg_FILE "tests/spec/compiled-skips.txt")
+    endif()
     set(files)
     set(seen)
     foreach(entry IN LISTS arg_ROWS)
         if(NOT entry MATCHES "^([^ ]+) +([^ ]+) +([0-9]+)( +([^ ]+))?$")
-            message(FATAL_ERROR "tests/spec/compiled-skips.txt: expected '<source> <path> <skips> [<architecture>]', "
+            message(FATAL_ERROR "${arg_FILE}: expected '<source> <path> <skips> [<architecture>]', "
                                 "got '${entry}'")
         endif()
         set(file "${CMAKE_MATCH_1}/${CMAKE_MATCH_2}")
@@ -29,15 +34,15 @@ function(isoline_read_compiled_skips)
         set(architecture "${CMAKE_MATCH_5}")
         if(architecture AND NOT architecture IN_LIST arg_ARCHITECTURES)
             list(JOIN arg_ARCHITECTURES ", " known)
-            message(FATAL_ERROR "tests/spec/compiled-skips.txt: unknown architecture '${architecture}' in '${entry}' "
+            message(FATAL_ERROR "${arg_FILE}: unknown architecture '${architecture}' in '${entry}' "
                                 "(one of ${known})")
         endif()
         set(key "${file}@${architecture}")
         if(key IN_LIST seen)
             if(architecture)
-                message(FATAL_ERROR "tests/spec/compiled-skips.txt: names ${file} twice for ${architecture}")
+                message(FATAL_ERROR "${arg_FILE}: names ${file} twice for ${architecture}")
             endif()
-            message(FATAL_ERROR "tests/spec/compiled-skips.txt: names ${file} twice for every target")
+            message(FATAL_ERROR "${arg_FILE}: names ${file} twice for every target")
         endif()
         list(APPEND seen "${key}")
         if(NOT file IN_LIST files)

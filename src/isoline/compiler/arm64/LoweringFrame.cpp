@@ -47,9 +47,19 @@ namespace
     constexpr auto Scratch = FirstScratch;      ///< x16.
     constexpr auto SecondValue = SecondScratch; ///< x17.
     constexpr auto WordBytes = int64_t { 8 };   ///< A slot's bytes.
+    /// The farthest a word's str or ldr reaches from its base: its unsigned 12-bit immediate, scaled by 8.
+    constexpr auto ScaledWordReach = uint64_t { 4095 } * 8;
     /// Where a Pseudo::Poll's site immediate is: after its countdown and the interrupt flag's address
     /// (pseudoRows::PollLayout); a Pseudo::PollStored's is its first operand.
     constexpr auto PollSiteAfterRegisters = std::size_t { 2 };
+
+    /// The signature a dispatched call's or tail call's trailing Immediates give (CallDispatched's,
+    /// TailCallDispatched's), past @p lead of its operands: its parameters' types, then its results'.
+    struct TrailingSignature
+    {
+        std::pmr::vector<Type> parameters; ///< The parameters' types.
+        std::pmr::vector<Type> results;    ///< The results' types.
+    };
 
     [[nodiscard]] MachineOperand operandOf(PhysicalRegister reg) noexcept
     {
@@ -86,6 +96,21 @@ namespace
         auto const* value = std::get_if<machine::Immediate>(&operand);
         Require(value != nullptr);
         return value->value;
+    }
+
+    [[nodiscard]] TrailingSignature trailingSignatureOf(std::span<MachineOperand const> operands,
+                                                        std::size_t lead,
+                                                        std::pmr::memory_resource& memory)
+    {
+        auto const trailing = operands.subspan(lead);
+        Require(!trailing.empty());
+        auto const parameterCount = static_cast<std::size_t>(immediateOf(trailing[0]));
+        auto signature = TrailingSignature { .parameters = std::pmr::vector<Type> { &memory },
+                                             .results = std::pmr::vector<Type> { &memory } };
+        for (auto const [index, operand]: core::views::enumerate(trailing.subspan(1)))
+            (static_cast<std::size_t>(index) < parameterCount ? signature.parameters : signature.results)
+                .push_back(static_cast<Type>(immediateOf(operand)));
+        return signature;
     }
 
     [[nodiscard]] PhysicalRegister physicalOf(MachineOperand const& operand)
@@ -155,6 +180,79 @@ namespace
              { reg(destination), reg(source), immediate(0), immediate(0) });
     }
 
+    /// What a stack adjustment reaches with immediates alone: two add or sub immediates, the high one
+    /// shifted by 12.
+    constexpr auto ImmediateStackReach = uint64_t { 1 } << 24;
+
+    /// @p destination = @p base ± @p bytes (General registers or sp; Require: below 2^32): one or two add or
+    /// sub immediates within ImmediateStackReach, else the bytes in w17 (movz, movk), added or subtracted
+    /// zero-extended. Only x17 is written besides @p destination, so that what x16 holds survives it.
+    void offsetRegister(IAssembler& assembler,
+                        GeneralRegister destination,
+                        GeneralRegister base,
+                        uint64_t bytes,
+                        StackDirection direction)
+    {
+        Require(bytes <= UINT32_MAX);
+        auto const up = direction == StackDirection::Up;
+        if (bytes >= ImmediateStackReach)
+        {
+            emit(assembler,
+                 Mnemonic::MovzW,
+                 { reg(SecondValue), immediate(static_cast<int64_t>(bytes & 0xFFFF)), immediate(0) });
+            emit(assembler,
+                 Mnemonic::MovkW,
+                 { reg(SecondValue), immediate(static_cast<int64_t>(bytes >> 16)), immediate(1) });
+            emit(assembler,
+                 up ? Mnemonic::AddExtendedX : Mnemonic::SubExtendedX,
+                 { reg(destination), reg(base), reg(SecondValue), immediate(UnsignedExtendWord) });
+            return;
+        }
+        auto source = base;
+        for (auto const& [shift, part]: { std::pair { 1, bytes >> 12 }, std::pair { 0, bytes & 0xFFF } })
+        {
+            if (part == 0)
+                continue;
+            emit(assembler,
+                 up ? Mnemonic::AddImmediateX : Mnemonic::SubImmediateX,
+                 { reg(destination), reg(source), immediate(static_cast<int64_t>(part)), immediate(shift) });
+            source = destination;
+        }
+        if (source != destination)
+            moveStack(assembler, destination, base); // no bytes: a copy (add #0), which names sp too
+    }
+
+    /// sp moved by @p bytes in @p direction (offsetRegister()): nothing for none.
+    void moveStackPointer(IAssembler& assembler, uint64_t bytes, StackDirection direction)
+    {
+        if (bytes != 0)
+            offsetRegister(
+                assembler, GeneralRegister::StackPointer, GeneralRegister::StackPointer, bytes, direction);
+    }
+
+    /// The register a dispatched tail call's code is loaded into: an allocatable one, which no operand of
+    /// Pseudo::TailCallDispatched names (its arguments are in x0–x8 and v0–v7, its row and address in x9 and
+    /// x10), so that x16 is written once, by the move right before the br (P5b Decision D7).
+    constexpr auto TailTarget = GeneralRegister::X11;
+    /// The source and destination cursors of a tail call's stack arguments as they move
+    /// (moveTailArguments()).
+    constexpr auto TailSource = GeneralRegister::X12;
+    constexpr auto TailDestination = GeneralRegister::X13; ///< @copydoc TailSource
+
+    static_assert(
+        [] {
+            for (auto const general: { TailTarget, TailSource, TailDestination })
+            {
+                auto const reg = physical(general);
+                if (std::ranges::contains(pseudoRows::Internal.integerArguments, reg)
+                    || reg == *pseudoRows::Internal.resultAreaPointer || reg == DispatchRowRegister
+                    || reg == DispatchAddressRegister || !std::ranges::contains(AllocatableGeneral, reg))
+                    return false;
+            }
+            return true;
+        }(),
+        "a tail call's own registers must be allocatable ones that none of its operands is fixed to");
+
     /// The forms that save or restore a register pair, or one register, by its file.
     struct SaveForms
     {
@@ -189,6 +287,31 @@ namespace
         auto const found = std::ranges::find(SaveFormTable, registerClass, &SaveForms::registerClass);
         Require(found != SaveFormTable.end());
         return *found;
+    }
+
+    /// How transferSaves() moves one run of saves.
+    enum class SaveRun : uint8_t
+    {
+        Single, ///< One register alone: str, ldr.
+        Pair,   ///< Two adjacent registers of one file in adjacent slots: stp, ldp.
+    };
+
+    /// Visits @p saves as transferSaves() moves them: adjacent registers of one file in adjacent slots as a
+    /// SaveRun::Pair (the first register named), any other one alone.
+    template <typename Visit>
+    void forEachSaveRun(std::span<SavedRegister const> saves, Visit const& visit)
+    {
+        auto index = std::size_t { 0 };
+        while (index < saves.size())
+        {
+            auto const& first = saves[index];
+            auto const paired = index + 1 < saves.size()
+                                && saves[index + 1].reg.registerClass == first.reg.registerClass
+                                && saves[index + 1].reg.number == first.reg.number + 1
+                                && saves[index + 1].offset == first.offset + WordBytes;
+            visit(first, paired ? SaveRun::Pair : SaveRun::Single);
+            index += paired ? 2 : 1;
+        }
     }
 
     /// The registers the entry poll's slow path keeps across PollSlow: every argument register of the
@@ -240,6 +363,18 @@ namespace
 
 } // namespace
 
+// The callee pops its stack arguments (P5b Decision D7), which five sites lower without reading the row:
+// FunctionLowering::leaveFrame() (the pop before ret), tailCall() (sp straight to the callee's entry, which
+// pops what this function's caller expects popped), callDispatched() and Expand's CallDirect (the caller's
+// subtraction after the call) and the entry adapter (Trampoline.cpp). The row must say so.
+static_assert(pseudoRows::Internal.stackArgumentCleanup == machine::StackArgumentCleanup::Callee,
+              "arm64's lowering pops stack arguments in the callee: the internal row must be callee-pop");
+
+void adjustStackPointer(IAssembler& assembler, uint64_t bytes, StackDirection direction)
+{
+    moveStackPointer(assembler, bytes, direction);
+}
+
 // --- The frame ------------------------------------------------------------------------------------------
 
 Type typeOf(binary::ValueType const& type) noexcept
@@ -266,19 +401,16 @@ void transferSaves(IAssembler& assembler,
 {
     Require(recording == UnwindRecording::Omitted
             || (base == GeneralRegister::StackPointer && transfer == SaveTransfer::Save));
-    auto index = std::size_t { 0 };
-    while (index < saves.size())
-    {
-        auto const& first = saves[index];
+    forEachSaveRun(saves, [&](SavedRegister const& first, SaveRun run) {
+        auto const paired = run == SaveRun::Pair;
         auto const& forms = saveFormsOf(first.reg.registerClass);
-        auto const paired = index + 1 < saves.size()
-                            && saves[index + 1].reg.registerClass == first.reg.registerClass
-                            && saves[index + 1].reg.number == first.reg.number + 1
-                            && saves[index + 1].offset == first.offset + WordBytes;
         if (paired)
             emit(assembler,
                  transfer == SaveTransfer::Save ? forms.pairStore : forms.pairLoad,
-                 { operandOf(first.reg), operandOf(saves[index + 1].reg), at(base, first.offset) });
+                 { operandOf(first.reg),
+                   operandOf(PhysicalRegister { .registerClass = first.reg.registerClass,
+                                                .number = static_cast<uint8_t>(first.reg.number + 1) }),
+                   at(base, first.offset) });
         else
             emit(assembler,
                  transfer == SaveTransfer::Save ? forms.store : forms.load,
@@ -287,8 +419,7 @@ void transferSaves(IAssembler& assembler,
             assembler.recordUnwind(paired ? forms.pairSaved : forms.saved,
                                    first.reg.number,
                                    static_cast<uint32_t>(first.offset));
-        index += paired ? 2 : 1;
-    }
+    });
 }
 
 FrameShape frameShapeOf(machine::FrameLayout const& frame, std::pmr::memory_resource& memory)
@@ -299,10 +430,19 @@ FrameShape frameShapeOf(machine::FrameLayout const& frame, std::pmr::memory_reso
             if (auto const saved = PhysicalRegister { .registerClass = registerClass, .number = number };
                 frame.calleeSaved.contains(saved))
                 shape.saves.push_back(SavedRegister { .reg = saved });
-    auto const words = static_cast<uint64_t>(shape.saves.size());
-    shape.saveAreaBytes = FrameRecordBytes + ((((8 * words) + 15) / 16) * 16);
+    // The context slot first, right above the frame record (contextSlot()), the saves past it.
+    static_assert(contextSlot(machine::Architecture::Arm64).frameOffset
+                  == static_cast<int32_t>(FrameRecordBytes));
+    auto const first = FrameRecordBytes + frame.contextSlotBytes;
+    static_assert(std::ranges::all_of(StackRuleRow.savedRegisterBytes,
+                                      [](auto const bytes) { return bytes == uint64_t { WordBytes }; }),
+                  "a save takes one word of the area in either file, as the rule counts it");
+    // The allocator's rule, which sized the frame (StackRule::saveAreaBytes(): the slot and a word per save,
+    // one area rounded to 16), the frame record above it: one formula for both.
+    shape.saveAreaBytes =
+        FrameRecordBytes + StackRuleRow.saveAreaBytes(frame.calleeSaved, frame.contextSlotBytes);
     for (auto const [index, save]: core::views::enumerate(shape.saves))
-        save.offset = static_cast<int64_t>(FrameRecordBytes) + (WordBytes * static_cast<int64_t>(index));
+        save.offset = static_cast<int64_t>(first) + (WordBytes * static_cast<int64_t>(index));
     Require(frame.totalBytes >= shape.saveAreaBytes);
     shape.bodyBytes = frame.totalBytes - shape.saveAreaBytes;
     Require(shape.bodyBytes % 16 == 0 && shape.saveAreaBytes % 16 == 0
@@ -455,10 +595,18 @@ FunctionLowering::FunctionLowering(machine::MachineFunction const& function,
     _blockEntries(function.blockCount(), BlockEntry::Direct, &memory),
     _shape { frameShapeOf(frame, memory) },
     _trapSites { &memory },
-    _deferred { &memory }
+    _deferred { &memory },
+    _directTailBranches { &memory }
 {
     for (auto const target: jumpTableTargetsOf(function, memory))
         _blockEntries[std::to_underlying(target)] = BlockEntry::JumpTableTarget;
+    if (function.blockCount() == 0)
+        return;
+    auto const instructions = function.instructions(machine::BlockId { 0 });
+    if (instructions.empty() || function.instruction(instructions[0]).opcode != opcodeOf(Pseudo::Entry))
+        return;
+    if (auto const entry = function.operands(instructions[0]); entry.size() > 3)
+        _incomingStackBytes = static_cast<uint64_t>(immediateOf(entry[3]));
 }
 
 std::pmr::vector<machine::BlockId> jumpTableTargetsOf(machine::MachineFunction const& function,
@@ -556,6 +704,7 @@ void FunctionLowering::prologue(IAssembler& assembler)
 {
     _trapSites.clear();
     _deferred.clear();
+    _directTailBranches.clear();
     _pendingExit.reset();
     // The function's first instruction: the blr that reaches it lands here, and a signed frame signs its
     // return address against the caller's sp, before anything moves it. The function's range starts here;
@@ -681,6 +830,24 @@ void FunctionLowering::buildFrame(IAssembler& assembler)
                   UnwindRecording::Recorded);
     setFramePointer(assembler);
     allocateStack(assembler, _shape.bodyBytes, *_memory, UnwindRecording::Recorded);
+    // A module that reloads its context keeps this function's in its slot (P5b Decision D7), stored after the
+    // prologue: no unwind code describes it, and nothing restores it.
+    if (_frame->contextSlotBytes != 0)
+        emit(assembler,
+             Mnemonic::StrX,
+             { reg(InstanceContextRegister),
+               at(GeneralRegister::FramePointer, contextSlot(machine::Architecture::Arm64).frameOffset) });
+}
+
+void FunctionLowering::reloadContext(IAssembler& assembler)
+{
+    // After a call whose callee may have tail-called another instance's function, which returned here with
+    // its context in x27 (P5b Decision D7).
+    if (_frame->contextSlotBytes != 0)
+        emit(assembler,
+             Mnemonic::LdrX,
+             { reg(InstanceContextRegister),
+               at(GeneralRegister::FramePointer, contextSlot(machine::Architecture::Arm64).frameOffset) });
 }
 
 void FunctionLowering::leaveFrame(IAssembler& assembler)
@@ -696,8 +863,10 @@ void FunctionLowering::leaveFrame(IAssembler& assembler)
          { reg(GeneralRegister::FramePointer),
            reg(GeneralRegister::LinkRegister),
            at(GeneralRegister::StackPointer, static_cast<int64_t>(_shape.saveAreaBytes)) });
-    // sp is the caller's again: what the entry signed against.
+    // sp is the caller's again: what the entry signed against. Then the stack arguments the caller passed are
+    // popped (StackArgumentCleanup::Callee), after the authentication and before the ret.
     placeHardening(assembler, _hardening, HardeningSite::BeforeReturn);
+    moveStackPointer(assembler, _incomingStackBytes, StackDirection::Up);
     emit(assembler, Mnemonic::Ret, {});
 }
 
@@ -915,6 +1084,13 @@ void FunctionLowering::callDispatched(IAssembler& assembler, uint32_t instructio
          Mnemonic::LdrX,
          { reg(InstanceContextRegister), at(row, layoutOf(FunctionDispatchField::Context).offset) });
     emit(assembler, Mnemonic::Blr, { reg(Scratch) });
+    // The callee popped its stack arguments (StackArgumentCleanup::Callee); the host path, which read them
+    // where they lie, pops nothing, so it resumes past their subtraction.
+    auto const signature =
+        trailingSignatureOf(_function->operands(instruction), pseudoRows::DispatchedLayout.size(), *_memory);
+    auto const assignment =
+        machine::assignCall(pseudoRows::Internal, signature.parameters, signature.results, *_memory);
+    moveStackPointer(assembler, assignment.arguments.memoryBytes, StackDirection::Down);
     assembler.bind(resume);
     _deferred.push_back(OutOfLinePath {
         .kind = OutOfLinePath::Kind::HostCall, .label = host, .resume = resume, .instruction = instruction });
@@ -925,15 +1101,14 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
     // Every register but the pinned ones and those the internal convention preserves is free here: the call
     // declared them clobbered. x11 holds the scratch's address, x12 a value read from the stack (v16 a
     // float's), x13 and x14 a Ref's temporaries, x10 the function address throughout.
+    // A tail call's path returns this function's results once the host function returned them (D7): those in
+    // memory through the result area's pointer it was passed, kept in x8 across the call below the frame.
+    auto const tail = path.kind == OutOfLinePath::Kind::HostTailCall;
     auto const operands = _function->operands(path.instruction);
-    auto const trailing = operands.subspan(pseudoRows::DispatchedLayout.size());
-    Require(!trailing.empty());
-    auto const parameterCount = static_cast<std::size_t>(immediateOf(trailing[0]));
-    auto parameters = std::pmr::vector<Type> { _memory };
-    auto results = std::pmr::vector<Type> { _memory };
-    for (auto const [index, operand]: core::views::enumerate(trailing.subspan(1)))
-        (static_cast<std::size_t>(index) < parameterCount ? parameters : results)
-            .push_back(static_cast<Type>(immediateOf(operand)));
+    auto const [parameters, results] = trailingSignatureOf(operands,
+                                                           tail ? pseudoRows::TailDispatchedLayout.size()
+                                                                : pseudoRows::DispatchedLayout.size(),
+                                                           *_memory);
     auto const assignment = machine::assignCall(pseudoRows::Internal, parameters, results, *_memory);
     auto const hidden = assignment.arguments.locations.size() - parameters.size();
     auto const resultArea = static_cast<int64_t>(assignment.arguments.memoryBytes);
@@ -970,8 +1145,18 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
              { reg(GeneralRegister::Zero), reg(GeneralRegister::Zero), at(Cells, cell) });
         emit(assembler, valueFormOf(type).store, { operandOf(source), at(Cells, cell) });
     }
+    auto const resultPointer = *pseudoRows::Internal.resultAreaPointer;
+    constexpr auto KeptBytes = int64_t { 16 };
+    if (tail)
+        emit(assembler,
+             Mnemonic::StpXPreIndex,
+             { operandOf(resultPointer), reg(Value), at(GeneralRegister::StackPointer, -KeptBytes) });
     callStubWith(
         assembler, RuntimeStub::CallHost, generalOf(DispatchAddressRegister), pendingExit(assembler));
+    if (tail)
+        emit(assembler,
+             Mnemonic::LdpXPostIndex,
+             { operandOf(resultPointer), reg(Value), at(GeneralRegister::StackPointer, KeptBytes) });
     emit(assembler, Mnemonic::LdrX, { reg(Cells), stateAt(ExecutionStateField::HostScratch) });
     auto resultCells = CellCursor { Cells };
     for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
@@ -984,13 +1169,188 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
             refWordFromCell(assembler, generalOf(target), Cells, cell, First);
         else
             emit(assembler, valueFormOf(type).load, { operandOf(target), at(Cells, cell) });
-        if (inRegister == nullptr)
+        if (inRegister == nullptr && tail)
+        {
+            // The caller's caller's area, which the tail call's callee would have filled.
+            // Within a word's scaled reach from x8; past it (a signature of thousands of results, under
+            // raised DecodeLimits) through its address in x14, which x17 alone helps compute.
+            auto const offset = uint64_t { std::get<machine::StackOffset>(location).bytes };
+            auto base = generalOf(resultPointer);
+            auto displacement = static_cast<int64_t>(offset);
+            if (offset > ScaledWordReach)
+            {
+                offsetRegister(assembler, Second, base, offset, StackDirection::Up);
+                base = Second;
+                displacement = 0;
+            }
+            emit(assembler,
+                 saveFormsOf(target.registerClass).store,
+                 { operandOf(target), at(base, displacement) });
+        }
+        else if (inRegister == nullptr)
             transferSlot(assembler,
                          target,
                          resultArea + static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes),
                          SaveTransfer::Save);
     }
+    if (tail)
+    {
+        leaveFrame(assembler);
+        return;
+    }
     branch(assembler, Mnemonic::B, { label() }, path.resume);
+}
+
+void FunctionLowering::moveTailArguments(IAssembler& assembler, uint64_t outgoing)
+{
+    // The outgoing area [sp, sp + outgoing) to the top of the caller's incoming area, which ends where this
+    // function's caller's stack arguments end: sp + totalBytes + incoming. The destination is never below the
+    // source (the frame holds the outgoing area), so the pairs move from the top down, as a memmove, every
+    // write at or above sp (P5b Decision D7). x16 and x17 carry each pair: nothing has moved into x16 yet.
+    Require(outgoing % 16 == 0);
+    offsetRegister(assembler, TailSource, GeneralRegister::StackPointer, outgoing, StackDirection::Up);
+    offsetRegister(assembler,
+                   TailDestination,
+                   GeneralRegister::StackPointer,
+                   _frame->totalBytes + _incomingStackBytes,
+                   StackDirection::Up);
+    for ([[maybe_unused]] auto const pair: std::views::iota(uint64_t { 0 }, outgoing / 16))
+    {
+        emit(assembler, Mnemonic::LdpXPreIndex, { reg(Scratch), reg(SecondValue), at(TailSource, -16) });
+        emit(assembler, Mnemonic::StpXPreIndex, { reg(Scratch), reg(SecondValue), at(TailDestination, -16) });
+    }
+}
+
+void FunctionLowering::describeBuiltFrame(IAssembler& assembler)
+{
+    // What the prologue recorded, at the range's first byte: the range is entered with the frame built.
+    if (_hardening.signing != ReturnAddressSigning::None)
+        assembler.recordUnwind(UnwindOperation::SignReturnAddress, 0, 0);
+    assembler.recordUnwind(UnwindOperation::SaveFramePointerPair,
+                           std::to_underlying(GeneralRegister::FramePointer),
+                           static_cast<uint32_t>(_shape.saveAreaBytes));
+    forEachSaveRun(_shape.saves, [&](SavedRegister const& first, SaveRun run) {
+        auto const paired = run == SaveRun::Pair;
+        auto const& forms = saveFormsOf(first.reg.registerClass);
+        assembler.recordUnwind(
+            paired ? forms.pairSaved : forms.saved, first.reg.number, static_cast<uint32_t>(first.offset));
+    });
+    assembler.recordUnwind(
+        UnwindOperation::SetFramePointer, std::to_underlying(GeneralRegister::FramePointer), 0);
+    if (_shape.bodyBytes != 0)
+        assembler.recordUnwind(UnwindOperation::AllocateStack, 0, static_cast<uint32_t>(_shape.bodyBytes));
+}
+
+void FunctionLowering::authenticateAwayFromEntry(IAssembler& assembler)
+{
+    // At sp = the frame's bottom: x16 = the entry's sp (sp + totalBytes, through w17 past 2^24), the modifier
+    // paciasp signed x30 with; x17 = x30, authenticated by autia1716 (key A, x16 the modifier: a HINT, a NOP
+    // without PAC), and moved back. x16 is written again only by the target's move right before br x16.
+    auto const form = tailAuthenticationOf(_hardening.signing);
+    if (!form)
+        return;
+    offsetRegister(assembler, Scratch, GeneralRegister::StackPointer, _frame->totalBytes, StackDirection::Up);
+    moveGeneral(assembler, SecondValue, GeneralRegister::LinkRegister);
+    emit(assembler, *form, {});
+    moveGeneral(assembler, GeneralRegister::LinkRegister, SecondValue);
+}
+
+void FunctionLowering::tailCall(IAssembler& assembler, uint32_t instruction, Pseudo pseudo)
+{
+    // P5b Decision D7's shuffle on arm64. A dispatched callee's code into x11 first, a host row's (code null)
+    // to the host path, which calls it and returns. Then the callee-saved registers restored from their
+    // slots, and the frame record into x29 and x30; the stack arguments moved into the caller's incoming
+    // area; sp back at the entry's, where autiasp authenticates x30 against what paciasp signed; sp moved to
+    // the callee's entry, which pops what this function's caller expects popped; then the branch: b to a
+    // function of the module, br x16 to a row's code, moved into x16 as the last instruction before it (x16
+    // and x17 are the expansions' scratch: BTYPE 01, which bti c and paciasp accept).
+    auto const operands = _function->operands(instruction);
+    auto const dispatched = pseudo == Pseudo::TailCallDispatched;
+    auto outgoing = uint64_t { 0 };
+    if (dispatched)
+    {
+        auto const signature =
+            trailingSignatureOf(operands, pseudoRows::TailDispatchedLayout.size(), *_memory);
+        outgoing =
+            machine::assignCall(pseudoRows::Internal, signature.parameters, signature.results, *_memory)
+                .arguments.memoryBytes;
+        auto const host = assembler.label();
+        auto const row = generalOf(DispatchRowRegister);
+        emit(assembler,
+             Mnemonic::LdrX,
+             { reg(TailTarget), at(row, layoutOf(FunctionDispatchField::Code).offset) });
+        branch(assembler, Mnemonic::CbzX, { reg(TailTarget), label() }, host);
+        _deferred.push_back(OutOfLinePath {
+            .kind = OutOfLinePath::Kind::HostTailCall, .label = host, .instruction = instruction });
+    }
+    else if (operands.size() > pseudoRows::TailDirectLayout.size())
+        outgoing = static_cast<uint64_t>(immediateOf(operands[pseudoRows::TailDirectLayout.size()]));
+    transferSaves(assembler,
+                  _shape.saves,
+                  GeneralRegister::FramePointer,
+                  SaveTransfer::Restore,
+                  UnwindRecording::Omitted);
+    if (dispatched)
+        emit(assembler,
+             Mnemonic::LdrX,
+             { reg(InstanceContextRegister),
+               at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Context).offset) });
+    if (outgoing == 0)
+    {
+        // The canonical epilogue's: nothing moves into the frame. sp is the entry's after the ldp, where
+        // autiasp authenticates x30, then moves up to the callee's entry: never below where it ends.
+        moveStack(assembler, GeneralRegister::StackPointer, GeneralRegister::FramePointer);
+        emit(assembler,
+             Mnemonic::LdpXPostIndex,
+             { reg(GeneralRegister::FramePointer),
+               reg(GeneralRegister::LinkRegister),
+               at(GeneralRegister::StackPointer, static_cast<int64_t>(_shape.saveAreaBytes)) });
+        placeHardening(assembler, _hardening, HardeningSite::BeforeReturn);
+        moveStackPointer(assembler, _incomingStackBytes, StackDirection::Up);
+    }
+    else
+    {
+        // The arguments end where the incoming area ends; past it toward the frame (more of them than came
+        // in) they may move over the saves and the frame record, which is then read first. Otherwise x29 is
+        // kept, and the range describes the frame, until they are in place (S3 of #79's review).
+        auto const overFrame = outgoing > _incomingStackBytes;
+        auto const readRecord = [&] {
+            emit(assembler,
+                 Mnemonic::LdpX,
+                 { reg(GeneralRegister::FramePointer),
+                   reg(GeneralRegister::LinkRegister),
+                   at(GeneralRegister::FramePointer) });
+        };
+        if (overFrame)
+            readRecord();
+        moveTailArguments(assembler, outgoing);
+        if (!overFrame)
+            readRecord();
+        // sp goes from the frame's bottom straight to the callee's entry, totalBytes + incoming − outgoing up
+        // (at least the frame record's 16, the outgoing area being the frame's): it never passes that entry,
+        // so no argument is below sp at any instruction (D7). The entry's sp, which paciasp signed against,
+        // is then never sp: x30 is authenticated against it in x16 first.
+        authenticateAwayFromEntry(assembler);
+        moveStackPointer(assembler, _frame->totalBytes + _incomingStackBytes - outgoing, StackDirection::Up);
+    }
+    // The frame is restored: x29 and x30 the caller's, x30 authenticated, sp the callee's entry. Its own
+    // range says so (no record: the return address in x30, sp as the callee finds it), up to the branch.
+    assembler.recordFrame(ReturnAddressSigning::None);
+    if (dispatched)
+    {
+        moveGeneral(assembler, Scratch, TailTarget);
+        emit(assembler, Mnemonic::Br, { reg(Scratch) });
+    }
+    else
+    {
+        auto const codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
+        Require(codeIndex < _labels->functions.size());
+        _directTailBranches.push_back(assembler.offset());
+        branch(assembler, Mnemonic::B, { label() }, localOf(_labels->functions[codeIndex]));
+    }
+    // What follows is the function's again, entered with its frame built.
+    assembler.recordFrame(_hardening.signing);
+    describeBuiltFrame(assembler);
 }
 
 void FunctionLowering::loadIncoming(IAssembler& assembler,
@@ -1082,9 +1442,19 @@ void FunctionLowering::expand(IAssembler& assembler,
             auto const codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
             Require(codeIndex < _labels->functions.size());
             branch(assembler, Mnemonic::Bl, { label() }, localOf(_labels->functions[codeIndex]));
+            // The callee popped its stack arguments (StackArgumentCleanup::Callee): their bytes follow the
+            // layout's operands where it passed any.
+            if (operands.size() > pseudoRows::DirectLayout.size())
+                moveStackPointer(
+                    assembler,
+                    static_cast<uint64_t>(immediateOf(operands[pseudoRows::DirectLayout.size()])),
+                    StackDirection::Down);
+            reloadContext(assembler);
         }
             return;
         case Pseudo::CallDispatched: callDispatched(assembler, instruction); return;
+        case Pseudo::TailCallDirect:
+        case Pseudo::TailCallDispatched: tailCall(assembler, instruction, pseudo); return;
         case Pseudo::CallStub:
             emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::Stubs) });
             emit(assembler,
@@ -1115,7 +1485,8 @@ void FunctionLowering::finish(IAssembler& assembler)
                 break;
             case OutOfLinePath::Kind::PollSlow: pollSlowPath(assembler, path); break;
             case OutOfLinePath::Kind::EntryPoll: break; // last, in a range of its own
-            case OutOfLinePath::Kind::HostCall: hostCallPath(assembler, path); break;
+            case OutOfLinePath::Kind::HostCall:
+            case OutOfLinePath::Kind::HostTailCall: hostCallPath(assembler, path); break;
         }
     }
     for (auto const index: std::views::iota(std::size_t { 0 }, _trapSites.size()))

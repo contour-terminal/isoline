@@ -940,13 +940,13 @@ TEST_CASE("Compiler.selectionStopsInTheReleaseOfTheIr")
     }
 }
 
-TEST_CASE("Compiler.selectionRefusesTailCallsOnEveryTarget")
+TEST_CASE("Compiler.selectionRefusesTailCallsWhereUnlowered")
 {
     // Task 5's ruling: a tail-call terminator that reaches selection (here straight from translation, past
-    // checkModule(), the way a future bug would) is refused UnsupportedFeature naming tail calls on both
-    // targets, never miscompiled, until P5b Tasks 6 and 7 lower it (their Unlowered selection rows). One
-    // function per terminator: return_call (of the module's own function and of an import),
-    // return_call_indirect, return_call_ref.
+    // checkModule(), the way a future bug would) is refused UnsupportedFeature naming tail calls on a target
+    // that does not lower it yet, never miscompiled: x86-64 until P5b Task 6 lowers it (its Unlowered
+    // selection rows). arm64 selects every one since Task 7. One function per terminator: return_call (of the
+    // module's own function and of an import), return_call_indirect, return_call_ref.
     auto const module = moduleOf(R"((module
   (import "m" "f" (func $f (param i32) (result i32)))
   (type $unary (func (param i32) (result i32)))
@@ -985,14 +985,19 @@ TEST_CASE("Compiler.selectionRefusesTailCallsOnEveryTarget")
                 .contextReload = isoline::compiler::translation::contextReloadOf(*module),
             };
             auto const selected = isoline::compiler::selectFunction(input, memory);
+            if (architecture == isoline::compiler::machine::Architecture::Arm64)
+            {
+                CHECK(selected.has_value());
+                continue;
+            }
             REQUIRE_FALSE(selected.has_value());
             CHECK(selected.error().code == CompileErrorCode::UnsupportedFeature);
             CHECK(selected.error().feature == isoline::Feature::TailCall);
             CHECK(selected.error().function == codeIndex);
         }
     }
-    // The whole compile refuses the module before any of it is translated.
-    auto config = hostConfig(ExecutionMode::Production, {});
+    // The whole compile for x86-64 refuses the module before any of it is translated.
+    auto config = configFor(isoline::compiler::machine::Architecture::X64, ExecutionMode::Production, {});
     config.features = isoline::compiler::plannedFeatures();
     auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
     auto const cancellation = CompileCancellation {};

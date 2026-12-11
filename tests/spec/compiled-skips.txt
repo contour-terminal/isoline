@@ -20,9 +20,9 @@ wasm3 core/relaxed-simd/relaxed_dot_product 11
 wasm3 core/relaxed-simd/relaxed_laneselect 12
 wasm3 core/relaxed-simd/relaxed_madd_nmadd 19
 wasm3 core/relaxed-simd/relaxed_min_max 25
-wasm3 core/return_call 36
-wasm3 core/return_call_indirect 52
-wasm3 core/return_call_ref 40
+wasm3 core/return_call 36 X64
+wasm3 core/return_call_indirect 52 X64
+wasm3 core/return_call_ref 40 X64
 wasm3 core/simd/simd_address 45
 wasm3 core/simd/simd_align 54
 wasm3 core/simd/simd_bit_shift 213

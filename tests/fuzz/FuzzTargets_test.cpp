@@ -383,7 +383,8 @@ TEST_CASE("CompileFuzzer.compilesGeneratedModules")
     auto const unsupportedCompiled = errorOf(CompileErrorCode::UnsupportedFeature, compiled->feature);
     // The bound an ArtifactTooLarge must name: these errors are not one, so any.
     auto const findingOf = [](fuzz::CompileSource source, compiler::CompileError const& error) {
-        return fuzz::isCompileFinding(source, error, compiler::MaxModuleCodeBytes);
+        return fuzz::isCompileFinding(
+            source, error, compiler::MaxModuleCodeBytes, compiler::machine::Architecture::X64);
     };
     CHECK(findingOf(fuzz::CompileSource::Generated, unsupportedDeferred));
     CHECK(findingOf(fuzz::CompileSource::Generated, errorOf(CompileErrorCode::BudgetExceeded)));
@@ -401,10 +402,16 @@ TEST_CASE("CompileFuzzer.compilesGeneratedModules")
             .code = CompileErrorCode::ArtifactTooLarge, .function = 0, .requested = requested, .limit = limit
         };
     };
-    CHECK_FALSE(fuzz::isCompileFinding(fuzz::CompileSource::Raw, tooLarge(70'000, 65'536), 65'536));
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, tooLarge(70'000, 65'536), 131'072));
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Raw, tooLarge(65'536, 65'536), 65'536));
-    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Generated, tooLarge(70'000, 65'536), 65'536));
+    CHECK_FALSE(fuzz::isCompileFinding(
+        fuzz::CompileSource::Raw, tooLarge(70'000, 65'536), 65'536, compiler::machine::Architecture::X64));
+    CHECK(fuzz::isCompileFinding(
+        fuzz::CompileSource::Raw, tooLarge(70'000, 65'536), 131'072, compiler::machine::Architecture::X64));
+    CHECK(fuzz::isCompileFinding(
+        fuzz::CompileSource::Raw, tooLarge(65'536, 65'536), 65'536, compiler::machine::Architecture::X64));
+    CHECK(fuzz::isCompileFinding(fuzz::CompileSource::Generated,
+                                 tooLarge(70'000, 65'536),
+                                 65'536,
+                                 compiler::machine::Architecture::X64));
     // A raw module the compiler defers a feature of is refused, not a finding.
     auto simd = std::vector<std::byte> { std::byte { 0x01 } };
     for (auto const byte: { 0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00,
