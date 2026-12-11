@@ -32,31 +32,42 @@ class IFiberStackAllocator
     virtual void release(FiberStack stack) noexcept = 0;
 };
 
-/// Fresh stacks from the system: a reservation of FiberGuardBytes plus the usable size, rounded up to the
-/// allocation granularity; the usable part made ReadWrite (the OS commits its pages as they are touched); and
-/// a shadow stack as large as the usable stack where the process runs on one (D5: as the kernel sizes a
-/// thread's, so that it holds every return address and a signal frame).
+/// Fresh stacks from the system, placed as configured. An Isoline-placed stack is a reservation of
+/// FiberGuardBytes plus the usable size, rounded up to the allocation granularity; the usable part made
+/// ReadWrite (the OS commits its pages as they are touched); and a shadow stack as large as the usable stack
+/// where the process runs on one (D5: as the kernel sizes a thread's, so that it holds every return address
+/// and a signal frame). A system-placed stack is only the size asked for: the backend's OS call reserves it,
+/// rounded up to the allocation granularity, with its own guard page and shadow stack (WindowsFiber's
+/// CreateFiberEx, D5).
 class SystemFiberStackAllocator final: public IFiberStackAllocator
 {
   public:
     /// @param memory The address space stacks are reserved in; must outlive this and every stack it makes.
     /// @param shadowStacks Where shadow stacks come from; must outlive this and every stack it makes.
-    SystemFiberStackAllocator(platform::IVirtualMemory& memory, IShadowStackAllocator& shadowStacks) noexcept:
-        _memory { &memory }, _shadowStacks { &shadowStacks }
+    /// @param placement Who places the stacks: the backend's (FiberBackendRow::stackPlacement).
+    SystemFiberStackAllocator(platform::IVirtualMemory& memory,
+                              IShadowStackAllocator& shadowStacks,
+                              StackPlacement placement) noexcept:
+        _memory { &memory }, _shadowStacks { &shadowStacks }, _placement { placement }
     {
     }
 
     /// @copydoc IFiberStackAllocator::allocate
     /// A refused reservation is OutOfAddressSpace, a refused commit CommitRefused, a refused shadow stack
-    /// ShadowStackUnavailable; a refusal after the reservation releases it.
+    /// ShadowStackUnavailable; a refusal after the reservation releases it. A system-placed stack is never
+    /// refused.
     [[nodiscard]] std::expected<FiberStack, FiberError> allocate(FiberStackConfig config) override;
 
     /// @copydoc IFiberStackAllocator::release
     void release(FiberStack stack) noexcept override;
 
   private:
+    /// An Isoline-placed stack of @p usableBytes.
+    [[nodiscard]] std::expected<FiberStack, FiberError> reserve(uint64_t usableBytes);
+
     platform::IVirtualMemory* _memory;    ///< The address space.
     IShadowStackAllocator* _shadowStacks; ///< Where shadow stacks come from.
+    StackPlacement _placement;            ///< Who places the stacks.
 };
 
 /// How many stacks a PooledFiberStackAllocator keeps.

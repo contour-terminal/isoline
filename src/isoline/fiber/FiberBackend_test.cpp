@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <expected>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -27,18 +29,27 @@ using isoline::fiber::compiledFiberBackends;
 using isoline::fiber::Fiber;
 using isoline::fiber::FiberBackend;
 using isoline::fiber::FiberBackendRow;
+using isoline::fiber::fiberBackendRow;
 using isoline::fiber::FiberBackendTable;
 using isoline::fiber::FiberError;
+using isoline::fiber::FiberMain;
 using isoline::fiber::FiberSanitizerHooks;
+using isoline::fiber::FiberStack;
 using isoline::fiber::FiberStackConfig;
 using isoline::fiber::HostFiberBackend;
 using isoline::fiber::hostFiberBackend;
 using isoline::fiber::HostFiberSanitizerHooks;
+using isoline::fiber::IFiberBackend;
+using isoline::fiber::IFiberSwitcher;
 using isoline::fiber::LastFiberBackend;
+using isoline::fiber::StackPlacement;
 using isoline::fiber::SwitchEntry;
 using isoline::fiber::SwitchFrame;
 using isoline::fiber::SystemFiberStackAllocator;
+using isoline::fiber::UnderShadowStack;
 using isoline::fiber::testing::FakeShadowStackAllocator;
+using isoline::fiber::testing::requireFiberBackends;
+using isoline::fiber::testing::runningFiberBackends;
 using isoline::fiber::testing::SystemFiberStacks;
 using isoline::platform::Architecture;
 using isoline::platform::OperatingSystem;
@@ -69,28 +80,136 @@ TEST_CASE("FiberBackend.hostIsCompiled")
 
 TEST_CASE("FiberBackend.hostIsTheConfiguresRow")
 {
-    // cmake/IsolineFiberBackend.cmake's rows: the assembly on the POSIX systems of the two architectures it
-    // is written for, none elsewhere (until Task 2's rows). The configure decides once per build, so a build
-    // for several architectures at once (a macOS universal build: architecture `several`) takes the last row,
-    // None, whatever architecture one slice of it is compiled for.
+    // cmake/IsolineFiberBackend.cmake's rows: Windows' fibers on Windows; the assembly on the POSIX systems
+    // of the two architectures it is written for; the C library's contexts on Linux and FreeBSD elsewhere;
+    // none on the rest. The configure decides once per build, so a build for several architectures at once
+    // (architecture `several`) matches only the `*` rows, whatever architecture one slice of it is compiled
+    // for: UContext on Linux and FreeBSD, None on macOS (a universal build).
     auto const severalArchitectures = ISOLINE_TEST_SEVERAL_ARCHITECTURES != 0;
-    auto const assembly = !severalArchitectures
-                          && (ThisPlatform.architecture == Architecture::X64
-                              || ThisPlatform.architecture == Architecture::Arm64)
-                          && ThisPlatform.system != OperatingSystem::Windows;
-    CHECK(hostFiberBackend() == (assembly ? FiberBackend::Switch : FiberBackend::None));
+    auto const assemblyArchitecture =
+        ThisPlatform.architecture == Architecture::X64 || ThisPlatform.architecture == Architecture::Arm64;
+    auto const contextsSystem =
+        ThisPlatform.system == OperatingSystem::Linux || ThisPlatform.system == OperatingSystem::FreeBSD;
+    auto const expected = [&] {
+        if (ThisPlatform.system == OperatingSystem::Windows)
+            return FiberBackend::WindowsFiber;
+        if (!severalArchitectures && assemblyArchitecture)
+            return FiberBackend::Switch;
+        return contextsSystem ? FiberBackend::UContext : FiberBackend::None;
+    }();
+    CHECK(hostFiberBackend() == expected);
 }
 
 TEST_CASE("FiberBackend.noneRefuses")
 {
     auto memory = SystemVirtualMemory {};
     auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Off };
-    auto allocator = SystemFiberStackAllocator { memory, shadow };
+    auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
     auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
     REQUIRE(stack.has_value());
     auto const fiber = Fiber::create(backendOf(FiberBackend::None), std::move(*stack), {});
     REQUIRE_FALSE(fiber.has_value());
     CHECK(fiber.error() == FiberError::Unsupported);
+}
+
+namespace
+{
+
+/// A fiber main that is never run.
+void unrunMain(void* /*argument*/) noexcept
+{
+}
+
+} // namespace
+
+TEST_CASE("FiberBackend.refusesAStackPlacedTheOtherWay")
+{
+    // Each backend that runs fibers runs them only on stacks placed as its row says: an Isoline-placed one
+    // for Switch and UContext, whose switch needs the stack's bounds; an OS-placed one for WindowsFiber,
+    // whose CreateFiberEx reserves its own. The refusal is the backend's own (prepare()), before it sets
+    // anything up.
+    requireFiberBackends();
+    auto memory = SystemVirtualMemory {};
+    auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Off };
+    auto isolinePlaced = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+    for (auto const kind: runningFiberBackends())
+    {
+        CAPTURE(fiberBackendRow(kind).name);
+        auto stack = [&] {
+            if (fiberBackendRow(kind).stackPlacement == StackPlacement::System)
+                return isolinePlaced.allocate(FiberStackConfig { .usableBytes = 65'536 });
+            return std::expected<FiberStack, FiberError> { FiberStack::systemPlaced(65'536) };
+        }();
+        REQUIRE(stack.has_value());
+        REQUIRE(stack->placement() != fiberBackendRow(kind).stackPlacement);
+        auto const switcher = backendOf(kind).prepare(*stack, &unrunMain, nullptr);
+        REQUIRE_FALSE(switcher.has_value());
+        CHECK(switcher.error() == FiberError::Unsupported);
+    }
+}
+
+namespace
+{
+
+/// A backend that answers @c Backend as its kind, counts its preparations and refuses each with
+/// SystemRefused.
+template <FiberBackend Backend>
+class UnpreparedBackend final: public IFiberBackend
+{
+  public:
+    [[nodiscard]] FiberBackend kind() const noexcept override { return Backend; }
+
+    [[nodiscard]] std::expected<std::unique_ptr<IFiberSwitcher>, FiberError> prepare(
+        FiberStack& /*stack*/, FiberMain /*main*/, void* /*argument*/) noexcept override
+    {
+        ++_preparations;
+        return std::unexpected { FiberError::SystemRefused };
+    }
+
+    /// How often prepare() was called.
+    [[nodiscard]] int preparations() const noexcept { return _preparations; }
+
+  private:
+    int _preparations = 0; ///< How often prepare() was called.
+};
+
+} // namespace
+
+TEST_CASE("FiberBackend.onlyUContextIsRefusedUnderAShadowStack")
+{
+    for (auto const& row: FiberBackendTable)
+        CHECK((row.underShadowStack == UnderShadowStack::Refused) == (row.backend == FiberBackend::UContext));
+}
+
+TEST_CASE("FiberBackend.ucontextRefusesAStackWithAShadowStack")
+{
+    // The refusal is Fiber::create's, before the backend prepares anything: under a shadow stack, the C
+    // library's contexts would switch the stack but not its shadow stack.
+    auto memory = SystemVirtualMemory {};
+    auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
+    auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+    auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+    REQUIRE(stack.has_value());
+    REQUIRE(stack->shadowStack().has_value());
+    auto backend = UnpreparedBackend<FiberBackend::UContext> {};
+    auto const fiber = Fiber::create(backend, std::move(*stack), {});
+    REQUIRE_FALSE(fiber.has_value());
+    CHECK(fiber.error() == FiberError::Unsupported);
+    CHECK(backend.preparations() == 0);
+}
+
+TEST_CASE("FiberBackend.ucontextIsPreparedWithoutAShadowStack")
+{
+    auto memory = SystemVirtualMemory {};
+    auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Off };
+    auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+    auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+    REQUIRE(stack.has_value());
+    auto backend = UnpreparedBackend<FiberBackend::UContext> {};
+    auto const fiber = Fiber::create(backend, std::move(*stack), {});
+    REQUIRE_FALSE(fiber.has_value());
+    CHECK(fiber.error() == FiberError::SystemRefused);
+    CHECK(backend.preparations() == 1);
 }
 
 namespace

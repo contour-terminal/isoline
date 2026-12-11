@@ -65,7 +65,7 @@ TEST_CASE("FiberStack.reservesAGuardBelowTheUsableStack")
     auto system = SystemVirtualMemory {};
     auto memory = RecordingVirtualMemory { system, std::nullopt };
     auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Off };
-    auto allocator = SystemFiberStackAllocator { memory, shadow };
+    auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
     auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 100'000 });
     REQUIRE(stack.has_value());
     auto const page = memory.pageSize();
@@ -98,7 +98,7 @@ TEST_CASE("FiberStack.refusalsAreFiberErrors")
     SECTION("a refused reservation is OutOfAddressSpace")
     {
         auto memory = RecordingVirtualMemory { system, CallRefusal { .call = 1, .failure = refused } };
-        auto allocator = SystemFiberStackAllocator { memory, shadow };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
         auto const stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
         REQUIRE_FALSE(stack.has_value());
         CHECK(stack.error() == FiberError::OutOfAddressSpace);
@@ -108,7 +108,7 @@ TEST_CASE("FiberStack.refusalsAreFiberErrors")
     SECTION("a refused commit is CommitRefused, and the reservation is released")
     {
         auto memory = RecordingVirtualMemory { system, CallRefusal { .call = 2, .failure = refused } };
-        auto allocator = SystemFiberStackAllocator { memory, shadow };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
         auto const stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
         REQUIRE_FALSE(stack.has_value());
         CHECK(stack.error() == FiberError::CommitRefused);
@@ -130,7 +130,7 @@ TEST_CASE("FiberStack.mapsAShadowStackOnlyWhenEnforced")
     SECTION("enforced: one as large as the usable stack")
     {
         auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
-        auto allocator = SystemFiberStackAllocator { memory, shadow };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
         auto const stack = allocator.allocate(FiberStackConfig { .usableBytes = 100'000 });
         REQUIRE(stack.has_value());
         REQUIRE(shadow.mapped().size() == 1);
@@ -142,7 +142,7 @@ TEST_CASE("FiberStack.mapsAShadowStackOnlyWhenEnforced")
     SECTION("off: none")
     {
         auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Off };
-        auto allocator = SystemFiberStackAllocator { memory, shadow };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
         auto const stack = allocator.allocate(FiberStackConfig { .usableBytes = 100'000 });
         REQUIRE(stack.has_value());
         CHECK(shadow.calls().empty());
@@ -152,13 +152,15 @@ TEST_CASE("FiberStack.mapsAShadowStackOnlyWhenEnforced")
     SECTION("a refused map is ShadowStackUnavailable, and the reservation is released")
     {
         auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced, 1 };
-        auto allocator = SystemFiberStackAllocator { memory, shadow };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
         auto const stack = allocator.allocate(FiberStackConfig { .usableBytes = 100'000 });
         REQUIRE_FALSE(stack.has_value());
         CHECK(stack.error() == FiberError::ShadowStackUnavailable);
         auto const releases = callsOf(memory, VirtualMemoryCall::Release);
+        auto const reserves = callsOf(memory, VirtualMemoryCall::Reserve);
         REQUIRE(releases.size() == 1);
-        CHECK(releases.front().region == callsOf(memory, VirtualMemoryCall::Reserve).front().region);
+        REQUIRE(reserves.size() == 1);
+        CHECK(releases.front().region == reserves.front().region);
     }
 }
 
@@ -170,7 +172,7 @@ TEST_CASE("FiberStack.renewsItsShadowStack")
     SECTION("unmap, then map one of the same size")
     {
         auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
-        auto allocator = SystemFiberStackAllocator { memory, shadow };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
         auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
         REQUIRE(stack.has_value());
         auto const first = *stack->shadowStack();
@@ -187,7 +189,7 @@ TEST_CASE("FiberStack.renewsItsShadowStack")
     SECTION("a refused map leaves it without one")
     {
         auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced, 2 };
-        auto allocator = SystemFiberStackAllocator { memory, shadow };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
         auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
         REQUIRE(stack.has_value());
         auto const renewed = stack->renewShadowStack();
@@ -200,7 +202,7 @@ TEST_CASE("FiberStack.renewsItsShadowStack")
     SECTION("nothing without one")
     {
         auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Off };
-        auto allocator = SystemFiberStackAllocator { memory, shadow };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
         auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
         REQUIRE(stack.has_value());
         CHECK(stack->renewShadowStack().has_value());
@@ -213,7 +215,7 @@ TEST_CASE("FiberStack.releasesWhatItOwns")
     auto system = SystemVirtualMemory {};
     auto memory = RecordingVirtualMemory { system, std::nullopt };
     auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
-    auto allocator = SystemFiberStackAllocator { memory, shadow };
+    auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
     {
         auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
         REQUIRE(stack.has_value());
@@ -223,8 +225,10 @@ TEST_CASE("FiberStack.releasesWhatItOwns")
         CHECK(callsOf(memory, VirtualMemoryCall::Release).empty());
     }
     auto const releases = callsOf(memory, VirtualMemoryCall::Release);
+    auto const reserves = callsOf(memory, VirtualMemoryCall::Reserve);
     REQUIRE(releases.size() == 1);
-    CHECK(releases.front().region == callsOf(memory, VirtualMemoryCall::Reserve).front().region);
+    REQUIRE(reserves.size() == 1);
+    CHECK(releases.front().region == reserves.front().region);
     REQUIRE(shadow.unmapped().size() == 1);
     CHECK(shadow.unmapped().front() == shadow.mapped().front());
 }
@@ -234,7 +238,7 @@ TEST_CASE("FiberStack.decommitsAndCommitsItsUsablePages")
     auto system = SystemVirtualMemory {};
     auto memory = RecordingVirtualMemory { system, std::nullopt };
     auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Off };
-    auto allocator = SystemFiberStackAllocator { memory, shadow };
+    auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
     auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
     REQUIRE(stack.has_value());
     stack->usable().front() = std::byte { 0x5A };
@@ -257,6 +261,25 @@ TEST_CASE("FiberStack.systemPlacedKnowsOnlyItsSize")
     CHECK_FALSE(stack.shadowStack().has_value());
     CHECK(stack.fits(FiberStackConfig { .usableBytes = 1'048'576 }));
     CHECK_FALSE(stack.fits(FiberStackConfig { .usableBytes = 1'048'575 }));
+}
+
+TEST_CASE("FiberStack.systemPlacementLeavesTheStackToTheOs")
+{
+    // WindowsFiber's stacks: the allocator reserves nothing and maps no shadow stack, since CreateFiberEx
+    // makes both; the stack is the size asked for, so that a pooled one fits exactly the requests it was made
+    // for.
+    auto system = SystemVirtualMemory {};
+    auto memory = RecordingVirtualMemory { system, std::nullopt };
+    auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
+    auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::System };
+    auto const stack = allocator.allocate(FiberStackConfig { .usableBytes = 100'000 });
+    REQUIRE(stack.has_value());
+    CHECK(stack->placement() == StackPlacement::System);
+    CHECK(stack->usableBytes() == 100'000);
+    CHECK(stack->fits(FiberStackConfig { .usableBytes = 100'000 }));
+    CHECK_FALSE(stack->shadowStack().has_value());
+    CHECK(memory.calls().empty());
+    CHECK(shadow.calls().empty());
 }
 
 TEST_CASE("FiberStack.errorsHaveTheirText")

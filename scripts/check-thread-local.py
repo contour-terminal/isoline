@@ -7,7 +7,8 @@ an opaque one included (it treats the thread pointer as invariant within a funct
 
 - THREAD_LOCAL: no `thread_local` in the library's sources (src/isoline/), whose code a fiber may reach. Tests
   (`*_test.cpp`) and test helpers (any `testing/` directory) are exempt.
-- The switch sites. A switch is a call of one of SWITCH_CALLS: the assembly's entries, IFiberSwitcher's members,
+- The switch sites. A switch is a call of one of SWITCH_CALLS: the assembly's entries, swapcontext, setcontext and
+  SwitchToFiber, IFiberSwitcher's members,
   and Fiber's suspend() and resume(), so that code which suspends or resumes a fiber (the tasks of P12) is held to
   the same rules as the fiber's own sites. A coroutine handle's resume() is caught too, rightly: a coroutine may
   continue on another thread as well. Each lies in the body of a function whose
@@ -33,10 +34,11 @@ SOURCES = pathlib.PurePosixPath("src/isoline")
 SUFFIXES = (".cpp", ".hpp", ".h", ".ipp", ".cppm", ".in")
 EXEMPT = (re.compile(r"_test\.cpp$"), re.compile(r"(^|/)testing/"))
 
-# The calls that switch a fiber: the assembly's entries, IFiberSwitcher's members, and Fiber's suspend() and
-# resume().
+# The calls that switch a fiber: the assembly's entries, the C library's and the OS's switches the UContext and
+# WindowsFiber backends call, IFiberSwitcher's members, and Fiber's suspend() and resume().
 SWITCH_CALLS = re.compile(
-    r"(?:->|\.)\s*(?:switchIn|switchOut|suspend|resume)\s*\(|\b(?:isolineFiberSwitch|isolineFiberStart)\s*\(")
+    r"(?:->|\.)\s*(?:switchIn|switchOut|suspend|resume)\s*\("
+    r"|\b(?:isolineFiberSwitch|isolineFiberStart|swapcontext|setcontext|SwitchToFiber)\s*\(")
 
 # The attribute that marks a switch site's definition.
 SWITCH_SITE_MARK = "ISOLINE_FIBER_SWITCH_SITE"
@@ -46,6 +48,8 @@ SWITCH_SITE_MARK = "ISOLINE_FIBER_SWITCH_SITE"
 SWITCH_SITES = {
     "fiber/Fiber.cpp": {"switchIntoFiber", "switchOutOfFiber", "switchOutForGood"},
     "fiber/SwitchFiber.cpp": {"switchIn", "switchOut", "isolineFiberMain"},
+    "fiber/FiberUContext.cpp": {"switchIn", "switchOut"},
+    "fiber/FiberWindows.cpp": {"switchIn", "switchOut", "fiberProc"},
 }
 
 # What a switch site's body must not hold: (rule, pattern, where, message); where is "after" (after the first

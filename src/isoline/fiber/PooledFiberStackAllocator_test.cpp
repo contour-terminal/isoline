@@ -22,6 +22,7 @@ using isoline::fiber::FiberStack;
 using isoline::fiber::FiberStackConfig;
 using isoline::fiber::IFiberStackAllocator;
 using isoline::fiber::PooledFiberStackAllocator;
+using isoline::fiber::StackPlacement;
 using isoline::fiber::SystemFiberStackAllocator;
 using isoline::fiber::testing::FakeShadowStackAllocator;
 using isoline::fiber::testing::ShadowStackCallKind;
@@ -41,7 +42,9 @@ class CountingAllocator final: public IFiberStackAllocator
   public:
     /// @param enforcement What the fake shadow-stack allocator answers.
     explicit CountingAllocator(ShadowStackEnforcement enforcement):
-        _memory { _system, std::nullopt }, _shadow { enforcement }, _inner { _memory, _shadow }
+        _memory { _system, std::nullopt },
+        _shadow { enforcement },
+        _inner { _memory, _shadow, StackPlacement::Isoline }
     {
     }
 
@@ -177,7 +180,7 @@ TEST_CASE("PooledFiberStackAllocator.aRefusedRenewalGoesUpstream")
     auto refusing = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced, 2 };
     auto system = SystemVirtualMemory {};
     auto memory = RecordingVirtualMemory { system, std::nullopt };
-    auto upstream = SystemFiberStackAllocator { memory, refusing };
+    auto upstream = SystemFiberStackAllocator { memory, refusing, StackPlacement::Isoline };
     auto refusingPool = PooledFiberStackAllocator { upstream, FiberPoolConfig {} };
     refusingPool.release(allocated(refusingPool, 65'536));
     auto const renewed = refusingPool.allocate(FiberStackConfig { .usableBytes = 65'536 });

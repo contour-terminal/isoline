@@ -25,40 +25,63 @@ enum class FiberBackend : uint8_t
 {
     None,         ///< None: a fiber is refused (FiberError::Unsupported).
     Switch,       ///< Isoline's own assembly (SwitchX86_64.S, SwitchArm64.S), System V and AAPCS64.
-    WindowsFiber, ///< The OS's fibers, CreateFiberEx and SwitchToFiber (Task 2).
-    UContext,     ///< makecontext and swapcontext (Task 2).
+    WindowsFiber, ///< The OS's fibers, CreateFiberEx and SwitchToFiber (FiberWindows.cpp).
+    UContext,     ///< makecontext and swapcontext (FiberUContext.cpp).
 };
 
 /// The last FiberBackend enumerator; it must name whichever enumerator is listed last above.
 inline constexpr auto LastFiberBackend = FiberBackend::UContext;
+
+/// Whether a backend runs fibers while the process runs on a shadow stack (Intel CET, the arm64 GCS).
+enum class UnderShadowStack : uint8_t
+{
+    Runs,    ///< It does: it switches the fiber's shadow stack itself, or the OS does.
+    Refused, ///< It does not: prepare() refuses a stack that carries a shadow stack, with Unsupported.
+};
 
 /// One backend: D3's table as data.
 struct FiberBackendRow
 {
     FiberBackend backend = FiberBackend::None; ///< The backend; equal to the row's index.
     std::string_view name;                     ///< Its name, for messages and the benchmark.
-    std::string_view notes;                    ///< Where it is the default, and what it keeps.
+    /// Who places the stacks it runs fibers on: what a SystemFiberStackAllocator for it is configured with.
+    StackPlacement stackPlacement = StackPlacement::Isoline;
+    /// Whether it runs fibers while the process runs on a shadow stack.
+    UnderShadowStack underShadowStack = UnderShadowStack::Runs;
+    std::string_view notes; ///< Where it is the default, and what it keeps.
 };
 
 /// Every FiberBackend, at its enumerator's index.
 inline constexpr auto FiberBackendTable = std::to_array<FiberBackendRow>({
     { .backend = FiberBackend::None,
       .name = "none",
+      .stackPlacement = StackPlacement::Isoline,
+      .underShadowStack = UnderShadowStack::Runs,
       .notes = "a target without a backend: every fiber is refused with Unsupported" },
     { .backend = FiberBackend::Switch,
       .name = "switch",
+      .stackPlacement = StackPlacement::Isoline,
+      .underShadowStack = UnderShadowStack::Runs,
       .notes = "Linux, macOS, FreeBSD on x86-64 (System V: rbx, rbp, r12-r15, rsp; the CET shadow stack) and "
                "arm64 (AAPCS64: x19-x30, d8-d15, sp; the GCS; BTI-clean); no FP control state" },
     { .backend = FiberBackend::WindowsFiber,
       .name = "windows-fiber",
+      .stackPlacement = StackPlacement::System,
+      .underShadowStack = UnderShadowStack::Runs,
       .notes =
           "Windows on x86-64 and arm64: CreateFiberEx and SwitchToFiber keep the TIB's stack bounds, the "
-          "SEH chain, DeallocationStack and CET consistent" },
+          "SEH chain, DeallocationStack and CET consistent; FIBER_FLAG_FLOAT_SWITCH; a thread that is no "
+          "fiber is converted for the switch and back; the FP environment carried across it" },
     { .backend = FiberBackend::UContext,
       .name = "ucontext",
+      .stackPlacement = StackPlacement::Isoline,
+      .underShadowStack = UnderShadowStack::Refused,
       .notes =
-          "any other target (s390x, ...; the interpreters only): makecontext and swapcontext, a signal-mask "
-          "system call per switch" },
+          "Linux and FreeBSD on any other architecture (s390x, ...; the interpreters only): makecontext and "
+          "swapcontext, a signal-mask system call per switch; the FP environment carried across it; no "
+          "uc_link, the fiber's last switch being its own; refused while the process runs on a shadow stack, "
+          "whose switch "
+          "the C library's contexts do not keep" },
 });
 
 static_assert(meta::firstMisplacedRow<LastFiberBackend>(FiberBackendTable, &FiberBackendRow::backend)
@@ -71,6 +94,17 @@ static_assert(meta::firstMisplacedRow<LastFiberBackend>(FiberBackendTable, &Fibe
 [[nodiscard]] constexpr FiberBackendRow const& fiberBackendRow(FiberBackend backend) noexcept
 {
     return FiberBackendTable[std::to_underlying(backend)];
+}
+
+/// Whether @p backend runs a fiber on @p stack: false where its row refuses the shadow stack @p stack
+/// carries.
+/// @param backend The backend.
+/// @param stack The fiber's stack.
+/// @return Whether it does.
+[[nodiscard]] inline bool runsUnderItsShadowStack(FiberBackend backend, FiberStack const& stack) noexcept
+{
+    return !stack.shadowStack().has_value()
+           || fiberBackendRow(backend).underShadowStack == UnderShadowStack::Runs;
 }
 
 /// One fiber's saved execution, as its backend keeps it. Each call is a switch: nothing thread-affine may be
@@ -106,8 +140,9 @@ class IFiberBackend
     /// @return Its enumerator.
     [[nodiscard]] virtual FiberBackend kind() const noexcept = 0;
 
-    /// A switcher whose first switchIn() runs main(argument) on @p stack; when main returns, the backend
-    /// switches out for the last time, never returning into the fiber.
+    /// A switcher whose first switchIn() runs main(argument) on @p stack. main's last act is a final
+    /// switchOut() (Fiber::run's switchOutForGood()), after which the switcher is never switched in again: it
+    /// does not return.
     /// @param stack The fiber's stack; must outlive the switcher.
     /// @param main What the fiber runs.
     /// @param argument Its argument.
@@ -132,6 +167,17 @@ namespace detail
     /// it).
     /// @return It.
     [[nodiscard]] IFiberBackend& fiberBackendInstance(FiberBackendTag<FiberBackend::Switch> tag) noexcept;
+
+    /// The WindowsFiber backend's instance (FiberWindows.cpp, compiled where cmake/IsolineFiberBackend.cmake
+    /// selects it).
+    /// @return It.
+    [[nodiscard]] IFiberBackend& fiberBackendInstance(
+        FiberBackendTag<FiberBackend::WindowsFiber> tag) noexcept;
+
+    /// The UContext backend's instance (FiberUContext.cpp, compiled where cmake/IsolineFiberBackend.cmake
+    /// selects it, or adds it beside Switch).
+    /// @return It.
+    [[nodiscard]] IFiberBackend& fiberBackendInstance(FiberBackendTag<FiberBackend::UContext> tag) noexcept;
 } // namespace detail
 
 /// The backend of @p backend. Pre (checked): compiled into this build (compiledFiberBackends()).

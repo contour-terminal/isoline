@@ -39,15 +39,37 @@ inline void requireFiberBackends()
         SKIP("this build has no fiber backend (cmake/IsolineFiberBackend.cmake)");
 }
 
-/// Stacks from the system: SystemFiberStackAllocator over SystemVirtualMemory, with shadow stacks where this
-/// process runs on them.
+/// Skips the calling case where @p backend's row refuses the shadow stack this process runs on.
+/// @param backend The backend the case runs its fibers on.
+inline void requireRunsUnderTheShadowStack(FiberBackend backend)
+{
+    if (platform::makeSystemShadowStackStatus()->enforcement() == platform::ShadowStackEnforcement::Enforced
+        && fiberBackendRow(backend).underShadowStack == UnderShadowStack::Refused)
+        SKIP("the " << fiberBackendRow(backend).name
+                    << " backend is refused while the process runs on a shadow "
+                       "stack (FiberBackendTable)");
+}
+
+/// The instance of @p backend, a backend that runs fibers in this build, for a case that runs fibers on it;
+/// skips the case where the backend is refused under this process's shadow stack.
+/// @param backend The backend.
+/// @return Its instance.
+[[nodiscard]] inline IFiberBackend& runningBackend(FiberBackend backend)
+{
+    requireRunsUnderTheShadowStack(backend);
+    return backendOf(backend);
+}
+
+/// Stacks from the system: SystemFiberStackAllocator over SystemVirtualMemory, placed as a backend needs
+/// them, with shadow stacks where this process runs on them.
 class SystemFiberStacks
 {
   public:
-    SystemFiberStacks():
+    /// @param backend The backend whose fibers run on the stacks: its row's stackPlacement places them.
+    explicit SystemFiberStacks(FiberBackend backend = hostFiberBackend()):
         _memory {},
         _shadowStacks { platform::makeSystemShadowStackStatus()->enforcement() },
-        _allocator { _memory, _shadowStacks }
+        _allocator { _memory, _shadowStacks, fiberBackendRow(backend).stackPlacement }
     {
     }
 
