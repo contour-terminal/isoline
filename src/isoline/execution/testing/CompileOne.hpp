@@ -277,7 +277,7 @@ struct ExecutorInternals
     [[nodiscard]] static std::unique_ptr<CompiledExecutor> createOnAnyHost(CompiledExecutorConfig config,
                                                                            IStackBounds const& stackBounds)
     {
-        return std::unique_ptr<CompiledExecutor> { new CompiledExecutor { config, stackBounds } };
+        return std::unique_ptr<CompiledExecutor> { new CompiledExecutor { std::move(config), stackBounds } };
     }
 
     /// CompiledExecutor::invoke() through @p trampoline instead of the module's.

@@ -37,7 +37,9 @@ enum class Limit : uint8_t
     ExceptionValues,   ///< The payload values of those exceptions together.
     Types,             ///< The interned function types, weighted 1 + params + results each.
     Tags,              ///< The tags of the store.
-    Steps,             ///< The steps of the outermost invocation; past it, StepLimitExceeded.
+    /// The steps of the outermost invocation on the thread's own stack (a fiber's invocations charge the host
+    /// entry that resumed them); past it, StepLimitExceeded.
+    Steps,
 };
 
 /// The last Limit enumerator; it must name whichever enumerator is listed last above.
@@ -51,18 +53,18 @@ struct StoreLimits
     /// How many Wasm frames may be live at once before a call traps with CallStackExhausted.
     ///
     /// The scope is part of the cross-engine contract: the depth counts the Wasm frames of every
-    /// invocation of the store in progress, not of one. A host function that invokes Wasm again
-    /// (HostContext::invoke(), or an instantiation's start function) nests within the depth of the call
-    /// that reached it, so Wasm → host → Wasm recursion is cut at the same call in every engine. Host
-    /// frames take no depth (maxNestedInvocations bounds them).
+    /// invocation of the store in progress, on every stack, suspended fibers' included, not of one. A host
+    /// function that invokes Wasm again (HostContext::invoke(), or an instantiation's start function) nests
+    /// within the depth of the call that reached it, so Wasm → host → Wasm recursion is cut at the same call
+    /// in every engine. Host frames take no depth (maxNestedInvocations bounds them).
     uint32_t maxCallDepth = 10'000;
 
-    /// The stack values the frames in progress may cost together, host-nested invocations' included,
-    /// before a call traps with CallStackExhausted. The charge is counted in values, the same in every
-    /// engine; what a value takes in bytes is each engine's own: reference::ValueBytes on the
-    /// reference interpreter's stacks (a runtime::Value, its size the standard library's variant's), and on
-    /// the interpreter's slot chunks at most interpreter::SlotBytesPerValue, which
-    /// docs/interpreter.md's chunk bound ("Calls, frames and the slot stack") scales by a constant
+    /// The stack values the frames in progress may cost together, host-nested invocations' included, on every
+    /// stack, suspended fibers' too, before a call traps with CallStackExhausted. The charge is counted in
+    /// values, the same in every engine; what a value takes in bytes is each engine's own:
+    /// reference::ValueBytes on the reference interpreter's stacks (a runtime::Value, its size the standard
+    /// library's variant's), and on the interpreter's slot chunks at most interpreter::SlotBytesPerValue,
+    /// which docs/interpreter.md's chunk bound ("Calls, frames and the slot stack") scales by a constant
     /// factor. The default, 4 Mi values, is tens of MiB on the reference engine.
     ///
     /// A Wasm frame costs validate::ValidatedModule::frameCost(), params + locals + its most operands +
@@ -77,12 +79,13 @@ struct StoreLimits
     /// before it charges the callee's.
     uint64_t maxStackValues = uint64_t { 1 } << 22;
 
-    /// How many invocations may be in progress at once: the outermost and those host functions nest
-    /// within it. Each nesting takes host stack (a few frames, kilobytes under sanitizers), so this
-    /// keeps Wasm → host → Wasm recursion from overflowing it; one more traps with CallStackExhausted.
-    /// 100 leaves a wide margin: under ASan an 8 MiB stack overflowed at about 240 nestings, and a
-    /// release build's nesting takes 1–2 KB. Every HostContext::invoke() is one more, so a
-    /// component-model call crossing N core instances through host adapters nests N + 1.
+    /// How many invocations may be in progress at once per stack (ExecutionContext): the outermost on one
+    /// stack and those host functions nest within it; a fiber's are its own count. Each nesting takes host
+    /// stack (a few frames, kilobytes under sanitizers), so this keeps Wasm → host → Wasm recursion from
+    /// overflowing it; one more traps with CallStackExhausted. 100 leaves a wide margin: under ASan an 8 MiB
+    /// stack overflowed at about 240 nestings, and a release build's nesting takes 1–2 KB. Every
+    /// HostContext::invoke() is one more, so a component-model call crossing N core instances through host
+    /// adapters nests N + 1.
     uint32_t maxNestedInvocations = 100;
 
     /// The bytes all memories of the store may hold together. A shared memory counts its effective maximum,

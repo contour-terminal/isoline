@@ -29,6 +29,7 @@
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/binary/Component.hpp>
@@ -38,6 +39,8 @@
 #include <isoline/component/runtime/Calls.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
 #include <isoline/component/validate/Validator.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -49,6 +52,37 @@ inline constexpr auto Engines = std::to_array<isoline::api::ExecutionEngine>({
     isoline::api::ExecutionEngine::Reference,
     isoline::api::ExecutionEngine::Interpreter,
 });
+
+/// Engines, and the compiled engine where the host runs compiled code (execution::hostRunsCompiledCode()):
+/// what a component hop's stack cost is measured and pinned on, as the largest of every engine (P12 item 22).
+/// @return The engines, as GENERATE(from_range(…)) takes them.
+[[nodiscard]] inline std::span<isoline::api::ExecutionEngine const> enginesWithCompiled()
+{
+    static auto const engines = [] {
+        auto all = std::vector<isoline::api::ExecutionEngine>(Engines.begin(), Engines.end());
+        if (isoline::execution::hostRunsCompiledCode())
+            all.push_back(isoline::api::ExecutionEngine::Compiled);
+        return all;
+    }();
+    return engines;
+}
+
+/// The configuration an engine of a component test is constructed with: the compiled engine with the subset
+/// it compiles (compiler::compiledFeatures()) for the running CPU's features, every other with the defaults.
+/// @param engine The engine.
+/// @param limits Its store caps.
+/// @return The configuration.
+[[nodiscard]] inline isoline::api::EngineConfig engineConfigOf(isoline::api::ExecutionEngine engine,
+                                                               isoline::api::StoreLimits const& limits = {})
+{
+    auto config = isoline::api::EngineConfig { .engine = engine, .store = limits };
+    if (engine == isoline::api::ExecutionEngine::Compiled)
+    {
+        config.features = isoline::compiler::compiledFeatures();
+        config.cpuFeatures = isoline::execution::HostCpuFeatureProbe {}.features();
+    }
+    return config;
+}
 
 /// The binary of a core module written in the text format (REQUIREd to compile).
 /// @param source The module's text.
@@ -126,7 +160,7 @@ class Harness
     /// @param bytes The component.
     /// @param options The engine, its store caps and the component caps.
     explicit Harness(std::span<std::byte const> bytes, HarnessOptions const& options = {}):
-        engine { isoline::api::EngineConfig { .engine = options.engine, .store = options.storeLimits } },
+        engine { engineConfigOf(options.engine, options.storeLimits) },
         loader { engine },
         validator { engine }
     {

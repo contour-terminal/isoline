@@ -1331,7 +1331,7 @@ set(isolineContractRows
     "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.grownMemoryKeepsItsTail|keepsItsTail\\(memory\\)"
     "Contract.Store.guardPageLayoutIsWellFormed|!services\\.guardPageLayout\\.has_value\\(\\) .. isWellFormed\\(\\*services\\.guardPageLayout\\)"
-    "Contract.Store.destroyedMidCall|_invocationDepth == 0"
+    "Contract.Store.destroyedMidCall|_threadContext._invocationDepth == 0"
     "Contract.Lowering.dispatchMustBeAvailable|isAvailable\\(config\\.dispatch\\)"
     # IPollObserver: one row per row of runtime::ObserverRefusedEntryPoints.
     "Contract.Observer.growMemory|_frameAdmission\\.observation == PollObservation::Idle"
@@ -1444,7 +1444,16 @@ set(isolineContractRows
     "Contract.CompiledRoots.appendedOnlyWhileInnermost|\\*_invocations == _depth"
     "Contract.Fiber.resumeOfAFinishedFiber|_phase != Phase::Running && _phase != Phase::Finished"
     "Contract.Fiber.destroyingASuspendedFiber|hasNoLiveFrames\\(\\)"
-    "Contract.Fiber.suspendOfAnotherFiber|_switcher->runsTheCaller\\(\\)")
+    "Contract.Fiber.suspendOfAnotherFiber|_switcher->runsTheCaller\\(\\)"
+    "Contract.ExecutionContext.fiberInvocationNeedsARunningBudget|_store->isStepBudgetRunning\\(\\)"
+    "Contract.ExecutionContext.switchRequiresASettledBudget|_frameAdmission\\.budget == BudgetState::Settled"
+    "Contract.ExecutionContext.hostReturningOnAnotherContext|&returnedOn == &calledOn"
+    "Contract.ExecutionContext.interpretedHostReturningOnAnotherContext|&returnedOn == &calledOn"
+    "Contract.ExecutionContext.referenceHostReturningOnAnotherContext|&returnedOn == &calledOn"
+    "Contract.ExecutionContext.resumeMidInvocationNeedsARunningBudget|&next == &_threadContext \\|\\| next\\._invocationDepth == 0 \\|\\| isStepBudgetRunning\\(\\)"
+    "Contract.ExecutionContext.switchIntoAnotherStore|next\\._store == this"
+    "Contract.ExecutionContext.storeDestroyedWithAnInvocationOnAnotherStack|_contextsAway == 0"
+    "Contract.ExecutionContext.compiledResumeNeedsAPreparedThread|_preparedThreads == nullptr \\|\\| _preparedThreads->currentThread\\(\\) == _thread")
 set(isolineContractCases)
 foreach(contract IN LISTS isolineContractRows)
     string(FIND "${contract}" "|" separator)

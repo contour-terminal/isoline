@@ -2061,12 +2061,20 @@ TEST_CASE("Store.fittedNestingsTrapOnASmallStack", "[api]")
     // fitted depth, a host function with a large frame on top of the deepest, and the next nesting traps
     // (CallStackExhausted): never a stack overflow. An interpreter asks for every nesting uint32_t counts, so
     // that only the fit bounds it; the compiled engine, which needs none of the thread for its nestings and
-    // traps at its native stack limit, keeps its 100.
+    // traps at its native stack limit, keeps its cap: the nestings the small thread holds beside the reserve
+    // at execution::NestedInvocationBytes each, the most one takes, less one for the frames below the first.
+    // The small thread is sized for the interpreters' nestings, not the compiled engine's: 88 MSVC Debug
+    // nestings fill its 3 MiB.
     auto const row = GENERATE(from_range(engineRows()));
     INFO(row.name);
     auto config = configOf(StoreLimits {}, row);
     auto const isInterpreter = row.engine != ExecutionEngine::Compiled;
-    config.store.maxNestedInvocations = isInterpreter ? std::numeric_limits<uint32_t>::max() : 100;
+    constexpr auto CompiledNestings = static_cast<uint32_t>(
+        ((isoline::runtime::testing::SmallStackBytes - isoline::api::DefaultReservedStackBytes)
+         / isoline::execution::NestedInvocationBytes)
+        - 1);
+    config.store.maxNestedInvocations =
+        isInterpreter ? std::numeric_limits<uint32_t>::max() : CompiledNestings;
     auto const engine = Engine { config };
     auto builder = ModuleBuilder {};
     builder.type(FuncType {})
@@ -2111,7 +2119,7 @@ TEST_CASE("Store.fittedNestingsTrapOnASmallStack", "[api]")
                       >= fitted + (isoline::api::DefaultReservedStackBytes / nestingBytesOf(row)) - 1);
             }
             else
-                CHECK(fitted == 100);
+                CHECK(fitted == CompiledNestings);
             ceiling = uint64_t { fitted } + 2;
             auto const instance = (*created)->instantiate(*module, imports);
             REQUIRE(instance.has_value());

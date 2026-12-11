@@ -74,7 +74,8 @@ class IAlternateStack
     /// reports it: the larger of the C library's MINSIGSTKSZ and the kernel's AT_MINSIGSTKSZ.
     [[nodiscard]] virtual uint64_t minimumBytes() const noexcept = 0;
 
-    /// The calling thread, as a number that tells it from every other live thread.
+    /// The calling thread, as a number that tells it from every other live thread. Read anew at every call,
+    /// link-time optimization included: two calls around a fiber switch may answer for two threads.
     [[nodiscard]] virtual std::uintptr_t currentThread() const noexcept = 0;
 };
 

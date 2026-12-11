@@ -16,6 +16,7 @@
 #include <mutex>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string_view>
 #include <thread>
 #include <tuple>
@@ -26,6 +27,7 @@
 #include <isoline/HostTarget.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/testing/Contract.hpp>
@@ -775,6 +777,86 @@ TEST_CASE("Engine.preparedThreadsTakeFaults", "[guardpages]")
     for (auto& thread: threads)
         thread.join();
     CHECK(traps.load() == 8);
+}
+
+/// Calls a guard-mode compiled guest whose host function, as a fiber migrating would, comes back on another
+/// thread by @p stacks' account: the thread compiled code resumes on is @p stacks' in every other respect.
+/// @return The call's results.
+[[nodiscard]] static auto resumeOnAnotherThread(std::shared_ptr<FakeAlternateStack> const& stacks)
+{
+    isoline::execution::testing::requireGuardPageCode();
+    auto handler = FaultHandler::install(FaultHandlerConfig {}, isoline::platform::systemFaultInterception());
+    REQUIRE(handler.has_value());
+    auto config =
+        runnableGuardConfig(std::move(*handler), publishedLayout(isoline::runtime::LayoutRow::Capped));
+    config.alternateStack = stacks;
+    auto const engine = Engine { config };
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto store = isoline::api::Store::create(engine, *allocator);
+    REQUIRE(store.has_value());
+    auto imports = isoline::api::Imports {};
+    imports.define("host",
+                   "moved",
+                   isoline::binary::FuncType {},
+                   isoline::api::makeHostFunction([&](isoline::api::HostContext& /*context*/,
+                                                      std::span<isoline::api::Value const> /*arguments*/,
+                                                      std::span<isoline::api::Value> /*results*/) noexcept
+                                                      -> std::expected<void, isoline::runtime::Abrupt> {
+                       ++stacks->thread;
+                       return {};
+                   }));
+    auto const module = engine.load(wasmOf(R"((module
+  (import "host" "moved" (func $moved))
+  (func (export "a") (result i32) (call $moved) (i32.const 42)))
+)"));
+    REQUIRE(module.has_value());
+    auto const instance = (*store)->instantiate(*module, imports);
+    REQUIRE(instance.has_value());
+    return callI32(*instance, "a");
+}
+
+TEST_CASE("Engine.compiledResumeOnAnotherThreadNeedsItPrepared", "[guardpages]")
+{
+    // Compiled code a host function returns to on another thread than it left asks whether that thread is
+    // prepared (P12 reconciliation item 21); a prepared one, or a system needing none, resumes it.
+    auto const stacks = std::make_shared<FakeAlternateStack>();
+    SECTION("an alternate signal stack large enough")
+    {
+        stacks->state = isoline::platform::AlternateStackState::Installed;
+        stacks->setting.area.bytes =
+            isoline::execution::AlternateSignalStack::MinimumMultiple * stacks->minimum;
+    }
+    SECTION("a system that needs none")
+    {
+        stacks->state = isoline::platform::AlternateStackState::NotNeeded;
+    }
+    CHECK(isoline::execution::isThreadPrepared(*stacks));
+    CHECK(resumeOnAnotherThread(stacks) == std::vector { 42U });
+}
+
+TEST_CASE("Engine.threadPreparedOnlyWithASignalFrame")
+{
+    // A thread is prepared with an alternate signal stack of MinimumMultiple signal frames, or where the
+    // system needs none; not with none, nor with a smaller one (Rust's std's 8 KiB).
+    auto stacks = FakeAlternateStack {};
+    CHECK_FALSE(isoline::execution::isThreadPrepared(stacks));
+    stacks.state = isoline::platform::AlternateStackState::Installed;
+    stacks.setting.area.bytes =
+        (isoline::execution::AlternateSignalStack::MinimumMultiple * stacks.minimum) - 1;
+    CHECK_FALSE(isoline::execution::isThreadPrepared(stacks));
+    stacks.setting.area.bytes += 1;
+    CHECK(isoline::execution::isThreadPrepared(stacks));
+    stacks.state = isoline::platform::AlternateStackState::NotNeeded;
+    CHECK(isoline::execution::isThreadPrepared(stacks));
+}
+
+TEST_CASE("Contract.ExecutionContext.compiledResumeNeedsAPreparedThread", "[.contract]")
+{
+    // A fiber running compiled code resumed on a thread the embedder never prepared: a fault there would find
+    // no alternate signal stack to run the handler on.
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore = resumeOnAnotherThread(std::make_shared<FakeAlternateStack>());
+    FAIL("SURVIVED: compiled code resumed on an unprepared thread");
 }
 
 TEST_CASE("Contract.Engine.guardPagesNeedTheCompiledEngine", "[.contract]")

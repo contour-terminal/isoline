@@ -563,6 +563,14 @@ class Engine
     /// @throws std::bad_alloc When the host has no memory for it.
     [[nodiscard]] std::unique_ptr<IMemoryAllocator> defaultMemoryAllocator() const;
 
+    /// The threads' alternate signal stacks this engine prepares (prepareThread()), and which its compiled
+    /// code, resumed on another thread than the one it suspended on, requires that thread to have prepared.
+    /// @return EngineConfig::alternateStack, or the system's where that is null.
+    [[nodiscard]] std::shared_ptr<platform::IAlternateStack> const& alternateStack() const noexcept
+    {
+        return _alternateStack;
+    }
+
     /// What reserves the shared memories of this engine's stores, and those SharedMemory::create() makes for
     /// it unless given another: runtime::ReservedSharedMemoryAllocator over the engine's virtual memory
     /// (EngineConfig::virtualMemory). Every reservation keeps that memory alive, so a shared memory may

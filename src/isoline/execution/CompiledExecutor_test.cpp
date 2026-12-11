@@ -1901,3 +1901,46 @@ TEST_CASE("Contract.prepareInstanceSynchronizesTheThread")
     CHECK(std::vector(recording.calls().begin(), recording.calls().end())
           == std::vector { InstructionCacheCall::Synchronize, InstructionCacheCall::SynchronizeThisThread });
 }
+
+TEST_CASE("CompiledExecutor.hostCallReturnSynchronizesTheThread")
+{
+    // A host call may switch stacks (StackSwitch::MayYield), and come back on another thread, a fiber resumed
+    // there: before compiled code goes on, which may call code sealed while it was away, the thread it came
+    // back on synchronizes itself through the calling code's memory, as at prepareInstance() (an isb on
+    // arm64; nothing where instruction fetch is coherent).
+    using isoline::platform::testing::InstructionCacheCall;
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    auto virtualMemory = isoline::platform::SystemVirtualMemory {};
+    auto jitMemory = isoline::platform::SystemJitMemory {};
+    auto const membarrier = isoline::platform::makeSystemMembarrier();
+    auto cache = isoline::platform::makeSystemInstructionCache(*membarrier);
+    REQUIRE(cache.has_value());
+    auto recording = isoline::platform::testing::RecordingInstructionCache { **cache, std::nullopt };
+    auto const hardware = isoline::platform::NoHardwareCapabilities {};
+    auto controlFlowGuard = isoline::platform::NoControlFlowGuard {};
+    auto unwindRegistration = isoline::platform::NoUnwindRegistration {};
+    auto memory = isoline::execution::PlatformCodeMemory::create(
+        isoline::platform::ThisPlatform,
+        isoline::execution::CodeMemoryServices { .virtualMemory = virtualMemory,
+                                                 .jitMemory = jitMemory,
+                                                 .instructionCache = recording,
+                                                 .hardware = hardware,
+                                                 .controlFlowGuard = controlFlowGuard,
+                                                 .unwindRegistration = unwindRegistration });
+    REQUIRE(memory.has_value());
+    auto callsDuringTheHost = std::size_t { 0 };
+    auto const host =
+        hostImport(isoline::binary::FuncType {}, [&](HostContext&, std::span<Value const>, std::span<Value>) {
+            callsDuringTheHost = recording.calls().size();
+            return HostOutcome {};
+        });
+    auto instance = compiled(R"((module (import "host" "f" (func $f)) (func (export "g") (call $f))))",
+                             InstanceOptions { .imports = host, .codeMemory = memory->get() },
+                             Production);
+    REQUIRE(instance->call(0, {}).has_value());
+    REQUIRE(callsDuringTheHost > 0);
+    CHECK(std::vector(recording.calls().begin() + static_cast<std::ptrdiff_t>(callsDuringTheHost),
+                      recording.calls().end())
+          == std::vector { InstructionCacheCall::SynchronizeThisThread });
+}

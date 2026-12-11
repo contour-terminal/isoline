@@ -217,6 +217,14 @@ namespace
     {
         return TableView { .data = elements.data(), .size = elements.size() };
     }
+
+    /// The most invocations that may nest on @p context while it is current in a store limited by @p limits
+    /// (ExecutionContext::admitsInvocation()): the store's limit, and the stack's own cap where it has one.
+    [[nodiscard]] uint32_t nestingLimitOf(StoreLimits const& limits, ExecutionContext const& context) noexcept
+    {
+        return std::min(limits.maxNestedInvocations,
+                        context.nestingCap().value_or(limits.maxNestedInvocations));
+    }
 } // namespace
 
 MemoryInstance::MemoryInstance(binary::MemoryType type, std::unique_ptr<ILinearMemory> memory):
@@ -287,11 +295,14 @@ Store::Store(StoreLimits limits, StoreServices services):
     _interrupter { std::make_shared<Interrupter>(_waitEnvironment->interruptWake()) },
     _interrupt { _interrupter.get() },
     _limits { limits },
-    _growthRecord {},
-    _dispatchRows { services.dispatchRows }
+    _dispatchRows { services.dispatchRows },
+    _threadContext { *this },
+    _context { &_threadContext }
 {
     Require(_roundingMode != nullptr && _sharedAllocator != nullptr);
     Require(!services.guardPageLayout.has_value() || isWellFormed(*services.guardPageLayout));
+    _threadContext._use = ExecutionContext::Use::Current;
+    _threadContext._nestingLimit = nestingLimitOf(_limits, _threadContext);
 }
 
 std::expected<WaitOutcome, Trap> Store::atomicWait(SharedLinearMemory const& memory,
@@ -498,7 +509,7 @@ std::expected<MemAddr, AllocationError> Store::addSharedMemory(binary::MemoryTyp
             // Recorded first and charged after, so that an append that throws leaves no charge behind.
             auto const address = append(_memories, MemoryInstance { std::move(memory), charged });
             _memoryBytes += charged;
-            _growthRecord.recordSharedMaximum(clamp);
+            _context->_growthRecord.recordSharedMaximum(clamp);
             return address;
         });
 }
@@ -545,8 +556,11 @@ std::expected<ExnAddr, Trap> Store::addException(TagAddr tag, std::vector<Value>
     normalizeNulls(payload);
     if (!exceptionFits(payload.size()))
     {
-        // A host function's locals are no roots: under one, the caps hold as they are.
-        if (_hostCalls == 0)
+        // A host function's locals are no roots: under one, the caps hold as they are. Nor are the frames of
+        // compiled code walkable yet whose exit frame is in no execution state (P12 D6, until P5b's exit
+        // frames land): those waiting on another stack, and an outer invocation's under one nested on this
+        // stack through a host function that holds no sweep off (HostOrigin::Component).
+        if (_hostCalls == 0 && _compiledStacksAway == 0 && _context->_native.entries <= 1)
         {
             if (auto const swept = sweepExceptions(payload); !swept)
                 return std::unexpected { swept.error() };
@@ -784,7 +798,7 @@ uint64_t Store::used(Limit limit) const noexcept
         { .limit = Limit::StackValues,
           .held = [](Store const& store) noexcept -> uint64_t { return store._chargedStackValues; } },
         { .limit = Limit::NestedInvocations,
-          .held = [](Store const& store) noexcept -> uint64_t { return store._invocationDepth; } },
+          .held = [](Store const& store) noexcept -> uint64_t { return store._context->_invocationDepth; } },
         { .limit = Limit::MemoryBytes,
           .held = [](Store const& store) noexcept -> uint64_t { return store._memoryBytes; } },
         { .limit = Limit::TableElements,
@@ -813,21 +827,54 @@ uint64_t Store::used(Limit limit) const noexcept
 
 Store::~Store()
 {
+    // A store is destroyed on the thread's own stack, never on a fiber's (P12 D6), and with no invocation
+    // suspended on one: a fiber's context the store does not run on still counts.
+    ISOLINE_PRECONDITION(_context == &_threadContext);
+    ISOLINE_PRECONDITION(_contextsAway == 0);
     ISOLINE_PRECONDITION(!isInvocationHeld());
+    _threadContext._use = ExecutionContext::Use::Idle;
 }
 
 void Store::abandonHeldInvocations() noexcept
 {
     // A store destroyed while a call runs is a programmer error, never a silent abandon.
-    ISOLINE_PRECONDITION(_invocationDepth == 0);
-    _heldDepth.reset();
+    ISOLINE_PRECONDITION(_context == &_threadContext);
+    ISOLINE_PRECONDITION(_threadContext._invocationDepth == 0);
+    _threadContext._heldDepth.reset();
     _stepsHeld = StepsHeld::No;
+}
+
+ExecutionContext& Store::switchExecutionContext(ExecutionContext& next) noexcept
+{
+    requireUnobserved();
+    // A fiber switches only in a host call, which settled the budget (P12 D6): an unsettled one would leave
+    // the lent counts of one stack's generated code to another's.
+    ISOLINE_PRECONDITION(_frameAdmission.budget == BudgetState::Settled);
+    ISOLINE_PRECONDITION(next._store == this);
+    ISOLINE_PRECONDITION(next._use == ExecutionContext::Use::Idle);
+    // A fiber resumed inside a guest call charges the running host entry's budget, as each of its new
+    // invocations does (InvocationScope::enter()): never a finished entry's, nor none.
+    ISOLINE_PRECONDITION(&next == &_threadContext || next._invocationDepth == 0 || isStepBudgetRunning());
+    auto& previous = *_context;
+    if (previous._native.entries > 0)
+        ++_compiledStacksAway;
+    if (next._native.entries > 0)
+        --_compiledStacksAway;
+    if (previous.hasInvocations())
+        ++_contextsAway;
+    if (next.hasInvocations())
+        --_contextsAway;
+    previous._use = ExecutionContext::Use::Idle;
+    next._use = ExecutionContext::Use::Current;
+    next._nestingLimit = nestingLimitOf(_limits, next);
+    _context = &next;
+    return previous;
 }
 
 std::expected<void, Trap> Store::poll(PollSite site, uint64_t bytes) noexcept
 {
     requireUnobserved();
-    ISOLINE_PRECONDITION(_invocationDepth > 0 || isInvocationHeld());
+    ISOLINE_PRECONDITION(_context->_invocationDepth > 0 || isInvocationHeld());
     ISOLINE_PRECONDITION(_frameAdmission.budget == BudgetState::Settled);
     if (_pollObserver != nullptr)
     {
@@ -944,7 +991,7 @@ std::expected<uint64_t, Refusal> Store::growMemory(MemAddr address, uint64_t del
     {
         auto const grown = shared->grow(deltaPages);
         if (!grown)
-            _growthRecord.recordMemory(grown.error());
+            _context->_growthRecord.recordMemory(grown.error());
         return grown;
     }
     auto const pageBytes = binary::pageSize(instance.type);
@@ -968,7 +1015,7 @@ std::expected<uint64_t, Refusal> Store::growMemory(MemAddr address, uint64_t del
                     });
             });
     if (!grown)
-        _growthRecord.recordMemory(grown.error());
+        _context->_growthRecord.recordMemory(grown.error());
     else
         // The memory's contract, not the guest's (ILinearMemory::guardBytes()): what the code relies on
         // must hold after every grow. Checked after the fact, since a grown memory cannot shrink back.
@@ -997,7 +1044,7 @@ std::expected<uint64_t, Refusal> Store::growTable(TableAddr address, uint64_t de
     // where they are.
     instance.refreshView();
     if (!grown)
-        _growthRecord.recordTable(grown.error());
+        _context->_growthRecord.recordTable(grown.error());
     return grown;
 }
 
@@ -1009,21 +1056,34 @@ void Store::refuseFrame() const noexcept
     std::abort();
 }
 
+// The current context is loaded once. The floating-point scope pins on every context: on a fiber's, the host
+// code running there may have changed the environment since the switch onto it pinned it. The pin comes last,
+// so that nothing is left to do after its call.
 InvocationScope::InvocationScope(Store& store) noexcept:
-    _store { &store }, _floatEnvironment { *store._roundingMode }
+    _store { &store }, _context { &enter() }, _floatEnvironment { *store._roundingMode }
 {
+}
+
+inline ExecutionContext& InvocationScope::enter() noexcept
+{
+    auto& context = *_store->_context;
     // Invoking re-enters the guest, which may grow a memory: never from a poll observer.
     _store->requireUnobserved();
-    ISOLINE_PRECONDITION(_store->checkInvocationNesting().has_value());
-    // The outermost invocation's budget is fresh, unless a held one (SharedInvocationScope) began it;
-    // nested ones share it.
-    if (_store->_invocationDepth == 0 && !_store->isStepBudgetHeld())
+    ISOLINE_PRECONDITION(context.admitsInvocation());
+    // The outermost invocation on the thread's own stack starts a fresh budget, unless a held one
+    // (SharedInvocationScope) began it; nested ones share it. A fiber's invocations charge the budget of the
+    // host entry that resumed the fiber, which must be running (P12 D6).
+    if (&context != &_store->_threadContext)
+        ISOLINE_PRECONDITION(_store->isStepBudgetRunning());
+    else if (context._invocationDepth == 0 && !_store->isStepBudgetHeld())
         _store->_steps = 0;
-    ++_store->_invocationDepth;
+    ++context._invocationDepth;
+    return context;
 }
 
 SharedInvocationScope::SharedInvocationScope(SharedInvocationScope&& other) noexcept:
     _store { other._store },
+    _context { other._context },
     _role { std::exchange(other._role, Role::Joins) },
     _depth { other._depth },
     _outerDepth { other._outerDepth },
@@ -1038,17 +1098,19 @@ void SharedInvocationScope::abandon() noexcept
 
 GrowthRecord const& SharedInvocationScope::refusedGrowth() const noexcept
 {
-    return _store->_growthRecord;
+    return _context->_growthRecord;
 }
 
-HostCallScope::HostCallScope(Store& store) noexcept: _store { &store }
+HostCallScope::HostCallScope(Store& store, HostOrigin origin) noexcept: _store { &store }, _origin { origin }
 {
-    ++_store->_hostCalls;
+    if (_origin == HostOrigin::Embedder)
+        ++_store->_hostCalls;
 }
 
 HostCallScope::~HostCallScope()
 {
-    --_store->_hostCalls;
+    if (_origin == HostOrigin::Embedder)
+        --_store->_hostCalls;
     establishFloatDefaults(*_store->_roundingMode);
 }
 

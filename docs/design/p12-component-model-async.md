@@ -271,6 +271,12 @@ suspending fiber's `ExecutionContext` and **loads** the resumed one's. Offsets d
 invalidates cached objects if they ever do. A resumed fiber's compiled frames therefore see their own limit, exit
 frame and lease in the same `ExecutionState`. Wasmtime 51 does the same per resume and suspend: `FiberResumeState`
 swaps the stack limit, the async guard range and its TLS call state (`runtime/fiber.rs:580-660`).
+*As built (Task 3):* the per-stack fields come back at **host return**, not at the switch: the `CallHost` stub keeps
+them on the calling stack's frame and restores them when the host call returns (`RuntimeStubs.cpp`'s `StackState`),
+and each `CompiledExecutor::enter()` restores its own at its exit. The same values reach the resumed frames, since
+compiled code reads them only after that return; while a fiber waits, though, `ExecutionState` holds the stack that
+ran last's, which `CompiledRoots`' exit-frame walk must not take for the waiting fiber's once P5b Task 14 writes exit
+frames (#238).
 
 **Invocation scopes across a suspension.** A fiber's invocations are not "made in" the host entry's
 `InvocationScope`: each fiber's first core invocation opens its own outermost scope on its own context, joined to the

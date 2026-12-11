@@ -91,7 +91,8 @@ EXIT_TOOL_ERROR = 2
 # slow. Measured for module isoline (Clang 22.1.8, 2026-11-27): 94.1 MB in 40 roots; with P5's compiler
 # (2026-11-30): 711.8 MB; with P8's objects and P21's threads (2026-12-06): 1249.5 MB; on master at a95447d60
 # (2026-12-10): 1595.3 MB; with P5b Task 18's vector IR (the generated SIMD rows and their tables): 1848.6 MB; with
-# P12's fibers and their Windows and ucontext backends (2026-12-11, measured without the vector IR): 1537.2 MB.
+# P12's fibers and their Windows and ucontext backends (2026-12-11, measured without the vector IR): 1537.2 MB; with
+# the execution contexts as well (likewise): 1539.4 MB.
 DUMP_SIZE_LIMIT_BYTES = 2048 * 1024 * 1024
 
 # The last components that make a namespace internal wherever it is.

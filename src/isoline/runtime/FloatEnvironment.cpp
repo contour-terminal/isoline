@@ -56,17 +56,23 @@ void establishFloatDefaults(IRoundingMode& rounding) noexcept
 // x86-64 fesetround() writes MXCSR besides the x87 control word), the register's write then wins at
 // entry, and the saved register's control bits at exit, even where the host had the two disagree.
 FloatEnvironmentScope::FloatEnvironmentScope(IRoundingMode& rounding) noexcept:
-    FloatEnvironmentScope { rounding, hostFloatControlLayout(), readFloatControl() }
+    FloatEnvironmentScope { rounding, FloatRestorePolicy::WhereSwitched }
+{
+}
+
+FloatEnvironmentScope::FloatEnvironmentScope(IRoundingMode& rounding, FloatRestorePolicy policy) noexcept:
+    FloatEnvironmentScope { rounding, policy, hostFloatControlLayout(), readFloatControl() }
 {
 }
 
 FloatEnvironmentScope::FloatEnvironmentScope(IRoundingMode& rounding,
+                                             FloatRestorePolicy policy,
                                              FloatControlLayout const& layout,
                                              FloatControlWord control) noexcept:
     _rounding { &rounding },
     _hostControl { control },
     _hostRounding { roundingModeUnder(layout, rounding, control) },
-    _restore { Restore::Nothing }
+    _restore { policy == FloatRestorePolicy::Always ? Restore::Always : Restore::Nothing }
 {
     auto const rounded = _hostRounding != FE_TONEAREST;
     if (rounded)
@@ -74,19 +80,22 @@ FloatEnvironmentScope::FloatEnvironmentScope(IRoundingMode& rounding,
     if (auto const defaults = ieeeDefaults(layout, _hostControl); rounded || defaults != _hostControl)
     {
         writeFloatControl(defaults);
-        _restore = Restore::Environment;
+        if (_restore == Restore::Nothing)
+            _restore = Restore::Environment;
     }
 }
 
-FloatEnvironmentScope::~FloatEnvironmentScope()
+void FloatEnvironmentScope::restore() noexcept
 {
-    if (_restore == Restore::Nothing)
-        return;
     // Read before the rounding switch, which may clear the guest's flags (the file's comment above).
+    auto const& layout = hostFloatControlLayout();
     auto const current = readFloatControl();
-    if (_hostRounding != FE_TONEAREST)
+    // A host that rounds to nearest gets it back only where code inside the scope departed from it, which
+    // only an always-restoring scope asks: of the register first, as at entry (hostRoundingMode()).
+    if (_hostRounding != FE_TONEAREST
+        || (_restore == Restore::Always && roundingModeUnder(layout, *_rounding, current) != FE_TONEAREST))
         _rounding->set(_hostRounding);
-    writeFloatControl(withControlOf(hostFloatControlLayout(), current, _hostControl));
+    writeFloatControl(withControlOf(layout, current, _hostControl));
 }
 
 } // namespace isoline::runtime

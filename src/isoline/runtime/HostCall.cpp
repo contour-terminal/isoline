@@ -6,6 +6,7 @@
 #include <expected>
 #include <optional>
 #include <span>
+#include <utility>
 
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -32,11 +33,16 @@ std::expected<void, Abrupt> callHostFunction(Store& store,
     for (auto const& arg: args)
         store.markEscaped(arg);
     std::ranges::transform(type.results, results.begin(), defaultValue);
+    auto const& calledOn = std::as_const(store).executionContext();
     auto const done = [&] {
-        auto const scope = HostCallScope { store };
+        auto const scope = HostCallScope { store, function.host->origin() };
         auto context = HostContext { store, executor, caller };
         return checkHostOutcome(store, type, function.host->call(context, args, results), results);
     }();
+    // A host function that switched the store's stack switched back before it returned (P12 D6): the guest
+    // that called it goes on under its own stack's state, in every engine.
+    auto const& returnedOn = std::as_const(store).executionContext();
+    ISOLINE_PRECONDITION(&returnedOn == &calledOn);
     store.releaseFrame(cost);
     if (auto const polled = store.poll(PollSite::HostReturn); !polled)
         return std::unexpected { Abrupt { polled.error() } };

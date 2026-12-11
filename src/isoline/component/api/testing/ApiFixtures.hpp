@@ -24,6 +24,7 @@
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/Validator.hpp>
 
@@ -34,9 +35,9 @@ namespace isoline::component::api::testing
 class ApiHarness
 {
   public:
-    /// @param engine The execution engine.
+    /// @param engine The execution engine (the compiled one with the subset it compiles).
     explicit ApiHarness(isoline::api::ExecutionEngine engine = isoline::api::ExecutionEngine::Reference):
-        engine { isoline::api::EngineConfig { .engine = engine } },
+        engine { runtime::testing::engineConfigOf(engine) },
         loader { this->engine },
         validator { this->engine }
     {

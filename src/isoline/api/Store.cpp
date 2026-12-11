@@ -63,15 +63,17 @@ namespace
         return std::make_shared<execution::ThreadStackBounds const>();
     }
 
-    /// A store's executor for @p config's engine, under the store's effective @p limits.
-    [[nodiscard]] engines::ExecutorOutcome makeExecutor(EngineConfig const& config,
+    /// A store's executor for @p engine, under the store's effective @p limits.
+    [[nodiscard]] engines::ExecutorOutcome makeExecutor(Engine const& engine,
                                                         StoreLimits const& limits,
                                                         execution::IStackBounds const& stackBounds)
     {
         // Engine's constructor checked that its engine has a row.
-        return engines::rowOf(config.engine)
-            ->executor(
-                engines::ExecutorRequest { .config = config, .limits = limits, .stackBounds = stackBounds });
+        return engines::rowOf(engine.config().engine)
+            ->executor(engines::ExecutorRequest { .config = engine.config(),
+                                                  .limits = limits,
+                                                  .stackBounds = stackBounds,
+                                                  .alternateStack = engine.alternateStack() });
     }
 
     /// The bytes of stack the calling thread has left below this frame, by @p stackBounds.
@@ -251,7 +253,7 @@ std::expected<std::unique_ptr<Store>, StoreError> Store::create(Engine const& en
     }
     if (auto const fits = checkThreadStack(config, *effective.limits, room); !fits)
         return std::unexpected { fits.error() };
-    auto executor = makeExecutor(config, *effective.limits, *stackBounds);
+    auto executor = makeExecutor(engine, *effective.limits, *stackBounds);
     if (!executor)
         return std::unexpected { executor.error() };
     return std::unique_ptr<Store> { new Store {
@@ -262,8 +264,7 @@ Store::Store(Engine const& engine, IMemoryAllocator& allocator, StoreOptions con
     Store { engine, allocator, options, stackBoundsOf(engine.config()), nullptr }
 {
     Require(options.stackFit == StackFit::AsGiven);
-    auto executor =
-        makeExecutor(engine.config(), options.limits.value_or(engine.config().store), *_stackBounds);
+    auto executor = makeExecutor(engine, options.limits.value_or(engine.config().store), *_stackBounds);
     Require(executor.has_value());
     _executor = std::move(*executor);
 }
