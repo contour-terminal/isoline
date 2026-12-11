@@ -377,7 +377,8 @@ namespace
             // The function's bound, charged before any of its work: what is left of the previous one's goes
             // back first, so that a reservation never piles on another.
             _arena.release(_arena.reserved());
-            auto const reservation = compileReservationOf(source, _config.target.architecture);
+            auto const reservation =
+                compileReservationOf(_module.module(), source, _config.target.architecture);
             if (auto const reserved = _arena.reserve(reservation); !reserved)
                 return std::unexpected { CompileError { .code = CompileErrorCode::BudgetExceeded,
                                                         .function = codeIndex,
@@ -533,8 +534,11 @@ CompileWeightClass classOf(binary::Opcode opcode) noexcept
     return WeightClassOfOpcode[std::to_underlying(opcode)];
 }
 
-uint64_t compileReservationOf(binary::Function const& function, machine::Architecture architecture) noexcept
+uint64_t compileReservationOf(binary::Module const& module,
+                              binary::Function const& function,
+                              machine::Architecture architecture) noexcept
 {
+    ISOLINE_PRECONDITION(function.typeIndex < module.types.size());
     auto const weight = [architecture](CompileWeightClass weightClass) {
         return weightOf(weightClass, architecture);
     };
@@ -544,6 +548,7 @@ uint64_t compileReservationOf(binary::Function const& function, machine::Archite
     bytes += weight(CompileWeightClass::SwitchLabel) * function.brTableLabels.size();
     bytes += weight(CompileWeightClass::Plain) * (function.catchClauses.size() + function.selectTypes.size());
     bytes += weight(CompileWeightClass::Local) * uint64_t { function.localCount };
+    bytes += weight(CompileWeightClass::Parameter) * module.types[function.typeIndex].params.size();
     return bytes;
 }
 

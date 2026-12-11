@@ -486,8 +486,9 @@ TEST_CASE("Compiler.refusesPastTheBudgetAtTheFirstOverrun")
         body.append(" (drop (local.get ").append(std::to_string(index)).append("))");
     auto const wat =
         "(module (func $small) (func (param i32) (local" + repeated(" i64", 50'000) + ")" + body + "))";
-    auto const reservation =
-        isoline::compiler::compileReservationOf(moduleOf(wat)->module().code[1], config.target.architecture);
+    auto const reserved = moduleOf(wat);
+    auto const reservation = isoline::compiler::compileReservationOf(
+        reserved->module(), reserved->module().code[1], config.target.architecture);
     auto const compiled = compileOf(wat, config, arena, CompileCancellation {});
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
@@ -508,8 +509,9 @@ TEST_CASE("Compiler.refusesLivenessPastTheBudget")
     auto const wat = std::string { "(module (func (param i32) (result i32) (local i32) (local.set 1 (i32.add "
                                    "(local.get 0) (i32.const 1)))"
                                    " (block (loop (br_if 1 (local.get 0)) (br 0))) (local.get 1)))" };
-    auto const reservation =
-        isoline::compiler::compileReservationOf(moduleOf(wat)->module().code[0], config.target.architecture);
+    auto const reserved = moduleOf(wat);
+    auto const reservation = isoline::compiler::compileReservationOf(
+        reserved->module(), reserved->module().code[0], config.target.architecture);
     auto const charge = isoline::compiler::LiveInChargeBatch * isoline::compiler::CompileLiveInEntryBytes;
     auto refusedInLiveness = false;
     for (auto const pages: std::views::iota(uint64_t { 0 }, (charge / 4'096) + 64))
@@ -768,8 +770,10 @@ TEST_CASE("Compiler.refusesAFunctionTooLarge")
     // Before its bound is reserved: a body over the cap is refused for its size, never for a budget its
     // reservation would exceed.
     auto const tightWat = std::string_view { "(module (func (drop (i32.add (i32.const 1) (i32.const 2)))))" };
-    auto arena = CountingArena { isoline::compiler::compileReservationOf(
-                                     moduleOf(tightWat)->module().code.front(), config.target.architecture)
+    auto const tightModule = moduleOf(tightWat);
+    auto arena = CountingArena { isoline::compiler::compileReservationOf(tightModule->module(),
+                                                                         tightModule->module().code.front(),
+                                                                         config.target.architecture)
                                      - 1,
                                  *std::pmr::new_delete_resource() };
     auto const tight = compileOf(tightWat, config, arena, CompileCancellation {});
@@ -780,9 +784,9 @@ TEST_CASE("Compiler.refusesAFunctionTooLarge")
 TEST_CASE("Compiler.reservationSumsItsUnitsWeights")
 {
     // A function's reservation is the weight of each of its units, by class (CompileWeights), plus the
-    // overhead: here a call, a call_indirect, a memory.fill, a load, a division, a br_table of 3 labels and 5
-    // declared locals in two runs, beside its plain instructions. Each architecture's reservation sums its
-    // own column.
+    // overhead: here a call, a call_indirect, a memory.fill, a load, a division, a br_table of 3 labels, 5
+    // declared locals in two runs and a parameter, beside its plain instructions. Each architecture's
+    // reservation sums its own column.
     using isoline::compiler::CompileWeightClass;
     using isoline::compiler::CompileWeights;
     using isoline::compiler::machine::Architecture;
@@ -813,14 +817,15 @@ TEST_CASE("Compiler.reservationSumsItsUnitsWeights")
             return CompileWeights[static_cast<std::size_t>(weightClass)].bytesPerUnit[column];
         };
         auto const overhead = isoline::compiler::CompileFunctionOverheadBytes[column];
-        CHECK(isoline::compiler::compileReservationOf(function, architecture)
-              == overhead + weight(CompileWeightClass::MemoryAccess)
+        CHECK(isoline::compiler::compileReservationOf(module->module(), function, architecture)
+              == overhead + weight(CompileWeightClass::Parameter) + weight(CompileWeightClass::MemoryAccess)
                      + weight(CompileWeightClass::CheckedArithmetic) + weight(CompileWeightClass::Call)
                      + weight(CompileWeightClass::CallIndirect) + weight(CompileWeightClass::StubCall)
                      + (3 * weight(CompileWeightClass::SwitchLabel)) + (5 * weight(CompileWeightClass::Local))
                      + (plain * weight(CompileWeightClass::Plain)));
         // An empty body (its end alone) reserves the overhead and one plain unit.
-        CHECK(isoline::compiler::compileReservationOf(empty->module().code.front(), architecture)
+        CHECK(isoline::compiler::compileReservationOf(
+                  empty->module(), empty->module().code.front(), architecture)
               == overhead + weight(CompileWeightClass::Plain));
     }
 }

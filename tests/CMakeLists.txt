@@ -1507,6 +1507,9 @@ set(isolineHostileCases
     "Hostile.refusesPastTheMemoryBudget|300"
     "Hostile.refusesTheLargestBodyPastTheDefaultBudget|300"
     "Hostile.specFunctionsStayWithinTheirReservation|900"
+    # P5b-a's (P5b Task 8): compiled on every host, run where the host runs compiled code.
+    "Hostile.tailCallChainsWithThousandArguments|600"
+    "Hostile.fiftyThousandReferenceLocals|600"
     "LoopAssignments.refusesPastTheTotalCap|300"
     "MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap|300"
     "Translator.branchArgumentsAreCharged|300"
