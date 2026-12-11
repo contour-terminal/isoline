@@ -558,6 +558,26 @@ The published constants (checked against the code by `PublishedLimits.compilerCo
 - `ArtifactExpansionTable arm64 bytesPerLocal`: 72 bytes per parameter, result or local, a function's code cap past the floor, per its shape.
 <!-- compiler-constants:end -->
 
+The caps of `CompileLimits {}`, per function unless stated, each refused with its named `CompileError`, and what
+the artifact cap grows by per stack-map record (P5b Decision D22; checked against the code by the same test, its
+`CompileCaps` table):
+
+<!-- compiler-caps:begin -->
+- `maxFunctionBodyUnits`: 7654321 body units per function, refused FunctionTooLarge.
+- `maxFunctionInstructions`: 4000000 IR instructions per function, refused TooManyInstructions.
+- `maxBlockParameters`: 100000 parameters per block, refused TooManyBlockParameters.
+- `maxTotalBlockParameters`: 4000000 loop-header parameters per function, refused TooManyBlockParameters.
+- `maxBranchArguments`: 16000000 branch arguments per function, refused TooManyBranchArguments.
+- `maxPoolEntries`: 4294967295 entries per pool, refused PoolTooLarge.
+- `maxLiveInEntries`: 16777216 live-in entries per function, refused LiveSetTooLarge.
+- `artifactBytesPerMemoryAccess`: 20 bytes per memory access, what a function's code cap grows by per guest memory access, a fault site's record.
+- `maxExceptionEdges`: 4000000 exception edges per function, refused TooManyExceptionEdges.
+- `maxStackMapSlots`: 16000000 stack-map slots per function, refused TooManyStackMapSlots.
+- `maxRootCells`: 100000 root cells per function, refused TooManyRootCells.
+- `StackMapEntryBytes`: 16 bytes per stack-map entry, what the artifact cap grows by per safepoint.
+- `StackMapSlotBytes`: 4 bytes per stack-map slot, what the artifact cap grows by per root a safepoint lists.
+<!-- compiler-caps:end -->
+
 ### How the weights were measured
 
 `Hostile.eachWeightClassStaysWithinItsWeight` (`src/isoline/compiler/Hostile_test.cpp`, `[.hostile]`) compiles one

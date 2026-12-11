@@ -39,7 +39,9 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/FunctionArena.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
@@ -2520,4 +2522,165 @@ TEST_CASE("Hostile.compileTimeOf16MiBModule", "[.perf]")
                  arena.peak(),
                  arena.allocationPeak());
     CHECK(elapsed < std::chrono::seconds { 10 });
+}
+
+namespace
+{
+
+/// The architectures whose compiler lowers exception handling (CompilerFeatureTable's lowered column): the
+/// exception shapes compile for each, on every host, and for a target as soon as its row lowers it.
+[[nodiscard]] std::vector<Architecture> exceptionArchitectures()
+{
+    auto architectures = std::vector<Architecture> {};
+    for (auto const& row: isoline::compiler::machine::ArchitectureTable)
+        if (isoline::compiler::moduleFeatures(row.architecture).has(isoline::Feature::ExceptionHandling))
+            architectures.push_back(row.architecture);
+    return architectures;
+}
+
+/// The name of @p architecture, for a message.
+[[nodiscard]] std::string_view nameOf(Architecture architecture) noexcept
+{
+    return isoline::compiler::CompileArchitectureNames[std::to_underlying(architecture)];
+}
+
+/// 1'000 try_tables nested, each of three catch clauses (a catch of the tag, a catch_all, the tag again, each
+/// to the label around it), around 10'000 calls of an empty function: every call carries all 3'000 clauses as
+/// exception edges, 3 × 10⁷ of them, the product of a body linear in both.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> callsInDeepHandlers()
+{
+    constexpr auto Handlers = std::size_t { 1'000 };
+    constexpr auto Calls = std::size_t { 10'000 };
+    // try_table (block type empty), 3 clauses: catch 0 0, catch_all 0, catch 0 0
+    auto body = repeated({ 0x1F, 0x40, 0x03, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00 }, Handlers);
+    append(body, repeated({ 0x10, 0x00 }, Calls)); // call 0
+    body.insert(body.end(), Handlers, 0x0B);
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {}).tag(0).function(0, {}, {}).function(0, {}, std::move(body));
+    return validated(builder);
+}
+
+/// 50'000 exnref locals, each set from the parameter (so none is a constant null, which counts as opaque),
+/// then 1'000 calls of an empty function: every call's safepoint lists every local as a root, dead or not
+/// (P5b Decision D16), 5 × 10⁷ stack-map slots.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> exnrefLocalsAcrossCalls()
+{
+    constexpr auto Locals = uint32_t { 50'000 };
+    constexpr auto Calls = std::size_t { 1'000 };
+    using isoline::binary::testing::localGet;
+    using isoline::binary::testing::localSet;
+    auto body = Bytes {};
+    for (auto const local: std::views::iota(uint32_t { 1 }, Locals + 1))
+    {
+        append(body, localGet(0));
+        append(body, localSet(local));
+    }
+    append(body, repeated({ 0x10, 0x00 }, Calls)); // call 0
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .type(FuncType { .params = { isoline::binary::ExnRef }, .results = {} })
+        .function(0, {}, {})
+        .function(1, std::vector(Locals, isoline::binary::ExnRef), std::move(body));
+    return validated(builder);
+}
+
+/// An exception shape's cap: the refusal it is bounded by, the cap's value it is checked under (the
+/// default's, or lower where another cap would trip first), and how far one safepoint may take it past the
+/// cap.
+struct ExceptionCap
+{
+    CompileErrorCode refusal;                                   ///< The named refusal (P5b Decision D22).
+    void (*lower)(isoline::compiler::CompileLimits&);           ///< Sets the cap the shape is checked under.
+    uint64_t (*limit)(isoline::compiler::CompileLimits const&); ///< The cap's value.
+    uint64_t perSafepoint; ///< The most one safepoint of the shape adds: what the refusal may overshoot by.
+};
+
+/// What an exception shape's compiles must end in, in each mode, for each architecture that lowers exception
+/// handling. Under the defaults (CompileLimits {}, LoadLimits::maxCompileBytes) it is refused within the
+/// budget: by its cap, or BudgetExceeded where the work up to the cap does not fit the budget (at the
+/// first reservation or allocation past it, never past the budget). On a budget no shape reaches, under its
+/// cap, it is refused by that cap at the safepoint that passes it, before any more of the shape's work is
+/// done: the cap, not the arena, bounds it. Nothing is left charged. Run capped (tests/CMakeLists.txt).
+void checkExceptionShape(std::shared_ptr<ValidatedModule const> const& module, ExceptionCap const& cap)
+{
+    auto const architectures = exceptionArchitectures();
+    REQUIRE_FALSE(architectures.empty());
+    auto const defaultBudget = isoline::api::LoadLimits {}.maxCompileBytes;
+    auto const& function = module->module().code.back();
+    for (auto const architecture: architectures)
+        for (auto const& [suffix, mode]: ShapeModes)
+        {
+            INFO(nameOf(architecture) << ", " << suffix);
+            {
+                auto arena = MeasuringArena { defaultBudget };
+                auto const compiled = compileOn(
+                    *module, hostileConfigFor(architecture, mode, {}), arena, CompileCancellation {});
+                INFO("under the defaults: " << describe(compiled, arena, *module, function, architecture));
+                std::println("{} ({}), under the defaults: {}; arena peak {} bytes, allocation peak {} bytes",
+                             nameOf(architecture),
+                             suffix,
+                             compiled ? std::format("{} bytes of code", compiled->code.size())
+                                      : isoline::compiler::describe(compiled.error()),
+                             arena.peak(),
+                             arena.allocationPeak());
+                REQUIRE_FALSE(compiled.has_value());
+                CHECK((compiled.error().code == cap.refusal
+                       || compiled.error().code == CompileErrorCode::BudgetExceeded));
+                CHECK(compiled.error().function == 1);
+                CHECK(arena.peak() <= defaultBudget);
+                CHECK(arena.allocationPeak() <= defaultBudget);
+                CHECK(arena.charged() == 0);
+            }
+            auto config = uncapped(hostileConfigFor(architecture, mode, {}));
+            cap.lower(config.limits);
+            auto const limit = cap.limit(config.limits);
+            auto arena = MeasuringArena { LargeBudget };
+            auto const compiled = compileOn(*module, config, arena, CompileCancellation {});
+            INFO(describe(compiled, arena, *module, function, architecture));
+            std::println("{} ({}), at a cap of {}: {}; allocation peak {} bytes",
+                         nameOf(architecture),
+                         suffix,
+                         limit,
+                         compiled ? std::format("{} bytes of code", compiled->code.size())
+                                  : isoline::compiler::describe(compiled.error()),
+                         arena.allocationPeak());
+            REQUIRE_FALSE(compiled.has_value());
+            CHECK(compiled.error().code == cap.refusal);
+            CHECK(compiled.error().function == 1);
+            CHECK(compiled.error().limit == limit);
+            CHECK(compiled.error().requested > limit);
+            CHECK(compiled.error().requested <= limit + cap.perSafepoint);
+            CHECK(arena.charged() == 0);
+        }
+}
+
+} // namespace
+
+TEST_CASE("Hostile.tenThousandCallsInDeepHandlers", "[.hostile]")
+{
+    // 3 × 10⁷ exception edges from 10'000 calls inside 1'000 nested handlers of 3 clauses: within the budget,
+    // or refused TooManyExceptionEdges at the call whose 3'000 edges pass CompileLimits::maxExceptionEdges.
+    // Checked under a cap of 500'000: each edge's landing pad is IR instructions of its own, so under the
+    // default cap of 4'000'000 the shape meets maxFunctionInstructions (4'000'000) first.
+    checkExceptionShape(
+        callsInDeepHandlers(),
+        ExceptionCap {
+            .refusal = CompileErrorCode::TooManyExceptionEdges,
+            .lower = [](isoline::compiler::CompileLimits& limits) { limits.maxExceptionEdges = 500'000; },
+            .limit = [](isoline::compiler::CompileLimits const& limits) { return limits.maxExceptionEdges; },
+            .perSafepoint = 3'000 });
+}
+
+TEST_CASE("Hostile.fiftyThousandExnrefLocalsAcrossCalls", "[.hostile]")
+{
+    // 5 × 10⁷ stack-map slots from 50'000 exnref locals (and the parameter) across 1'000 calls: within the
+    // budget, or refused TooManyStackMapSlots at the call whose 50'001 roots pass
+    // CompileLimits::maxStackMapSlots (16'000'000), as translation lists them.
+    checkExceptionShape(
+        exnrefLocalsAcrossCalls(),
+        ExceptionCap {
+            .refusal = CompileErrorCode::TooManyStackMapSlots,
+            .lower = [](isoline::compiler::CompileLimits& /*limits*/) {},
+            .limit = [](isoline::compiler::CompileLimits const& limits) { return limits.maxStackMapSlots; },
+            .perSafepoint = 50'001 });
 }

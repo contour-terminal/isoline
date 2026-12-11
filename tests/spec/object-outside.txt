@@ -27,5 +27,4 @@ wasm3 core/unreached-valid 2
 wasm3 custom/name/name_annot 1
 wide-arithmetic core/wide-arithmetic 2
 compact-imports core/compact-import-section/imports-compact 4
-derived/wasm3 core/instance 3
 derived/wasm3 core/table 4

@@ -1524,6 +1524,9 @@ set(isolineHostileCases
     # P5b-a's (P5b Task 8): compiled on every host, run where the host runs compiled code.
     "Hostile.tailCallChainsWithThousandArguments|600"
     "Hostile.fiftyThousandReferenceLocals|600"
+    # P5b-b's (P5b Task 16): compiled on every host, run where the host runs compiled code.
+    "Hostile.tenThousandCallsInDeepHandlers|600"
+    "Hostile.fiftyThousandExnrefLocalsAcrossCalls|600"
     "LoopAssignments.refusesPastTheTotalCap|300"
     "MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap|300"
     "Translator.branchArgumentsAreCharged|300"

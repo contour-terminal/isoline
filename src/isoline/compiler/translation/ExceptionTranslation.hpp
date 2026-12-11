@@ -80,4 +80,17 @@ enum class ExceptionReference : uint8_t
     return edges <= limits.maxExceptionEdges && carried <= limits.maxExceptionEdges - edges;
 }
 
+/// Whether a safepoint of @p roots more roots keeps a function's stack-map slots within @p limits, its
+/// @p listed so far included: each root is one slot (P5b Decision D16).
+/// @param listed The slots its safepoints list so far.
+/// @param roots The roots of the next safepoint.
+/// @param limits The compile's caps (maxStackMapSlots).
+/// @return Whether they do.
+[[nodiscard]] constexpr bool withinStackMapSlotCap(uint64_t listed,
+                                                   uint64_t roots,
+                                                   CompileLimits const& limits) noexcept
+{
+    return roots <= limits.maxStackMapSlots && listed <= limits.maxStackMapSlots - roots;
+}
+
 } // namespace isoline::compiler::translation

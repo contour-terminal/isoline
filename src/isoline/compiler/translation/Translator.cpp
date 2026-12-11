@@ -376,8 +376,9 @@ namespace
         [[nodiscard]] Outcome throwOf(uint32_t tag);
         [[nodiscard]] Outcome throwReference();
         /// The root set at a safepoint whose own operands are the top @p above of the stack: its roots into
-        /// _roots, and its site.
-        [[nodiscard]] SafepointSite collectRoots(uint32_t above);
+        /// _roots, and its site; refused TooManyStackMapSlots once the function's roots, a stack-map slot
+        /// each, pass CompileLimits::maxStackMapSlots, before the safepoint that passes it is made.
+        [[nodiscard]] std::expected<SafepointSite, CompileError> collectRoots(uint32_t above);
         /// The exception edges of a safepoint here: one landing pad per clause of the try_tables around, each
         /// taking the locals, into _landings and _landingTargets; refused past the edge cap.
         [[nodiscard]] Outcome prepareLandings();
@@ -581,6 +582,7 @@ namespace
         ExceptionSites _sites;                     ///< Whether the calls are safepoints.
         uint32_t _innermostHandler = NoHandler;    ///< The innermost try_table with clauses around.
         uint64_t _exceptionEdges = 0;              ///< Charged against CompileLimits::maxExceptionEdges.
+        uint64_t _stackMapSlots = 0;               ///< Charged against CompileLimits::maxStackMapSlots.
         binary::FuncType const* _callee = nullptr; ///< The type of the call being translated.
         Reach _reach = Reach::Reachable;
         uint32_t _nextOrdinal = 0;
@@ -1155,10 +1157,12 @@ namespace
                                                     uint32_t arguments)
     {
         auto const site = collectRoots(arguments);
+        if (!site)
+            return std::unexpected { site.error() };
         if (auto prepared = prepareLandings(); !prepared)
             return prepared;
         auto const results = _builder.emitSafepoint(
-            operation, _resultScratch, operands, immediates, site, _roots, _landingTargets);
+            operation, _resultScratch, operands, immediates, *site, _roots, _landingTargets);
         _callResults.assign(results.begin(), results.end());
         if (!_landings.empty())
         {
@@ -1190,13 +1194,15 @@ namespace
         if (_storedCountdown != _context[0])
             storeCountdown();
         auto const site = collectRoots(payload);
+        if (!site)
+            return std::unexpected { site.error() };
         if (auto prepared = prepareLandings(); !prepared)
             return prepared;
         std::ignore = _builder.emitSafepoint(Operation::Throw,
                                              {},
                                              top(payload),
                                              std::array { uint64_t { tag } },
-                                             site,
+                                             *site,
                                              _roots,
                                              _landingTargets);
         if (auto filled = fillLandings(); !filled)
@@ -1212,10 +1218,12 @@ namespace
         if (_storedCountdown != _context[0])
             storeCountdown();
         auto const site = collectRoots(1);
+        if (!site)
+            return std::unexpected { site.error() };
         if (auto prepared = prepareLandings(); !prepared)
             return prepared;
         std::ignore =
-            _builder.emitSafepoint(Operation::ThrowReference, {}, top(1), {}, site, _roots, _landingTargets);
+            _builder.emitSafepoint(Operation::ThrowReference, {}, top(1), {}, *site, _roots, _landingTargets);
         if (auto filled = fillLandings(); !filled)
             return filled;
         std::ignore = pop();
@@ -1223,7 +1231,7 @@ namespace
         return {};
     }
 
-    SafepointSite Translation::collectRoots(uint32_t above)
+    std::expected<SafepointSite, CompileError> Translation::collectRoots(uint32_t above)
     {
         // The reference's root set at the site (P3's exception-roots contract): every local, then every
         // operand below the safepoint's own, each visited; those holding an exnref are read, dead ones
@@ -1237,6 +1245,14 @@ namespace
         for (auto const value: below)
             if (exceptionOf(value) == ExceptionReference::Yes)
                 _roots.push_back(value);
+        // Each root is one slot of the safepoint's stack map (P5b Decision D16): the cap holds here, as the
+        // roots are listed, rather than once every safepoint's slots are placed after code generation.
+        if (!withinStackMapSlotCap(_stackMapSlots, _roots.size(), _input.limits))
+            return refusal(CompileErrorCode::TooManyStackMapSlots,
+                           _input.codeIndex,
+                           _stackMapSlots + _roots.size(),
+                           _input.limits.maxStackMapSlots);
+        _stackMapSlots += _roots.size();
         auto const items = uint64_t { _locals.size() } + below.size();
         return SafepointSite { .opaqueCount = static_cast<uint32_t>(items - _roots.size()),
                                .labelDepth = static_cast<uint32_t>(_frames.size() - 1),
