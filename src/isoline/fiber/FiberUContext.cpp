@@ -44,8 +44,9 @@ namespace
         /// @param main What the fiber runs.
         /// @param argument Its argument.
         /// @return It; or SystemRefused, where getcontext refused.
+        /// @throws std::bad_alloc When the switcher cannot be allocated.
         [[nodiscard]] static std::expected<std::unique_ptr<IFiberSwitcher>, FiberError> make(
-            FiberStack const& stack, FiberMain main, void* argument) noexcept
+            FiberStack const& stack, FiberMain main, void* argument)
         {
             // makecontext keeps the context's address, so the switcher is placed first.
             auto switcher = std::make_unique<UContextSwitcher>(stack, main, argument);
@@ -158,7 +159,7 @@ namespace
         /// and the process is asked as well as the stack, since an allocator need not attach one. A refused
         /// getcontext is SystemRefused.
         [[nodiscard]] std::expected<std::unique_ptr<IFiberSwitcher>, FiberError> prepare(
-            FiberStack& stack, FiberMain main, void* argument) noexcept override
+            FiberStack& stack, FiberMain main, void* argument) override
         {
             if (stack.placement() != StackPlacement::Isoline)
                 return std::unexpected { FiberError::Unsupported };

@@ -14,6 +14,7 @@
 #include <isoline/fiber/FiberError.hpp>
 #include <isoline/fiber/FiberSanitizer.hpp>
 #include <isoline/fiber/FiberStack.hpp>
+#include <isoline/fiber/FiberStackAllocator.hpp>
 
 namespace isoline::fiber
 {
@@ -51,6 +52,21 @@ class Fiber
     ///         (runsUnderItsShadowStack()); or the backend's refusal.
     [[nodiscard]] static std::expected<std::unique_ptr<Fiber>, FiberError> create(
         IFiberBackend& backend, FiberStack stack, std::function<void(Fiber&)> entry);
+
+    /// A fiber on @p backend whose stack, should the backend refuse it, goes back to @p stacks rather than
+    /// being freed: what a pool's caller wants, as a refusal then keeps the pooled stack.
+    /// @param backend How it switches; must outlive it.
+    /// @param stack Its stack, from @p stacks.
+    /// @param entry What it runs on its first resume; an exception escaping it terminates, as std::thread's.
+    /// @param stacks Where a refused fiber's stack goes back to.
+    /// @return It, not started; or the backend's refusal, the stack released to @p stacks.
+    /// @throws std::bad_alloc When the fiber or its switcher cannot be allocated; the stack is released to
+    ///         @p stacks then too.
+    [[nodiscard]] static std::expected<std::unique_ptr<Fiber>, FiberError> create(
+        IFiberBackend& backend,
+        FiberStack stack,
+        std::function<void(Fiber&)> entry,
+        IFiberStackAllocator& stacks);
 
     Fiber(Fiber const&) = delete;
     Fiber(Fiber&&) = delete;

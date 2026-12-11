@@ -19,10 +19,11 @@ enum class FiberError : uint8_t
     ShadowStackUnavailable, ///< The process runs on a shadow stack and the system refused to map the fiber's.
     Unsupported,            ///< This build has no fiber backend for its target (FiberBackend::None).
     SystemRefused,          ///< The backend's system call refused (Task 2's WindowsFiber and UContext rows).
+    BudgetSpent,            ///< A charging allocator's budget for fiber stacks would be passed.
 };
 
 /// The last FiberError enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastFiberError = FiberError::SystemRefused;
+inline constexpr auto LastFiberError = FiberError::BudgetSpent;
 
 /// One FiberError and what it says.
 struct FiberErrorRow
@@ -38,6 +39,7 @@ inline constexpr auto FiberErrorTable = std::to_array<FiberErrorRow>({
     { .error = FiberError::ShadowStackUnavailable, .text = "the system refused the fiber's shadow stack" },
     { .error = FiberError::Unsupported, .text = "this build has no fiber backend for its target" },
     { .error = FiberError::SystemRefused, .text = "the fiber backend's system call refused" },
+    { .error = FiberError::BudgetSpent, .text = "the fiber stack budget is spent" },
 });
 
 static_assert(meta::firstMisplacedRow<LastFiberError>(FiberErrorTable, &FiberErrorRow::error)

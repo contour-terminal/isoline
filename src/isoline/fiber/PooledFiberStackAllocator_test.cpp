@@ -4,10 +4,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
 
+#include <isoline/fiber/Fiber.hpp>
+#include <isoline/fiber/FiberBackend.hpp>
 #include <isoline/fiber/FiberError.hpp>
 #include <isoline/fiber/FiberStack.hpp>
 #include <isoline/fiber/FiberStackAllocator.hpp>
@@ -15,12 +18,19 @@
 #include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/platform/testing/RecordingVirtualMemory.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 
+using isoline::fiber::BudgetedFiberStackAllocator;
+using isoline::fiber::Fiber;
+using isoline::fiber::FiberBackend;
 using isoline::fiber::FiberError;
+using isoline::fiber::FiberMain;
 using isoline::fiber::FiberPoolConfig;
 using isoline::fiber::FiberStack;
 using isoline::fiber::FiberStackConfig;
+using isoline::fiber::IFiberBackend;
 using isoline::fiber::IFiberStackAllocator;
+using isoline::fiber::IFiberSwitcher;
 using isoline::fiber::PooledFiberStackAllocator;
 using isoline::fiber::StackPlacement;
 using isoline::fiber::SystemFiberStackAllocator;
@@ -72,6 +82,21 @@ class CountingAllocator final: public IFiberStackAllocator
     SystemFiberStackAllocator _inner;
     std::size_t _allocations = 0;
     std::size_t _releases = 0;
+};
+
+/// A backend that refuses every fiber.
+class RefusingBackend final: public IFiberBackend
+{
+  public:
+    [[nodiscard]] FiberBackend kind() const noexcept override { return FiberBackend::None; }
+
+    [[nodiscard]] std::expected<std::unique_ptr<IFiberSwitcher>, FiberError> prepare(
+        [[maybe_unused]] FiberStack& stack,
+        [[maybe_unused]] FiberMain main,
+        [[maybe_unused]] void* argument) noexcept override
+    {
+        return std::unexpected { FiberError::SystemRefused };
+    }
 };
 
 /// The protect() calls on @p region.
@@ -192,4 +217,50 @@ TEST_CASE("PooledFiberStackAllocator.aRefusedRenewalGoesUpstream")
     for (auto const& call: memory.calls())
         releases += call.call == VirtualMemoryCall::Release ? 1 : 0;
     CHECK(releases == 1);
+}
+
+TEST_CASE("PooledFiberStackAllocator.aRefusedFiberReturnsItsStack")
+{
+    auto upstream = CountingAllocator { ShadowStackEnforcement::Off };
+    auto pool = PooledFiberStackAllocator { upstream, FiberPoolConfig {} };
+    auto refusing = RefusingBackend {};
+    auto const fiber = Fiber::create(refusing, allocated(pool, 65'536), [](Fiber&) {}, pool);
+    REQUIRE_FALSE(fiber.has_value());
+    CHECK(fiber.error() == FiberError::SystemRefused);
+    // The stack went back to the pool, not to the system.
+    CHECK(pool.pooled() == 1);
+    CHECK(upstream.releases() == 0);
+}
+
+TEST_CASE("PooledFiberStackAllocator.aBudgetBehindItChargesUntilReleasedUpstream")
+{
+    auto upstream = CountingAllocator { ShadowStackEnforcement::Off };
+    auto budgeted = BudgetedFiberStackAllocator { upstream, 3'000, 1'000 };
+    auto pool = PooledFiberStackAllocator { budgeted, FiberPoolConfig { .capacity = 1, .residentLimit = 1 } };
+    auto first = allocated(pool, 65'536);
+    auto second = allocated(pool, 65'536);
+    auto third = allocated(pool, 65'536);
+    CHECK(budgeted.charged() == 3'000);
+    // Charge before allocate: a fourth would pass the budget, and nothing is mapped for it.
+    auto const fourth = pool.allocate(FiberStackConfig { .usableBytes = 65'536 });
+    REQUIRE_FALSE(fourth.has_value());
+    CHECK(fourth.error() == FiberError::BudgetSpent);
+    CHECK(upstream.allocations() == 3);
+    // A pooled stack stays charged; one the pool hands back upstream is released.
+    pool.release(std::move(first));
+    CHECK(budgeted.charged() == 3'000);
+    pool.release(std::move(second));
+    CHECK(budgeted.charged() == 2'000);
+    budgeted.release(std::move(third));
+    CHECK(budgeted.charged() == 1'000);
+}
+
+TEST_CASE("Contract.BudgetedFiberStackAllocator.releaseOnlyWhatItHandedOut", "[.contract]")
+{
+    // A stack the budget never charged, released through it, would wrap its charge to nearly 2^64.
+    isoline::runtime::testing::endAtContractViolation();
+    auto upstream = CountingAllocator { ShadowStackEnforcement::Off };
+    auto budgeted = BudgetedFiberStackAllocator { upstream, 3'000, 1'000 };
+    budgeted.release(allocated(upstream, 65'536));
+    FAIL("SURVIVED: a stack the budget did not hand out was released through it");
 }
