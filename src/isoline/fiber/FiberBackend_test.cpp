@@ -8,6 +8,7 @@
 #include <optional>
 #include <utility>
 
+#include <isoline/execution/testing/RequireShadowStacks.hpp>
 #include <isoline/fiber/Fiber.hpp>
 #include <isoline/fiber/FiberBackend.hpp>
 #include <isoline/fiber/FiberBackendChoice.hpp>
@@ -24,6 +25,7 @@
 #include <isoline/platform/ThisPlatform.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 
+using isoline::execution::testing::requireShadowStacks;
 using isoline::fiber::backendOf;
 using isoline::fiber::compiledFiberBackends;
 using isoline::fiber::Fiber;
@@ -183,8 +185,8 @@ TEST_CASE("FiberBackend.onlyUContextIsRefusedUnderAShadowStack")
 
 TEST_CASE("FiberBackend.ucontextRefusesAStackWithAShadowStack")
 {
-    // The refusal is Fiber::create's, before the backend prepares anything: under a shadow stack, the C
-    // library's contexts would switch the stack but not its shadow stack.
+    // Fiber::create refuses it before the backend prepares anything (UContext's prepare() refuses it too):
+    // under a shadow stack, the C library's contexts would switch the stack but not its shadow stack.
     auto memory = SystemVirtualMemory {};
     auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
     auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
@@ -210,6 +212,40 @@ TEST_CASE("FiberBackend.ucontextIsPreparedWithoutAShadowStack")
     REQUIRE_FALSE(fiber.has_value());
     CHECK(fiber.error() == FiberError::SystemRefused);
     CHECK(backend.preparations() == 1);
+}
+
+TEST_CASE("FiberBackend.ucontextPrepareRefusesAStackWithAShadowStack")
+{
+    // The UContext backend refuses it itself too, so that a direct caller of prepare() gets no switcher.
+    if (std::ranges::count(compiledFiberBackends(), FiberBackend::UContext) == 0)
+        SKIP("this build has no ucontext backend");
+    auto memory = SystemVirtualMemory {};
+    auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
+    auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+    auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+    REQUIRE(stack.has_value());
+    REQUIRE(stack->shadowStack().has_value());
+    auto const switcher = backendOf(FiberBackend::UContext).prepare(*stack, &unrunMain, nullptr);
+    REQUIRE_FALSE(switcher.has_value());
+    CHECK(switcher.error() == FiberError::Unsupported);
+}
+
+TEST_CASE("FiberBackend.ucontextPrepareRefusesAnyStackUnderAShadowStack")
+{
+    // prepare() asks the process as well as the stack: a stack its allocator attached no shadow stack to
+    // still runs under the process's, which the C library's contexts do not switch.
+    if (std::ranges::count(compiledFiberBackends(), FiberBackend::UContext) == 0)
+        SKIP("this build has no ucontext backend");
+    requireShadowStacks();
+    auto memory = SystemVirtualMemory {};
+    auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Off };
+    auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+    auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+    REQUIRE(stack.has_value());
+    REQUIRE_FALSE(stack->shadowStack().has_value());
+    auto const switcher = backendOf(FiberBackend::UContext).prepare(*stack, &unrunMain, nullptr);
+    REQUIRE_FALSE(switcher.has_value());
+    CHECK(switcher.error() == FiberError::Unsupported);
 }
 
 namespace

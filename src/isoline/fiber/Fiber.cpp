@@ -40,7 +40,8 @@ std::expected<std::unique_ptr<Fiber>, FiberError> Fiber::create(IFiberBackend& b
                                                                 FiberStack stack,
                                                                 std::function<void(Fiber&)> entry)
 {
-    // A backend whose row refuses the shadow stack the stack carries runs no fiber on it.
+    // A backend whose row refuses the shadow stack the stack carries runs no fiber on it; its prepare()
+    // refuses it too, and every stack while the process runs on a shadow stack.
     if (!runsUnderItsShadowStack(backend.kind(), stack))
         return std::unexpected { FiberError::Unsupported };
     // The backend holds the fiber's address and the stack's place in it, so it is prepared once the fiber
