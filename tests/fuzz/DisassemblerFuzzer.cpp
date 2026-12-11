@@ -8,6 +8,7 @@
 #include <format>
 #include <span>
 #include <string>
+#include <string_view>
 
 #include "FuzzTargets.hpp"
 #include "FuzzerEntry.hpp"
@@ -15,7 +16,7 @@
 namespace
 {
 
-std::expected<void, std::string> initialize()
+std::expected<void, std::string> initialize(std::span<std::string_view const> /*rowFlags*/)
 {
     return {};
 }
@@ -36,6 +37,7 @@ std::expected<void, std::string> run(std::span<std::byte const> input)
 
 isoline::fuzz::FuzzerEntry const isoline::fuzz::thisFuzzer {
     .tool = isoline::fuzz::FuzzTool::DisassemblerFuzzer,
+    .rowFlags = isoline::fuzz::RowFlagUse::Refused,
     .initialize = &initialize,
     .run = &run,
 };

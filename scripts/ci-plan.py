@@ -371,7 +371,7 @@ GROUPS = (
           paths=("coverage-baseline*.txt", "scripts/coverage-check.py", "scripts/coverage-test-times.txt")),
     Group("fuzz-smoke", "full", "ci:fuzz", ("linux-clang-fuzz-smoke",),
           "fuzz smoke, x86-64 and arm64", "41–60 min",
-          paths=("tests/fuzz/*", ".github/workflows/fuzz.yml")),
+          paths=("tests/fuzz/*", ".github/workflows/fuzz.yml", "scripts/fuzz-tables.py", "scripts/build-kinds.txt")),
     Group("tsan", "full", "ci:tsan", ("linux-clang-tsan",),
           "Linux Clang TSan, eight shards", "70–96 min"),
     Group("modules", "full", "ci:modules", ("linux-clang-modules", "linux-gcc-modules", "windows-msvc-modules"),

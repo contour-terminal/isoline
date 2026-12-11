@@ -32,7 +32,7 @@ constexpr auto RaisedSignals = std::to_array<RaisedSignal>({
     { .name = "SIGTERM", .signal = SIGTERM },
 });
 
-std::expected<void, std::string> initialize()
+std::expected<void, std::string> initialize(std::span<std::string_view const> /*rowFlags*/)
 {
     return {};
 }
@@ -53,6 +53,7 @@ std::expected<void, std::string> run(std::span<std::byte const> input)
 
 isoline::fuzz::FuzzerEntry const isoline::fuzz::thisFuzzer {
     .tool = isoline::fuzz::FuzzTool::LoadFuzzer,
+    .rowFlags = isoline::fuzz::RowFlagUse::Refused,
     .initialize = &initialize,
     .run = &run,
 };

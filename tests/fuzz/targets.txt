@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The fuzz-target table (P15a D1; docs/fuzzing.md, "The fuzz-target table"): every fuzz target, and every run
+# configuration of one, a row each. CMake builds each target once from it, however many rows share it
+# (tests/fuzz/FuzzTargets.cmake); the workflows read it through scripts/fuzz-tables.py, which refuses an unknown
+# value by name; tests/fuzz/targets_test.py (label lint) holds it against the harnesses, FuzzTools.hpp, the build
+# presets and the workflow. Adding a target, or a run of one, is adding a row.
+#
+# Columns are separated by spaces; `-` is no value, `|` separates a list's items (`,` the participants and flags).
+#   row               the run's name, unique: what fuzz.yml's `runs` input, the campaign driver and the ledger name
+#   target            the executable, isoline_<name>_fuzzer from <Name>Fuzzer.cpp (the guard-page build:
+#                     isoline_<name>_guard_fuzzer); several rows may share one
+#   source            its source under tests/fuzz/
+#   main              the mains it links: entry (FuzzerEntry.hpp: LibFuzzerMain.cpp, FuzzReplayMain.cpp) or
+#                     component (ComponentFuzzTargets.hpp: ComponentLibFuzzerMain.cpp, ComponentFuzzReplayMain.cpp)
+#   depends           the libraries it links
+#   inputs            its committed inputs, tests/fuzz/regressions/<inputs>/, which every run starts from
+#   bounds            a differential target's engine set (DifferentialRunner.hpp's EngineSets): explicit, or
+#                     guard-pages, which builds it only without a sanitizer (spec §7)
+#   kind              parser, host, differential, oracle, or canary (the custody check's, CanaryCrashFuzzer.cpp)
+#   milestone         the campaign whose gate counts the row's hours: m-contour, 1.0, or - (none)
+#   feature-set       what its modules are generated from: m-contour (the compiled engine's features,
+#                     compiler::compiledFeatures()) or full (each lane's own generator modes)
+#   participants      a differential row's engines: every (the target's engine set), or reference and the engine
+#                     compared with it (interpreter, compiled-explicit, compiled-guard)
+#   lane              the lane it runs: deterministic or production (differential), t1, t2 or t2s (threads);
+#                     - for every active lane
+#   hosts             x86-64, arm64: where it runs (a compiled engine's code is its host's)
+#   build-kinds       scripts/build-kinds.txt's rows it runs in; fuzz.yml runs the first
+#   smoke             run: CI's smoke run fuzzes it (build.yml's linux-clang-fuzz-smoke); skip: only by name
+#   max-len           libFuzzer's -max_len, in bytes
+#   timeout-s         libFuzzer's -timeout, in seconds, before build-kinds.txt's factor
+#   rss-mb            libFuzzer's -rss_limit_mb in a campaign
+#   budget-cpu-hours  the hours its milestone's gate asks of it
+#   asan-share        the least share of those hours, in percent, in the asan kind
+#   plateau-edges     how few new edges the last tenth of the budget may add for its coverage to have plateaued
+#   asan-options      ASAN_OPTIONS the row adds, `:`-separated
+#   flags             libFuzzer flags of its own
+#   dictionary        its libFuzzer dictionary, tests/fuzz/dictionaries/<dictionary>.dict
+#   seeds             directories it starts from beside its inputs: under the source tree, or build:<directory>
+#                     under the build tree's tests/fuzz/, which the build writes; a component target's replay reads
+#                     them too
+row                           target                            source                    main      depends                inputs           bounds      kind         milestone feature-set participants                lane          hosts        build-kinds      smoke max-len timeout-s rss-mb budget-cpu-hours asan-share plateau-edges asan-options           flags                        dictionary seeds
+
+# The every-engine differential runs: each input on every engine of the build (DifferentialRunner.hpp's
+# everyEngine(), or everyEngineWithGuardPages() in the guard-page target). CI's smoke run fuzzes them, and so do
+# the campaigns a change to an engine or the generator meets (docs/fuzzing.md, "A campaign"). ASan keeps the
+# differential runs' allocation stacks 12 frames deep, and lane t1's 8 (.github/workflows/fuzz.yml says why).
+differential                  isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential -         full        every                       deterministic x86-64|arm64 asan             run   8192    10        2048   -                -          -             malloc_context_size=12 -                            -          -
+differential-production       isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential -         full        every                       production    x86-64|arm64 asan             run   8192    10        2048   -                -          -             malloc_context_size=12 -                            -          -
+differential-guard            isoline_differential_guard_fuzzer DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     guard-pages differential -         full        every                       deterministic x86-64|arm64 unsanitized      run   8192    10        2048   -                0          -             -                      -handle_segv=0,-handle_bus=0 -          -
+differential-guard-production isoline_differential_guard_fuzzer DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     guard-pages differential -         full        every                       production    x86-64|arm64 unsanitized      run   8192    10        2048   -                0          -             -                      -handle_segv=0,-handle_bus=0 -          -
+
+# M-Contour (P15a D1): one engine pair per row, so that an hour counts toward the one pair its row compares
+# (campaign-policy.txt's hour-credit). Their modules use the compiled engine's features alone (feature-set
+# m-contour), which every engine runs. Each pair has 100 CPU-hours over its two lanes; the compiled engine's code is
+# its host's, so the arm64 rows run natively. The smoke run's every-engine rows cover what these compare.
+interpreter-deterministic     isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential m-contour m-contour   reference,interpreter       deterministic x86-64       asan|unsanitized skip  8192    10        2048   50               25         5             malloc_context_size=12 -                            -          -
+interpreter-production        isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential m-contour m-contour   reference,interpreter       production    x86-64       asan|unsanitized skip  8192    10        2048   50               25         5             malloc_context_size=12 -                            -          -
+compiled-x86-64-deterministic isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential m-contour m-contour   reference,compiled-explicit deterministic x86-64       asan|unsanitized skip  8192    10        2048   50               25         5             malloc_context_size=12 -                            -          -
+compiled-x86-64-production    isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential m-contour m-contour   reference,compiled-explicit production    x86-64       asan|unsanitized skip  8192    10        2048   50               25         5             malloc_context_size=12 -                            -          -
+guard-x86-64-deterministic    isoline_differential_guard_fuzzer DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     guard-pages differential m-contour m-contour   reference,compiled-guard    deterministic x86-64       unsanitized      skip  8192    10        2048   50               0          5             -                      -handle_segv=0,-handle_bus=0 -          -
+guard-x86-64-production       isoline_differential_guard_fuzzer DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     guard-pages differential m-contour m-contour   reference,compiled-guard    production    x86-64       unsanitized      skip  8192    10        2048   50               0          5             -                      -handle_segv=0,-handle_bus=0 -          -
+compiled-arm64-deterministic  isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential m-contour m-contour   reference,compiled-explicit deterministic arm64        asan|unsanitized skip  8192    10        2048   50               25         5             malloc_context_size=12 -                            -          -
+compiled-arm64-production     isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential m-contour m-contour   reference,compiled-explicit production    arm64        asan|unsanitized skip  8192    10        2048   50               25         5             malloc_context_size=12 -                            -          -
+
+# The parser and host targets, with P15b D5's budgets for the 1.0 campaign. The object target's seeds are written
+# by its build (tests/fuzz/ObjectFuzzers.cmake), the component text target's from the component suites
+# (tests/fuzz/ComponentFuzzers.cmake).
+compile                       isoline_compile_fuzzer            CompileFuzzer.cpp         entry     isoline_fuzz           compile          -           parser       1.0       -           -                           -             x86-64|arm64 asan             run   262144  10        2048   48               50         5             -                      -                            -          -
+load                          isoline_load_fuzzer               LoadFuzzer.cpp            entry     isoline_fuzz           load             -           parser       1.0       -           -                           -             x86-64|arm64 asan             run   262144  10        2048   48               50         5             -                      -                            -          -
+text                          isoline_text_fuzzer               TextFuzzer.cpp            entry     isoline_fuzz           text             -           parser       1.0       -           -                           -             x86-64|arm64 asan             run   262144  10        2048   24               50         5             -                      -                            -          tests/differential/edges
+disassembler                  isoline_disassembler_fuzzer       DisassemblerFuzzer.cpp    entry     isoline_fuzz           disassembler     -           parser       -         -           -                           -             x86-64|arm64 asan             run   4096    10        2048   -                -          -             -                      -                            -          -
+object                        isoline_object_fuzzer             ObjectFuzzer.cpp          component isoline_object_fuzz    object           -           parser       1.0       -           -                           -             x86-64|arm64 asan             run   1048576 10        4096   24               50         5             -                      -                            -          build:object-seeds
+component-decode              isoline_component_decode_fuzzer   ComponentDecodeFuzzer.cpp component isoline_component_fuzz component_decode -           parser       1.0       -           -                           -             x86-64|arm64 asan             skip  1048576 10        2048   24               50         5             -                      -                            -          tests/component|tests/component-model|tests/component-wasm-tools|tests/component-wasmtime
+component-lift                isoline_component_lift_fuzzer     ComponentLiftFuzzer.cpp   component isoline_component_fuzz component_lift   -           host         1.0       -           -                           -             x86-64|arm64 asan             skip  1048576 10        2048   24               50         5             -                      -                            -          tests/fuzz/seeds/component_lift
+component-text                isoline_component_text_fuzzer     ComponentTextFuzzer.cpp   component isoline_component_fuzz component_text   -           parser       1.0       -           -                           -             x86-64|arm64 asan             skip  1048576 10        2048   24               50         5             -                      -                            -          tests/component|build:seeds/component_text
+
+# The threads target's lanes (ThreadsLanes.hpp), one run each, which the target reads from ISOLINE_FUZZ_LANE.
+# P21a's campaign was their gate.
+threads-t1                    isoline_threads_fuzzer            ThreadsFuzzer.cpp         entry     isoline_fuzz           threads          -           differential -         -           -                           t1            x86-64|arm64 asan             run   4096    30        2048   -                -          -             malloc_context_size=8  -                            -          -
+threads-t2                    isoline_threads_fuzzer            ThreadsFuzzer.cpp         entry     isoline_fuzz           threads          -           differential -         -           -                           t2            x86-64|arm64 asan             run   4096    30        2048   -                -          -             -                      -                            -          -
+threads-t2s                   isoline_threads_fuzzer            ThreadsFuzzer.cpp         entry     isoline_fuzz           threads          -           differential -         -           -                           t2s           x86-64|arm64 asan             run   4096    30        2048   -                -          -             -                      -                            -          -
+threads-t2-tsan               isoline_threads_fuzzer            ThreadsFuzzer.cpp         entry     isoline_fuzz           threads          -           differential -         -           -                           t2            x86-64|arm64 tsan             run   4096    30        2048   -                -          -             -                      -                            -          -
+
+# The canary (P15a Task 2): it crashes on its marker seed, printing the marker, so that the campaign workflow's
+# custody check always has a finding to look for. Never campaigned, and never a smoke run.
+canary                        isoline_canary_crash_fuzzer       CanaryCrashFuzzer.cpp     component -                      canary           -           canary       -         -           -                           -             x86-64|arm64 asan             skip  64      10        2048   -                -          -             -                      -                            -          tests/fuzz/seeds/canary

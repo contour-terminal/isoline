@@ -7,11 +7,13 @@ name: Fuzz
 # N × S / 3600 CPU-hours of its run. A campaign of both differential lanes dispatches one run each. The
 # guard-page lanes run on both architectures: the differential target with the compiled engine on guard pages,
 # built without a sanitizer (spec §7) in the plain clang-fuzz preset. A run builds only the trees its runs
-# need (the table's tree column, below), so the smoke run splits by tree into jobs side by side (build.yml).
+# need (each run's tree: the preset of its row's first build kind), so the smoke run splits by tree into jobs side by
+# side (build.yml). The runs are rows of the fuzz-target table, tests/fuzz/targets.txt, which
+# scripts/fuzz-tables.py reads.
 
 on:
   # A campaign before this workflow reaches the default branch, where a dispatch needs it: a push of a branch
-  # fuzz/<anything>/<run> fuzzes that run (a name of the table below) on arm64 with the dispatch's defaults,
+  # fuzz/<anything>/<run> fuzzes that run (a row of tests/fuzz/targets.txt) on arm64 with the dispatch's defaults,
   # two hours in four processes: eight CPU-hours.
   push:
     branches: ["fuzz/**"]
@@ -30,11 +32,11 @@ on:
         type: number
         default: 1
       runs:
-        description: "The runs to fuzz, by name (the table below), separated by commas; all for every run"
+        description: "The runs to fuzz, by row (tests/fuzz/targets.txt), separated by commas; all for every smoke row of the runner's host"
         type: string
         default: all
       trees:
-        description: "Of those runs, the ones of these build trees (the table's tree column: clang-fuzz-asan, clang-fuzz, clang-fuzz-tsan), separated by commas; all for every tree"
+        description: "Of those runs, the ones of these build trees (each row's first build kind's preset: clang-fuzz-asan, clang-fuzz, clang-fuzz-tsan), separated by commas; all for every tree"
         type: string
         default: all
       rss-mb:
@@ -61,7 +63,7 @@ on:
         type: number
         default: 4
       runs:
-        description: "The runs to fuzz, by name (differential, differential-production, differential-guard, differential-guard-production, compile, load, text, disassembler, object, threads-t1, threads-t2, threads-t2s, threads-t2-tsan), separated by commas; all for every run"
+        description: "The runs to fuzz, by row of tests/fuzz/targets.txt (differential, differential-production, differential-guard, differential-guard-production, compile, load, text, disassembler, object, threads-t1, threads-t2, threads-t2s, threads-t2-tsan, and the M-Contour rows), separated by commas; all for every smoke row of the runner's host"
         type: string
         default: differential
       rss-mb:
@@ -85,17 +87,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Plan the runs
         id: plan
-        # The run table, and the rows of it this job fuzzes: those named by the runs input and of a tree named by
-        # the trees input. The rows go to the Fuzz step; the trees they need, and whether a run of lane t2 needs
-        # the Wasmtime threads runner, decide which of the build steps below run. One row per run: its name, its
-        # target, its inputs, its -max_len, the lane the target runs (empty: every active lane), its
-        # ASAN_OPTIONS, its build tree, and its own libFuzzer flags. Both lanes of the differential target are
+        # The runs this job fuzzes, from the fuzz-target table (tests/fuzz/targets.txt, through
+        # scripts/fuzz-tables.py runs): the rows named by the runs input, or with `all` every smoke row of the
+        # runner's host, of a tree named by the trees input. The runs go to the Fuzz step; the trees they need, and
+        # whether a run of lane t2 needs the Wasmtime threads runner, decide which of the build steps below run.
+        # One line per run: its name, its target, its inputs, its -max_len, the lane the target runs (empty: every
+        # active lane), its ASAN_OPTIONS, its build tree, its libFuzzer flags (its -timeout first) and its seed
+        # directories (a row's columns of the same names; the tree is its first build kind's). Both lanes of the
+        # differential target are
         # active since P5 (FuzzTargets.hpp's DifferentialLanes), each with the compiled participant of the
         # runner's architecture (x86-64's or arm64's); the compile target feeds the Compiler alone, for both
         # architectures on every runner (bit 4 of an input's first byte). The threads target runs each of its
         # lanes (ThreadsLanes.hpp: t1 under the interleaving scheduler, t2 race-free on real threads, t2s one
-        # agent), which its lane column names, with -timeout=30 (FuzzTools.hpp) after the shared -timeout=10.
-        # A tree new to the table joins one of build.yml's smoke parts, or the smoke run leaves its rows out.
+        # agent), which its lane column names, with -timeout=30 (FuzzTools.hpp). A tree new to the table joins one
+        # of build.yml's smoke parts, or the smoke run leaves its rows out.
         #
         # The differential runs keep ASan's allocation stacks 12 frames deep (malloc_context_size, 30 by
         # default). ASan records each allocation's stack in its stack depot, which it never frees, and a stack
@@ -115,7 +120,7 @@ jobs:
         # t2s poll no observer, and their depot stays flat at the default.
         #
         # The guard-page lanes run the plain build with -handle_segv=0 -handle_bus=0, so that libFuzzer leaves
-        # the guests' faults to Isoline's handler (the Fuzz step).
+        # the guests' faults to Isoline's handler (their rows' flags).
         env:
           RUNS: ${{ inputs.runs }}
           TREES: ${{ inputs.trees || 'all' }}
@@ -124,34 +129,18 @@ jobs:
           set -euo pipefail
           # A push of fuzz/<anything>/<run> names its run last.
           if [ -z "$RUNS" ]; then RUNS="${GITHUB_REF_NAME##*/}"; fi
-          differentialAsan="malloc_context_size=12"
-          interleavedAsan="malloc_context_size=8"
-          table=(
-            "differential|isoline_differential_fuzzer|differential|8192|deterministic|$differentialAsan|clang-fuzz-asan|"
-            "differential-production|isoline_differential_fuzzer|differential|8192|production|$differentialAsan|clang-fuzz-asan|"
-            "differential-guard|isoline_differential_guard_fuzzer|differential|8192|deterministic||clang-fuzz|-handle_segv=0 -handle_bus=0"
-            "differential-guard-production|isoline_differential_guard_fuzzer|differential|8192|production||clang-fuzz|-handle_segv=0 -handle_bus=0"
-            "compile|isoline_compile_fuzzer|compile|262144|||clang-fuzz-asan|"
-            "load|isoline_load_fuzzer|load|262144|||clang-fuzz-asan|"
-            "text|isoline_text_fuzzer|text|262144|||clang-fuzz-asan|"
-            "disassembler|isoline_disassembler_fuzzer|disassembler|4096|||clang-fuzz-asan|"
-            "object|isoline_object_fuzzer|object|1048576|||clang-fuzz-asan|"
-            "threads-t1|isoline_threads_fuzzer|threads|4096|t1|$interleavedAsan|clang-fuzz-asan|-timeout=30"
-            "threads-t2|isoline_threads_fuzzer|threads|4096|t2||clang-fuzz-asan|-timeout=30"
-            "threads-t2s|isoline_threads_fuzzer|threads|4096|t2s||clang-fuzz-asan|-timeout=30"
-            "threads-t2-tsan|isoline_threads_fuzzer|threads|4096|t2||clang-fuzz-tsan|-timeout=30"
-          )
+          # The table's rows for this host: a refused table or an unknown run fails the step, by name.
+          runs=$(python3 -I scripts/fuzz-tables.py runs --host "$(uname -m)" --runs "$RUNS" --trees "$TREES")
           selected=()
           treesNeeded=","
           wasmtimeThreadsRunner=false
-          for row in "${table[@]}"; do
-            IFS='|' read -r name _ _ _ lane _ tree _ <<< "$row"
-            if [ "$RUNS" != all ] && [[ ",$RUNS," != *",$name,"* ]]; then continue; fi
-            if [ "$TREES" != all ] && [[ ",$TREES," != *",$tree,"* ]]; then continue; fi
+          while IFS= read -r row; do
+            if [ -z "$row" ]; then continue; fi
+            IFS='|' read -r _ _ _ _ lane _ tree _ _ <<< "$row"
             selected+=("$row")
             if [[ "$treesNeeded" != *",$tree,"* ]]; then treesNeeded+="$tree,"; fi
             if [ "$lane" = t2 ]; then wasmtimeThreadsRunner=true; fi
-          done
+          done <<< "$runs"
           if [ "${#selected[@]}" -eq 0 ]; then
             echo "::error::no run is named in '$RUNS' of the trees '$TREES'"
             exit 1
@@ -203,7 +192,7 @@ jobs:
         if: contains(steps.plan.outputs.trees, ',clang-fuzz-asan,')
         run: ctest --test-dir out/clang-fuzz-asan -L '^fuzz$' --output-on-failure --no-tests=error
       - name: Seed
-        # Each target's generated seeds within its -max_len (the table above), and the spec suite's binaries for
+        # Each target's generated seeds within its -max_len (its row's), and the spec suite's binaries for
         # the load target, each under its digest. The seed writer is the clang-fuzz-asan tree's, whose runs alone
         # take generated seeds; the Fuzz step makes every other run's empty seed directory.
         if: contains(steps.plan.outputs.trees, ',clang-fuzz-asan,')
@@ -280,7 +269,7 @@ jobs:
           fi
           processes=()
           for row in "${table[@]}"; do
-            IFS='|' read -r name target inputs maxLength lane asan tree flags <<< "$row"
+            IFS='|' read -r name target inputs maxLength lane asan tree flags seeds <<< "$row"
             if [ ! -x "out/$tree/tests/fuzz/$target" ]; then
               echo "::error::$name: no $target was built"
               exit 1
@@ -308,16 +297,15 @@ jobs:
             running=$(( running - 1 ))
           }
           for entry in "${processes[@]}"; do
-            IFS='|' read -r process name target inputs maxLength lane asan tree flags <<< "$entry"
+            IFS='|' read -r process name target inputs maxLength lane asan tree flags seeds <<< "$entry"
             while (( running == cores )); do reap; done
-            extra=()
-            if [ "$inputs" = text ]; then extra=(tests/differential/edges); fi
-            read -r -a ownFlags <<< "$flags"
+            read -r -a seedDirectories <<< "$seeds"
+            read -r -a rowFlags <<< "$flags"
             ASAN_OPTIONS="$asan" ISOLINE_FUZZ_LANE="$lane" ISOLINE_FUZZ_LAST_INPUT="out/fuzz/$process-last-input" \
               "out/$tree/tests/fuzz/$target" \
-              -max_total_time="$SECONDS_PER_PROCESS" -rss_limit_mb="$RSS_MB" -malloc_limit_mb=2048 -timeout=10 -max_len="$maxLength" \
-              -print_final_stats=1 -reload=60 "${ownFlags[@]}" -artifact_prefix="out/fuzz/$name-" "out/fuzz/$name" \
-              "tests/fuzz/regressions/$inputs" "out/fuzz/seeds/$inputs" "${extra[@]}" \
+              -max_total_time="$SECONDS_PER_PROCESS" -rss_limit_mb="$RSS_MB" -malloc_limit_mb=2048 -max_len="$maxLength" \
+              -print_final_stats=1 -reload=60 "${rowFlags[@]}" -artifact_prefix="out/fuzz/$name-" "out/fuzz/$name" \
+              "tests/fuzz/regressions/$inputs" "out/fuzz/seeds/$inputs" "${seedDirectories[@]}" \
               > "out/fuzz/$process.log" 2>&1 &
             nameOf[$!]="$process"
             running=$(( running + 1 ))

@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The object loader's fuzz target (docs/fuzzing.md, "The object loader's target"): what it does with one input
-# (ObjectFuzzTargets.hpp), as a library the executable, the seed writer and the unit tests share. Its mains are
-# the component targets': a target there is a name and a function (ComponentFuzzTargets.hpp).
+# (ObjectFuzzTargets.hpp), as a library the executable, the seed writer and the unit tests share. The executable is
+# a row of the fuzz-target table (targets.txt, FuzzTargets.cmake); its mains are the component targets': a target
+# there is a name and a function (ComponentFuzzTargets.hpp).
 add_library(isoline_object_fuzz STATIC ObjectFuzzTargets.cpp)
 target_include_directories(isoline_object_fuzz PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(isoline_object_fuzz PUBLIC isoline_fuzz isoline_cache_testing)
@@ -21,9 +22,8 @@ target_link_libraries(isoline_fuzz_test PRIVATE isoline_object_fuzz)
 # preset's tests would share: make-object-corpus.py empties its corpus directory first.
 set(isolineObjectCorpus "${CMAKE_BINARY_DIR}/fuzz/object-corpus")
 if(ISOLINE_FUZZING)
-    add_executable(isoline_object_fuzzer ObjectFuzzer.cpp ObjectFuzzerMutator.cpp ComponentLibFuzzerMain.cpp)
-    target_compile_options(isoline_object_fuzzer PRIVATE -fsanitize=fuzzer)
-    target_link_options(isoline_object_fuzzer PRIVATE -fsanitize=fuzzer)
+    # libFuzzer's custom mutator, which only a libFuzzer build has the hooks for.
+    target_sources(isoline_object_fuzzer PRIVATE ObjectFuzzerMutator.cpp)
     # What make-object-corpus.py runs: the seed writer, and the spec runner whose objects it adds.
     add_dependencies(isoline_object_fuzzer isoline-object-seeds)
     if(TARGET isoline_spec_runner)
@@ -51,21 +51,14 @@ if(ISOLINE_FUZZING)
                      "${isolineObjectCorpus}")
     set_tests_properties(object-fuzzer-smoke PROPERTIES FIXTURES_REQUIRED object-fuzzer-inputs LABELS fuzz TIMEOUT 300)
 else()
-    add_executable(isoline_object_fuzzer ObjectFuzzer.cpp ComponentFuzzReplayMain.cpp)
-    target_link_libraries(isoline_object_fuzzer PRIVATE core::platform)
-    # The replay runs over the committed findings (empty until one lands) and over the seed writer's own
-    # objects, so that every host and preset drives modes 0, 1 (where compiled code runs) and 2 over real
-    # inputs, and the test cannot pass by replaying nothing: "0 inputs replayed" fails it.
-    set(isolineObjectReplaySeeds "${CMAKE_CURRENT_BINARY_DIR}/object-seeds")
-    add_test(NAME isoline_object_fuzzer.seeds COMMAND isoline-object-seeds "${isolineObjectReplaySeeds}")
+    # The replay (FuzzTargets.cmake's isoline_object_fuzzer.replay) runs over the committed findings (empty until
+    # one lands) and over the seed writer's own objects (its row's seeds, build:object-seeds), so that every host
+    # and preset drives modes 0, 1 (where compiled code runs) and 2 over real inputs, and the test cannot pass by
+    # replaying nothing: "0 inputs replayed" fails it.
+    add_test(NAME isoline_object_fuzzer.seeds COMMAND isoline-object-seeds "${CMAKE_CURRENT_BINARY_DIR}/object-seeds")
     set_tests_properties(isoline_object_fuzzer.seeds PROPERTIES FIXTURES_SETUP isoline-object-replay-seeds
                          LABELS unit TIMEOUT 120)
-    add_test(NAME isoline_object_fuzzer.replay
-             COMMAND isoline_object_fuzzer "${CMAKE_CURRENT_SOURCE_DIR}/regressions/object"
-                     "${isolineObjectReplaySeeds}")
     set_tests_properties(isoline_object_fuzzer.replay PROPERTIES
-                         LABELS unit TIMEOUT 600 FIXTURES_REQUIRED isoline-object-replay-seeds
+                         FIXTURES_REQUIRED isoline-object-replay-seeds
                          FAIL_REGULAR_EXPRESSION "[^0-9]0 inputs replayed")
 endif()
-target_link_libraries(isoline_object_fuzzer PRIVATE isoline_object_fuzz)
-isoline_apply_target_policy(isoline_object_fuzzer TEST)
