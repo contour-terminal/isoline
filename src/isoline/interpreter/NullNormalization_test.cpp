@@ -84,7 +84,7 @@ enum class TypeIndex : uint8_t
     Nullary,          ///< [] -> []: the concrete type of NullableType0.
     ReturnsFuncRef,   ///< [] -> [funcref]
     ReturnsExternRef, ///< [] -> [externref]
-    ReturnsExnRef,    ///< [] -> [exnref]; [] -> [funcref] when nullModule() throws no exception.
+    ReturnsExnRef,    ///< [] -> [exnref]
     ReturnsType0,     ///< [] -> [(ref null $0)]
     Type0ToType0,     ///< [(ref null $0)] -> [(ref null $0)]: a block's type, and the identity's.
     TakesType0,       ///< [(ref null $0)] -> []: the tag's.
@@ -100,16 +100,6 @@ inline constexpr auto HostNull = Ref { .kind = RefKind::Null,
                                        .heap = { .kind = AbstractHeapType::Concrete, .typeIndex = 3 },
                                        .address = 0 };
 
-/// Whether nullModule() throws: the exception rows' functions and the tag, or each function a plain null in
-/// their place, at the same index, for an engine that does not run exception handling yet (the compiled
-/// engine before P5b-b).
-enum class ExceptionFunctions : uint8_t
-{
-    Replaced, ///< No tag and no exnref: the exception rows' functions return ref.null func, ThrowsUncaught
-              ///< returns.
-    Thrown,   ///< Tag 0, thrown and caught, and thrown uncaught; exnref nulls.
-};
-
 /// One way a null is made or carried, and the bottom it must come back as.
 struct NullRow
 {
@@ -117,9 +107,6 @@ struct NullRow
     uint32_t function;       ///< The function that returns it.
     std::vector<Value> args; ///< The function's arguments.
     AbstractHeapType bottom; ///< The heap it must come back with: its hierarchy's bottom.
-    /// What the row needs of nullModule(): Thrown for an exception row, which a module of replaced exception
-    /// functions does not hold.
-    ExceptionFunctions needs = ExceptionFunctions::Replaced;
 };
 
 /// The function indices of the module nullModule() builds: the imported host function is 0.
@@ -184,16 +171,13 @@ enum class FunctionIndex : uint8_t
 /// ref.null $0 items. Global 0 is a
 /// mutable (ref null $0), global 1 an immutable externref, both null. Tag 0 takes a (ref null $0). The host
 /// import returns HostNull. Element segment 1 declares the identity, which ref.func names.
-/// @param exceptions Whether the exception rows throw, or return a null in their place (and the tag is left
-///                   out).
-[[nodiscard]] ModuleBuilder nullModule(ExceptionFunctions exceptions = ExceptionFunctions::Thrown)
+[[nodiscard]] ModuleBuilder nullModule()
 {
-    auto const throws = exceptions == ExceptionFunctions::Thrown;
     auto module = ModuleBuilder {};
     module.type(FuncType {});
     module.type(FuncType { .params = {}, .results = { binary::FuncRef } });
     module.type(FuncType { .params = {}, .results = { binary::ExternRef } });
-    module.type(FuncType { .params = {}, .results = { throws ? binary::ExnRef : binary::FuncRef } });
+    module.type(FuncType { .params = {}, .results = { binary::ExnRef } });
     module.type(FuncType { .params = {}, .results = { NullableType0 } });
     module.type(FuncType { .params = { NullableType0 }, .results = { NullableType0 } });
     module.type(FuncType { .params = { NullableType0 }, .results = {} });
@@ -216,17 +200,14 @@ enum class FunctionIndex : uint8_t
     module.global(GlobalType { .type = binary::ExternRef, .mutability = Mutability::Const }, { 0xD0, 0x6F });
     // A declarative segment of the identity, for ref.func.
     module.element({ 0x03, 0x00, 0x01, indexOf(FunctionIndex::Identity) });
-    if (throws)
-        module.tag(indexOf(TypeIndex::TakesType0));
+    module.tag(indexOf(TypeIndex::TakesType0));
     auto const type0 = encodeValueType(NullableType0);
 
     module.function(indexOf(TypeIndex::ReturnsType0), {}, refNullType0());
     module.function(indexOf(TypeIndex::ReturnsFuncRef), {}, { 0xD0, 0x70 });
     module.function(indexOf(TypeIndex::ReturnsExternRef), {}, { 0xD0, 0x6F });
-    module.function(
-        indexOf(TypeIndex::ReturnsExnRef), {}, { 0xD0, static_cast<uint8_t>(throws ? 0x69 : 0x70) });
-    module.function(
-        indexOf(TypeIndex::ReturnsExnRef), {}, { 0xD0, static_cast<uint8_t>(throws ? 0x74 : 0x70) });
+    module.function(indexOf(TypeIndex::ReturnsExnRef), {}, { 0xD0, 0x69 });
+    module.function(indexOf(TypeIndex::ReturnsExnRef), {}, { 0xD0, 0x74 });
     module.function(indexOf(TypeIndex::ReturnsType0), { NullableType0 }, localGet(0));
     module.function(indexOf(TypeIndex::ReturnsExternRef), { binary::ExternRef }, localGet(0));
     module.function(indexOf(TypeIndex::ReturnsType0), {}, code({ i32Const(1), { 0x25, 0x00 } }));
@@ -246,12 +227,11 @@ enum class FunctionIndex : uint8_t
     // block (result (ref null $0)) { try_table catch 0 0 { throw 0 of ref.null $0 } unreachable }
     module.function(indexOf(TypeIndex::ReturnsType0),
                     {},
-                    throws ? code({ { 0x02 },
-                                    type0,
-                                    { 0x1F, 0x40, 0x01, 0x00, 0x00, 0x00 },
-                                    refNullType0(),
-                                    { 0x08, 0x00, 0x0B, 0x00, 0x0B } })
-                           : refNullType0());
+                    code({ { 0x02 },
+                           type0,
+                           { 0x1F, 0x40, 0x01, 0x00, 0x00, 0x00 },
+                           refNullType0(),
+                           { 0x08, 0x00, 0x0B, 0x00, 0x0B } }));
     module.function(indexOf(TypeIndex::ReturnsType0),
                     {},
                     code({ refNullType0(), { 0x02, indexOf(TypeIndex::Type0ToType0), 0x0B } }));
@@ -271,8 +251,7 @@ enum class FunctionIndex : uint8_t
     module.function(
         indexOf(TypeIndex::ReturnsType0), {}, code({ refNullType0(), { 0x24, 0x00, 0x23, 0x00 } }));
     module.function(indexOf(TypeIndex::FuncRefToFuncRef), {}, localGet(0));
-    module.function(
-        indexOf(TypeIndex::Nullary), {}, throws ? code({ refNullType0(), { 0x08, 0x00 } }) : Bytes {});
+    module.function(indexOf(TypeIndex::Nullary), {}, code({ refNullType0(), { 0x08, 0x00 } }));
     // table.init of table 0's both slots from segment 0, then table.get of slot 1.
     module.function(indexOf(TypeIndex::ReturnsType0),
                     {},
@@ -365,13 +344,11 @@ inline constexpr auto FuncNull =
         { .name = "ref.null exn",
           .function = indexOf(FunctionIndex::RefNullExn),
           .args = {},
-          .bottom = AbstractHeapType::NoExn,
-          .needs = ExceptionFunctions::Thrown },
+          .bottom = AbstractHeapType::NoExn },
         { .name = "ref.null noexn",
           .function = indexOf(FunctionIndex::RefNullNoExn),
           .args = {},
-          .bottom = AbstractHeapType::NoExn,
-          .needs = ExceptionFunctions::Thrown },
+          .bottom = AbstractHeapType::NoExn },
         { .name = "a defaulted (ref null $t) local",
           .function = indexOf(FunctionIndex::DefaultedConcreteLocal),
           .args = {},
@@ -411,8 +388,7 @@ inline constexpr auto FuncNull =
         { .name = "an exception payload",
           .function = indexOf(FunctionIndex::ExceptionPayload),
           .args = {},
-          .bottom = AbstractHeapType::NoFunc,
-          .needs = ExceptionFunctions::Thrown },
+          .bottom = AbstractHeapType::NoFunc },
         { .name = "through a block parameter",
           .function = indexOf(FunctionIndex::BlockParameter),
           .args = {},
@@ -513,11 +489,11 @@ TEST_CASE("NullNormalization.everyEngineStoresTheBottom")
     SECTION("the compiled engine")
     {
         // The compiled engine in both modes, compiling for every feature planned for it (all() but what is
-        // not planned), tail calls and typed function references included: the same rows, but those of
-        // exception handling, which it does not compile before P5b-b (their functions return a plain null).
+        // not planned), tail calls, typed function references and exception handling included: the same
+        // rows, and an uncaught exception's payload.
         if (!hostRunsCompiledCode())
             SKIP("this host runs no compiled code");
-        auto const bytes = nullModule(ExceptionFunctions::Replaced).build();
+        auto const bytes = nullModule().build();
         auto const module = isoline::validate::ValidatedModule::load(
             bytes, isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
         REQUIRE(module.has_value());
@@ -534,8 +510,6 @@ TEST_CASE("NullNormalization.everyEngineStoresTheBottom")
             auto const& instance = store.moduleInstance(0);
             for (auto const& row: nullRows())
             {
-                if (row.needs == ExceptionFunctions::Thrown)
-                    continue;
                 CAPTURE(row.name);
                 auto const results = (*compiled)->invoke(instance.functions.at(row.function), row.args);
                 REQUIRE(results.has_value());
@@ -543,6 +517,13 @@ TEST_CASE("NullNormalization.everyEngineStoresTheBottom")
                 CHECK(isBottomNull(results->front(), row.bottom));
             }
             checkStoredNulls(store, instance);
+            auto const uncaught =
+                (*compiled)->invoke(instance.functions.at(indexOf(FunctionIndex::ThrowsUncaught)), {});
+            REQUIRE_FALSE(uncaught.has_value());
+            REQUIRE(std::holds_alternative<Thrown>(uncaught.error()));
+            auto const& payload = store.exception(std::get<Thrown>(uncaught.error()).exception).payload;
+            REQUIRE(payload.size() == 1);
+            CHECK(isBottomNull(payload.front(), AbstractHeapType::NoFunc));
         }
     }
 }

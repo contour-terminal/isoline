@@ -11,11 +11,13 @@
 #include <memory_resource>
 #include <ranges>
 #include <set>
+#include <string>
 #include <string_view>
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/StackMapBuilder.hpp>
@@ -418,8 +420,8 @@ TEST_CASE("StackMaps.noTablesWithoutExceptionHandling")
             REQUIRE(compiled.has_value());
             return std::move(*compiled);
         };
-        auto const without = compile(isoline::compiler::compiledFeatures());
-        REQUIRE_FALSE(isoline::compiler::compiledFeatures().has(isoline::Feature::ExceptionHandling));
+        auto const without =
+            compile(isoline::compiler::compiledFeatures().without(isoline::Feature::ExceptionHandling));
         CHECK(without.exceptionSites.empty());
         CHECK(without.handlers.empty());
         CHECK(without.catches.empty());
@@ -468,6 +470,51 @@ TEST_CASE("StackMaps.noTablesWithoutExceptionHandling")
         }
         if (!lowers)
             CHECK(stripped == without);
+    }
+}
+
+TEST_CASE("StackMaps.deadCallResultIsStoredToItsRootCell")
+{
+    // A call's exnref result that nothing reads is still a root of every later safepoint (the reference's
+    // root set holds dead operands too), so it takes a root cell. Its live range ends at its definition, and
+    // the copy out of the call's fixed result register trims it away: its store into the cell runs from that
+    // register, in the copy's gap. The ModuleGenerator found the shape once exception handling was offered
+    // (P5b Task 17), refused as ill-formed after register allocation; on both targets.
+    constexpr auto Wat = R"((module
+  (type $r (func (result i32 exnref)))
+  (table 1 funcref)
+  (func (param i32)
+    (call_indirect (type $r) (i32.const 0))
+    (if (result i64) (local.get 0)
+      (then (throw_ref (ref.null exn)))
+      (else (i64.const 24)))
+    (return))
+))";
+    auto const module = isoline::execution::testing::moduleOf(Wat);
+    for (auto const architecture:
+         { isoline::compiler::machine::Architecture::X64, isoline::compiler::machine::Architecture::Arm64 })
+    {
+        if (isoline::compiler::refusesModules(isoline::Feature::ExceptionHandling, architecture))
+            continue;
+        INFO(static_cast<int>(architecture));
+        for (auto const mode:
+             { isoline::runtime::ExecutionMode::Production, isoline::runtime::ExecutionMode::Deterministic })
+        {
+            auto const config = isoline::execution::testing::configFor(architecture, mode, {});
+            REQUIRE(config.features.has(isoline::Feature::ExceptionHandling));
+            auto const target = isoline::compiler::machine::createTarget(config.target);
+            REQUIRE(target.has_value());
+            auto arena =
+                isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
+            auto const cancellation = isoline::compiler::CompileCancellation {};
+            auto const compiled =
+                isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module);
+            INFO((compiled ? std::string { "compiled" } : isoline::compiler::describe(compiled.error())));
+            REQUIRE(compiled.has_value());
+            // The throw's map holds the dead result, one slot.
+            CHECK(std::ranges::any_of(compiled->stackMaps,
+                                      [](StackMapEntry const& map) { return map.slotCount == 1; }));
+        }
     }
 }
 

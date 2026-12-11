@@ -1491,15 +1491,13 @@ trampoline's trap exit with `Thrown` pending, and the call ends as `UncaughtExce
 interpreters. A host function that called the guest through `invoke()` gets it back as `Thrown`, and may return it
 to throw it on into its own caller. The unwinder never unwinds C++ frames: a host function's frame always returns.
 
-**Compiled engines: staged until P5b's gate.** Exception handling compiles on x86-64 and arm64, but its row of the
-compiler's feature table is `Staged` until P5b's gate (Task 17) flips it to `Compiled`. Until then
-`compiledFeatures()` leaves it out: an `ExecutionEngine::Compiled` engine may not be configured with it (checked),
-`chooseEngine()` and `identityOf()` narrow a request for it away, and a module that uses it is refused as one that
-uses a proposal the engine does not enable (*Errors*); the interpreters run it. Three compile limits bound what the
-compiler builds for it, each part of the engine's identity: `CompileLimits::maxExceptionEdges` (4'000'000 per
-function, `TooManyExceptionEdges`), `maxRootCells` (100'000 per function, `TooManyRootCells`) and
-`maxStackMapSlots` (16'000'000 per function, `TooManyStackMapSlots`), each refused `CompileRefused` with that
-`CompileErrorCode`. How the compiler does it is [compiler.md](compiler.md#exception-handling-p5b-b).
+**Compiled engines.** Exception handling compiles on x86-64 and arm64, and its row of the compiler's feature table
+is `Compiled` since P5b-b's gate (Task 17): `compiledFeatures()` includes it, so an `ExecutionEngine::Compiled`
+engine may be configured with it, and `chooseEngine()` and `identityOf()` keep a request for it. Three compile
+limits bound what the compiler builds for it, each part of the engine's identity:
+`CompileLimits::maxExceptionEdges` (4'000'000 per function, `TooManyExceptionEdges`), `maxRootCells` (100'000 per
+function, `TooManyRootCells`) and `maxStackMapSlots` (16'000'000 per function, `TooManyStackMapSlots`), each
+refused `CompileRefused` with that `CompileErrorCode`. How the compiler does it is [compiler.md](compiler.md#exception-handling-p5b-b).
 
 **Precompiled objects.** An object compiled with exception handling carries its exception records: every call site
 an exception may unwind through, the `try_table`s and their clauses, the landing pads and the stack maps, and each

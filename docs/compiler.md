@@ -400,7 +400,7 @@ ends the compile, and the load is refused `CompileRefused` with `CompileErrorCod
 ## P5b
 
 No row of `CompilerFeatureTable` is `Deferred` any more: SIMD and relaxed SIMD are `Intermediate` (P5b Task 18), and
-exception handling (with the exception roots above) is `Staged`, both as below.
+exception handling (with the exception roots above) is `Compiled` since the P5b-b gate (Task 17), as below.
 Typed function references are `Staged`: compiled on both targets, but left out of `compiledFeatures()` until
 their row flips with tail calls' (Decision D2), as `return_call_ref` needs both.
 
@@ -414,8 +414,8 @@ the first stages its row for its own target, with `tests/spec/compiled-skips.txt
 for the spec commands still skipped there, and the second completes the column.
 
 Tail calls are `Staged` on both targets (P5b Tasks 5, 6 and 7): their modules compile for x86-64 and arm64, and
-`compiledFeatures()` leaves them out until the gate task, Task 9, flips the row. Exception handling is `Staged` on
-both targets (P5b Tasks 14 and 15), and the gate task, Task 17, flips its row; how it compiles is
+`compiledFeatures()` leaves them out until the gate task, Task 9, flips the row. Exception handling compiles on
+both targets (P5b Tasks 14 and 15), and the gate task, Task 17, flipped its row to `Compiled`; how it compiles is
 [*Exception handling (P5b-b)*](#exception-handling-p5b-b) below. Every call instruction is a row of
 `translation::CallFormTable`: a tail call makes its call's checks, then `leave_frame` and its terminator,
 `return_call`, `return_call_indirect` or `return_call_reference` (Decision D7), and the verifier refuses a tail call

@@ -1937,8 +1937,6 @@ namespace
                     continue;
                 if (auto polled = _poll.step(1); !polled)
                     return polled;
-                if (_facts.ranges.of(reg).empty())
-                    return refused();
                 // A definition at an instruction p (its one write; an early one's range starts at the gap
                 // before it), or a block's parameter at the block's entry: the store runs in the gap after.
                 // Found by the definition itself, never by the first live range, which the layout may put
@@ -1947,6 +1945,11 @@ namespace
                 auto const write =
                     std::ranges::find(uses, UseKind::Write, [](UseSite const& use) { return use.kind; });
                 auto const fixedOut = std::ranges::equal_range(_facts.copiesOut, reg, {}, &FixedCopy::reg);
+                // A root no instruction reads has no live range but its definition's; a fixed definition's
+                // (a call's result, dead but for the safepoints that list it) has none at all once its copy
+                // out trims it: it is stored from its fixed register, in the gap of that copy.
+                if (_facts.ranges.of(reg).empty() && fixedOut.empty())
+                    return refused();
                 auto start = uint32_t { 0 };
                 if (write != uses.end())
                     start = write->position;
