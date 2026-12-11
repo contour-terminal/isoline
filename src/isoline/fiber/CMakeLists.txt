@@ -85,6 +85,9 @@ if("fiber/FiberWindows.cpp" IN_LIST isolineCompiledFiberSources)
     set_property(SOURCE FiberWindows.cpp TARGET_DIRECTORY isoline_core
         APPEND PROPERTY COMPILE_DEFINITIONS NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
+# The switch sites outside this directory, the scheduler's and the store's (scripts/check-thread-local.py's
+# SWITCH_SITES), take the same definition.
+set(ISOLINE_FIBER_SWITCH_SITE_DEFINITION "ISOLINE_FIBER_SWITCH_SITE=${isolineFiberSwitchSite}" PARENT_SCOPE)
 
 # The files the choices above take on another platform are the engine's there, and hashed into the build identity
 # there (cmake/IsolineBuildIdentity.cmake).

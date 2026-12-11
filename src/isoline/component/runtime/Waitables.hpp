@@ -6,19 +6,25 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
+#include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
+#include <isoline/api/Types.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/HandleTable.hpp>
+#include <isoline/component/runtime/Threads.hpp>
 
 namespace isoline::component::runtime
 {
 
 using canonical::Trap;
 
+class InstanceTables;
 class Waitable;
 class WaitableSet;
 class WaitableStore;
@@ -158,7 +164,9 @@ class Waitable
     /// rejoining its own set moves it to the end too.
     /// @param set The set to join, or null to leave the one it is in. Precondition (checked): no thread
     ///        waits on it synchronously.
-    void join(WaitableSet* set) noexcept;
+    /// @throws std::bad_alloc When its first join cannot allocate its pending-index node, which it keeps for
+    ///         its life; it is in no set then.
+    void join(WaitableSet* set);
 
     /// The set it is in (definitions.py's wset).
     /// @return It, or null.
@@ -175,13 +183,21 @@ class Waitable
     /// @throws std::bad_alloc When the trap's message cannot be stored.
     [[nodiscard]] std::expected<SyncWaitScope, Trap> beginSyncWait();
 
+    /// definitions.py's wait_for_pending_event, then get_pending_event: @p current waits synchronously
+    /// until an event is pending, and takes it. It always suspends, even when one is pending already (D9).
+    /// @param current The thread that runs now (checked).
+    /// @return The event; WaitableSyncAndAsync while the waitable is in a set, without suspending; or Unwound
+    ///         when its store unwinds the thread. No sync waiter is left either way.
+    /// @throws std::bad_alloc When a trap's message cannot be stored.
+    [[nodiscard]] std::expected<Event, Trap> waitForPendingEvent(Thread& current);
+
     /// Waitable.drop: leaves its set. Precondition (checked): no thread waits on it synchronously.
     void drop() noexcept;
 
   protected:
-    /// A waitable in no set, with no pending event.
-    /// @throws std::bad_alloc When its pending-index node cannot be allocated.
-    Waitable();
+    /// A waitable in no set, with no pending event. It allocates nothing: a synchronous call's Subtask, which
+    /// never joins a set, lives on the caller's stack for free.
+    Waitable() noexcept;
 
   private:
     friend class SyncWaitScope;
@@ -196,7 +212,8 @@ class Waitable
     Waitable* _previous = nullptr; ///< The member that joined its set before it.
     Waitable* _next = nullptr;     ///< The member that joined its set after it.
     uint64_t _serial = 0;          ///< Its join serial in its set.
-    /// Its pending-index node, held here while it is in no set's index, so that entering one never allocates.
+    /// Its pending-index node, made on its first join and held here while it is in no set's index, so that
+    /// entering one again never allocates.
     PendingIndex::node_type _node {};
     SyncWaiter _syncWaiter = SyncWaiter::None;
     std::size_t _storeSlot = 0; ///< Its place in its WaitableStore.
@@ -234,6 +251,29 @@ class WaitableSet
     /// @return The wait, for as long as it lives.
     [[nodiscard]] SetWaitScope beginWaiting() noexcept;
 
+    /// definitions.py's WaitableSet.wait (`waitable-set.wait`): @p current waits, counted as a waiter, until
+    /// a member has an event pending, and takes the first in join order. It always suspends (D9). A built-in,
+    /// it blocks not cancellable: a cancellation of its task neither ends the wait nor is delivered by it
+    /// (Wasmtime's waitable-set.wait filters Cancelled out too); only a callback's WAIT is cancellable.
+    /// @param current The thread that runs now (checked).
+    /// @return The event; or Unwound when its store unwinds the thread, no longer counted.
+    /// @throws std::bad_alloc When a trap's message cannot be stored.
+    [[nodiscard]] std::expected<Event, Trap> wait(Thread& current);
+
+    /// definitions.py's wait_from_callback: a callback's WAIT. @p current waits, counted as a waiter, until
+    /// @p instance's exclusive lock is free and a member has an event pending or its task a cancellation; a
+    /// pending cancellation is delivered first. It blocks cancellable (definitions.py's callback loop sets
+    /// `thread.cancellable` around its WAIT), so a cancellation may wake it. It always suspends (D9), unless
+    /// a cancellation is pending already, which it delivers at once (the callback loop delivers one before it
+    /// waits, so its WAIT never finds one).
+    /// @param current The thread that runs now (checked), its task's implicit thread.
+    /// @param instance The state of its task's instance, whose exclusive lock it waits for.
+    /// @return TASK_CANCELLED (0, 0) when it delivered its task's cancellation, else the first pending event
+    ///         in join order; or Unwound when its store unwinds the thread, no longer counted.
+    /// @throws std::bad_alloc When a trap's message cannot be stored.
+    [[nodiscard]] std::expected<Event, Trap> waitFromCallback(Thread& current,
+                                                              ComponentInstanceState const& instance);
+
     /// waitable-set.drop's check: a set with waiters is not dropped.
     /// @return Nothing; or DropSetWithWaiters while a thread waits on it.
     /// @throws std::bad_alloc When the trap's message cannot be stored.
@@ -265,6 +305,112 @@ class WaitableSet
     uint32_t _waiting = 0;
     std::size_t _storeSlot = 0; ///< Its place in its WaitableStore.
     PendingIndex _pending;
+};
+
+/// A call a component instance makes out of itself (definitions.py's Subtask): the borrows it lifts lend the
+/// caller's handles until its resolution is delivered. A synchronous call's lives on the caller's stack and
+/// allocates nothing unless it lends; an asynchronous call's is a WaitableStore's, and its handle the
+/// caller's.
+class Subtask final: public Waitable
+{
+  public:
+    /// Where the call is, as `subtask` events report it (the values are the ABI's).
+    enum class State : uint8_t
+    {
+        Starting = 0,                ///< Lifting its arguments.
+        Started = 1,                 ///< In the callee.
+        Returned = 2,                ///< Returned.
+        CancelledBeforeStarted = 3,  ///< Cancelled before the callee started.
+        CancelledBeforeReturned = 4, ///< Cancelled before the callee returned.
+    };
+
+    /// A subtask that is starting, lending nothing.
+    Subtask() noexcept = default;
+
+    Subtask(Subtask const&) = delete;
+    Subtask& operator=(Subtask const&) = delete;
+    Subtask(Subtask&&) = delete;
+    Subtask& operator=(Subtask&&) = delete;
+    ~Subtask() override = default;
+
+    /// @return Where the call is.
+    [[nodiscard]] State state() const noexcept { return _state; }
+
+    /// Marks the callee started. Precondition (checked): it is starting.
+    void markStarted() noexcept;
+
+    /// @return Whether it returned or was cancelled.
+    [[nodiscard]] bool resolved() const noexcept { return _state >= State::Returned; }
+
+    /// @return Whether deliverResolve() ran.
+    [[nodiscard]] bool resolveDelivered() const noexcept { return _delivery == Delivery::Delivered; }
+
+    /// The handle that cancels the callee's call (definitions.py's on_cancel), once the call made one.
+    /// @return It; nullopt before bindCancel().
+    [[nodiscard]] std::optional<CancelHandle> onCancel() const noexcept { return _onCancel; }
+
+    /// Keeps the handle that cancels the callee's call, once (checked).
+    /// @param handle The callee's.
+    void bindCancel(CancelHandle handle) noexcept;
+
+    /// @return Whether `subtask.cancel` asked to cancel it (definitions.py's cancellation_requested).
+    [[nodiscard]] bool cancellationRequested() const noexcept
+    {
+        return _cancellation == Cancellation::Requested;
+    }
+
+    /// Records that `subtask.cancel` asked to cancel it.
+    void markCancellationRequested() noexcept { _cancellation = Cancellation::Requested; }
+
+    /// definitions.py's add_lender: lends the handle at @p lender to the call, charging the store's handle
+    /// budget (one lend each, so no handle's lendCount overflows).
+    /// @param instances The store's instances.
+    /// @param lender A resource handle's place (checked: it holds one).
+    /// @return Nothing; or Handles when the budget is at its limit, nothing lent.
+    /// @throws std::bad_alloc When the lender cannot be stored; nothing lent.
+    [[nodiscard]] std::expected<void, Trap> addLender(InstanceTables& instances, Lender lender);
+
+    /// The handles it borrows, in the order lent.
+    /// @return Them.
+    [[nodiscard]] std::span<Lender const> lenders() const noexcept { return _lenders; }
+
+    /// definitions.py's Subtask.resolve: the callee returned or was cancelled.
+    /// @param state Returned or one of the cancelled states (checked), once (checked).
+    /// @param flatResults The flat results an asynchronous caller reads at delivery; none for a synchronous
+    ///        call, which lowers them itself, and nothing is allocated then.
+    /// @throws std::bad_alloc When the results cannot be stored; it is unresolved then.
+    void resolve(State state, std::span<isoline::api::Value const> flatResults);
+
+    /// The flat results resolve() kept.
+    /// @return Them.
+    [[nodiscard]] std::span<isoline::api::Value const> flatResults() const noexcept { return _flatResults; }
+
+    /// definitions.py's deliver_resolve: every lend ends, each handle re-found by its place, and the budget
+    /// released. Idempotent; a call that ends in a trap before it resolved ends its lends too.
+    /// @param instances The store's instances.
+    void deliverResolve(InstanceTables& instances) noexcept;
+
+  private:
+    /// Whether its resolution was delivered.
+    enum class Delivery : uint8_t
+    {
+        Pending,   ///< Not yet.
+        Delivered, ///< deliverResolve() ran.
+    };
+
+    /// Whether `subtask.cancel` asked to cancel it.
+    enum class Cancellation : uint8_t
+    {
+        None,      ///< Not asked.
+        Requested, ///< Asked.
+    };
+
+    State _state = State::Starting;
+    Delivery _delivery = Delivery::Pending;
+    Cancellation _cancellation = Cancellation::None;
+    std::optional<CancelHandle> _onCancel {};         ///< The callee's cancel handle, once bound.
+    std::vector<Lender> _lenders {};                  ///< The handles it borrows.
+    std::vector<isoline::api::Value> _flatResults {}; ///< resolve()'s results.
 };
 
 /// The waitables and waitable sets of one ComponentStore: it owns each, from create() to destroy() or its

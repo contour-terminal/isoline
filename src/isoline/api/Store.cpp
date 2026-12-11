@@ -30,7 +30,10 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/fiber/Fiber.hpp>
+#include <isoline/fiber/FiberStack.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -1079,6 +1082,22 @@ std::expected<MemorySize, MemoryAccessError> Instance::memorySize(Memory const& 
     if (!isAlive())
         return std::unexpected { MemoryAccessError::StoreDeleted };
     return _store->memorySize(memory);
+}
+
+ISOLINE_FIBER_SWITCH_SITE fiber::FiberState Store::resumeFiber([[maybe_unused]] ExecutionContextKey key,
+                                                               runtime::ExecutionContext& context,
+                                                               fiber::Fiber& fiber,
+                                                               fiber::ResumeSignal signal)
+{
+    auto const on = runtime::ExecutionContextSwitch { _runtime, context };
+    return fiber.resume(signal);
+}
+
+runtime::ExecutionContext Store::fiberContext([[maybe_unused]] ExecutionContextKey key,
+                                              fiber::FiberStack const& stack,
+                                              std::optional<uint32_t> nestingCap) const noexcept
+{
+    return runtime::ExecutionContext::ofFiberStack(_runtime, stack, nestingCap);
 }
 
 runtime::ForwarderBinding Store::bindForwarder([[maybe_unused]] ForwarderKey key,

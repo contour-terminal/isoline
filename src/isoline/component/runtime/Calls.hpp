@@ -22,6 +22,7 @@
 #include <isoline/component/canonical/LiftLower.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/CallSides.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 
@@ -57,6 +58,10 @@ struct ComponentRuntimeAccess
     /// A key to Store::bindForwarder(), for a plan's forwarded imports (runtime::ComponentStore).
     /// @return The key.
     [[nodiscard]] static ForwarderKey forwarderKey() noexcept { return {}; }
+
+    /// A key to Store::resumeFiber(), for a store's scheduler (runtime::ComponentStore).
+    /// @return The key.
+    [[nodiscard]] static ExecutionContextKey executionContextKey() noexcept { return {}; }
 
     /// The decoded module @p module was loaded from: the code a plan's forwarding is read from (Component).
     /// @param module The module.
@@ -98,10 +103,6 @@ class CallbackRef<R(Args...)>
     void* _object;
     R (*_call)(void*, Args...);
 };
-
-/// The arguments of a component call: lifted for it (owned, destroyed once lowered into the callee), or
-/// lent by the embedder, which keeps them (R16).
-using CallArguments = std::variant<canonical::Values, std::reference_wrapper<canonical::Values const>>;
 
 /// definitions.py's on_start: supplies the arguments, one root per parameter of the callee's type.
 using OnStart = CallbackRef<std::expected<CallArguments, CallError>()>;
@@ -650,8 +651,12 @@ inline DirectCall::DirectCall(ComponentStore& store, DirectPlan const& plan):
     _plan { &plan },
     _scope { store.coreStore().openBoundInvocation(
         isoline::api::ComponentRuntimeAccess::boundInvocationKey()) },
-    _task { plan.needsTask() == NeedsTask::Yes ? std::optional { store.resources().tasks().begin() }
-                                               : std::nullopt },
+    _task { plan.needsTask() == NeedsTask::Yes
+                ? std::optional { store.resources()
+                                      .tasks()
+                                      .begin(plan.function()->side.instance, TaskExclusivity::Exclusive)
+                                      .id() }
+                : std::nullopt },
     _memory {},
     _context { .arena = *plan.function()->side.arena,
                .layouts = plan.function()->side.layouts->all(),

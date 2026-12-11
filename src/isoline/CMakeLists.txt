@@ -658,6 +658,8 @@ add_subdirectory(execution)
 # Fibers (isoline::fiber, P12): after the shared copy kernel's decision, whose target architecture and front end
 # its backend's rows are keyed by too.
 add_subdirectory(fiber)
+set_property(SOURCE api/Store.cpp TARGET_DIRECTORY isoline_core APPEND PROPERTY COMPILE_DEFINITIONS
+             "${ISOLINE_FIBER_SWITCH_SITE_DEFINITION}")
 add_subdirectory(interpreter)
 add_subdirectory(text)
 # The test support of the code that reaches files through core::fs, before the tool whose tests link it.

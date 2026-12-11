@@ -149,7 +149,8 @@ struct HarnessOptions
 {
     isoline::api::ExecutionEngine engine = isoline::api::ExecutionEngine::Reference; ///< The engine.
     isoline::api::StoreLimits storeLimits {};                                        ///< Its store caps.
-    ComponentLimits limits {}; ///< The store's caps; it loads under the defaults.
+    ComponentLimits limits {};        ///< The store's caps; it loads under the defaults.
+    ConcurrencyConfig concurrency {}; ///< When the store's calls run on a fiber, and its tick order.
 };
 
 /// An engine, a component loaded on it, and a component store of that engine.
@@ -174,7 +175,10 @@ class Harness
             FAIL("refused at load");
         }
         component.emplace(std::move(*loaded));
-        store = std::make_unique<ComponentStore>(engine, allocator, options.limits);
+        store = std::make_unique<ComponentStore>(
+            engine,
+            allocator,
+            ComponentStoreConfig { .limits = options.limits, .concurrency = options.concurrency });
     }
 
     /// Instantiates the component with @p imports.

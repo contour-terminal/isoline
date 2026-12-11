@@ -21,6 +21,7 @@
 #include <isoline/component/canonical/Layout.hpp>
 #include <isoline/component/canonical/LiftLower.hpp>
 #include <isoline/component/runtime/Resources.hpp>
+#include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::component::runtime
@@ -56,12 +57,15 @@ namespace
         ComponentStore* _store;
     };
 
-    /// A Task in progress while it lives: started on construction, ended (returned or trapped) on
-    /// destruction, innermost first as synchronous calls nest.
+    /// A synchronous call's Task in progress while it lives: started on construction, ended (returned or
+    /// trapped) on destruction.
     class TaskInProgress
     {
       public:
-        explicit TaskInProgress(TaskStack& tasks): _tasks { &tasks }, _id { tasks.begin() } {}
+        TaskInProgress(TaskTable& tasks, uint32_t instance):
+            _tasks { &tasks }, _id { tasks.begin(instance, TaskExclusivity::Exclusive).id() }
+        {
+        }
         TaskInProgress(TaskInProgress const&) = delete;
         TaskInProgress& operator=(TaskInProgress const&) = delete;
         TaskInProgress(TaskInProgress&&) = delete;
@@ -70,7 +74,7 @@ namespace
         [[nodiscard]] TaskId id() const noexcept { return _id; }
 
       private:
-        TaskStack* _tasks;
+        TaskTable* _tasks;
         TaskId _id;
     };
 
@@ -180,7 +184,7 @@ namespace
         auto const& side = function.side;
         auto const& type = (*side.arena)[function.type];
         auto& resources = store.resources();
-        auto const task = TaskInProgress { resources.tasks() };
+        auto const task = TaskInProgress { resources.tasks(), side.instance };
         auto handles = ResourceOperations { resources, side.instance, *side.bindings, task.id() };
         auto memory =
             memoryOf(store, function.options, store.instanceState(side.instance), MemoryViewing::None);
@@ -651,7 +655,7 @@ std::expected<void, CallError> LoweredFunction::run(std::span<isoline::api::Valu
                      : std::nullopt;
 
     auto start = [&]() -> std::expected<CallArguments, CallError> {
-        lends.subtask.state = Subtask::State::Started;
+        lends.subtask.markStarted();
         auto lifted = liftFrom(*_store, handles, [&] {
             return canonical::liftFlat(context, params, flatParams, canonical::MaxFlatParams);
         });
@@ -677,7 +681,7 @@ std::expected<void, CallError> LoweredFunction::run(std::span<isoline::api::Valu
     // itself.
     if (auto called = callComponentFunction(*_store, _callee, _caller, _type, start, resolve); !called)
         return called;
-    lends.subtask.state = Subtask::State::Returned;
+    lends.subtask.resolve(Subtask::State::Returned, {});
     return {};
 }
 

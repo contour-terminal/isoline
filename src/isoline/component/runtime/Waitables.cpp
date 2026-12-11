@@ -9,11 +9,17 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <span>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/Growth.hpp>
+#include <isoline/component/runtime/Resources.hpp>
+#include <isoline/component/runtime/Threads.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::component::runtime
@@ -32,15 +38,6 @@ namespace
         auto scratch = PendingIndex { PendingOrder {} };
         scratch.emplace(uint64_t { 0 }, waitable);
         return scratch.extract(scratch.begin());
-    }
-
-    /// Makes room for one more element of @p slots, growing it geometrically (reserve() alone would grow it
-    /// by one each time, quadratic in all).
-    template <typename T>
-    void reserveOneMore(std::vector<T>& slots)
-    {
-        if (slots.size() == slots.capacity())
-            slots.reserve(std::max(std::size_t { 8 }, 2 * slots.capacity()));
     }
 
 } // namespace
@@ -67,9 +64,7 @@ SetWaitScope::~SetWaitScope()
         --_set->_waiting;
 }
 
-Waitable::Waitable(): _node { makePendingNode(this) }
-{
-}
+Waitable::Waitable() noexcept = default;
 
 Waitable::~Waitable()
 {
@@ -99,13 +94,16 @@ Event Waitable::takePendingEvent()
     return producer();
 }
 
-void Waitable::join(WaitableSet* set) noexcept
+void Waitable::join(WaitableSet* set)
 {
-    ISOLINE_PRECONDITION(_syncWaiter == SyncWaiter::None);
+    Require(_syncWaiter == SyncWaiter::None);
     if (_set != nullptr)
         leave();
     if (set == nullptr)
         return;
+    // Out of a set, the node is the waitable's own, unless it has none yet.
+    if (_node.empty())
+        _node = makePendingNode(this);
     _set = set;
     _serial = set->_nextSerial++;
     _previous = set->_last;
@@ -150,9 +148,21 @@ std::expected<SyncWaitScope, Trap> Waitable::beginSyncWait()
     return SyncWaitScope { *this };
 }
 
+std::expected<Event, Trap> Waitable::waitForPendingEvent(Thread& current)
+{
+    auto scope = beginSyncWait();
+    if (!scope)
+        return std::unexpected { std::move(scope.error()) };
+    if (auto waited = current.waitUntil(WaitableHasEvent { .waitable = this }, Cancellable::No); !waited)
+        return std::unexpected { std::move(waited.error()) };
+    return takePendingEvent();
+}
+
 void Waitable::drop() noexcept
 {
-    join(nullptr);
+    ISOLINE_PRECONDITION(_syncWaiter == SyncWaiter::None);
+    if (_set != nullptr)
+        leave();
 }
 
 WaitableSet::WaitableSet() noexcept: _pending { PendingOrder { &_comparisons } }
@@ -181,11 +191,84 @@ SetWaitScope WaitableSet::beginWaiting() noexcept
     return SetWaitScope { *this };
 }
 
+std::expected<Event, Trap> WaitableSet::wait(Thread& current)
+{
+    auto const scope = beginWaiting();
+    if (auto waited = current.waitUntil(SetHasEvent { .set = this }, Cancellable::No); !waited)
+        return std::unexpected { std::move(waited.error()) };
+    return takePendingEvent();
+}
+
+std::expected<Event, Trap> WaitableSet::waitFromCallback(Thread& current,
+                                                         ComponentInstanceState const& instance)
+{
+    auto& task = current.task();
+    auto const scope = beginWaiting();
+    // The one cancellable wait (with the callback loop's YIELD, Task 5's): a cancellation may wake it, and
+    // its resume delivers a pending one before the members' events.
+    auto waited = current.waitUntil(CallbackWait { .instance = &instance, .task = &task, .set = this },
+                                    Cancellable::Yes);
+    if (!waited)
+        return std::unexpected { std::move(waited.error()) };
+    if (*waited == WaitOutcome::Cancelled)
+        return Event { .code = EventCode::TaskCancelled, .p1 = 0, .p2 = 0 };
+    return takePendingEvent();
+}
+
 std::expected<void, Trap> WaitableSet::drop() const
 {
     if (_waiting != 0)
         return std::unexpected { trapOf(TrapCode::DropSetWithWaiters) };
     return {};
+}
+
+void Subtask::markStarted() noexcept
+{
+    ISOLINE_PRECONDITION(_state == State::Starting);
+    _state = State::Started;
+}
+
+void Subtask::bindCancel(CancelHandle handle) noexcept
+{
+    ISOLINE_PRECONDITION(!_onCancel.has_value());
+    _onCancel = handle;
+}
+
+std::expected<void, Trap> Subtask::addLender(InstanceTables& instances, Lender lender)
+{
+    auto handle = instances[lender.componentInstance].handles.get(lender.handleIndex);
+    Require(handle.has_value() && std::holds_alternative<ResourceHandle>(handle->get()));
+    _lenders.push_back(lender);
+    if (auto charged = instances.budget().charge(); !charged)
+    {
+        _lenders.pop_back();
+        return std::unexpected { std::move(charged.error()) };
+    }
+    ++std::get<ResourceHandle>(handle->get()).lendCount;
+    return {};
+}
+
+void Subtask::resolve(State state, std::span<isoline::api::Value const> flatResults)
+{
+    Require(!resolved() && state >= State::Returned);
+    _flatResults.assign(flatResults.begin(), flatResults.end());
+    _state = state;
+}
+
+void Subtask::deliverResolve(InstanceTables& instances) noexcept
+{
+    for (auto const& lender: _lenders)
+    {
+        // A lent handle cannot be removed, so its place still holds it, however its table grew.
+        auto handle = instances[lender.componentInstance].handles.get(lender.handleIndex);
+        ISOLINE_PRECONDITION(handle.has_value());
+        auto& lent = std::get<ResourceHandle>(handle->get());
+        ISOLINE_PRECONDITION(lent.lendCount > 0);
+        --lent.lendCount;
+    }
+    instances.budget().release(static_cast<uint32_t>(_lenders.size()));
+    _lenders.clear();
+    _delivery = Delivery::Delivered;
 }
 
 WaitableStore::~WaitableStore()

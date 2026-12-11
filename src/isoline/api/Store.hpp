@@ -22,6 +22,14 @@
 #include <isoline/api/SharedMemory.hpp>
 #include <isoline/api/Types.hpp>
 
+namespace isoline::fiber
+{
+class Fiber;
+class FiberStack;
+enum class FiberState : uint8_t;
+enum class ResumeSignal : uint8_t;
+} // namespace isoline::fiber
+
 namespace isoline::api
 {
 
@@ -392,6 +400,17 @@ class ForwarderKey
     ForwarderKey() noexcept = default;
 };
 
+/// The key to Store::resumeFiber(), a passkey: only the component runtime's scheduler runs a fiber on its own
+/// execution context in a store (P12 D6), through ComponentRuntimeAccess.
+class ExecutionContextKey
+{
+  private:
+    friend struct ComponentRuntimeAccess;
+    friend struct testing::RuntimeAccess;
+
+    ExecutionContextKey() noexcept = default;
+};
+
 /// An invocation held open as InvocationScope holds one, by its rules, for a caller the store outlives: one
 /// that opens and closes it within one of its own calls, such as a component call. It keeps no alive-token,
 /// so opening and closing it counts no reference. Neither copied nor moved; only a holder of a
@@ -630,6 +649,30 @@ class Store
     [[nodiscard]] runtime::ForwarderBinding bindForwarder(ForwarderKey key,
                                                           Instance const& importer,
                                                           uint32_t function);
+
+    /// Makes @p context the store's current execution context (runtime::ExecutionContextSwitch), resumes
+    /// @p fiber with @p signal, and, once the fiber suspends or finishes, makes current again the context
+    /// that was current before: the store's guest calls on the fiber count on the fiber's stack (P12 D6).
+    /// Preconditions as runtime::ExecutionContextSwitch's and fiber::Fiber::resume()'s.
+    /// @param key The caller's key: the component runtime's.
+    /// @param context The fiber's context; @p fiber's stack.
+    /// @param fiber The fiber.
+    /// @param signal What the fiber's suspend() returns.
+    /// @return Whether it suspended again or finished.
+    [[nodiscard]] fiber::FiberState resumeFiber(ExecutionContextKey key,
+                                                runtime::ExecutionContext& context,
+                                                fiber::Fiber& fiber,
+                                                fiber::ResumeSignal signal);
+
+    /// The execution context of a fiber running on @p stack in this store: the one resumeFiber() makes
+    /// current for it (runtime::ExecutionContext::ofFiberStack()).
+    /// @param key The caller's key: the component runtime's.
+    /// @param stack The fiber's stack; it is not referenced afterwards.
+    /// @param nestingCap The context's nesting cap.
+    /// @return The context, idle; the store outlives it.
+    [[nodiscard]] runtime::ExecutionContext fiberContext(ExecutionContextKey key,
+                                                         fiber::FiberStack const& stack,
+                                                         std::optional<uint32_t> nestingCap) const noexcept;
 
     /// Adds a host function to the store, outside any instantiation: to define it as an import
     /// (Imports::define()), or to hand it to the guest in a table. The same implementation and type,

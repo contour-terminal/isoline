@@ -12,6 +12,7 @@
 #include <isoline/component/binary/Component.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/runtime/Resources.hpp>
+#include <isoline/component/runtime/Threads.hpp>
 
 namespace isoline::component::runtime
 {
@@ -30,6 +31,10 @@ class IBuiltinHost
     /// Where a built-in's trap waits while it crosses the core frames as carrierTrap().
     /// @return The store's carrier.
     [[nodiscard]] virtual canonical::PendingTrap& pendingTrap() noexcept = 0;
+
+    /// The component thread that runs now: what a blocking built-in suspends.
+    /// @return It; null on the host's stack, where nothing may block.
+    [[nodiscard]] virtual Thread* currentThread() const noexcept = 0;
 
     /// Runs a guest resource type's destructor on @p rep, as `resource.drop` does: the destructor lifted
     /// into its implementing instance and lowered into @p callerInstance (definitions.py's

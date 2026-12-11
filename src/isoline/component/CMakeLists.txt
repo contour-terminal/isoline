@@ -29,6 +29,8 @@ target_sources(isoline_component
         runtime/ComponentStore.cpp
         runtime/Calls.cpp
         runtime/Waitables.cpp
+        runtime/Threads.cpp
+        runtime/Scheduler.cpp
         validate/Validator.cpp
         api/Component.cpp
         api/ComponentStore.cpp
@@ -60,6 +62,10 @@ target_sources(isoline_component
             runtime/ComponentStore.hpp
             runtime/Calls.hpp
             runtime/Waitables.hpp
+            runtime/Growth.hpp
+            runtime/CallSides.hpp
+            runtime/Threads.hpp
+            runtime/Scheduler.hpp
             validate/Validator.hpp
             api/Component.hpp
             api/CallError.hpp
@@ -68,6 +74,9 @@ target_sources(isoline_component
             api/Typed.hpp)
 target_compile_features(isoline_component PUBLIC cxx_std_23)
 target_link_libraries(isoline_component PUBLIC isoline::core)
+# The scheduler's switch sites (scripts/check-thread-local.py's SWITCH_SITES): never inlined (D7).
+set_property(SOURCE runtime/Scheduler.cpp runtime/Threads.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+             "${ISOLINE_FIBER_SWITCH_SITE_DEFINITION}")
 isoline_apply_target_policy(isoline_component)
 # After the policy, as isoline_core: its checks are spelled through the contracts seam too.
 isoline_apply_language_features(isoline_component)
@@ -155,4 +164,16 @@ if(ISOLINE_TESTING)
     isoline_add_contract_test(NAME isoline_component_contract_store_destroyed_while_busy SPELLING contract
                               CHECK "[^\n]*isBusy[(][)][^\n]*"
                               COMMAND isoline_component_test "ComponentStore.destroyedWhileBusyIsAContractViolation")
+    # Limits that refuse every thread the store would make refuse the store (checkStoreLimits(), Limits.hpp).
+    isoline_add_contract_test(NAME isoline_component_contract_store_limits_unsatisfiable SPELLING require
+                              CHECK "[^\n]*checkStoreLimits[(]limits[)][^\n]*"
+                              COMMAND isoline_component_test "Contract.ComponentStore.unsatisfiableLimits")
+    # A task outlives its threads: ending it under a live one is a contract violation (TaskTable::end()).
+    isoline_add_contract_test(NAME isoline_component_contract_task_ended_under_its_thread SPELLING contract
+                              CHECK "[^\n]*_threadCount == 0[^\n]*"
+                              COMMAND isoline_component_test "Contract.Threads.endingATaskWithALiveThread")
+    # A thread blocks only on its own fiber, checked before the block changes anything (Thread::block()).
+    isoline_add_contract_test(NAME isoline_component_contract_thread_blocks_off_its_fiber SPELLING require
+                              CHECK "[^\n]*_current == this[^\n]*[(]thread untouched[)]"
+                              COMMAND isoline_component_test "Contract.Threads.blockingOffItsFiber")
 endif()

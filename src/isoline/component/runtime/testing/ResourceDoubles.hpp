@@ -48,17 +48,16 @@ template <typename T>
     return *result;
 }
 
-/// A task of a store's TaskStack, held for a test's scope: begun when constructed, ended when the scope
-/// exits, the unwinding of a failed REQUIRE included. A failed assertion mid-call then reports instead of
-/// aborting the binary through ~ResourceStore's "no task in progress" check, which stays checked. Scopes
-/// nest as calls do: C++ destroys them innermost-first, the order TaskStack::end() requires.
+/// A synchronous task of a store's TaskTable, held for a test's scope: begun when constructed, ended when the
+/// scope exits, the unwinding of a failed REQUIRE included. A failed assertion mid-call then reports instead
+/// of aborting the binary through ~ResourceStore's "no task in progress" check, which stays checked.
 class TaskScope
 {
   public:
     /// Begins a task of @p tasks.
     /// @param tasks The store's tasks; outlives the scope.
     /// @throws std::bad_alloc When the task cannot be stored.
-    explicit TaskScope(TaskStack& tasks): _tasks { &tasks }, _id { tasks.begin() } {}
+    explicit TaskScope(TaskTable& tasks): _tasks { &tasks }, _id { begin(tasks) } {}
 
     TaskScope(TaskScope const&) = delete;
     TaskScope& operator=(TaskScope const&) = delete;
@@ -74,7 +73,6 @@ class TaskScope
     }
 
     /// Ends the task now, as a call returning or trapping does; the scope's exit then ends nothing.
-    /// Precondition (checked by TaskStack::end()): it is the innermost task.
     void end() noexcept
     {
         if (_id)
@@ -87,12 +85,18 @@ class TaskScope
     TaskId renew()
     {
         end();
-        _id = _tasks->begin();
+        _id = begin(*_tasks);
         return *_id;
     }
 
   private:
-    TaskStack* _tasks;
+    /// Begins a synchronous task of instance 0 in @p tasks.
+    [[nodiscard]] static TaskId begin(TaskTable& tasks)
+    {
+        return tasks.begin(0, TaskExclusivity::Exclusive).id();
+    }
+
+    TaskTable* _tasks;
     std::optional<TaskId> _id; ///< The task in progress; empty once ended.
 };
 
@@ -127,6 +131,7 @@ class FakeBuiltinHost final: public IBuiltinHost
 
     [[nodiscard]] ResourceStore& resources() noexcept override { return _resources; }
     [[nodiscard]] canonical::PendingTrap& pendingTrap() noexcept override { return _pending; }
+    [[nodiscard]] Thread* currentThread() const noexcept override { return thread; }
 
     [[nodiscard]] std::expected<void, Trap> callGuestDestructor(GuestImplementor const& implementor,
                                                                 uint32_t callerInstance,
@@ -142,6 +147,7 @@ class FakeBuiltinHost final: public IBuiltinHost
     /// What a guest destructor does after it is recorded; nothing when empty.
     std::function<std::expected<void, Trap>(uint64_t rep)> onDestructor {};
     std::vector<DestructorCall> destructorCalls {}; ///< Every guest destructor call, in order.
+    Thread* thread = nullptr;                       ///< What currentThread() answers.
 
   private:
     ResourceStore _resources;

@@ -20,6 +20,7 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
+#include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::component::runtime
@@ -58,7 +59,7 @@ ResourceImplementor const& ResourceTypeTable::operator[](ResourceTypeIndex type)
 
 uint32_t InstanceTables::add()
 {
-    _instances.emplace_back(*_budget, _maxIndex);
+    _instances.emplace_back(*_budget, _maxIndex, _maxThreads);
     return static_cast<uint32_t>(_instances.size() - 1);
 }
 
@@ -66,70 +67,6 @@ ComponentInstanceState& InstanceTables::operator[](uint32_t instance) noexcept
 {
     ISOLINE_PRECONDITION(instance < _instances.size());
     return _instances[instance];
-}
-
-TaskId TaskStack::begin()
-{
-    auto const id = TaskId { _next };
-    _tasks.emplace_back(id, Task {});
-    ++_next;
-    return id;
-}
-
-Task* TaskStack::find(TaskId id) noexcept
-{
-    auto const found = std::ranges::lower_bound(_tasks, id, {}, &std::pair<TaskId, Task>::first);
-    if (found == _tasks.end() || found->first != id)
-        return nullptr;
-    return &found->second;
-}
-
-std::expected<void, Trap> TaskStack::resolve(TaskId id)
-{
-    Require(!_tasks.empty() && _tasks.back().first == id);
-    auto& task = _tasks.back().second;
-    Require(task.state == Task::State::Initial);
-    if (task.borrowCount > 0)
-        return std::unexpected { trapOf(TrapCode::BorrowOutstanding) };
-    task.state = Task::State::Resolved;
-    return {};
-}
-
-void TaskStack::end(TaskId id) noexcept
-{
-    auto const& tasks = _tasks;
-    ISOLINE_PRECONDITION(!tasks.empty() && tasks.back().first == id);
-    _tasks.pop_back();
-}
-
-std::expected<void, Trap> Subtask::addLender(InstanceTables& instances, Lender lender)
-{
-    auto handle = instances[lender.componentInstance].handles.get(lender.handleIndex);
-    Require(handle.has_value() && std::holds_alternative<ResourceHandle>(handle->get()));
-    lenders.push_back(lender);
-    if (auto charged = instances.budget().charge(); !charged)
-    {
-        lenders.pop_back();
-        return std::unexpected { std::move(charged.error()) };
-    }
-    ++std::get<ResourceHandle>(handle->get()).lendCount;
-    return {};
-}
-
-void Subtask::deliverResolve(InstanceTables& instances) noexcept
-{
-    for (auto const& lender: lenders)
-    {
-        // A lent handle cannot be removed, so its place still holds it, however its table grew.
-        auto handle = instances[lender.componentInstance].handles.get(lender.handleIndex);
-        ISOLINE_PRECONDITION(handle.has_value());
-        auto& lent = std::get<ResourceHandle>(handle->get());
-        ISOLINE_PRECONDITION(lent.lendCount > 0);
-        --lent.lendCount;
-    }
-    instances.budget().release(static_cast<uint32_t>(lenders.size()));
-    lenders.clear();
-    state = State::Returned;
 }
 
 ResourceTypeIndex ResourceBindings::operator[](types::ResourceTypeId resource) const noexcept

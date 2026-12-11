@@ -65,6 +65,7 @@ enum class TrapCode : uint8_t
     Unwound,            ///< The store unwound a suspended thread at its teardown (carried as a pending trap).
     WaitableSyncAndAsync, ///< A waitable used synchronously while it is in a waitable set.
     DropSetWithWaiters,   ///< A waitable set dropped while a thread waits on it.
+    TaskNotCancelled,     ///< `task.cancel` called by a task whose cancellation was not delivered.
     Core,                 ///< A core trap (Trap::core), its message the core's.
 };
 
@@ -135,6 +136,8 @@ inline constexpr auto TrapCodeTable = std::to_array<TrapCodeRow>({
     { .code = TrapCode::WaitableSyncAndAsync,
       .format = "waitable cannot be used synchronously while added to a waitable set" },
     { .code = TrapCode::DropSetWithWaiters, .format = "cannot drop waitable set with waiters" },
+    { .code = TrapCode::TaskNotCancelled,
+      .format = "`task.cancel` called by task which has not been cancelled" },
     { .code = TrapCode::Core, .format = "{}" },
 });
 

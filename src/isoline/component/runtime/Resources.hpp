@@ -23,6 +23,7 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
+#include <isoline/component/runtime/Threads.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 
 namespace isoline::component::runtime
@@ -137,16 +138,30 @@ enum class MayLeave : uint8_t
     Yes, ///< It may.
 };
 
+/// The cap of an instance's backpressure counter (the spec's 2^16): `backpressure.inc` traps rather than
+/// count to it, as Wasmtime 51's u16 counter overflows (BackpressureOverflow); it holds MaxBackpressure - 1
+/// at most. Task 5 checks it in `backpressure.inc`, the one place the counter grows.
+inline constexpr auto MaxBackpressure = uint32_t { 1 } << 16U;
+
 /// What the canonical ABI keeps per component instance. Task 15 adds what its calls keep.
 struct ComponentInstanceState
 {
     /// A fresh instance: an empty table, free to leave.
     /// @param budget The store's handle budget.
     /// @param maxIndex The greatest handle index its table hands out.
-    ComponentInstanceState(HandleBudget& budget, uint32_t maxIndex) noexcept: handles { budget, maxIndex } {}
+    /// @param maxThreads The most threads its thread table holds.
+    ComponentInstanceState(HandleBudget& budget, uint32_t maxIndex, uint32_t maxThreads) noexcept:
+        handles { budget, maxIndex }, threads { maxThreads }
+    {
+    }
 
     HandleTable handles;               ///< Its handle table.
     MayLeave mayLeave = MayLeave::Yes; ///< Whether it may leave.
+    uint32_t backpressure =
+        0; ///< Its backpressure counter (`backpressure.inc`/`.dec`), below MaxBackpressure.
+    uint32_t waitingToEnter = 0;       ///< The tasks waiting for its backpressure to clear.
+    Thread* exclusiveThread = nullptr; ///< The thread that holds its exclusive lock; null when free.
+    ThreadIndexTable threads;          ///< Its threads, by index.
 };
 
 /// Every component instance of a store, by instance number, each with its handle table. Instances are
@@ -157,8 +172,11 @@ class InstanceTables
     /// No instance.
     /// @param budget The store's handle budget, which every table charges; it outlives this.
     /// @param maxIndex The greatest handle index a table hands out (HandleTable).
-    explicit InstanceTables(HandleBudget& budget, uint32_t maxIndex = HandleTableMaxLength) noexcept:
-        _budget { &budget }, _maxIndex { maxIndex }
+    /// @param maxThreads The most threads each instance's thread table holds.
+    explicit InstanceTables(HandleBudget& budget,
+                            uint32_t maxThreads,
+                            uint32_t maxIndex = HandleTableMaxLength) noexcept:
+        _budget { &budget }, _maxIndex { maxIndex }, _maxThreads { maxThreads }
     {
     }
 
@@ -183,97 +201,8 @@ class InstanceTables
   private:
     HandleBudget* _budget;
     uint32_t _maxIndex;
+    uint32_t _maxThreads;
     std::deque<ComponentInstanceState> _instances {};
-};
-
-/// A component call in progress, as it lends borrows (definitions.py's Task, synchronous part): a
-/// borrow handle lowered into the callee counts here until the callee drops it.
-struct Task
-{
-    /// Where the call is.
-    enum class State : uint8_t
-    {
-        Initial,  ///< Started, not returned.
-        Resolved, ///< Returned.
-    };
-
-    State state = State::Initial; ///< Where the call is.
-    uint32_t borrowCount = 0;     ///< The borrow handles lent to it that the callee holds (num_borrows).
-};
-
-/// The tasks in progress of one store, innermost last: synchronous calls nest. A TaskId stays unique for
-/// the store's life, so a borrow handle naming a task that ended finds none.
-class TaskStack
-{
-  public:
-    /// Starts a task: a component call entering its callee.
-    /// @return Its id.
-    /// @throws std::bad_alloc When it cannot be stored.
-    [[nodiscard]] TaskId begin();
-
-    /// The task @p id names, if in progress.
-    /// @param id Any id.
-    /// @return It; null when it ended or never was.
-    [[nodiscard]] Task* find(TaskId id) noexcept;
-
-    /// definitions.py's Task.return_: the callee returned.
-    /// @param id The innermost task, not yet resolved (checked).
-    /// @return Nothing; or BorrowOutstanding while a borrow lent to it is held, the task unchanged.
-    /// @throws std::bad_alloc When the trap's message cannot be stored.
-    [[nodiscard]] std::expected<void, Trap> resolve(TaskId id);
-
-    /// Ends the innermost task, returned or trapped: a borrow handle that still names it is a borrow
-    /// that outlived its call.
-    /// @param id The innermost task (checked).
-    void end(TaskId id) noexcept;
-
-    /// The tasks in progress.
-    /// @return Their count.
-    [[nodiscard]] std::size_t size() const noexcept { return _tasks.size(); }
-
-  private:
-    std::vector<std::pair<TaskId, Task>> _tasks {}; ///< Innermost last, so ordered by id.
-    uint64_t _next = 1;
-};
-
-/// A handle lent to a call in progress, by where it is: its instance and index. A lent handle cannot be
-/// removed (LendOutstanding), so the pair names it until the call returns, however its table grows.
-struct Lender
-{
-    uint32_t componentInstance = 0; ///< The instance whose table holds it.
-    uint32_t handleIndex = 0;       ///< Its index there.
-
-    /// Two lenders are equal when their members are.
-    bool operator==(Lender const&) const = default;
-};
-
-/// A call a component instance makes out of itself (definitions.py's Subtask, synchronous part): the
-/// borrows it lifts lend the caller's handles until the callee returns.
-struct Subtask
-{
-    /// Where the call is.
-    enum class State : uint8_t
-    {
-        Starting, ///< Lifting its arguments.
-        Started,  ///< In the callee.
-        Returned, ///< Returned; its lends are over.
-    };
-
-    State state = State::Starting;  ///< Where the call is.
-    std::vector<Lender> lenders {}; ///< The handles it borrows.
-
-    /// definitions.py's add_lender: lends the handle at @p lender to the call, charging the store's
-    /// handle budget (one lend each, so no handle's lendCount overflows).
-    /// @param instances The store's instances.
-    /// @param lender A resource handle's place (checked: it holds one).
-    /// @return Nothing; or Handles when the budget is at its limit, nothing lent.
-    /// @throws std::bad_alloc When the lender cannot be stored; nothing lent.
-    [[nodiscard]] std::expected<void, Trap> addLender(InstanceTables& instances, Lender lender);
-
-    /// definitions.py's deliver_resolve: the callee returned; every lend ends, each handle re-found by its
-    /// place, and the budget released.
-    /// @param instances The store's instances.
-    void deliverResolve(InstanceTables& instances) noexcept;
 };
 
 /// Which runtime resource type each resource of a side's arena stands for, in one component instance:
@@ -309,7 +238,9 @@ class ResourceStore
     /// @param limits Its caps: maxHandles and maxResourceTypes.
     /// @param maxIndex The greatest handle index a table hands out (HandleTable).
     explicit ResourceStore(ComponentLimits const& limits, uint32_t maxIndex = HandleTableMaxLength) noexcept:
-        _budget { limits.maxHandles }, _instances { _budget, maxIndex }, _types { limits.maxResourceTypes }
+        _budget { limits.maxHandles },
+        _instances { _budget, limits.maxThreads, maxIndex },
+        _types { limits.maxResourceTypes }
     {
     }
 
@@ -335,7 +266,7 @@ class ResourceStore
     /// @return The runtime resource types.
     [[nodiscard]] ResourceTypeTable const& types() const noexcept { return _types; }
     /// @return The tasks in progress.
-    [[nodiscard]] TaskStack& tasks() noexcept { return _tasks; }
+    [[nodiscard]] TaskTable& tasks() noexcept { return _tasks; }
 
     /// Keeps owns no table holds any more for the store's end, which destroys each host resource among
     /// them once, as it destroys the ones a table still holds: what a failed lowering leaves of owns
@@ -348,7 +279,7 @@ class ResourceStore
     HandleBudget _budget;
     InstanceTables _instances;
     ResourceTypeTable _types;
-    TaskStack _tasks {};
+    TaskTable _tasks {};
     std::vector<ResourceValue> _orphans {}; ///< adoptOrphans(): destroyed at the store's end.
 };
 

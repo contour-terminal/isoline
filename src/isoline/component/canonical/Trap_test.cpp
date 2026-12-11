@@ -109,6 +109,8 @@ TEST_CASE("Trap.asyncRows")
     CHECK(trapOf(TrapCode::WaitableSyncAndAsync).message()
           == "waitable cannot be used synchronously while added to a waitable set");
     CHECK(trapOf(TrapCode::DropSetWithWaiters).message() == "cannot drop waitable set with waiters");
+    CHECK(trapOf(TrapCode::TaskNotCancelled).message()
+          == "`task.cancel` called by task which has not been cancelled");
 
     // The caps read as their LimitTable rows do.
     CHECK(trapOf(TrapCode::Threads, 3).message() == "threads count exceeds limit of 3");

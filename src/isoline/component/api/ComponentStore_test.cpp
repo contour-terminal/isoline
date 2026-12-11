@@ -28,9 +28,13 @@
 #include <isoline/component/binary/testing/Builder.hpp>
 #include <isoline/component/binary/testing/ComponentFixtures.hpp>
 #include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/CallSides.hpp>
+#include <isoline/component/runtime/Scheduler.hpp>
+#include <isoline/component/runtime/Threads.hpp>
 #include <isoline/component/runtime/testing/ResourceDoubles.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/component/text/Forms.hpp>
+#include <isoline/fiber/testing/SystemFiberStacks.hpp>
 #include <isoline/runtime/testing/ReportedContractChecks.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -86,7 +90,10 @@ using isoline::component::canonical::TrapCode;
 using isoline::component::canonical::ValueBuilder;
 using isoline::component::canonical::ValueErrorCode;
 using isoline::component::canonical::Values;
+using isoline::component::runtime::TaskExclusivity;
+using isoline::component::runtime::Thread;
 using isoline::component::runtime::testing::coreModule;
+using RuntimeCallError = isoline::component::runtime::CallError;
 using isoline::component::runtime::testing::embedderFailure;
 using isoline::component::runtime::testing::functionType;
 using isoline::component::runtime::testing::option;
@@ -1168,6 +1175,28 @@ TEST_CASE("ComponentStore.dropWhileInstantiatingRefused")
     auto store = harness.store();
     CHECK(store.instantiate(harness.load(builder.build()), linker).has_value());
     CHECK(failure == ComponentCallFailure::Instantiating);
+    CHECK(busy == true);
+    CHECK_FALSE(store.isBusy());
+}
+
+TEST_CASE("ComponentStore.busyWhileItsThreadRuns")
+{
+    // A call on one of the store's fibers counts no call on the host's stack (activeCalls()), yet the store
+    // is busy: moving or destroying it there would pull the state from under the running thread.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = ApiHarness {};
+    auto store = harness.store();
+    auto& runtime = store.runtime();
+    auto& task = runtime.resources().tasks().begin(0, TaskExclusivity::Shared);
+    auto busy = std::optional<bool> {};
+    auto thread =
+        runtime.scheduler().createThread(task, [&](Thread&) -> std::expected<void, RuntimeCallError> {
+            busy = store.isBusy();
+            return {};
+        });
+    REQUIRE(thread.has_value());
+    REQUIRE(runtime.scheduler().resume(thread->get()).has_value());
+    runtime.resources().tasks().end(task.id());
     CHECK(busy == true);
     CHECK_FALSE(store.isBusy());
 }

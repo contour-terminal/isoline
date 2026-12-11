@@ -215,7 +215,7 @@ TEST_CASE("Waitables.handleNamesItsWaitable")
 {
     // waitableAt returns the waitable a handle names, for the kind it was added as.
     auto budget = HandleBudget { 16 };
-    auto instances = InstanceTables { budget };
+    auto instances = InstanceTables { budget, 1 };
     auto const instance = instances.add();
     auto waitable = TestWaitable {};
     auto const index = instances[instance].handles.add(

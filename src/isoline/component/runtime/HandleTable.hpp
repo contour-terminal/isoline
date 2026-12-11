@@ -22,13 +22,24 @@ using canonical::ResourceTypeIndex;
 using canonical::Trap;
 
 /// A task, as a borrow handle names the call it was lent to (definitions.py's borrow_scope): a serial
-/// TaskStack hands out, never reused, so a handle naming a task that has ended names no task at all.
+/// TaskTable hands out, never reused, so a handle naming a task that has ended names no task at all.
 struct TaskId
 {
     uint64_t value = 0; ///< The serial; 0 names no task.
 
     /// Ids compare by their serial.
     auto operator<=>(TaskId const&) const = default;
+};
+
+/// A handle lent to a call in progress, by where it is: its instance and index. A lent handle cannot be
+/// removed (LendOutstanding), so the pair names it until the call returns, however its table grows.
+struct Lender
+{
+    uint32_t componentInstance = 0; ///< The instance whose table holds it.
+    uint32_t handleIndex = 0;       ///< Its index there.
+
+    /// Two lenders are equal when their members are.
+    bool operator==(Lender const&) const = default;
 };
 
 /// A handle table's slot that holds nothing: never allocated past, or freed.
