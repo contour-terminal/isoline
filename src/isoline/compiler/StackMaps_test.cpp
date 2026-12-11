@@ -184,6 +184,56 @@ TEST_CASE("StackMaps.sortedAndDeterministic")
     CHECK(refused.error().code == isoline::compiler::CompileErrorCode::TooManyStackMapSlots);
     CHECK(refused.error().function == 0);
     CHECK(refused.error().requested == 4);
+    // At the cap exactly: built.
+    limits.maxStackMapSlots = 4;
+    CHECK(buildExceptionTables(synthetic.functions(), limits).has_value());
+}
+
+TEST_CASE("StackMaps.handlersRebasedAcrossManyFunctions")
+{
+    // Each function's handlers and clauses are rebased onto the module's by what the functions before it
+    // hold: a parent's index and a run of clauses alike. Fifty functions, each a chain of three try_tables (a
+    // root, its child, and a grandchild whose parent is 1, not 0) and one site in the innermost: every chain
+    // comes out its own function's, linked as it was.
+    constexpr auto Functions = std::size_t { 50 };
+    constexpr auto Chain = uint32_t { 3 };
+    auto const handlers = std::vector<HandlerRecord> {
+        HandlerRecord { .labelDepth = 1, .parent = NoHandler, .clausesBegin = 0, .clausesCount = 1 },
+        HandlerRecord { .labelDepth = 2, .parent = 0, .clausesBegin = 1, .clausesCount = 1 },
+        HandlerRecord { .labelDepth = 3, .parent = 1, .clausesBegin = 2, .clausesCount = 1 },
+    };
+    auto const catches =
+        std::vector<CatchRecord>(Chain, CatchRecord { .kind = isoline::binary::CatchKind::CatchAll });
+    auto const pads = std::vector<uint32_t> { 40, 50, 60 };
+    auto sites = std::vector<SiteRecord> {};
+    for (auto const function: std::views::iota(std::size_t { 0 }, Functions))
+        sites.push_back(SiteRecord { .returnOffset = static_cast<uint32_t>(100 * (function + 1)),
+                                     .labelDepth = Chain,
+                                     .handler = Chain - 1,
+                                     .landingPads = pads });
+    auto functions = std::vector<FunctionSites> {};
+    for (auto const function: std::views::iota(std::size_t { 0 }, Functions))
+        functions.push_back(FunctionSites { .codeIndex = static_cast<uint32_t>(function),
+                                            .handlers = handlers,
+                                            .catches = catches,
+                                            .sites = std::span { sites }.subspan(function, 1) });
+    auto const tables = buildExceptionTables(functions, CompileLimits {});
+    REQUIRE(tables.has_value());
+    REQUIRE(tables->handlers.size() == Functions * Chain);
+    for (auto const function: std::views::iota(std::size_t { 0 }, Functions))
+    {
+        auto const base = static_cast<uint32_t>(function) * Chain;
+        auto const* site =
+            findExceptionSite(tables->exceptionSites, static_cast<uint32_t>(100 * (function + 1)));
+        REQUIRE(site != nullptr);
+        CHECK(site->codeIndex == function);
+        CHECK(site->innermostHandler == base + 2);
+        CHECK(site->landingPadCount == Chain);
+        CHECK(tables->handlers[base].parent == NoHandler);
+        CHECK(tables->handlers[base + 1].parent == base);
+        CHECK(tables->handlers[base + 2].parent == base + 1);
+        CHECK(tables->handlers[base + 2].clausesBegin == base + 2);
+    }
 }
 
 TEST_CASE("StackMaps.everyDispatchedCallIsMapped")
@@ -326,6 +376,10 @@ TEST_CASE("StackMaps.outOfLineSlowPathFindsItsMap")
     CHECK(findExceptionSite(tables->exceptionSites, 901) == nullptr);
     CHECK(findExceptionSite(tables->exceptionSites, 0) == nullptr);
     CHECK(findExceptionSite(tables->exceptionSites, 100) == &tables->exceptionSites.front());
+    // Past the last site of the span searched, though the memory after it holds a site of that address: none.
+    auto const both =
+        std::array { ExceptionSite { .returnOffset = 100 }, ExceptionSite { .returnOffset = 200 } };
+    CHECK(findExceptionSite(std::span { both }.first(1), 200) == nullptr);
 }
 
 TEST_CASE("StackMaps.noTablesWithoutExceptionHandling")
