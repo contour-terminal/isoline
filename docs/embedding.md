@@ -150,6 +150,14 @@ hardware choices), as the compiler will; an embedder that needs bit-identical re
   and of several, destroyed in any order, and stays prepared while any of them lives; a compiling
   engine releases a resource only when the last token needing it goes. Destroy a token on the thread it
   prepared, after that thread's last call into guest code.
+- `maxNestedInvocations` bounds the host-to-guest nesting on one stack; on a fiber (P12) each fiber has its
+  own count, while `maxCallDepth` and `maxStackValues` count the frames of every stack, suspended ones
+  included. A fiber's nesting is also fitted to its host reserve: in `Production` to what the reserve holds,
+  `(reserve − base) / bytesPerHop` hops, where `bytesPerHop` and `base` are the build's measured hop cost
+  (`Calls.stackPerHop`, `Typed.stackPerDirectReentryHop`) times 2; in `Deterministic` it is never fitted, so
+  that every host nests alike, and the fiber's host part grows to hold the limit instead. A fiber suspended in
+  a host function may be resumed on another thread, which must be prepared (`Engine::prepareThread()`) as
+  for any call.
 
 ## Lifetimes
 
@@ -853,15 +861,21 @@ embedder's frames).
 Measured with `isoline_component_test "Calls.stackPerHop"` (a lowered import of a lifted export
 calling itself) and `"Typed.stackPerDirectReentryHop"` (P9's re-entry shape: a guest calling a typed
 host function that calls back into the guest on the direct route, `TypedFunction` and `callDirect()`),
-each between depth 10 and 40 on the Reference engine; the margin column takes the larger of the two:
+each between depth 10 and 40 on every engine the build runs (the reference, the interpreter and, where the
+host runs compiled code, the compiled one), each column the largest of them; the margin column takes the
+larger of the two hops. The compiled engine's hop is the largest in both clang builds. The rows marked \*
+were measured on the reference engine alone and have not been measured again since:
 
 | Build                        | Bytes per hop | Base   | Direct re-entry hop | Its base | 80 hops, 2× margin |
 |------------------------------|---------------|--------|---------------------|----------|--------------------|
-| clang, release               | 4 704         | 5 264  | 3 840               | 3 584    | 753 KB             |
-| MSVC (cl.exe), release       | 5 824         | 8 016  | 5 728               | 5 424    | 932 KB             |
-| GCC, debug                   | 8 128         | 10 432 | 9 392               | 8 992    | 1.50 MB            |
-| clang, debug + ASan + UBSan  | 11 744        | 13 408 | 14 176              | 13 760   | 2.27 MB            |
-| MSVC (cl.exe), debug         | 15 760        | 19 584 | 16 160              | 15 760   | 2.59 MB            |
+| clang, release               | 5 712         | 6 272  | 4 592               | 4 336    | 914 KB             |
+| MSVC (cl.exe), release \*    | 5 824         | 8 016  | 5 728               | 5 424    | 932 KB             |
+| GCC, debug \*                | 8 128         | 10 432 | 9 392               | 8 992    | 1.50 MB            |
+| MSVC (cl.exe), debug \*      | 15 760        | 19 584 | 16 160              | 15 760   | 2.59 MB            |
+| clang, debug + ASan + UBSan  | 12 768        | 14 752 | 16 288              | 15 872   | 2.61 MB            |
+
+The runtime's own reservation for a hop (`runtime::buildHopCost()`) is twice the clang rows, and
+`Calls.hopCostTableCoversThisBuild` holds it to what each build measures.
 
 So 80 hops fit the 1 MiB a Windows thread reserves by default with a 2× margin in release builds, and
 fit an 8 MiB Linux or macOS main thread in every build; a debug build on Windows, or an embedder that
