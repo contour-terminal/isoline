@@ -210,7 +210,10 @@ struct ComponentStore::Instantiation
         frame.component = component;
         for (auto const [index, count]: core::views::enumerate(plan.slots.bySort))
             frame.slots[index].resize(count);
-        frame.instance = store._resources.instances().add();
+        // D2: an instance runs its calls on fibers only where its plan may block, or where the store forces
+        // it.
+        frame.instance = store._resources.instances().add(
+            store._fiberPolicy == FiberPolicy::Always ? CanBlock::Yes : plan.canBlock);
         store._bindings.emplace_back();
         store._roots.push_back(UnfinishedInstance);
         return &frame;

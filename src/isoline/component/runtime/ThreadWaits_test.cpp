@@ -31,6 +31,7 @@ using isoline::component::canonical::ValueBuilder;
 using isoline::component::canonical::Values;
 using isoline::component::runtime::CallArguments;
 using isoline::component::runtime::CallError;
+using isoline::component::runtime::CanBlock;
 using isoline::component::runtime::CancelDelivery;
 using isoline::component::runtime::CancelHandle;
 using isoline::component::runtime::Cancellable;
@@ -235,7 +236,7 @@ TEST_CASE("Waitables.waitFromCallbackIsCancellableWhileItWaits")
     isoline::fiber::testing::requireFiberBackends();
     auto harness = SchedulerHarness {};
     auto budget = HandleBudget { 16 };
-    auto instance = ComponentInstanceState { budget, 16, 4 };
+    auto instance = ComponentInstanceState { budget, 16, 4, CanBlock::Yes };
     auto set = WaitableSet {};
     auto member = TestWaitable {};
     member.join(&set);
@@ -260,7 +261,7 @@ TEST_CASE("Waitables.waitFromCallbackWaitsForTheExclusiveLock")
     isoline::fiber::testing::requireFiberBackends();
     auto harness = SchedulerHarness {};
     auto budget = HandleBudget { 16 };
-    auto instance = ComponentInstanceState { budget, 16, 4 };
+    auto instance = ComponentInstanceState { budget, 16, 4, CanBlock::Yes };
     auto set = WaitableSet {};
     auto member = TestWaitable {};
     member.join(&set);
@@ -286,7 +287,7 @@ TEST_CASE("Waitables.waitFromCallbackDeliversAPendingCancel")
     isoline::fiber::testing::requireFiberBackends();
     auto harness = SchedulerHarness {};
     auto budget = HandleBudget { 16 };
-    auto instance = ComponentInstanceState { budget, 16, 4 };
+    auto instance = ComponentInstanceState { budget, 16, 4, CanBlock::Yes };
     auto set = WaitableSet {};
     auto member = TestWaitable {};
     member.join(&set);

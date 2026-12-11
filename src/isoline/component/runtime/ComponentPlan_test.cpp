@@ -19,11 +19,16 @@
 #include <isoline/component/binary/testing/ComponentFixtures.hpp>
 #include <isoline/component/binary/testing/DecoderFixtures.hpp>
 #include <isoline/component/runtime/ComponentPlan.hpp>
+#include <isoline/component/testing/StagedFeatures.hpp>
+#include <isoline/component/text/ComponentReader.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/ValidatedComponent.hpp>
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/component/validate/testing/CoreModuleValidator.hpp>
+#include <isoline/text/SExpression.hpp>
+#include <isoline/text/TextError.hpp>
 
+using isoline::component::ComponentFeature;
 using isoline::component::ComponentFeatureSet;
 using isoline::component::ComponentLimits;
 using isoline::component::binary::CanonBuiltin;
@@ -41,6 +46,8 @@ using isoline::component::binary::testing::identityModule;
 using isoline::component::binary::testing::taggedModule;
 using isoline::component::runtime::AliasSlot;
 using isoline::component::runtime::buildPlans;
+using isoline::component::runtime::CanBlock;
+using isoline::component::runtime::canBlockOf;
 using isoline::component::runtime::ComponentPlan;
 using isoline::component::runtime::ComponentPlans;
 using isoline::component::runtime::CoreInstanceExport;
@@ -124,6 +131,48 @@ void checkSlotsAreIndexSpaces(ValidatedComponent const& validated, ComponentPlan
         CHECK(slots[Sort::Component] == info.components.size());
         CHECK(slots[Sort::Instance] == info.instances.size());
     }
+}
+
+/// The component @p text, validated with the staged features admitted (REQUIREd).
+[[nodiscard]] std::shared_ptr<ValidatedComponent const> validatedText(std::string_view text)
+{
+    auto const tree = isoline::text::parseSExpressions(text, {});
+    if (!tree)
+        FAIL("unreadable at " << tree.error().position.line << ":" << tree.error().position.column << ": "
+                              << isoline::text::specMessage(tree.error()));
+    auto const reader =
+        isoline::component::text::ComponentReader { {}, ComponentLimits {}, ComponentFeatureSet::defaults() };
+    auto const pool = reader.read(*tree, tree->firstTopLevel());
+    if (!pool)
+        FAIL("unreadable at " << pool.error().position.line << ":" << pool.error().position.column << ": "
+                              << isoline::text::specMessage(pool.error()));
+    auto coreModules = CoreModuleValidator {};
+    auto validated =
+        validateComponent(*pool,
+                          isoline::component::testing::admittingStaged(
+                              ComponentFeatureSet::wasi03().with(ComponentFeature::StackfulAsync)),
+                          ComponentLimits {},
+                          coreModules);
+    if (!validated)
+        FAIL("invalid: " << isoline::component::validate::specMessage(validated.error()));
+    return *validated;
+}
+
+/// Whether a component of @p text may block: its root plan's decision.
+[[nodiscard]] CanBlock rootCanBlock(std::string_view text)
+{
+    return buildPlans(*validatedText(text)).plans[0].canBlock;
+}
+
+/// Whether a plan of the one built-in @p definition may block.
+[[nodiscard]] CanBlock builtinCanBlock(CanonDefinition const& definition)
+{
+    auto plan = ComponentPlan {};
+    plan.steps.emplace_back(DefineBuiltin { .slot = 0,
+                                            .builtin = definition.builtin,
+                                            .immediates = definition.immediates,
+                                            .options = definition.options });
+    return canBlockOf(isoline::component::types::TypeArena { ComponentLimits {} }, plan);
 }
 
 /// A function type of no parameters and no result.
@@ -344,4 +393,66 @@ TEST_CASE("ComponentPlan.argumentsOrderedByName")
     REQUIRE(plans.plans[1].imports.size() == 2);
     CHECK(plans.plans[1].imports[0].name == "b");
     CHECK(plans.plans[1].imports[1].name == "a");
+}
+
+TEST_CASE("ComponentPlan.canBlockFromTable")
+{
+    using isoline::component::binary::CanonOption;
+    using isoline::component::binary::CanonOptionKind;
+    // Reconciliation item 14 binds over the plan's Step 9: a callback lift or an async lower alone never
+    // blocks; a stackful lift, a sync lower of an async-typed function and a blocking built-in do.
+    auto const callee = std::string { R"(
+      (core module $m
+        (func (export "f") (result i32) i32.const 0)
+        (func (export "stackful") nop)
+        (func (export "cb") (param i32 i32 i32) (result i32) i32.const 0))
+      (core instance $i (instantiate $m)))" };
+    CHECK(buildPlans(*validatedOf(doublingComponent(2))).plans[0].canBlock == CanBlock::No);
+    auto const callbackLift = "(component" + callee + R"(
+      (func (export "f") async (canon lift (core func $i "f") async (callback (core func $i "cb"))))))";
+    CHECK(rootCanBlock(callbackLift) == CanBlock::No);
+    auto const stackfulLift = "(component" + callee + R"(
+      (func (export "f") async (canon lift (core func $i "stackful") async))))";
+    CHECK(rootCanBlock(stackfulLift) == CanBlock::Yes);
+    // An async lower returns the subtask's status; a sync one, nothing.
+    auto const lowered = [](std::string_view options, std::string_view call) {
+        return std::string { R"((component
+          (import "g" (func $g async))
+          (core func $lowered (canon lower (func $g) )" }
+               + std::string { options } + R"())
+          (core module $m (import "" "g" (func $g )"
+               + std::string { call } + R"())
+          (core instance $i (instantiate $m (with "" (instance (export "g" (func $lowered))))))))";
+    };
+    CHECK(rootCanBlock(lowered("async", "(result i32))) (func (export \"run\") call $g drop"))
+          == CanBlock::No);
+    CHECK(rootCanBlock(lowered("", ")) (func (export \"run\") call $g")) == CanBlock::Yes);
+    // A nested component decides for its own instances: the parent of a blocking child does not block.
+    auto const nested = "(component (component" + callee + R"(
+      (func (export "f") async (canon lift (core func $i "stackful") async)))))";
+    auto const plans = buildPlans(*validatedText(nested));
+    REQUIRE(plans.plans.size() == 2);
+    CHECK(plans.plans[0].canBlock == CanBlock::No);
+    CHECK(plans.plans[1].canBlock == CanBlock::Yes);
+
+    // The built-ins, by their rows: one taking `async` blocks only without it.
+    auto const builtin =
+        [](CanonBuiltin which, std::vector<uint32_t> immediates = {}, std::vector<CanonOption> options = {}) {
+            return builtinCanBlock(CanonDefinition { .builtin = which,
+                                                     .immediates = std::move(immediates),
+                                                     .options = std::move(options),
+                                                     .result = {} });
+        };
+    auto const async = CanonOption { .kind = CanonOptionKind::Async, .index = 0 };
+    CHECK(builtin(CanonBuiltin::WaitableSetWait, { 0 }) == CanBlock::Yes);
+    CHECK(builtin(CanonBuiltin::WaitableSetNew) == CanBlock::No);
+    CHECK(builtin(CanonBuiltin::SubtaskCancel, { 1 }) == CanBlock::No);
+    CHECK(builtin(CanonBuiltin::SubtaskCancel, { 0 }) == CanBlock::Yes);
+    CHECK(builtin(CanonBuiltin::StreamRead, { 0 }, { async }) == CanBlock::No);
+    CHECK(builtin(CanonBuiltin::StreamRead, { 0 }) == CanBlock::Yes);
+    CHECK(builtin(CanonBuiltin::StreamCancelRead, { 0, 1 }) == CanBlock::No);
+    CHECK(builtin(CanonBuiltin::StreamCancelRead, { 0, 0 }) == CanBlock::Yes);
+    CHECK(builtin(CanonBuiltin::ThreadYield) == CanBlock::Yes);
+    CHECK(builtin(CanonBuiltin::ThreadNewIndirect, { 0, 0 }) == CanBlock::Yes); // item 23
+    CHECK(builtin(CanonBuiltin::TaskReturn) == CanBlock::No);
 }

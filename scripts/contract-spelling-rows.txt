@@ -118,6 +118,7 @@ component/runtime/Calls.cpp | fromCallError | 1 | a throwing interface
 component/runtime/Completions.cpp | CompletionQueue::open | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/ComponentPlan.cpp | PlanBuilder::plan | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/ComponentPlan.cpp | buildPlans | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/ComponentPlan.cpp | PlanBuilder::valueTypeOf | 2 | a throwing interface
 component/runtime/ComponentStore.cpp | ComponentStore::bind | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/ComponentStore.cpp | ComponentStore::resolve | 2 | a throwing interface
 component/runtime/ComponentStore.cpp | ComponentStore::run | 9 | a throwing interface

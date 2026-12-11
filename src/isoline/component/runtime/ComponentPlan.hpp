@@ -117,7 +117,7 @@ struct LowerFunction
     std::vector<binary::CanonOption> options {}; ///< Its options; their indices are slots of their sorts.
 };
 
-/// Any other canonical built-in (`resource.new`, `resource.drop`, `resource.rep`): a core function.
+/// Any other canonical built-in (`resource.new`, `task.return`, …): a core function.
 struct DefineBuiltin
 {
     uint32_t slot = 0;                                                ///< The core function slot defined.
@@ -125,6 +125,8 @@ struct DefineBuiltin
     /// Its immediates, as CanonDefinition stores them; a type index is a type slot.
     std::vector<uint32_t> immediates {};
     std::vector<binary::CanonOption> options {}; ///< Its options; their indices are slots of their sorts.
+    /// The value type its `resultlist` names, resolved in the arena: `task.return`'s result, if any.
+    std::optional<types::TypeId> valueType {};
 };
 
 /// A resource type definition: each run mints a fresh runtime resource type (D5).
@@ -233,6 +235,98 @@ struct ExportBinding
     binary::SortIndex item; ///< The slot exported (the entry the export added).
 };
 
+/// Whether an instance of a component may block on a stack (P12 D2): decided once, at load, from its
+/// definitions, so that one that cannot keeps the synchronous path, with no fiber and no scheduler.
+enum class CanBlock : uint8_t
+{
+    No,  ///< None of its definitions blocks on a stack: its calls run on their caller's.
+    Yes, ///< One may: its calls run on fibers of their own.
+};
+
+/// Whether a canonical built-in may block the stack that calls it (P12 D2, reconciliation items 14 and
+/// 23). A built-in taking `async` (an immediate, or the option) blocks only without it.
+enum class Blocking : uint8_t
+{
+    Never, ///< It returns without suspending.
+    May,   ///< It may suspend its thread, or makes a thread that needs a fiber of its own.
+};
+
+/// One row of BlockingBuiltinTable.
+struct BlockingRow
+{
+    binary::CanonBuiltin builtin; ///< The built-in.
+    Blocking blocking;            ///< Whether it may block.
+};
+
+/// Every canonical built-in, in enumerator order, with whether it may block (D2): `waitable-set.wait`, the
+/// stream and future copies and cancels and `subtask.cancel` without `async`, the `thread.*` built-ins that
+/// suspend or yield, and those that make a stackful thread (`thread.new-indirect`, the 🧵② spawns). `lift`
+/// and `lower` are decided by canBlockOf() from their types and options. A new blocking built-in is a row.
+inline constexpr auto BlockingBuiltinTable = std::to_array<BlockingRow>({
+    { .builtin = binary::CanonBuiltin::Lift, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::Lower, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::ResourceNew, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::ResourceDrop, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::ResourceRep, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::BackpressureInc, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::BackpressureDec, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::TaskReturn, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::TaskCancel, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::ContextGet, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::ContextSet, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::SubtaskCancel, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::SubtaskDrop, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::StreamNew, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::StreamRead, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::StreamWrite, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::StreamCancelRead, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::StreamCancelWrite, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::StreamDropReadable, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::StreamDropWritable, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::StreamForward, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::FutureNew, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::FutureRead, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::FutureWrite, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::FutureCancelRead, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::FutureCancelWrite, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::FutureDropReadable, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::FutureDropWritable, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::FutureForward, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::ErrorContextNew, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::ErrorContextDebugMessage, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::ErrorContextDrop, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::WaitableSetNew, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::WaitableSetWait, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::WaitableSetPoll, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::WaitableSetDrop, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::WaitableJoin, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::ThreadIndex, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::ThreadNewIndirect, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::ThreadResumeLater, .blocking = Blocking::Never },
+    { .builtin = binary::CanonBuiltin::ThreadSuspend, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::ThreadYield, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::ThreadSuspendThenResume, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::ThreadYieldThenResume, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::ThreadSuspendThenPromote, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::ThreadYieldThenPromote, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::ThreadSpawnRef, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::ThreadSpawnIndirect, .blocking = Blocking::May },
+    { .builtin = binary::CanonBuiltin::ThreadAvailableParallelism, .blocking = Blocking::Never },
+});
+
+static_assert(
+    [] {
+        auto expected = std::size_t { 0 };
+        for (auto const& row: BlockingBuiltinTable)
+        {
+            if (static_cast<std::size_t>(row.builtin) != expected)
+                return false;
+            ++expected;
+        }
+        return expected == static_cast<std::size_t>(binary::LastCanonBuiltin) + 1;
+    }(),
+    "BlockingBuiltinTable must hold one row per CanonBuiltin, in enumerator order");
+
 /// The plan of one entry of the pool. A type scope's plan is empty: it defines no runtime values.
 struct ComponentPlan
 {
@@ -240,6 +334,8 @@ struct ComponentPlan
     SlotCounts slots {};                       ///< Its index spaces' sizes.
     std::vector<ImportRequirement> imports {}; ///< Its imports, in definition order.
     std::vector<ExportBinding> exports {};     ///< Its exports, in definition order.
+    /// Whether an instance of it may block (canBlockOf()); a nested component's plan decides its own.
+    CanBlock canBlock = CanBlock::No;
 };
 
 /// Every plan of a validated component, by pool index: the root's is 0.
@@ -247,6 +343,17 @@ struct ComponentPlans
 {
     std::vector<ComponentPlan> plans {}; ///< One per entry of the pool.
 };
+
+/// Whether an instance of @p plan may block on a stack (P12 D2), in one pass over its steps: a stackful
+/// async lift (`async` without `callback`), a synchronous lower of an async-typed function, or a built-in
+/// whose BlockingBuiltinTable row is Blocking::May and whose definition does not take `async` (its Async
+/// immediate, or the option). A callback lift and an async lower alone never block: a callback's core
+/// call returns to its loop, and an async lower returns the subtask's status (reconciliation item 14). A
+/// nested component's steps are its own plan's, not this one's.
+/// @param arena The arena of the plan's function types.
+/// @param plan The plan.
+/// @return Yes when one of its steps may block.
+[[nodiscard]] CanBlock canBlockOf(types::TypeArena const& arena, ComponentPlan const& plan) noexcept;
 
 /// The plans of a validated component: one per entry of its pool, each definition a step or none, so
 /// O(definitions) in time and memory whatever the component instantiates.
