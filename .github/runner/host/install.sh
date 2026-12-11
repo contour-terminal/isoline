@@ -118,7 +118,10 @@ for compiler in /usr/bin/clang++ /usr/bin/g++; do
   [ "$(fingerprint "localhost/isoline-runner-fedora:$version" "$compiler")" = "$(pace-cc --print-toolchain-fingerprint "$compiler")" ] \
     || { echo "the Fedora image's $compiler is not this host's: update the host or the image's TOOLCHAIN_PACKAGES" >&2; exit 1; }
 done
-paceCc=$(mktemp /tmp/isoline-pace-cc.XXXXXX)
+# In the runner user's home, owned by it: its rootless podman relabels the mount (:Z), which it cannot do to a file
+# of root's (lsetxattr: operation not permitted, measured on the laptop 2026-12-11).
+paceCc=$(runuser -u "$user" -- mktemp "$home/isoline-pace-cc.XXXXXX")
+trap 'rm -f "$paceCc"' EXIT
 podmanAs run --rm --pull=never --entrypoint cat "localhost/isoline-runner-gcc14:$version" /opt/pace/bin/pace-cc > "$paceCc"
 chmod 0755 "$paceCc"
 checkFingerprint=$(podmanAs run --rm --pull=never -v "$paceCc:/pace-cc:ro,Z" --entrypoint /pace-cc "$GCC14_CHECK_IMAGE" \
