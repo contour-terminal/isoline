@@ -7,6 +7,11 @@ set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
 umask 077
 XCODE=${XCODE:-/Applications/Xcode-16.4.0.app}
+# The Mac's own node of the developers' Pace fleet, and the pace built for it (docs/ci.md, "Self-hosted runners"): the
+# jobs compile through it, sharing the cache of the Mac's local builds. PACE_BIN= the directory of the fleet's pace-cc,
+# run in place by the runner user (the Mac's /opt/pace/bin, root:wheel 0755); empty, the jobs compile uncached.
+PACE_BIN=${PACE_BIN-/opt/pace/bin}
+PACE_NODE=${PACE_NODE:-127.0.0.1:6674}
 [ -d "$XCODE/Contents/Developer" ] || { echo "no Xcode at $XCODE" >&2; exit 1; }
 VERSION=2.339.0
 SHA256=663c02b9a236af59c56083952e19e0e8a92db6118f6dd6bb57f65bb40085d1a0   # actions/runner release page, osx-arm64
@@ -57,6 +62,12 @@ rm -rf "$lib/actions-runner"; mkdir -p "$lib/actions-runner"
 tar -xzf "$work/runner.tgz" -C "$lib/actions-runner"
 rm -rf "$work"
 chown -R root:wheel "$lib/actions-runner"; chmod -R a+rX "$lib/actions-runner"
+
+paceEnv=""
+if [ -n "$PACE_BIN" ]; then
+  [ -x "$PACE_BIN/pace-cc" ] || { echo "no pace-cc in $PACE_BIN" >&2; exit 1; }
+  paceEnv="ISOLINE_PACE_BIN=$PACE_BIN ISOLINE_PACE_NODE=$PACE_NODE"
+fi
 
 # The trust hook: .github/runner/image/job-started.sh, but jq's absolute path; installed at the path whose hook
 # alone kills the runner on a refusal.
@@ -168,6 +179,7 @@ while true; do
     /usr/bin/sudo -u runner -H /usr/bin/env -i HOME=/Users/runner USER=runner LOGNAME=runner \\
       PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 \\
       DEVELOPER_DIR="$XCODE/Contents/Developer" ImageOS=macos15 \\
+      $paceEnv \\
       ACTIONS_RUNNER_HOOK_JOB_STARTED="$lib/job-started.sh" \\
       /usr/sbin/taskpolicy -d throttle \\
       /bin/bash -c 'IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG; export ACTIONS_RUNNER_INPUT_JITCONFIG; cd /Users/runner/actions-runner && exec ./run.sh'

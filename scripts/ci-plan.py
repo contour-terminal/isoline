@@ -175,6 +175,11 @@ class Platform(NamedTuple):
 # has a switch of its own, so that a Mac that is off sends the macOS rows back to hosted runners and nothing else
 # (the watchdog, scripts/runner-watchdog.py, turns each off by itself). Never named in a workflow: a job takes its
 # runner from the plan, so that the trust rule and the switches decide for every job.
+# The Linux machines run two images (.github/runner/image): Fedora's, whose compilers are the hosts' own, for the clang
+# lanes and the plan's jobs, and the GCC 14 check's, for the minimum GCC's lane. Each image's compilers are the ones
+# the developers' local builds use, so CI and local builds share the Pace fleet's cache.
+# Each image's runners carry a label of their own in place of `isoline`, so that neither ever takes a job meant for the
+# other, nor one a workflow names `isoline` for.
 #
 # cpuFeatureCap is the CPU feature cap a kind's rows test under (issue #178): ISOLINE_CPU_FEATURE_CAP, a row of the
 # engine's CpuFeatureCapTable (src/isoline/execution/CpuFeatureCap.hpp), which a test build's CPU probe, and so every
@@ -182,7 +187,8 @@ class Platform(NamedTuple):
 # test the AVX2 tiers a hosted run would, before the merge. The Mac is arm64, where the cap's x86 tiers mean nothing,
 # so it has none; hosted rows stay uncapped, and the AVX-512 tiers keep their own job (linux-avx512-sde).
 PLATFORMS = {
-    "linux": Platform(["self-hosted", "linux", "x64", "isoline"], "ISOLINE_SELF_HOSTED", "avx2"),
+    "linux": Platform(["self-hosted", "linux", "x64", "isoline-fedora"], "ISOLINE_SELF_HOSTED", "avx2"),
+    "linux-gcc14": Platform(["self-hosted", "linux", "x64", "isoline-gcc14"], "ISOLINE_SELF_HOSTED_GCC14", "avx2"),
     "macos": Platform(["self-hosted", "macos", "arm64", "isoline"], "ISOLINE_SELF_HOSTED_MACOS", None),
 }
 SELF_HOSTED_RUNNER = PLATFORMS["linux"].labels
@@ -213,8 +219,9 @@ SELF_HOSTED_MATRICES = {
         "quick": shardRows(1, lane="quick", **ours(ASAN_X64, 8)),
     },
     "gcc": {
-        "full": shardRows(1, lane="full", **ours(GCC_DEBUG, 8)) + shardRows(1, lane="full", **ours(GCC_RELEASE, 8)),
-        "quick": shardRows(1, lane="quick", **ours(GCC_DEBUG, 8)),
+        "full": shardRows(1, lane="full", **ours(GCC_DEBUG, 8, "linux-gcc14"))
+        + shardRows(1, lane="full", **ours(GCC_RELEASE, 8, "linux-gcc14")),
+        "quick": shardRows(1, lane="quick", **ours(GCC_DEBUG, 8, "linux-gcc14")),
     },
     # The M1 Max's 8 performance cores, its one slot: the quick share took 52 minutes of tests serially under Apple
     # Clang (2026-12-10), so six at a time leave about 9; the full suite, 131 (2026-12-04), about 22.
@@ -225,7 +232,7 @@ SELF_HOSTED_MATRICES = {
 }
 
 # The kind of runner of ours each job of SELF_HOSTED_MATRICES takes, whose switch decides for it.
-MATRIX_PLATFORMS = {"asan": "linux", "gcc": "linux", "macos": "macos"}
+MATRIX_PLATFORMS = {"asan": "linux", "gcc": "linux-gcc14", "macos": "macos"}
 
 # The jobs outside MATRICES that may run on our runners, each with the hosted runner it takes otherwise: the plan's
 # `runners` output, which each job's runs-on reads. Left out, and why (docs/ci.md): TSan sets a kernel sysctl, the

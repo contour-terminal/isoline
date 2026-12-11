@@ -424,7 +424,8 @@ else.
   Administration: read and Variables: read and write for this.
 
 **How a machine runs them** (`.github/runner/host`). One `isoline-runner@<slot>.service` per slot, as many as the
-machine's row in `install.sh` names (the desktop one, which keeps its memory for its owner's work; the laptop two):
+machine's row in `install.sh` names, each running one of the images below (the desktop one Fedora slot, which keeps
+its memory for its owner's work; the laptop a Fedora slot and a GCC 14 slot):
 1. Running as root only to read the credential, it mints a just-in-time runner registration through the API.
 2. It starts a fresh container of the runner image as the unprivileged `gh-runner` user (rootless podman, no host
    mounts, no host network namespace, 2 GB of `/dev/shm`). The registration goes to the container's stdin, never to a
@@ -434,13 +435,31 @@ machine's row in `install.sh` names (the desktop one, which keeps its memory for
    replaced by the next (`--replace`), so it cannot wedge the slot.
 3. It does it again for the next job.
 
-The image (`.github/runner/image/Containerfile`) is `ubuntu:24.04`, pinned by digest, with what the hosted image
-preinstalls that the jobs use (CMake 3.31.6, Ninja 1.13.2, Python 3.12, `g++-14`, `sudo` inside the container) and
-`actions/runner`, each pinned by SHA-256. The jobs' steps run unchanged: `install-llvm` installs LLVM from
-apt.llvm.org, and the GCC job installs noble's `g++-14`, as on a hosted runner. So the required checks' compilers are
-the packages the hosted lanes install. The workspace is `/home/runner/work`, the hosted path, so a tree built on one
-kind of runner tests on the other. What differs: git 2.43 (noble's) for the hosted image's 2.56, the kernel, and the
-CPU. The CPU matters most. The desktop is a Zen 5 with AVX-512, and the engine picks its code by CPUID: the shared
+**The images: the developers' own compilers** (`.github/runner/image`). CI and local builds share one compile cache
+(below), and a cache entry is keyed by the compiler's fingerprint, which matches byte-identical toolchains alone. So
+our runners run the compilers the developers' machines run:
+- **`Containerfile.fedora`: the clang lanes** (ASan, clang-tidy, clang-format) and the plan's jobs. It is Fedora 44,
+  with the host's exact clang 22.1.8, LLVM, GCC 16 and CMake builds. `install.sh` passes their Koji URLs
+  (`TOOLCHAIN_PACKAGES`), and the image checks each RPM against Fedora's signing keys. Runners carry the label
+  `isoline-fedora`.
+- **`Containerfile.gcc14`: the minimum GCC's lane.** It is built `FROM` the image the developers check GCC 14 with
+  locally (`GCC14_CHECK_IMAGE`: Ubuntu 24.04's `g++-14` 14.2.0), plus the runner and runtime packages only. Runners
+  carry the label `isoline-gcc14`.
+- **Checked after every build.** `install.sh` compares the fingerprints: the Fedora image's `clang++` and `g++` must
+  be the host's, and the GCC 14 image's `g++-14` the check image's, or the install stops.
+- **The jobs install nothing.** `install-llvm` and the GCC job's install step run on hosted runners alone; on ours,
+  `install-llvm` checks that the tools are there.
+
+The workspace is `/home/runner/work`, the hosted path, so a tree built on one kind of runner tests on the other.
+
+**What differs from the hosted lanes** (a fork's pull request, the switch off, master's store-saving runs):
+- **The same versions, other builds.** Hosted runners install clang 22.1.8 from apt.llvm.org onto Ubuntu, ours
+  run Fedora's 22.1.8 (clang-format and clang-tidy alike). GCC 14 is 14.2.0 from noble on both. A finding that one
+  build of 22.1.8 reports and the other does not is a finding, not noise.
+- **CMake.** Ours is Fedora's 4.3, the hosted lanes' 3.31.6.
+- **The kernel and the CPU.**
+
+The CPU matters most. The desktop is a Zen 5 with AVX-512, and the engine picks its code by CPUID: the shared
 bulk kernels' tiers, and the compiler's target features. So on our runners, a trusted pull request's required checks
 run the AVX-512 paths, where hosted runners (mostly without AVX-512) ran the AVX2 ones. Master's pushes still test on
 hosted runners, so a broken AVX2 path is caught after the merge, not before. A test build has the cap that closes the
@@ -466,12 +485,12 @@ argument says so. Each slot gets 14 GB on either machine, and the slice's cap is
 another's memory.
 
 **CPU and I/O: CI and local work share equally.** Weights only compare sibling cgroups, so the split is set at the top:
-`isoline.slice`, the parent of the runners' and the CI cache's slices, has `CPUWeight=100` and `IOWeight=100`, the same
+`isoline.slice`, the parent of the runners' slice, has `CPUWeight=100` and `IOWeight=100`, the same
 as `user.slice`, where local development lives. Under contention each gets about half of the machine, and either takes
 all of it when the other is idle. A nice value only orders processes within a cgroup, so the runners carry none.
 `pace.slice`, the fleet node that compiles the developers' dispatched work, is a third top-level slice at 100. The
-laptop's fleet node stays at weight 20, on the terms agreed with the session working there. The CI cache has a slice
-of its own, `isoline-cache.slice`.
+laptop's fleet node stays at weight 20, on the terms agreed with the session working there; the GCC 14 node runs in
+`pace.slice` beside it, as fleet work rather than CI's.
 
 `CMAKE_BUILD_PARALLEL_LEVEL` is 6. A GCC debug build ends linking its test executables, a GNU `ld` of 1 to 2 GB each.
 Ten at a time in 12 GB held a slot at its cap for 40 minutes. There is no `MemoryHigh`, so a job that outgrows its
@@ -480,15 +499,28 @@ slot is killed at once rather than throttled. The image builds on the slice's CP
 Tests run eight at a time. Those that measure time are kept out of that: the timing suite is `RUN_SERIAL`, and the
 `perf` label, which asserts wall-clock latency, runs in no preset.
 
-**The compile cache.** On our runners the `pace` action neither restores nor saves a store. It compiles through one
-persistent `pace-kv` 0.8.0 on the desktop (`isoline-ci-cache.service`, port 6675, 40 GB), whose address the runner's
-environment gives (`ISOLINE_PACE_CACHE`). It is the release the workflow pins: the developers' Pace fleet runs a newer
-build, whose value generation the pinned `pace-cc` cannot read or write. Every job of ours shares the cache, and every
-run leaves it warmer. Keys hold the compiler's fingerprint, so the container's toolchain never answers for another.
-A client that can write it can store objects under keys a trusted run later hits, so only this machine and the LAN
-may reach it: `install-cache.sh` adds firewalld rich rules that accept port 6675 from `CACHE_ALLOW` (the LAN) and
-reject it from anywhere else, a VPN interface included. pace-kv's password (`--requirepass`) is not used. pace-cc
-would take it from the job's environment, and podman's command line shows a job's environment to the host's users.
+**The compile cache: one fleet, one cache, CI and local builds alike.**
+- **Through the host's own node.** Our jobs compile through their machine's own node of the developers' Pace fleet
+  (`ISOLINE_PACE_NODE`, `host.containers.internal:6674`), with `pace-cc` built from the commit the fleet runs
+  (`ISOLINE_PACE_BIN`). The release the workflow pins for hosted runs writes a value generation the fleet's nodes
+  refuse.
+- **One shared tier.** Every node of the fleet reads through to and stores to the desktop node's shared tier
+  (`pace-node --cluster-set shared-cache=<the desktop node's id>`). An entry a local build stores is a CI job's hit,
+  and the other way round, whichever machine either ran on.
+- **An outage is a miss.** An unreachable shared cache is a miss and never an error: every build compiles either way.
+- **Misses spread across the fleet.** A miss is compiled on another machine's worker that serves the job's
+  fingerprint: the hosts' own nodes for the Fedora toolchain.
+- **The GCC 14 node.** `isoline-pace-node.service`, port 6690, runs on each Linux machine in `pace.slice`. It is a
+  `pace-node` in a container of the GCC 14 image, serving `g++-14` to the fleet; no host node has that toolchain. The
+  fleet admits it once: on a member, `pace-node --enroll-list`, then `--enroll-approve`. Or, for a node pinned to the
+  fleet's id, `--cluster-admit-learner=<id>=<machine>:6691@<key>`, with the id and key it prints under
+  `--print-identity`. Its identity and cache tier persist in `/var/lib/gh-runner/pace-node`.
+- **Local GCC 14 checks.** To share CI's entries, run the check in the GCC 14 runner image (it carries `pace-cc`)
+  with `PACE_ADDR=host.containers.internal:6674`.
+- **Who may reach it.** The fleet admits nodes by their keys, and a CI job reaches its own host's node only.
+  `pace-cc` sends a worker preprocessed text and the arguments it may run: every worker refuses code-loading and
+  path-valued arguments (`-fplugin`, `-specs`, `-Xclang`, `-load`, `-wrapper`, `-Wa,`/`-Wl,`/`-Wp,`, `-mllvm`, ...),
+  by a table no operator flag can re-admit.
 
 **The Mac** (`self-hosted, macos, arm64, isoline`, one slot on the M1 Max) runs the same ephemeral, trust-checked
 runner without a container. A root LaunchDaemon gives each job a wiped home and a fresh runner tree, as the
@@ -498,8 +530,9 @@ It takes the macOS Apple Clang build and its tests, six at a time, in one job (`
 `ISOLINE_SELF_HOSTED_MACOS` is on. The macOS hardened-runtime and x86-64 jobs stay hosted. The Mac's install details:
 - **Ninja.** The runner user may not write the owner's Homebrew, so `.github/actions/macos-ninja` takes the Ninja on
   its PATH, or the pinned release.
-- **The compile cache.** It compiles uncached: the cache's port is the Mac's own fleet node's, so the job's `pace-kv`
-  cannot bind it.
+- **The compile cache.** Its jobs compile through the Mac's own fleet node with the fleet's `pace-cc`, which
+  `install.sh` names to the runner (`PACE_BIN`, `PACE_NODE`). A runner installed without them compiles uncached: the
+  cache's port is the node's, so the job's own `pace-kv` cannot bind it.
 
 **Its compiler differs from the hosted lane's: Xcode 26.5** (Apple clang from Xcode 26), where the hosted `macos-15`
 image defaults to Xcode 16.4. So on our Mac, a trusted pull request's macOS check is a check under the newer
@@ -520,8 +553,10 @@ and no other permission. Never use `gh auth token`: that is the CLI's OAuth toke
 can reach. The script stores the token as `/etc/isoline-runner/github-auth`, `root:root 0600`, and never prints it.
 An empty stdin keeps the stored one.
 
-`install.sh` creates the user, builds the image as that user, writes `/etc/isoline-runner/config` and the units, and
+`install.sh` creates the user, builds the images as that user, writes `/etc/isoline-runner/config` and the units, and
 starts the slots. A new machine needs a row first. `gh api repos/contour-terminal/isoline/actions/runners` shows the
 slots online. Running the script again updates a machine without restarting a slot that may be running a job: each
-slot reads the config and runs the image anew for every job. `install-cache.sh` sets up the cache, on one machine of
-the network.
+slot reads the config and runs the image anew for every job. A changed supervisor (`isoline-runner-supervise`) takes
+effect at the slot's next start: `systemctl restart isoline-runner@<slot>` while the API shows it idle.
+`IMAGES_ONLY=1` builds and checks the images and switches nothing, so a machine can have them ready ahead of a change
+of labels that the workflow on master does not name yet.
