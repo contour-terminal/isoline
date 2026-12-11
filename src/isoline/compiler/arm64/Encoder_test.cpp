@@ -380,6 +380,25 @@ TEST_CASE("Arm64Encoder.rowsDecodeUnambiguously")
     }
 }
 
+TEST_CASE("Arm64Encoder.chunkedChecksHoldAtRunTime")
+{
+    // The table's static_asserts evaluate rowsAreWellFormed() and rowsDecodeUnambiguously() one chunk of
+    // ChunkRows rows at a time (everyChunkHolds()); the same chunks at run time, which together are the
+    // table.
+    namespace arm64 = isoline::compiler::arm64;
+    auto rows = std::size_t { 0 };
+    for (auto const chunk: std::views::iota(std::size_t { 0 }, arm64::TableChunks))
+    {
+        auto const first = chunk * arm64::ChunkRows;
+        auto const last = std::min(first + arm64::ChunkRows, arm64::MnemonicCount);
+        INFO("rows " << first << " to " << last);
+        CHECK(arm64::rowsAreWellFormed(first, last));
+        CHECK(arm64::rowsDecodeUnambiguously(first, last));
+        rows += last - first;
+    }
+    CHECK(rows == EncodingTable.size());
+}
+
 TEST_CASE("Arm64EncodingSamples.sampleTheFrameForms")
 {
     // The prologue's and epilogue's pairs are sampled whatever the stride picks.

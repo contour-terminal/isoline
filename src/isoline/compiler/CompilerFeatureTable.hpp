@@ -158,9 +158,9 @@ static_assert(
         case CompilerSupport::Deferred:
         case CompilerSupport::Intermediate: return row.lowered.empty();
         case CompilerSupport::Staged: return !row.lowered.empty();
-        case CompilerSupport::Compiled: return row.lowered == EveryTarget;
+        case CompilerSupport::Compiled: break; // folded into the tail, which no other case reaches
     }
-    return false;
+    return row.lowered == EveryTarget;
 }
 
 static_assert(std::ranges::all_of(CompilerFeatureTable, lowersAsSupported),

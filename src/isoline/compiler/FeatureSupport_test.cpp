@@ -534,6 +534,46 @@ TEST_CASE("FeatureSupport.compiledFeaturesIgnoreStaging")
     }
 }
 
+TEST_CASE("FeatureSupport.loweredColumnAgreesWithSupport")
+{
+    // lowersAsSupported(), the table's static_assert, at run time: every row as it is, and each support with
+    // a lowered column it must refuse (D2: none for Deferred and Intermediate, at least one for Staged, every
+    // target for Compiled).
+    using isoline::compiler::lowersAsSupported;
+    using isoline::compiler::NoTarget;
+    for (auto const& row: CompilerFeatureTable)
+    {
+        INFO(isoline::featureRow(row.feature).name);
+        CHECK(lowersAsSupported(row));
+    }
+    auto const oneTarget = ArchitectureSet {}.with(Architecture::X64);
+    struct Case
+    {
+        CompilerSupport support;
+        ArchitectureSet lowered;
+        bool agrees;
+    };
+    for (auto const& [support, lowered, agrees]: std::to_array<Case>({
+             { CompilerSupport::Deferred, NoTarget, true },
+             { CompilerSupport::Deferred, oneTarget, false },
+             { CompilerSupport::Intermediate, NoTarget, true },
+             { CompilerSupport::Intermediate, EveryTarget, false },
+             { CompilerSupport::Staged, oneTarget, true },
+             { CompilerSupport::Staged, EveryTarget, true },
+             { CompilerSupport::Staged, NoTarget, false },
+             { CompilerSupport::Compiled, EveryTarget, true },
+             { CompilerSupport::Compiled, oneTarget, false },
+             { CompilerSupport::Compiled, NoTarget, false },
+         }))
+    {
+        INFO("support " << static_cast<int>(support));
+        auto row = CompilerFeatureTable.front();
+        row.support = support;
+        row.lowered = lowered;
+        CHECK(lowersAsSupported(row) == agrees);
+    }
+}
+
 TEST_CASE("FeatureSupport.checkValueType")
 {
     CHECK(checkValueType(isoline::binary::I64, std::nullopt).has_value());

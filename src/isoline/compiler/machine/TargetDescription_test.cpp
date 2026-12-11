@@ -63,6 +63,23 @@ TEST_CASE("TargetDescription.equality")
     CHECK(features != base);
 }
 
+TEST_CASE("TargetDescription.architectureSetEveryHoldsEachArchitecture")
+{
+    // every(), which the feature table's EveryTarget evaluates at compile time, at run time: each
+    // ArchitectureTable row's architecture, and a set holding them all one by one is the same set.
+    using isoline::compiler::machine::ArchitectureSet;
+    using isoline::compiler::machine::ArchitectureTable;
+    CHECK_FALSE(ArchitectureSet::every().empty());
+    auto collected = ArchitectureSet {};
+    for (auto const& row: ArchitectureTable)
+    {
+        CHECK(ArchitectureSet::every().contains(row.architecture));
+        CHECK_FALSE(collected.contains(row.architecture));
+        collected = collected.with(row.architecture);
+    }
+    CHECK(ArchitectureSet::every() == collected);
+}
+
 TEST_CASE("CpuFeatures.eachExtendsOneArchitecture")
 {
     // x86-64's features, then arm64's: a set of one architecture's extends only it.

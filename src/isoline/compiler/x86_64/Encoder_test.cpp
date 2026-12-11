@@ -632,11 +632,13 @@ TEST_CASE("Encoder.rolesSpellTheirSlots")
     CHECK(roles::use(roles::G64).role == OperandRole::Use);
     CHECK(roles::def(roles::X).kind == OperandKind::Vector);
     CHECK(roles::useDef(roles::M32).role == OperandRole::UseDef);
-    auto const implicit = std::to_array(
-        { roles::implicitUse(Gpr::Rcx), roles::implicitDef(Gpr::Rdx), roles::implicitUseDef(Gpr::Rax) });
-    for (auto const& slot: implicit)
-        CHECK(slot.placement == Placement::Implicit);
-    CHECK(implicit[1].fixed == physical(Gpr::Rdx));
+    // Each call inside its CHECK: a constant array of them would be folded at compile time, and run nothing.
+    CHECK(roles::implicitUse(Gpr::Rcx).placement == Placement::Implicit);
+    CHECK(roles::implicitUse(Gpr::Rcx).role == OperandRole::Use);
+    CHECK(roles::implicitDef(Gpr::Rdx).placement == Placement::Implicit);
+    CHECK(roles::implicitDef(Gpr::Rdx).fixed == physical(Gpr::Rdx));
+    CHECK(roles::implicitUseDef(Gpr::Rax).placement == Placement::Implicit);
+    CHECK(roles::implicitUseDef(Gpr::Rax).role == OperandRole::UseDef);
     CHECK(roles::implicitUse(Xmm::Xmm0).fixed == physical(Xmm::Xmm0));
     CHECK(roles::implicitUse(Xmm::Xmm0).kind == OperandKind::Vector);
     CHECK(roles::slots(roles::use(roles::G8), roles::use(roles::S8)).size() == 2);
