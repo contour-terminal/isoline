@@ -50,10 +50,15 @@ enum class CompileWeightClass : uint8_t
                     ///< produce a NaN with its canonicalization.
     FloatRounding,  ///< ceil, floor, trunc or nearest: a sequence of its own on a CPU without SSE4.1, and
                     ///< canonicalized in Deterministic mode.
+    Parameter,      ///< A parameter of the function's type, counted one by one: its place in the entry's
+                    ///< values, its frame slot, its move in the entry adapter (P5b Task 8: a thousand of them
+                    ///< overran a reservation that counted none).
+    ReferenceCheck, ///< br_on_null, br_on_non_null or ref.as_non_null: the test of a reference's kind byte,
+                    ///< and its branch or its trap site (P5b Task 8: they overran Plain's weight on x86-64).
 };
 
 /// The last CompileWeightClass enumerator.
-inline constexpr auto LastCompileWeightClass = CompileWeightClass::FloatRounding;
+inline constexpr auto LastCompileWeightClass = CompileWeightClass::ReferenceCheck;
 
 /// One value per machine::Architecture, at its enumerator's index: x86-64's, then arm64's; each has a weight
 /// column of its own. A target's backend allocates what its own selection, allocation and encoding allocate,
@@ -115,11 +120,12 @@ inline constexpr auto CompileWeights = std::to_array<CompileWeightRow>({
     { .weightClass = CompileWeightClass::Call,
       .name = "call",
       .bytesPerUnit = { 4'707, 5'690 },
-      .measuredBy = "calls of none, two and twenty arguments" },
+      .measuredBy = "calls of none, two and twenty arguments, and return_calls of two" },
     { .weightClass = CompileWeightClass::CallIndirect,
       .name = "call_indirect",
       .bytesPerUnit = { 32'391, 39'975 },
-      .measuredBy = "call_indirects of none and two arguments" },
+      .measuredBy = "call_indirects of none and two arguments, and call_refs, return_call_indirects and "
+                    "return_call_refs of two" },
     { .weightClass = CompileWeightClass::BitCount,
       .name = "bit count",
       .bytesPerUnit = { 1'640, 1'157 },
@@ -132,6 +138,14 @@ inline constexpr auto CompileWeights = std::to_array<CompileWeightRow>({
       .name = "float rounding",
       .bytesPerUnit = { 8'712, 2'996 },
       .measuredBy = "f32 and f64 ceil, floor, trunc and nearest without SSE4.1" },
+    { .weightClass = CompileWeightClass::Parameter,
+      .name = "parameter",
+      .bytesPerUnit = { 963, 986 },
+      .measuredBy = "functions of 1'000 parameters, with and without a call" },
+    { .weightClass = CompileWeightClass::ReferenceCheck,
+      .name = "reference check",
+      .bytesPerUnit = { 3'359, 1'353 },
+      .measuredBy = "br_on_null and ref.as_non_null of a global" },
 });
 
 namespace detail
@@ -210,6 +224,9 @@ inline constexpr auto CompileWeightOpcodes = std::to_array<CompileWeightOpcode>(
     { .opcode = binary::Opcode::ReturnCall, .weightClass = CompileWeightClass::Call },
     { .opcode = binary::Opcode::ReturnCallIndirect, .weightClass = CompileWeightClass::CallIndirect },
     { .opcode = binary::Opcode::ReturnCallRef, .weightClass = CompileWeightClass::CallIndirect },
+    { .opcode = binary::Opcode::RefAsNonNull, .weightClass = CompileWeightClass::ReferenceCheck },
+    { .opcode = binary::Opcode::BrOnNull, .weightClass = CompileWeightClass::ReferenceCheck },
+    { .opcode = binary::Opcode::BrOnNonNull, .weightClass = CompileWeightClass::ReferenceCheck },
     { .opcode = binary::Opcode::I32Popcnt, .weightClass = CompileWeightClass::BitCount },
     { .opcode = binary::Opcode::I64Popcnt, .weightClass = CompileWeightClass::BitCount },
     { .opcode = binary::Opcode::I32Clz, .weightClass = CompileWeightClass::BitCount },
@@ -323,12 +340,15 @@ inline constexpr auto CompileFunctionOverheadBytes = PerArchitecture { 187'854, 
 inline constexpr uint64_t CompileLiveInEntryBytes = 21;
 
 /// The bound @p function reserves before any of its work, compiled for @p architecture: the sum of its units'
-/// weights (CompileWeights) and CompileFunctionOverheadBytes, that architecture's columns. Its liveness
-/// reserves more as it finds its live-in entries (CompileLiveInEntryBytes each).
+/// weights (CompileWeights), its type's parameters among them, and CompileFunctionOverheadBytes, that
+/// architecture's columns. Its liveness reserves more as it finds its live-in entries
+/// (CompileLiveInEntryBytes each).
+/// @param module The module whose types name the function's (checked: its type index is one of them).
 /// @param function The function, as decoded.
 /// @param architecture What it is compiled for.
 /// @return The bytes.
-[[nodiscard]] uint64_t compileReservationOf(binary::Function const& function,
+[[nodiscard]] uint64_t compileReservationOf(binary::Module const& module,
+                                            binary::Function const& function,
                                             machine::Architecture architecture) noexcept;
 
 /// One architecture's code expansion: what derives a function's code cap from its shape (artifactCapOf()).
