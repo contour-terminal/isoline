@@ -566,7 +566,7 @@ The compiled engine's code also runs through the ahead-of-time cache's object fo
 and, on guard pages, `spec.compiled-object-guard.*`, label `object`): each module is precompiled, sealed into
 an object under a fixed test key, then verified, or accepted from the trusted channel, and loaded back from
 the object's bytes, with the same skips and the same assertions as a fresh compile. The object format is
-version 4 (`cache::ObjectFormatVersion`; [cache.md](cache.md)): a change to the format bumps it, an object of
+version 5 (`cache::ObjectFormatVersion`; [cache.md](cache.md)): a change to the format bumps it, an object of
 another version is a miss, and nothing is migrated. A module of a `Staged` feature (typed function references,
 wide arithmetic) stays outside the route: the engine does not offer the feature, so it precompiles no such
 module, and the runner falls back to its own compile, as many times per file as `tests/spec/object-outside.txt`

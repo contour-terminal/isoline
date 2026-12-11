@@ -415,26 +415,49 @@ namespace
         return {};
     }
 
-    /// Whether every frame of @p code starts an entry or is a function's entry-poll frame: the compiler opens
-    /// one frame per function, per adapter and for the trampoline, and at most one more, last in the
-    /// function's range and unsigned, for the slow path of a FunctionEntry poll (the frames' only other
-    /// source). No adapter and not the trampoline has one, and none lies before the first entry. Each
-    /// entry starting a frame is allStartFrames()'s to say.
-    [[nodiscard]] bool onlyEntriesAndPollFramesStart(compiler::CompiledCode const& code) noexcept
+    /// The frames a function of @p body may open past its own: one for the slow path of its FunctionEntry
+    /// poll, and two per tail call it holds (P5b Decision D7), the range from its restored frame to its
+    /// branch and the function's own range resumed after it (arm64), or the link-only range of its resizing
+    /// shuffles (x86-64, one in all).
+    /// @param body The function's body.
+    /// @return The most frames past its own it may open.
+    [[nodiscard]] uint64_t extraFramesOf(binary::Function const& body) noexcept
     {
-        auto pollFrameAllowed = false; // after a function's own frame, before the next entry's
+        auto const tailCalls = std::ranges::count_if(body.body, [](binary::Instruction const& instruction) {
+            auto const row = compiler::translation::callFormOf(instruction.opcode);
+            return row.has_value() && row->ending == compiler::translation::CallEnding::Tail;
+        });
+        return 1 + (2 * static_cast<uint64_t>(tailCalls));
+    }
+
+    /// Whether every frame of @p code starts an entry or is one a function opens past its own: the compiler
+    /// opens one frame per function, per adapter and for the trampoline, and past a function's own, within
+    /// its range, the slow path of a FunctionEntry poll (unsigned, last) and its tail calls' ranges
+    /// (extraFramesOf()), each signed as the target's ABI allows (checkFrame()). No adapter and not the
+    /// trampoline has one, and none lies before the first entry. Each entry starting a frame is
+    /// allStartFrames()'s to say.
+    [[nodiscard]] bool onlyEntriesAndFunctionFramesStart(StructureSubject const& subject) noexcept
+    {
+        auto const& code = subject.code;
+        auto const& bodies = subject.module.module().code;
+        auto allowed = uint64_t { 0 }; // past a function's own frame, before the next entry's
+        auto tailCalls = false;        // whether that function holds a tail call
         for (auto const& frame: code.frames)
         {
-            auto const isFunction = std::ranges::binary_search(code.functionOffsets, frame.functionOffset);
+            auto const function = std::ranges::lower_bound(code.functionOffsets, frame.functionOffset);
+            auto const isFunction =
+                function != code.functionOffsets.end() && *function == frame.functionOffset;
             if (isFunction || frame.functionOffset == code.trampolineOffset
                 || std::ranges::binary_search(code.adapterOffsets, frame.functionOffset))
             {
-                pollFrameAllowed = isFunction;
+                auto const index = static_cast<std::size_t>(function - code.functionOffsets.begin());
+                allowed = isFunction && index < bodies.size() ? extraFramesOf(bodies[index]) : 0;
+                tailCalls = allowed > 1;
                 continue;
             }
-            if (!pollFrameAllowed || frame.signing != ReturnAddressSigning::None)
+            if (allowed == 0 || (!tailCalls && frame.signing != ReturnAddressSigning::None))
                 return false;
-            pollFrameAllowed = false;
+            --allowed;
         }
         return true;
     }
@@ -457,8 +480,8 @@ namespace
 
     /// The frames: each valid on its own, sorted and contiguous (so disjoint) from the leading pad's end,
     /// ending at the code's end or within the unwind table's alignment pad before it; each function, adapter
-    /// and the trampoline starting one, no other but a function's entry-poll frame, and the trap exit inside
-    /// the trampoline's.
+    /// and the trampoline starting one, no other but those a function opens past its own, and the trap exit
+    /// inside the trampoline's.
     [[nodiscard]] Checked checkFrames(StructureSubject const& subject)
     {
         auto const& code = subject.code;
@@ -483,7 +506,7 @@ namespace
             return std::unexpected { PayloadError::FrameMismatch };
         if (!allStartFrames(frames, code.functionOffsets) || !allStartFrames(frames, code.adapterOffsets))
             return std::unexpected { PayloadError::FrameMismatch };
-        if (!onlyEntriesAndPollFramesStart(code))
+        if (!onlyEntriesAndFunctionFramesStart(subject))
             return std::unexpected { PayloadError::FrameMismatch };
         auto const trampoline =
             std::ranges::lower_bound(frames, code.trampolineOffset, {}, &FrameDescription::functionOffset);

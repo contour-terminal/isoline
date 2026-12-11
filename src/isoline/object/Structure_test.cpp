@@ -1718,6 +1718,57 @@ TEST_CASE("Structure.acceptsCompilerOutput")
     CHECK(checkStructure(arm64.code, *arm64.module, arm64.code.config.target).has_value());
 }
 
+TEST_CASE("Structure.tailCallFramesAreBounded")
+{
+    // P5b Decisions D7 and D19: past its own frame, a function opens one frame for its entry poll's slow path
+    // and two per tail call it holds (arm64's restored and resumed ranges, x86-64's link-only one), so the
+    // loader admits up to that many, signed as the ABI allows, and refuses one more.
+    constexpr auto Wat = std::string_view { R"((module
+  (func $g (param i32) (result i32) (local.get 0))
+  (func $f (param i32) (result i32)
+    (if (result i32) (local.get 0) (then (return_call $g (local.get 0))) (else (i32.const 7))))
+))" };
+    for (auto const architecture: { Architecture::X64, Architecture::Arm64 })
+    {
+        INFO("architecture " << int { std::to_underlying(architecture) });
+        auto sample = sampleFor(Wat, architecture, OperatingSystemAbi::SystemV);
+        auto const& target = sample.code.config.target;
+        REQUIRE(checkStructure(sample.code, *sample.module, target).has_value());
+        auto& code = sample.code;
+        auto const own = frameStartingAt(code, code.functionOffsets[1]);
+        auto const next = [&] {
+            auto const entry = std::ranges::find_if(
+                code.frames.begin() + static_cast<std::ptrdiff_t>(own) + 1,
+                code.frames.end(),
+                [&](FrameDescription const& frame) {
+                    return frame.functionOffset == code.trampolineOffset
+                           || std::ranges::contains(code.adapterOffsets, frame.functionOffset);
+                });
+            return static_cast<std::size_t>(entry - code.frames.begin());
+        };
+        constexpr auto Bound = std::size_t { 3 }; // one poll frame, two for the one tail call
+        // A frame of no records split off the end of the function's own, its records where they were.
+        auto const splitOwn = [&] {
+            splitFrameAfter(code, own, code.frames[own].functionBytes - 1, ReturnAddressSigning::None);
+            code.frames[own + 1].firstRecord = code.frames[own].firstRecord + code.frames[own].recordCount;
+            for (auto& record: code.unwindRecords)
+                if (record.function > own)
+                    ++record.function;
+        };
+        REQUIRE(next() - own - 1 <= Bound);
+        while (next() - own - 1 < Bound)
+        {
+            splitOwn();
+            CHECK(firstRefusingRule(code, *sample.module, target) == std::string_view {});
+        }
+        splitOwn();
+        auto const result = checkStructure(code, *sample.module, target);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error() == PayloadError::FrameMismatch);
+        CHECK(firstRefusingRule(code, *sample.module, target) == "frames");
+    }
+}
+
 TEST_CASE("Structure.aFrameSlotSiteInAModuleWithoutFunctions")
 {
     // No function, so the trampoline's frame is the first: a forged frame-slot site there is below every

@@ -25,8 +25,10 @@
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/IndirectTargets.hpp>
 #include <isoline/compiler/StackMaps.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/WideValues.hpp>
 #include <isoline/object/Payload.hpp>
 #include <isoline/object/PayloadError.hpp>
 #include <isoline/object/Sections.hpp>
@@ -351,6 +353,67 @@ TEST_CASE("Payload.roundTripsCompiledSpecModules")
     auto const result = decoded(encodePayload(sample, sampleHash()));
     REQUIRE(result.has_value());
     CHECK(result->code == sample);
+}
+
+TEST_CASE("Payload.wideValuesAndContextReloadRoundTrip")
+{
+    // P5b Decision D19: the two per-module bits of P5b-a come back from the payload as written, each of the
+    // four combinations of them: whether the module's frames take the wide rate (D5) and whether it reloads
+    // its context after every call (D6, D7).
+    using isoline::compiler::machine::ContextReload;
+    using isoline::compiler::machine::WideValues;
+    for (auto const wideValues: { WideValues::No, WideValues::Yes })
+        for (auto const contextReload: { ContextReload::None, ContextReload::AfterEveryCall })
+        {
+            CAPTURE(std::to_underlying(wideValues), std::to_underlying(contextReload));
+            auto code = sampleCode();
+            code.wideValues = wideValues;
+            code.contextReload = contextReload;
+            auto const result = decoded(encodePayload(code, sampleHash()));
+            REQUIRE(result.has_value());
+            CHECK(result->code.wideValues == wideValues);
+            CHECK(result->code.contextReload == contextReload);
+            CHECK(result->code == code);
+        }
+
+    // And as P5b-a's compiles make them, on every target: a cross-instance tail call reloads its context, a
+    // module without one does not, and wide arithmetic, whose 128-bit values are pairs of i64 halves, keeps
+    // the narrow rate, which only a v128 takes.
+    struct Row
+    {
+        std::string_view wat;        ///< The module.
+        WideValues wideValues;       ///< What its compile records.
+        ContextReload contextReload; ///< Likewise.
+    };
+    auto const rows = std::to_array<Row>({
+        { .wat = "(module (func (export \"f\") (param i64 i64 i64 i64) (result i64 i64)"
+                 " (i64.add128 (local.get 0) (local.get 1) (local.get 2) (local.get 3))))",
+          .wideValues = WideValues::No,
+          .contextReload = ContextReload::None },
+        { .wat = "(module (type $t (func (param i32) (result i32)))"
+                 " (import \"theirs\" \"f\" (func $theirs (type $t)))"
+                 " (func (export \"f\") (param i32) (result i32) (return_call $theirs (local.get 0))))",
+          .wideValues = WideValues::No,
+          .contextReload = ContextReload::AfterEveryCall },
+        { .wat = "(module (type $t (func (param i32) (result i32))) (func $f (type $t) (local.get 0))"
+                 " (func (export \"f\") (param i32) (result i32) (return_call $f (local.get 0))))",
+          .wideValues = WideValues::No,
+          .contextReload = ContextReload::None },
+    });
+    for (auto const& [architecture, abi]: isoline::object::testing::Targets)
+        for (auto const& row: rows)
+        {
+            CAPTURE(std::to_underlying(architecture), std::to_underlying(abi), row.wat);
+            auto const code =
+                compiled(row.wat, configOf(architecture, abi, isoline::compiler::BoundsMode::Explicit));
+            REQUIRE(code.wideValues == row.wideValues);
+            REQUIRE(code.contextReload == row.contextReload);
+            auto const result =
+                decodePayload(encodePayload(code, sampleHash()), code.config, PayloadLimits {});
+            REQUIRE(result.has_value());
+            CHECK(result->code.contextReload == row.contextReload);
+            CHECK(result->code == code);
+        }
 }
 
 TEST_CASE("Payload.everySectionIsRequired")

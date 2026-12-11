@@ -271,7 +271,7 @@ TEST_CASE("Envelope.layoutIsThePublishedTable")
     CHECK(rowOf(EnvelopeField::PayloadLength).offset == 144);
 
     CHECK(std::ranges::equal(bytes.first(8), isoline::cache::ObjectMagic));
-    CHECK(readField(bytes, EnvelopeField::Version) == 4);
+    CHECK(readField(bytes, EnvelopeField::Version) == 5);
     CHECK(std::ranges::equal(bytes.subspan(16, 8), key.id()));
     CHECK(std::ranges::equal(bytes.subspan(24, 32), sealed.view().key.value));
     CHECK(readField(bytes, EnvelopeField::SourceKind) == 0);
@@ -554,6 +554,24 @@ TEST_CASE("Envelope.refusesUnknownVersionAndSource")
     CHECK(errorOf(isoline::cache::verifyObject(key, noModule, ObjectLimits {})) == ObjectError::BadSource);
     CHECK(errorOf(isoline::cache::acceptFromTrustedChannel(noModule, ObjectLimits {}))
           == ObjectError::BadSource);
+}
+
+TEST_CASE("Envelope.refusesThePreviousFormatVersion")
+{
+    // P5b Decision D19: P5b-a's payload rows (the ContextReload section beside WideValues, and the features
+    // the identity now names) are a format the previous version's objects do not have, so this build writes a
+    // version past it and refuses an object of it, verified or trusted, rather than reading its sections as
+    // its own.
+    constexpr auto PreviousVersion = std::uint32_t { 4 };
+    CHECK(isoline::cache::ObjectFormatVersion == PreviousVersion + 1);
+    auto const key = keyOf(17);
+    auto previous = copyOf(isoline::cache::sealObject(key, coreContents()));
+    writeField(previous, EnvelopeField::Version, PreviousVersion);
+    remac(previous, key);
+    CHECK(errorOf(isoline::cache::verifyObject(key, previous, ObjectLimits {}))
+          == ObjectError::UnsupportedFormatVersion);
+    CHECK(errorOf(isoline::cache::acceptFromTrustedChannel(previous, ObjectLimits {}))
+          == ObjectError::UnsupportedFormatVersion);
 }
 
 TEST_CASE("Envelope.refusesModuleBytesThatDoNotMatchTheHash")
