@@ -2103,6 +2103,18 @@ namespace
             { at(Gpr::R15, offsetOf(ExecutionStateField::ExitFramePointer)), physicalOperand(Gpr::Rbp) });
     }
 
+    /// Calls stub @p stub through the stub table, its arguments in place already: `mov rax, [r15 + stubs];
+    /// call [rax + 8 * stub]`, its status then in rax.
+    void callStubEntry(Assembler& assembler, RuntimeStub stub)
+    {
+        assembler.emit(Mnemonic::Mov64RM,
+                       { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::Stubs)) });
+        assembler.emit(Mnemonic::Call64M,
+                       { at(Gpr::Rax,
+                            static_cast<int64_t>(std::to_underlying(stub))
+                                * static_cast<int64_t>(sizeof(void const*))) });
+    }
+
     /// A value a stub call made at encode time passes: a register's, or an immediate.
     struct StubArgument
     {
@@ -2162,12 +2174,7 @@ namespace
         auto const returned = assembler.label();
         if (unwinding)
             recordExitFrame(assembler, unwinding->exit.value_or(returned));
-        assembler.emit(Mnemonic::Mov64RM,
-                       { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::Stubs)) });
-        assembler.emit(Mnemonic::Call64M,
-                       { at(Gpr::Rax,
-                            static_cast<int64_t>(std::to_underlying(stub))
-                                * static_cast<int64_t>(sizeof(void const*))) });
+        callStubEntry(assembler, stub);
         assembler.bind(returned);
         if (unwinding && unwinding->site)
             recordReturnAddress(emitter, *unwinding->site);
@@ -3351,7 +3358,7 @@ void recordReturnAddress(FunctionEmitter& emitter, uint32_t instruction)
 {
     // Only a function with safepoints keys stack maps by them (P5b Decision D16): every other one's code and
     // records stay P5's.
-    if (!emitter.function().safepoints().empty())
+    if (emitter.recordsExits())
         emitter.assembler().buffer().recordReturnAddress(instruction);
 }
 
@@ -3686,10 +3693,7 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
             auto const returned = assembler.label();
             if (throws)
                 recordExitFrame(assembler, returned);
-            assembler.emit(Mnemonic::Mov64RM,
-                           { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::Stubs)) });
-            assembler.emit(Mnemonic::Call64M,
-                           { at(Gpr::Rax, stub * static_cast<int64_t>(sizeof(void const*))) });
+            callStubEntry(assembler, static_cast<RuntimeStub>(stub));
             assembler.bind(returned);
             if (throws)
                 recordReturnAddress(*this, instruction);

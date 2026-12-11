@@ -129,7 +129,7 @@ void appendRootSlots(machine::MachineFunction const& function,
                      machine::StackRule const& rule,
                      std::vector<int32_t>& slots)
 {
-    if (siteKindRow(safepoint.kind).frame == SiteFrame::Physical)
+    if (siteKindRow(safepoint.kind).records == SiteRecords::Empty)
         return;
     auto const framePointer = framePointerOffset(frame, rule);
     for (auto const root: function.roots(safepoint))

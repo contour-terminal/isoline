@@ -609,16 +609,16 @@ class MachineFunction
     std::pmr::vector<Move> _moves;
 };
 
+/// Where @p block's exception edges leave from (EdgeKind::Exceptional, P5b Decision D15): the position among
+/// its instructions of its call or throw's stub call, the one whose ClobberScope is Everything.
+/// @param function The function.
+/// @param block One of its blocks.
+/// @return The position; none for a block without exception edges.
+[[nodiscard]] std::optional<std::size_t> exceptionSourceOf(MachineFunction const& function, BlockId block);
+
 /// The control-flow graph of @p function: each block's successors are its edges' targets, in order.
 /// @param function The function.
 /// @param memory What the graph allocates from.
-/// Where @p block's exception edges leave from (EdgeKind::Exceptional, P5b Decision D15): the position among
-/// its instructions of its call or throw's stub call, the one whose ClobberScope is Everything; none for a
-/// block without one.
-/// @param function The function.
-/// @param block One of its blocks.
-[[nodiscard]] std::optional<std::size_t> exceptionSourceOf(MachineFunction const& function, BlockId block);
-
 [[nodiscard]] intermediate::ControlFlowGraph controlFlowGraphOf(MachineFunction const& function,
                                                                 std::pmr::memory_resource& memory);
 

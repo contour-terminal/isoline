@@ -1969,9 +1969,9 @@ namespace
                     add(gap, Phase::RootStores, after, to);
                     continue;
                 }
-                auto const copied = std::ranges::equal_range(_facts.copiesOut, reg, {}, &FixedCopy::reg);
-                auto const out = std::ranges::find(copied, gap, &FixedCopy::gap);
-                auto const from = out != copied.end() ? Location::of(out->fixed) : _placements.at(reg, start);
+                auto const out = std::ranges::find(fixedOut, gap, &FixedCopy::gap);
+                auto const from =
+                    out != fixedOut.end() ? Location::of(out->fixed) : _placements.at(reg, start);
                 if (from.kind == LocationKind::None)
                     return refused();
                 add(gap, Phase::Split, from, to);

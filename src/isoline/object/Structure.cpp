@@ -791,6 +791,14 @@ namespace
         }
     };
 
+    /// The spill range of @p frame (compiler::FrameDescription::spillOffset, spillBytes), frame-pointer
+    /// relative: where its root cells lie (P5b D16).
+    [[nodiscard]] FrameRange spillRangeOf(compiler::FrameDescription const& frame) noexcept
+    {
+        return FrameRange { .begin = frame.spillOffset,
+                            .end = int64_t { frame.spillOffset } + frame.spillBytes };
+    }
+
     /// What a function's prologue records say of its frame, from its frame pointer: the body the unwinder
     /// resumes a landing pad in, from the stack pointer it sets (frame pointer minus
     /// compiler::frameBodyBytes()) up to the frame pointer, the frame from there to the stack pointer at its
@@ -905,8 +913,7 @@ namespace
             auto const body = frameBodyOf(subject, frame, *function);
             if (!body)
                 return std::unexpected { body.error() }; // uncovered(frame-bodies-checked-before)
-            auto const spill = FrameRange { .begin = frame.spillOffset,
-                                            .end = int64_t { frame.spillOffset } + frame.spillBytes };
+            auto const spill = spillRangeOf(frame);
             if (spill.begin < body->bottom || spill.end > 0
                 || std::ranges::any_of(body->saves,
                                        [&](FrameRange const& save) { return save.overlaps(spill); }))
@@ -972,10 +979,9 @@ namespace
             auto const function = *functionOfFrame(code, *frame);
             if (uint64_t { map.slotCount } + map.opaqueCount > code.frameCosts[function])
                 return std::unexpected { PayloadError::IndexOutOfRange };
-            auto const spillBegin = int64_t { frame->spillOffset };
-            auto const spillEnd = spillBegin + int64_t { frame->spillBytes };
+            auto const spill = spillRangeOf(*frame);
             for (auto const slot: std::span { code.stackMapSlots }.subspan(map.firstSlot, map.slotCount))
-                if (slot < spillBegin || int64_t { slot } + RootCellBytes > spillEnd)
+                if (slot < spill.begin || int64_t { slot } + RootCellBytes > spill.end)
                     return std::unexpected { PayloadError::SlotOutsideSpillRange };
         }
         if (nextSlot != code.stackMapSlots.size())

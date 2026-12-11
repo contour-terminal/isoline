@@ -674,8 +674,7 @@ namespace
     /// Unwinds @p exception from the exit frame generated code recorded before it called @p call's stub
     /// (unwind()): Resume where a compiled frame of the invocation catches it, ExecutionState::resume saying
     /// where; else its Abrupt pending, Thrown where none catches it, as the trap exit takes it out of the
-    /// invocation. No lowering takes Resume yet (P5b Tasks 14 and 15), and none can be asked for it: only a
-    /// site with a try_table catches, and no compiled code has one before ExceptionHandling compiles.
+    /// invocation. Both targets' code takes Resume to its function's resume sequence (P5b Tasks 14 and 15).
     [[nodiscard]] StubResult unwound(StubCall const& call,
                                      ExecutionState& state,
                                      runtime::ExnAddr exception) noexcept

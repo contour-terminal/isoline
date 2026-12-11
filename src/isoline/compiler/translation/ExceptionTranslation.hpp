@@ -60,8 +60,7 @@ enum class ExceptionReference : uint8_t
 /// it to its label (binary::handsReference()): the cell after the payload's, which the unwinder writes the
 /// payload to one value per cell (P5b Decision D15).
 /// @param payload The values of the payload the clause hands its label: its tag's parameters for a clause
-/// that
-///                catches by tag, none for catch_all_ref.
+///                that catches by tag, none for catch_all_ref.
 /// @return The cell.
 [[nodiscard]] constexpr uint32_t exceptionReferenceCell(std::span<binary::ValueType const> payload) noexcept
 {

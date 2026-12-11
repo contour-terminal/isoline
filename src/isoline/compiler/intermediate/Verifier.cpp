@@ -832,7 +832,6 @@ namespace
             return {};
         }
 
-        /// Whether every use is dominated by its value's definition.
         /// The block whose dominance a use of a value of @p definition needs: its own; for a result of a call
         /// with exception edges, its block's jump's target, which the landing pads are not.
         /// @param predecessors Per block, how many edges enter it (successors(), exception edges included).
@@ -858,6 +857,7 @@ namespace
             return normal;
         }
 
+        /// Whether every use is dominated by its value's definition.
         [[nodiscard]] std::expected<void, VerifierError> checkDominance() const
         {
             auto& memory = _function.memory();
