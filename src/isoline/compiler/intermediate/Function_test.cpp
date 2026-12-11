@@ -195,8 +195,12 @@ TEST_CASE("Function.operationTableIsComplete")
     for (auto const& info: isoline::binary::OpcodeTable)
     {
         using isoline::binary::OpcodeSignature;
+        // A vector instruction with an immediate (a lane's extract or replace) is one of the hand-written
+        // forms of SimdOperations.hpp's vectorFormOf(), which no generated row spells.
         if (info.signature == OpcodeSignature::Special || info.signature == OpcodeSignature::None
-            || !isoline::compiler::moduleFeatures().includes(info.required))
+            || !isoline::compiler::moduleFeatures().includes(info.required)
+            || (isoline::compiler::intermediate::isVectorInstruction(info)
+                && info.immediate != isoline::binary::ImmediateKind::None))
             continue;
         INFO(info.text);
         ++numeric;
@@ -219,7 +223,8 @@ TEST_CASE("Function.operationTableIsComplete")
         CHECK((found->effect == Effect::MayTrap) == traps);
         CHECK((found->effect == Effect::Pure) == !traps);
     }
-    CHECK(numeric == 144);
+    // 144 scalar ones, and SIMD's 198 without an immediate, staged on arm64 since P5b Task 25.
+    CHECK(numeric == 144 + 198);
 }
 
 TEST_CASE("Function.buildsBlockParameters")

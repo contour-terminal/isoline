@@ -34,6 +34,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -128,6 +129,14 @@ namespace detail
                 _where.try_emplace(value).first->second.push_back(to);
         }
 
+        /// Removes from @p place every value @p lost says it loses: what a register a call preserves only in
+        /// part keeps of what it held (machine::PreservedWidth::Low64: no vector).
+        template <typename Lost>
+        void lose(uint32_t place, Lost const& lost)
+        {
+            std::erase_if(_contents[place], lost);
+        }
+
         /// @p place holds @p value alone.
         void set(uint32_t place, uint32_t value)
         {
@@ -196,7 +205,8 @@ namespace detail
             _local(before.virtualRegisterCount(), NoValue, &memory),
             _localStamp(before.virtualRegisterCount(), NoValue, &memory),
             _physicalLocal(RegisterPlaces, NoValue, &memory),
-            _physicalStamp(RegisterPlaces, NoValue, &memory)
+            _physicalStamp(RegisterPlaces, NoValue, &memory),
+            _vectorValues(&memory)
         {
             // Value ids: the registers' entry values first, then each block's parameters and each written
             // operand, in block and instruction order.
@@ -205,7 +215,10 @@ namespace detail
             {
                 _parameterBase[block] = next;
                 for (auto const parameter: before.parameters(machine::BlockId { block }))
+                {
+                    markWidth(next, before.width(parameter));
                     _outValue[std::to_underlying(parameter)] = next++;
+                }
                 for (auto const instruction: before.instructions(machine::BlockId { block }))
                 {
                     _firstDefinition[instruction] = next;
@@ -214,7 +227,10 @@ namespace detail
                             reg != nullptr && reg->role != machine::OperandRole::Use)
                         {
                             if (reg->name.kind == machine::RegisterKind::Virtual)
+                            {
+                                markWidth(next, before.width(machine::VirtualRegister { reg->name.number }));
                                 _outValue[reg->name.number] = next;
+                            }
                             ++next;
                         }
                         else if (auto const* clobber = std::get_if<machine::ClobberOperand>(&operand))
@@ -558,12 +574,26 @@ namespace detail
                 if (!checked)
                     return checked;
             }
-            // The clobber set is written first, then the definitions, a result's register among them.
+            // The clobber set is written first, then the definitions, a result's register among them. A
+            // register the convention preserves only in part (AAPCS64's low 64 bits of v8–v15) keeps no
+            // vector across it (#210's review, S4): per value, stricter than the allocator's per-function
+            // rule.
             if (clobber != nullptr)
+            {
                 forEachWritten(*clobber, [&](machine::PhysicalRegister reg) {
                     auto const name = machine::RegisterName::of(reg);
                     write(state, name, name, clobberValue++);
                 });
+                auto const& row = _target.conventionRow(clobber->convention);
+                auto const whole = machine::calleeSavedFor(
+                    row, machine::RegisterClass::Float, machine::bytesOf(machine::ValueWidth::Vector));
+                for (auto const reg: _target.allocatable(machine::RegisterClass::Float))
+                    if (row.calleeSaved.contains(reg) && !whole.contains(reg))
+                        state.lose(placeOf(machine::RegisterName::of(reg)), [&](uint32_t value) {
+                            return value < _vectorValues.size()
+                                   && _vectorValues[value] == machine::ValueWidth::Vector;
+                        });
+            }
             return writeAll(machine::OperandRole::Def);
         }
 
@@ -586,6 +616,18 @@ namespace detail
         std::pmr::vector<uint32_t> _localStamp;      ///< Per virtual register, the transfer _local is of.
         std::pmr::vector<uint32_t> _physicalLocal;   ///< Per register place, its value within the block.
         std::pmr::vector<uint32_t> _physicalStamp; ///< Per register place, the transfer _physicalLocal is of.
+        /// Per value id, the width of the virtual register it defines (Word past its end).
+        std::pmr::vector<machine::ValueWidth> _vectorValues;
+
+        /// Records that value @p value is of @p width.
+        void markWidth(uint32_t value, machine::ValueWidth width)
+        {
+            if (width != machine::ValueWidth::Vector)
+                return;
+            if (_vectorValues.size() <= value)
+                _vectorValues.resize(std::size_t { value } + 1, machine::ValueWidth::Word);
+            _vectorValues[value] = width;
+        }
     };
 } // namespace detail
 

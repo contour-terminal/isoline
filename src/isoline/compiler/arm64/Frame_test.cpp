@@ -840,19 +840,31 @@ TEST_CASE("Arm64Frame.overheadWithinTheRule")
         CHECK(functions > 1'000);
         CHECK(largest > 16);
     }
-    CHECK(isoline::compiler::arm64::entryPathBytes()
-              + isoline::compiler::machine::stubStackBudgetBytes(Architecture::Arm64)
-          <= isoline::compiler::machine::StubReserveBytes);
-    CHECK(isoline::compiler::arm64::entryPathBytes() <= 2'560);
-    CHECK(isoline::compiler::arm64::entryPathBytes() % 16 == 0);
+    using isoline::compiler::machine::WideValues;
+    for (auto const wide: { WideValues::No, WideValues::Yes })
+    {
+        INFO("wide " << std::to_underlying(wide));
+        CHECK(isoline::compiler::arm64::entryPathBytes(wide)
+                  + isoline::compiler::machine::stubStackBudgetBytes(Architecture::Arm64)
+              <= isoline::compiler::machine::StubReserveBytes);
+        CHECK(isoline::compiler::arm64::entryPathBytes(wide) <= 2'560);
+        CHECK(isoline::compiler::arm64::entryPathBytes(wide) % 16 == 0);
+        CHECK(isoline::compiler::arm64::pollPathBytes(wide)
+                  + isoline::compiler::machine::stubStackBudgetBytes(Architecture::Arm64)
+              <= isoline::compiler::machine::StubReserveBytes);
+    }
+    // The entry path keeps x0–x8 and the frame record in words, v0–v7 in words, or as q in a function of
+    // vectors (#210's review, S2).
+    CHECK(isoline::compiler::arm64::entryPathBytes(WideValues::No) == 160);
+    CHECK(isoline::compiler::arm64::entryPathBytes(WideValues::Yes) == 96 + 128);
     // A poll's slow path below the frame: a word per register the host call clobbers (x0–x15, v0–v7 and
-    // v16–v31), with the stub's own stack within the reserve.
+    // v16–v31), with the stub's own stack within the reserve; in a function of vectors every Float register
+    // as a q, v8–v15 too, whose upper halves the host call clobbers (S1).
     auto memory = std::pmr::monotonic_buffer_resource {};
-    CHECK(isoline::compiler::arm64::pollKeptRegisters(memory).size() == 40);
-    CHECK(isoline::compiler::arm64::pollPathBytes() == 320);
-    CHECK(isoline::compiler::arm64::pollPathBytes()
-              + isoline::compiler::machine::stubStackBudgetBytes(Architecture::Arm64)
-          <= isoline::compiler::machine::StubReserveBytes);
+    CHECK(isoline::compiler::arm64::pollKeptRegisters(memory, WideValues::No).size() == 40);
+    CHECK(isoline::compiler::arm64::pollPathBytes(WideValues::No) == 320);
+    CHECK(isoline::compiler::arm64::pollKeptRegisters(memory, WideValues::Yes).size() == 48);
+    CHECK(isoline::compiler::arm64::pollPathBytes(WideValues::Yes) == 128 + 512);
 }
 
 TEST_CASE("Arm64Frame.oddSaveInsideTheSaveArea")

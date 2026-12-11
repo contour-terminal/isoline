@@ -239,6 +239,7 @@ compiler/arm64/Expansion.cpp | expandAllocateStack | 1 | allocates (std::bad_all
 compiler/arm64/Expansion.cpp | subtractFromStackPointer | 1 | calls a function that may throw
 compiler/arm64/Expansion.cpp | expandBranch | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | expandMove | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | expandVectorMove | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | expandMoveConstant | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | expandPseudo | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | generalOf | 1 | a throwing interface
@@ -273,6 +274,7 @@ compiler/arm64/LoweringFrame.cpp | physicalOf | 1 | a throwing interface
 compiler/arm64/LoweringFrame.cpp | pushFrameRecord | 1 | calls a function that may throw
 compiler/arm64/LoweringFrame.cpp | saveFormsOf | 1 | a throwing interface
 compiler/arm64/LoweringFrame.cpp | transferSlot | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringFrame.cpp | transferKept | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | trailingSignatureOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringFrame.cpp | transferSaves | 1 | calls a function that may throw
 compiler/arm64/LoweringMemory.cpp | loadField | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -287,7 +289,7 @@ compiler/arm64/Selector.cpp | FunctionSelection::emitFlags | 1 | allocates (std:
 compiler/arm64/Selector.cpp | FunctionSelection::emitGuardPageAddress | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitTailCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitReturn | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Selector.cpp | FunctionSelection::emitSelect | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::emitSelect | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitRow | 10 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::matches | 2 | calls a function that may throw
 compiler/arm64/Selector.cpp | FunctionSelection::pointerBiasOf | 2 | a throwing interface

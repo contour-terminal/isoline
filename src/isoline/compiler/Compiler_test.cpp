@@ -338,18 +338,20 @@ TEST_CASE("Compiler.hostFloatEnvironmentDoesNotLeak")
               == isoline::compiler::testing::digestOf(*expected));
         // The caller's environment is its own again, after a compile that succeeded and one that failed.
         CHECK(std::fegetround() == FE_UPWARD);
-        CHECK_FALSE(compileOf("(module (func (param v128)))", config).has_value());
+        CHECK_FALSE(compileOf("(module (tag $e) (func (throw $e)))", config).has_value());
         CHECK(std::fegetround() == FE_UPWARD);
     }
 }
 
 TEST_CASE("Compiler.refusesDeferredFeature")
 {
+    // Exception handling is Deferred on every target (SIMD, staged on arm64, compiles there since P5b Task
+    // 25).
     auto const compiled =
-        compileOf("(module (func (param v128)))", hostConfig(ExecutionMode::Production, {}));
+        compileOf("(module (tag $e) (func (throw $e)))", hostConfig(ExecutionMode::Production, {}));
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::UnsupportedFeature);
-    CHECK(compiled.error().feature == isoline::Feature::Simd);
+    CHECK(compiled.error().feature == isoline::Feature::ExceptionHandling);
 }
 
 TEST_CASE("Compiler.refusesByUseWhatNoTargetLowersYet")
@@ -397,7 +399,12 @@ TEST_CASE("Compiler.refusesByUseWhatNoTargetLowersYet")
         auto const compiled = compileOf(sample->wat, config);
         REQUIRE_FALSE(compiled.has_value());
         CHECK(compiled.error().code == CompileErrorCode::UnsupportedFeature);
-        CHECK(compiled.error().feature == sample->refused);
+        // The first feature it uses that this target refuses: relaxed SIMD's own where SIMD compiles (arm64,
+        // staged since P5b Task 25).
+        auto const refused = isoline::compiler::refusesModules(sample->refused, config.target.architecture)
+                                 ? sample->refused
+                                 : row.feature;
+        CHECK(compiled.error().feature == refused);
         ++tried;
     }
     CHECK(tried > 0);
@@ -1047,10 +1054,24 @@ TEST_CASE("Compiler.selectionRefusesVectorsOnEveryTarget")
                     .codeIndex = codeIndex,
                     .contextReload = isoline::compiler::translation::contextReloadOf(*module),
                 };
+                // A target that lowers SIMD (arm64, staged since P5b Task 25) selects the first two; the
+                // third, relaxed, it refuses naming relaxed SIMD until it lowers that too.
+                auto const refused =
+                    isoline::compiler::refusesModules(isoline::Feature::Simd, architecture)
+                        ? std::optional { isoline::Feature::Simd }
+                    : codeIndex == 2
+                            && isoline::compiler::refusesModules(isoline::Feature::RelaxedSimd, architecture)
+                        ? std::optional { isoline::Feature::RelaxedSimd }
+                        : std::nullopt;
                 auto const selected = isoline::compiler::selectFunction(input, memory);
+                if (!refused)
+                {
+                    CHECK(selected.has_value());
+                    continue;
+                }
                 REQUIRE_FALSE(selected.has_value());
                 CHECK(selected.error().code == CompileErrorCode::UnsupportedFeature);
-                CHECK(selected.error().feature == isoline::Feature::Simd);
+                CHECK(selected.error().feature == *refused);
                 CHECK(selected.error().function == codeIndex);
             }
         }
@@ -1063,7 +1084,10 @@ TEST_CASE("Compiler.selectionRefusesVectorsOnEveryTarget")
     REQUIRE(target.has_value());
     auto const compiled = Compiler { config, **target, arena, cancellation }.compile(*module);
     REQUIRE_FALSE(compiled.has_value());
-    CHECK(compiled.error().feature == isoline::Feature::Simd);
+    CHECK(compiled.error().feature
+          == (isoline::compiler::refusesModules(isoline::Feature::Simd, config.target.architecture)
+                  ? isoline::Feature::Simd
+                  : isoline::Feature::RelaxedSimd));
 }
 
 TEST_CASE("Compiler.guardPagesWithheldByTheRowAreRefused")

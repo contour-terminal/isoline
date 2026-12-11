@@ -3064,3 +3064,70 @@ TEST_CASE("LinearScan.rootCopiedOutIntoItsCellIsStoredOnce")
         });
     CHECK(intoCell == 1);
 }
+
+namespace
+{
+
+/// FakeConvention, but preserving f1 in part (AAPCS64's low 64 bits of v8–v15, PreservedWidth::Low64): the
+/// shape of arm64's WasmInternal row on the two-register file, which no x86-64 row has (#210's review, S4).
+inline constexpr auto LowHalfConvention = [] {
+    auto row = isoline::compiler::machine::testing::FakeConvention;
+    row.calleeSaved = row.calleeSaved.with(isoline::compiler::machine::testing::FakeFloatRegisters[1]);
+    row.preservedWidth = isoline::compiler::machine::PreservedWidth::Low64;
+    return row;
+}();
+
+/// The two-register file under LowHalfConvention.
+inline constexpr auto LowHalfFile = [] {
+    auto file = isoline::compiler::machine::testing::TwoRegisterFile;
+    file.internal = &LowHalfConvention;
+    file.savingInternal = &LowHalfConvention;
+    return file;
+}();
+
+} // namespace
+
+TEST_CASE("LinearScan.vectorLeavesAPartlyPreservedRegisterAcrossACall")
+{
+    // A v128 and an f64 both live across a call of a convention that preserves f1's low 64 bits alone: in a
+    // function of vectors neither stays in f1 across it (the per-function rule, P5b Decision D4), so the
+    // vector, which f0 cannot keep either, is spilled; the checker, which drops a vector from a partly
+    // preserved register at a clobber, accepts the result. In a function of words the f64 may stay in f1.
+    auto const target = isoline::compiler::machine::testing::BasicFakeTarget<LowHalfFile> {};
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    // The vector alone across the call, which f1 would keep but for the rule; then beside an f64.
+    for (auto const withScalar: { false, true })
+    {
+        auto const acrossACall = [withScalar](isoline::compiler::machine::ValueWidth width) {
+            return [width, withScalar](Builder& b) {
+                auto& f = b.function();
+                auto const block = f.createBlock(Hotness::Normal);
+                auto const vector = f.createVirtualRegister(RegisterClass::Float, width);
+                b.constantFloat(block, vector, 1);
+                auto const scalar = b.floating();
+                b.constantFloat(block, scalar, 2);
+                if (!withScalar)
+                    b.copyFloat(block, b.floating(), scalar);
+                b.call(block);
+                if (withScalar)
+                    b.copyFloat(block, b.floating(), scalar);
+                b.copyFloat(block, f.createVirtualRegister(RegisterClass::Float, width), vector);
+                auto const result = b.general();
+                b.constant(block, result);
+                b.ret(block, result);
+            };
+        };
+        auto const wide =
+            allocateAndCheck(acrossACall(isoline::compiler::machine::ValueWidth::Vector), memory, target);
+        auto vectorSlots = 0;
+        for (auto const& move: allMoves(wide.after))
+            for (auto const& location: { move.from, move.to })
+                if (location.kind == isoline::compiler::machine::LocationKind::Slot
+                    && location.width == isoline::compiler::machine::ValueWidth::Vector)
+                    ++vectorSlots;
+        CHECK(vectorSlots >= 2); // the vector stored before the call and loaded after it
+        auto const narrow =
+            allocateAndCheck(acrossACall(isoline::compiler::machine::ValueWidth::Word), memory, target);
+        CHECK(narrow.frame->calleeSaved.contains(isoline::compiler::machine::testing::FakeFloatRegisters[1]));
+    }
+}

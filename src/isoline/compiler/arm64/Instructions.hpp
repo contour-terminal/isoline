@@ -54,6 +54,9 @@ enum class Pseudo : uint8_t
     LoadIncomingGeneral,
     /// A Float Def from an incoming stack argument: its offset above the caller's sp (an Immediate).
     LoadIncomingFloat,
+    /// A V128 Def (a Float register's 16 bytes) from an incoming stack argument: its offset above the
+    /// caller's sp (an Immediate).
+    LoadIncomingVector,
     /// The poll fast path on its countdown (a General UseDef) at its site (an Immediate), the slow path out
     /// of line; then the host convention's clobbers (its slow path calls a stub).
     Poll,
@@ -567,6 +570,9 @@ inline constexpr auto PseudoTable = std::to_array<PseudoRow>({
       .constraints = pseudoRows::LoadIncomingGeneral },
     { .pseudo = Pseudo::LoadIncomingFloat,
       .name = "LoadIncomingFloat",
+      .constraints = pseudoRows::LoadIncomingFloat },
+    { .pseudo = Pseudo::LoadIncomingVector,
+      .name = "LoadIncomingVector",
       .constraints = pseudoRows::LoadIncomingFloat },
     { .pseudo = Pseudo::Poll, .name = "Poll", .constraints = pseudoRows::Poll },
     { .pseudo = Pseudo::PollStored, .name = "PollStored", .constraints = pseudoRows::PollStored },

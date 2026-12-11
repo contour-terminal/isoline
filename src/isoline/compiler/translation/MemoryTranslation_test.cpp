@@ -466,9 +466,9 @@ TEST_CASE("MemoryTranslation.everyCompiledOpcodeTranslates")
     }
     // Every row of a compiled feature: 172 of the MVP, 5 + 8 + 9 + 7 of four proposals, 4 of wide arithmetic
     // and the 67 of threads (63 atomic accesses, notify, two waits and the fence); 4 of a staged one, typed
-    // function references, the 3 tail calls, staged on arm64 (P5b Task 7), and exception handling's throw,
-    // throw_ref and try_table, staged on arm64 (P5b Task 15).
-    CHECK(translatedCount == 282);
+    // function references, the 3 tail calls, staged on arm64 (P5b Task 7), exception handling's throw,
+    // throw_ref and try_table, staged on arm64 (P5b Task 15), and SIMD's 236, staged on arm64 (P5b Task 25).
+    CHECK(translatedCount == 282 + 236);
 }
 
 TEST_CASE("MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap", "[.hostile]")

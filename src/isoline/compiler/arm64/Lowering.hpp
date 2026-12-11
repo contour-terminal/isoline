@@ -211,17 +211,20 @@ void transferSaves(IAssembler& assembler,
                    SaveTransfer transfer,
                    UnwindRecording recording);
 
-/// Stores @p value to, or loads it from, the word slot at @p offset from sp: [sp, #offset] within the scaled
+/// Stores @p value to, or loads it from, the slot at @p offset from sp: [sp, #offset] within the scaled
 /// immediate's reach, through x16 past it (expandMove()), so that a slot of any offset encodes. A 32-bit
-/// value moves as its word: its slot is a word, and only its low half is read.
+/// value moves as its word: its slot is a word, and only its low half is read. A V128 moves its 16 bytes
+/// (ldr q, str q: P5b Decision D4), never a word of them.
 /// @param assembler Where it is emitted.
 /// @param value The register.
 /// @param offset The slot's offset from sp (Require: within 32 bits).
 /// @param transfer Save stores, Restore loads.
+/// @param width The value's width: Vector for a V128 (in a Float register), Word for every other value.
 void transferSlot(IAssembler& assembler,
                   machine::PhysicalRegister value,
                   int64_t offset,
-                  SaveTransfer transfer);
+                  SaveTransfer transfer,
+                  machine::ValueWidth width);
 
 /// Which way sp moves.
 enum class StackDirection : uint8_t
@@ -242,7 +245,10 @@ void adjustStackPointer(IAssembler& assembler, uint64_t bytes, StackDirection di
 /// The stack the entry poll's slow path takes before the frame, at most: the frame record and every
 /// argument register of the internal convention (x0–x8, v0–v7) it keeps across PollSlow, rounded to 16.
 /// With the stub's own budget it must fit StubReserveBytes, which every caller's native check keeps free.
-[[nodiscard]] uint64_t entryPathBytes() noexcept;
+/// In a function of vectors (@p wide Yes) the float argument registers are kept as q, a v128 argument's 16
+/// bytes (#210's review, S2).
+/// @param wide Whether the function involves a v128.
+[[nodiscard]] uint64_t entryPathBytes(machine::WideValues wide) noexcept;
 
 /// Where the FunctionEntry poll leaves the step countdown it stored, its slow path too: x15, which no
 /// internal argument passes and the prologue keeps, so that the body takes it from there (the selection's
@@ -275,16 +281,19 @@ static_assert(layoutOf(FrameCountPair[1]).offset == layoutOf(FrameCountPair[0]).
 
 /// The registers a poll's slow path keeps around its host call: every allocatable register the host
 /// convention clobbers, which the Safepoint convention preserves (x0–x15, then v0–v7 and v16–v31), General
-/// then Float, each in its allocation order.
+/// then Float, each in its allocation order; in a function of vectors every allocatable Float register,
+/// v8–v15 too, whose upper halves the host call clobbers (#210's review, S1).
 /// @param memory What the list allocates from.
+/// @param wide Whether the function involves a v128.
 /// @return The registers.
-[[nodiscard]] std::pmr::vector<machine::PhysicalRegister> pollKeptRegisters(
-    std::pmr::memory_resource& memory);
+[[nodiscard]] std::pmr::vector<machine::PhysicalRegister> pollKeptRegisters(std::pmr::memory_resource& memory,
+                                                                            machine::WideValues wide);
 
 /// The stack a poll's slow path takes below its function's frame: a word per pollKeptRegisters() register,
-/// rounded to 16. With the stub's own budget it must fit StubReserveBytes, which every native check keeps
-/// free below its frame.
-[[nodiscard]] uint64_t pollPathBytes() noexcept;
+/// in a function of vectors a q (16 bytes) per Float one, rounded to 16. With the stub's own budget it must
+/// fit StubReserveBytes, which every native check keeps free below its frame.
+/// @param wide Whether the function involves a v128.
+[[nodiscard]] uint64_t pollPathBytes(machine::WideValues wide) noexcept;
 
 /// What the lowering of a pseudo-instruction emits around its pseudo-instruction, and what it defers: a
 /// function's encode-time emitter over one IAssembler at a time. Constructed per function; the layout's
@@ -534,6 +543,13 @@ class Writer
         return _function->createVirtualRegister(registerClass);
     }
 
+    /// A new virtual Float register that holds a V128 (P5b Decision D4): a vector's 16 bytes are what its
+    /// moves and spills keep.
+    [[nodiscard]] machine::VirtualRegister createVector() const
+    {
+        return _function->createVirtualRegister(machine::RegisterClass::Float, machine::ValueWidth::Vector);
+    }
+
     /// @p reg, read.
     [[nodiscard]] machine::MachineOperand use(machine::VirtualRegister reg) const
     {
@@ -587,6 +603,12 @@ class Writer
     {
         std::ignore =
             _function->append(_block, opcodeOf(mnemonic), std::span { operands.begin(), operands.size() });
+    }
+
+    /// Appends @p mnemonic with @p operands.
+    void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) const
+    {
+        std::ignore = _function->append(_block, opcodeOf(mnemonic), operands);
     }
 
     /// Appends @p pseudo with @p operands.
@@ -1047,6 +1069,7 @@ inline constexpr auto StoreFormTable = std::to_array<StoreForm>({
     { intermediate::Type::I64, 8, Mnemonic::SturX, Mnemonic::StrX, Mnemonic::StrXRegister },
     { intermediate::Type::F32, 4, Mnemonic::SturS, Mnemonic::StrS, Mnemonic::StrSRegister },
     { intermediate::Type::F64, 8, Mnemonic::SturD, Mnemonic::StrD, Mnemonic::StrDRegister },
+    { intermediate::Type::V128, 16, Mnemonic::SturQ, Mnemonic::StrQ, Mnemonic::StrQRegister },
 });
 
 /// The load form of a @p size byte access into @p type, extended by @p extension (Require: one exists).

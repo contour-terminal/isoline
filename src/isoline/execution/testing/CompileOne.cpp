@@ -316,7 +316,7 @@ CompiledInstance::CompiledInstance(std::shared_ptr<validate::ValidatedModule con
     auto const* const row = compiler::machine::targetRowOf(_code->compiled().config.target.architecture);
     Require(row != nullptr); // the code compiled for it
     auto const grant = _options.nativeStackBytes.value_or(
-        requiredNativeStack(row->frameRule, _store.limits(), compiler::machine::WideValues::No));
+        requiredNativeStack(row->frameRule, _store.limits(), _code->compiled().wideValues));
     auto const config = CompiledExecutorConfig { _code->mode(), grant, _store.guardPageLayout() };
     if (hostFrameRule())
     {

@@ -41,7 +41,9 @@ target_sources(isoline_core
             Selection.def
             Selector.hpp
             Target.hpp
-            VectorModifiedImmediates.def)
+            VectorModifiedImmediates.def
+            VectorSequences.def
+            VectorSequences.hpp)
 
 # The generator of LogicalImmediates.def, from decodeLogicalImmediate() alone (a header function, so it links
 # nothing of the library): `--output <file>` writes the table, `--check <file>` compares. The table is

@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -349,18 +350,84 @@ namespace
             });
     }
 
-    /// A poll's slow path's save area (pollPathBytes()): a word per kept register, rounded to 16.
-    inline constexpr auto PollPathBytes = [] {
-        auto words = uint64_t { 0 };
-        forEachPollKept([&](PhysicalRegister /*reg*/) { ++words; });
-        return ((8 * words) + 15) / 16 * 16;
-    }();
-
-    /// The entry slow path's save area: the frame record and the kept registers, rounded to 16.
-    [[nodiscard]] constexpr uint64_t entrySaveBytes() noexcept
+    /// @p bytes rounded up to 16.
+    [[nodiscard]] constexpr uint64_t alignSixteen(uint64_t bytes) noexcept
     {
-        auto const bytes = FrameRecordBytes + (8 * uint64_t { entryArgumentCount() });
         return (bytes + 15) / 16 * 16;
+    }
+
+    /// Visits the registers a poll's slow path keeps in a function of @p wide (pollKeptRegisters()): without
+    /// vectors, forEachPollKept()'s; with them, its General registers, then every allocatable Float register,
+    /// v8–v15 among them, whose upper halves the host call clobbers (Safepoint's PreservedWidth::Full).
+    template <typename Visit>
+    constexpr void forEachPollKeptOf(machine::WideValues wide, Visit const& visit)
+    {
+        if (wide == machine::WideValues::No)
+        {
+            forEachPollKept(visit);
+            return;
+        }
+        forEachPollKept([&](PhysicalRegister reg) {
+            if (reg.registerClass == RegisterClass::General)
+                visit(reg);
+        });
+        for (auto const reg: AllocatableFloat)
+            visit(reg);
+    }
+
+    /// How many bytes a slow path of a function of @p wide keeps a register of @p registerClass in: a word,
+    /// but a Float register's 16 bytes in a function of vectors (PollFloatSaveBytes).
+    [[nodiscard]] constexpr int64_t keptBytesOf(RegisterClass registerClass,
+                                                machine::WideValues wide) noexcept
+    {
+        return registerClass == RegisterClass::Float && wide == machine::WideValues::Yes
+                   ? int64_t { PollFloatSaveBytes }
+                   : WordBytes;
+    }
+
+    /// The slots of @p kept from @p first on: each its keptBytesOf(), the words first and the vectors after
+    /// them at 16-byte offsets (the kept list holds every General register before every Float one).
+    /// @return The saves; and the offset past the last, unrounded.
+    [[nodiscard]] std::pair<std::pmr::vector<SavedRegister>, int64_t> keptSlotsOf(
+        std::span<PhysicalRegister const> kept,
+        int64_t first,
+        machine::WideValues wide,
+        std::pmr::memory_resource& memory)
+    {
+        auto saves = std::pmr::vector<SavedRegister> { &memory };
+        auto offset = first;
+        for (auto const reg: kept)
+        {
+            auto const bytes = keptBytesOf(reg.registerClass, wide);
+            offset = (offset + bytes - 1) / bytes * bytes;
+            saves.push_back(SavedRegister { .reg = reg, .offset = offset });
+            offset += bytes;
+        }
+        return { std::move(saves), offset };
+    }
+
+    /// A poll's slow path's save area (pollPathBytes()) in a function of @p wide: a word per kept register,
+    /// a q per Float one with vectors, rounded to 16.
+    [[nodiscard]] constexpr uint64_t pollPathBytesOf(machine::WideValues wide) noexcept
+    {
+        auto bytes = uint64_t { 0 };
+        forEachPollKeptOf(wide, [&](PhysicalRegister reg) {
+            auto const size = static_cast<uint64_t>(keptBytesOf(reg.registerClass, wide));
+            bytes = ((bytes + size - 1) / size * size) + size;
+        });
+        return alignSixteen(bytes);
+    }
+
+    /// The entry slow path's save area in a function of @p wide: the frame record and the kept registers,
+    /// the float arguments as q with vectors (a v128 argument's 16 bytes: #210's review, S2), rounded to 16.
+    [[nodiscard]] constexpr uint64_t entrySaveBytes(machine::WideValues wide) noexcept
+    {
+        auto const& internal = pseudoRows::Internal;
+        auto const words =
+            FrameRecordBytes + (8 * uint64_t { entryArgumentCount() - internal.floatArguments.size() });
+        auto const floats =
+            static_cast<uint64_t>(keptBytesOf(RegisterClass::Float, wide)) * internal.floatArguments.size();
+        return alignSixteen(alignSixteen(words) + floats);
     }
 
 } // namespace
@@ -424,6 +491,33 @@ void transferSaves(IAssembler& assembler,
     });
 }
 
+namespace
+{
+    /// Saves or restores what a slow path keeps (keptSlotsOf()) relative to sp, unrecorded: the words as
+    /// transferSaves() moves them, and in a function of @p wide the Float registers one q each (str q, ldr
+    /// q).
+    void transferKept(IAssembler& assembler,
+                      std::span<SavedRegister const> saves,
+                      SaveTransfer transfer,
+                      machine::WideValues wide)
+    {
+        auto const isVector = [&](SavedRegister const& save) {
+            return keptBytesOf(save.reg.registerClass, wide) == int64_t { PollFloatSaveBytes };
+        };
+        auto const words = std::ranges::find_if(saves, isVector);
+        Require(std::ranges::none_of(std::ranges::subrange(words, saves.end()), std::not_fn(isVector)));
+        transferSaves(assembler,
+                      std::span { saves.begin(), words },
+                      GeneralRegister::StackPointer,
+                      transfer,
+                      UnwindRecording::Omitted);
+        for (auto const& save: std::ranges::subrange(words, saves.end()))
+            emit(assembler,
+                 transfer == SaveTransfer::Save ? Mnemonic::StrQ : Mnemonic::LdrQ,
+                 { operandOf(save.reg), at(GeneralRegister::StackPointer, save.offset) });
+    }
+} // namespace
+
 FrameShape frameShapeOf(machine::FrameLayout const& frame, std::pmr::memory_resource& memory)
 {
     auto shape = FrameShape { .saves = std::pmr::vector<SavedRegister> { &memory } };
@@ -452,21 +546,22 @@ FrameShape frameShapeOf(machine::FrameLayout const& frame, std::pmr::memory_reso
     return shape;
 }
 
-uint64_t entryPathBytes() noexcept
+uint64_t entryPathBytes(machine::WideValues wide) noexcept
 {
-    return entrySaveBytes();
+    return entrySaveBytes(wide);
 }
 
-std::pmr::vector<PhysicalRegister> pollKeptRegisters(std::pmr::memory_resource& memory)
+std::pmr::vector<PhysicalRegister> pollKeptRegisters(std::pmr::memory_resource& memory,
+                                                     machine::WideValues wide)
 {
     auto kept = std::pmr::vector<PhysicalRegister> { &memory };
-    forEachPollKept([&](PhysicalRegister reg) { kept.push_back(reg); });
+    forEachPollKeptOf(wide, [&](PhysicalRegister reg) { kept.push_back(reg); });
     return kept;
 }
 
-uint64_t pollPathBytes() noexcept
+uint64_t pollPathBytes(machine::WideValues wide) noexcept
 {
-    return PollPathBytes;
+    return pollPathBytesOf(wide);
 }
 
 // --- Stubs and Refs -------------------------------------------------------------------------------------
@@ -580,11 +675,12 @@ void refWordFromCell(IAssembler& assembler,
 void transferSlot(IAssembler& assembler,
                   machine::PhysicalRegister value,
                   int64_t offset,
-                  SaveTransfer transfer)
+                  SaveTransfer transfer,
+                  machine::ValueWidth width)
 {
     Require(offset >= 0 && offset <= int64_t { UINT32_MAX });
-    auto const slot = machine::Location::slot(value.registerClass, static_cast<uint32_t>(offset));
-    auto const inRegister = machine::Location::of(value);
+    auto const slot = machine::Location::slot(value.registerClass, static_cast<uint32_t>(offset), width);
+    auto const inRegister = machine::Location::of(value, width);
     expandMove(assembler,
                transfer == SaveTransfer::Save ? machine::Move { .from = inRegister, .to = slot }
                                               : machine::Move { .from = slot, .to = inRegister });
@@ -1051,20 +1147,17 @@ void FunctionLowering::pollSlowPath(IAssembler& assembler, OutOfLinePath const& 
     // The poll clobbers nothing (the Safepoint convention): every allocatable register the host call would
     // clobber is kept below the frame around it, in pairs. A failed status leaves for the pending exit, which
     // restores sp from the frame pointer.
-    auto const kept = pollKeptRegisters(*_memory);
-    auto saves = std::pmr::vector<SavedRegister> { _memory };
-    for (auto const [index, kept_]: core::views::enumerate(kept))
-        saves.push_back(SavedRegister { .reg = kept_, .offset = WordBytes * static_cast<int64_t>(index) });
-    auto const bytes = pollPathBytes();
+    auto const wide = _function->wideValues();
+    auto const kept = pollKeptRegisters(*_memory, wide);
+    auto const saves = keptSlotsOf(kept, 0, wide, *_memory).first;
+    auto const bytes = pollPathBytes(wide);
     assembler.bind(path.label);
     if (path.reg)
         emit(assembler, Mnemonic::StrX, { operandOf(*path.reg), stateAt(ExecutionStateField::StepsLeft) });
     allocateStack(assembler, bytes, *_memory, UnwindRecording::Omitted);
-    transferSaves(
-        assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Save, UnwindRecording::Omitted);
+    transferKept(assembler, saves, SaveTransfer::Save, wide);
     callStubNow(assembler, RuntimeStub::PollSlow, site, pendingExit(assembler), *_memory);
-    transferSaves(
-        assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Restore, UnwindRecording::Omitted);
+    transferKept(assembler, saves, SaveTransfer::Restore, wide);
     emit(assembler,
          Mnemonic::AddImmediateX,
          { reg(GeneralRegister::StackPointer),
@@ -1082,26 +1175,21 @@ void FunctionLowering::entrySlowPath(IAssembler& assembler, OutOfLinePath const&
     // Before the frame: the arguments are still in their registers and x30 holds the return address, all of
     // which PollSlow's call would clobber, so they are kept on the reserve around it, under a frame record of
     // their own.
-    auto const bytes = static_cast<int64_t>(entrySaveBytes());
+    auto const wide = _function->wideValues();
+    auto const bytes = static_cast<int64_t>(entrySaveBytes(wide));
     auto const kept = entryArgumentsOf(*_memory);
-    auto saves = std::pmr::vector<SavedRegister> { _memory };
-    for (auto const [index, kept_]: core::views::enumerate(kept))
-        saves.push_back(SavedRegister { .reg = kept_,
-                                        .offset = static_cast<int64_t>(FrameRecordBytes)
-                                                  + (WordBytes * static_cast<int64_t>(index)) });
+    auto const saves = keptSlotsOf(kept, static_cast<int64_t>(FrameRecordBytes), wide, *_memory).first;
     assembler.bind(path.label);
     pushFrameRecord(assembler, static_cast<uint64_t>(bytes));
     setFramePointer(assembler);
     // The arguments are volatile: no unwinder restores them, so their saves are no prologue records.
-    transferSaves(
-        assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Save, UnwindRecording::Omitted);
+    transferKept(assembler, saves, SaveTransfer::Save, wide);
     callStubNow(assembler,
                 RuntimeStub::PollSlow,
                 static_cast<int64_t>(std::to_underlying(runtime::PollSite::FunctionEntry)),
                 pendingExit(assembler),
                 *_memory);
-    transferSaves(
-        assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Restore, UnwindRecording::Omitted);
+    transferKept(assembler, saves, SaveTransfer::Restore, wide);
     emit(assembler,
          Mnemonic::LdpXPostIndex,
          { reg(GeneralRegister::FramePointer),
@@ -1266,7 +1354,8 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
             transferSlot(assembler,
                          source,
                          static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes),
-                         SaveTransfer::Restore);
+                         SaveTransfer::Restore,
+                         machine::valueWidthOf(type));
         // The cell as machine::HostCellTable's row of the type says.
         switch (machine::hostCellFormOf(type))
         {
@@ -1333,24 +1422,26 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
             // The caller's caller's area, which the tail call's callee would have filled.
             // Within a word's scaled reach from x8; past it (a signature of thousands of results, under
             // raised DecodeLimits) through its address in x14, which x17 alone helps compute.
+            // A V128 stores its 16 bytes (str q, whose offset scales by 16), through x14 alike.
             auto const offset = uint64_t { std::get<machine::StackOffset>(location).bytes };
             auto base = generalOf(resultPointer);
             auto displacement = static_cast<int64_t>(offset);
-            if (offset > ScaledWordReach)
+            if (offset > ScaledWordReach || (type == Type::V128 && offset != 0))
             {
                 offsetRegister(assembler, Second, base, offset, StackDirection::Up);
                 base = Second;
                 displacement = 0;
             }
             emit(assembler,
-                 saveFormsOf(target.registerClass).store,
+                 type == Type::V128 ? valueFormOf(type).store : saveFormsOf(target.registerClass).store,
                  { operandOf(target), at(base, displacement) });
         }
         else if (inRegister == nullptr)
             transferSlot(assembler,
                          target,
                          resultArea + static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes),
-                         SaveTransfer::Save);
+                         SaveTransfer::Save,
+                         machine::valueWidthOf(type));
     }
     if (tail)
     {
@@ -1521,10 +1612,13 @@ void FunctionLowering::loadIncoming(IAssembler& assembler,
     auto const offset = _frame->totalBytes + static_cast<uint64_t>(immediateOf(operands[1]));
     Require(offset <= UINT32_MAX); // a frame within the frame rule
     auto const registerClass =
-        pseudo == Pseudo::LoadIncomingFloat ? RegisterClass::Float : RegisterClass::General;
-    expandMove(assembler,
-               machine::Move { .from = machine::Location::slot(registerClass, static_cast<uint32_t>(offset)),
-                               .to = machine::Location::of(physicalOf(operands[0])) });
+        pseudo == Pseudo::LoadIncomingGeneral ? RegisterClass::General : RegisterClass::Float;
+    auto const width =
+        pseudo == Pseudo::LoadIncomingVector ? machine::ValueWidth::Vector : machine::ValueWidth::Word;
+    expandMove(
+        assembler,
+        machine::Move { .from = machine::Location::slot(registerClass, static_cast<uint32_t>(offset), width),
+                        .to = machine::Location::of(physicalOf(operands[0]), width) });
 }
 
 void FunctionLowering::expand(IAssembler& assembler,
@@ -1544,7 +1638,8 @@ void FunctionLowering::expand(IAssembler& assembler,
             // uncovered-end(frame-free-pseudo)
         case Pseudo::Entry: return; // the prologue ran it before the frame
         case Pseudo::LoadIncomingGeneral:
-        case Pseudo::LoadIncomingFloat: loadIncoming(assembler, operands, pseudo); return;
+        case Pseudo::LoadIncomingFloat:
+        case Pseudo::LoadIncomingVector: loadIncoming(assembler, operands, pseudo); return;
         case Pseudo::Poll:
             poll(assembler,
                  instruction,

@@ -26,6 +26,7 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/intermediate/SimdOperations.hpp>
 #include <isoline/compiler/translation/MemoryTranslation.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
@@ -144,6 +145,69 @@ enum class Placement : uint8_t
     Body,   ///< In the function's body.
     InLoop, ///< In a loop, after a br_if back to it: on a path where a poll changed the countdown.
 };
+
+/// A sample of vector instruction @p info (SIMD or relaxed SIMD): each operand a zero constant of its kind
+/// (an address 0), the instruction with zero immediates (alignment 0, offset 0, lane 0, the identity shuffle,
+/// a zero vector), each result dropped.
+inline Bytes vectorSampleOf(binary::OpcodeInfo const& info)
+{
+    auto const zeroVector = code({ opcodeBytes(Opcode::V128Const), Bytes(16, 0x00) });
+    auto const constantOf = [&](binary::ValueKind kind) {
+        switch (kind)
+        {
+            case binary::ValueKind::I32: return binary::testing::i32Const(0);
+            case binary::ValueKind::I64: return binary::testing::i64Const(0);
+            case binary::ValueKind::F32: return Bytes { 0x43, 0, 0, 0, 0 };
+            case binary::ValueKind::F64: return Bytes { 0x44, 0, 0, 0, 0, 0, 0, 0, 0 };
+            default: return zeroVector;
+        }
+    };
+    // A lane's scalar, by the shape its text starts with.
+    auto const laneKind = info.text.starts_with("i64x2")   ? binary::ValueKind::I64
+                          : info.text.starts_with("f32x4") ? binary::ValueKind::F32
+                          : info.text.starts_with("f64x2") ? binary::ValueKind::F64
+                                                           : binary::ValueKind::I32;
+    auto const isStore = info.text.contains("store");
+    auto operands = Bytes {};
+    auto immediates = Bytes {};
+    auto results = std::size_t { 1 };
+    switch (info.immediate)
+    {
+        case binary::ImmediateKind::MemArg:
+            // An address, a store's vector; alignment 0, offset 0.
+            operands = code({ binary::testing::i32Const(0), isStore ? zeroVector : Bytes {} });
+            immediates = { 0x00, 0x00 };
+            results = isStore ? 0 : 1;
+            break;
+        case binary::ImmediateKind::MemArgLane:
+            operands = code({ binary::testing::i32Const(0), zeroVector });
+            immediates = { 0x00, 0x00, 0x00 };
+            results = isStore ? 0 : 1;
+            break;
+        case binary::ImmediateKind::LaneIndex:
+            operands =
+                info.text.contains("replace") ? code({ zeroVector, constantOf(laneKind) }) : zeroVector;
+            immediates = { 0x00 };
+            break;
+        case binary::ImmediateKind::V128Const: immediates = Bytes(16, 0x00); break;
+        case binary::ImmediateKind::Shuffle:
+            operands = code({ zeroVector, zeroVector });
+            for (auto const lane: std::views::iota(uint8_t { 0 }, uint8_t { 16 }))
+                immediates.push_back(lane);
+            break;
+        default: {
+            auto const signature = binary::signatureInfo(info.signature);
+            for (auto const kind: signature.paramKinds())
+                operands = code({ operands, constantOf(kind) });
+            results = signature.resultKinds().size();
+        }
+        break;
+    }
+    auto body = code({ operands, opcodeBytes(info.opcode), immediates });
+    for ([[maybe_unused]] auto const result: std::views::iota(std::size_t { 0 }, results))
+        body = code({ body, binary::testing::drop() });
+    return body;
+}
 
 /// A sample of every instruction of every feature @p features holds, in OpcodeTable order. Fails the test
 /// when a compiled numeric row has no operation (numericOperationOf()).
@@ -278,6 +342,8 @@ inline std::vector<OpcodeSample> everyCompiledOpcode(Placement placement = Place
         auto body = Bytes {};
         if (auto const found = samples.find(info.opcode); found != samples.end())
             body = found->second;
+        else if (intermediate::isVectorInstruction(info))
+            body = vectorSampleOf(info);
         else
         {
             auto const operation = numericOperationOf(info.opcode);

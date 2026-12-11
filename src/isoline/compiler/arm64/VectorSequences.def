@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// arm64's vector sequences (VectorSequences.hpp): one row per SIMD operation NEON computes in more than one
+// instruction, in no order the selection depends on. Selection.def's rows name them (sequence()).
+//
+//   ISOLINE_ARM64_VECTOR_SEQUENCE(Name, step, …)
+//
+// A step is step(form, {operands}), its destination first, or constant(G, value). The operands are Res (the
+// result), Op0, Op1 and Op2 (the operation's operands, Op0 the lowest on the stack), V0 … V5 (temporary vectors), G0
+// and G1 (temporary General registers), Z (the zero register), imm(n) and cond(c).
+//
+// The file has no include guard; each includer defines ISOLINE_ARM64_VECTOR_SEQUENCE.
+//
+// clang-format off
+
+// Not equal: the equality's lanes inverted. NaN lanes are unequal, as Wasm's f32x4.ne and f64x2.ne say.
+ISOLINE_ARM64_VECTOR_SEQUENCE(NotEqualBytes,       step(CmeqSixteenBytes, { V0, Op0, Op1 }), step(NotSixteenBytes, { Res, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(NotEqualHalfwords,   step(CmeqEightHalfwords, { V0, Op0, Op1 }), step(NotSixteenBytes, { Res, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(NotEqualWords,       step(CmeqFourWords, { V0, Op0, Op1 }), step(NotSixteenBytes, { Res, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(NotEqualDoublewords, step(CmeqTwoDoublewords, { V0, Op0, Op1 }), step(NotSixteenBytes, { Res, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(NotEqualSingles,     step(FcmeqFourSingles, { V0, Op0, Op1 }), step(NotSixteenBytes, { Res, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(NotEqualDoubles,     step(FcmeqTwoDoubles, { V0, Op0, Op1 }), step(NotSixteenBytes, { Res, V0 }))
+
+// v128.bitselect: the mask (C) copied into the result, then bsl takes A's bits where it is set, B's where not.
+ISOLINE_ARM64_VECTOR_SEQUENCE(Bitselect, step(OrrSixteenBytes, { Res, Op2, Op2 }), step(BslSixteenBytes, { Res, Op0, Op1 }))
+
+// any_true: the largest word lane is nonzero. all_true: the smallest lane is (of i64x2: no lane equals 0).
+ISOLINE_ARM64_VECTOR_SEQUENCE(AnyTrue,
+    step(UmaxvFourWords, { V0, Op0 }), step(FmovWS, { G0, V0 }),
+    step(SubsImmediateW, { Z, G0, imm(0), imm(0) }), step(CsincW, { Res, Z, Z, cond(ConditionCode::Equal) }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(AllTrueBytes,
+    step(UminvSixteenBytes, { V0, Op0 }), step(FmovWS, { G0, V0 }),
+    step(SubsImmediateW, { Z, G0, imm(0), imm(0) }), step(CsincW, { Res, Z, Z, cond(ConditionCode::Equal) }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(AllTrueHalfwords,
+    step(UminvEightHalfwords, { V0, Op0 }), step(FmovWS, { G0, V0 }),
+    step(SubsImmediateW, { Z, G0, imm(0), imm(0) }), step(CsincW, { Res, Z, Z, cond(ConditionCode::Equal) }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(AllTrueWords,
+    step(UminvFourWords, { V0, Op0 }), step(FmovWS, { G0, V0 }),
+    step(SubsImmediateW, { Z, G0, imm(0), imm(0) }), step(CsincW, { Res, Z, Z, cond(ConditionCode::Equal) }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(AllTrueDoublewords,
+    step(CmeqZeroTwoDoublewords, { V0, Op0 }), step(UmaxvFourWords, { V1, V0 }), step(FmovWS, { G0, V1 }),
+    step(SubsImmediateW, { Z, G0, imm(0), imm(0) }), step(CsincW, { Res, Z, Z, cond(ConditionCode::NotEqual) }))
+
+// bitmask: each lane's sign as all ones (sshr), weighted by its bit (a lane mask of powers of two), summed
+// across the lanes (addv); i8x16's two halves interleaved first (ext, zip1), so that one halfword sum holds
+// the low half's bits in its low byte and the high half's in its high byte.
+ISOLINE_ARM64_VECTOR_SEQUENCE(BitmaskBytes,
+    step(SshrSixteenBytes, { V0, Op0, imm(7) }), constant(G0, 0x8040'2010'0804'0201),
+    step(DupGeneralTwoDoublewords, { V1, G0 }), step(AndSixteenBytes, { V2, V0, V1 }),
+    step(ExtSixteenBytes, { V3, V2, V2, imm(8) }), step(Zip1SixteenBytes, { V4, V2, V3 }),
+    step(AddvEightHalfwords, { V5, V4 }), step(FmovWS, { Res, V5 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(BitmaskHalfwords,
+    step(SshrEightHalfwords, { V0, Op0, imm(15) }), constant(G0, 0x0008'0004'0002'0001),
+    constant(G1, 0x0080'0040'0020'0010), step(DupGeneralTwoDoublewords, { V1, G0 }),
+    step(InsGeneralDoubleword, { V1, imm(1), G1 }), step(AndSixteenBytes, { V2, V0, V1 }),
+    step(AddvEightHalfwords, { V3, V2 }), step(FmovWS, { Res, V3 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(BitmaskWords,
+    step(SshrFourWords, { V0, Op0, imm(31) }), constant(G0, 0x0000'0002'0000'0001),
+    constant(G1, 0x0000'0008'0000'0004), step(DupGeneralTwoDoublewords, { V1, G0 }),
+    step(InsGeneralDoubleword, { V1, imm(1), G1 }), step(AndSixteenBytes, { V2, V0, V1 }),
+    step(AddvFourWords, { V3, V2 }), step(FmovWS, { Res, V3 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(BitmaskDoublewords,
+    step(UshrTwoDoublewords, { V0, Op0, imm(63) }), step(UmovDoubleword, { G0, V0, imm(0) }),
+    step(UmovDoubleword, { G1, V0, imm(1) }), step(AddShiftedW, { Res, G0, G1, imm(0), imm(1) }))
+
+// narrow: the first operand's lanes saturated into the low half, the second's into the high half (sqxtn2
+// keeps the low half). The result is written while the second operand is still read, so they never share a
+// register.
+ISOLINE_ARM64_VECTOR_SEQUENCE(NarrowSignedBytes,
+    step(SqxtnEightBytes, { Res, Op0 }), step(Sqxtn2SixteenBytes, { Res, Op1 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(NarrowUnsignedBytes,
+    step(SqxtunEightBytes, { Res, Op0 }), step(Sqxtun2SixteenBytes, { Res, Op1 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(NarrowSignedHalfwords,
+    step(SqxtnFourHalfwords, { Res, Op0 }), step(Sqxtn2EightHalfwords, { Res, Op1 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(NarrowUnsignedHalfwords,
+    step(SqxtunFourHalfwords, { Res, Op0 }), step(Sqxtun2EightHalfwords, { Res, Op1 }))
+
+// Shifts by an i32 count, which Wasm takes modulo the lane's bits: the masked count in every lane, then
+// sshl or ushl, which shift left by a positive lane and right by a negative one.
+ISOLINE_ARM64_VECTOR_SEQUENCE(ShiftLeftBytes,
+    step(AndImmediateW, { G0, Op1, imm(7) }), step(DupGeneralSixteenBytes, { V0, G0 }),
+    step(UshlSixteenBytes, { Res, Op0, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(ShiftRightSignedBytes,
+    step(AndImmediateW, { G0, Op1, imm(7) }), step(SubW, { G1, Z, G0 }),
+    step(DupGeneralSixteenBytes, { V0, G1 }), step(SshlSixteenBytes, { Res, Op0, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(ShiftRightUnsignedBytes,
+    step(AndImmediateW, { G0, Op1, imm(7) }), step(SubW, { G1, Z, G0 }),
+    step(DupGeneralSixteenBytes, { V0, G1 }), step(UshlSixteenBytes, { Res, Op0, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(ShiftLeftHalfwords,
+    step(AndImmediateW, { G0, Op1, imm(15) }), step(DupGeneralEightHalfwords, { V0, G0 }),
+    step(UshlEightHalfwords, { Res, Op0, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(ShiftRightSignedHalfwords,
+    step(AndImmediateW, { G0, Op1, imm(15) }), step(SubW, { G1, Z, G0 }),
+    step(DupGeneralEightHalfwords, { V0, G1 }), step(SshlEightHalfwords, { Res, Op0, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(ShiftRightUnsignedHalfwords,
+    step(AndImmediateW, { G0, Op1, imm(15) }), step(SubW, { G1, Z, G0 }),
+    step(DupGeneralEightHalfwords, { V0, G1 }), step(UshlEightHalfwords, { Res, Op0, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(ShiftLeftWords,
+    step(AndImmediateW, { G0, Op1, imm(31) }), step(DupGeneralFourWords, { V0, G0 }),
+    step(UshlFourWords, { Res, Op0, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(ShiftRightSignedWords,
+    step(AndImmediateW, { G0, Op1, imm(31) }), step(SubW, { G1, Z, G0 }),
+    step(DupGeneralFourWords, { V0, G1 }), step(SshlFourWords, { Res, Op0, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(ShiftRightUnsignedWords,
+    step(AndImmediateW, { G0, Op1, imm(31) }), step(SubW, { G1, Z, G0 }),
+    step(DupGeneralFourWords, { V0, G1 }), step(UshlFourWords, { Res, Op0, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(ShiftLeftDoublewords,
+    step(AndImmediateW, { G0, Op1, imm(63) }), step(DupGeneralTwoDoublewords, { V0, G0 }),
+    step(UshlTwoDoublewords, { Res, Op0, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(ShiftRightSignedDoublewords,
+    step(AndImmediateW, { G0, Op1, imm(63) }), step(SubW, { G1, Z, G0 }),
+    step(DupGeneralTwoDoublewords, { V0, G1 }), step(SshlTwoDoublewords, { Res, Op0, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(ShiftRightUnsignedDoublewords,
+    step(AndImmediateW, { G0, Op1, imm(63) }), step(SubW, { G1, Z, G0 }),
+    step(DupGeneralTwoDoublewords, { V0, G1 }), step(UshlTwoDoublewords, { Res, Op0, V0 }))
+
+// i64x2.mul, which NEON lacks: the cross products of the 32-bit halves summed and shifted up by 32, plus the
+// low halves' full product.
+ISOLINE_ARM64_VECTOR_SEQUENCE(MultiplyDoublewords,
+    step(Rev64FourWords, { V0, Op1 }), step(MulFourWords, { V1, V0, Op0 }), step(XtnTwoWords, { V2, Op0 }),
+    step(AddpFourWords, { V3, V1, V1 }), step(XtnTwoWords, { V4, Op1 }), step(ShllTwoDoublewords, { Res, V3 }),
+    step(UmlalTwoDoublewords, { Res, V2, V4 }))
+
+// i32x4.dot_i16x8_s: the products of the low and the high halves widened, then added pairwise.
+ISOLINE_ARM64_VECTOR_SEQUENCE(DotHalfwords,
+    step(SmullFourWords, { V0, Op0, Op1 }), step(Smull2FourWords, { V1, Op0, Op1 }), step(AddpFourWords, { Res, V0, V1 }))
+
+// pmin and pmax select by one comparison, as Wasm defines them (b < a ? b : a, a < b ? b : a), so that a NaN
+// or a zero of either sign picks the first operand.
+ISOLINE_ARM64_VECTOR_SEQUENCE(PseudoMinimumSingles,
+    step(FcmgtFourSingles, { Res, Op0, Op1 }), step(BslSixteenBytes, { Res, Op1, Op0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(PseudoMaximumSingles,
+    step(FcmgtFourSingles, { Res, Op1, Op0 }), step(BslSixteenBytes, { Res, Op1, Op0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(PseudoMinimumDoubles,
+    step(FcmgtTwoDoubles, { Res, Op0, Op1 }), step(BslSixteenBytes, { Res, Op1, Op0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(PseudoMaximumDoubles,
+    step(FcmgtTwoDoubles, { Res, Op1, Op0 }), step(BslSixteenBytes, { Res, Op1, Op0 }))
+
+// Conversions through a 64-bit lane: truncated with saturation then narrowed with saturation into the low
+// half (the high half zero); or widened then converted.
+ISOLINE_ARM64_VECTOR_SEQUENCE(TruncateSignedDoublesZero,
+    step(FcvtzsTwoDoubles, { V0, Op0 }), step(SqxtnTwoWords, { Res, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(TruncateUnsignedDoublesZero,
+    step(FcvtzuTwoDoubles, { V0, Op0 }), step(UqxtnTwoWords, { Res, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(ConvertLowSigned,
+    step(SshllTwoDoublewords, { V0, Op0 }), step(ScvtfTwoDoubles, { Res, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(ConvertLowUnsigned,
+    step(UshllTwoDoublewords, { V0, Op0 }), step(UcvtfTwoDoubles, { Res, V0 }))
+
+// A float splat: lane 0 of the scalar's register in every lane.
+ISOLINE_ARM64_VECTOR_SEQUENCE(SplatSingle, step(DupElementFourWords, { Res, Op0, imm(0) }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(SplatDouble, step(DupElementTwoDoublewords, { Res, Op0, imm(0) }))
+
+// canonicalizeNanVector (P5b Decision D13): the lanes equal to themselves kept, every NaN lane replaced by the
+// canonical NaN of its width (positive, quiet, the payload's top bit alone).
+ISOLINE_ARM64_VECTOR_SEQUENCE(CanonicalizeNanSingles,
+    step(FcmeqFourSingles, { Res, Op0, Op0 }), constant(G0, 0x7FC0'0000),
+    step(DupGeneralFourWords, { V0, G0 }), step(BslSixteenBytes, { Res, Op0, V0 }))
+ISOLINE_ARM64_VECTOR_SEQUENCE(CanonicalizeNanDoubles,
+    step(FcmeqTwoDoubles, { Res, Op0, Op0 }), constant(G0, 0x7FF8'0000'0000'0000),
+    step(DupGeneralTwoDoublewords, { V0, G0 }), step(BslSixteenBytes, { Res, Op0, V0 }))
+
+// clang-format on
