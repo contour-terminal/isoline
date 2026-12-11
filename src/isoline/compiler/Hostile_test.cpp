@@ -528,9 +528,11 @@ constexpr auto HostileShapes = std::array {
     return uncapped(hostileConfig(mode, {}));
 }
 
-/// What a compile of @p module on @p arena has measured, for a failure's message.
+/// What a compile of @p module on @p arena has measured of @p function, its function, for a failure's
+/// message.
 [[nodiscard]] std::string describe(std::expected<CompiledCode, CompileError> const& compiled,
                                    MeasuringArena const& arena,
+                                   ValidatedModule const& module,
                                    isoline::binary::Function const& function,
                                    Architecture architecture = P5Architecture)
 {
@@ -539,7 +541,7 @@ constexpr auto HostileShapes = std::array {
     return std::format("{}; {} units, reservation {}, allocation peak {}, arena peak {}",
                        outcome,
                        isoline::binary::bodyUnits(function),
-                       compileReservationOf(function, architecture),
+                       compileReservationOf(module.module(), function, architecture),
                        arena.allocationPeak(),
                        arena.peak());
 }
@@ -564,7 +566,8 @@ void checkHostileShape(HostileShape const& shape,
         auto arena = MeasuringArena { defaultBudget };
         auto const compiled =
             compileOn(*module, hostileConfigFor(architecture, mode, {}, abi), arena, CompileCancellation {});
-        INFO(shape.name << " under the defaults: " << describe(compiled, arena, function, architecture));
+        INFO(shape.name << " under the defaults: "
+                        << describe(compiled, arena, *module, function, architecture));
         CHECK(compiled.has_value() == !shape.defaultRefusal.has_value());
         if (!compiled && shape.defaultRefusal)
         {
@@ -577,7 +580,7 @@ void checkHostileShape(HostileShape const& shape,
     auto arena = MeasuringArena { LargeBudget };
     auto const compiled = compileOn(
         *module, uncapped(hostileConfigFor(architecture, mode, {}, abi)), arena, CompileCancellation {});
-    INFO(shape.name << ": " << describe(compiled, arena, function, architecture));
+    INFO(shape.name << ": " << describe(compiled, arena, *module, function, architecture));
     CHECK(compiled.has_value() == !shape.refusal.has_value());
     if (!compiled && shape.refusal)
         CHECK(compiled.error().code == *shape.refusal);
@@ -588,7 +591,7 @@ void checkHostileShape(HostileShape const& shape,
                  arena.allocationPeak(),
                  arena.allocationPeak() / std::max(units, uint64_t { 1 }));
     CHECK(arena.allocationPeak() <= arena.windows().front().reservation);
-    CHECK(arena.peak() >= compileReservationOf(function, architecture));
+    CHECK(arena.peak() >= compileReservationOf(module->module(), function, architecture));
     CHECK(arena.charged() == 0);
 }
 
@@ -753,7 +756,7 @@ void checkLiveInEntries(LiveInRow const& row, ExecutionMode mode)
         auto const defaultBudget = isoline::api::LoadLimits {}.maxCompileBytes;
         auto arena = MeasuringArena { defaultBudget };
         auto const compiled = compileOn(*module, hostileConfig(mode, {}), arena, CompileCancellation {});
-        INFO("under the defaults: " << describe(compiled, arena, function));
+        INFO("under the defaults: " << describe(compiled, arena, *module, function));
         if (!compiled)
             CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
         CHECK(arena.peak() <= defaultBudget);
@@ -761,11 +764,11 @@ void checkLiveInEntries(LiveInRow const& row, ExecutionMode mode)
     }
     auto arena = MeasuringArena { LargeBudget };
     auto const compiled = compileOn(*module, uncappedConfig(mode), arena, CompileCancellation {});
-    INFO(describe(compiled, arena, function));
+    INFO(describe(compiled, arena, *module, function));
     REQUIRE(compiled.has_value());
     auto const& window = arena.windows().front();
     auto const allocated = window.peak - window.baseline;
-    auto const bound = compileReservationOf(function, P5Architecture);
+    auto const bound = compileReservationOf(module->module(), function, P5Architecture);
     auto const charged = (window.reservation - bound) / isoline::compiler::CompileLiveInEntryBytes;
     INFO("reservation " << window.reservation << ", " << charged << " live-in entries charged");
     CHECK(allocated <= window.reservation);
@@ -831,12 +834,14 @@ struct WeightProbe
     std::size_t repetitions = 0;                       ///< How many copies its body holds.
     uint32_t locals = 0;                               ///< The i64 locals it declares beyond the prelude's.
     ProbeReach reach = ProbeReach::Selections;         ///< What each copy adds.
+    uint32_t parameters = 0; ///< The i64 parameters it takes beyond the prelude's, after them.
 };
 
-/// The module every probe's function lives in: $probe (params 0–1 i32, 2 i64, 3 f64; locals 4 i32, 5 f32,
-/// which moduleOf() seeds from 3 for a piece that reads it), first, so that its window is the first, then
-/// what its pieces reach: a 32-bit memory, a 64-bit one ($wide) and a third ($other), whose accesses each
-/// lower differently.
+/// The module every probe's function lives in: $probe (params 0–1 i32, 2 i64, 3 f64, then the probe's own
+/// i64 parameters; locals 4 i32 and 5 f32 ($f32, which moduleOf() seeds from 3 for a piece that reads it)
+/// past those), first, so that its window is the first, then what its pieces reach: a 32-bit memory, a 64-bit
+/// one ($wide) and a third ($other), whose accesses each lower differently. A piece of a probe of its own
+/// parameters names its locals by name.
 constexpr auto ProbeModuleBefore = std::string_view { R"wat((module
     (type $none (func))
     (type $two (func (param i32 i32) (result i32)))
@@ -848,15 +853,19 @@ constexpr auto ProbeModuleBefore = std::string_view { R"wat((module
     (memory $other 1)
     (table $table 4 funcref)
     (global $global (mut i32) (i32.const 0))
+    (global $reference (mut funcref) (ref.func $callee))
     (data $data "abcdefgh")
     (elem $element func $callee)
-    (func $probe (param i32 i32 i64 f64) (result i32) (local i32 f32))wat" };
+    (func $probe (param i32 i32 i64 f64))wat" };
+
+/// What follows $probe's parameters: its result and its locals.
+constexpr auto ProbeLocals = std::string_view { " (result i32) (local i32) (local $f32 f32)" };
 
 /// What follows $probe's locals and body: its result reads the i32, i64, f64 and f32 values the pieces write,
 /// so that no piece's chain of values is dead, which the passes would remove before it is measured.
 constexpr auto ProbeModuleAfter = std::string_view { R"wat(
         local.get 0 local.get 2 i32.wrap_i64 i32.add local.get 3 i64.reinterpret_f64 i32.wrap_i64 i32.add
-        local.get 5 i32.reinterpret_f32 i32.add)
+        local.get $f32 i32.reinterpret_f32 i32.add)
     (func $callee (type $two) local.get 0)
     (func $nothing (type $none))
     (func $wide (type $twenty) i64.const 0)))wat" };
@@ -983,6 +992,16 @@ std::vector<WeightProbe> const& weightProbes()
         { CompileWeightClass::SwitchLabel, "br_tables of 1'000 labels", wideSwitchPiece, 100 },
         { CompileWeightClass::SwitchLabel, "one br_table of 16'384 labels", widestSwitchPiece, 1 },
         { CompileWeightClass::Local, "49'000 unused i64 locals", "", 0, 49'000 },
+        // A thousand parameters, the most a type has (P5b Task 8's tail-call chains), alone and around a
+        // call.
+        { CompileWeightClass::Parameter, "1'000 parameters", "", 0, 0, ProbeReach::Blocks, 996 },
+        { CompileWeightClass::Parameter,
+          "1'000 parameters around a call",
+          "call $nothing",
+          1,
+          0,
+          ProbeReach::Selections,
+          996 },
         { CompileWeightClass::Plain, "empty loops", "loop end", 20'000, 0, ProbeReach::Blocks },
         { CompileWeightClass::Plain,
           "countdown loops",
@@ -1085,6 +1104,24 @@ std::vector<WeightProbe> const& weightProbes()
           "call_refs of two arguments",
           "local.get 0 local.get 1 ref.func $callee call_ref $two local.set 0",
           10'000 },
+        // Tail calls (P5b Task 8), each in an if of its own, so that the copies after it are reached: they
+        // reserve as their calls do.
+        { CompileWeightClass::Call,
+          "return_calls of two arguments",
+          "local.get 0 if local.get 0 local.get 1 return_call $callee end",
+          10'000 },
+        { CompileWeightClass::CallIndirect,
+          "return_call_indirects of two arguments",
+          "local.get 0 if local.get 0 local.get 1 i32.const 0 return_call_indirect (type $two) end",
+          10'000 },
+        { CompileWeightClass::CallIndirect,
+          "return_call_refs of two arguments",
+          "local.get 0 if local.get 0 local.get 1 ref.func $callee return_call_ref $two end",
+          10'000 },
+        { CompileWeightClass::ReferenceCheck,
+          "br_on_null and ref.as_non_null",
+          "block global.get $reference br_on_null 0 drop end global.get $reference ref.as_non_null drop",
+          20'000 },
     };
     return probes;
 }
@@ -1140,6 +1177,14 @@ static_assert(
 [[nodiscard]] std::shared_ptr<ValidatedModule const> moduleOf(WeightProbe const& probe)
 {
     auto wat = std::string { ProbeModuleBefore };
+    if (probe.parameters != 0)
+    {
+        wat += " (param";
+        for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, probe.parameters))
+            wat += " i64";
+        wat += ')';
+    }
+    wat += ProbeLocals;
     if (probe.locals != 0)
     {
         wat += " (local";
@@ -1150,7 +1195,7 @@ static_assert(
     // A piece of the f32 local has it start as the f64 parameter, not as the constant 0 it would fold to
     // nothing; the others leave it constant, so that it is not one more value live across all their blocks.
     if (probe.piece.contains("local.get 5"))
-        wat += " local.get 3 f32.demote_f64 local.set 5";
+        wat += " local.get 3 f32.demote_f64 local.set $f32";
     for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, probe.repetitions))
         wat.append(" ").append(probe.piece);
     wat += ProbeModuleAfter;
@@ -1164,11 +1209,14 @@ static_assert(
     return std::move(*module);
 }
 
-/// How many units of @p weightClass @p function has.
-[[nodiscard]] uint64_t unitsOf(isoline::binary::Function const& function,
+/// How many units of @p weightClass @p function, a function of @p module, has.
+[[nodiscard]] uint64_t unitsOf(isoline::binary::Module const& module,
+                               isoline::binary::Function const& function,
                                isoline::compiler::CompileWeightClass weightClass)
 {
     using isoline::compiler::CompileWeightClass;
+    if (weightClass == CompileWeightClass::Parameter)
+        return module.types[function.typeIndex].params.size();
     if (weightClass == CompileWeightClass::SwitchLabel)
         return function.brTableLabels.size();
     if (weightClass == CompileWeightClass::Local)
@@ -1357,12 +1405,13 @@ void checkWeightClass(isoline::compiler::CompileWeightClass weightClass, Archite
             REQUIRE(arena.windows().size() == 4);
             auto const& window = arena.windows().front();
             auto const allocated = window.peak - window.baseline;
-            auto const units = unitsOf(function, probe.weightClass);
+            auto const units = unitsOf(module->module(), function, probe.weightClass);
             REQUIRE(units > 0);
             auto const weight =
                 isoline::compiler::CompileWeights[static_cast<std::size_t>(probe.weightClass)];
             // The class's share: the allocation less the weights of the function's other units.
-            auto const reservation = isoline::compiler::compileReservationOf(function, architecture);
+            auto const reservation =
+                isoline::compiler::compileReservationOf(module->module(), function, architecture);
             auto const others = reservation - isoline::compiler::CompileFunctionOverheadBytes[column]
                                 - (units * weight.bytesPerUnit[column]);
             auto const perUnit = (allocated > others ? allocated - others : 0) / units;
@@ -1453,7 +1502,8 @@ TEST_CASE("Arm64Hostile.brTableLabelsStayWithinTheirWeight")
         REQUIRE(compiled.has_value());
         auto const& window = arena.windows().front();
         allocations[static_cast<std::size_t>(index)] = window.peak - window.baseline;
-        auto const reservation = compileReservationOf(module->module().code.front(), Architecture::Arm64);
+        auto const reservation =
+            compileReservationOf(module->module(), module->module().code.front(), Architecture::Arm64);
         INFO(count << " labels: " << allocations[static_cast<std::size_t>(index)] << " bytes allocated, "
                    << reservation << " reserved");
         CHECK(allocations[static_cast<std::size_t>(index)] <= reservation);
@@ -1507,18 +1557,269 @@ TEST_CASE("Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget", "[.host
         auto arena = MeasuringArena { budget };
         auto const compiled =
             compileOn(*module, hostileConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
-        INFO(name << ": " << describe(compiled, arena, function));
+        INFO(name << ": " << describe(compiled, arena, *module, function));
         CHECK(isoline::binary::bodyUnits(function) >= units);
-        CHECK(compileReservationOf(function, P5Architecture) <= budget);
+        CHECK(compileReservationOf(module->module(), function, P5Architecture) <= budget);
         CHECK(compiled.has_value());
         CHECK(arena.windows().front().peak - arena.windows().front().baseline
               <= arena.windows().front().reservation);
         std::println("{}: {} units, reservation {} of a {}-byte budget, arena peak {}",
                      name,
                      isoline::binary::bodyUnits(function),
-                     compileReservationOf(function, P5Architecture),
+                     compileReservationOf(module->module(), function, P5Architecture),
                      budget,
                      arena.peak());
+    }
+}
+
+namespace
+{
+
+/// The i64 parameters of tailCallChains()' wide functions, past the i32 countdown: a thousand arguments in
+/// all.
+constexpr auto ChainWords = uint32_t { 999 };
+
+/// The function indices of tailCallChains().
+enum class ChainFunction : uint8_t
+{
+    Rotate,    ///< (countdown, p1..p999): p1 + p999 at 0; else itself, p rotated left by one, alternately by
+               ///< return_call_ref and by return_call.
+    Wide,      ///< (countdown, p1..p999): p1 + p999 at 0; else Narrow with p1 + p999.
+    Narrow,    ///< (countdown, acc): acc at 0; else Wide with acc + 1 .. acc + 999.
+    RotateRun, ///< (countdown): Rotate with p_j = 7j.
+    NarrowRun, ///< (countdown): Narrow with acc 5.
+};
+
+/// The index of @p function.
+[[nodiscard]] constexpr uint8_t indexOf(ChainFunction function) noexcept
+{
+    return std::to_underlying(function);
+}
+
+/// Tail-call chains of a thousand arguments: Rotate keeps its stack-argument area as it calls itself, Wide
+/// and Narrow shrink it to nothing and grow it back at every hop. Exported: RotateRun as "rotate", NarrowRun
+/// as "alternate".
+[[nodiscard]] std::shared_ptr<ValidatedModule const> tailCallChains()
+{
+    using isoline::binary::testing::code;
+    using isoline::binary::testing::i32Const;
+    using isoline::binary::testing::i64Const;
+    using isoline::binary::testing::localGet;
+    constexpr auto IfI64 = std::array<uint8_t, 2> { 0x04, 0x7E };
+    auto const countdownLess = code({ localGet(0), i32Const(1), { 0x6B } });
+    auto const sumOfEnds = code({ localGet(1), localGet(ChainWords), { 0x7C } });
+    auto const returnCall = [](ChainFunction callee) {
+        return Bytes { 0x12, indexOf(callee) };
+    };
+
+    auto rotated = countdownLess;
+    for (auto const word: std::views::iota(uint32_t { 2 }, ChainWords + 1))
+        append(rotated, localGet(word));
+    append(rotated, localGet(1));
+    auto rotate = code({ localGet(0), { 0x45 }, { IfI64.begin(), IfI64.end() }, sumOfEnds, { 0x05 } });
+    append(rotate, code({ localGet(0), i32Const(1), { 0x71 }, { IfI64.begin(), IfI64.end() }, rotated }));
+    append(rotate, { 0xD2, indexOf(ChainFunction::Rotate), 0x15, 0x00, 0x05 });
+    append(rotate, code({ rotated, returnCall(ChainFunction::Rotate), { 0x0B, 0x0B } }));
+
+    auto const wide = code({ localGet(0),
+                             { 0x45 },
+                             { IfI64.begin(), IfI64.end() },
+                             sumOfEnds,
+                             { 0x05 },
+                             countdownLess,
+                             sumOfEnds,
+                             returnCall(ChainFunction::Narrow),
+                             { 0x0B } });
+
+    auto narrow = code({ localGet(0), { 0x45 }, { IfI64.begin(), IfI64.end() }, localGet(1), { 0x05 } });
+    append(narrow, countdownLess);
+    for (auto const word: std::views::iota(uint32_t { 1 }, ChainWords + 1))
+        append(narrow, code({ localGet(1), i64Const(word), { 0x7C } }));
+    append(narrow, code({ returnCall(ChainFunction::Wide), { 0x0B } }));
+
+    auto rotateRun = localGet(0);
+    for (auto const word: std::views::iota(uint32_t { 1 }, ChainWords + 1))
+        append(rotateRun, i64Const(7 * int64_t { word }));
+    append(rotateRun, returnCall(ChainFunction::Rotate));
+
+    auto wideParams = std::vector<ValueType> { I32 };
+    wideParams.insert(wideParams.end(), ChainWords, I64);
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = wideParams, .results = { I64 } })
+        .type(FuncType { .params = { I32, I64 }, .results = { I64 } })
+        .type(FuncType { .params = { I32 }, .results = { I64 } })
+        .function(0, {}, std::move(rotate))
+        .function(0, {}, wide)
+        .function(1, {}, std::move(narrow))
+        .function(2, {}, std::move(rotateRun))
+        .function(2, {}, code({ localGet(0), i64Const(5), returnCall(ChainFunction::Narrow) }))
+        .exportFunction("rotate", indexOf(ChainFunction::RotateRun))
+        .exportFunction("alternate", indexOf(ChainFunction::NarrowRun))
+        // A declarative segment of Rotate, for ref.func.
+        .element({ 0x03, 0x00, 0x01, indexOf(ChainFunction::Rotate) });
+    return validated(builder);
+}
+
+/// What "rotate" returns for @p countdown: p1 + p999 of p_j = 7j rotated left @p countdown times.
+[[nodiscard]] uint64_t rotateResult(uint32_t countdown)
+{
+    auto const word = [](uint64_t position) {
+        return 7 * ((position % ChainWords) + 1);
+    };
+    return word(countdown) + word(uint64_t { countdown } + ChainWords - 1);
+}
+
+/// What "alternate" returns for @p countdown: Narrow and Wide in turn, from Narrow with acc 5.
+[[nodiscard]] uint64_t alternateResult(uint32_t countdown)
+{
+    auto accumulator = uint64_t { 5 };
+    auto narrow = true;
+    for (; countdown != 0; --countdown)
+    {
+        // Narrow passes acc + 1 .. acc + 999 on; Wide passes their ends' sum back.
+        if (!narrow)
+            accumulator = (accumulator + 1) + (accumulator + ChainWords);
+        narrow = !narrow;
+    }
+    return narrow ? accumulator : (accumulator + 1) + (accumulator + ChainWords);
+}
+
+/// 50'000 reference locals, the most a function declares (DecodeLimits::maxLocals): 25'000 of (ref $0) and
+/// 25'000 of (ref null $0), each set from the parameter, live across a loop that calls through one by
+/// call_ref and swaps two, and each read after it (ref.is_null, summed). Function 0 is $0's callee, 1 the
+/// hostile one ((ref $0), i32 countdown) -> i32, 2 exported "run": countdown -> function 1 of a reference to
+/// function 0.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> fiftyThousandReferenceLocals()
+{
+    constexpr auto Half = uint32_t { 25'000 };
+    constexpr auto First = uint32_t { 2 }; // past the parameters
+    using isoline::binary::testing::code;
+    using isoline::binary::testing::encodeU32;
+    using isoline::binary::testing::i32Const;
+    using isoline::binary::testing::localGet;
+    using isoline::binary::testing::localSet;
+    auto const localTee = [](uint32_t index) {
+        return code({ { 0x22 }, encodeU32(index) });
+    };
+    auto body = localGet(0);
+    for (auto const local: std::views::iota(First, First + (2 * Half)))
+        append(body, localTee(local));
+    append(body, { 0x1A, 0x03, 0x40 }); // drop, loop
+    append(body, code({ localGet(First + Half), { 0x14, 0x00 } }));
+    append(body, code({ localGet(First), localGet(First + 1), localSet(First), localSet(First + 1) }));
+    append(body, code({ localGet(1), i32Const(1), { 0x6B }, localTee(1), { 0x0D, 0x00, 0x0B } }));
+    append(body, i32Const(0));
+    for (auto const local: std::views::iota(First, First + (2 * Half)))
+        append(body, code({ localGet(local), { 0xD1, 0x6A } }));
+    auto locals =
+        std::vector<ValueType>(Half, isoline::binary::concreteRef(0, isoline::binary::Nullable::No));
+    locals.insert(locals.end(), Half, isoline::binary::concreteRef(0, isoline::binary::Nullable::Yes));
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .type(FuncType { .params = { isoline::binary::concreteRef(0, isoline::binary::Nullable::No), I32 },
+                         .results = { I32 } })
+        .type(FuncType { .params = { I32 }, .results = { I32 } })
+        .function(0, {}, {})
+        .function(1, std::move(locals), std::move(body))
+        .function(2, {}, code({ { 0xD2, 0x00 }, localGet(0), { 0x10, 0x01 } }))
+        .exportFunction("run", 2)
+        .element({ 0x03, 0x00, 0x01, 0x00 });
+    return validated(builder);
+}
+
+/// Compiles @p module for each architecture in each mode, on every host, under the default
+/// LoadLimits::maxCompileBytes and CompileLimits: it compiles (never FrameTooLarge, nor past the budget), its
+/// functions' reservations are within the budget, and each allocates no more than it reserved.
+void requireCompilesUnderTheDefaultBudget(ValidatedModule const& module)
+{
+    auto const budget = isoline::api::LoadLimits {}.maxCompileBytes;
+    for (auto const architecture: { Architecture::X64, Architecture::Arm64 })
+        for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+        {
+            auto arena = MeasuringArena { budget };
+            auto const compiled =
+                compileOn(module, hostileConfigFor(architecture, mode, {}), arena, CompileCancellation {});
+            INFO(isoline::compiler::CompileArchitectureNames[static_cast<std::size_t>(architecture)]
+                 << (mode == ExecutionMode::Production ? " (Production): " : " (Deterministic): ")
+                 << (compiled ? std::string { "compiled" } : isoline::compiler::describe(compiled.error())));
+            REQUIRE(compiled.has_value());
+            for (auto const& function: module.module().code)
+                CHECK(compileReservationOf(module.module(), function, architecture) <= budget);
+            for (auto const& window: arena.windows())
+                CHECK(window.peak - window.baseline <= window.reservation);
+        }
+}
+
+/// The function @p name exports from @p instance's module, the first instance of its store.
+[[nodiscard]] isoline::runtime::FuncAddr exportedFunction(
+    isoline::execution::testing::CompiledInstance& instance, std::string_view name)
+{
+    for (auto const& [exported, value]: instance.store().moduleInstance(0).exports)
+        if (exported == name)
+            return value.address;
+    FAIL("no export " << name);
+    return {};
+}
+
+} // namespace
+
+TEST_CASE("Hostile.tailCallChainsWithThousandArguments", "[.hostile]")
+{
+    // Tail-call chains of a thousand arguments (P5b Decision D7), most of them on the stack on either target:
+    // one that keeps its stack-argument area hop after hop, through return_call_ref and return_call in turn,
+    // and one whose area shrinks to nothing and grows back at every hop. Each compiles on both targets in
+    // both modes under the default budget, x86-64's ret imm16 well within its 65'535 bytes; and where the
+    // host runs compiled code, a thousand hops of each return what the chain computes, in constant native
+    // stack.
+    using isoline::runtime::I32;
+    using isoline::runtime::I64;
+    using isoline::runtime::Value;
+    auto const module = tailCallChains();
+    requireCompilesUnderTheDefaultBudget(*module);
+    if (!isoline::execution::testing::hostRunsCompiledCode())
+        SKIP("this host runs no compiled code");
+    for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+    {
+        auto instance = isoline::execution::testing::CompiledInstance::create(
+            module, isoline::execution::testing::hostConfig(mode, {}));
+        REQUIRE(instance.has_value());
+        for (auto const countdown: { 0U, 1U, 2U, 998U, 999U, 1'000U, 2'001U })
+        {
+            CAPTURE(mode, countdown);
+            auto const arguments = std::vector<Value> { I32 { countdown } };
+            CHECK((*instance)->invoke(exportedFunction(**instance, "rotate"), arguments)
+                  == std::vector<Value> { I64 { rotateResult(countdown) } });
+            CHECK((*instance)->invoke(exportedFunction(**instance, "alternate"), arguments)
+                  == std::vector<Value> { I64 { alternateResult(countdown) } });
+        }
+    }
+}
+
+TEST_CASE("Hostile.fiftyThousandReferenceLocals", "[.hostile]")
+{
+    // The most reference locals a function declares, typed and non-defaultable or nullable (P5b Decision
+    // D8: a reference is one word, its placeholder a bottom null never read), all live across a loop that
+    // calls by call_ref: compiled on both targets in both modes under the default budget, never
+    // FrameTooLarge; and run where the host runs compiled code, none of them null.
+    using isoline::runtime::I32;
+    using isoline::runtime::Value;
+    auto const module = fiftyThousandReferenceLocals();
+    requireCompilesUnderTheDefaultBudget(*module);
+    if (!isoline::execution::testing::hostRunsCompiledCode())
+        SKIP("this host runs no compiled code");
+    for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+    {
+        CAPTURE(mode);
+        // A store whose stack values hold the function's 50'002 locals, its operands besides.
+        auto limits = isoline::execution::testing::HarnessLimits;
+        limits.maxStackValues = 60'000;
+        auto instance = isoline::execution::testing::CompiledInstance::create(
+            module,
+            isoline::execution::testing::hostConfig(mode, {}),
+            isoline::execution::testing::InstanceOptions { .limits = limits });
+        REQUIRE(instance.has_value());
+        CHECK((*instance)->invoke(exportedFunction(**instance, "run"), std::vector<Value> { I32 { 3U } })
+              == std::vector<Value> { I32 { 0U } });
     }
 }
 
@@ -1626,7 +1927,8 @@ TEST_CASE("Hostile.refusesTheLargestBodyPastTheDefaultBudget", "[.hostile]")
         compileOn(*module, hostileConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
-    CHECK(compiled.error().requested == compileReservationOf(module->module().code.front(), P5Architecture));
+    CHECK(compiled.error().requested
+          == compileReservationOf(module->module(), module->module().code.front(), P5Architecture));
     CHECK(arena.allocationPeak() < uint64_t { 1 } << 20);
     CHECK(arena.charged() == 0);
 }

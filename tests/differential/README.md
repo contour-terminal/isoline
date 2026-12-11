@@ -45,6 +45,7 @@ Wasmtime is the oracle of results and traps for import-free modules whose export
 |---|---|---|
 | Every committed spec binary | `tests/spec/**/*.wasm` | `Differential.agreesOnTheSpecSelftests` (unit) |
 | The hard edges, by hand | `edges/*.wat` | `Differential.agreesOnTheEdges`, `Differential.reachesTheEdges` (unit) |
+| P5b-a's features, by hand: tail calls, typed function references, wide arithmetic; and a pair of instances a tail call crosses | `tail-and-reference/*.wat`, the pair in the test | `Differential.tailAndReferenceCorpusAgrees` (unit) |
 | Divergences once found | `regressions/<seed>.wasm` | `CorpusReplay.everyRegressionAgrees` (unit) |
 | 10'000 `wasm-tools smith` modules | `out/corpus/differential/` (never committed) | `ctest -L differential` |
 | Modules of the fuzz generator | `tests/fuzz/` (`ModuleGenerator.hpp`) | `isoline_differential_fuzzer` (`docs/fuzzing.md`) |

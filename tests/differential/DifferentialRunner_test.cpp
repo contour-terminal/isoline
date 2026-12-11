@@ -31,6 +31,7 @@
 #include "RecordingHost.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
+#include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
@@ -57,13 +58,16 @@
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
 
 using namespace isoline;
 using namespace isoline::differential;
@@ -1318,6 +1322,186 @@ TEST_CASE("Differential.agreesOnTheEdges")
                              interruptionFor(bytes),
                              std::format("{} seed {}", path.string(), seed),
                              EdgeLimits);
+        }
+    }
+}
+
+namespace
+{
+
+/// The provider of the cross-instance pair: a function of its own instance, which reads its own global, and
+/// a table holding it.
+constexpr auto CrossInstanceProvider = std::string_view { R"((module
+  (type $unary (func (param i32) (result i32)))
+  (global $mark (mut i32) (i32.const 2000))
+  (func $theirs (export "theirs") (param i32) (result i32) (i32.add (local.get 0) (global.get $mark)))
+  (table (export "table") 1 funcref)
+  (elem (i32.const 0) func $theirs)
+))" };
+
+/// The consumer of the cross-instance pair: each export calls (call_ref, call_indirect or call) a function
+/// of its own that tail-calls the provider's, which returns to the export with the provider's context in the
+/// context register; the export then reads its own global, so it reads the provider's unless the context is
+/// reloaded after the call (P5b Decision D7).
+constexpr auto CrossInstanceConsumer = std::string_view { R"((module
+  (type $unary (func (param i32) (result i32)))
+  (import "provider" "theirs" (func $theirs (type $unary)))
+  (import "provider" "table" (table $theirsTable 1 funcref))
+  (global $mine (mut i32) (i32.const 7))
+  (table $mineTable 3 funcref)
+  (elem (table $mineTable) (i32.const 0) func $viaTable $viaReference $viaImport)
+  (elem declare func $theirs $viaTable $viaReference $viaImport)
+  (func $viaTable (param i32) (result i32)
+    (return_call_indirect $theirsTable (type $unary) (local.get 0) (i32.const 0)))
+  (func $viaReference (param i32) (result i32) (return_call_ref $unary (local.get 0) (ref.func $theirs)))
+  (func $viaImport (param i32) (result i32) (return_call $theirs (local.get 0)))
+  (func (export "callRefThenTableTail") (param i32) (result i32)
+    (i32.add (call_ref $unary (local.get 0) (ref.func $viaTable)) (global.get $mine)))
+  (func (export "callRefThenReferenceTail") (param i32) (result i32)
+    (i32.add (call_ref $unary (local.get 0) (ref.func $viaReference)) (global.get $mine)))
+  (func (export "callRefThenImportTail") (param i32) (result i32)
+    (i32.add (call_ref $unary (local.get 0) (ref.func $viaImport)) (global.get $mine)))
+  (func (export "callRefOfTheImport") (param i32) (result i32)
+    (i32.add (call_ref $unary (local.get 0) (ref.func $theirs)) (global.get $mine)))
+  (func (export "callIndirectThenTail") (param i32) (result i32)
+    (i32.add (call_indirect $mineTable (type $unary) (local.get 0) (i32.rem_u (local.get 0) (i32.const 3)))
+             (global.get $mine)))
+  (func (export "callThenTail") (param i32) (result i32)
+    (i32.add (call $viaReference (local.get 0)) (global.get $mine)))
+))" };
+
+/// The arguments each export of the cross-instance consumer is called with.
+constexpr auto CrossInstanceArguments = std::to_array<uint32_t>({ 0, 1, 2, 41, 0xFFFF'FFFB });
+
+/// The validated module of the text @p wat, with every feature (Require: it compiles and validates).
+[[nodiscard]] std::shared_ptr<validate::ValidatedModule const> validatedText(std::string_view wat)
+{
+    auto const bytes = text::compileText(wat, text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto module = validate::ValidatedModule::load(*bytes, FeatureSet::all(), binary::DecodeLimits {});
+    REQUIRE(module.has_value());
+    return std::move(*module);
+}
+
+/// What @p participant makes of the cross-instance pair in @p lane: the provider and the consumer
+/// instantiated in one store of FuzzLimits, the consumer's imports bound to the provider's exports, then each
+/// of the consumer's exports called with each of CrossInstanceArguments, in export order; one line per call,
+/// its export, its argument and its outcome. Run on a thread of the participant's stack when it names one.
+[[nodiscard]] std::expected<std::vector<std::string>, LoweringRefusal> crossInstanceCalls(
+    Participant const& participant, Lane lane)
+{
+    auto const provider = validatedText(CrossInstanceProvider);
+    auto const consumer = validatedText(CrossInstanceConsumer);
+    auto const providerCode = participant.lowerModule(provider, modeOf(lane));
+    if (!providerCode)
+        return std::unexpected { providerCode.error() };
+    auto const consumerCode = participant.lowerModule(consumer, modeOf(lane));
+    if (!consumerCode)
+        return std::unexpected { consumerCode.error() };
+    auto calls = std::vector<std::string> {};
+    auto const here = [&] {
+        auto executor = participant.makeExecutor(FuzzLimits);
+        auto heap = runtime::HeapMemoryAllocator {};
+        auto store = runtime::Store {
+            FuzzLimits, runtime::StoreServices { .allocator = heap, .dispatchRows = participant.dispatchRows }
+        };
+        // No assertion here, which may run on a thread of its own: a failure is a line that differs.
+        auto const theirs = runtime::instantiate(store, *executor, provider, *providerCode, {});
+        if (!theirs)
+        {
+            calls.push_back("provider: " + describe(theirs.error()));
+            return;
+        }
+        // The provider's exports, in its export order: "theirs", then "table".
+        auto imports = std::vector<runtime::ExternValue> {};
+        for (auto const& [name, value]: store.moduleInstance(*theirs).exports)
+            imports.push_back(value);
+        auto const mine = runtime::instantiate(store, *executor, consumer, *consumerCode, imports);
+        if (!mine)
+        {
+            calls.push_back("consumer: " + describe(mine.error()));
+            return;
+        }
+        for (auto const& [name, value]: store.moduleInstance(*mine).exports)
+        {
+            if (value.kind != binary::ExternKind::Func)
+                continue;
+            for (auto const argument: CrossInstanceArguments)
+            {
+                auto const args = std::vector<runtime::Value> { runtime::I32 { argument } };
+                auto results = std::vector<runtime::Value>(1);
+                auto const invoked = runtime::invokeChecked(store, *executor, value.address, args, results);
+                auto const outcome = invoked.outcome ? CallOutcome { std::move(results) }
+                                                     : CallOutcome { invoked.outcome.error() };
+                calls.push_back(std::format("{}({}): {}", name, argument, describe(outcome)));
+            }
+        }
+    };
+    if (!participant.threadStackBytes)
+        here();
+    else
+        REQUIRE(runtime::testing::runOnSmallStack(*participant.threadStackBytes, here).has_value());
+    return calls;
+}
+
+} // namespace
+
+TEST_CASE("Differential.tailAndReferenceCorpusAgrees")
+{
+    // P5b-a's features, written by hand (tests/differential/tail-and-reference/): tail calls of every kind
+    // and with stack arguments, typed function references and their branches and traps, and wide arithmetic,
+    // on the reference, the interpreter and the compiled engine, in both lanes, with seeds that pick other
+    // arguments and an interrupted call after the rest. Each module is compared, never refused by the
+    // compiled engine. And a pair of instances, whose calls return from a tail call into the other instance,
+    // agrees call by call. Lane 1 runs under qemu on arm64 as well (scripts/arm64-cross.sh).
+    if (!hasCompiledEngine())
+        SKIP("this host runs no compiled code");
+    constexpr auto Seeds = uint64_t { 8 };
+    auto corpus = std::vector<std::filesystem::path> {};
+    for (auto const& entry: std::filesystem::directory_iterator { sourceDirectory() / "tests" / "differential"
+                                                                  / "tail-and-reference" })
+    {
+        if (entry.path().extension() == ".wat")
+            corpus.push_back(entry.path());
+    }
+    std::ranges::sort(corpus);
+    REQUIRE(corpus.size() >= 3);
+    for (auto const& path: corpus)
+    {
+        INFO(path.string());
+        auto const module = readModule(path);
+        REQUIRE(module.has_value());
+        REQUIRE(loadForComparison(*module).has_value());
+        for (auto const seed: std::views::iota(uint64_t { 0 }, Seeds))
+        {
+            auto const bytes = seedBytes(seed);
+            for (auto const lane: EveryLane)
+            {
+                auto const participants = everyEngine(lane);
+                CHECK(participants.size() >= 3U);
+                auto const runner =
+                    DifferentialRunner { participants, lane, EdgeLimits, interruptionFor(bytes) };
+                auto const outcome = runner.run(*module, bytes);
+                requireNoFinding(outcome, std::format("{} seed {}", path.string(), seed));
+                INFO(path.string() << " seed " << seed);
+                CHECK(verdictOf(outcome) != Verdict::Inconclusive);
+            }
+        }
+    }
+
+    for (auto const lane: EveryLane)
+    {
+        auto const participants = everyEngine(lane);
+        auto const expected = crossInstanceCalls(participants.front(), lane);
+        REQUIRE(expected.has_value());
+        // Six exports, each called with every argument: the pair instantiated.
+        CHECK(expected->size() == 6 * CrossInstanceArguments.size());
+        for (auto const& participant: participants | std::views::drop(1))
+        {
+            INFO(participant.name << " in lane " << nameOf(lane));
+            auto const actual = crossInstanceCalls(participant, lane);
+            REQUIRE(actual.has_value());
+            CHECK(*actual == *expected);
         }
     }
 }

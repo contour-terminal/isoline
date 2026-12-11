@@ -491,7 +491,7 @@ first (`machine::HostCellTable`), and stubs stay word-only. Each target's select
 Every allocation of a compile goes through the counting arena of `LoadLimits::maxCompileBytes`, the same
 budget the fast interpreter's lowering draws on. Before any of its work, each function reserves its bound on
 that arena: the weights of its units, each by its class (`compiler::CompileWeights`: an instruction's class is
-its opcode's, a `br_table` label and a declared local are classes of their own), plus
+its opcode's; a `br_table` label, a declared local and a parameter of its type are classes of their own), plus
 `CompileFunctionOverheadBytes`. A module whose function's bound does not fit what is left of the budget is
 refused `BudgetExceeded` before that function is translated, not after its peak; a body over
 `CompileLimits::maxFunctionBodyUnits` is refused `FunctionTooLarge` before its bound is reserved. Past its bound,
@@ -527,16 +527,20 @@ The published constants (checked against the code by `PublishedLimits.compilerCo
 - `CompileWeights checked arithmetic (arm64)`: 9825 bytes per unit, the compile memory a unit of the class reserves, measured on trapping and saturating conversions, divisions and remainders.
 - `CompileWeights runtime stub call (x86-64)`: 7037 bytes per unit, the compile memory a unit of the class reserves, measured on data.drop, elem.drop, memory.fill, memory.copy, memory.init, memory.grow, table.get of an import, table.set, table.fill, table.copy, table.init and table.grow.
 - `CompileWeights runtime stub call (arm64)`: 8016 bytes per unit, the compile memory a unit of the class reserves, measured on data.drop, elem.drop, memory.fill, memory.copy, memory.init, memory.grow, table.get of an import, table.set, table.fill, table.copy, table.init and table.grow.
-- `CompileWeights call (x86-64)`: 4707 bytes per unit, the compile memory a unit of the class reserves, measured on calls of none, two and twenty arguments.
-- `CompileWeights call (arm64)`: 5690 bytes per unit, the compile memory a unit of the class reserves, measured on calls of none, two and twenty arguments.
-- `CompileWeights call_indirect (x86-64)`: 32391 bytes per unit, the compile memory a unit of the class reserves, measured on call_indirects of none and two arguments.
-- `CompileWeights call_indirect (arm64)`: 39975 bytes per unit, the compile memory a unit of the class reserves, measured on call_indirects of none and two arguments.
+- `CompileWeights call (x86-64)`: 4707 bytes per unit, the compile memory a unit of the class reserves, measured on calls of none, two and twenty arguments, and return_calls of two.
+- `CompileWeights call (arm64)`: 5690 bytes per unit, the compile memory a unit of the class reserves, measured on calls of none, two and twenty arguments, and return_calls of two.
+- `CompileWeights call_indirect (x86-64)`: 32391 bytes per unit, the compile memory a unit of the class reserves, measured on call_indirects of none and two arguments, and call_refs, return_call_indirects and return_call_refs of two.
+- `CompileWeights call_indirect (arm64)`: 39975 bytes per unit, the compile memory a unit of the class reserves, measured on call_indirects of none and two arguments, and call_refs, return_call_indirects and return_call_refs of two.
 - `CompileWeights bit count (x86-64)`: 1640 bytes per unit, the compile memory a unit of the class reserves, measured on popcnt, clz and ctz without POPCNT, LZCNT and BMI1.
 - `CompileWeights bit count (arm64)`: 1157 bytes per unit, the compile memory a unit of the class reserves, measured on popcnt, clz and ctz without POPCNT, LZCNT and BMI1.
 - `CompileWeights float operation (x86-64)`: 3774 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 arithmetic, minima, maxima and signs, and unsigned conversions to floats.
 - `CompileWeights float operation (arm64)`: 2588 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 arithmetic, minima, maxima and signs, and unsigned conversions to floats.
 - `CompileWeights float rounding (x86-64)`: 8712 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 ceil, floor, trunc and nearest without SSE4.1.
 - `CompileWeights float rounding (arm64)`: 2996 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 ceil, floor, trunc and nearest without SSE4.1.
+- `CompileWeights parameter (x86-64)`: 963 bytes per unit, the compile memory a unit of the class reserves, measured on functions of 1'000 parameters, with and without a call.
+- `CompileWeights parameter (arm64)`: 986 bytes per unit, the compile memory a unit of the class reserves, measured on functions of 1'000 parameters, with and without a call.
+- `CompileWeights reference check (x86-64)`: 3359 bytes per unit, the compile memory a unit of the class reserves, measured on br_on_null and ref.as_non_null of a global.
+- `CompileWeights reference check (arm64)`: 1353 bytes per unit, the compile memory a unit of the class reserves, measured on br_on_null and ref.as_non_null of a global.
 - `CompileFunctionOverheadBytes (x86-64)`: 187854 bytes, what every function reserves besides, however small its body.
 - `CompileFunctionOverheadBytes (arm64)`: 161645 bytes, what every function reserves besides, however small its body.
 - `CompileLiveInEntryBytes`: 21 bytes per live-in entry, what each value live into a block reserves past its function's bound, as liveness finds it.
@@ -568,11 +572,13 @@ and Deterministic alike, Spectre guard on (2026-11-29):
 | memory access | loads and stores of a 32-bit, a 64-bit and another memory; chained loads | 2'384 (chained loads; the plain loads and stores 111, re-measured 2026-11-30) | 3'585 |
 | checked arithmetic | trapping conversions and divisions; remainders and saturating conversions; signed remainders and unsigned divisions | 7'516 (trapping conversions and divisions) | 11'274 |
 | runtime stub call | `data.drop`, `elem.drop`, `memory.fill`/`copy`/`init`/`grow` (of locals and of constants), `table.get` of an import, `table.set`/`fill`/`copy`/`init`/`grow` | 4'691 (`table.init`) | 7'037 |
-| call | calls of none, two and twenty arguments | 3'138 (none) | 4'707 |
-| call_indirect | `call_indirect`s of none and two arguments | 21'594 (none) | 32'391 |
+| call | calls of none, two and twenty arguments; `return_call`s of two (none past the calls', 2026-12-11) | 3'138 (none) | 4'707 |
+| call_indirect | `call_indirect`s of none and two arguments; `call_ref`s, `return_call_indirect`s and `return_call_ref`s of two (at most 14'992, 2026-12-11) | 21'594 (none) | 32'391 |
 | bit count | `popcnt`, `clz` and `ctz` without POPCNT, LZCNT and BMI1 | 1'093 | 1'640 |
 | float operation | `f32` and `f64` arithmetic and square roots, minima, maxima and signs; `f32.demote_f64`, `f64.promote_f32`; unsigned conversions to floats | 2'516 (unsigned conversions, Deterministic) | 3'774 |
 | float rounding | `f32` and `f64` `ceil`, `floor`, `trunc` and `nearest` without SSE4.1 | 5'808 (`f32`, Deterministic) | 8'712 |
+| parameter | functions of 1'000 parameters, with and without a call (2026-12-11) | 642 (around a call) | 963 |
+| reference check | `br_on_null` and `ref.as_non_null` of a global (2026-12-11) | 2'239 | 3'359 |
 
 A `br_table` label is measured on one table of 16'384 labels as well as on runs of narrow ones (2026-12-02):
 a run of narrow tables frees each table's temporaries before the next, so its share is what a label keeps,
@@ -601,12 +607,26 @@ allocated does not depend on the sanitizer):
 | bit count | none past Plain (`clz`, `rbit` and `clz`, `cnt`: no sequence of its own) | 1'157 (Plain's) |
 | float operation | 1'725 (`f32` arithmetic and conversions, Deterministic) | 2'588 |
 | float rounding | 1'997 (`f64` roundings, Deterministic: `frint*` and the canonicalization) | 2'996 |
+| parameter | 657 (1'000 parameters alone, 2026-12-11) | 986 |
+| reference check | 902 | 1'353 |
 
 arm64's overhead is the most any spec selftest function allocated past its units' weights on arm64, 107'763
 bytes (`Arm64Hostile.specFunctionsStayWithinTheirReservation`), with half again of headroom: 161'645. Under
 x86-64's column, P5's shape of 70 `br_table`s of 65'520 labels peaked on arm64 at 940'047'260 bytes against a
 reservation of 881'311'068; under arm64's it stays within its reservation, as every other shape does under each
 of arm64's ABI rows (`Arm64Hostile.hostileShapesStayWithinTheBudget`).
+
+A parameter is a class of its own since P5b Task 8 (2026-12-11). A function's parameters reserved nothing
+before, and a function of 1'000 parameters whose body is one instruction allocated 608'408 bytes on x86-64
+against a reservation of 275'854 (572'640 against 249'975 on arm64), which
+`Hostile.tailCallChainsWithThousandArguments` found: each parameter's value at entry, its frame slot and its
+move in the entry adapter cost about what a plain unit does. A function's reservation counts its type's
+parameters as it counts its declared locals. The probes hold the most parameters a type has, so their share
+still carries what such a small function allocates besides, which 1'000 units dilute less than 49'000 locals do.
+
+`br_on_null`, `br_on_non_null` and `ref.as_non_null` are a class of their own too (2026-12-11): measured as plain
+units, a piece of each measured 1'303 bytes a unit on x86-64 against Plain's 992, a test of the reference's kind
+byte with a branch or a trap site of its own.
 
 arm64's `br_table` label is calibrated from the wide table too: 194 bytes a label against 119 for the narrow
 tables (under its narrow tables' weight of 216 the wide table held, but only just). arm64 writes a jump table's
