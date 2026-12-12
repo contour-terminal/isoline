@@ -84,4 +84,94 @@ class ComponentStore;
 /// @throws std::bad_alloc When the trap's message cannot be stored.
 [[nodiscard]] std::expected<void, Trap> contextSet(IBuiltinHost& host, uint32_t slot, uint64_t value);
 
+/// What `subtask.cancel` answers when the subtask did not resolve yet (definitions.py's BLOCKED).
+inline constexpr auto SubtaskBlocked = uint32_t { 0xFFFF'FFFF };
+
+/// `canon subtask.cancel` (definitions.py's canon_subtask_cancel, 2370-2391): requests the cancellation of
+/// the subtask at @p index (requestCancellation()) and, without `async`, waits for its resolution.
+/// @param store The store.
+/// @param instance The instance whose core code called it.
+/// @param async Whether it returns SubtaskBlocked rather than wait.
+/// @param index The subtask's handle index.
+/// @return The subtask's state, its resolution delivered; SubtaskBlocked when it is still unresolved; or
+///         CannotLeave, UnknownHandle, WrongHandleType, SubtaskDelivered, CancelRequested,
+///         WaitableSyncAndAsync while it is in a waitable set, BlockSync for a wait off a thread, or the
+///         failure of a thread the cancellation ran.
+/// @throws std::bad_alloc When a trap's message cannot be stored.
+[[nodiscard]] std::expected<uint32_t, CallError> subtaskCancel(ComponentStore& store,
+                                                               uint32_t instance,
+                                                               canonical::AsyncOption async,
+                                                               uint32_t index);
+
+/// `canon subtask.drop` (definitions.py's canon_subtask_drop, 2395-2401): removes a subtask whose resolution
+/// was delivered, and destroys it.
+/// @param store The store.
+/// @param instance The instance whose core code called it.
+/// @param index The subtask's handle index.
+/// @return Nothing; or CannotLeave, UnknownHandle, WrongHandleType, or DropUnresolvedSubtask.
+/// @throws std::bad_alloc When a trap's message cannot be stored.
+[[nodiscard]] std::expected<void, Trap> subtaskDrop(ComponentStore& store, uint32_t instance, uint32_t index);
+
+/// `canon waitable-set.new` (definitions.py's canon_waitable_set_new, 2313-2317).
+/// @param store The store.
+/// @param instance The instance whose core code called it.
+/// @return The new set's handle index; or CannotLeave, LiveValueBytes or Handles.
+/// @throws std::bad_alloc When the set cannot be allocated.
+[[nodiscard]] std::expected<uint32_t, Trap> waitableSetNew(ComponentStore& store, uint32_t instance);
+
+/// `canon waitable-set.wait` (definitions.py's canon_waitable_set_wait and unpack_event, 2321-2335): the
+/// current thread waits until a member of the set has an event, not cancellable (WaitableSet::wait()), and
+/// writes the event's index and payload at @p pointer as two little-endian u32.
+/// @param store The store.
+/// @param binding The built-in's binding: its instance and its memory.
+/// @param set The set's handle index.
+/// @param pointer Where the event goes in the binding's memory.
+/// @return The event's code; or CannotLeave, UnknownHandle, WrongHandleType, BlockSync off a thread, Unwound,
+///         or UnalignedPointer or OutOfBounds as `store` traps.
+/// @throws std::bad_alloc When a trap's message cannot be stored.
+[[nodiscard]] std::expected<uint32_t, Trap> waitableSetWait(ComponentStore& store,
+                                                            BuiltinBinding const& binding,
+                                                            uint32_t set,
+                                                            uint64_t pointer);
+
+/// `canon waitable-set.poll` (definitions.py's canon_waitable_set_poll, 2339-2345): waitableSetWait()
+/// without waiting: the event NONE (0, 0) when no member has one.
+/// @param store The store.
+/// @param binding The built-in's binding.
+/// @param set The set's handle index.
+/// @param pointer Where the event goes.
+/// @return The event's code; or the traps of waitableSetWait() but BlockSync and Unwound.
+/// @throws std::bad_alloc When a trap's message cannot be stored.
+[[nodiscard]] std::expected<uint32_t, Trap> waitableSetPoll(ComponentStore& store,
+                                                            BuiltinBinding const& binding,
+                                                            uint32_t set,
+                                                            uint64_t pointer);
+
+/// `canon waitable-set.drop` (definitions.py's canon_waitable_set_drop, 2349-2355): removes and destroys a
+/// set with neither members nor waiters.
+/// @param store The store.
+/// @param instance The instance whose core code called it.
+/// @param set The set's handle index.
+/// @return Nothing; or CannotLeave, UnknownHandle, WrongHandleType, DropSetWithMembers or
+///         DropSetWithWaiters, the set kept.
+/// @throws std::bad_alloc When a trap's message cannot be stored.
+[[nodiscard]] std::expected<void, Trap> waitableSetDrop(ComponentStore& store,
+                                                        uint32_t instance,
+                                                        uint32_t set);
+
+/// `canon waitable.join` (definitions.py's canon_waitable_join, 2359-2370): moves a waitable to a set, or out
+/// of any with set 0.
+/// @param host The store.
+/// @param instance The instance whose core code called it.
+/// @param waitable The waitable's handle index.
+/// @param set The set's handle index, or 0.
+/// @return Nothing; or CannotLeave, UnknownHandle, WrongHandleType, or WaitableSyncAndAsync while a thread
+///         waits on the waitable synchronously (Wasmtime 51's words for it, which the suite asserts).
+/// @throws std::bad_alloc When a trap's message cannot be stored, or the waitable's first join cannot
+///         allocate its node.
+[[nodiscard]] std::expected<void, Trap> waitableJoin(IBuiltinHost& host,
+                                                     uint32_t instance,
+                                                     uint32_t waitable,
+                                                     uint32_t set);
+
 } // namespace isoline::component::runtime

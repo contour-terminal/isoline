@@ -235,7 +235,7 @@ namespace
                     _plan.steps.emplace_back(DefineBuiltin { .slot = slot,
                                                              .builtin = canon.builtin,
                                                              .immediates = canon.immediates,
-                                                             .options = canon.options,
+                                                             .options = optionsOf(canon),
                                                              .valueType = valueTypeOf(canon.result) });
                     return;
             }
@@ -263,6 +263,21 @@ namespace
         void plan(binary::CoreTypeDefinition const&, binary::Sort, uint32_t) noexcept {}
         void plan(binary::CustomDefinition const&, binary::Sort, uint32_t) noexcept {}  // uncovered(no-sort)
         void plan(binary::ExportDeclaration const&, binary::Sort, uint32_t) noexcept {} // uncovered(no-sort)
+
+        /// The canonical options of a built-in: its own, and the memory `waitable-set.wait` and `.poll` name
+        /// by an immediate, which they write their event to, as a `memory` option.
+        [[nodiscard]] static std::vector<binary::CanonOption> optionsOf(binary::CanonDefinition const& canon)
+        {
+            auto options = canon.options;
+            if (canon.builtin == binary::CanonBuiltin::WaitableSetWait
+                || canon.builtin == binary::CanonBuiltin::WaitableSetPoll)
+            {
+                Require(!canon.immediates.empty());
+                options.push_back(binary::CanonOption { .kind = binary::CanonOptionKind::Memory,
+                                                        .index = canon.immediates[0] });
+            }
+            return options;
+        }
 
         /// The value type @p type names in the scope, resolved in the arena; none for none.
         [[nodiscard]] std::optional<types::TypeId> valueTypeOf(
