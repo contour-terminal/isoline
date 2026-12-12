@@ -341,13 +341,16 @@ TEST_CASE("Compiler.hostFloatEnvironmentDoesNotLeak")
         REQUIRE(departed.has_value());
         CHECK(isoline::compiler::testing::digestOf(*departed)
               == isoline::compiler::testing::digestOf(*expected));
-        // The caller's environment is its own again, after a compile that succeeded and one that failed (on
-        // a budget it cannot fit, refused on every host alike).
+        // The caller's environment is its own again, after a compile that succeeded and one that failed: on a
+        // body-unit limit no function fits, refused inside the compile on every host alike. (Not a 1-byte
+        // arena: MSVC's debug iterators allocate a container proxy even for an empty pmr container, so a
+        // noexcept constructor would terminate there instead of the compile refusing.)
         CHECK(std::fegetround() == FE_UPWARD);
-        auto tiny = CountingArena { 1, *std::pmr::new_delete_resource() };
-        auto const failed = compileOf(Folding, config, tiny, CompileCancellation {});
+        auto refusing = config;
+        refusing.limits.maxFunctionBodyUnits = 1;
+        auto const failed = compileOf(Folding, refusing);
         REQUIRE_FALSE(failed.has_value());
-        CHECK(failed.error().code == CompileErrorCode::BudgetExceeded);
+        CHECK(failed.error().code == CompileErrorCode::FunctionTooLarge);
         CHECK(std::fegetround() == FE_UPWARD);
     }
 }
