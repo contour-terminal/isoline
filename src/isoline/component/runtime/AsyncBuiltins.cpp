@@ -3,9 +3,14 @@
 
 #include <core/Assert.hpp>
 
+#include <array>
+#include <cstdint>
 #include <expected>
+#include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <utility>
@@ -13,14 +18,18 @@
 #include <vector>
 
 #include <isoline/component/Limits.hpp>
+#include <isoline/component/canonical/GuestMemory.hpp>
 #include <isoline/component/canonical/Layout.hpp>
 #include <isoline/component/canonical/LiftLower.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/runtime/Calls.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
 #include <isoline/component/runtime/Resources.hpp>
+#include <isoline/component/runtime/Scheduler.hpp>
 #include <isoline/component/runtime/Threads.hpp>
+#include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/component/validate/Subtyping.hpp>
+#include <isoline/meta/Check.hpp>
 
 namespace isoline::component::runtime
 {
@@ -67,6 +76,18 @@ namespace
         return relation.isEqual(*given, *task).has_value();
     }
 
+    /// The abrupt end of a built-in's core call that failed with @p error: a trap crosses the core frames as
+    /// the carrier, which the call that sees it fail takes back (A4); a host failure stays one.
+    [[nodiscard]] isoline::api::Abrupt abruptOf(IBuiltinHost& host, CallError error)
+    {
+        if (auto* trap = std::get_if<Trap>(&error))
+        {
+            host.pendingTrap().raise(std::move(*trap));
+            return isoline::api::Abrupt { canonical::carrierTrap() };
+        }
+        return isoline::api::Abrupt { std::get<isoline::api::HostFailure>(std::move(error)) };
+    }
+
     /// `task.return`'s core function.
     class TaskReturn final: public isoline::api::IHostFunction
     {
@@ -81,19 +102,114 @@ namespace
             auto returned = taskReturn(_binding, args);
             if (returned)
                 return {};
-            if (auto* trap = std::get_if<Trap>(&returned.error()))
-            {
-                // The trap crosses the core frames as the carrier; the call that sees it fail takes it back.
-                _binding.host.pendingTrap().raise(std::move(*trap));
-                return std::unexpected { isoline::api::Abrupt { canonical::carrierTrap() } };
-            }
-            return std::unexpected { isoline::api::Abrupt {
-                std::get<isoline::api::HostFailure>(returned.error()) } };
+            return std::unexpected { abruptOf(_binding.host, std::move(returned.error())) };
         }
 
       private:
         BuiltinBinding _binding;
     };
+
+    /// What an async built-in's core function runs: its core arguments in, its one result (an i32's or an
+    /// i64's bits) out if it has one.
+    using AsyncOperation = std::function<std::expected<std::optional<uint64_t>, CallError>(
+        std::span<isoline::api::Value const>)>;
+
+    /// The core function of a task, subtask, waitable, context or thread built-in: runs its operation and
+    /// writes its result as its core type says.
+    class AsyncBuiltin final: public isoline::api::IHostFunction
+    {
+      public:
+        AsyncBuiltin(IBuiltinHost& host, isoline::api::ValueKind result, AsyncOperation operation) noexcept:
+            _host { &host }, _result { result }, _operation { std::move(operation) }
+        {
+        }
+
+        [[nodiscard]] std::expected<void, isoline::api::Abrupt> call(
+            isoline::api::HostContext& /*context*/,
+            std::span<isoline::api::Value const> args,
+            std::span<isoline::api::Value> results) noexcept override
+        {
+            auto outcome = _operation(args);
+            if (!outcome)
+                return std::unexpected { abruptOf(*_host, std::move(outcome.error())) };
+            // The store checked the results' count against the function's type.
+            auto const produced = outcome->has_value();
+            ISOLINE_PRECONDITION(results.size() == (produced ? 1U : 0U));
+            if (!*outcome)
+                return {};
+            if (_result == isoline::api::ValueKind::I64)
+                results[0] = isoline::api::I64 { .bits = **outcome };
+            else
+                results[0] = isoline::api::I32 { .bits = static_cast<uint32_t>(**outcome) };
+            return {};
+        }
+
+      private:
+        IBuiltinHost* _host;
+        isoline::api::ValueKind _result; ///< The core type of its result, if it has one.
+        AsyncOperation _operation;
+    };
+
+    /// The bits of an i32 or an i64 core argument.
+    [[nodiscard]] uint64_t bitsOf(isoline::api::Value const& value) noexcept
+    {
+        if (auto const* const wide = std::get_if<isoline::api::I64>(&value))
+            return wide->bits;
+        ISOLINE_PRECONDITION(std::holds_alternative<isoline::api::I32>(value));
+        if (auto const* const narrow = std::get_if<isoline::api::I32>(&value))
+            return narrow->bits;
+        return 0; // uncovered(defence)
+    }
+
+    /// The core i32 type.
+    constexpr auto CoreI32 = isoline::api::ValueType { .kind = isoline::api::ValueKind::I32 };
+
+    /// A built-in's core function of type @p type running @p operation.
+    [[nodiscard]] BuiltinFunction asyncBuiltin(BuiltinBinding const& binding,
+                                               isoline::api::FuncType type,
+                                               AsyncOperation operation)
+    {
+        auto const result = type.results.empty() ? isoline::api::ValueKind::I32 : type.results.front().kind;
+        return BuiltinFunction { .type = std::move(type),
+                                 .function = std::make_shared<AsyncBuiltin>(
+                                     binding.host, result, std::move(operation)) };
+    }
+
+    /// Nothing, as an operation without a result returns it.
+    [[nodiscard]] std::expected<std::optional<uint64_t>, CallError> noResult(
+        std::expected<void, Trap> outcome)
+    {
+        if (!outcome)
+            return std::unexpected { CallError { std::move(outcome.error()) } };
+        return std::optional<uint64_t> {};
+    }
+
+    /// An operation's one result, or its error.
+    template <typename T, typename E>
+    [[nodiscard]] std::expected<std::optional<uint64_t>, CallError> oneResult(std::expected<T, E> outcome)
+    {
+        if (!outcome)
+            return std::unexpected { CallError { std::move(outcome.error()) } };
+        return std::optional<uint64_t> { static_cast<uint64_t>(*outcome) };
+    }
+
+    /// The trap of an instance that may not leave now.
+    [[nodiscard]] std::expected<void, Trap> checkMayLeave(IBuiltinHost& host, uint32_t instance)
+    {
+        if (host.resources().instances()[instance].mayLeave == MayLeave::No)
+            return std::unexpected { trapOf(TrapCode::CannotLeave) };
+        return {};
+    }
+
+    /// The current thread: what a built-in reading or blocking its thread needs.
+    /// @return It; or BlockSync off one (a start function), where nothing runs on a thread.
+    [[nodiscard]] std::expected<std::reference_wrapper<Thread>, Trap> currentThreadOf(IBuiltinHost& host)
+    {
+        auto* const thread = host.currentThread();
+        if (thread == nullptr)
+            return std::unexpected { trapOf(TrapCode::BlockSync) };
+        return std::ref(*thread);
+    }
 
 } // namespace
 
@@ -164,6 +280,128 @@ BuiltinFunction makeTaskReturn(BuiltinBinding const& binding)
                                                       canonical::FlattenContext::Lower);
     return BuiltinFunction { .type = coreFunctionType(signature),
                              .function = std::make_shared<TaskReturn>(binding) };
+}
+
+std::expected<void, Trap> backpressureInc(IBuiltinHost& host, uint32_t instance)
+{
+    auto& state = host.resources().instances()[instance];
+    Require(state.backpressure < MaxBackpressure);
+    if (state.backpressure + 1 == MaxBackpressure)
+        return std::unexpected { trapOf(TrapCode::BackpressureOverflow) };
+    ++state.backpressure;
+    return {};
+}
+
+std::expected<void, Trap> backpressureDec(IBuiltinHost& host, uint32_t instance)
+{
+    auto& state = host.resources().instances()[instance];
+    if (state.backpressure == 0)
+        return std::unexpected { trapOf(TrapCode::BackpressureUnderflow) };
+    --state.backpressure;
+    return {};
+}
+
+std::expected<void, CallError> taskCancel(IBuiltinHost& host, uint32_t instance)
+{
+    if (auto left = checkMayLeave(host, instance); !left)
+        return std::unexpected { CallError { std::move(left.error()) } };
+    // definitions.py's trap_if(not task.opts.async_): only a task lifted `async` resolves itself.
+    auto* const task = host.currentTask();
+    auto const* const function = task != nullptr ? task->function() : nullptr;
+    if (function == nullptr || function->options.abi == canonical::AsyncOption::Sync)
+        return std::unexpected { CallError { trapOf(TrapCode::TaskSynchronous, "task.cancel") } };
+    return task->cancel();
+}
+
+std::expected<uint64_t, Trap> contextGet(IBuiltinHost& host, uint32_t slot)
+{
+    return currentThreadOf(host).transform([slot](Thread& thread) noexcept {
+        auto const& storage = thread.storage();
+        ISOLINE_PRECONDITION(slot < storage.size());
+        return storage[slot];
+    });
+}
+
+std::expected<void, Trap> contextSet(IBuiltinHost& host, uint32_t slot, uint64_t value)
+{
+    return currentThreadOf(host).transform([slot, value](Thread& thread) noexcept {
+        auto& storage = thread.storage();
+        ISOLINE_PRECONDITION(slot < storage.size());
+        storage[slot] = value;
+    });
+}
+
+namespace
+{
+
+    /// The core type of a built-in taking @p params i32s and returning @p results.
+    [[nodiscard]] isoline::api::FuncType i32Type(std::size_t params, std::size_t results)
+    {
+        return isoline::api::FuncType { .params = std::vector(params, CoreI32),
+                                        .results = std::vector(results, CoreI32) };
+    }
+
+    /// The core type of a `context.get` or `context.set`: its first immediate, i32 or i64 (validated).
+    [[nodiscard]] isoline::api::ValueType contextTypeOf(BuiltinBinding const& binding) noexcept
+    {
+        ISOLINE_PRECONDITION(binding.immediates.size() == 2);
+        return static_cast<binary::CoreValueKind>(binding.immediates[0]) == binary::CoreValueKind::I64
+                   ? isoline::api::ValueType { .kind = isoline::api::ValueKind::I64 }
+                   : CoreI32;
+    }
+
+    /// The slot of a `context.get` or `context.set`: its second immediate, 0 or 1 (validated).
+    [[nodiscard]] uint32_t contextSlotOf(BuiltinBinding const& binding) noexcept
+    {
+        ISOLINE_PRECONDITION(binding.immediates.size() == 2);
+        return binding.immediates[1];
+    }
+
+} // namespace
+
+BuiltinFunction makeBackpressureInc(BuiltinBinding const& binding)
+{
+    return asyncBuiltin(binding, i32Type(0, 0), [&host = binding.host, instance = binding.instance](auto) {
+        return noResult(backpressureInc(host, instance));
+    });
+}
+
+BuiltinFunction makeBackpressureDec(BuiltinBinding const& binding)
+{
+    return asyncBuiltin(binding, i32Type(0, 0), [&host = binding.host, instance = binding.instance](auto) {
+        return noResult(backpressureDec(host, instance));
+    });
+}
+
+BuiltinFunction makeTaskCancel(BuiltinBinding const& binding)
+{
+    return asyncBuiltin(binding,
+                        i32Type(0, 0),
+                        [&host = binding.host, instance = binding.instance](
+                            auto) -> std::expected<std::optional<uint64_t>, CallError> {
+                            if (auto cancelled = taskCancel(host, instance); !cancelled)
+                                return std::unexpected { std::move(cancelled.error()) };
+                            return std::optional<uint64_t> {};
+                        });
+}
+
+BuiltinFunction makeContextGet(BuiltinBinding const& binding)
+{
+    return asyncBuiltin(binding,
+                        isoline::api::FuncType { .params = {}, .results = { contextTypeOf(binding) } },
+                        [&host = binding.host, slot = contextSlotOf(binding)](auto) {
+                            return oneResult(contextGet(host, slot));
+                        });
+}
+
+BuiltinFunction makeContextSet(BuiltinBinding const& binding)
+{
+    return asyncBuiltin(
+        binding,
+        isoline::api::FuncType { .params = { contextTypeOf(binding) }, .results = {} },
+        [&host = binding.host, slot = contextSlotOf(binding)](std::span<isoline::api::Value const> args) {
+            return noResult(contextSet(host, slot, bitsOf(args[0])));
+        });
 }
 
 } // namespace isoline::component::runtime

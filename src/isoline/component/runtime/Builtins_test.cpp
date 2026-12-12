@@ -44,7 +44,12 @@ TEST_CASE("Builtins.tableCoversEveryCanonRow")
                                                                 ComponentFeature::SharedThreading,
                                                                 ComponentFeature::ErrorContext,
                                                                 ComponentFeature::Forward });
-    constexpr auto P12Implemented = std::to_array<CanonBuiltin>({ CanonBuiltin::TaskReturn });
+    constexpr auto P12Implemented = std::to_array<CanonBuiltin>({ CanonBuiltin::TaskReturn,
+                                                                  CanonBuiltin::BackpressureInc,
+                                                                  CanonBuiltin::BackpressureDec,
+                                                                  CanonBuiltin::TaskCancel,
+                                                                  CanonBuiltin::ContextGet,
+                                                                  CanonBuiltin::ContextSet });
     auto covered = std::size_t { 0 };
     for (auto const& canon: CanonBuiltinTable)
     {

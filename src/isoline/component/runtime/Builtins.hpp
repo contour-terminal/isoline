@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <vector>
 
 #include <isoline/api/Types.hpp>
 #include <isoline/component/binary/Component.hpp>
@@ -20,6 +21,7 @@ namespace isoline::component::runtime
 {
 
 struct BuiltinBinding;
+class ComponentStore;
 class Task;
 
 /// What a canonical built-in reaches of its store while a core instance calls it. Task 15's
@@ -37,8 +39,11 @@ class IBuiltinHost
     /// @return The store's carrier.
     [[nodiscard]] virtual canonical::PendingTrap& pendingTrap() noexcept = 0;
 
-    /// The component thread that runs now: what a blocking built-in suspends.
-    /// @return It; null on the host's stack, where nothing may block.
+    /// The component thread whose code runs now (definitions.py's current_thread(),
+    /// Scheduler::innermostThread()): what a built-in reading its thread reads, and what a blocking one
+    /// suspends; a seatless one, of a call on its caller's stack, blocks never (BlockSync).
+    /// @return It; null on the host's stack outside a call (a start function), where nothing runs on a
+    ///         thread.
     [[nodiscard]] virtual Thread* currentThread() const noexcept = 0;
 
     /// The task whose code runs now: the innermost call in progress on the current stack (definitions.py's
@@ -129,7 +134,13 @@ struct BuiltinBinding
     ResolvedOptions options {}; ///< Its canonical options, resolved.
     /// The value type its `resultlist` names, in the side's arena: `task.return`'s result, if any.
     std::optional<types::TypeId> valueType {};
-    std::optional<isoline::api::Table> table {}; ///< The table it reads (`thread.new-indirect`, Task 5).
+    std::optional<isoline::api::Table> table {}; ///< The table it reads (`thread.new-indirect`).
+    /// Its stored immediates, as binary::CanonDefinition keeps them (`context.get`'s type and slot,
+    /// `subtask.cancel`'s `async`).
+    std::vector<uint32_t> immediates {};
+    /// The store, for a built-in that reaches past IBuiltinHost (the subtask, waitable-set and
+    /// `thread.new-indirect` built-ins); null under a test's host.
+    ComponentStore* store = nullptr;
 };
 
 /// What a built-in's type-index immediate names, which instantiation resolves into its BuiltinBinding.
@@ -169,6 +180,31 @@ struct BuiltinHandlerRow
 /// binding has a store.
 [[nodiscard]] BuiltinFunction makeTaskReturn(BuiltinBinding const& binding);
 
+/// The core functions of the task, subtask, waitable, context and thread built-ins (AsyncBuiltins.cpp), each
+/// of the core type validation gives it. Those marked so reach past IBuiltinHost: their binding has a store.
+[[nodiscard]] BuiltinFunction makeBackpressureInc(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc
+[[nodiscard]] BuiltinFunction makeBackpressureDec(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc
+[[nodiscard]] BuiltinFunction makeTaskCancel(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc
+[[nodiscard]] BuiltinFunction makeContextGet(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc
+[[nodiscard]] BuiltinFunction makeContextSet(BuiltinBinding const& binding);
+
+/// A row of BuiltinHandlerTable for a built-in that needs no operand.
+/// @param builtin The built-in.
+/// @param factory What makes its core function.
+/// @return Its row.
+[[nodiscard]] consteval BuiltinHandlerRow implemented(binary::CanonBuiltin builtin,
+                                                      BuiltinFactory factory) noexcept
+{
+    return BuiltinHandlerRow { .builtin = builtin,
+                               .support = BuiltinSupport::Implemented,
+                               .factory = factory,
+                               .operand = BuiltinOperand::None };
+}
+
 /// The first built-in BuiltinHandlerTable holds: `lift` and `lower` are not built-ins of their own but
 /// how functions cross (Task 15).
 inline constexpr auto FirstHandledBuiltin = binary::CanonBuiltin::ResourceNew;
@@ -198,15 +234,15 @@ inline constexpr auto BuiltinHandlerTable = std::to_array<BuiltinHandlerRow>({
       .support = BuiltinSupport::Implemented,
       .factory = &makeResourceRep,
       .operand = BuiltinOperand::ResourceType },
-    unimplemented(binary::CanonBuiltin::BackpressureInc),
-    unimplemented(binary::CanonBuiltin::BackpressureDec),
+    implemented(binary::CanonBuiltin::BackpressureInc, &makeBackpressureInc),
+    implemented(binary::CanonBuiltin::BackpressureDec, &makeBackpressureDec),
     { .builtin = binary::CanonBuiltin::TaskReturn,
       .support = BuiltinSupport::Implemented,
       .factory = &makeTaskReturn,
       .operand = BuiltinOperand::None },
-    unimplemented(binary::CanonBuiltin::TaskCancel),
-    unimplemented(binary::CanonBuiltin::ContextGet),
-    unimplemented(binary::CanonBuiltin::ContextSet),
+    implemented(binary::CanonBuiltin::TaskCancel, &makeTaskCancel),
+    implemented(binary::CanonBuiltin::ContextGet, &makeContextGet),
+    implemented(binary::CanonBuiltin::ContextSet, &makeContextSet),
     unimplemented(binary::CanonBuiltin::SubtaskCancel),
     unimplemented(binary::CanonBuiltin::SubtaskDrop),
     unimplemented(binary::CanonBuiltin::StreamNew),

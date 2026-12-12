@@ -455,7 +455,7 @@ class ComponentStore final: public IBuiltinHost
     [[nodiscard]] canonical::PendingTrap& pendingTrap() noexcept override { return _pendingTrap; }
 
     /// @copydoc IBuiltinHost::currentThread
-    [[nodiscard]] Thread* currentThread() const noexcept override { return _scheduler.currentThread(); }
+    [[nodiscard]] Thread* currentThread() const noexcept override { return _scheduler.innermostThread(); }
 
     /// @copydoc IBuiltinHost::currentTask
     [[nodiscard]] Task* currentTask() const noexcept override { return _scheduler.currentTask(); }

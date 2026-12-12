@@ -112,6 +112,14 @@ TEST_CASE("Trap.asyncRows")
     CHECK(trapOf(TrapCode::DropSetWithMembers).message() == "cannot drop waitable set with members");
     CHECK(trapOf(TrapCode::TaskNotCancelled).message()
           == "`task.cancel` called by task which has not been cancelled");
+    CHECK(trapOf(TrapCode::ResumeNotSuspended).message() == "cannot resume thread which is not suspended");
+    CHECK(trapOf(TrapCode::DropUnresolvedSubtask).message()
+          == "cannot drop a subtask which has not yet resolved");
+    CHECK(trapOf(TrapCode::BackpressureOverflow).message() == "backpressure counter overflow");
+    CHECK(trapOf(TrapCode::BackpressureUnderflow).message() == "backpressure counter underflow");
+    CHECK(trapOf(TrapCode::SubtaskDelivered).message() == "subtask has already delivered its resolution");
+    CHECK(trapOf(TrapCode::CancelRequested).message() == "subtask cancellation was already requested");
+    CHECK(trapOf(TrapCode::UnknownThread, 7).message() == "unknown thread index 7");
 
     // The streams' and futures' rows (P12 Task 6): Wasmtime 51's trap_encoding.rs, handle_table.rs and
     // futures_and_streams.rs texts.

@@ -148,23 +148,35 @@ inline constexpr auto MaxBackpressure = uint32_t { 1 } << 16U;
 struct ComponentInstanceState
 {
     /// A fresh instance: an empty table, free to leave.
+    /// @param number Its instance number in its store.
     /// @param budget The store's handle budget.
     /// @param maxIndex The greatest handle index its table hands out.
     /// @param maxThreads The most threads its thread table holds.
     /// @param canBlock Whether it may block.
-    ComponentInstanceState(HandleBudget& budget,
+    /// @param threadUse Whether its code reads its thread.
+    ComponentInstanceState(uint32_t number,
+                           HandleBudget& budget,
                            uint32_t maxIndex,
                            uint32_t maxThreads,
-                           CanBlock canBlock) noexcept:
-        handles { budget, maxIndex }, canBlock { canBlock }, threads { maxThreads }
+                           CanBlock canBlock,
+                           ThreadUse threadUse) noexcept:
+        number { number },
+        handles { budget, maxIndex },
+        canBlock { canBlock },
+        threadUse { threadUse },
+        threads { maxThreads }
     {
     }
 
+    uint32_t number;                   ///< Its instance number in its store: what its tasks name.
     HandleTable handles;               ///< Its handle table.
     MayLeave mayLeave = MayLeave::Yes; ///< Whether it may leave.
     /// Whether it may block (its plan's canBlockOf(), or Yes when the store forces fibers): where its calls
     /// run, fixed when its plan runs.
     CanBlock canBlock = CanBlock::No;
+    /// Whether its code reads its thread (its plan's threadUseOf()): a direct route's call, which keeps no
+    /// thread record, may not run it.
+    ThreadUse threadUse = ThreadUse::None;
     uint32_t backpressure =
         0; ///< Its backpressure counter (`backpressure.inc`/`.dec`), below MaxBackpressure.
     uint32_t waitingToEnter = 0;       ///< The tasks waiting for its backpressure to clear.
@@ -196,9 +208,10 @@ class InstanceTables
 
     /// Adds an instance with an empty table.
     /// @param canBlock Whether it may block (P12 D2).
+    /// @param threadUse Whether its code reads its thread.
     /// @return Its number.
     /// @throws std::bad_alloc When it cannot be stored.
-    [[nodiscard]] uint32_t add(CanBlock canBlock);
+    [[nodiscard]] uint32_t add(CanBlock canBlock, ThreadUse threadUse);
 
     /// The instance @p instance.
     /// @param instance A number add() returned (checked).

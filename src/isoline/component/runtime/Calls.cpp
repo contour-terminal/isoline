@@ -193,8 +193,11 @@ namespace
         auto const& side = function.side;
         auto const& type = (*side.arena)[function.type];
         auto& resources = store.resources();
-        auto const task = TaskInProgress { resources.tasks(), store.scheduler(), side.instance };
-        auto handles = ResourceOperations { resources, side.instance, *side.bindings, task.id() };
+        auto const task =
+            TaskInProgress::begin(resources.tasks(), store.scheduler(), store.instanceState(side.instance));
+        if (!task)
+            return std::unexpected { CallError { task.error() } };
+        auto handles = ResourceOperations { resources, side.instance, *side.bindings, task->id() };
         auto memory =
             memoryOf(store, function.options, store.instanceState(side.instance), MemoryViewing::None);
         auto context = canonical::LiftContext { .arena = *side.arena,
@@ -233,7 +236,7 @@ namespace
         });
         if (!results)
             return std::unexpected { CallError { std::move(results.error()) } };
-        if (auto resolved = resources.tasks().resolve(task.id()); !resolved)
+        if (auto resolved = resources.tasks().resolve(task->id()); !resolved)
             return std::unexpected { CallError { std::move(resolved.error()) } };
         // The results were lifted out of the callee's table: a caller that cannot take them hands them back.
         if (auto delivered = deliver(store, std::move(*results), type.handles, OwnHolder::Guest, onResolve);
@@ -855,9 +858,12 @@ std::expected<void, CallError> canonLift(ComponentStore& store,
         if (!subtask.resolved())
         {
             auto const done = SubtaskResolved { .subtask = &subtask };
-            if (auto* const current = store.currentThread())
+            // On a fiber its innermost thread waits: the fiber's own, or a seatless one, which refuses
+            // (BlockSync). On the host's stack, under an inline call's seatless thread too (its host import
+            // re-entering the store), the scheduler runs, as the direct route, which keeps none, does.
+            if (store.scheduler().currentThread() != nullptr)
             {
-                if (auto waited = current->waitUntil(done, Cancellable::No); !waited)
+                if (auto waited = store.currentThread()->waitUntil(done, Cancellable::No); !waited)
                     return std::unexpected { CallError { std::move(waited.error()) } };
             }
             else
@@ -903,10 +909,11 @@ std::optional<DirectPlan> directPlanOf(ComponentStore& store,
     auto const& side = lifted.side;
     auto const& type = (*side.arena)[lifted.type];
     // The direct route's typed ABI is 32-bit only (P12 D16): a 64-bit memory's function takes the Values
-    // route. A callee that runs on a thread of its own (D2) takes liftCall()'s, decided here, at bind, so
-    // that the direct route has no per-call branch.
+    // route. A callee that runs on a thread of its own (D2) takes liftCall()'s, and one whose instance reads
+    // its thread the Values route, whose inline call has a seatless thread (the direct route keeps none),
+    // decided here, at bind, so that the direct route has no per-call branch.
     if (type.handles != types::HandleContent::None || lifted.options.pointer != canonical::PointerType::I32
-        || !runsInline(store, lifted))
+        || !runsInline(store, lifted) || store.instanceState(side.instance).threadUse == ThreadUse::Reads)
         return std::nullopt;
     Require(canonical::flattenFunction(
                 *side.layouts, type, canonical::AbiOptions {}, canonical::FlattenContext::Lift)
@@ -1045,6 +1052,17 @@ std::expected<uint64_t, Trap> GuestMemory::reallocate(uint64_t old,
                                                            canonical::pointerValue(_pointer, newSize) });
     auto result = std::array<isoline::api::Value, 1> {};
     {
+        // definitions.py's reallocate invokes the realloc as a lifted call: a task and thread of its own. It
+        // runs with may_leave cleared, so only a built-in that reads its thread (context.get/set) could see
+        // them: an instance with none (ThreadUse::None) is spared both, on this hot path (D19).
+        auto call = std::optional<TaskInProgress> {};
+        if (_instance->threadUse == ThreadUse::Reads) [[unlikely]]
+        {
+            auto admitted = TaskInProgress::admit(*_instance);
+            if (!admitted)
+                return std::unexpected { std::move(admitted.error()) };
+            call.emplace(*admitted, _store->resources().tasks(), _store->scheduler(), *_instance);
+        }
         auto const cleared = MayLeaveCleared { *_instance };
         auto const called = _store->coreStore().call(**_realloc, args, result);
         // The realloc may have grown and moved the memory, whether it returned or trapped.
@@ -1280,12 +1298,11 @@ std::expected<void, CallError> LoweredFunction::runConcurrentSync(std::span<isol
             if (subtask.resolved())
                 return recheckStore(*_store);
             // D10: it waits on its own fiber; off one (a start function, a caller that cannot block), nothing
-            // may block. Nor under a call that runs inline on its caller's stack, whose task has no function
-            // (TaskInProgress): a guest destructor's, which definitions.py lifts synchronously (2235-2240)
-            // and which traps on a fiber as it does on the host's stack. (Task 5's seatless threads replace
-            // this.)
+            // may block. Nor may a call on its caller's stack (an inline call, a guest destructor, which
+            // definitions.py lifts synchronously, 2235-2240): its seatless thread refuses (BlockSync), on a
+            // fiber as on the host's stack.
             auto* const thread = _store->currentThread();
-            if (thread == nullptr || _store->currentTask()->function() == nullptr)
+            if (thread == nullptr)
                 return std::unexpected { CallError { trapOf(TrapCode::BlockSync) } };
             if (auto waited = thread->waitUntil(SubtaskResolved { .subtask = &subtask }, Cancellable::No);
                 !waited)

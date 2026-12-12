@@ -406,8 +406,8 @@ constexpr auto NonBlockingCallerOfBlocking = std::string_view { R"((component
 /// Where NonBlockingCallerOfBlocking's code ran.
 struct ThreadsSeen
 {
-    std::optional<bool> callee {}; ///< Whether B's `f` ran on a component thread.
-    std::optional<bool> caller {}; ///< Whether the root's `run` did.
+    std::optional<bool> callee {}; ///< Whether B's `f` ran on a component thread's fiber.
+    std::optional<bool> caller {}; ///< Whether the root's `run` did (an inline call's thread has none).
     uint32_t unusedCalls = 0;      ///< How often its import `unused`, which nothing should call, was called.
 };
 
@@ -419,7 +419,7 @@ struct ThreadsSeen
         return hostFunction([&slot](ComponentStore& store,
                                     Values const&,
                                     ValueBuilder&) -> std::expected<void, isoline::api::HostFailure> {
-            slot = store.currentThread() != nullptr;
+            slot = store.scheduler().currentThread() != nullptr;
             return {};
         });
     };

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The async half's built-ins (P12 Task 4c): task.return.
+// The async half's built-ins: task.return (P12 Task 4c); the task, subtask, waitable, backpressure, context
+// and thread built-ins (Task 5).
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
@@ -7,6 +8,7 @@
 #include <array>
 #include <expected>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -25,19 +27,27 @@
 #include <isoline/component/runtime/Scheduler.hpp>
 #include <isoline/component/runtime/Threads.hpp>
 #include <isoline/component/runtime/testing/ResourceDoubles.hpp>
+#include <isoline/component/runtime/testing/SchedulerFixtures.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/fiber/testing/SystemFiberStacks.hpp>
 
 using isoline::component::canonical::TrapCode;
+using isoline::component::runtime::backpressureDec;
+using isoline::component::runtime::backpressureInc;
 using isoline::component::runtime::BuiltinBinding;
 using isoline::component::runtime::CallArguments;
 using isoline::component::runtime::CallError;
 using isoline::component::runtime::CancelHandle;
+using isoline::component::runtime::contextGet;
+using isoline::component::runtime::contextSet;
 using isoline::component::runtime::FiberPolicy;
 using isoline::component::runtime::ITaskCaller;
 using isoline::component::runtime::LiftedFunction;
+using isoline::component::runtime::MaxBackpressure;
+using isoline::component::runtime::MayLeave;
 using isoline::component::runtime::ResolvedOptions;
+using isoline::component::runtime::taskCancel;
 using isoline::component::runtime::TaskExclusivity;
 using isoline::component::runtime::TaskId;
 using isoline::component::runtime::taskReturn;
@@ -47,8 +57,11 @@ using isoline::component::runtime::testing::CoreStore;
 using isoline::component::runtime::testing::Engines;
 using isoline::component::runtime::testing::FakeBuiltinHost;
 using isoline::component::runtime::testing::Harness;
+using isoline::component::runtime::testing::HarnessOptions;
+using isoline::component::runtime::testing::SchedulerHarness;
 using isoline::component::runtime::testing::stagedOptions;
 using isoline::component::runtime::testing::trapCodeOf;
+using isoline::component::runtime::testing::u32Result;
 
 namespace
 {
@@ -87,7 +100,145 @@ class UnreachedCaller final: public ITaskCaller
     }
 };
 
+/// A caller that records how it was resolved.
+class RecordingCaller final: public ITaskCaller
+{
+  public:
+    void taskBegun(CancelHandle /*handle*/) noexcept override {}
+
+    [[nodiscard]] std::expected<CallArguments, CallError> start() override
+    {
+        FAIL("the caller was asked to start");
+        return std::unexpected { CallError { isoline::component::canonical::trapOf(TrapCode::CannotEnter) } };
+    }
+
+    [[nodiscard]] std::expected<void, CallError> resolve(
+        std::optional<isoline::component::canonical::Values> results) override
+    {
+        resolutions.push_back(results.has_value());
+        return {};
+    }
+
+    std::vector<bool> resolutions {}; ///< Per resolution, whether it carried results.
+};
+
+/// The value of @p result, REQUIREd to hold one.
+template <typename T, typename E>
+[[nodiscard]] T required(std::expected<T, E> result)
+{
+    REQUIRE(result.has_value());
+    return std::move(*result);
+}
+
+/// An async-lifted function `func()`, for a task the fake host names.
+class AsyncFunction
+{
+  public:
+    AsyncFunction():
+        _type { required(_arena.add(isoline::component::types::FunctionTypeInfo {
+            .asyncness = isoline::component::binary::Asyncness::Async,
+            .params = {},
+            .result = std::nullopt })) },
+        _layouts { required(isoline::component::canonical::computeLayouts(_arena)) },
+        _function { .side =
+                        isoline::component::runtime::InstanceSide {
+                            .instance = 0, .arena = &_arena, .layouts = &_layouts, .bindings = &_bindings },
+                    .core = _core.destructor(),
+                    .type = _type,
+                    .options = ResolvedOptions { .abi = isoline::component::canonical::AsyncOption::Async } }
+    {
+    }
+
+    /// @return The function.
+    [[nodiscard]] LiftedFunction const& function() const noexcept { return _function; }
+
+  private:
+    isoline::component::types::TypeArena _arena { isoline::component::ComponentLimits {} };
+    isoline::component::types::FunctionTypeId _type;
+    isoline::component::canonical::LayoutTable _layouts;
+    isoline::component::runtime::ResourceBindings _bindings {};
+    CoreStore _core {};
+    LiftedFunction _function;
+};
+
 } // namespace
+
+TEST_CASE("AsyncBuiltins.contextIsPerThread")
+{
+    // definitions.py's canon_context_get/set: the slots are the current thread's (Thread.storage), so two
+    // threads of one task each read their own; off a thread there is none to read.
+    auto harness = SchedulerHarness {};
+    auto host = FakeBuiltinHost {};
+    auto& task = harness.tasks().begin(0, TaskExclusivity::Shared);
+    auto const idle = [](isoline::component::runtime::Thread&) -> std::expected<void, CallError> {
+        return {};
+    };
+    auto first = harness.scheduler().createThread(task, idle);
+    auto second = harness.scheduler().createThread(task, idle);
+    REQUIRE(first.has_value());
+    REQUIRE(second.has_value());
+
+    host.thread = &first->get();
+    REQUIRE(contextSet(host, 0, 7).has_value());
+    host.thread = &second->get();
+    REQUIRE(contextSet(host, 0, 9).has_value());
+    REQUIRE(contextSet(host, 1, 11).has_value());
+    CHECK(contextGet(host, 0) == 9U);
+    CHECK(contextGet(host, 1) == 11U);
+    host.thread = &first->get();
+    CHECK(contextGet(host, 0) == 7U);
+    CHECK(contextGet(host, 1) == 0U);
+    host.thread = nullptr;
+    CHECK(trapCodeOf(CallError { contextGet(host, 0).error() }) == TrapCode::BlockSync);
+    CHECK(trapCodeOf(CallError { contextSet(host, 0, 1).error() }) == TrapCode::BlockSync);
+}
+
+TEST_CASE("AsyncBuiltins.backpressureBounds")
+{
+    // definitions.py's canon_backpressure_inc/dec: the counter stays in [0, 2^16), each bound a trap that
+    // changes nothing.
+    auto host = FakeBuiltinHost {};
+    REQUIRE(host.resources().instances().add() == 0);
+    auto const& state = host.resources().instances()[0];
+    CHECK(trapCodeOf(CallError { backpressureDec(host, 0).error() }) == TrapCode::BackpressureUnderflow);
+    CHECK(state.backpressure == 0);
+    for ([[maybe_unused]] auto const count: std::views::iota(uint32_t { 1 }, MaxBackpressure))
+        REQUIRE(backpressureInc(host, 0).has_value());
+    CHECK(state.backpressure == MaxBackpressure - 1);
+    CHECK(trapCodeOf(CallError { backpressureInc(host, 0).error() }) == TrapCode::BackpressureOverflow);
+    CHECK(state.backpressure == MaxBackpressure - 1);
+    REQUIRE(backpressureDec(host, 0).has_value());
+    CHECK(state.backpressure == MaxBackpressure - 2);
+}
+
+TEST_CASE("AsyncBuiltins.taskCancelNotDelivered")
+{
+    // definitions.py's canon_task_cancel and Task.cancel: only a task lifted `async` whose cancellation was
+    // delivered resolves cancelled, its caller told without results.
+    auto host = FakeBuiltinHost {};
+    REQUIRE(host.resources().instances().add() == 0);
+    auto lifted = AsyncFunction {};
+    auto caller = RecordingCaller {};
+    auto& task = host.resources().tasks().begin(0, TaskExclusivity::Exclusive, caller, lifted.function());
+
+    CHECK(trapCodeOf(taskCancel(host, 0).error()) == TrapCode::TaskSynchronous);
+    host.task = &task;
+    CHECK(trapCodeOf(taskCancel(host, 0).error()) == TrapCode::TaskNotCancelled);
+    task.markStarted();
+    CHECK(trapCodeOf(taskCancel(host, 0).error()) == TrapCode::TaskNotCancelled);
+    task.markPendingCancel();
+    CHECK(trapCodeOf(taskCancel(host, 0).error()) == TrapCode::TaskNotCancelled);
+    host.resources().instances()[0].mayLeave = MayLeave::No;
+    REQUIRE(task.deliverPendingCancel() == isoline::component::runtime::CancelDelivery::Delivered);
+    CHECK(trapCodeOf(taskCancel(host, 0).error()) == TrapCode::CannotLeave);
+    host.resources().instances()[0].mayLeave = MayLeave::Yes;
+    CHECK(caller.resolutions.empty());
+    REQUIRE(taskCancel(host, 0).has_value());
+    CHECK(caller.resolutions == std::vector<bool> { false });
+    CHECK(task.state() == isoline::component::runtime::Task::State::Resolved);
+    CHECK(trapCodeOf(taskCancel(host, 0).error()) == TrapCode::TaskNotCancelled);
+    host.resources().tasks().end(task.id());
+}
 
 TEST_CASE("AsyncBuiltins.taskReturnChecksThroughItsHost")
 {

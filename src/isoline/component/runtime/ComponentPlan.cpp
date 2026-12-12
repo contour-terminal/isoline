@@ -310,6 +310,15 @@ CanBlock canBlockOf(types::TypeArena const& arena, ComponentPlan const& plan) no
     return found ? CanBlock::Yes : CanBlock::No;
 }
 
+ThreadUse threadUseOf(ComponentPlan const& plan) noexcept
+{
+    auto const reads = [](PlanStep const& step) {
+        auto const* const builtin = std::get_if<DefineBuiltin>(&step);
+        return builtin != nullptr && std::ranges::contains(ThreadReadingBuiltins, builtin->builtin);
+    };
+    return std::ranges::any_of(plan.steps, reads) ? ThreadUse::Reads : ThreadUse::None;
+}
+
 ComponentPlans buildPlans(validate::ValidatedComponent const& validated)
 {
     auto const& pool = validated.pool;
@@ -333,6 +342,7 @@ ComponentPlans buildPlans(validate::ValidatedComponent const& validated)
         auto const index = static_cast<uint32_t>(scope);
         plans.plans.push_back(PlanBuilder { validated, index, ordinals[scope] }.build(component));
         plans.plans.back().canBlock = canBlockOf(validated.types, plans.plans.back());
+        plans.plans.back().threadUse = threadUseOf(plans.plans.back());
     }
     return plans;
 }

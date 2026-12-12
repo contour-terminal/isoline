@@ -42,6 +42,7 @@
 #include <isoline/component/runtime/testing/ResourceDoubles.hpp>
 #include <isoline/component/runtime/testing/StackThread.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/component/testing/StagedFeatures.hpp>
 #include <isoline/runtime/testing/ReportedContractChecks.hpp>
 
 using isoline::component::ComponentLimits;
@@ -1228,6 +1229,41 @@ TEST_CASE("Typed.memory64CallerTakesValuesRoute")
     };
     CHECK_FALSE(instance.planDirect(**function, typedSignature, 1).has_value());
     CHECK(valueOf(bound<Sum>(instance, "sum")(std::vector<uint8_t> { 1, 2, 3 })) == 6);
+}
+
+TEST_CASE("Typed.contextReaderTakesValuesRoute")
+{
+    // An instance whose code reads its thread (context.get/set) has no direct plan: the direct route keeps
+    // no thread record (Task 23b), while the Values route's inline call runs under a seatless thread of its
+    // own, whose slots start at 0 for each call.
+    using Swap = uint32_t(uint32_t);
+    auto harness = ApiHarness {};
+    auto const config = ComponentConfig { .features = isoline::component::testing::admittingStaged(
+                                              isoline::component::ComponentFeatureSet::wasi03()) };
+    auto const component = harness.load(isoline::component::runtime::testing::componentOfText(R"wat((component
+      (core func $get (canon context.get i32 0))
+      (core func $set (canon context.set i32 0))
+      (core module $m
+        (import "" "get" (func $get (result i32)))
+        (import "" "set" (func $set (param i32)))
+        (func (export "swap") (param i32) (result i32) (local $old i32)
+          (local.set $old (call $get))
+          (call $set (local.get 0))
+          (local.get $old)))
+      (core instance $i (instantiate $m (with "" (instance (export "get" (func $get)) (export "set" (func $set))))))
+      (func (export "swap") (param "v" u32) (result u32) (canon lift (core func $i "swap"))))
+    )wat"),
+                                        config);
+    auto const linker = Linker { config };
+    auto store = harness.store();
+    auto instance = instanceOf(store.instantiate(component, linker));
+    auto const function = instance.function("swap");
+    REQUIRE((function.has_value() && function->has_value()));
+    using Traits = isoline::component::api::typed::detail::SignatureTraits<Swap>;
+    CHECK_FALSE(instance.planDirect(**function, Traits::coreSignature(), Traits::scratchDepth()).has_value());
+    auto swap = bound<Swap>(instance, "swap");
+    CHECK(valueOf(swap(7U)) == 0);
+    CHECK(valueOf(swap(9U)) == 0);
 }
 
 TEST_CASE("Typed.mapKeepsLastDuplicate")

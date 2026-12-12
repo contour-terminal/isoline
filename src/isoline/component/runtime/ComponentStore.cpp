@@ -214,7 +214,7 @@ struct ComponentStore::Instantiation
         // D2: an instance runs its calls on fibers only where its plan may block, or where the store forces
         // it.
         frame.instance = store._resources.instances().add(
-            store._fiberPolicy == FiberPolicy::Always ? CanBlock::Yes : plan.canBlock);
+            store._fiberPolicy == FiberPolicy::Always ? CanBlock::Yes : plan.canBlock, plan.threadUse);
         store._bindings.emplace_back();
         store._roots.push_back(UnfinishedInstance);
         return &frame;
@@ -546,7 +546,9 @@ struct ComponentStore::Instantiation
                                                           .side = sideOf(frame),
                                                           .options = resolve(frame, step.options),
                                                           .valueType = step.valueType,
-                                                          .table = std::nullopt });
+                                                          .table = std::nullopt,
+                                                          .immediates = step.immediates,
+                                                          .store = &store });
         auto defined = define(builtin.type, builtin.function);
         if (!defined)
             return std::unexpected { std::move(defined.error()) };
@@ -1063,17 +1065,27 @@ std::expected<void, Trap> ComponentStore::callGuestDestructor(GuestImplementor c
             ? isoline::api::Value { isoline::api::I64 { rep } }
             : isoline::api::Value { isoline::api::I32 { static_cast<uint32_t>(rep) } }
     };
-    // A synchronous call's task of its own, innermost while it runs: a `task.return` in it traps rather than
-    // resolve the task whose code dropped the own (Wasmtime 51 enters a sync call around it too).
-    auto const called = [&] {
-        auto const task = TaskInProgress { _resources.tasks(), _scheduler, implementor.componentInstance };
+    // A synchronous call's task and thread of its own, innermost while it runs: a `task.return` in it traps
+    // rather than resolve the task whose code dropped the own, and its context built-ins read its own slots
+    // (Wasmtime 51 enters a sync call around it too, with a GuestThread of its own). Its task resolves once
+    // it returned, as canon_lift's would, so that a thread it made may end it.
+    auto const called = [&]() -> std::expected<void, Trap> {
+        auto const task = TaskInProgress::begin(
+            _resources.tasks(), _scheduler, instanceState(implementor.componentInstance));
+        if (!task)
+            return std::unexpected { task.error() };
         enterCall();
         auto result = _store->call(*implementor.destructor, args, {});
         leaveCall();
-        return result;
+        if (!result)
+            return std::unexpected { asTrap(fromCallError(result.error(), _pendingTrap)) };
+        // A destructor's task is lent no borrow: it resolves.
+        auto resolved = _resources.tasks().resolve(task->id());
+        Require(resolved.has_value());
+        return {};
     }();
     if (!called)
-        return std::unexpected { asTrap(fromCallError(called.error(), _pendingTrap)) };
+        return called;
     if (auto pending = _pendingTrap.take())
         return std::unexpected { std::move(*pending) }; // uncovered(defence)
     if (_state == StoreState::LockedDown)
