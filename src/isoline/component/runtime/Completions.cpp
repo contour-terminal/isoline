@@ -44,6 +44,14 @@ void CompletionHandle::post() const noexcept
         queue->post(*this);
 }
 
+void CompletionHandle::release() const noexcept
+{
+    // Through the weak reference, as a post: a queue already destroyed (an owner that outlives its store) is
+    // not touched, and one closed meanwhile finds it so.
+    if (auto const queue = _queue.lock())
+        queue->release(*this);
+}
+
 std::shared_ptr<CompletionQueue> CompletionQueue::create(std::shared_ptr<canonical::LiveBytesBudget> budget)
 {
     return std::make_shared<CompletionQueue>(Key {}, std::move(budget));
@@ -62,25 +70,30 @@ CompletionQueue::~CompletionQueue()
 
 std::expected<CompletionHandle, canonical::Trap> CompletionQueue::open(std::shared_ptr<ICompletionWork> work)
 {
-    auto slot = NoSlot;
     {
         auto const lock = std::lock_guard { _mutex };
         Require(work != nullptr && _state == QueueState::Open);
-        slot = _freeHead;
     }
     if (auto charged = _budget->charge(HostCallBytes); !charged)
         return std::unexpected { canonical::trapOf(canonical::TrapCode::LiveValueBytes, _budget->limit()) };
-    auto const grown = slot == NoSlot;
-    if (grown)
+    CompletionRecord* record = nullptr;
     {
-        // Outside the lock (D11): only this thread changes the deque's structure, and no handle reaches the
-        // new record yet, so no post can read it.
+        // Taken off the free list at once, so that a release meanwhile (from any thread) pushes past it.
+        auto const lock = std::lock_guard { _mutex };
+        if (_freeHead != NoSlot)
+        {
+            record = &_slab[_freeHead];
+            _freeHead = record->nextFree;
+        }
+    }
+    if (record == nullptr)
+    {
+        // Outside the lock (D11): only open() and close(), both on this thread, touch the deque's structure,
+        // and no handle reaches the new record yet, so no post or release reads it.
         try
         {
-            auto& made = _slab.emplace_back();
-            made.completion.slot = static_cast<uint32_t>(_slab.size() - 1);
-            made.completion.nextFree = NoSlot;
-            slot = made.completion.slot;
+            record = &_slab.emplace_back();
+            record->slot = static_cast<uint32_t>(_slab.size() - 1);
         }
         catch (...)
         {
@@ -89,17 +102,10 @@ std::expected<CompletionHandle, canonical::Trap> CompletionQueue::open(std::shar
         }
     }
     auto const lock = std::lock_guard { _mutex };
-    auto& record = _slab[slot];
-    // Only this thread changes the free list, so the slot read above is still its head.
-    if (!grown)
-    {
-        Require(_freeHead == slot);
-        _freeHead = record.completion.nextFree;
-    }
-    record.completion.state = CompletionState::Open;
-    record.work = std::move(work);
+    record->state = CompletionState::Open;
+    record->work = std::move(work);
     ++_outstanding;
-    return CompletionHandle { weak_from_this(), record.completion };
+    return CompletionHandle { weak_from_this(), *record };
 }
 
 void CompletionQueue::release(CompletionHandle const& handle) noexcept
@@ -110,7 +116,6 @@ void CompletionQueue::release(CompletionHandle const& handle) noexcept
         // Closed first: close() released every record and its bytes, and the slab is gone.
         if (_state == QueueState::Closed)
             return;
-        ISOLINE_PRECONDITION(isOwnerOf(handle));
         auto& record = *handle._record;
         ISOLINE_PRECONDITION(record.generation == handle._generation
                              && record.state != CompletionState::Free);
@@ -120,7 +125,7 @@ void CompletionQueue::release(CompletionHandle const& handle) noexcept
         ++record.generation;
         record.nextFree = _freeHead;
         _freeHead = record.slot;
-        work = std::move(_slab[record.slot].work);
+        work = std::move(record.work);
         --_outstanding;
     }
     _budget->release(HostCallBytes);
@@ -177,7 +182,7 @@ std::size_t CompletionQueue::drain(ComponentStore& store) noexcept
             // Open again before its work runs, so that a completion arriving meanwhile posts it anew.
             record.state = CompletionState::Open;
             // Its own reference: the work may release the record, or the record be reopened for another.
-            work = _slab[record.slot].work;
+            work = record.work;
         }
         work->complete(store);
         ++drained;
@@ -194,7 +199,7 @@ uint32_t CompletionQueue::outstanding() const noexcept
 CompletionAttachment CompletionQueue::attach(WaitRecord& record) noexcept
 {
     auto const lock = std::lock_guard { _mutex };
-    ISOLINE_PRECONDITION(_attached == nullptr && record.waiter != nullptr
+    ISOLINE_PRECONDITION(_state == QueueState::Open && _attached == nullptr && record.waiter != nullptr
                          && record.state.load(std::memory_order_relaxed) == WaitState::Queued);
     _attached = &record;
     // A post that landed before the attach must still end the park: nobody parks yet, so no unpark is due.
@@ -211,17 +216,8 @@ void CompletionQueue::detach() noexcept
     _attached = nullptr;
 }
 
-bool CompletionQueue::isOwnerOf(CompletionHandle const& handle) const noexcept
-{
-    // Owner equivalence: the handle's weak reference may have expired (a queue destroyed while a work's end
-    // releases), and its owner is still this queue's.
-    auto const self = weak_from_this();
-    return !self.owner_before(handle._queue) && !handle._queue.owner_before(self);
-}
-
 void CompletionQueue::close() noexcept
 {
-    auto slab = std::deque<HostCallRecord> {};
     auto charged = uint64_t { 0 };
     {
         auto const lock = std::lock_guard { _mutex };
@@ -230,7 +226,6 @@ void CompletionQueue::close() noexcept
         ISOLINE_PRECONDITION(_attached == nullptr);
         _state = QueueState::Closed;
         charged = uint64_t { _outstanding } * HostCallBytes;
-        slab.swap(_slab);
         _freeHead = NoSlot;
         _head = nullptr;
         _tail = nullptr;
@@ -238,8 +233,10 @@ void CompletionQueue::close() noexcept
         _outstanding = 0;
     }
     _budget->release(charged);
-    // The works go here, outside the lock: a work's end may post, which then finds the queue closed.
-    slab.clear();
+    // In place, outside the lock, and without allocating: once Closed, no post or release reads a record
+    // (each checks the state first, under the lock), and only this thread touches the deque's structure. The
+    // works end here, and a work's end that posts or releases finds the queue closed.
+    _slab.clear();
 }
 
 void CompletionQueue::wakeLocked() noexcept

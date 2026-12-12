@@ -19,12 +19,16 @@ namespace isoline::component::runtime
 class ComponentStore;
 class CompletionQueue;
 
-/// The live value bytes each outstanding host call's record is charged (HostCallRecord), whatever its size,
+/// The live value bytes each outstanding host call's record is charged (CompletionRecord), whatever its size,
 /// so that the store's maxLiveValueBytes caps the host calls a guest can keep waiting at once.
 inline constexpr uint64_t HostCallBytes = 256;
 
 /// What a completion does once drained: run on the store's thread by CompletionQueue::drain(), once per
 /// drain its record was posted for.
+///
+/// A work ends on whichever thread drops its last reference: the store's (a release, a drain or close()), or
+/// a host thread that held one. Its destructor may therefore post and release through handles, which any
+/// thread may, but never open, drain or attach, which are the store's thread's alone.
 class ICompletionWork
 {
   public:
@@ -59,32 +63,31 @@ enum class DrainState : uint8_t
     Running, ///< A drain runs, its works among them: another may not begin.
 };
 
-/// The intrusive node a completion posts: preallocated in its HostCallRecord when the call starts, so that
-/// post() never allocates. Its fields change only under its queue's lock.
+/// One outstanding host call's (or host end's) record (the plan's HostCallRecord): the intrusive node a
+/// completion posts, and what draining it does. Preallocated in its queue's slab when the call starts, so
+/// that post() never allocates; charged HostCallBytes to the store's live value bytes while open. Its
+/// address is stable for the queue's life (the slab is a deque that only grows), and a released record is
+/// reused. Every access goes through its address, never through the slab, so that only open() and close()
+/// touch the slab's structure. Its fields change only under its queue's lock, but for a new record's slot,
+/// which open() sets before any handle reaches it.
 struct CompletionRecord
 {
     CompletionRecord* next = nullptr;              ///< The record posted after it, while Posted.
     CompletionRecord* previous = nullptr;          ///< The record posted before it, while Posted.
+    std::shared_ptr<ICompletionWork> work {};      ///< What a drain runs; null while Free.
     uint64_t generation = 0;                       ///< Bumped at each release, so a stale handle misses.
     CompletionState state = CompletionState::Free; ///< Where it stands.
-    uint32_t slot = 0;                             ///< Its HostCallRecord's index in the slab.
+    uint32_t slot = 0;                             ///< Its index in the slab.
     uint32_t nextFree = 0;                         ///< The next free slot, while Free.
 };
 
-/// One outstanding host call's (or host end's) slot of a queue's slab: its completion record and what
-/// draining it does. Charged HostCallBytes to the store's live value bytes while open; its address is
-/// stable for the queue's life (the slab is a deque that only grows), and a released slot is reused.
-struct HostCallRecord
-{
-    CompletionRecord completion {};           ///< The node a post links.
-    std::shared_ptr<ICompletionWork> work {}; ///< What a drain runs; null while Free.
-};
+static_assert(sizeof(CompletionRecord) <= HostCallBytes,
+              "HostCallBytes charges at least a record's own size");
 
-static_assert(sizeof(HostCallRecord) <= HostCallBytes, "HostCallBytes charges at least a record's own size");
-
-/// A weak handle on one open record of a CompletionQueue: what a host completion holds, and posts through,
-/// from any thread. Copyable. It neither keeps the store alive nor the record open: a post through it after
-/// the store is gone (its queue closed or destroyed), or after the record was released, does nothing.
+/// A weak handle on one open record of a CompletionQueue: what a host completion holds, and posts and
+/// releases through, from any thread. Copyable. It neither keeps the store alive nor the record open: a post
+/// or a release through it after the store is gone (its queue closed or destroyed) does nothing, and so
+/// does a post after the record was released.
 class CompletionHandle
 {
   public:
@@ -93,12 +96,22 @@ class CompletionHandle
     /// Never allocates.
     void post() const noexcept;
 
+    /// Releases the record and its bytes, from any thread: no completion arrives for it any more, it is no
+    /// longer outstanding, and a post through any handle on it does nothing. A posted record leaves the FIFO
+    /// unrun, in O(1). Nothing once its queue is closed or gone, which released every record already: so a
+    /// work's end, or an owner that outlives the store, may release what it holds. The work's last
+    /// reference may be dropped here (ICompletionWork's thread rule).
+    /// Requires the record still open, posted or not, under this handle's generation (checked, while the
+    /// queue is open): a record is released once.
+    void release() const noexcept;
+
   private:
     friend class CompletionQueue;
 
     CompletionHandle(std::weak_ptr<CompletionQueue> queue, CompletionRecord& record) noexcept;
 
-    std::weak_ptr<CompletionQueue> _queue; ///< Weak (reconciliation item 16): a post never keeps the store.
+    /// Weak (reconciliation item 16): neither a post nor a release keeps the store.
+    std::weak_ptr<CompletionQueue> _queue;
     /// Its record: read only under the queue's lock, after the check that the queue is not Closed (close()
     /// frees the slab while the queue may live on).
     CompletionRecord* _record;
@@ -171,14 +184,6 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     [[nodiscard]] std::expected<CompletionHandle, canonical::Trap> open(
         std::shared_ptr<ICompletionWork> work);
 
-    /// Releases @p handle's record and its bytes: no completion arrives for it any more, it is no longer
-    /// outstanding, and a post through any handle on it does nothing. A posted record leaves the FIFO
-    /// unrun (O(posted)). The store's thread only; its work's last reference may be dropped here.
-    /// Nothing once the queue is closed, which released every record already: so a work's end, or an owner
-    /// that ends after the store, may release what it holds.
-    /// @param handle A handle on an open record of this queue (checked, while the queue is open).
-    void release(CompletionHandle const& handle) noexcept;
-
     /// Runs the work of each record posted when the drain began, in post order, on the store's thread: it
     /// stops at the FIFO's tail as it was then, so a record posted meanwhile (a work's own included) waits
     /// for the next drain. A drained record is open again: a later post links it anew. The lock is not held
@@ -195,14 +200,15 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     /// after it (or a post already pending when it attaches) moves @p record off WaitState::Queued and
     /// unparks it through record.waiter, as a notify does: so a post between the loop's drain and its park
     /// is not lost. The scope's end detaches it and waits out a post still waking the record, so the record
-    /// may end after the scope. The store's thread only, one wait at a time (checked); the waiter is its wait
-    /// environment's (IWaitEnvironment::waiter(), reconciliation item 16).
+    /// may end after the scope. The store's thread only, while the queue is open, one wait at a time
+    /// (checked); the waiter is its wait environment's (IWaitEnvironment::waiter(), reconciliation item 16).
     /// @param record The wait's record, Queued, with its waiter set (checked); it outlives the scope.
     /// @return The scope the wait is attached for.
     [[nodiscard]] CompletionAttachment attach(isoline::runtime::WaitRecord& record) noexcept;
 
     /// Closes the queue at its store's end (reconciliation item 9): releases every record, posted or not,
-    /// and their bytes, drops their works outside the lock, and turns every later post into nothing.
+    /// and their bytes, drops their works outside the lock, and turns every later post or release into
+    /// nothing.
     /// Idempotent. The store's thread only, nothing attached (checked).
     void close() noexcept;
 
@@ -217,13 +223,12 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     /// @param handle A handle on a record of this queue: its own, as only the handle calls it.
     void post(CompletionHandle const& handle) noexcept;
 
+    /// Releases @p handle's record (CompletionHandle::release()), which holds this queue alive for the call.
+    /// @param handle A handle on a record of this queue: its own, as only the handle calls it.
+    void release(CompletionHandle const& handle) noexcept;
+
     /// Detaches the attached wait (CompletionAttachment's end).
     void detach() noexcept;
-
-    /// Whether @p handle was opened by this queue: they share its owner.
-    /// @param handle The handle.
-    /// @return True when this queue opened it.
-    [[nodiscard]] bool isOwnerOf(CompletionHandle const& handle) const noexcept;
 
     /// Wakes the attached wait, if any is still Queued, under the lock.
     void wakeLocked() noexcept;
@@ -235,10 +240,11 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     std::shared_ptr<canonical::LiveBytesBudget> _budget; ///< What open records are charged to.
     /// The layer's one lock: guards everything below, but for the structure of _slab (not its records).
     mutable std::mutex _mutex;
-    /// Every record, open or free. Its records are under the lock; its structure, which only the store's
-    /// thread reads or changes, is not, so that open() grows it outside the lock and nothing allocates
-    /// under it (P12 D11). A post reaches its record through its handle, never through the deque.
-    std::deque<HostCallRecord> _slab {};
+    /// Every record, open or free. Its records are under the lock; its structure is not: only open() and
+    /// close(), on the store's thread, read or change it, so that open() grows it outside the lock and
+    /// nothing allocates under it (P12 D11). Everything else reaches a record through its address (a
+    /// handle's, the FIFO's), never through the deque.
+    std::deque<CompletionRecord> _slab {};
     uint32_t _freeHead = NoSlot;               ///< The first free slot.
     CompletionRecord* _head = nullptr;         ///< The FIFO's first posted record.
     CompletionRecord* _tail = nullptr;         ///< The FIFO's last posted record.

@@ -171,11 +171,24 @@ if(ISOLINE_TESTING)
     isoline_add_contract_test(NAME isoline_component_contract_completions_nested_drain SPELLING contract
                               CHECK "[^\n]*_drainState == DrainState::Idle[^\n]*"
                               COMMAND isoline_component_test "Completions.drainFromTheOnlyWorkIsAContractViolation")
-    # A handle released through a queue that did not open it is a contract violation (CompletionQueue::release()).
-    isoline_add_contract_test(NAME isoline_component_contract_completions_foreign_release SPELLING contract
-                              CHECK "[^\n]*isOwnerOf[(]handle[)][^\n]*"
+    # A record released twice through its handle is a contract violation (CompletionHandle::release()).
+    isoline_add_contract_test(NAME isoline_component_contract_completions_stale_release SPELLING contract
+                              CHECK "[^\n]*record.generation == handle._generation[^\n]*"
+                              COMMAND isoline_component_test "Completions.releasingTwiceIsAContractViolation")
+    # A wait attached while not Queued (CompletionQueue::attach()): a contract violation.
+    isoline_add_contract_test(NAME isoline_component_contract_completions_attach_not_queued SPELLING contract
+                              CHECK "[^\n]*== WaitState::Queued"
                               COMMAND isoline_component_test
-                                      "Completions.releasingAForeignHandleIsAContractViolation")
+                                      "Completions.attachingAWaitNotQueuedIsAContractViolation")
+    # A wait attached to a closed queue (CompletionQueue::attach()): a contract violation.
+    isoline_add_contract_test(NAME isoline_component_contract_completions_attach_closed SPELLING contract
+                              CHECK "_state == QueueState::Open && _attached == nullptr[^\n]*"
+                              COMMAND isoline_component_test
+                                      "Completions.attachingToAClosedQueueIsAContractViolation")
+    # A queue closed with a wait attached (CompletionQueue::close()): a contract violation.
+    isoline_add_contract_test(NAME isoline_component_contract_completions_close_attached SPELLING contract
+                              CHECK "_attached == nullptr"
+                              COMMAND isoline_component_test "Completions.closingWhileAttachedIsAContractViolation")
     # A second wait attached while one is (CompletionQueue::attach()): a contract violation.
     isoline_add_contract_test(NAME isoline_component_contract_completions_attach_twice SPELLING contract
                               CHECK "[^\n]*_attached == nullptr[^\n]*"

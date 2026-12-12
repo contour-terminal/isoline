@@ -120,7 +120,7 @@ component/runtime/Calls.cpp | LoweredFunction::runConcurrentAsync | 1 | allocate
 component/runtime/Calls.cpp | StackCaller::resolve | 1 | a throwing interface
 component/runtime/Calls.cpp | AsyncLowerSubtask::resolve | 1 | a throwing interface
 component/runtime/Calls.cpp | fromCallError | 1 | a throwing interface
-component/runtime/Completions.cpp | CompletionQueue::open | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Completions.cpp | CompletionQueue::open | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/ComponentPlan.cpp | PlanBuilder::plan | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/ComponentPlan.cpp | buildPlans | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/ComponentPlan.cpp | PlanBuilder::valueTypeOf | 2 | a throwing interface
