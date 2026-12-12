@@ -722,6 +722,15 @@ TEST_CASE("Compiler.checksTheArtifactPerFunction")
                 largestIndex = index;
             }
         REQUIRE(fits->adapterOffsets[0] - fits->trampolineOffset <= largest);
+        // Its cap also allows its stack maps' records (P5b Decision D22): one entry per site whose return
+        // address lies in it, and their slots. A call may unwind since exception handling is compiled, so the
+        // largest function's calls are such sites.
+        auto allowance = uint64_t { 0 };
+        for (auto const& entry: fits->stackMaps)
+            if (entry.codeOffset > fits->functionOffsets[largestIndex]
+                && entry.codeOffset <= ends[largestIndex])
+                allowance += isoline::compiler::StackMapEntryBytes
+                             + (uint64_t { isoline::compiler::StackMapSlotBytes } * entry.slotCount);
         auto tight = hostConfig(ExecutionMode::Production, {});
         tight.limits.artifactBytesCeiling = largest;
         tight.limits.artifactBytesPerMemoryAccess = 0;
@@ -729,8 +738,8 @@ TEST_CASE("Compiler.checksTheArtifactPerFunction")
         REQUIRE_FALSE(refused.has_value());
         CHECK(refused.error().code == CompileErrorCode::ArtifactTooLarge);
         CHECK(refused.error().function == largestIndex);
-        CHECK(refused.error().requested > largest);
-        CHECK(refused.error().limit == largest);
+        CHECK(refused.error().limit == largest + allowance);
+        CHECK(refused.error().requested > refused.error().limit);
     }
 }
 
