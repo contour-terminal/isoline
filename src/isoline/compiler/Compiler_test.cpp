@@ -41,6 +41,7 @@
 #include <isoline/compiler/testing/CodeDigest.hpp>
 #include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
+#include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
@@ -369,6 +370,35 @@ TEST_CASE("Compiler.compilesExceptionHandlingOnEveryTarget")
         auto const byUse = compileOf(ThrowModule, config);
         REQUIRE(byUse.has_value());
         CHECK_FALSE(byUse->exceptionSites.empty());
+    }
+}
+
+TEST_CASE("Compiler.inconsistentFeaturesRefused")
+{
+    // D25: a target whose CPU features hold one without what it implies is no CPU's, and a tier masked to it
+    // could select a row it cannot run: the compiler refuses it, named, before it compiles anything.
+    using isoline::compiler::machine::CpuFeature;
+    using isoline::compiler::machine::CpuFeatures;
+    auto config = hostConfig(ExecutionMode::Production, {});
+    config.target = isoline::compiler::machine::TargetDescription {
+        .architecture = isoline::compiler::machine::Architecture::X64,
+        .abi = isoline::compiler::machine::OperatingSystemAbi::SystemV,
+        .features = CpuFeatures {}.with(CpuFeature::Avx512Vl)
+    };
+    auto const refused = compileOf("(module (func))", config);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == CompileErrorCode::InconsistentCpuFeatures);
+    CHECK(isoline::compiler::compileErrorRow(CompileErrorCode::InconsistentCpuFeatures).text
+          == "inconsistent CPU features");
+    CHECK(isoline::compiler::checkConsistent(CpuFeatures {}.with(CpuFeature::Avx2)).error().code
+          == CompileErrorCode::InconsistentCpuFeatures);
+    // With what it implies, the same target compiles; so does every SIMD tier.
+    config.target.features = config.target.features.with(CpuFeature::Avx512F);
+    CHECK(compileOf("(module (func))", config).has_value());
+    for (auto const& tier: isoline::compiler::x86_64::SimdTierTable)
+    {
+        CAPTURE(tier.name);
+        CHECK(isoline::compiler::checkConsistent(tier.features).has_value());
     }
 }
 

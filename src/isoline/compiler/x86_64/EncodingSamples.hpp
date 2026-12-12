@@ -16,6 +16,14 @@
 // SampleVectorRegisters, each memory slot with a compact set that still sets each of REX's or VEX's X and B
 // both ways, each comparison predicate it takes, and at most MaximumVectorSamplesPerRow samples in all (P5b
 // D10, D24). The XMM rows P5's generated code selects keep the general rows' breadth (sampleBreadthOf()).
+//
+// A row with an EVEX form (P5b D24) is sampled once more, as EVEX: each vector slot with
+// SampleEvexVectorRegisters (xmm16 to xmm31's ends and xmm26 beside SampleVectorRegisters), each memory slot
+// with a compact set and the disp8·N edges of its tuple (127·N, 128·N, −128·N, N + 1), broadcast where the
+// row takes one, and every write mask the row takes (k1, k7, each with {z} where it zeroes), at most
+// MaximumEvexSamplesPerRow samples. Each EVEX sample needs EVEX: one whose registers and options a VEX form
+// would take has its mask, or else its first XMM register, moved up. An EVEX row (one with no VEX form) has
+// those samples alone.
 
 #include <array>
 #include <cstddef>
@@ -42,6 +50,16 @@ inline constexpr auto MaximumVectorSamplesPerRow = std::size_t { 128 };
 /// 128-bit half); and xmm10, whose low three bits are neither all clear nor all set, so that a field whose
 /// low bits are swapped or permuted (ModRM's, vvvv's, /is4's) names another register too.
 inline constexpr auto SampleVectorRegisters = std::to_array<uint8_t>({ 0, 7, 8, 10, 15 });
+
+/// The XMM registers an EVEX sample's vector slot is sampled with (P5b D24): SampleVectorRegisters, both ends
+/// of each half of the upper sixteen, so that a dropped or uninverted EVEX.R', X (a register's fifth bit) or
+/// V' names another register, and xmm26, which a swap of a field's low bits turns into another register as
+/// xmm10 does below.
+inline constexpr auto SampleEvexVectorRegisters =
+    std::to_array<uint8_t>({ 0, 7, 8, 10, 15, 16, 23, 24, 26, 31 });
+
+/// The most EVEX samples samplesFor() returns for one row.
+inline constexpr auto MaximumEvexSamplesPerRow = std::size_t { 160 };
 
 /// How widely a row's operands are sampled.
 enum class SampleBreadth : uint8_t
@@ -74,6 +92,7 @@ struct EncodingSample
     /// For a label operand (block 0) or a rip-relative one (constant slot 0): how many bytes past the
     /// instruction's end its label is bound, which is the displacement llvm-mc prints.
     uint32_t labelDistance = 0;
+    EvexOptions evex {}; ///< What an EVEX sample asks of EVEX: its write mask, {z} and broadcast.
 
     /// The sample's operands.
     [[nodiscard]] std::span<machine::MachineOperand const> explicitOperands() const noexcept
@@ -83,7 +102,8 @@ struct EncodingSample
 };
 
 /// The samples of @p mnemonic's row, in a deterministic order: every value of each operand slot at least
-/// once, then a stride through all their combinations, at most MaximumSamplesPerRow in all.
+/// once, then a stride through all their combinations, at most MaximumSamplesPerRow in all; then, for a row
+/// with an EVEX form, its EVEX samples (an EVEX row has those alone).
 /// @param mnemonic The row.
 /// @return Its samples; at least one.
 [[nodiscard]] std::vector<EncodingSample> samplesFor(Mnemonic mnemonic);

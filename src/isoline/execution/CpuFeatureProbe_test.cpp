@@ -210,8 +210,14 @@ TEST_CASE("CpuFeatureProbe.consistentWithCpuid")
     CHECK(features.contains(CpuFeature::Fma) == (avx && bitOf(leaf1[2], 12)));
     CHECK(features.contains(CpuFeature::AvxVnni) == (ymm && bitOf(leaf71[0], 4)));
     CHECK(features.contains(CpuFeature::Avx512F) == (zmm && bitOf(leaf7[1], 16)));
-    CHECK(features.contains(CpuFeature::Avx512Bw) == (zmm && bitOf(leaf7[1], 30)));
-    CHECK(features.contains(CpuFeature::Avx512Vl) == (zmm && bitOf(leaf7[1], 31)));
+    // Every AVX-512 extension beside AVX-512 Foundation only (D25's implications, the rows' prerequisites).
+    auto const avx512 = zmm && bitOf(leaf7[1], 16);
+    CHECK(features.contains(CpuFeature::Avx512Bw) == (avx512 && bitOf(leaf7[1], 30)));
+    CHECK(features.contains(CpuFeature::Avx512Vl) == (avx512 && bitOf(leaf7[1], 31)));
+    CHECK(features.contains(CpuFeature::Avx512Dq) == (avx512 && bitOf(leaf7[1], 17)));
+    CHECK(features.contains(CpuFeature::Avx512Vbmi) == (avx512 && bitOf(leaf7[2], 1)));
+    CHECK(features.contains(CpuFeature::Avx512Bitalg) == (avx512 && bitOf(leaf7[2], 12)));
+    CHECK(features.contains(CpuFeature::Avx512Vnni) == (avx512 && bitOf(leaf7[2], 11)));
 }
 
 TEST_CASE("CpuFeatureProbe.readsTheTableRows")
@@ -328,6 +334,47 @@ TEST_CASE("CpuFeatureProbe.avxNeedsTheOsToSaveYmm")
         CHECK(cpuidFeaturesOf(cpuOf((1U << 28U) | Osxsave, Leaf7), ymm)
               == CpuFeatures {}.with(CpuFeature::Avx).with(CpuFeature::Avx2));
     }
+}
+
+TEST_CASE("CpuFeatureProbe.avx512NeedsOpmaskAndZmmState")
+{
+    // D25: an AVX-512 feature only where the operating system saves the opmask and the zmm state, XCR0's bits
+    // 5, 6 and 7 besides SSE's and AVX's (1 and 2). A CPU with every AVX-512 row's bit under an XCR0 with
+    // any of the three clear reports none of them, the four P5b appends included, and keeps AVX; and an
+    // extension is reported only beside AVX-512 Foundation, which a hypervisor may mask alone.
+    constexpr auto Leaf1 = (1U << 28U) | Osxsave; // AVX
+    // Leaf 7's EBX: F (16), DQ (17), BW (30), VL (31); its ECX: VBMI (1), VNNI (11), BITALG (12).
+    constexpr auto Leaf7Ebx = (1U << 16U) | (1U << 17U) | (1U << 30U) | (1U << 31U);
+    constexpr auto Leaf7Ecx = (1U << 1U) | (1U << 11U) | (1U << 12U);
+    auto const cpuOf = [](uint32_t ebx, uint32_t ecx) {
+        return FakeCpu {}
+            .with(0, 0, { 7, 0, 0, 0 })
+            .with(1, 0, { 0, 0, Leaf1, 0 })
+            .with(7, 0, { 0, ebx, ecx, 0 });
+    };
+    auto const avx = CpuFeatures {}.with(CpuFeature::Avx);
+    auto const avx512 = avx.with(CpuFeature::Avx512F)
+                            .with(CpuFeature::Avx512Dq)
+                            .with(CpuFeature::Avx512Bw)
+                            .with(CpuFeature::Avx512Vl)
+                            .with(CpuFeature::Avx512Vbmi)
+                            .with(CpuFeature::Avx512Vnni)
+                            .with(CpuFeature::Avx512Bitalg);
+    constexpr auto Full = uint64_t { 0b1110'0111 };
+    CHECK(cpuidFeaturesOf(cpuOf(Leaf7Ebx, Leaf7Ecx), []() noexcept { return Full; }) == avx512);
+    for (auto const cleared: { 5U, 6U, 7U })
+    {
+        INFO("XCR0 bit " << cleared << " clear");
+        auto const xcr0 = Full & ~(uint64_t { 1 } << cleared);
+        CHECK(cpuidFeaturesOf(cpuOf(Leaf7Ebx, Leaf7Ecx), [xcr0]() noexcept { return xcr0; }) == avx);
+    }
+    // Foundation masked: no extension, whatever its own bit says.
+    CHECK(cpuidFeaturesOf(cpuOf(Leaf7Ebx & ~(1U << 16U), Leaf7Ecx), []() noexcept { return Full; }) == avx);
+    // What the probe reports is a set the compiler takes.
+    for (auto const ebx: { Leaf7Ebx, Leaf7Ebx & ~(1U << 16U), uint32_t { 1U << 16U } })
+        CHECK(isoline::compiler::machine::missingImplications(
+                  cpuidFeaturesOf(cpuOf(ebx, Leaf7Ecx), []() noexcept { return Full; }))
+              == CpuFeatures {});
 }
 
 TEST_CASE("CpuFeatureProbe.readsTheArm64Rows")

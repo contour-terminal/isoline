@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <ranges>
 #include <string_view>
 #include <utility>
 
@@ -147,10 +148,14 @@ enum class CpuFeature : uint8_t
               ///< zmm.
     Ssse3,    ///< SSSE3: pshufb, pabs, palignr, pmaddubsw, pmulhrsw (P5b, D10).
     Fma, ///< FMA3: vfmadd and vfnmadd, rounded once; VEX-encoded, so it needs the YMM state AVX does (D10).
+    Avx512Dq,     ///< AVX-512 DQ: vpmullq, vrangeps and vrangepd, EVEX's vandps family (P5b D25).
+    Avx512Vbmi,   ///< AVX-512 VBMI: vpermi2b, the two-source byte permute (P5b D25).
+    Avx512Bitalg, ///< AVX-512 BITALG: vpopcntb and vpopcntw (P5b D25).
+    Avx512Vnni,   ///< AVX-512 VNNI: EVEX-encoded vpdpbusd and vpdpwssd (P5b D25).
 };
 
 /// The last CpuFeature enumerator.
-inline constexpr auto LastCpuFeature = CpuFeature::Fma;
+inline constexpr auto LastCpuFeature = CpuFeature::Avx512Vnni;
 
 /// How many CpuFeature enumerators there are.
 inline constexpr auto CpuFeatureCount = static_cast<std::size_t>(LastCpuFeature) + 1;
@@ -168,6 +173,14 @@ class CpuFeatures
     [[nodiscard]] constexpr CpuFeatures with(CpuFeature feature) const noexcept
     {
         return CpuFeatures { _bits | bitOf(feature) };
+    }
+
+    /// This set and every feature of @p other.
+    /// @param other The features to add.
+    /// @return The union.
+    [[nodiscard]] constexpr CpuFeatures with(CpuFeatures other) const noexcept
+    {
+        return CpuFeatures { _bits | other._bits };
     }
 
     /// Whether @p feature is in the set.
@@ -294,6 +307,22 @@ inline constexpr auto CpuFeatureTable = std::to_array<CpuFeatureRow>({
       .architecture = Architecture::X64,
       .name = "FMA",
       .use = LoweringUse::Unread },
+    { .feature = CpuFeature::Avx512Dq,
+      .architecture = Architecture::X64,
+      .name = "AVX512DQ",
+      .use = LoweringUse::Unread },
+    { .feature = CpuFeature::Avx512Vbmi,
+      .architecture = Architecture::X64,
+      .name = "AVX512VBMI",
+      .use = LoweringUse::Unread },
+    { .feature = CpuFeature::Avx512Bitalg,
+      .architecture = Architecture::X64,
+      .name = "AVX512BITALG",
+      .use = LoweringUse::Unread },
+    { .feature = CpuFeature::Avx512Vnni,
+      .architecture = Architecture::X64,
+      .name = "AVX512VNNI",
+      .use = LoweringUse::Unread },
 });
 
 static_assert(
@@ -305,6 +334,77 @@ static_assert(
         return index == CpuFeatureCount;
     }(),
     "CpuFeatureTable must hold one row per CpuFeature, at the index of its enumerator");
+
+/// What one CPU feature is usable only beside: the features every CPU that has it has too, and that its
+/// encodings rely on (P5b D25). An injected set that holds a feature without them is no CPU's, and a tier
+/// masked to it could select a row it cannot run, so the compiler refuses it (checkConsistent()).
+struct CpuFeatureImplication
+{
+    CpuFeature feature;     ///< The feature.
+    CpuFeatures implies {}; ///< What it is usable only beside.
+};
+
+/// Every feature that implies another, in enumerator order: AVX2 and FMA are VEX encodings, AVX's; every
+/// AVX-512 extension is an extension of AVX-512 Foundation's EVEX encodings. The probe reports each only
+/// beside what it implies (execution::CpuidFeatureTable's prerequisites), so a probed set is consistent.
+inline constexpr auto CpuFeatureImplicationTable = [] {
+    using enum CpuFeature;
+    constexpr auto BesideAvx = CpuFeatures {}.with(Avx);
+    constexpr auto BesideAvx512F = CpuFeatures {}.with(Avx512F);
+    // Positional rows: MSVC refuses designated initializers in a braced list within a lambda.
+    return std::to_array<CpuFeatureImplication>({
+        { Avx2, BesideAvx },
+        { Avx512Bw, BesideAvx512F },
+        { Avx512Vl, BesideAvx512F },
+        { Fma, BesideAvx },
+        { Avx512Dq, BesideAvx512F },
+        { Avx512Vbmi, BesideAvx512F },
+        { Avx512Bitalg, BesideAvx512F },
+        { Avx512Vnni, BesideAvx512F },
+    });
+}();
+
+/// What @p feature is usable only beside: its CpuFeatureImplicationTable row's, none without one.
+/// @param feature The feature.
+/// @return The features it implies.
+[[nodiscard]] constexpr CpuFeatures impliedBy(CpuFeature feature) noexcept
+{
+    for (auto const& row: CpuFeatureImplicationTable)
+        if (row.feature == feature)
+            return row.implies;
+    return {};
+}
+
+/// The features @p features lacks of what its own features imply: none for a set some CPU has.
+/// @param features The features.
+/// @return Every feature implied by one of them and missing from them.
+[[nodiscard]] constexpr CpuFeatures missingImplications(CpuFeatures features) noexcept
+{
+    auto missing = CpuFeatures {};
+    for (auto const& row: CpuFeatureImplicationTable)
+        if (features.contains(row.feature))
+            missing = missing.with(row.implies.without(features));
+    return missing;
+}
+
+static_assert(
+    [] {
+        for (auto const index: std::views::iota(std::size_t { 0 }, CpuFeatureImplicationTable.size()))
+        {
+            auto const& row = CpuFeatureImplicationTable[index];
+            // In enumerator order, each feature once; never itself, and never across architectures.
+            if ((index > 0 && CpuFeatureImplicationTable[index - 1].feature >= row.feature)
+                || row.implies.contains(row.feature) || row.implies == CpuFeatures {})
+                return false;
+            for (auto const& other: CpuFeatureTable)
+                if (row.implies.contains(other.feature)
+                    && other.architecture != CpuFeatureTable[std::to_underlying(row.feature)].architecture)
+                    return false;
+        }
+        return true;
+    }(),
+    "CpuFeatureImplicationTable must hold one row per implying feature, in enumerator order, each implying "
+    "other features of its own architecture");
 
 /// Whether every feature of @p features extends @p architecture: what a target for it may be given.
 /// @param features The features.

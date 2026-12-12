@@ -463,7 +463,7 @@ The CPU matters most. The desktop is a Zen 5 with AVX-512, and the engine picks 
 bulk kernels' tiers, and the compiler's target features. So on our runners, a trusted pull request's required checks
 run the AVX-512 paths, where hosted runners (mostly without AVX-512) ran the AVX2 ones. Master's pushes still test on
 hosted runners, so a broken AVX2 path is caught after the merge, not before. A test build has the cap that closes the
-gap: `ISOLINE_CPU_FEATURE_CAP` names a row of `CpuFeatureCapTable` (`baseline`, `ssse3`, `sse4.1`, `sse4.2`, `avx2`;
+gap: `ISOLINE_CPU_FEATURE_CAP` names a row of `CpuFeatureCapTable` (`baseline`, `ssse3`, `sse4.1`, `sse4.2`, `avx2`, `avx512`, `avx512-full`;
 `src/isoline/execution/CpuFeatureCap.hpp`), and the probe every selection reads, the compiler's target features and
 the shared bulk kernels' tier included, reports the CPU within it. `avx2` is the hosted baseline: psABI x86-64-v3,
 without AVX-512 and AVX-VNNI. An unknown name ends the process, naming the caps. The cap is compiled in only with

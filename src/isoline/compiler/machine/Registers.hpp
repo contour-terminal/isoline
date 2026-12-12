@@ -166,6 +166,49 @@ enum class AllowsMemory : uint8_t
                ///< and VEX's aligned moves, which raise #GP at any other address (Intel SDM vol. 1, 14.9).
 };
 
+/// Which registers of its class an operand position may take (P5b D26): a register file part an
+/// instruction's encoding cannot name is not the position's.
+enum class RegisterSubset : uint8_t
+{
+    All,   ///< Every register of the class.
+    Low16, ///< The first sixteen only: an x86-64 XMM operand of a row without an EVEX form (no xmm16-31).
+};
+
+/// The last RegisterSubset enumerator.
+inline constexpr auto LastRegisterSubset = RegisterSubset::Low16;
+
+/// One RegisterSubset: how many registers, from number 0, it holds.
+struct RegisterSubsetRow
+{
+    RegisterSubset subset; ///< The subset; equal to the row's index.
+    uint8_t count;         ///< It holds the registers numbered below this.
+};
+
+/// Every RegisterSubset, in enumerator order.
+inline constexpr auto RegisterSubsetTable = std::to_array<RegisterSubsetRow>({
+    { .subset = RegisterSubset::All, .count = MaximumRegistersPerClass },
+    { .subset = RegisterSubset::Low16, .count = 16 },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: RegisterSubsetTable)
+            if (static_cast<std::size_t>(row.subset) != index++)
+                return false;
+        return index == static_cast<std::size_t>(LastRegisterSubset) + 1;
+    }(),
+    "RegisterSubsetTable must hold one row per RegisterSubset, at the index of its enumerator");
+
+/// Whether a register numbered @p number lies in @p subset.
+/// @param subset The subset.
+/// @param number The register's number within its class.
+/// @return Whether the subset holds it.
+[[nodiscard]] constexpr bool holds(RegisterSubset subset, uint32_t number) noexcept
+{
+    return number < RegisterSubsetTable[static_cast<std::size_t>(subset)].count;
+}
+
 /// What an instruction asks of one operand: its role, its register class, a fixed register if the
 /// encoding demands one (x86-64's div in rdx:rax, a shift count in rcx), and whether a memory operand
 /// will do. A target's constraints() returns one row per operand position.
@@ -175,6 +218,7 @@ struct OperandConstraint
     RegisterClass registerClass = RegisterClass::General; ///< The class of its register.
     std::optional<uint8_t> fixed {};        ///< The register's number within the class, when it is fixed.
     AllowsMemory memory = AllowsMemory::No; ///< Whether a memory operand will do.
+    RegisterSubset subset = RegisterSubset::All; ///< The registers of the class it may take.
 
     /// Whether both ask the same.
     [[nodiscard]] constexpr bool operator==(OperandConstraint const&) const noexcept = default;
