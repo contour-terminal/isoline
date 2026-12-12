@@ -45,7 +45,8 @@ namespace isoline::api
 /// The component runtime's access to what the core API keeps for it alone (declared in api/Store.hpp): its
 /// members are private, so only runtime::DirectCall, whose caller checked the store is alive, makes a key to
 /// a bound invocation; only runtime::ComponentStore, which binds the imports its plans prove forwarded, a key
-/// to Store::bindForwarder(); and only api::Component, which plans the forwarding, reads a module's code.
+/// to Store::bindForwarder(); and only those two read a module's code: api::Component plans the forwarding
+/// from it, and runtime::ComponentStore asks whether it has a start function.
 struct ComponentRuntimeAccess
 {
   private:
@@ -65,7 +66,8 @@ struct ComponentRuntimeAccess
     /// @return The key.
     [[nodiscard]] static ExecutionContextKey executionContextKey() noexcept { return {}; }
 
-    /// The decoded module @p module was loaded from: the code a plan's forwarding is read from (Component).
+    /// The decoded module @p module was loaded from: the code a plan's forwarding is read from (Component),
+    /// and whether it has a start function (runtime::ComponentStore).
     /// @param module The module.
     /// @return Its decoded module, valid while any copy of @p module lives.
     [[nodiscard]] static isoline::binary::Module const& binaryOf(Module const& module) noexcept;
@@ -608,16 +610,16 @@ enum class LoweringMode : uint8_t
 
 /// The core function `canon lower` makes of a component function (definitions.py's canon_lower): a host
 /// function of the core store. A Concurrent one follows definitions.py's canon_lower (2149-2214): with sync
-/// options its stack Subtask is the callee's caller, and it waits for it on its thread, BlockSync off one
-/// (D10); with `async` its Subtask comes from the store's WaitableStore and, unresolved, is added to the
-/// caller's table, the lower returning `state | index << 4`, else Returned. The rest of this describes the
-/// synchronous call. It traps CannotEnter in a locked-down store and
-/// CannotLeave while its caller's `may_leave` is cleared; it starts a Subtask, lifts its arguments from
-/// the caller, calls the callee (canonLift(), or the host's IHostCallee), lowers the results into the
-/// caller, and ends the subtask's lends. A trap crosses the core frames as canonical::carrierTrap(),
-/// stored in the store's PendingTrap, and locks the store down; a host failure ends the core call as
-/// itself. It runs with no task in progress too: during instantiation, from a core start function. Its
-/// call() is noexcept, as IHostFunction's: the host running out of memory in it terminates the process.
+/// options its stack Subtask is the callee's caller, and it waits for it on its thread, BlockSync on a
+/// seatless one (D10); with `async` its Subtask comes from the store's WaitableStore and, unresolved, is
+/// added to the caller's table, the lower returning `state | index << 4`, else Returned. The rest of this
+/// describes the synchronous call. It traps CannotEnter in a locked-down store and CannotLeave while its
+/// caller's `may_leave` is cleared; it starts a Subtask, lifts its arguments from the caller, calls the
+/// callee (canonLift(), or the host's IHostCallee), lowers the results into the caller, and ends the
+/// subtask's lends. A trap crosses the core frames as canonical::carrierTrap(), stored in the store's
+/// PendingTrap, and locks the store down; a host failure ends the core call as itself. A core start function
+/// calls it too, during instantiation, under the start function's task. Its call() is noexcept, as
+/// IHostFunction's: the host running out of memory in it terminates the process.
 class LoweredFunction final: public isoline::api::IHostFunction
 {
   public:
