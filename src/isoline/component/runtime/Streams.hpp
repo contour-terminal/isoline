@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <isoline/component/binary/Component.hpp>
+#include <isoline/component/canonical/LiftLower.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/CallSides.hpp>
@@ -36,6 +37,10 @@ class EndTable;
 /// The most elements one copy moves (definitions.py's Buffer.MAX_LENGTH): a count fits 28 bits, beside a
 /// copy's 4-bit result.
 inline constexpr auto BufferMaxLength = (uint32_t { 1 } << 28U) - 1;
+
+/// The most elements copyElements() lifts and lowers at once on its generic path: what one copy holds lifted
+/// is bounded by it, not by the copy's count, as the byte path's is by a 4 KiB scratch buffer.
+inline constexpr auto CopyChunkElements = uint32_t { 4096 };
 
 /// What an asynchronous copy or cancel returns while its event is still to come (definitions.py's BLOCKED).
 inline constexpr auto CopyBlocked = uint32_t { 0xffff'ffff };
@@ -252,6 +257,10 @@ class GuestBuffer: public virtual IElementBuffer
     /// @param count At most remain() (checked).
     void advance(uint32_t count) noexcept;
 
+    /// The bytes its lifts or lowerings copied since their last poll: one count across a copy's chunks, as
+    /// one canonical call's (canonical::LiftContext::polls), so that chunks each below a poll's granule poll.
+    [[nodiscard]] canonical::BulkPolls polls() const noexcept { return _polls; }
+
   protected:
     /// A buffer at @p pointer of @p length elements, which makeGuestBuffer() checked.
     GuestBuffer(ComponentStore& store,
@@ -261,6 +270,9 @@ class GuestBuffer: public virtual IElementBuffer
                 uint32_t length,
                 uint32_t elementBytes) noexcept;
 
+    /// Keeps @p polls, a lift's or a lowering's count once it ended, for the next one.
+    void keepPolls(canonical::BulkPolls polls) noexcept { _polls = polls; }
+
   private:
     ComponentStore* _store;
     GuestBufferSite _site;
@@ -269,6 +281,7 @@ class GuestBuffer: public virtual IElementBuffer
     uint32_t _length;
     uint32_t _elementBytes;
     uint32_t _progress = 0;
+    canonical::BulkPolls _polls {};
 };
 
 /// definitions.py's ReadableGuestBuffer: a writer's buffer in guest memory. makeGuestBuffer() makes it.
@@ -291,8 +304,16 @@ class ReadableGuestBuffer final: public GuestBuffer, public IReadableBuffer
     /// GuestBuffer's count, named here so the diamond with the interface is resolved explicitly (MSVC C4250).
     [[nodiscard]] uint32_t progress() const noexcept override { return GuestBuffer::progress(); }
 
-    /// Lifts @p count elements; on a trap, the owns lifted so far go back to the guest.
+    /// Lifts @p count elements, then moves past them; on a trap, the owns lifted so far go back to the guest.
     [[nodiscard]] std::expected<canonical::Values, canonical::Trap> read(uint32_t count) override;
+
+    /// Lifts @p count elements from @p skip elements past pointer(), and stays where it is: a copy that moves
+    /// its run in chunks, in either order, advances once at its end.
+    /// @param skip The elements before the first lifted.
+    /// @param count The elements: @p skip and @p count at most remain() (checked).
+    /// @return One root per element, none for a payload of none; or the trap their lift ended in, the owns
+    ///         lifted so far gone back to the guest.
+    [[nodiscard]] std::expected<canonical::Values, canonical::Trap> lift(uint32_t skip, uint32_t count);
 };
 
 /// definitions.py's WritableGuestBuffer: a reader's buffer in guest memory. makeGuestBuffer() makes it.
@@ -315,9 +336,21 @@ class WritableGuestBuffer final: public GuestBuffer, public IWritableBuffer
     /// GuestBuffer's count, named here so the diamond with the interface is resolved explicitly (MSVC C4250).
     [[nodiscard]] uint32_t progress() const noexcept override { return GuestBuffer::progress(); }
 
-    /// Lowers @p count elements; on a trap, the owns lowered so far leave the guest's table again.
+    /// Lowers @p count elements, then moves past them; on a trap, the owns lowered so far leave the guest's
+    /// table again.
     [[nodiscard]] std::expected<void, canonical::Trap> write(canonical::Values const& elements,
                                                              uint32_t count) override;
+
+    /// Lowers @p count elements from @p skip elements past pointer(), and stays where it is, as lift() does.
+    /// @param elements One root per element, or none for a payload of none.
+    /// @param skip The elements before the first lowered.
+    /// @param count The elements: @p skip and @p count at most remain(), and elements.rootCount() unless the
+    ///        payload is none (checked).
+    /// @return Nothing; or the trap their lowering ended in, the owns lowered so far out of the guest's
+    /// table.
+    [[nodiscard]] std::expected<void, canonical::Trap> lower(canonical::Values const& elements,
+                                                             uint32_t skip,
+                                                             uint32_t count);
 };
 
 /// definitions.py's GuestBuffer.__init__: a guest buffer, after its checks.
@@ -338,13 +371,14 @@ class WritableGuestBuffer final: public GuestBuffer, public IWritableBuffer
     uint64_t pointer,
     uint64_t length);
 
-/// Moves @p count elements from @p from to @p to: as bytes, through ScratchPool leases of 4 KiB, when both
-/// are guest buffers of one integer element kind or of none (each chunk read wholly before it is written, the
-/// chunks in the order that keeps an overlapping run of one memory intact, as the reference's read-then-write
-/// does); else @p from's read() of all of them, then @p to's write(), which lifts and lowers them as the
-/// reference does: a float's NaN arrives canonical, and when the write fails the owns the read lifted go
-/// back to their holder (ComponentStore::undeliver()). Each guest buffer carries its store, whose pool the
-/// byte path leases from.
+/// Moves @p count elements from @p from to @p to in chunks, each read wholly before it is written: as bytes,
+/// through ScratchPool leases of 4 KiB, when both are guest buffers of one integer element kind or of none;
+/// else CopyChunkElements at a time through the lift and the lower, as the reference does: a float's NaN
+/// arrives canonical, and when a write fails the owns its read lifted go back to their holder
+/// (ComponentStore::undeliver()). Between two guest buffers, the chunks go back to front when the reader's
+/// run starts inside the writer's in one memory, which keeps the overlap intact as the reference's
+/// read-then-write does; else front to back, the reference's order of lifts, lowerings and handles. Each
+/// guest buffer carries its store, whose pool the byte path leases from.
 /// @param from The writer's buffer.
 /// @param to The reader's buffer.
 /// @param count At most either's remain() (checked).

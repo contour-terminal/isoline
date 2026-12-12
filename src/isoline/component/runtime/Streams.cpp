@@ -9,6 +9,7 @@
 #include <expected>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <utility>
 #include <vector>
@@ -75,7 +76,8 @@ namespace
                                         .budget = buffer.store().liveBytes(),
                                         .handles = handles,
                                         .scratch = buffer.store().scratch(),
-                                        .pointer = site.options->pointer };
+                                        .pointer = site.options->pointer,
+                                        .polls = buffer.polls() };
     }
 
     /// Values of no root: the elements of a payload of none, which carry no value.
@@ -102,9 +104,65 @@ namespace
         return type.element && types::holds((*type.arena)[*type.element].handles, types::HandleContent::Own);
     }
 
+    /// The order a copy moves its run's chunks in.
+    enum class ChunkOrder : uint8_t
+    {
+        FrontToBack, ///< The reference's order of lifts, lowerings and handles.
+        BackToFront, ///< For a reader's run that starts inside the writer's, in one memory.
+    };
+
+    /// The order of a copy of @p count elements from @p from to @p to: back to front when the reader's run
+    /// starts inside the writer's in one memory, so that no chunk is overwritten before it is read and the
+    /// reader sees the writer's elements as they were, as the reference's read-then-write does; else front
+    /// to back.
+    [[nodiscard]] ChunkOrder chunkOrderOf(GuestBuffer const& from,
+                                          GuestBuffer const& to,
+                                          uint32_t count) noexcept
+    {
+        auto const& source = from.site().options->memory;
+        auto const& destination = to.site().options->memory;
+        auto const oneMemory = source && destination && source->address() == destination->address();
+        auto const end = from.pointer() + (uint64_t { count } * from.elementBytes());
+        if (oneMemory && to.pointer() > from.pointer() && to.pointer() < end)
+        {
+            // Back to front reverses the order of the lowerings, so of their `realloc` calls and of the
+            // handles they add: unobservable only for numbers or none. One memory is one instance's, whose
+            // copies move nothing else (definitions.py:966, IntraComponentNonNumeric).
+            ISOLINE_PRECONDITION(isNoneOrNumber(from.elementType()));
+            return ChunkOrder::BackToFront;
+        }
+        return ChunkOrder::FrontToBack;
+    }
+
+    /// Calls @p step with the offset and the length of each run of at most @p chunk that makes up
+    /// [0, @p total), in @p order.
+    /// @return Nothing, or the first trap a step returned; no step runs after it.
+    template <typename Step>
+    [[nodiscard]] std::expected<void, canonical::Trap> forEachChunk(uint64_t total,
+                                                                    uint64_t chunk,
+                                                                    ChunkOrder order,
+                                                                    Step const& step)
+    {
+        auto runs = std::views::iota(uint64_t { 0 }, (total + chunk - 1) / chunk)
+                    | std::views::transform([total, chunk](uint64_t index) {
+                          auto const offset = index * chunk;
+                          return std::pair { offset, std::min(chunk, total - offset) };
+                      });
+        auto const each = [&step](auto ordered) -> std::expected<void, canonical::Trap> {
+            for (auto const [offset, length]: ordered)
+            {
+                if (auto done = step(offset, length); !done)
+                    return done;
+            }
+            return {};
+        };
+        if (order == ChunkOrder::BackToFront)
+            return each(runs | std::views::reverse);
+        return each(runs);
+    }
+
     /// copyElements()' byte path: @p count elements' bytes, in chunks of a ScratchPool buffer, each read
-    /// wholly before it is written; back to front when the reader's run starts past the writer's, so that an
-    /// overlapping run of one memory is copied as the reference's read-then-write copies it.
+    /// wholly before it is written, in chunkOrderOf()'s order.
     [[nodiscard]] std::expected<void, canonical::Trap> copyBytes(GuestBuffer& from,
                                                                  GuestBuffer& to,
                                                                  uint32_t count)
@@ -118,25 +176,91 @@ namespace
             auto const lease = from.store().scratch().lease();
             auto const chunk = lease.bytes();
             auto polls = canonical::BulkPolls {};
-            auto const backwards = to.pointer() > from.pointer();
-            auto done = uint64_t { 0 };
-            while (done < total)
-            {
-                auto const length = std::min<uint64_t>(chunk.size(), total - done);
-                auto const offset = backwards ? total - done - length : done;
-                auto const bytes = chunk.first(static_cast<std::size_t>(length));
-                if (auto read = source.read(from.pointer() + offset, bytes); !read)
-                    return read;
-                if (auto written = destination.write(to.pointer() + offset, bytes); !written)
-                    return written;
-                if (auto polled = polls.copied(source, length); !polled)
-                    return polled;
-                done += length;
-            }
+            auto copied =
+                forEachChunk(total,
+                             chunk.size(),
+                             chunkOrderOf(from, to, count),
+                             [&](uint64_t offset, uint64_t length) -> std::expected<void, canonical::Trap> {
+                                 auto const bytes = chunk.first(static_cast<std::size_t>(length));
+                                 if (auto read = source.read(from.pointer() + offset, bytes); !read)
+                                     return read;
+                                 if (auto written = destination.write(to.pointer() + offset, bytes); !written)
+                                     return written;
+                                 return polls.copied(source, length);
+                             });
+            if (!copied)
+                return copied;
         }
         from.advance(count);
         to.advance(count);
         return {};
+    }
+
+    /// After a write of @p values failed: the owns the read lifted are in no table (a failed lowering rolls
+    /// back what it added), so they go back to their holder, as Calls.cpp's deliver() gives them back.
+    /// @param guestFrom The writer's buffer, when it is a guest's.
+    /// @param guestTo The reader's buffer, when it is a guest's.
+    void undeliverUnwritten(GuestBuffer const* guestFrom,
+                            GuestBuffer const* guestTo,
+                            canonical::Values const& values)
+    {
+        auto const* const guest = guestFrom != nullptr ? guestFrom : guestTo;
+        if (guest != nullptr && holdsOwns(guest->elementType()))
+            guest->store().undeliver(ownsOf(values),
+                                     guestFrom != nullptr ? OwnHolder::Guest : OwnHolder::Host);
+    }
+
+    /// copyElements()' generic path between two guest buffers: CopyChunkElements at a time through the lift
+    /// and the lower, each chunk lifted wholly before it is lowered, in chunkOrderOf()'s order; both advance
+    /// once every chunk moved.
+    [[nodiscard]] std::expected<void, canonical::Trap> copyGuestElements(ReadableGuestBuffer& from,
+                                                                         WritableGuestBuffer& to,
+                                                                         uint32_t count)
+    {
+        auto copied =
+            forEachChunk(count,
+                         CopyChunkElements,
+                         chunkOrderOf(from, to, count),
+                         [&](uint64_t offset, uint64_t length) -> std::expected<void, canonical::Trap> {
+                             auto const skip = static_cast<uint32_t>(offset);
+                             auto const elements = static_cast<uint32_t>(length);
+                             auto values = from.lift(skip, elements);
+                             if (!values)
+                                 return std::unexpected { std::move(values.error()) };
+                             auto lowered = to.lower(*values, skip, elements);
+                             if (!lowered)
+                                 undeliverUnwritten(&from, &to, *values);
+                             return lowered;
+                         });
+        if (!copied)
+            return copied;
+        from.advance(count);
+        to.advance(count);
+        return {};
+    }
+
+    /// copyElements()' generic path with a host buffer on either side: CopyChunkElements at a time, each
+    /// read before it is written, front to back (a host buffer lies in no guest memory).
+    [[nodiscard]] std::expected<void, canonical::Trap> copyThroughHost(IReadableBuffer& from,
+                                                                       IWritableBuffer& to,
+                                                                       uint32_t count)
+    {
+        auto const* const guestFrom = dynamic_cast<GuestBuffer const*>(&from);
+        auto const* const guestTo = dynamic_cast<GuestBuffer const*>(&to);
+        return forEachChunk(
+            count,
+            CopyChunkElements,
+            ChunkOrder::FrontToBack,
+            [&](uint64_t /*offset*/, uint64_t length) -> std::expected<void, canonical::Trap> {
+                auto const elements = static_cast<uint32_t>(length);
+                auto values = from.read(elements);
+                if (!values)
+                    return std::unexpected { std::move(values.error()) };
+                auto written = to.write(*values, elements);
+                if (!written)
+                    undeliverUnwritten(guestFrom, guestTo, *values);
+                return written;
+            });
     }
 } // namespace
 
@@ -157,46 +281,55 @@ EndKindRow const& endKindRow(WaitableKind kind) noexcept
 
 std::expected<canonical::Values, canonical::Trap> ReadableGuestBuffer::read(uint32_t count)
 {
-    Require(count <= remain());
-    if (!elementType().element)
-    {
+    auto values = lift(0, count);
+    if (values)
         advance(count);
+    return values;
+}
+
+std::expected<canonical::Values, canonical::Trap> ReadableGuestBuffer::lift(uint32_t skip, uint32_t count)
+{
+    Require(uint64_t { skip } + count <= remain());
+    if (!elementType().element)
         return noValues(*this);
-    }
     auto memory = memoryOf(*this);
     auto handles = ResourceOperations { store().resources(), site().instance, *site().side.bindings, {} };
     auto context = contextOf(*this, memory, handles);
-    auto values = canonical::loadElements(context, *elementType().element, pointer(), count);
+    auto values = canonical::loadElements(
+        context, *elementType().element, pointer() + (uint64_t { skip } * elementBytes()), count);
+    keepPolls(context.polls);
+    // The owns lifted so far are in no table: they go back as a failed call's do.
     if (!values)
-    {
-        // The owns lifted so far are in no table: they go back as a failed call's do.
         store().undeliver(handles.takeLiftedOwns(), OwnHolder::Guest);
-        return values;
-    }
-    advance(count);
     return values;
 }
 
 std::expected<void, canonical::Trap> WritableGuestBuffer::write(canonical::Values const& elements,
                                                                 uint32_t count)
 {
-    Require(count <= remain());
-    if (!elementType().element)
-    {
+    auto lowered = lower(elements, 0, count);
+    if (lowered)
         advance(count);
+    return lowered;
+}
+
+std::expected<void, canonical::Trap> WritableGuestBuffer::lower(canonical::Values const& elements,
+                                                                uint32_t skip,
+                                                                uint32_t count)
+{
+    Require(uint64_t { skip } + count <= remain());
+    if (!elementType().element)
         return {};
-    }
     Require(elements.rootCount() == count);
     auto memory = memoryOf(*this);
     auto handles = ResourceOperations { store().resources(), site().instance, *site().side.bindings, {} };
     auto context = contextOf(*this, memory, handles);
-    if (auto stored = canonical::storeElements(context, *elementType().element, elements, pointer()); !stored)
-    {
+    auto stored = canonical::storeElements(
+        context, *elementType().element, elements, pointer() + (uint64_t { skip } * elementBytes()));
+    keepPolls(context.polls);
+    if (!stored)
         handles.rollBackLoweredOwns();
-        return stored;
-    }
-    advance(count);
-    return {};
+    return stored;
 }
 
 GuestBuffer::GuestBuffer(ComponentStore& store,
@@ -257,20 +390,13 @@ std::expected<std::unique_ptr<GuestBuffer>, canonical::Trap> makeGuestBuffer(Com
 std::expected<void, canonical::Trap> copyElements(IReadableBuffer& from, IWritableBuffer& to, uint32_t count)
 {
     Require(count <= from.remain() && count <= to.remain());
-    auto* const guestFrom = dynamic_cast<GuestBuffer*>(&from);
-    auto* const guestTo = dynamic_cast<GuestBuffer*>(&to);
-    if (guestFrom != nullptr && guestTo != nullptr && bytesAdmitted(*guestFrom, *guestTo))
-        return copyBytes(*guestFrom, *guestTo, count);
-    auto values = from.read(count);
-    if (!values)
-        return std::unexpected { std::move(values.error()) };
-    auto written = to.write(*values, count);
-    // As Calls.cpp's deliver(): the owns the read lifted are in no table once the write failed (a failed
-    // lowering rolls back what it added), so they go back to their holder.
-    auto* const guest = guestFrom != nullptr ? guestFrom : guestTo;
-    if (!written && guest != nullptr && holdsOwns(guest->elementType()))
-        guest->store().undeliver(ownsOf(*values), guestFrom != nullptr ? OwnHolder::Guest : OwnHolder::Host);
-    return written;
+    auto* const readable = dynamic_cast<ReadableGuestBuffer*>(&from);
+    auto* const writable = dynamic_cast<WritableGuestBuffer*>(&to);
+    if (readable == nullptr || writable == nullptr)
+        return copyThroughHost(from, to, count);
+    if (bytesAdmitted(*readable, *writable))
+        return copyBytes(*readable, *writable, count);
+    return copyGuestElements(*readable, *writable, count);
 }
 
 // -------------------------------------------------------------------------------------------------

@@ -3,9 +3,11 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -55,7 +57,9 @@ using isoline::component::canonical::ValueBuilder;
 using isoline::component::canonical::Values;
 using isoline::component::runtime::BufferMaxLength;
 using isoline::component::runtime::ComponentStore;
+using isoline::component::runtime::CopyChunkElements;
 using isoline::component::runtime::CopyDirection;
+using isoline::component::runtime::copyElements;
 using isoline::component::runtime::CopyResult;
 using isoline::component::runtime::ElementType;
 using isoline::component::runtime::End;
@@ -89,6 +93,7 @@ using isoline::component::runtime::testing::coreModule;
 using isoline::component::runtime::testing::embedderFailure;
 using isoline::component::runtime::testing::functionType;
 using isoline::component::runtime::testing::Harness;
+using isoline::component::runtime::testing::HarnessOptions;
 using isoline::component::runtime::testing::hostFunction;
 using isoline::component::runtime::testing::liftedExport;
 using isoline::component::runtime::testing::option;
@@ -130,6 +135,7 @@ class FakeReadable final: public IReadableBuffer
     [[nodiscard]] std::expected<Values, Trap> read(uint32_t count) override
     {
         REQUIRE(count <= remain());
+        _counts.push_back(count);
         auto const types = std::vector<TypeId>(count, _arena->primitive(ValueKind::U32));
         auto builder = ValueBuilder { *_arena, types, _budget };
         for (auto const index: std::views::iota(_progress, _progress + count))
@@ -140,10 +146,14 @@ class FakeReadable final: public IReadableBuffer
         return std::move(*values);
     }
 
+    /// The count of each read, in order.
+    [[nodiscard]] std::vector<uint32_t> const& counts() const noexcept { return _counts; }
+
   private:
     TypeArena const* _arena;
     std::shared_ptr<LiveBytesBudget> _budget;
     std::vector<uint32_t> _elements;
+    std::vector<uint32_t> _counts;
     uint32_t _progress = 0;
 };
 
@@ -164,15 +174,20 @@ class FakeWritable final: public IWritableBuffer
     {
         REQUIRE(count <= remain());
         REQUIRE(elements.rootCount() == count);
+        _counts.push_back(count);
         for (auto const index: std::views::iota(std::size_t { 0 }, elements.rootCount()))
             _out->push_back(elements.root(index).scalar<uint32_t>());
         _progress += count;
         return {};
     }
 
+    /// The count of each write, in order.
+    [[nodiscard]] std::vector<uint32_t> const& counts() const noexcept { return _counts; }
+
   private:
     uint32_t _capacity;
     std::vector<uint32_t>* _out;
+    std::vector<uint32_t> _counts;
     uint32_t _progress = 0;
 };
 
@@ -452,16 +467,17 @@ TEST_CASE("Streams.endTableChargesItsBudget")
 namespace
 {
 
-/// A component of one module with a one-page memory: its lifted export `grow` (whose options name the memory
-/// and a `realloc`) grows the memory by a page.
-[[nodiscard]] std::vector<std::byte> memoryComponent()
+/// A component of one module with a memory of @p pages pages: its lifted export `grow` (whose options name
+/// the memory and a `realloc`) grows the memory by a page.
+[[nodiscard]] std::vector<std::byte> memoryComponent(uint32_t pages = 1)
 {
     auto builder = ComponentBuilder {};
-    auto const module = builder.coreModule(coreModule(R"((module
-      (memory (export "mem") 1)
+    auto const module = builder.coreModule(coreModule(std::format(R"((module
+      (memory (export "mem") {})
       (func (export "realloc") (param i32 i32 i32 i32) (result i32) (i32.const 0))
       (func (export "grow") (drop (memory.grow (i32.const 1)))))
-    )"));
+    )",
+                                                                  pages)));
     auto const instance = builder.coreInstantiate(module, {});
     auto const type = functionType(builder, {}, std::nullopt);
     auto const core = builder.aliasCoreExport(instance, "grow", CoreSort::Func);
@@ -731,9 +747,13 @@ namespace
 {
 
 /// A component importing the host resource `r` and `make: func() -> own<r>`, over one module with a
-/// one-page memory: its lifted export `keep` stores make's own handle at address 0. Its exports `own` and
-/// `pair`, never called, are typed `func() -> own<r>` and `func() -> tuple<u8, u32>`, which puts those
-/// element types in the instance's arena. Every lifted export's options name the memory and a `realloc`.
+/// two-page memory: its lifted export `keep` stores make's own handle at address 0, and `fill(n, stride)`
+/// stores n new ones, @p stride bytes apart from address 0. Its exports `own`,
+/// `pair`, `text` and `owned-text`, never called, are typed `func() -> own<r>`, `func() -> tuple<u8, u32>`,
+/// `func() -> string` and `func() -> tuple<own<r>, string>`, which puts those element types in the
+/// instance's arena. Every lifted export's options name the memory and a `realloc`: one that returns 0,
+/// except `growing`'s, which grows the memory by a page and returns that page's address, `failing`'s, which
+/// traps, and `counting`'s, which returns 120 000 for its first CopyChunkElements calls and traps after.
 [[nodiscard]] std::vector<std::byte> handleComponent()
 {
     auto builder = ComponentBuilder {};
@@ -744,6 +764,9 @@ namespace
     auto const tuple = builder.type(
         TypeDefinition { .type = DefinedValueType { TupleType {
                              .elements = { PrimitiveValueType::U8, PrimitiveValueType::U32 } } } });
+    auto const ownedText = builder.type(
+        TypeDefinition { .type = DefinedValueType { TupleType {
+                             .elements = { TypeIndex { .index = own }, PrimitiveValueType::String } } } });
     auto const make = builder.import(
         "make",
         ExternDesc { .sort = Sort::Func, .index = functionType(builder, {}, TypeIndex { .index = own }) });
@@ -751,20 +774,38 @@ namespace
         .name = "make", .sort = CoreSort::Func, .index = builder.canonLower(make, {}) } });
     auto const module = builder.coreModule(coreModule(R"((module
       (import "host" "make" (func $make (result i32)))
-      (memory (export "mem") 1)
+      (memory (export "mem") 2)
+      (global $calls (mut i32) (i32.const 0))
       (func (export "realloc") (param i32 i32 i32 i32) (result i32) (i32.const 0))
+      (func (export "counting-realloc") (param i32 i32 i32 i32) (result i32)
+        (global.set $calls (i32.add (global.get $calls) (i32.const 1)))
+        (if (i32.gt_u (global.get $calls) (i32.const 4096)) (then unreachable))
+        (i32.const 120000))
+      (func (export "fill") (param $n i32) (param $stride i32) (local $at i32)
+        (block $done
+          (loop $next
+            (br_if $done (i32.eqz (local.get $n)))
+            (i32.store (local.get $at) (call $make))
+            (local.set $at (i32.add (local.get $at) (local.get $stride)))
+            (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+            (br $next))))
+      (func (export "growing-realloc") (param i32 i32 i32 i32) (result i32)
+        (i32.mul (memory.grow (i32.const 1)) (i32.const 65536)))
+      (func (export "failing-realloc") (param i32 i32 i32 i32) (result i32) unreachable)
       (func (export "keep") (i32.store (i32.const 0) (call $make)))
       (func (export "zero") (result i32) (i32.const 0)))
     )"));
     auto const instance = builder.coreInstantiate(module, { { "host", host } });
     auto const lift = [&](std::string const& name,
                           std::string_view core,
-                          std::optional<ValueTypeRef> result) {
+                          std::optional<ValueTypeRef> result,
+                          std::string const& realloc = "realloc",
+                          std::vector<ValueTypeRef> const& params = {}) {
         auto options = std::vector<CanonOption> {
             option(CanonOptionKind::Memory, builder.aliasCoreExport(instance, "mem", CoreSort::Memory)),
-            option(CanonOptionKind::Realloc, builder.aliasCoreExport(instance, "realloc", CoreSort::Func)),
+            option(CanonOptionKind::Realloc, builder.aliasCoreExport(instance, realloc, CoreSort::Func)),
         };
-        auto const type = functionType(builder, {}, result);
+        auto const type = functionType(builder, params, result);
         auto const lifted =
             builder.canonLift(builder.aliasCoreExport(instance, std::string { core }, CoreSort::Func),
                               std::move(options),
@@ -774,6 +815,12 @@ namespace
     lift("keep", "keep", std::nullopt);
     lift("own", "zero", TypeIndex { .index = own });
     lift("pair", "zero", TypeIndex { .index = tuple });
+    lift("text", "zero", PrimitiveValueType::String);
+    lift("owned-text", "zero", TypeIndex { .index = ownedText });
+    lift("growing", "keep", std::nullopt, "growing-realloc");
+    lift("failing", "keep", std::nullopt, "failing-realloc");
+    lift("counting", "keep", std::nullopt, "counting-realloc");
+    lift("fill", "fill", std::nullopt, "realloc", { PrimitiveValueType::U32, PrimitiveValueType::U32 });
     return builder.build();
 }
 
@@ -1008,4 +1055,567 @@ TEST_CASE("Streams.builtinsCheckTheEndBeforeItsSet")
     });
     CHECK(trapCodeIn(refused) == TrapCode::WriteToDroppedStream);
     CHECK(made == 0);
+}
+
+namespace
+{
+
+/// The four bytes of each of @p words, little-endian, stored from the start of @p bytes (REQUIREd to fit).
+void storeWords(std::span<std::byte> bytes, std::span<uint32_t const> words)
+{
+    REQUIRE(bytes.size() >= words.size() * 4);
+    for (auto const index: std::views::iota(std::size_t { 0 }, words.size()))
+        for (auto const byte: std::views::iota(std::size_t { 0 }, std::size_t { 4 }))
+            bytes[(index * 4) + byte] = static_cast<std::byte>((words[index] >> (8 * byte)) & 0xffU);
+}
+
+/// The little-endian word at @p offset of @p bytes.
+[[nodiscard]] uint32_t wordAt(std::span<std::byte const> bytes, std::size_t offset)
+{
+    auto word = uint32_t { 0 };
+    for (auto const byte: std::views::iota(std::size_t { 0 }, std::size_t { 4 }))
+        word |= static_cast<uint32_t>(bytes[offset + byte]) << (8 * byte);
+    return word;
+}
+
+/// The bits of @p count f32 elements: index i is i, as a float.
+[[nodiscard]] std::vector<uint32_t> floatWords(uint32_t count)
+{
+    auto words = std::vector<uint32_t> {};
+    words.reserve(count);
+    for (auto const index: std::views::iota(uint32_t { 0 }, count))
+        words.push_back(std::bit_cast<uint32_t>(static_cast<float>(index)));
+    return words;
+}
+
+/// The bits of the canonical NaN.
+constexpr auto CanonicalNaN = uint32_t { 0x7fc0'0000 };
+
+} // namespace
+
+TEST_CASE("Streams.largeFloatCopyStaysWithinTheBudget")
+{
+    // #245: a rendezvous of 2^23 f32 elements between two guest buffers of one instance trapped
+    // LiveValueBytes under the default budget of 256 MiB, lifted all at once, a value node and its root's
+    // bookkeeping each (some 32 bytes). Scaled down to run in seconds under the sanitizers: 2^18 elements
+    // under 4 MiB, half the issue's ratio, so that the lift all at once (some 8 MiB) is well past the budget.
+    // Lifted CopyChunkElements at a time, they arrive, each NaN as the canonical NaN.
+    constexpr auto Count = uint32_t { 1 } << 18U;
+    constexpr auto Bytes = uint64_t { Count } * 4;
+    constexpr auto Budget = uint64_t { 4 } << 20U;
+    static_assert(2 * Budget * (uint64_t { 1 } << 23U) == (uint64_t { 256 } << 20U) * Count);
+    auto options = HarnessOptions {};
+    options.limits.maxLiveValueBytes = Budget;
+    auto harness = Harness { memoryComponent(static_cast<uint32_t>((2 * Bytes) / 65'536)), options };
+    auto& store = *harness.store;
+    REQUIRE(store.liveBytes()->limit() == Budget);
+    // The copy polls, as a built-in does within the call that makes it.
+    auto const invocation = store.coreStore().openInvocation();
+    auto const instance = harness.instance();
+    auto const& grow = liftedExport(store, instance, "grow");
+    auto const f32 =
+        ElementType { .arena = grow.side.arena, .element = grow.side.arena->primitive(ValueKind::F32) };
+    auto words = floatWords(Count);
+    words.front() = 0x7fc0'0001;
+    words[Count / 2] = 0xff80'0001;
+    words.back() = 0x7fff'ffff;
+    storeWords(memoryBytes(store, grow, 0, Bytes), words);
+
+    auto table = EndTable { *store.liveBytes() };
+    auto pair = newPair(table, WaitableKind::ReadableStream, f32, instance, instance);
+    REQUIRE(copyOf(pair.writer,
+                   guestBuffer(store, instance, grow, f32, CopyDirection::Write, 0, Count),
+                   CopyDirection::Write)
+                .has_value());
+    REQUIRE(copyOf(pair.reader,
+                   guestBuffer(store, instance, grow, f32, CopyDirection::Read, Bytes, Count),
+                   CopyDirection::Read)
+                .has_value());
+    CHECK(pair.reader.takePendingEvent().p2 == packed(CopyResult::Completed, Count));
+    CHECK(pair.writer.takePendingEvent().p2 == packed(CopyResult::Completed, Count));
+    words.front() = CanonicalNaN;
+    words[Count / 2] = CanonicalNaN;
+    words.back() = CanonicalNaN;
+    auto expected = std::vector<std::byte>(Bytes);
+    storeWords(expected, words);
+    auto const landed = memoryBytes(store, grow, Bytes, Bytes);
+    CHECK(std::ranges::equal(landed, expected));
+}
+
+TEST_CASE("Streams.overlappingGenericRunsPastAChunkKeepTheirValues")
+{
+    // One instance's stream<f32> of more than three chunks of the generic path, the reader's run 3 elements
+    // past the writer's or 3 before it in the same memory: either way the reader's elements are the writer's
+    // as they were before the copy.
+    auto const shift = GENERATE(int64_t { 3 }, int64_t { -3 });
+    constexpr auto Count = (3 * CopyChunkElements) + 5;
+    constexpr auto From = uint64_t { 4000 };
+    auto const to = static_cast<uint64_t>(static_cast<int64_t>(From) + (4 * shift));
+    auto harness = Harness { memoryComponent() };
+    auto& store = *harness.store;
+    // The copy polls, as a built-in does within the call that makes it.
+    auto const invocation = store.coreStore().openInvocation();
+    auto const instance = harness.instance();
+    auto const& grow = liftedExport(store, instance, "grow");
+    auto const f32 =
+        ElementType { .arena = grow.side.arena, .element = grow.side.arena->primitive(ValueKind::F32) };
+    auto const words = floatWords(Count);
+    storeWords(memoryBytes(store, grow, From, uint64_t { Count } * 4), words);
+    auto source = std::vector<std::byte>(uint64_t { Count } * 4);
+    storeWords(source, words);
+
+    auto table = EndTable { *store.liveBytes() };
+    auto pair = newPair(table, WaitableKind::ReadableStream, f32, instance, instance);
+    REQUIRE(copyOf(pair.writer,
+                   guestBuffer(store, instance, grow, f32, CopyDirection::Write, From, Count),
+                   CopyDirection::Write)
+                .has_value());
+    REQUIRE(copyOf(pair.reader,
+                   guestBuffer(store, instance, grow, f32, CopyDirection::Read, to, Count),
+                   CopyDirection::Read)
+                .has_value());
+    CHECK(pair.reader.takePendingEvent().p2 == packed(CopyResult::Completed, Count));
+    CHECK(std::ranges::equal(memoryBytes(store, grow, to, uint64_t { Count } * 4), source));
+}
+
+TEST_CASE("Streams.chunkedGenericCopyPollsAsItGoes")
+{
+    // The generic path's chunks of f32 elements are each below a poll's granule of bytes; the copy still
+    // counts them all, so an interrupted store's copy of five chunks ends Interrupted.
+    constexpr auto Count = 5 * CopyChunkElements;
+    auto harness = Harness { memoryComponent(4) };
+    auto& store = *harness.store;
+    // The copy polls, as a built-in does within the call that makes it.
+    auto const invocation = store.coreStore().openInvocation();
+    auto const instance = harness.instance();
+    auto const& grow = liftedExport(store, instance, "grow");
+    auto const f32 =
+        ElementType { .arena = grow.side.arena, .element = grow.side.arena->primitive(ValueKind::F32) };
+    auto table = EndTable { *store.liveBytes() };
+    auto pair = newPair(table, WaitableKind::ReadableStream, f32, instance, instance);
+    REQUIRE(copyOf(pair.writer,
+                   guestBuffer(store, instance, grow, f32, CopyDirection::Write, 0, Count),
+                   CopyDirection::Write)
+                .has_value());
+    store.coreStore().interrupter()->interrupt();
+    CHECK(trapCodeIn(copyOf(pair.reader,
+                            guestBuffer(store, instance, grow, f32, CopyDirection::Read, 131'072, Count),
+                            CopyDirection::Read))
+          == TrapCode::Interrupted);
+}
+
+TEST_CASE("Streams.zeroLengthCopiesGiveWay")
+{
+    // definitions.py's End.copy: a zero-length copy pending on the other side is a readiness probe; a copy
+    // with room completes it and waits in its place, and so does a zero-length read meeting a zero-length
+    // write. A zero-length write meeting a pending zero-length read completes itself instead.
+    auto ends = EndsFixture {};
+    auto pair = newPair(ends.table, WaitableKind::ReadableStream, ends.u32());
+    auto out = std::vector<uint32_t> {};
+
+    SECTION("a write displaces a pending zero-length read")
+    {
+        REQUIRE(copyOf(pair.reader, EndsFixture::receiving(0, out), CopyDirection::Read).has_value());
+        CHECK_FALSE(pair.reader.hasPendingEvent());
+        REQUIRE(copyOf(pair.writer, ends.offering({ 1, 2, 3 }), CopyDirection::Write).has_value());
+        CHECK(pair.reader.takePendingEvent() == Event { EventCode::StreamRead, ReaderIndex, 0 });
+        CHECK(pair.writer.state() == EndState::Copying);
+        CHECK_FALSE(pair.writer.hasPendingEvent());
+        // The writer's buffer waits in the probe's place: the next read takes its elements.
+        REQUIRE(copyOf(pair.reader, EndsFixture::receiving(3, out), CopyDirection::Read).has_value());
+        CHECK(pair.writer.takePendingEvent().p2 == packed(CopyResult::Completed, 3));
+        CHECK(out == std::vector<uint32_t> { 1, 2, 3 });
+    }
+
+    SECTION("a read displaces a pending zero-length write")
+    {
+        REQUIRE(copyOf(pair.writer, ends.offering({}), CopyDirection::Write).has_value());
+        CHECK_FALSE(pair.writer.hasPendingEvent());
+        REQUIRE(copyOf(pair.reader, EndsFixture::receiving(2, out), CopyDirection::Read).has_value());
+        CHECK(pair.writer.takePendingEvent() == Event { EventCode::StreamWrite, WriterIndex, 0 });
+        CHECK(pair.reader.state() == EndState::Copying);
+        CHECK_FALSE(pair.reader.hasPendingEvent());
+        REQUIRE(copyOf(pair.writer, ends.offering({ 4, 5 }), CopyDirection::Write).has_value());
+        CHECK(pair.reader.takePendingEvent().p2 == packed(CopyResult::Completed, 2));
+        CHECK(out == std::vector<uint32_t> { 4, 5 });
+    }
+
+    SECTION("a zero-length read displaces a pending zero-length write")
+    {
+        REQUIRE(copyOf(pair.writer, ends.offering({}), CopyDirection::Write).has_value());
+        REQUIRE(copyOf(pair.reader, EndsFixture::receiving(0, out), CopyDirection::Read).has_value());
+        CHECK(pair.writer.takePendingEvent() == Event { EventCode::StreamWrite, WriterIndex, 0 });
+        CHECK(pair.reader.state() == EndState::Copying);
+        CHECK_FALSE(pair.reader.hasPendingEvent());
+    }
+
+    SECTION("a zero-length write leaves a pending zero-length read waiting")
+    {
+        REQUIRE(copyOf(pair.reader, EndsFixture::receiving(0, out), CopyDirection::Read).has_value());
+        REQUIRE(copyOf(pair.writer, ends.offering({}), CopyDirection::Write).has_value());
+        CHECK(pair.writer.takePendingEvent() == Event { EventCode::StreamWrite, WriterIndex, 0 });
+        CHECK(pair.reader.state() == EndState::Copying);
+        CHECK_FALSE(pair.reader.hasPendingEvent());
+    }
+}
+
+TEST_CASE("Streams.progressAccumulatesWhileAnEventIsPending")
+{
+    // The writer offers five; the reader reads two, then two more while the writer's first event is still
+    // pending: the writer's event, taken once, reports the four its buffer moved, and drops the fifth.
+    auto ends = EndsFixture {};
+    auto pair = newPair(ends.table, WaitableKind::ReadableStream, ends.u32());
+    REQUIRE(copyOf(pair.writer, ends.offering({ 1, 2, 3, 4, 5 }), CopyDirection::Write).has_value());
+    auto out = std::vector<uint32_t> {};
+    REQUIRE(copyOf(pair.reader, EndsFixture::receiving(2, out), CopyDirection::Read).has_value());
+    CHECK(pair.reader.takePendingEvent().p2 == packed(CopyResult::Completed, 2));
+    REQUIRE(pair.writer.hasPendingEvent());
+    CHECK(pair.writer.state() == EndState::Copying);
+
+    REQUIRE(copyOf(pair.reader, EndsFixture::receiving(2, out), CopyDirection::Read).has_value());
+    CHECK(pair.reader.takePendingEvent().p2 == packed(CopyResult::Completed, 2));
+    CHECK(pair.writer.takePendingEvent()
+          == Event { EventCode::StreamWrite, WriterIndex, packed(CopyResult::Completed, 4) });
+    CHECK(pair.writer.state() == EndState::Idle);
+    CHECK(out == std::vector<uint32_t> { 1, 2, 3, 4 });
+    // The event took the writer's buffer: the next read waits for a new write.
+    REQUIRE(copyOf(pair.reader, EndsFixture::receiving(2, out), CopyDirection::Read).has_value());
+    CHECK_FALSE(pair.reader.hasPendingEvent());
+}
+
+TEST_CASE("Streams.cancelReportsWhatMoved")
+{
+    auto ends = EndsFixture {};
+    auto out = std::vector<uint32_t> {};
+
+    SECTION("after partial progress")
+    {
+        // The writer's event for two of four is pending when it cancels: it reports them, cancelled.
+        auto pair = newPair(ends.table, WaitableKind::ReadableStream, ends.u32());
+        REQUIRE(copyOf(pair.writer, ends.offering({ 1, 2, 3, 4 }), CopyDirection::Write).has_value());
+        REQUIRE(copyOf(pair.reader, EndsFixture::receiving(2, out), CopyDirection::Read).has_value());
+        REQUIRE(pair.writer.cancel(Asyncness::Async).has_value());
+        CHECK(pair.writer.takePendingEvent()
+              == Event { EventCode::StreamWrite, WriterIndex, packed(CopyResult::Cancelled, 2) });
+        CHECK(pair.writer.state() == EndState::Idle);
+    }
+
+    SECTION("a copy that lands while cancelling")
+    {
+        // The reader cancels; before it takes its event, a write fills its buffer still pending: the event
+        // reports those elements, cancelled.
+        auto pair = newPair(ends.table, WaitableKind::ReadableStream, ends.u32());
+        REQUIRE(copyOf(pair.reader, EndsFixture::receiving(4, out), CopyDirection::Read).has_value());
+        REQUIRE(pair.reader.cancel(Asyncness::Async).has_value());
+        REQUIRE(copyOf(pair.writer, ends.offering({ 1, 2, 3 }), CopyDirection::Write).has_value());
+        CHECK(pair.writer.takePendingEvent().p2 == packed(CopyResult::Completed, 3));
+        CHECK(pair.reader.takePendingEvent()
+              == Event { EventCode::StreamRead, ReaderIndex, packed(CopyResult::Cancelled, 3) });
+        CHECK(out == std::vector<uint32_t> { 1, 2, 3 });
+    }
+
+    SECTION("after a future's value moved")
+    {
+        // The value moved before either end took its event: each cancel finds the copy complete.
+        auto pair = newPair(ends.table, WaitableKind::ReadableFuture, ends.u32());
+        REQUIRE(copyOf(pair.reader, EndsFixture::receiving(1, out), CopyDirection::Read).has_value());
+        REQUIRE(copyOf(pair.writer, ends.offering({ 7 }), CopyDirection::Write).has_value());
+        REQUIRE(pair.reader.cancel(Asyncness::Async).has_value());
+        REQUIRE(pair.writer.cancel(Asyncness::Async).has_value());
+        auto const completed = static_cast<uint32_t>(CopyResult::Completed);
+        CHECK(pair.reader.takePendingEvent() == Event { EventCode::FutureRead, ReaderIndex, completed });
+        CHECK(pair.writer.takePendingEvent() == Event { EventCode::FutureWrite, WriterIndex, completed });
+        CHECK(pair.reader.state() == EndState::Done);
+        CHECK(pair.writer.state() == EndState::Done);
+        CHECK(out == std::vector<uint32_t> { 7 });
+    }
+
+    SECTION("copy, cancel and drop while cancelling")
+    {
+        // Until its event is taken, a cancelling end is busy: a copy, a second cancel and a drop trap.
+        auto pair = newPair(ends.table, WaitableKind::ReadableStream, ends.u32());
+        REQUIRE(copyOf(pair.reader, EndsFixture::receiving(4, out), CopyDirection::Read).has_value());
+        REQUIRE(pair.reader.cancel(Asyncness::Async).has_value());
+        CHECK(pair.reader.state() == EndState::CancellingCopy);
+        CHECK(trapCodeIn(copyOf(pair.reader, EndsFixture::receiving(4, out), CopyDirection::Read))
+              == TrapCode::ConcurrentFutureStreamOp);
+        CHECK(trapCodeIn(pair.reader.cancel(Asyncness::Async)) == TrapCode::CancelWithoutCopy);
+        CHECK(trapCodeIn(pair.reader.dropEnd()) == TrapCode::DropBusyStream);
+        CHECK(pair.reader.takePendingEvent().p2 == packed(CopyResult::Cancelled, 0));
+        CHECK(pair.reader.dropEnd().has_value());
+    }
+}
+
+TEST_CASE("Streams.forwardCases")
+{
+    auto ends = EndsFixture {};
+    auto first = newPair(ends.table, WaitableKind::ReadableStream, ends.u32());
+    auto second = newPair(ends.table, WaitableKind::ReadableStream, ends.u32());
+    auto out = std::vector<uint32_t> {};
+
+    SECTION("a peer already dropped")
+    {
+        // The forwarded reader's writer is gone: both forwarded ends drop, which tells the second reader.
+        REQUIRE(first.writer.dropEnd().has_value());
+        REQUIRE(End::forward(first.reader, second.writer).has_value());
+        CHECK(ends.table.find(first.readerRef) == nullptr);
+        CHECK(ends.table.find(second.writerRef) == nullptr);
+        CHECK(ends.table.live() == 1);
+        CHECK(second.reader.takePendingEvent()
+              == Event { EventCode::StreamRead, ReaderIndex, packed(CopyResult::Dropped, 0) });
+    }
+
+    SECTION("the reader's buffer is the smaller")
+    {
+        // Three of five move, and the writer's buffer keeps the other two.
+        REQUIRE(copyOf(first.writer, ends.offering({ 1, 2, 3, 4, 5 }), CopyDirection::Write).has_value());
+        REQUIRE(copyOf(second.reader, EndsFixture::receiving(3, out), CopyDirection::Read).has_value());
+        REQUIRE(End::forward(first.reader, second.writer).has_value());
+        CHECK(second.reader.takePendingEvent().p2 == packed(CopyResult::Completed, 3));
+        CHECK(out == std::vector<uint32_t> { 1, 2, 3 });
+        REQUIRE(copyOf(second.reader, EndsFixture::receiving(3, out), CopyDirection::Read).has_value());
+        CHECK(second.reader.takePendingEvent().p2 == packed(CopyResult::Completed, 2));
+        CHECK(first.writer.takePendingEvent().p2 == packed(CopyResult::Completed, 5));
+        CHECK(out == std::vector<uint32_t> { 1, 2, 3, 4, 5 });
+    }
+
+    SECTION("only the writer pending")
+    {
+        REQUIRE(copyOf(first.writer, ends.offering({ 1, 2 }), CopyDirection::Write).has_value());
+        REQUIRE(End::forward(first.reader, second.writer).has_value());
+        CHECK_FALSE(first.writer.hasPendingEvent());
+        REQUIRE(copyOf(second.reader, EndsFixture::receiving(2, out), CopyDirection::Read).has_value());
+        CHECK(first.writer.takePendingEvent().p2 == packed(CopyResult::Completed, 2));
+        CHECK(out == std::vector<uint32_t> { 1, 2 });
+    }
+
+    SECTION("only the reader pending")
+    {
+        REQUIRE(copyOf(second.reader, EndsFixture::receiving(2, out), CopyDirection::Read).has_value());
+        REQUIRE(End::forward(first.reader, second.writer).has_value());
+        CHECK_FALSE(second.reader.hasPendingEvent());
+        REQUIRE(copyOf(first.writer, ends.offering({ 1, 2 }), CopyDirection::Write).has_value());
+        CHECK(second.reader.takePendingEvent().p2 == packed(CopyResult::Completed, 2));
+        CHECK(out == std::vector<uint32_t> { 1, 2 });
+    }
+}
+
+TEST_CASE("Streams.failedGuestCopiesGiveOwnsBack")
+{
+    // A copy between two guest buffers that traps part of the way leaves each own it took in exactly one
+    // place: the store's end destroys the host resource once.
+    auto fixture = HandleFixture {};
+    auto& store = *fixture.harness.store;
+    REQUIRE(call(store, fixture.instance, "keep").result.has_value());
+    auto const& keep = liftedExport(store, fixture.instance, "keep");
+
+    SECTION("a lift that fails")
+    {
+        // The writer offers make's own, then handle 0, which no table holds: the read lifts the first out of
+        // the writer's table and traps on the second, so the first goes back.
+        auto const own = fixture.resultOf("own");
+        auto table = EndTable { *store.liveBytes() };
+        auto pair = newPair(table, WaitableKind::ReadableStream, own, OtherOwner, fixture.instance);
+        REQUIRE(copyOf(pair.writer,
+                       guestBuffer(store, fixture.instance, keep, own, CopyDirection::Write, 0, 2),
+                       CopyDirection::Write)
+                    .has_value());
+        CHECK(trapCodeIn(copyOf(pair.reader,
+                                guestBuffer(store, fixture.instance, keep, own, CopyDirection::Read, 16, 2),
+                                CopyDirection::Read))
+              == TrapCode::UnknownHandle);
+    }
+
+    SECTION("a lowering that fails")
+    {
+        // A tuple<own<r>, string>: the own is lowered into the reader's table, then the string's `realloc`
+        // traps, so the own leaves that table again and goes back.
+        auto const ownedText = fixture.resultOf("owned-text");
+        auto const& failing = liftedExport(store, fixture.instance, "failing");
+        auto const memory = memoryBytes(store, keep, 0, 128);
+        storeWords(memory.subspan(4), std::vector<uint32_t> { 100, 3 });
+        std::ranges::copy(bytesOf({ 'a', 'b', 'c' }), memory.begin() + 100);
+        auto table = EndTable { *store.liveBytes() };
+        auto pair = newPair(table, WaitableKind::ReadableStream, ownedText, OtherOwner, fixture.instance);
+        REQUIRE(copyOf(pair.writer,
+                       guestBuffer(store, fixture.instance, keep, ownedText, CopyDirection::Write, 0, 1),
+                       CopyDirection::Write)
+                    .has_value());
+        CHECK(trapCodeIn(
+                  copyOf(pair.reader,
+                         guestBuffer(store, fixture.instance, failing, ownedText, CopyDirection::Read, 32, 1),
+                         CopyDirection::Read))
+              == TrapCode::Core);
+    }
+
+    CHECK(fixture.destructor->destroyed.empty());
+    fixture.harness.store.reset();
+    CHECK(fixture.destructor->destroyed == std::vector<uint32_t> { 5 });
+}
+
+TEST_CASE("Streams.memoryGrowsDuringALowering")
+{
+    // A stream<string> between two guest buffers of one memory, whose reader's `realloc` grows the memory by
+    // a page for each string: every string lands in its new page, the memory looked up afresh after each.
+    auto fixture = HandleFixture {};
+    auto& store = *fixture.harness.store;
+    auto const& keep = liftedExport(store, fixture.instance, "keep");
+    auto const& growing = liftedExport(store, fixture.instance, "growing");
+    auto const text = fixture.resultOf("text");
+    auto const strings = std::vector<std::string> { "hello", "abc", "stream" };
+    auto const memory = memoryBytes(store, keep, 0, 512);
+    auto pairs = std::vector<uint32_t> {};
+    auto at = uint32_t { 300 };
+    for (auto const& string: strings)
+    {
+        pairs.push_back(at);
+        pairs.push_back(static_cast<uint32_t>(string.size()));
+        std::ranges::copy(std::as_bytes(std::span { string }), memory.begin() + at);
+        at += 16;
+    }
+    storeWords(memory.subspan(200), pairs);
+
+    auto table = EndTable { *store.liveBytes() };
+    auto pair = newPair(table, WaitableKind::ReadableStream, text, OtherOwner, fixture.instance);
+    REQUIRE(copyOf(pair.writer,
+                   guestBuffer(store, fixture.instance, keep, text, CopyDirection::Write, 200, 3),
+                   CopyDirection::Write)
+                .has_value());
+    REQUIRE(copyOf(pair.reader,
+                   guestBuffer(store, fixture.instance, growing, text, CopyDirection::Read, 400, 3),
+                   CopyDirection::Read)
+                .has_value());
+    CHECK(pair.reader.takePendingEvent().p2 == packed(CopyResult::Completed, 3));
+    auto const landed = memoryBytes(store, keep, 400, 24);
+    for (auto const index: std::views::iota(std::size_t { 0 }, strings.size()))
+    {
+        auto const pointer = wordAt(landed, index * 8);
+        auto const length = wordAt(landed, (index * 8) + 4);
+        CHECK(pointer == (index + 2) * 65'536);
+        REQUIRE(length == strings[index].size());
+        auto const bytes = memoryBytes(store, keep, pointer, length);
+        CHECK(std::ranges::equal(bytes, std::as_bytes(std::span { strings[index] })));
+    }
+}
+
+TEST_CASE("Streams.hostCopiesPastAChunkGoInChunks")
+{
+    // A copy between a host buffer and a guest one of two chunks and three elements moves them
+    // CopyChunkElements at a time, front to back, in either direction.
+    constexpr auto Count = (2 * CopyChunkElements) + 3;
+    auto harness = Harness { memoryComponent() };
+    auto& store = *harness.store;
+    auto const invocation = store.coreStore().openInvocation();
+    auto const instance = harness.instance();
+    auto const& grow = liftedExport(store, instance, "grow");
+    auto const u32 =
+        ElementType { .arena = grow.side.arena, .element = grow.side.arena->primitive(ValueKind::U32) };
+    auto elements = std::vector<uint32_t> {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, Count))
+        elements.push_back((index * 7) + 1);
+    auto const chunks = std::vector<uint32_t> { CopyChunkElements, CopyChunkElements, 3 };
+
+    SECTION("host to guest")
+    {
+        auto from = FakeReadable { *grow.side.arena, store.liveBytes(), elements };
+        auto to = guestBuffer(store, instance, grow, u32, CopyDirection::Read, 0, Count);
+        auto& writable = dynamic_cast<WritableGuestBuffer&>(*to);
+        REQUIRE(copyElements(from, writable, Count).has_value());
+        CHECK(from.counts() == chunks);
+        CHECK(writable.progress() == Count);
+        auto expected = std::vector<std::byte>(uint64_t { Count } * 4);
+        storeWords(expected, elements);
+        CHECK(std::ranges::equal(memoryBytes(store, grow, 0, uint64_t { Count } * 4), expected));
+    }
+
+    SECTION("guest to host")
+    {
+        storeWords(memoryBytes(store, grow, 0, uint64_t { Count } * 4), elements);
+        auto from = guestBuffer(store, instance, grow, u32, CopyDirection::Write, 0, Count);
+        auto& readable = dynamic_cast<ReadableGuestBuffer&>(*from);
+        auto out = std::vector<uint32_t> {};
+        auto to = FakeWritable { Count, out };
+        REQUIRE(copyElements(readable, to, Count).has_value());
+        CHECK(to.counts() == chunks);
+        CHECK(readable.progress() == Count);
+        CHECK(out == elements);
+    }
+}
+
+TEST_CASE("Streams.ownsOfAFailedSecondChunkGoBack")
+{
+    // A copy of owns between two guest buffers whose second chunk traps: the first chunk's owns moved into
+    // the reader's table, the second's go back, so the store's end destroys every resource exactly once.
+    auto fixture = HandleFixture {};
+    auto& store = *fixture.harness.store;
+    auto const& keep = liftedExport(store, fixture.instance, "keep");
+    auto resources = uint32_t { 0 };
+
+    SECTION("its lift fails")
+    {
+        // CopyChunkElements + 1 owns, then handle 0: the second chunk lifts one own, then traps.
+        resources = CopyChunkElements + 1;
+        REQUIRE(call(store, fixture.instance, "fill", [&](ValueBuilder& arguments) {
+                    arguments.scalar(resources);
+                    arguments.scalar(uint32_t { 4 });
+                }).result.has_value());
+        auto const own = fixture.resultOf("own");
+        auto table = EndTable { *store.liveBytes() };
+        auto pair = newPair(table, WaitableKind::ReadableStream, own, OtherOwner, fixture.instance);
+        REQUIRE(
+            copyOf(pair.writer,
+                   guestBuffer(store, fixture.instance, keep, own, CopyDirection::Write, 0, resources + 1),
+                   CopyDirection::Write)
+                .has_value());
+        CHECK(trapCodeIn(copyOf(
+                  pair.reader,
+                  guestBuffer(store, fixture.instance, keep, own, CopyDirection::Read, 65'536, resources + 1),
+                  CopyDirection::Read))
+              == TrapCode::UnknownHandle);
+        // The first chunk landed.
+        CHECK(wordAt(memoryBytes(store, keep, 65'536, 4), 0) != 0);
+    }
+
+    SECTION("its lowering fails")
+    {
+        // CopyChunkElements + 2 tuple<own<r>, string>: the reader's `realloc` traps at the second chunk's
+        // first string, its own lowered already, which leaves the reader's table again.
+        resources = CopyChunkElements + 2;
+        REQUIRE(call(store, fixture.instance, "fill", [&](ValueBuilder& arguments) {
+                    arguments.scalar(resources);
+                    arguments.scalar(uint32_t { 12 });
+                }).result.has_value());
+        auto const memory = memoryBytes(store, keep, 0, 65'536);
+        for (auto const index: std::views::iota(uint32_t { 0 }, resources))
+            storeWords(memory.subspan((uint64_t { index } * 12) + 4), std::vector<uint32_t> { 60'000, 3 });
+        std::ranges::copy(bytesOf({ 'a', 'b', 'c' }), memory.begin() + 60'000);
+        auto const ownedText = fixture.resultOf("owned-text");
+        auto const& counting = liftedExport(store, fixture.instance, "counting");
+        auto table = EndTable { *store.liveBytes() };
+        auto pair = newPair(table, WaitableKind::ReadableStream, ownedText, OtherOwner, fixture.instance);
+        REQUIRE(
+            copyOf(pair.writer,
+                   guestBuffer(store, fixture.instance, keep, ownedText, CopyDirection::Write, 0, resources),
+                   CopyDirection::Write)
+                .has_value());
+        CHECK(trapCodeIn(copyOf(
+                  pair.reader,
+                  guestBuffer(
+                      store, fixture.instance, counting, ownedText, CopyDirection::Read, 65'536, resources),
+                  CopyDirection::Read))
+              == TrapCode::Core);
+        // The first chunk landed.
+        auto const landed = memoryBytes(store, keep, 65'536, 12);
+        CHECK(wordAt(landed, 0) != 0);
+        CHECK(wordAt(landed, 4) == 120'000);
+    }
+
+    CHECK(fixture.destructor->destroyed.empty());
+    fixture.harness.store.reset();
+    auto destroyed = fixture.destructor->destroyed;
+    std::ranges::sort(destroyed);
+    auto expected = std::vector<uint32_t> {};
+    for (auto const rep: std::views::iota(uint32_t { 5 }, 5 + resources))
+        expected.push_back(rep);
+    CHECK(destroyed == expected);
 }
