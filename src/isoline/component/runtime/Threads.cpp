@@ -313,6 +313,9 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<WaitOutcome, Trap> Thread::block(std::op
     _cancellable = Cancellable::No;
     if (signal == fiber::ResumeSignal::Unwind)
         return std::unexpected { trapOf(TrapCode::Unwound) };
+    // Only the callback loop's YIELD and WAIT are cancellable in the pin, and they park (Calls.cpp's Park)
+    // rather than block here: every built-in blocks Cancellable::No, so only the scheduler's own tests reach
+    // this delivery; it keeps the stackful wait whole for them.
     if (cancellable == Cancellable::Yes && _task->deliverPendingCancel() == CancelDelivery::Delivered)
         return WaitOutcome::Cancelled;
     return WaitOutcome::Resumed;
