@@ -489,24 +489,29 @@ TEST_CASE("CompileFuzzer.compilesGeneratedModules")
     auto const errorOf = [](CompileErrorCode code, std::optional<isoline::Feature> feature = std::nullopt) {
         return compiler::CompileError { .code = code, .feature = feature };
     };
-    auto const deferred = std::ranges::find(compiler::CompilerFeatureTable,
-                                            compiler::CompilerSupport::Deferred,
-                                            &compiler::CompilerFeatureRow::support);
+    // A feature the compiler still refuses on x86-64 (compiler::refusesModules(): Deferred, Intermediate, or
+    // Staged elsewhere), and one it compiles. P5b's gates flip rows until none is refused; the refused half
+    // of the checks then has no subject and is left out.
+    auto const deferred = std::ranges::find_if(compiler::CompilerFeatureTable, [](auto const& row) {
+        return compiler::refusesModules(row.feature, compiler::machine::Architecture::X64);
+    });
     auto const compiled = std::ranges::find(compiler::CompilerFeatureTable,
                                             compiler::CompilerSupport::Compiled,
                                             &compiler::CompilerFeatureRow::support);
-    REQUIRE(deferred != compiler::CompilerFeatureTable.end());
     REQUIRE(compiled != compiler::CompilerFeatureTable.end());
-    auto const unsupportedDeferred = errorOf(CompileErrorCode::UnsupportedFeature, deferred->feature);
     auto const unsupportedCompiled = errorOf(CompileErrorCode::UnsupportedFeature, compiled->feature);
     // The bound an ArtifactTooLarge must name: these errors are not one, so any.
     auto const findingOf = [](fuzz::CompileSource source, compiler::CompileError const& error) {
         return fuzz::isCompileFinding(
             source, error, compiler::MaxModuleCodeBytes, compiler::machine::Architecture::X64);
     };
-    CHECK(findingOf(fuzz::CompileSource::Generated, unsupportedDeferred));
+    if (deferred != compiler::CompilerFeatureTable.end())
+    {
+        auto const unsupportedDeferred = errorOf(CompileErrorCode::UnsupportedFeature, deferred->feature);
+        CHECK(findingOf(fuzz::CompileSource::Generated, unsupportedDeferred));
+        CHECK_FALSE(findingOf(fuzz::CompileSource::Raw, unsupportedDeferred));
+    }
     CHECK(findingOf(fuzz::CompileSource::Generated, errorOf(CompileErrorCode::BudgetExceeded)));
-    CHECK_FALSE(findingOf(fuzz::CompileSource::Raw, unsupportedDeferred));
     CHECK(findingOf(fuzz::CompileSource::Raw, unsupportedCompiled));
     CHECK(findingOf(fuzz::CompileSource::Raw, errorOf(CompileErrorCode::UnsupportedFeature)));
     CHECK_FALSE(findingOf(fuzz::CompileSource::Raw, errorOf(CompileErrorCode::BudgetExceeded)));
