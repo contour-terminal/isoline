@@ -2448,6 +2448,29 @@ TEST_CASE("ComponentStore.moveAfterLockdown")
     CHECK(rig.destructor->destroyed == std::vector<uint32_t> { 1 });
 }
 
+TEST_CASE("ComponentStore.movedWithBlockedThreads")
+{
+    // A store moves with a thread blocked in a host function: the function's context names the store where
+    // it is now, not the ComponentStore the call began in, which is gone.
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = BlockedInHostRig {};
+    rig.leaveBlocked();
+    auto const held = rig.store->hostResource(rig.type, 9, Ownership::Own);
+    REQUIRE(held.has_value());
+    rig.store = std::make_unique<ComponentStore>(std::move(*rig.store));
+
+    auto named = static_cast<ComponentStore const*>(nullptr);
+    auto dropped = false;
+    rig.onUnwound = [&](HostComponentContext& context) {
+        named = &context.store();
+        dropped = context.drop(*held).has_value(); // a host own is dropped in a locked-down store too
+    };
+    CHECK(trapOf(callWith(*rig.instance, "trap")) == TrapCode::Core);
+    CHECK(named == rig.store.get());
+    CHECK(dropped);
+    CHECK(rig.events == std::vector<std::string> { "host unwound", "destroyed 9", "destroyed 1" });
+}
+
 TEST_CASE("ComponentStore.unwoundCallLeavesTheFailuresReason")
 {
     // The outer call fails as the host may not hold an own. Its lockdown unwinds the call a host function

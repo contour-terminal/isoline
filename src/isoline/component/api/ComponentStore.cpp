@@ -395,15 +395,25 @@ HostResourceType::HostResourceType(std::string name, std::shared_ptr<IHostResour
 {
 }
 
+HostComponentContext::HostComponentContext(ComponentStore& store) noexcept: _state { store._state.get() }
+{
+    ISOLINE_PRECONDITION(_state != nullptr);
+}
+
+ComponentStore& HostComponentContext::store() noexcept
+{
+    return *_state->owner;
+}
+
 std::expected<ResourceValue, canonical::Trap> HostComponentContext::newOwn(HostResourceType const& type,
                                                                            uint32_t rep) const
 {
-    return _store->hostResource(type, rep, canonical::Ownership::Own);
+    return _state->owner->hostResource(type, rep, canonical::Ownership::Own);
 }
 
 std::expected<void, ComponentCallError> HostComponentContext::drop(ResourceValue value) const noexcept
 {
-    return _store->drop(value);
+    return _state->owner->drop(value);
 }
 
 types::FunctionTypeInfo const* ComponentFunction::type() const noexcept
