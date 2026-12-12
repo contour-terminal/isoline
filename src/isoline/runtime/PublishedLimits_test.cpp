@@ -285,6 +285,97 @@ std::vector<std::string> compilerConstantLines()
     return lines;
 }
 
+/// One published cap of CompileLimits, or one of the artifact cap's per-record allowances: its name as the
+/// code spells it, its default, its unit, and the refusal past it (P5b Decision D22 for the exception rows).
+struct CompileCap
+{
+    std::string_view name;                                      ///< The member or constant.
+    uint64_t (*value)(isoline::compiler::CompileLimits const&); ///< Its default.
+    std::string_view unit;                                      ///< What it counts.
+    std::string_view rule;                                      ///< What it bounds, and the refusal.
+};
+
+/// Every cap of CompileLimits {} and the artifact cap's per-record allowances, in the order the compiler's
+/// guide lists them (its compiler-caps block): one row each, so that a new cap is a row here and a line
+/// there.
+constexpr auto CompileCaps = std::to_array<CompileCap>({
+    { .name = "maxFunctionBodyUnits",
+      .value = [](isoline::compiler::CompileLimits const& limits) { return limits.maxFunctionBodyUnits; },
+      .unit = "body units per function",
+      .rule = "refused FunctionTooLarge" },
+    { .name = "maxFunctionInstructions",
+      .value = [](isoline::compiler::CompileLimits const& limits) { return limits.maxFunctionInstructions; },
+      .unit = "IR instructions per function",
+      .rule = "refused TooManyInstructions" },
+    { .name = "maxBlockParameters",
+      .value =
+          [](isoline::compiler::CompileLimits const& limits) {
+              return uint64_t { limits.maxBlockParameters };
+          },
+      .unit = "parameters per block",
+      .rule = "refused TooManyBlockParameters" },
+    { .name = "maxTotalBlockParameters",
+      .value = [](isoline::compiler::CompileLimits const& limits) { return limits.maxTotalBlockParameters; },
+      .unit = "loop-header parameters per function",
+      .rule = "refused TooManyBlockParameters" },
+    { .name = "maxBranchArguments",
+      .value = [](isoline::compiler::CompileLimits const& limits) { return limits.maxBranchArguments; },
+      .unit = "branch arguments per function",
+      .rule = "refused TooManyBranchArguments" },
+    { .name = "maxPoolEntries",
+      .value = [](isoline::compiler::CompileLimits const& limits) { return limits.maxPoolEntries; },
+      .unit = "entries per pool",
+      .rule = "refused PoolTooLarge" },
+    { .name = "maxLiveInEntries",
+      .value = [](isoline::compiler::CompileLimits const& limits) { return limits.maxLiveInEntries; },
+      .unit = "live-in entries per function",
+      .rule = "refused LiveSetTooLarge" },
+    { .name = "artifactBytesPerMemoryAccess",
+      .value =
+          [](isoline::compiler::CompileLimits const& limits) {
+              return uint64_t { limits.artifactBytesPerMemoryAccess };
+          },
+      .unit = "bytes per memory access",
+      .rule = "what a function's code cap grows by per guest memory access, a fault site's record" },
+    { .name = "maxExceptionEdges",
+      .value = [](isoline::compiler::CompileLimits const& limits) { return limits.maxExceptionEdges; },
+      .unit = "exception edges per function",
+      .rule = "refused TooManyExceptionEdges" },
+    { .name = "maxStackMapSlots",
+      .value = [](isoline::compiler::CompileLimits const& limits) { return limits.maxStackMapSlots; },
+      .unit = "stack-map slots per function",
+      .rule = "refused TooManyStackMapSlots" },
+    { .name = "maxRootCells",
+      .value =
+          [](isoline::compiler::CompileLimits const& limits) { return uint64_t { limits.maxRootCells }; },
+      .unit = "root cells per function",
+      .rule = "refused TooManyRootCells" },
+    { .name = "StackMapEntryBytes",
+      .value =
+          [](isoline::compiler::CompileLimits const& /*limits*/) {
+              return uint64_t { isoline::compiler::StackMapEntryBytes };
+          },
+      .unit = "bytes per stack-map entry",
+      .rule = "what the artifact cap grows by per safepoint" },
+    { .name = "StackMapSlotBytes",
+      .value =
+          [](isoline::compiler::CompileLimits const& /*limits*/) {
+              return uint64_t { isoline::compiler::StackMapSlotBytes };
+          },
+      .unit = "bytes per stack-map slot",
+      .rule = "what the artifact cap grows by per root a safepoint lists" },
+});
+
+/// The compiler-caps block: one line per CompileCaps row, with its default.
+std::vector<std::string> compileCapLines()
+{
+    auto const limits = isoline::compiler::CompileLimits {};
+    auto lines = std::vector<std::string> {};
+    for (auto const& [name, value, unit, rule]: CompileCaps)
+        lines.push_back(std::format("- `{}`: {} {}, {}.", name, value(limits), unit, rule));
+    return lines;
+}
+
 namespace platform = isoline::platform;
 namespace execution = isoline::execution;
 namespace runtime = isoline::runtime;
@@ -749,6 +840,7 @@ TEST_CASE("PublishedLimits.compilerConstantsMatchDocs")
         std::vector<std::string> expected;
     };
     for (auto const& [name, expected]: { Block { "compiler-constants", compilerConstantLines() },
+                                         Block { "compiler-caps", compileCapLines() },
                                          Block { "arm64-registers", arm64RegisterLines() },
                                          Block { "arm64-immediates", arm64ImmediateLines() },
                                          Block { "arm64-relaxation", arm64RelaxationLines() } })

@@ -488,10 +488,10 @@ the same steps; the totals are the explicit run's, command for command, with no 
 
 | Layout | Targets | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed | Derived commands |
 |---|---|---|---|---|---|---|---|
-| `parity` | x86-64, arm64 | Production | 39'878 | 36 | 24'766 | 0 | 627 |
-| `parity` | x86-64, arm64 | Deterministic | 39'878 | 36 | 24'766 | 0 | 627 |
-| `capped` | x86-64, arm64 | Production | 39'878 | 36 | 24'766 | 0 | 627 |
-| `capped` | x86-64, arm64 | Deterministic | 39'878 | 36 | 24'766 | 0 | 627 |
+| `parity` | x86-64, arm64 | Production | 39'878 | 36 | 24'766 | 0 | 388 |
+| `parity` | x86-64, arm64 | Deterministic | 39'878 | 36 | 24'766 | 0 | 388 |
+| `capped` | x86-64, arm64 | Production | 39'878 | 36 | 24'766 | 0 | 388 |
+| `capped` | x86-64, arm64 | Deterministic | 39'878 | 36 | 24'766 | 0 | 388 |
 
 ThreadSanitizer's run excludes the `guardpages` label (sanitizer jobs do not run guard mode); AddressSanitizer's
 runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled code
@@ -532,21 +532,18 @@ into `tests/spec/derived/<source>/<path>/`, each with a provenance header naming
 SHA-256. `tests/spec/derived/files.txt` lists them; CTest runs each on the reference interpreter
 (`spec.derived.*`, which shows the stripped script still means what it asserts) and on the compiled engine in
 both modes (`spec.compiled.<mode>.derived.*`), and `spec-derived-current` fails when a derivation is stale or
-this page's totals are not `files.txt`'s and `compiled-skips.txt`'s sums. The ten derived files run 627
+this page's totals are not `files.txt`'s and `compiled-skips.txt`'s sums. The seven derived files run 388
 commands in each mode, none skipped:
 
 | Derived file | Commands |
 |---|---|
 | `wasm3 core/br_table` (the Spectre clamp of `br_table`) | 174 |
-| `wasm3 core/imports` | 212 |
-| `wasm3 core/instance` | 20 |
 | `wasm3 core/linking` | 131 |
 | `wasm3 core/ref_is_null` | 12 |
 | `wasm3 core/unreached-valid` | 12 |
 | `wasm3 core/table` | 43 |
 | `wasm3 core/bulk-memory/table-sub` | 3 |
 | `wasm3 core/ref` | 13 |
-| `wasm3 custom/name/name_annot` | 7 |
 
 **Uncovered in scope.** Every other file with deferred skips is about a deferred proposal as a whole (SIMD,
 relaxed SIMD, tail calls, exception handling), except one, which no stripping keeps meaningful:
@@ -556,7 +553,11 @@ position, so dropping its tags renumbers every later import). Typed function ref
 and 7, their row `Staged` until Task 9 flips it), where the `return_call*` files run whole. The derived scripts
 above stay until the feature's row flips with tail calls' (Decision D2). Wide arithmetic compiles on both
 targets too (P5b Task 4), its row `Staged` until it flips with them: `wide-arithmetic core/wide-arithmetic` runs
-whole.
+whole. Exception handling compiles on both targets (P5b Tasks 14 and 15, its row `Staged` until Task 17 flips
+it): the exception scripts, `imports`, `instance`, `custom/name/name_annot` and
+`compact-imports core/compact-import-section/imports-compact` run whole (P5b Task 16), each module of the staged
+feature outside the object route (`tests/spec/object-outside.txt`), and their derivations, which stripped only
+exception handling, are gone.
 
 ### Through objects
 

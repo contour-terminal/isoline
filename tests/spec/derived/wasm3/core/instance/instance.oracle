@@ -1,6 +1,0 @@
-commands 20
-0 6 wasm instance.0.wasm
-5 17 wasm instance.5.wasm
-9 50 wasm instance.9.wasm
-13 83 wasm instance.13.wasm
-16 99 wasm instance.16.wasm

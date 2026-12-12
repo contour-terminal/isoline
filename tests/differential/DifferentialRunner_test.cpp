@@ -34,6 +34,7 @@
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Selector.hpp>
@@ -2054,6 +2055,165 @@ TEST_CASE("Differential.observerFractionKeepsTheFastPath")
     CHECK(observedRuns <= Runs / 4);
     CHECK(isObserved(EveryRunObserved, seedBytes(5)));
     CHECK_FALSE(isObserved(ObserverPlan { .observedOneIn = 0 }, seedBytes(5)));
+}
+
+namespace
+{
+
+/// Whether this host's compiled engine lowers exception handling (CompilerFeatureTable's lowered column):
+/// where it does not yet, the exception corpus's modules are refused as deferred, and nothing is compared.
+[[nodiscard]] bool compilesExceptions() noexcept
+{
+    return hasCompiledEngine() && HostArchitecture.has_value()
+           && compiler::moduleFeatures(*HostArchitecture).has(Feature::ExceptionHandling);
+}
+
+/// FuzzLimits with ten times its steps: sweepEveryDepth's stacks of every depth take about 34'000 polls a
+/// call.
+constexpr auto ExceptionCorpusLimits = [] {
+    auto limits = FuzzLimits;
+    limits.maxSteps = 1'000'000;
+    return limits;
+}();
+
+/// One module of the exception corpus, and the limits it runs with.
+struct ExceptionCorpusModule
+{
+    std::filesystem::path path;  ///< The module, as text or binary.
+    runtime::StoreLimits limits; ///< Its store's limits.
+};
+
+/// The exception corpus: the edge module of exceptions (with the edges' limits, as agreesOnTheEdges runs it),
+/// the hand-written exception modules (tests/differential/exceptions/), then every binary of the spec's
+/// exception scripts the harness compares.
+[[nodiscard]] std::vector<ExceptionCorpusModule> exceptionCorpus()
+{
+    auto const root = sourceDirectory() / "tests";
+    auto corpus =
+        std::vector<ExceptionCorpusModule> { { .path = root / "differential" / "edges" / "exceptions.wat",
+                                               .limits = EdgeLimits } };
+    auto written = std::vector<std::filesystem::path> {};
+    for (auto const& entry: std::filesystem::directory_iterator { root / "differential" / "exceptions" })
+        if (entry.path().extension() == ".wat")
+            written.push_back(entry.path());
+    auto spec = std::vector<std::filesystem::path> {};
+    for (auto const& entry:
+         std::filesystem::recursive_directory_iterator { root / "spec" / "wasm3" / "core" / "exceptions" })
+        if (entry.is_regular_file() && entry.path().extension() == ".wasm")
+            spec.push_back(entry.path());
+    std::ranges::sort(written);
+    std::ranges::sort(spec);
+    for (auto const& path: written)
+        corpus.push_back({ .path = path, .limits = ExceptionCorpusLimits });
+    for (auto const& path: spec)
+        corpus.push_back({ .path = path, .limits = FuzzLimits });
+    return corpus;
+}
+
+} // namespace
+
+TEST_CASE("Differential.exceptionCorpusAgrees")
+{
+    // The exception corpus on the reference and the compiled engine in each lane, each run with a seed of
+    // its own and the fuzzers' observer fraction (one run in eight observed): every run compares the steps,
+    // which a sweep's polls charge, and the observed ones every poll site's count, Sweep and Unwind among
+    // them, so a stack map whose items differ from the reference's root set by one changes what is compared.
+    // The observed runs must have swept and unwound, or the comparison proved nothing.
+    if (!compilesExceptions())
+        SKIP("this host's compiled engine does not lower exception handling yet");
+    constexpr auto Seeds = uint64_t { 8 };
+    auto compared = std::size_t { 0 };
+    auto observedRuns = std::size_t { 0 };
+    auto reach = Reach {};
+    for (auto const& [path, limits]: exceptionCorpus())
+    {
+        auto const module = readModule(path);
+        REQUIRE(module.has_value());
+        if (!loadForComparison(*module))
+            continue;
+        ++compared;
+        for (auto const lane: EveryLane)
+        {
+            auto const runner = DifferentialRunner {
+                participantsOf(Engines::Compiled, lane), lane, limits, {}, ObserverPlan {}
+            };
+            for (auto const seed: std::views::iota(uint64_t { 0 }, Seeds))
+            {
+                auto const bytes = seedBytes(seed);
+                auto const observations = runner.observe(*module, bytes);
+                REQUIRE(observations.has_value());
+                auto const outcome = runner.compare(*module, bytes, *observations);
+                auto const what =
+                    std::format("{} seed {} lane {}", path.string(), seed, std::to_underlying(lane));
+                requireNoFinding(outcome, what);
+                INFO(what);
+                CHECK(verdictOf(outcome) != Verdict::Inconclusive);
+                for (auto const& observation: *observations)
+                    if (observation.mode == ObservationMode::Observed
+                        && observation.participant == "reference" && observation.observation)
+                    {
+                        ++observedRuns;
+                        reach.add(*observation.observation);
+                    }
+            }
+        }
+    }
+    INFO(describe(reach));
+    CHECK(compared >= 10);
+    CHECK(observedRuns > 0);
+    CHECK(reach.sweeps > 0);
+    CHECK(reach.unwinds > 0);
+    CHECK(reach.thrown > 0);
+}
+
+TEST_CASE("Differential.exceptionLimitAtTheSameThrow")
+{
+    // limit.wat holds one exception live in each of every k frames of a recursion of 900 until the store's 64
+    // fill the arena: the throw past them sweeps, finds every one live through the frames' stack maps, and
+    // traps ExceptionLimitExceeded. The compiled engine traps at the same throw as the reference (the global
+    // counting throws begun, compared after the call), with the same steps and polls, in both lanes; a frame
+    // holding fewer than 64 never trips it.
+    if (!compilesExceptions())
+        SKIP("this host's compiled engine does not lower exception handling yet");
+    auto const module = readModule(sourceDirectory() / "tests" / "differential" / "exceptions" / "limit.wat");
+    REQUIRE(module.has_value());
+    auto const bytes = seedBytes(1);
+    for (auto const lane: EveryLane)
+    {
+        INFO("lane " << std::to_underlying(lane));
+        auto const runner =
+            DifferentialRunner { participantsOf(Engines::Compiled, lane), lane, FuzzLimits, {} };
+        auto const observations = runner.observe(*module, bytes);
+        REQUIRE(observations.has_value());
+        requireNoFinding(runner.compare(*module, bytes, *observations), "limit.wat");
+        // What the reference did: the exports holding every 1st, 3rd and 7th exception trap at the limit
+        // (holdEvery1 at its 65th throw), every 20th's 45 never do.
+        auto const reference =
+            std::ranges::find_if(*observations, [](ParticipantObservation const& observation) {
+                return observation.participant == "reference"
+                       && observation.mode == ObservationMode::Observed;
+            });
+        REQUIRE(reference != observations->end());
+        REQUIRE(reference->observation.has_value());
+        auto const limitTrapped = [](Observation const& call) {
+            auto const* abrupt = std::get_if<runtime::Abrupt>(&call.outcome);
+            auto const* trap = abrupt != nullptr ? std::get_if<runtime::Trap>(abrupt) : nullptr;
+            return trap != nullptr && trap->code == runtime::TrapCode::ExceptionLimitExceeded;
+        };
+        auto trips = std::vector<std::string> {};
+        for (auto const& call: reference->observation->calls)
+            if (limitTrapped(call))
+                trips.push_back(call.exportName);
+        INFO("trapped at the limit: " << trips.size());
+        CHECK(std::ranges::count(trips, std::string { "holdEvery1" }) == DifferentialRunner::CallRounds);
+        CHECK(std::ranges::count(trips, std::string { "holdEvery7" }) == DifferentialRunner::CallRounds);
+        CHECK(std::ranges::count(trips, std::string { "holdEvery20" }) == 0);
+        auto const first =
+            std::ranges::find(reference->observation->calls, "holdEvery1", &Observation::exportName);
+        REQUIRE(first != reference->observation->calls.end());
+        REQUIRE(first->globals.size() == 1);
+        CHECK(first->globals.front() == runtime::Value { runtime::I32 { 65 } });
+    }
 }
 
 namespace
