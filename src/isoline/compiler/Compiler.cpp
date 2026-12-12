@@ -406,8 +406,7 @@ namespace
             // The function's bound, charged before any of its work: what is left of the previous one's goes
             // back first, so that a reservation never piles on another.
             _arena.release(_arena.reserved());
-            auto const reservation =
-                compileReservationOf(_module.module(), source, _config.target.architecture);
+            auto const reservation = compileReservationOf(state.index, source, _config.target.architecture);
             if (auto const reserved = _arena.reserve(reservation); !reserved)
                 return std::unexpected { CompileError { .code = CompileErrorCode::BudgetExceeded,
                                                         .function = codeIndex,
@@ -657,6 +656,46 @@ namespace
         return classes;
     }();
 
+    /// Where a call's callee type is found, which decides how many arguments it passes.
+    enum class CalleeType : uint8_t
+    {
+        None,       ///< No call: it passes no arguments.
+        OfFunction, ///< The type of the function its immediate names (call, return_call).
+        Immediate,  ///< The type its immediate names (call_indirect, call_ref and their return_ forms).
+    };
+
+    /// Where the callee type of @p info's instructions is found: a call of any form is of the Call or the
+    /// CallIndirect class, and its immediate names the callee or its type.
+    [[nodiscard]] constexpr CalleeType calleeTypeOf(binary::OpcodeInfo const& info) noexcept
+    {
+        auto const weightClass = WeightClassOfOpcode[std::to_underlying(info.opcode)];
+        if (weightClass != CompileWeightClass::Call && weightClass != CompileWeightClass::CallIndirect)
+            return CalleeType::None;
+        switch (info.immediate)
+        {
+            case binary::ImmediateKind::FunctionIndex: return CalleeType::OfFunction;
+            case binary::ImmediateKind::CallIndirect:
+            case binary::ImmediateKind::TypeIndex: return CalleeType::Immediate;
+            default: return CalleeType::None;
+        }
+    }
+
+    // Every call names its callee or its type: a row added to the Call or CallIndirect class with another
+    // immediate fails the build, rather than reserving none of its arguments.
+    static_assert(std::ranges::all_of(binary::OpcodeTable, [](binary::OpcodeInfo const& info) {
+        auto const weightClass = WeightClassOfOpcode[std::to_underlying(info.opcode)];
+        return (weightClass != CompileWeightClass::Call && weightClass != CompileWeightClass::CallIndirect)
+               || calleeTypeOf(info) != CalleeType::None;
+    }));
+
+    /// Every opcode's CalleeType, by its index.
+    constexpr auto CalleeTypeOfOpcode = [] {
+        auto callees = std::array<CalleeType, binary::OpcodeCount> {};
+        for (auto const& info: binary::OpcodeTable)
+            callees[std::to_underlying(info.opcode)] = calleeTypeOf(info);
+        return callees;
+    }();
+
     /// The bytes a unit of @p weightClass reserves on @p architecture.
     [[nodiscard]] constexpr uint64_t weightOf(CompileWeightClass weightClass,
                                               machine::Architecture architecture) noexcept
@@ -676,10 +715,28 @@ CompileWeightClass classOf(binary::Opcode opcode) noexcept
     return WeightClassOfOpcode[std::to_underlying(opcode)];
 }
 
-uint64_t compileReservationOf(binary::Module const& module,
+uint64_t callArgumentsOf(translation::ModuleIndex const& index, binary::Function const& function) noexcept
+{
+    auto const& module = index.module();
+    auto arguments = uint64_t { 0 };
+    for (auto const& instruction: function.body)
+    {
+        auto const callee = CalleeTypeOfOpcode[std::to_underlying(instruction.opcode)];
+        if (callee == CalleeType::None)
+            continue;
+        auto const type =
+            callee == CalleeType::OfFunction ? index.functionType(instruction.a) : instruction.a;
+        ISOLINE_PRECONDITION(type < module.types.size());
+        arguments += module.types[type].params.size();
+    }
+    return arguments;
+}
+
+uint64_t compileReservationOf(translation::ModuleIndex const& index,
                               binary::Function const& function,
                               machine::Architecture architecture) noexcept
 {
+    auto const& module = index.module();
     ISOLINE_PRECONDITION(function.typeIndex < module.types.size());
     auto const weight = [architecture](CompileWeightClass weightClass) {
         return weightOf(weightClass, architecture);
@@ -691,7 +748,16 @@ uint64_t compileReservationOf(binary::Module const& module,
     bytes += weight(CompileWeightClass::Plain) * (function.catchClauses.size() + function.selectTypes.size());
     bytes += weight(CompileWeightClass::Local) * uint64_t { function.localCount };
     bytes += weight(CompileWeightClass::Parameter) * module.types[function.typeIndex].params.size();
+    bytes += weight(CompileWeightClass::CallArgument) * callArgumentsOf(index, function);
     return bytes;
+}
+
+uint64_t compileReservationOf(binary::Module const& module,
+                              binary::Function const& function,
+                              machine::Architecture architecture)
+{
+    auto const index = translation::ModuleIndex { module, *std::pmr::new_delete_resource() };
+    return compileReservationOf(index, function, architecture);
 }
 
 ArtifactShape artifactShapeOf(binary::Module const& module, uint32_t codeIndex) noexcept

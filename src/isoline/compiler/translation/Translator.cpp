@@ -380,8 +380,10 @@ namespace
         /// each, pass CompileLimits::maxStackMapSlots, before the safepoint that passes it is made.
         [[nodiscard]] std::expected<SafepointSite, CompileError> collectRoots(uint32_t above);
         /// The exception edges of a safepoint here: one landing pad per clause of the try_tables around, each
-        /// taking the locals, into _landings and _landingTargets; refused past the edge cap.
-        [[nodiscard]] Outcome prepareLandings();
+        /// taking the locals, into _landings and _landingTargets; refused past the edge cap. Reserves what
+        /// the safepoint and its pads append: @p own (its own operands, results and immediates), its roots
+        /// (_roots, collectRoots()), its site's immediates and, per edge, the edge's and its pad's.
+        [[nodiscard]] Outcome prepareLandings(PoolEntries own);
         /// Fills the landing pads prepareLandings() made, then leaves the state as the safepoint found it.
         [[nodiscard]] Outcome fillLandings();
         [[nodiscard]] Outcome fillLanding(Landing const& landing);
@@ -1164,7 +1166,9 @@ namespace
         auto const site = collectRoots(arguments);
         if (!site)
             return std::unexpected { site.error() };
-        if (auto prepared = prepareLandings(); !prepared)
+        auto const own = PoolEntries { .operands = uint64_t { operands.size() } + _resultScratch.size(),
+                                       .immediates = immediates.size() };
+        if (auto prepared = prepareLandings(own); !prepared)
             return prepared;
         auto const results = _builder.emitSafepoint(
             operation, _resultScratch, operands, immediates, *site, _roots, _landingTargets);
@@ -1201,7 +1205,7 @@ namespace
         auto const site = collectRoots(payload);
         if (!site)
             return std::unexpected { site.error() };
-        if (auto prepared = prepareLandings(); !prepared)
+        if (auto prepared = prepareLandings(PoolEntries { .operands = payload, .immediates = 1 }); !prepared)
             return prepared;
         std::ignore = _builder.emitSafepoint(Operation::Throw,
                                              {},
@@ -1225,7 +1229,7 @@ namespace
         auto const site = collectRoots(1);
         if (!site)
             return std::unexpected { site.error() };
-        if (auto prepared = prepareLandings(); !prepared)
+        if (auto prepared = prepareLandings(PoolEntries { .operands = 1, .immediates = 0 }); !prepared)
             return prepared;
         std::ignore =
             _builder.emitSafepoint(Operation::ThrowReference, {}, top(1), {}, *site, _roots, _landingTargets);
@@ -1264,7 +1268,7 @@ namespace
                                .handler = _innermostHandler };
     }
 
-    Translation::Outcome Translation::prepareLandings()
+    Translation::Outcome Translation::prepareLandings(PoolEntries own)
     {
         // One exception edge per clause the site may unwind to in this function: the innermost try_table's
         // clauses first, each in order, then the next one out's (the handler records' parent chain, which
@@ -1292,8 +1296,12 @@ namespace
                     binary::catchesByTag(clause.kind) ? _input.index.tagType(clause.tag).params.size() : 0;
             }
         }
+        // The safepoint itself: its own operands and immediates, a root each, and its site's four immediates
+        // (emitSafepoint()); each edge adds its arguments (the locals) and two immediates, reserved below.
+        auto const site =
+            PoolEntries { .operands = own.operands + _roots.size(), .immediates = own.immediates + 4 };
         if (_landings.empty())
-            return {};
+            return reserve(site.operands, site.immediates);
         _exceptionEdges += _landings.size();
         auto const locals = uint64_t { _locals.size() };
         auto const edges = uint64_t { _landings.size() };
@@ -1305,8 +1313,9 @@ namespace
         // Per edge: its arguments, its pad's parameters, and at most the locals again, the caught values
         // twice (read, then passed), the context values and the rest of a pad's fixed part.
         constexpr auto PadFixedPart = uint64_t { 32 };
-        if (auto reserved = reserve((edges * ((3 * locals) + PadFixedPart)) + (2 * (payloads + edges)),
-                                    (edges * PadFixedPart) + (2 * (payloads + edges)));
+        if (auto reserved =
+                reserve(site.operands + (edges * ((3 * locals) + PadFixedPart)) + (2 * (payloads + edges)),
+                        site.immediates + (edges * PadFixedPart) + (2 * (payloads + edges)));
             !reserved)
             return reserved;
         for (auto& landing: _landings)

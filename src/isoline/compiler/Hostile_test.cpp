@@ -890,6 +890,17 @@ constexpr auto WideCall = "local.get 2 local.get 2 local.get 2 local.get 2 local
     return "block block local.get 0 br_table" + labels + " 0 end end";
 }
 
+/// A call of $probe itself, as its probe of 996 own parameters declares it, with 1'000 arguments: its first
+/// four from its prelude's parameters, the others distinct constants, each a value of its own live up to the
+/// call, as a tail-call chain's are (Hostile.tailCallChainsWithThousandArguments).
+[[nodiscard]] std::string thousandArgumentCall()
+{
+    auto piece = std::string { "local.get 0 local.get 1 local.get 2 local.get 3" };
+    for (auto const argument: std::views::iota(1, 997))
+        piece += std::format(" i64.const {}", 7 * argument);
+    return piece + " call $probe local.set 0";
+}
+
 /// Every probe of the weight column, by class.
 std::vector<WeightProbe> const& weightProbes()
 {
@@ -898,6 +909,7 @@ std::vector<WeightProbe> const& weightProbes()
     // One table as wide as a power of two: its labels' temporaries are alive at once, where a run of narrow
     // tables frees each before the next, and its operand list has just outgrown a doubling.
     static auto const widestSwitchPiece = wideSwitch(16'384);
+    static auto const thousandArgumentPiece = thousandArgumentCall();
     static auto const probes = std::vector<WeightProbe> {
         { CompileWeightClass::Plain,
           "arithmetic",
@@ -1003,6 +1015,14 @@ std::vector<WeightProbe> const& weightProbes()
           "1'000 parameters around a call",
           "call $nothing",
           1,
+          0,
+          ProbeReach::Selections,
+          996 },
+        // A thousand arguments, the most a type has, to a call: each argument a value of its own.
+        { CompileWeightClass::CallArgument,
+          "calls of 1'000 arguments",
+          thousandArgumentPiece,
+          20,
           0,
           ProbeReach::Selections,
           996 },
@@ -1221,6 +1241,10 @@ static_assert(
     using isoline::compiler::CompileWeightClass;
     if (weightClass == CompileWeightClass::Parameter)
         return module.types[function.typeIndex].params.size();
+    if (weightClass == CompileWeightClass::CallArgument)
+        return isoline::compiler::callArgumentsOf(
+            isoline::compiler::translation::ModuleIndex { module, *std::pmr::new_delete_resource() },
+            function);
     if (weightClass == CompileWeightClass::SwitchLabel)
         return function.brTableLabels.size();
     if (weightClass == CompileWeightClass::Local)

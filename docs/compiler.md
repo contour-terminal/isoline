@@ -728,8 +728,8 @@ pass has to keep them:
 Every allocation of a compile goes through the counting arena of `LoadLimits::maxCompileBytes`, the same
 budget the fast interpreter's lowering draws on. Before any of its work, each function reserves its bound on
 that arena: the weights of its units, each by its class (`compiler::CompileWeights`: an instruction's class is
-its opcode's; a `br_table` label, a declared local and a parameter of its type are classes of their own), plus
-`CompileFunctionOverheadBytes`. A module whose function's bound does not fit what is left of the budget is
+its opcode's; a `br_table` label, a declared local, a parameter of its type and an argument of its calls are classes
+of their own), plus `CompileFunctionOverheadBytes`. A module whose function's bound does not fit what is left of the budget is
 refused `BudgetExceeded` before that function is translated, not after its peak; a body over
 `CompileLimits::maxFunctionBodyUnits` is refused `FunctionTooLarge` before its bound is reserved. Past its bound,
 a function draws on the rest of the budget, refused at the first allocation past it. Each function's code is
@@ -778,6 +778,8 @@ The published constants (checked against the code by `PublishedLimits.compilerCo
 - `CompileWeights parameter (arm64)`: 986 bytes per unit, the compile memory a unit of the class reserves, measured on functions of 1'000 parameters, with and without a call.
 - `CompileWeights reference check (x86-64)`: 3359 bytes per unit, the compile memory a unit of the class reserves, measured on br_on_null and ref.as_non_null of a global.
 - `CompileWeights reference check (arm64)`: 1353 bytes per unit, the compile memory a unit of the class reserves, measured on br_on_null and ref.as_non_null of a global.
+- `CompileWeights call argument (x86-64)`: 129 bytes per unit, the compile memory a unit of the class reserves, measured on calls of 1'000 arguments.
+- `CompileWeights call argument (arm64)`: 0 bytes per unit, the compile memory a unit of the class reserves, measured on calls of 1'000 arguments.
 - `CompileFunctionOverheadBytes (x86-64)`: 187854 bytes, what every function reserves besides, however small its body.
 - `CompileFunctionOverheadBytes (arm64)`: 161645 bytes, what every function reserves besides, however small its body.
 - `CompileLiveInEntryBytes`: 21 bytes per live-in entry, what each value live into a block reserves past its function's bound, as liveness finds it.
@@ -845,6 +847,7 @@ and Deterministic alike, Spectre guard on (2026-11-29):
 | float rounding | `f32` and `f64` `ceil`, `floor`, `trunc` and `nearest` without SSE4.1 | 5'808 (`f32`, Deterministic) | 8'712 |
 | parameter | functions of 1'000 parameters, with and without a call (2026-12-11) | 642 (around a call) | 963 |
 | reference check | `br_on_null` and `ref.as_non_null` of a global (2026-12-11) | 2'239 | 3'359 |
+| call argument | calls of 1'000 arguments, 996 of them distinct constants (2026-12-12) | 86 | 129 |
 
 A `br_table` label is measured on one table of 16'384 labels as well as on runs of narrow ones (2026-12-02):
 a run of narrow tables frees each table's temporaries before the next, so its share is what a label keeps,
@@ -875,6 +878,7 @@ allocated does not depend on the sanitizer):
 | float rounding | 1'997 (`f64` roundings, Deterministic: `frint*` and the canonicalization) | 2'996 |
 | parameter | 657 (1'000 parameters alone, 2026-12-11) | 986 |
 | reference check | 902 | 1'353 |
+| call argument | none past its arguments' own weights (the constants' Plain 1'157 holds them) | 0 |
 
 arm64's overhead is the most any spec selftest function allocated past its units' weights on arm64, 107'763
 bytes (`Arm64Hostile.specFunctionsStayWithinTheirReservation`), with half again of headroom: 161'645. Under
@@ -889,6 +893,17 @@ against a reservation of 275'854 (572'640 against 249'975 on arm64), which
 move in the entry adapter cost about what a plain unit does. A function's reservation counts its type's
 parameters as it counts its declared locals. The probes hold the most parameters a type has, so their share
 still carries what such a small function allocates besides, which 1'000 units dilute less than 49'000 locals do.
+
+An argument of a call is a class of its own since #261 (2026-12-12), counted from the body: each call of any form
+(`call`, `call_indirect`, `call_ref` and their `return_` forms) adds its callee type's parameters
+(`compiler::callArgumentsOf()`). Its producer is a unit of its own, but the argument costs past it: an operand
+of the call, a value live up to it, an outgoing register or stack slot and the move there. A function of one
+parameter whose body is 999 constants and a `return_call` of 1'000 arguments
+(`Hostile.tailCallChainsWithThousandArguments`' `rotate` entry) allocated 1'309'656 bytes on x86-64 against a
+reservation of 1'272'532 that counted no argument, as it did before exception handling was compiled (the same bytes
+at `4745a267`, and with the compile's features without exception handling: that function's calls have no site).
+Under the weight it reserves 1'401'532. On arm64 the arguments measured nothing past their constants' Plain
+weight, so the column holds 0, and the probe holds arm64 to it.
 
 `br_on_null`, `br_on_non_null` and `ref.as_non_null` are a class of their own too (2026-12-11): measured as plain
 units, a piece of each measured 1'303 bytes a unit on x86-64 against Plain's 992, a test of the reference's kind
