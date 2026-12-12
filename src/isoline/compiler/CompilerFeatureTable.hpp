@@ -102,10 +102,10 @@ inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
       .support = CompilerSupport::Compiled,
       .lowered = EveryTarget,
       .plan = "P5" },
-    // Staged on both targets (P5b Tasks 14 and 15): the flip to Compiled is Task 17's.
+    // Compiled on both targets since P5b Tasks 14 and 15, offered since Task 17, the P5b-b gate (D2).
     { .feature = Feature::ExceptionHandling,
-      .support = CompilerSupport::Staged,
-      .lowered = NoTarget.with(machine::Architecture::Arm64).with(machine::Architecture::X64),
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
       .plan = "P5b" },
     { .feature = Feature::Memory64,
       .support = CompilerSupport::Compiled,

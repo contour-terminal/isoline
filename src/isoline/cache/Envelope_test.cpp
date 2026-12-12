@@ -271,7 +271,7 @@ TEST_CASE("Envelope.layoutIsThePublishedTable")
     CHECK(rowOf(EnvelopeField::PayloadLength).offset == 144);
 
     CHECK(std::ranges::equal(bytes.first(8), isoline::cache::ObjectMagic));
-    CHECK(readField(bytes, EnvelopeField::Version) == 3);
+    CHECK(readField(bytes, EnvelopeField::Version) == 4);
     CHECK(std::ranges::equal(bytes.subspan(16, 8), key.id()));
     CHECK(std::ranges::equal(bytes.subspan(24, 32), sealed.view().key.value));
     CHECK(readField(bytes, EnvelopeField::SourceKind) == 0);

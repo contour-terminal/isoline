@@ -8,9 +8,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -634,6 +636,107 @@ TEST_CASE("Unwind.deliversTheCaughtValuesThroughTheScratch")
             REQUIRE_FALSE(unwound.has_value());
             CHECK(scratch == std::vector<RawValue>(4, untouched));
         }
+    }
+}
+
+TEST_CASE("Unwind.interruptOnEveryKindOfItemTraps")
+{
+    // An Unwind poll's trap ends the walk wherever the item that reaches UnwindPollItems lies: among a
+    // try_table's labels, at one of its clauses, or at a frame of code without sites. The thrower's frame
+    // is the one the poll ends in (none released) in the first two; in the third, the thrower was left and
+    // released, and the frame without sites, whose item the poll ended, was not. Never past it: each would go
+    // on to leave the exception uncaught.
+    auto const architecture = eachArchitecture();
+    auto const tryOfNoCatch =
+        SyntheticTry { .labelDepth = 1,
+                       .clauses = { SyntheticClause { .kind = CatchKind::Catch, .tag = 1 } } };
+    auto const caller = SyntheticFrame { .kind = SiteKind::Call, .frameCost = 6 };
+    auto const unwindLinked = [&](std::vector<SyntheticFrame> const& frames) {
+        auto fixture = std::make_unique<Fixture>();
+        fixture->charge(frames);
+        auto const context = InstanceContext { .tags = fixture->tags.data() };
+        auto linked = link(architecture, frames, FirstBase, &context, fixture->state);
+        auto index = CompiledCodeIndex {};
+        index.add(linked.code, linked.base);
+        auto const exception = fixture->exceptionOf(fixture->tags[0]);
+        fixture->store.interrupter()->interrupt();
+        auto const unwound =
+            isoline::execution::unwind(fixture->store, fixture->gate, fixture->state, index, exception);
+        return std::pair { unwound, std::move(fixture) };
+    };
+    SECTION("among a try_table's labels")
+    {
+        // The handler's labels, from the site's depth to its own, are UnwindPollItems + 1 items.
+        auto const frames = std::vector<SyntheticFrame> {
+            { .kind = SiteKind::Throw,
+              .labelDepth = static_cast<uint32_t>(UnwindPollItems) + 1,
+              .tries = { tryOfNoCatch },
+              .frameCost = 5 },
+            caller,
+        };
+        auto const [unwound, fixture] = unwindLinked(frames);
+        REQUIRE_FALSE(unwound.has_value());
+        CHECK(unwound.error() == Abrupt { Trap { TrapCode::Interrupted } });
+        CHECK(fixture->polls.count(PollSite::Unwind) == 1);
+        CHECK(fixture->store.chargedStackValues() == frames[0].frameCost + frames[1].frameCost);
+        CHECK(fixture->state.callDepthLeft == StartDepth - 2);
+    }
+    SECTION("at a clause")
+    {
+        // The labels are one item short of UnwindPollItems; the clause is the item that reaches it.
+        auto const frames = std::vector<SyntheticFrame> {
+            { .kind = SiteKind::Throw,
+              .labelDepth = static_cast<uint32_t>(UnwindPollItems) - 1,
+              .tries = { tryOfNoCatch },
+              .frameCost = 5 },
+            caller,
+        };
+        auto const [unwound, fixture] = unwindLinked(frames);
+        REQUIRE_FALSE(unwound.has_value());
+        CHECK(unwound.error() == Abrupt { Trap { TrapCode::Interrupted } });
+        CHECK(fixture->polls.count(PollSite::Unwind) == 1);
+        CHECK(fixture->store.chargedStackValues() == frames[0].frameCost + frames[1].frameCost);
+        CHECK(fixture->state.callDepthLeft == StartDepth - 2);
+    }
+    SECTION("at a frame without sites")
+    {
+        // The thrower's labels and frame are two items short; the frame without sites is the item that
+        // reaches it. The thrower's module and the outer one have sites; the middle one does not.
+        constexpr auto ThirdBase = std::uintptr_t { 0x3000'0000 };
+        auto fixture = Fixture {};
+        auto const context = InstanceContext { .tags = fixture.tags.data() };
+        auto const thrower =
+            std::vector<SyntheticFrame> { { .kind = SiteKind::Throw,
+                                            .labelDepth = static_cast<uint32_t>(UnwindPollItems) - 2,
+                                            .frameCost = 5 } };
+        auto const middle = std::vector<SyntheticFrame> { { .kind = SiteKind::Call, .frameCost = 20 } };
+        auto const outer = std::vector<SyntheticFrame> { { .kind = SiteKind::Call, .frameCost = 9 } };
+        auto const throwerCode = syntheticCode(architecture, thrower);
+        auto const middleCode =
+            isoline::execution::testing::withoutExceptionHandling(syntheticCode(architecture, middle));
+        auto const outerCode = syntheticCode(architecture, outer);
+        auto chain = FrameChain { architecture, 3 };
+        chain.link(0, chain.framePointer(1), SecondBase + syntheticSiteOffset(0));
+        chain.link(1, chain.framePointer(2), ThirdBase + syntheticSiteOffset(0));
+        chain.link(2, 0x10, ThirdBase + isoline::execution::testing::syntheticAdapterReturnOffset(outerCode));
+        chain.setContext(0, &context);
+        chain.setContext(2, &context);
+        fixture.state.exitFramePointer = chain.framePointer(0);
+        fixture.state.exitReturnAddress = FirstBase + syntheticSiteOffset(0);
+        fixture.charge({ thrower[0], middle[0], outer[0] });
+        auto index = CompiledCodeIndex {};
+        index.add(throwerCode, FirstBase);
+        index.add(middleCode, SecondBase);
+        index.add(outerCode, ThirdBase);
+        auto const exception = fixture.exceptionOf(fixture.tags[0]);
+        fixture.store.interrupter()->interrupt();
+        auto const unwound =
+            isoline::execution::unwind(fixture.store, fixture.gate, fixture.state, index, exception);
+        REQUIRE_FALSE(unwound.has_value());
+        CHECK(unwound.error() == Abrupt { Trap { TrapCode::Interrupted } });
+        CHECK(fixture.polls.count(PollSite::Unwind) == 1);
+        CHECK(fixture.store.chargedStackValues() == middle[0].frameCost + outer[0].frameCost);
+        CHECK(fixture.state.callDepthLeft == StartDepth - 2);
     }
 }
 

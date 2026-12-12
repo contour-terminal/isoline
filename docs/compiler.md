@@ -382,13 +382,6 @@ backward `rep movsb` has no fast-string microcode and moves about a byte a cycle
 `sharedFillBytes` with the byte zero-extended. Anything past one granule, and every bulk operation on arm64,
 goes through the runtime stub, granule by granule.
 
-## Exception roots (P5b's obligation)
-
-P3's contract has every local and operand of every active frame a root of the exception sweep. Compiled code
-in P5 holds no `exnref` (exception handling is deferred), so `CompiledExecutor` registers no roots and a
-host-created exception during a compiled call sweeps nothing. P5b, which compiles exception handling, must add
-per-site stack maps that decode every Wasm local and operand of every compiled frame for the sweep.
-
 ## Behind `ITarget`, and what P8 caches
 
 A backend implements `machine::ITarget`: its description, frame and stack rules, convention rows, allocatable
@@ -406,8 +399,8 @@ ends the compile, and the load is refused `CompileRefused` with `CompileErrorCod
 
 ## P5b
 
-Deferred to roadmap row P5b, a `Deferred` row of `CompilerFeatureTable` refused `UnsupportedFeature`: exception
-handling (with the exception roots above). SIMD and relaxed SIMD are `Intermediate` (P5b Task 18), as below.
+No row of `CompilerFeatureTable` is `Deferred` any more: SIMD and relaxed SIMD are `Intermediate` (P5b Task 18), and
+exception handling (with the exception roots above) is `Compiled` since the P5b-b gate (Task 17), as below.
 Typed function references are `Staged`: compiled on both targets, but left out of `compiledFeatures()` until
 their row flips with tail calls' (Decision D2), as `return_call_ref` needs both.
 
@@ -421,12 +414,9 @@ the first stages its row for its own target, with `tests/spec/compiled-skips.txt
 for the spec commands still skipped there, and the second completes the column.
 
 Tail calls are `Staged` on both targets (P5b Tasks 5, 6 and 7): their modules compile for x86-64 and arm64, and
-`compiledFeatures()` leaves them out until the gate task, Task 9, flips the row. Exception handling is `Staged` on
-both targets (P5b Tasks 14 and 15), and the gate task, Task 17, flips its row. On x86-64 a throw stores its payload
-to the host scratch and calls its stub, a call with exception edges clobbers every register, its landing pads start
-with `endbr64` and reload `r14` from the context slot, and a stub that may unwind (`Throw`, `ThrowReference`,
-`CallHost`) records the exit frame first and goes on to the function's resume sequence on `Resume` (P5b Decisions
-D15 and D17). Every call instruction is a row of
+`compiledFeatures()` leaves them out until the gate task, Task 9, flips the row. Exception handling compiles on
+both targets (P5b Tasks 14 and 15), and the gate task, Task 17, flipped its row to `Compiled`; how it compiles is
+[*Exception handling (P5b-b)*](#exception-handling-p5b-b) below. Every call instruction is a row of
 `translation::CallFormTable`: a tail call makes its call's checks, then `leave_frame` and its terminator,
 `return_call`, `return_call_indirect` or `return_call_reference` (Decision D7), and the verifier refuses a tail call
 that does not come right after `leave_frame`.
@@ -491,6 +481,222 @@ kernel computes by that kernel, the fused multiply-adds by their relaxed choice 
 lane; a production operation stays. At the host boundary a v128 is a RawValue cell's two words, the low 64 bits
 first (`machine::HostCellTable`), and stubs stay word-only. Each target's selection rows of the vector operations are
 `Unlowered`, and its selection refuses a function of any V128 value before it reads one (`checkValuesLowered()`).
+
+## Exception handling (P5b-b)
+
+Compiled code throws, catches and unwinds through tables written at compile time. Nothing runs on the normal path:
+there is no handler chain pushed at a `try_table`'s entry, no pending flag tested after a call, and no C++
+exception ([D15](design/p5b-compiler-language-completion.md#d15-exceptions-unwind-through-tables-at-no-cost-on-the-normal-path)).
+A throw calls a runtime stub; the stub walks the frames from the exit frame the throw recorded, looks each return
+address up in its code's site table, and either finds a clause that catches, whose landing pad generated code then
+jumps to, or leaves the invocation as `Thrown`. The exception sweep reads the same frames through the same sites'
+stack maps. The row is `Staged` on both targets (P5b Tasks 14 and 15) until the gate task, Task 17, flips it.
+
+### Which code has sites
+
+A module's calls are *safepoints* (`translation::ExceptionSites::AtEveryCall`) where the compile's features hold
+exception handling (`exceptionSitesFor()`), whether the module uses it or not, or where the module itself uses it
+(`exceptionSitesOf()`: a tag, an exnref anywhere, a `try_table`, `throw` or `throw_ref`). Every module of one engine
+shares the features, so an engine with the feature records a site at every call of every module: a call to an import
+may reach another module's code, which throws through it, and an exception sweep under it reads its frame. Its
+frames are then walked like any other ([D6](design/p5b-compiler-language-completion.md#d6-compileconfig-gains-featureset-features)).
+A safepoint with no roots and no exception edges lowers as P5's call, so the code bytes do not change, only the
+records (`Compiler.p5CorpusIsByteIdenticalAtAll` compares with them stripped). Code compiled without the feature
+has no site table at all (`CompiledCode::exceptionSites` empty), and the unwinder tells it by that absence, not by
+the features: such a frame is left as a Wasm frame without handlers (its frame item counted, its depth and stack
+charge given back; its labels at the call are recorded nowhere, so they are not counted), and it holds no root,
+since validation refuses an `exnref` without the feature (D15, *Frames without sites*).
+
+### Exception edges and landing pads
+
+Translation (`translation/ExceptionTranslation.hpp`, the translator's safepoints) turns a call inside a
+`try_table` into a call with *exception edges*: one `(block, args)` per clause the site may unwind to in its own
+function, innermost `try_table` first and each one's clauses in order, the args being the locals' current values.
+A `try_table` with clauses gets a `HandlerRecord` (its label depth, its parent, its run of `CatchRecord`s); one
+without catches nothing and is a label only. Such a call is followed by its block's `jump` alone (the IR verifier
+holds it), and `throw` and `throw_ref` are terminators. The edge count per function is capped by
+`CompileLimits::maxExceptionEdges` (`TooManyExceptionEdges`).
+
+Each (site, clause) gets a landing pad of its own, a split edge block: it reads the caught values with
+`caught_value` from `ExecutionState::hostScratch` (the payload one value per cell where the clause catches by tag,
+then the exnref in the next cell, `exceptionReferenceCell()`, where it hands it), reloads the context values the
+function reads (memory base and bound, table views, the dispatch view), polls `PollSite::LoopBackEdge` where the
+clause's label is a `loop` (as the reference's branch does), and jumps to the label as a branch from outside the
+`try_table`. The IR verifier refuses a pad that reads the edge call's results and a `caught_value` outside a pad.
+
+At the machine level a call or throw with exception edges gives its block one `machine::EdgeKind::Exceptional`
+edge per clause, its pad's only predecessor, beside the normal edge; a pad the passes threaded away gets a split
+block of its own. The call clobbers every allocatable register (`ClobberScope::Everything`, Cranelift's
+`try_call` model), so every value a pad reads is in a slot at the call and the prologue saves every callee-saved
+register; the catching frame's callers get their registers back from it. The allocator reads an exceptional
+edge's sources at the call (`machine::exceptionSourceOf()`), never at the terminator, and places its moves at the
+pad's entry. A pad's code offset is recorded per site in edge order (`CodeBuffer::recordLandingPad()`), and the
+records come out as `ExceptionSite::firstLandingPad` and `landingPadCount`: one pad per clause along the site's
+handler chain, which `buildExceptionTables()` holds the count to.
+
+### Spill slots as root cells, and stack maps
+
+P3's contract makes every local and operand of every active frame a root of the exception sweep; only an `exnref`
+can hold an exception without GC, so a safepoint's *root set* is every `exnref` local, and every `exnref` operand
+below the call's own arguments or a throw's payload, dead ones included, in both modes; the rest of the root set
+is an `opaqueCount`. Counting the reference's items exactly is what keeps `ExceptionLimitExceeded`, and the
+sweep's polls, at the same point in every engine
+([D16](design/p5b-compiler-language-completion.md#d16-per-site-stack-maps); live-only roots in Production were
+rejected for that).
+
+Each value that is a root at any safepoint gets a *root cell*: a one-word spill slot of its own, a RefWord, for
+the whole function (`MachineFunction::rootCell()`), within `CompileLimits::maxRootCells` (`TooManyRootCells`).
+The allocator stores the value into its cell once, in the gap right after its definition (a parameter's at its
+block's first gap or by the moves of every edge that delivers it): a local at `local.set`, `local.tee` and entry,
+an operand where it is made. A safepoint therefore adds no store, and since a call with exception edges clobbers
+every register, a root is never only in a register at a safepoint. `machine::verifyRootCells()` checks this inside
+the allocator, between its moves and its rewrite: each root defined once and given a cell, the cell written right
+after the definition, and nothing else writing it before a safepoint. On x86-64 a two-address form or a Ref read
+from a cell defines a register more than once, so the selection binds a root to a `mov` copy of one definition,
+which the allocator coalesces where it can.
+
+A safepoint's stack map is `StackMapEntry{codeOffset, firstSlot, slotCount, opaqueCount}` over
+`CompiledCode::stackMapSlots`, each slot the cell's offset from the frame pointer (`appendRootSlots()`,
+`framePointerOffset()`), within `CompileLimits::maxStackMapSlots` per function (`TooManyStackMapSlots`).
+`buildExceptionTables()` sorts every function's sites by return address over the whole module, out-of-line paths
+included, one map per site, deterministic for equal input. The frame's spill range (`FrameDescription::spillOffset`
+and `spillBytes`, fp-relative) bounds the slots, which the loader checks ([cache.md](cache.md#the-payload),
+[D19](design/p5b-compiler-language-completion.md#d19-artifact-format)). The artifact cap grows by 16 bytes per
+entry and 4 per slot ([D22](design/p5b-compiler-language-completion.md#d22-new-compilelimits)).
+
+`execution::CompiledRoots` is the `runtime::IExceptionRoots` of one invocation of compiled code: walking its frames,
+it decodes every slot of each site's map with the RefWord decoder and adds each map's opaque count. It reads only
+the innermost invocation, the one a sweep can run in, since no sweep runs under a host function.
+
+### Sites and their kinds
+
+Every `Call`, `CallIndirect`, `CallReference` and `CallDispatched` return address is a site, calls to imports
+included, and so is every `Throw` and `ThrowReference` stub call. What the unwinder does with a frame stopped at a
+site is its `SiteKind`'s row of `SiteKindTable`: `Call` and `Throw` are `SiteFrame::Logical` (a Wasm frame: its
+labels and itself count as items, its handlers may catch, leaving it releases its depth and stack charge) with
+their records kept; `Discarded` is `SiteFrame::Physical` with `SiteRecords::Empty`.
+
+A `Discarded` site is a host tail call's out-of-line `CallHost` (D7). A tail call to a host import releases its
+Wasm frame before its terminator, as the reference does, then calls the host from inside the native frame it kept
+(arm64 with x8 pushed 16 bytes below the body; x86-64 with the forwarded result pointer in its outgoing area,
+`tailHostCallPath()`), and returns its results by the canonical epilogue. That `CallHost`'s return address names
+a frame that is native only: it has no labels, no frame item, no second release, its enclosing `try_table` does
+not catch, and it has no roots; the walk pops it physically and reads nothing of it, so the `sp` below its body is
+never resumed to. `buildExceptionTables()` drops whatever records its function wrote for it, and the loader holds
+it to none.
+
+The one call that is no site is the dispatched call's host path's own `CallHost`: a host's exception unwinds from
+the dispatched call's in-line site that took the path (below), and no sweep runs under a host before P20a.
+
+### The unwinder
+
+`execution::unwind()`, which the `Throw` and `ThrowReference` stubs call, and `CallHost` when its host returned
+`Thrown`, all through the stubs' one `unwound()`:
+
+1. walks the frame-pointer chain (`execution::FrameWalker`, [D18](design/p5b-compiler-language-completion.md#d18-the-walker-finds-modules-through-executioncompiledcodeindex))
+   from `ExecutionState::exitFramePointer` and `exitReturnAddress`. Both targets lay a frame record out alike (the
+   caller's frame pointer at `[fp]`, the return address at `[fp + 8]`), so one walk serves both; an arm64 return
+   address is stripped of its pointer-authentication code (`xpaclri`) before it is looked up. Each return address
+   is found in `CompiledCodeIndex`, the executor's sorted list of every module's code; one inside an entry adapter
+   ends the walk, any other unknown one is an invariant failure;
+2. binary-searches each return address's `ExceptionSite`;
+3. for a `Logical` frame, counts its labels from the site out and, through the `parent` links, each `try_table`'s
+   clauses until one catches, matching a clause's tag through the frame's **own** instance (its context slot's
+   `InstanceContext::tags`), never the thrower's. Items are counted through `runtime::UnwindItems`, the fast
+   interpreter's, polling at `PollSite::Unwind` every 4096, so a long unwind is interruptible and charges what
+   the interpreters charge;
+4. leaving a `Logical` frame releases its depth and its own function's stack charge (`Store::releaseFrame()` of
+   `CompiledCode::frameCosts`); a `Physical` frame is popped only.
+
+Where a clause catches, it writes the landing pad's values into the host scratch (the payload, then the exnref;
+`deliverCaught()`, encoded as the stubs encode values) and returns `ResumeTarget{framePointer, stackPointer,
+landingPad, physicalFrames, logicalFrames}`: the catching frame's frame pointer, the stack pointer of its body
+(`frameBodyBytes()` of its prologue records: the frame's bottom, where every call leaves from) and the pad's
+address. The stub stores it in `ExecutionState::resume` and returns `StubStatus::Resume` (`StubResumed`). Where no
+frame catches, the stub leaves `Thrown` pending, and generated code takes the trap exit with it, so the call ends
+as `UncaughtException`, as in the interpreters. An `Unwind` poll's trap ends the walk with that trap. The scratch
+is sized for every tag of the store plus one cell (`caughtScratchCellsOf()`, in `coverHostScratch()`): a clause of
+any module may catch a tag of any other.
+
+**Physical and logical frames.** `physicalFrames` counts the native frames the walk left, `Discarded` ones
+included: the return addresses the shadow stack must pop (CET's `incssp`, GCS's `gcspopm`). `logicalFrames`
+counts the Wasm frames left, whose depth and stack charge were released. They differ by the `Discarded` frames
+today; a future inliner makes them differ the other way (below).
+
+**The context slot.** Matching a clause reads the frame's instance from its context slot (`contextSlot()`:
+x86-64 `[rbp − 8]`, arm64 `[x29 + 16]`), which only a module that reloads its context keeps: in any other the word
+there is a saved register. So a module with a `try_table` is `ContextReload::AfterEveryCall`
+(`translation::ContextSlotReaders`), as one with a cross-instance tail call is, and `contextOf()` holds every
+frame it reads to it (`Contract.Unwind.contextSlotOnlyWhereTheCodeKeepsIt`).
+
+### Exit-frame recording, and its cost
+
+The walk starts at the exit frame: before a stub call that may walk the frames, generated code writes its frame
+pointer and the site's return address to `ExecutionState::exitFramePointer` and `exitReturnAddress`
+([D17](design/p5b-compiler-language-completion.md#d17-exit-frame-recording); a stub's own
+`__builtin_return_address` was rejected: under PAC it is signed against an unknown modifier). Only `Throw`,
+`ThrowReference` and `CallHost` record it, since a sweep or an unwind runs only under them, and only in a
+function that records sites (one with safepoints, `recordsExits()`), so code compiled without the feature stays
+P5's bytes. A dispatched call's host path records the in-line call's return address, its site, since a host's
+exception unwinds from there; a host tail call's `CallHost` records its own, the `Discarded` site. Each such stub
+spends the pair when it returns (`SpentExitFrame` zeroes it), so a later stub call from code that records none
+finds 0 and a host's exception leaves as `Thrown`, never walking a frame that has returned. `CompiledExecutor::enter()`
+saves the outer pair and restores it on every exit (`ExitFrameScope`), so that a walk after a nested invocation
+returned still starts at the outer exit.
+
+The cost outside a throw is the host call's: two instructions on arm64 (`adr x17, <return>; stp x29, x17,
+[x28, #exitFramePointer]`) and three on x86-64 (`lea rax, [rip + <return>]; mov [r15 + exitReturnAddress], rax;
+mov [r15 + exitFramePointer], rbp`), in an engine with the feature, plus one out-of-line resume sequence per
+function that has a host path or a throw (15 words on arm64). A direct call, and a `call_indirect` or dispatched
+call that reaches compiled code, pays nothing (`Arm64Exceptions.noHostPathNoCost` holds the import-free core
+modules byte-identical). The owner accepted that cost on 2026-12-11 (#206; D17): it is the one cost exception
+handling adds outside a throw, and D15's "no cost on the normal path" holds for every compiled-to-compiled call.
+A host call measured about 2 µs on an M1 either way, and a Wasm-to-Wasm call 4.3 ns either way.
+
+### Per-target sequences
+
+| | x86-64 (System V and Windows alike) | arm64 |
+|---|---|---|
+| Throw site | the payload stored to the host scratch (one cell a value: a Ref's two words, any other value zero-extended in word 0), the exit recorded, `mov rax, [r15 + stubs]; call [rax + 8·stub]` (`Throw` of the tag, `ThrowReference` of the exnref), then `Pseudo::ThrowExit`, a terminator that jumps to the resume test | the same, the exit recorded by `adr; stp`, then `ldr x16, stubs; ldr x16, [x16, #8·stub]; blr x16` and `b` to the resume test |
+| Host call | the exit recorded before `CallHost`; a status other than `StubSucceeded` goes to the resume test rather than straight to the pending exit | the same, `cbnz w0` to the resume test |
+| Landing pad | `endbr64` on every row (a NOP where IBT is off), then `mov r14, [rbp − 8]`, then the edge's moves; a pad always emits its entry, so nothing falls through into it | `bti j` where the row pads (SystemV), then `ldr x27, [x29, #16]`, then the edge's moves |
+| Resume | `cmp rax, 2; jne <pending exit>; mov eax, [r15 + resume.physicalFrames]`, `IntelCetPop`, `mov rbp, [r15 + resume.framePointer]; mov rsp, [r15 + resume.stackPointer]; mov rax, [r15 + resume.landingPad]; jmp rax` (IBT-tracked, which the pad's `endbr64` accepts) | `cmp w0, #2; b.ne <pending exit>; ldr w17, [x28, #resume.physicalFrames]`, `ArmGcsPop`, `ldr x16, sp; mov sp, x16; ldr x29, fp; ldr x17, pad; br x17` (BTYPE 01, which `bti j` accepts) |
+| Shadow-stack pop | `IntelCetPop`: nothing where `rdsspq` reads 0 (shadow stacks off) or for no entry, else `incsspq` at most 255 entries at a time | `ArmGcsPop`: nothing where `chkfeat` says GCS is off, else `gcspopm` once per entry |
+
+The resume sequence is one per function, emitted once something asks for its label (`unwoundExit()`), after the
+body's out-of-line paths and inside the function's code range, so the frame's unwind description covers it. The
+pads reload only `r14`/`x27`; `r15`/`x28` hold the store's state in every frame. The pop sequences are rows of
+`machine::ShadowStackTable` (P7's `ShadowStackRow`, its `pop` column), so that every frame left pops exactly the
+entry its `call`/`bl` pushed and the catching frame's `ret` meets its own on top.
+
+### What a future inliner and P20b must keep
+
+The design rests on invariants a later change could silently break. Each is checked where it can be, but a new
+pass has to keep them:
+
+- **A future inliner** (functions are not inlined today, so one Wasm frame is one native frame):
+  - must keep a site at every call, and give each inlined callee a *virtual frame*: a site's labels, handler
+    chain, landing pads and root set must then describe every logical frame at one return address, and the
+    unwinder must count, release (`frameCosts` per inlined function) and match each one through its own handlers.
+    `logicalFrames` then exceeds `physicalFrames` for such a frame;
+  - must keep every root in its root cell from its definition on, the inlined callee's locals and operands
+    included, dead ones too, so that the sweep's count stays the reference's;
+  - must keep a call with exception edges clobbering every register, and its block's `jump` its only successor
+    but the pads;
+  - must keep the context slot where a frame's clauses read it: an inlined cross-instance call is not an
+    inlining candidate unless the slot is kept per virtual frame;
+  - must keep the exit recorded before `Throw`, `ThrowReference` and `CallHost` on every host path, and a
+    `Discarded` site for every host tail call.
+- **P20b** (GC in the compilers) extends these maps rather than replacing them:
+  - sites per call, keyed on its own feature as `SiteTables` is keyed on exception handling, and a root set that
+    grows from `exnref` to every GC reference; a second slot form, if it needs one, is a new column
+    ([P20's asks](design/p5b-compiler-language-completion.md#p20s-asks-answers));
+  - the root cells: one per root for the whole function, written at the definition; moving collection adds the
+    safepoint redefinitions (a root reloaded from its cell after a safepoint), which P5b leaves out;
+  - the context slot keyed on `contextReload`: a frame P20b reads the instance of must be in a module that keeps
+    it, which means adding its trigger to `ContextSlotReaders`, as `try_table` was added;
+  - exit recording on every stub that may collect, not just the three that may unwind today, and on the host
+    path's inner `CallHost`, once a collection can run under a host (P20a), which then needs a site of its own.
 
 ## Compile memory and the artifact cap
 

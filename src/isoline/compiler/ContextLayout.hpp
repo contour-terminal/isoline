@@ -244,12 +244,13 @@ inline constexpr auto ThrowingStubs = std::to_array({ RuntimeStub::Throw, Runtim
 /// are rows", I8): two words, which System V returns in rax:rdx and Microsoft x64 through a hidden pointer.
 /// A status other than StubSucceeded means that the stub left PendingKind::StubAbrupt pending, and generated
 /// code leaves through the trap exit without writing pending itself: every lowering takes any status but
-/// StubSucceeded so. execution::StubStatus::Resume, an exception caught in a compiled frame, is reserved for
-/// P5b Task 13's unwinder, which must not return it before both targets' lowerings test for it.
+/// StubSucceeded so, except after a stub that may unwind (Throw, ThrowReference, CallHost), whose
+/// StubResumed (execution::StubStatus::Resume, an exception caught in a compiled frame) goes to the
+/// function's resume sequence instead (P5b Decision D15).
 struct StubResult
 {
-    /// StubSucceeded; anything else is the trap exit (execution::StubStatus::Pending; Resume once both
-    /// targets test for it).
+    /// StubSucceeded; anything else is the trap exit (execution::StubStatus::Pending), or the resume
+    /// sequence for StubResumed after a stub that may unwind.
     uint64_t status = 0;
     uint64_t value = 0; ///< The stub's value; 0 when it has none.
 };

@@ -78,6 +78,13 @@ void requireCompiledExceptions()
         SKIP("this host's backend does not lower exception handling yet");
 }
 
+/// @p config without exception handling: the configuration of a module compiled without sites (D15).
+[[nodiscard]] isoline::compiler::CompileConfig withoutExceptions(isoline::compiler::CompileConfig config)
+{
+    config.features = config.features.without(Feature::ExceptionHandling);
+    return config;
+}
+
 /// @p module compiled for this host with exception handling and tail calls among its features, in @p mode,
 /// and instantiated with @p options.
 [[nodiscard]] std::unique_ptr<CompiledInstance> compiled(
@@ -604,8 +611,8 @@ TEST_CASE("Unwind.acrossModulesWithAndWithoutSites")
       (i32.const -1))
     (i32.add (i32.const 100)))
 ))" };
-    auto const plainConfig = hostConfig(ExecutionMode::Deterministic, {});
-    REQUIRE_FALSE(plainConfig.features.has(Feature::ExceptionHandling));
+    // The host's configuration offers exception handling since the P5b-b gate (Task 17): left out here.
+    auto const plainConfig = withoutExceptions(hostConfig(ExecutionMode::Deterministic, {}));
     auto const plain = compileModule(*moduleOf(Plain), plainConfig);
     REQUIRE(plain.has_value());
     CHECK((*plain)->compiled().exceptionSites.empty());
@@ -684,7 +691,7 @@ TEST_CASE("Unwind.noStaleExitFrame")
     };
     for (auto const mode: { ExecutionMode::Deterministic, ExecutionMode::Production })
     {
-        auto const plainConfig = hostConfig(mode, {});
+        auto const plainConfig = withoutExceptions(hostConfig(mode, {}));
         auto x = compiled(moduleOf(X), mode, options);
         auto const& own = x->store().moduleInstance(x->context().moduleInstance);
         using isoline::runtime::ExternValue;

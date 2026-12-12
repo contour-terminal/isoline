@@ -47,19 +47,33 @@ enum class SiteFrame : uint8_t
               ///< and no handler of it catches.
 };
 
+/// What a site's records may hold beyond its return address and function.
+enum class SiteRecords : uint8_t
+{
+    Empty, ///< Nothing: label depth 0, no handler, no landing pad, and a stack map with no slot and no
+           ///< opaque item (a native frame only, P5b D7).
+    Kept,  ///< Its labels, handlers, landing pads and roots, as its Wasm frame has them.
+};
+
 /// One SiteKind: what the unwinder does with a frame stopped at a site of it.
 struct SiteKindRow
 {
     SiteKind kind;         ///< The kind; equal to the row's index.
     std::string_view name; ///< Its name, for diagnostics.
     SiteFrame frame;       ///< Whether its frame is a Wasm frame.
+    /// What its records hold: what the compile writes for it (buildExceptionTables()), and what a load of an
+    /// object holds it to (object::structureRules()).
+    SiteRecords records;
 };
 
 /// Every SiteKind, at its enumerator's index.
 inline constexpr auto SiteKindTable = std::to_array<SiteKindRow>({
-    { .kind = SiteKind::Call, .name = "call", .frame = SiteFrame::Logical },
-    { .kind = SiteKind::Throw, .name = "throw", .frame = SiteFrame::Logical },
-    { .kind = SiteKind::Discarded, .name = "discarded", .frame = SiteFrame::Physical },
+    { .kind = SiteKind::Call, .name = "call", .frame = SiteFrame::Logical, .records = SiteRecords::Kept },
+    { .kind = SiteKind::Throw, .name = "throw", .frame = SiteFrame::Logical, .records = SiteRecords::Kept },
+    { .kind = SiteKind::Discarded,
+      .name = "discarded",
+      .frame = SiteFrame::Physical,
+      .records = SiteRecords::Empty },
 });
 
 static_assert(meta::firstMisplacedRow<LastSiteKind>(SiteKindTable, &SiteKindRow::kind)

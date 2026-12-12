@@ -41,6 +41,7 @@
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/RequireGuardPages.hpp>
@@ -717,23 +718,29 @@ TEST_CASE("Precompiled.refusesMalformedPayloads")
         CHECK(refused.reason == PrecompiledRefusal::StructureInvalid);
         CHECK(refused.payload == isoline::object::PayloadError::OffsetOutOfCode);
     }
-    SECTION("exception records, which no structure check reads before D19's")
+    SECTION("exception records the structure checks refuse (P5b D19)")
     {
-        // A handler its own parent, which an unwinder would loop on, and a spill range, whose slots it would
-        // read and write: both well-formed rows, refused for being there at all.
+        // A handler in code that keeps no context slot, whose catch clauses the unwinder could not match, and
+        // a stack-map slot no map names: both well-formed rows, refused for what they claim.
         auto withHandler = decoded(payload, engine.identity());
-        withHandler.code.handlers.push_back(
-            { .labelDepth = 1, .parent = 0, .clausesBegin = 0, .clausesCount = 0 });
-        auto withSpill = decoded(payload, engine.identity());
-        withSpill.code.frames.front().spillOffset = -16;
-        withSpill.code.frames.front().spillBytes = 8;
-        for (auto const* const code: { &withHandler, &withSpill })
+        withHandler.code.handlers.push_back({ .labelDepth = 1,
+                                              .parent = isoline::compiler::NoHandler,
+                                              .clausesBegin = 0,
+                                              .clausesCount = 0 });
+        auto withSlot = decoded(payload, engine.identity());
+        withSlot.code.stackMapSlots.push_back(-16);
+        auto const rows =
+            std::to_array<std::pair<isoline::object::DecodedPayload const*, isoline::object::PayloadError>>({
+                { &withHandler, isoline::object::PayloadError::ValueMismatch },
+                { &withSlot, isoline::object::PayloadError::CountMismatch },
+            });
+        for (auto const& [code, error]: rows)
         {
             auto const defective = isoline::object::encodePayload(code->code, code->moduleHash);
             auto const refused =
                 refusalOf(engine.loadPrecompiled(sealCore(engine.identity(), module, defective), {}));
             CHECK(refused.reason == PrecompiledRefusal::StructureInvalid);
-            CHECK(refused.payload == isoline::object::PayloadError::ExceptionRecordsUnchecked);
+            CHECK(refused.payload == error);
         }
     }
     SECTION("a payload compiled from another module than the envelope's")

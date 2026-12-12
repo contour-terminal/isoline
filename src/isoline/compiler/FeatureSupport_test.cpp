@@ -69,6 +69,10 @@ namespace
 /// The features P21b compiles: threads.
 constexpr auto P21bFeatures = FeatureSet::none().with(Feature::Threads);
 
+/// The features P5b compiles and offers, each flipped to Compiled by its sub-phase's gate task (Decision D2):
+/// exception handling, by Task 17 (P5b-b).
+constexpr auto P5bFeatures = FeatureSet::none().with(Feature::ExceptionHandling);
+
 /// The features the compiler defers: P5's to P5b, as the plan's Decisions list them.
 constexpr auto DeferredFeatures = FeatureSet::none();
 
@@ -83,8 +87,7 @@ constexpr auto IntermediateFeatures = FeatureSet::none().with(Feature::Simd).wit
 constexpr auto StagedFeatures = FeatureSet::none()
                                     .with(Feature::TypedFunctionReferences)
                                     .with(Feature::WideArithmetic)
-                                    .with(Feature::TailCall)
-                                    .with(Feature::ExceptionHandling);
+                                    .with(Feature::TailCall);
 
 /// (ref null 0): a nullable reference to the module's first type.
 constexpr auto RefNullType0 = concreteRef(0, Nullable::Yes);
@@ -141,7 +144,7 @@ std::expected<void, CompileError> checkOnEveryTarget(ValidatedModule const& modu
 }
 
 /// checkModuleWithin() of @p module against every feature the targets compile but exception handling:
-/// what a walk of a type position that only exception handling reaches refuses, now that both targets stage
+/// what a walk of a type position that only exception handling reaches refuses, now that both targets compile
 /// the feature (P5b Tasks 14 and 15).
 std::expected<void, CompileError> checkWithoutExceptions(ValidatedModule const& module)
 {
@@ -187,13 +190,16 @@ TEST_CASE("FeatureSupport.tableIsComplete")
             case CompilerSupport::Staged:
                 staged = staged.with(row.feature);
                 CHECK(row.plan == "P5b");
-                // No row is staged for one target alone: exception handling, the last, is lowered by both
+                // No row is staged for one target alone: exception handling, the last, was lowered by both
                 // since P5b Task 14 (stagedOnOneTargetIsRefusedOnTheOther drives a table that stages one).
                 CHECK(row.lowered == EveryTarget);
                 break;
             case CompilerSupport::Compiled:
                 compiled = compiled.with(row.feature);
-                CHECK(row.plan == (P21bFeatures.has(row.feature) ? "P21b" : "P5"));
+                CHECK(row.plan
+                      == (P21bFeatures.has(row.feature)  ? "P21b"
+                          : P5bFeatures.has(row.feature) ? "P5b"
+                                                         : "P5"));
                 CHECK(row.lowered == EveryTarget);
                 break;
         }
@@ -201,6 +207,7 @@ TEST_CASE("FeatureSupport.tableIsComplete")
     CHECK(deferred == DeferredFeatures);
     CHECK(intermediate == IntermediateFeatures);
     CHECK(staged == StagedFeatures);
+    CHECK(compiled.includes(P5bFeatures));
     // checkModule() refuses what no target lowers yet, Intermediate as Deferred, on every target alike.
     for (auto const& target: ArchitectureTable)
     {
@@ -210,18 +217,17 @@ TEST_CASE("FeatureSupport.tableIsComplete")
         CHECK(moduleFeatures(target.architecture)
               == compiled.with(Feature::TypedFunctionReferences)
                      .with(Feature::WideArithmetic)
-                     .with(Feature::TailCall)
-                     .with(Feature::ExceptionHandling));
+                     .with(Feature::TailCall));
     }
     // Every plan's feature, and the ones another plan already compiles (P21b's threads): every Feature today.
     CHECK(isoline::compiler::plannedFeatures() == FeatureSet::all());
     CHECK(moduleFeatures()
           == compiled.with(Feature::TypedFunctionReferences)
                  .with(Feature::WideArithmetic)
-                 .with(Feature::TailCall)
-                 .with(Feature::ExceptionHandling));
+                 .with(Feature::TailCall));
     CHECK(compiledFeatures() == compiled);
     static_assert(!compiledFeatures().has(Feature::Simd) && compiledFeatures().has(Feature::Memory64));
+    static_assert(compiledFeatures().has(Feature::ExceptionHandling));
 }
 
 TEST_CASE("FeatureSupport.refusesByUseNotBySet")

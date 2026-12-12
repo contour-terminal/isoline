@@ -10,6 +10,7 @@
 #include <span>
 
 #include <isoline/binary/Module.hpp>
+#include <isoline/compiler/StackMapBuilder.hpp>
 #include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/translation/ExceptionTranslation.hpp>
 #include <isoline/execution/FrameWalker.hpp>
@@ -110,9 +111,8 @@ namespace
 compiler::ExceptionSite const& exceptionSiteAt(compiler::CompiledCode const& code,
                                                uint32_t returnOffset) noexcept
 {
-    auto const found = std::ranges::lower_bound(
-        code.exceptionSites, returnOffset, {}, &compiler::ExceptionSite::returnOffset);
-    ISOLINE_INVARIANT(found != code.exceptionSites.end() && found->returnOffset == returnOffset);
+    auto const* const found = compiler::findExceptionSite(code.exceptionSites, returnOffset);
+    ISOLINE_INVARIANT(found != nullptr);
     return *found;
 }
 

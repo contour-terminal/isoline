@@ -79,7 +79,7 @@ std::expected<ExceptionTables, CompileError> buildExceptionTables(std::span<Func
     {
         auto const& function = functions[entry.function];
         auto const& record = function.sites[entry.site];
-        auto const isDiscarded = siteKindRow(record.kind).frame == SiteFrame::Physical;
+        auto const isDiscarded = siteKindRow(record.kind).records == SiteRecords::Empty;
         auto const slots = isDiscarded ? std::span<int32_t const> {} : record.slots;
         auto const pads = isDiscarded ? std::span<uint32_t const> {} : record.landingPads;
         auto const handler = isDiscarded || record.handler == NoHandler
@@ -129,7 +129,7 @@ void appendRootSlots(machine::MachineFunction const& function,
                      machine::StackRule const& rule,
                      std::vector<int32_t>& slots)
 {
-    if (siteKindRow(safepoint.kind).frame == SiteFrame::Physical)
+    if (siteKindRow(safepoint.kind).records == SiteRecords::Empty)
         return;
     auto const framePointer = framePointerOffset(frame, rule);
     for (auto const root: function.roots(safepoint))

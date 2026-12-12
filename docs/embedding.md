@@ -1469,6 +1469,43 @@ dropped. A host function that keeps an `exnref` it only borrowed (one read throu
 `HostContext::store()`, or returned by `addException()` or `invoke()`) past its frame calls
 `HostContext::markEscaped()`, or a later sweep may reclaim it.
 
+**Host functions that throw.** A host function throws by returning `Thrown { exception }`: an exception it
+allocated with `HostContext::addException(tag, payload)` (the payload checked against the tag's parameters, a
+mismatch a `HostFailure{ArgumentMismatch}`; `Trap{ExceptionLimitExceeded}` when the arena is full), or one a guest
+function it called through `invoke()` threw. It is thrown on in its Wasm caller, whose `try_table`s may catch it as
+if the caller had thrown it there; a `Thrown` of an exception the store does not hold (never allocated, or reclaimed) is a
+`HostFailure{ResultMismatch}`. Every engine counts the unwind alike: the labels, catch clauses and frames it passes
+poll as *unwind* (*Interrupts and poll sites*), so an unwind past many frames can be interrupted, and leaving a frame
+gives its depth and stack values back. The tag a clause catches is matched through the clause's own instance, so a
+tag a host imports into two instances is one tag to both.
+
+**The arena under compiled code.** The compiled engine reports the same roots to the sweep as the interpreters: every
+`exnref` local and operand of every compiled frame, dead ones included, read from the frame's stack map at the call
+it is stopped at, and the rest of its locals and operands counted. A full arena therefore reclaims, and refuses with
+`ExceptionLimitExceeded`, at the same throw in every engine and both modes. As in the interpreters, no sweep runs
+while a host function runs (its own locals are no roots): an `addException()` on a full arena under a host traps
+without reclaiming.
+
+**Uncaught, in compiled code.** An exception no compiled frame catches leaves the invocation through the entry
+trampoline's trap exit with `Thrown` pending, and the call ends as `UncaughtException`, as it does in the
+interpreters. A host function that called the guest through `invoke()` gets it back as `Thrown`, and may return it
+to throw it on into its own caller. The unwinder never unwinds C++ frames: a host function's frame always returns.
+
+**Compiled engines.** Exception handling compiles on x86-64 and arm64, and its row of the compiler's feature table
+is `Compiled` since P5b-b's gate (Task 17): `compiledFeatures()` includes it, so an `ExecutionEngine::Compiled`
+engine may be configured with it, and `chooseEngine()` and `identityOf()` keep a request for it. Three compile
+limits bound what the compiler builds for it, each part of the engine's identity:
+`CompileLimits::maxExceptionEdges` (4'000'000 per function, `TooManyExceptionEdges`), `maxRootCells` (100'000 per
+function, `TooManyRootCells`) and `maxStackMapSlots` (16'000'000 per function, `TooManyStackMapSlots`), each
+refused `CompileRefused` with that `CompileErrorCode`. How the compiler does it is [compiler.md](compiler.md#exception-handling-p5b-b).
+
+**Precompiled objects.** An object compiled with exception handling carries its exception records: every call site
+an exception may unwind through, the `try_table`s and their clauses, the landing pads and the stack maps, and each
+frame's spill range. The object format is version 4 since these records' loader checks: an object of an earlier
+version is a cache miss, never loaded, and `loadPrecompiled()` refuses records that would make the unwinder or the
+sweep read outside the code, its frames or the module (`PrecompiledRefused{StructureInvalid}`, its `PayloadError`
+naming the record; [cache.md](cache.md#the-payload)).
+
 ## Floating point
 
 Wasm's float operations assume the IEEE 754 defaults, which a host may have changed: a rounding mode set

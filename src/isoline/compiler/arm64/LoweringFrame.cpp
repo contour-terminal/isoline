@@ -473,16 +473,24 @@ uint64_t pollPathBytes() noexcept
 
 namespace
 {
-    /// The stub's entry through x16 (ExecutionState::stubs, then its row), called; its status's W register
-    /// tested, a failed one to @p failed.
-    void callThroughStubTable(IAssembler& assembler, RuntimeStub stub, LocalLabel failed)
+    /// The stub's entry through x16 (ExecutionState::stubs, then its row), called: `ldr x16, stubs;
+    /// ldr x16, [x16, #8 * stub]; blr x16`, three words, its arguments in place already.
+    void callStubEntry(IAssembler& assembler, RuntimeStub stub)
     {
         emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::Stubs) });
         emit(assembler,
              Mnemonic::LdrX,
              { reg(Scratch),
-               at(Scratch, static_cast<int64_t>(std::to_underlying(stub) * sizeof(void const*))) });
+               at(Scratch,
+                  static_cast<int64_t>(std::to_underlying(stub))
+                      * static_cast<int64_t>(sizeof(void const*))) });
         emit(assembler, Mnemonic::Blr, { reg(Scratch) });
+    }
+
+    /// The stub's entry called (callStubEntry()); its status's W register tested, a failed one to @p failed.
+    void callThroughStubTable(IAssembler& assembler, RuntimeStub stub, LocalLabel failed)
+    {
+        callStubEntry(assembler, stub);
         // StubResult's status comes back in the host's first result register.
         branch(
             assembler, Mnemonic::CbnzW, { operandOf(pseudoRows::Host.integerResults[0]), label() }, failed);
@@ -682,11 +690,7 @@ void FunctionLowering::enterBlock(IAssembler& assembler, machine::BlockId block)
             // frame and stack pointers are this frame's; no other register is.
             placeHardening(assembler, _hardening, HardeningSite::JumpTarget);
             Require(_frame->contextSlotBytes != 0); // a function with handlers keeps the slot
-            emit(
-                assembler,
-                Mnemonic::LdrX,
-                { reg(InstanceContextRegister),
-                  at(GeneralRegister::FramePointer, contextSlot(machine::Architecture::Arm64).frameOffset) });
+            reloadContext(assembler);
             return;
     }
 }
@@ -797,13 +801,7 @@ void FunctionLowering::callUnwindingStub(IAssembler& assembler,
     emit(assembler,
          Mnemonic::StpX,
          { reg(GeneralRegister::FramePointer), reg(SecondValue), at(ExecutionStateRegister, ExitAt) });
-    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::Stubs) });
-    emit(assembler,
-         Mnemonic::LdrX,
-         { reg(Scratch),
-           at(Scratch,
-              static_cast<int64_t>(std::to_underlying(stub)) * static_cast<int64_t>(sizeof(void const*))) });
-    emit(assembler, Mnemonic::Blr, { reg(Scratch) });
+    callStubEntry(assembler, stub);
     // The adr named the call's own return address: right here, the words it skipped all emitted.
     Require(exit.has_value() || assembler.offset() == adrAt + static_cast<uint64_t>(ToTheReturn));
     if (site)
@@ -1196,7 +1194,7 @@ void FunctionLowering::recordReturnAddress(IAssembler& assembler, uint32_t instr
 {
     // Only a function with safepoints keys stack maps by them (P5b Decision D16): every other one's code and
     // records stay P5's.
-    if (!_function->safepoints().empty())
+    if (recordsExits())
         assembler.recordReturnAddress(instruction);
 }
 
@@ -1627,12 +1625,7 @@ void FunctionLowering::expand(IAssembler& assembler,
                                   recordsExits() ? std::optional { instruction } : std::nullopt);
                 return;
             }
-            emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::Stubs) });
-            emit(assembler,
-                 Mnemonic::LdrX,
-                 { reg(Scratch),
-                   at(Scratch, immediateOf(operands[0]) * static_cast<int64_t>(sizeof(void const*))) });
-            emit(assembler, Mnemonic::Blr, { reg(Scratch) });
+            callStubEntry(assembler, static_cast<RuntimeStub>(immediateOf(operands[0])));
             return;
         case Pseudo::ThrowExit:
             // A throw's stub returns Resume or a pending Abrupt, never StubSucceeded.

@@ -12,6 +12,7 @@
 #include <string_view>
 #include <utility>
 
+#include <isoline/Features.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
@@ -59,6 +60,46 @@ inline constexpr auto Modules = std::to_array<std::string_view>({
     (f64.load (local.get 1))))
 )",
 });
+
+/// A module that throws and catches, for the exception records (P5b D15, D16): a throw two frames deep,
+/// caught by the inner of two nested try_tables with its exnref (so that the inner handler's parent is the
+/// outer, and every site of the function has a root cell: the exnref local), then thrown again and caught by
+/// the outer; and a catch_all_ref whose exnref is rethrown with throw_ref. run(x) is x + 1, rethrow(x) is x.
+inline constexpr auto ExceptionModule = std::string_view { R"((module
+  (tag $e (param i32))
+  (func $throw (param i32) (throw $e (local.get 0)))
+  (func $through (param i32) (call $throw (local.get 0)))
+  (func $run (export "run") (param i32) (result i32) (local $caught exnref) (local $value i32)
+    (block $outer (result i32)
+      (try_table (catch $e $outer)
+        (block $inner (result i32 exnref)
+          (try_table (catch_ref $e $inner)
+            (call $through (local.get 0)))
+          (unreachable))
+        (local.set $caught)
+        (local.set $value)
+        (call $throw (i32.add (local.get $value) (i32.const 1))))
+      (i32.const -1)))
+  (func $rethrow (export "rethrow") (param i32) (result i32)
+    (block $caught (result i32)
+      (try_table (catch $e $caught)
+        (block $all (result exnref)
+          (try_table (catch_all_ref $all)
+            (call $throw (local.get 0)))
+          (unreachable))
+        (throw_ref))
+      (i32.const -1)))
+))" };
+
+/// @p config with exception handling among its features, as an engine that enables it compiles: its calls
+/// are then sites, and its try_tables handlers (P5b D15).
+/// @param config The configuration.
+/// @return The same, with Feature::ExceptionHandling.
+[[nodiscard]] inline compiler::CompileConfig withExceptionHandling(compiler::CompileConfig config)
+{
+    config.features = config.features.with(Feature::ExceptionHandling);
+    return config;
+}
 
 /// The targets code is compiled for: every operating system row of every backend.
 inline constexpr auto Targets =

@@ -76,7 +76,6 @@ constexpr auto FeatureSamples = std::to_array<FeatureSample>({
     { .feature = Feature::TypedFunctionReferences,
       .wat = "(module (type $t (func)) (func $f (type $t)) (elem declare func $f)"
              " (func (call_ref $t (ref.func $f))))" },
-    { .feature = Feature::ExceptionHandling, .wat = "(module (tag $e) (func (throw $e)))" },
     { .feature = Feature::WideArithmetic,
       .wat = "(module (func (param i64 i64 i64 i64) (result i64 i64)"
              " (i64.add128 (local.get 0) (local.get 1) (local.get 2) (local.get 3))))" },

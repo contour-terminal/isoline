@@ -452,8 +452,8 @@ the other. CMake refuses an architecture it does not know at configure time (`sp
 `requiredNativeStack()` of the default store limits and runs the script on a thread that holds it.
 
 **Implementation limits.** The compiled engine compiles the subset `compiler::compiledFeatures()` names: every
-feature of the table above but 128-bit SIMD, relaxed SIMD, tail calls, typed function references, exception
-handling and wide arithmetic, which roadmap row P5b completes. An embedder's `api::Engine` of the compiled
+feature of the table above but 128-bit SIMD, relaxed SIMD, tail calls, typed function references and wide
+arithmetic, which roadmap row P5b completes (exception handling it offers since its P5b-b gate, Task 17). An embedder's `api::Engine` of the compiled
 engine is constructed with features within that subset (checked), so it decodes and validates exactly the
 modules the other engines do with those features. Its own caps are `compiler::CompileLimits`, each refused with
 a named `CompileRefused`: `maxFunctionInstructions` of 4'000'000 IR instructions per function, the block
@@ -553,11 +553,10 @@ position, so dropping its tags renumbers every later import). Typed function ref
 and 7, their row `Staged` until Task 9 flips it), where the `return_call*` files run whole. The derived scripts
 above stay until the feature's row flips with tail calls' (Decision D2). Wide arithmetic compiles on both
 targets too (P5b Task 4), its row `Staged` until it flips with them: `wide-arithmetic core/wide-arithmetic` runs
-whole. Exception handling compiles on both targets (P5b Tasks 14 and 15, its row `Staged` until Task 17 flips
-it): the exception scripts, `imports`, `instance`, `custom/name/name_annot` and
-`compact-imports core/compact-import-section/imports-compact` run whole (P5b Task 16), each module of the staged
-feature outside the object route (`tests/spec/object-outside.txt`), and their derivations, which stripped only
-exception handling, are gone.
+whole. Exception handling compiles on both targets (P5b Tasks 14 and 15) and is offered since its row flipped to
+`Compiled` (Task 17, the P5b-b gate): the exception scripts, `imports`, `instance`, `custom/name/name_annot` and
+`compact-imports core/compact-import-section/imports-compact` run whole (P5b Task 16), through the object route
+too, and their derivations, which stripped only exception handling, are gone.
 
 ### Through objects
 
@@ -565,7 +564,7 @@ The compiled engine's code also runs through the ahead-of-time cache's object fo
 and, on guard pages, `spec.compiled-object-guard.*`, label `object`): each module is precompiled, sealed into
 an object under a fixed test key, then verified, or accepted from the trusted channel, and loaded back from
 the object's bytes, with the same skips and the same assertions as a fresh compile. The object format is
-version 3 (`cache::ObjectFormatVersion`; [cache.md](cache.md)): a change to the format bumps it, an object of
+version 4 (`cache::ObjectFormatVersion`; [cache.md](cache.md)): a change to the format bumps it, an object of
 another version is a miss, and nothing is migrated. A module of a `Staged` feature (typed function references,
 wide arithmetic) stays outside the route: the engine does not offer the feature, so it precompiles no such
 module, and the runner falls back to its own compile, as many times per file as `tests/spec/object-outside.txt`

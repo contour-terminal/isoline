@@ -268,7 +268,6 @@ constexpr auto SettingRows = std::to_array<SettingRow>({
         .without(Feature::RelaxedSimd)
         .without(Feature::TailCall)
         .without(Feature::TypedFunctionReferences)
-        .without(Feature::ExceptionHandling)
         .without(Feature::WideArithmetic);
 }
 
