@@ -31,6 +31,7 @@
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/Builtins.hpp>
 #include <isoline/component/runtime/CallSides.hpp>
+#include <isoline/component/runtime/Completions.hpp>
 #include <isoline/component/runtime/ComponentPlan.hpp>
 #include <isoline/component/runtime/Forwarding.hpp>
 #include <isoline/component/runtime/Resources.hpp>
@@ -471,6 +472,9 @@ class ComponentStore final: public IBuiltinHost
     /// The scheduler of its component threads.
     [[nodiscard]] Scheduler& scheduler() noexcept { return _scheduler; }
 
+    /// The completions of its host calls: what a host completion posts from any thread, and its loops drain.
+    [[nodiscard]] CompletionQueue& completions() noexcept { return *_completions; }
+
     /// When its calls run on a fiber (P12 D3), as it was made with: what the calls read once they run on
     /// fibers (Task 5).
     /// @return The policy.
@@ -614,6 +618,7 @@ class ComponentStore final: public IBuiltinHost
     fiber::PooledFiberStackAllocator _fiberPool;     ///< Reuses stacks, still charged, before the budget.
     StoreStackSwitcher _switcher;                    ///< Runs a thread's fiber on its context.
     Scheduler _scheduler;                            ///< Its threads; unwound first at its end.
+    std::shared_ptr<CompletionQueue> _completions;   ///< Host calls' completions; closed at its end.
     FiberPolicy _fiberPolicy;                        ///< When its calls run on a fiber.
     canonical::ScratchPool _scratch {}; ///< The buffers lifts and lowers lease, reused across calls.
     canonical::PendingTrap _pendingTrap {};
