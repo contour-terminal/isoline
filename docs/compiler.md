@@ -447,8 +447,8 @@ pushes `r14` into its frame's context slot (`contextSlot()`: x86-64 `[rbp − 8]
 `rbp`, which the epilogue pops; arm64 `[x29 + 16]`), reloads it from there after every call, and calls and saves
 under the context-reload `WasmInternal` row (`ITarget::internalConventionRow()`), which does not preserve
 `r14`/`x27`. A `Compiler` may be configured with any feature its plans compile (`plannedFeatures()`), a module of one
-it does not compile yet being refused by use: P5's codegen corpus compiles to P5's bytes under every planned feature
-(`Compiler.p5CorpusIsByteIdenticalAtAll`).
+it does not compile yet being refused by use: the codegen corpus compiles to the bytes of `compiledFeatures()` under
+every planned feature (`Compiler.p5CorpusIsByteIdenticalAtAll`).
 
 Wide arithmetic is `Staged` too (P5b Decision D9): compiled on both targets, its row flips with tail calls' and
 typed function references' in the gate task, which carries its performance cells and fuzz campaign. Each instruction
@@ -501,7 +501,7 @@ shares the features, so an engine with the feature records a site at every call 
 may reach another module's code, which throws through it, and an exception sweep under it reads its frame. Its
 frames are then walked like any other ([D6](design/p5b-compiler-language-completion.md#d6-compileconfig-gains-featureset-features)).
 A safepoint with no roots and no exception edges lowers as P5's call, so the code bytes do not change, only the
-records (`Compiler.p5CorpusIsByteIdenticalAtAll` compares with them stripped). Code compiled without the feature
+records (`StackMaps.noTablesWithoutExceptionHandling`). Code compiled without the feature
 has no site table at all (`CompiledCode::exceptionSites` empty), and the unwinder tells it by that absence, not by
 the features: such a frame is left as a Wasm frame without handlers (its frame item counted, its depth and stack
 charge given back; its labels at the call are recorded nowhere, so they are not counted), and it holds no root,
