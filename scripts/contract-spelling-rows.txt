@@ -190,6 +190,9 @@ component/validate/Validator.cpp | ComponentValidator::implements | 1 | a throwi
 component/validate/Validator.cpp | ComponentValidator::alias | 1 | a throwing interface
 component/validate/Validator.cpp | ComponentValidator::outerAlias | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/Validator.cpp | ComponentValidator::canon | 4 | allocates (std::bad_alloc reaches the P17 boundary)
+component/validate/Validator.cpp | ComponentValidator::context | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/validate/Validator.cpp | ComponentValidator::eventBuiltin | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/validate/Validator.cpp | ComponentValidator::threadNewIndirect | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/Validator.cpp | loadCoreModule | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/Validator.cpp | specMessage | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/CodeDump.cpp | bytesOf | 1 | a throwing interface
