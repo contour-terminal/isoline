@@ -152,7 +152,7 @@ inline constexpr auto CompileWeights = std::to_array<CompileWeightRow>({
       .measuredBy = "br_on_null and ref.as_non_null of a global" },
     { .weightClass = CompileWeightClass::CallArgument,
       .name = "call argument",
-      .bytesPerUnit = { 129, 0 },
+      .bytesPerUnit = { 248, 230 },
       .measuredBy = "calls of 1'000 arguments" },
 });
 
