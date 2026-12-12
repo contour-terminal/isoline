@@ -22,6 +22,15 @@ namespace isoline::component::runtime
 using isoline::runtime::WaitRecord;
 using isoline::runtime::WaitState;
 
+CompletionAttachment::CompletionAttachment(CompletionQueue& queue) noexcept: _queue { queue }
+{
+}
+
+CompletionAttachment::~CompletionAttachment()
+{
+    _queue.detach();
+}
+
 CompletionHandle::CompletionHandle(std::weak_ptr<CompletionQueue> queue, CompletionRecord& record) noexcept:
     _queue { std::move(queue) }, _record { &record }, _generation { record.generation }
 {
@@ -53,18 +62,25 @@ CompletionQueue::~CompletionQueue()
 
 std::expected<CompletionHandle, canonical::Trap> CompletionQueue::open(std::shared_ptr<ICompletionWork> work)
 {
-    Require(work != nullptr && _state == QueueState::Open);
+    auto slot = NoSlot;
+    {
+        auto const lock = std::lock_guard { _mutex };
+        Require(work != nullptr && _state == QueueState::Open);
+        slot = _freeHead;
+    }
     if (auto charged = _budget->charge(HostCallBytes); !charged)
         return std::unexpected { canonical::trapOf(canonical::TrapCode::LiveValueBytes, _budget->limit()) };
-    auto const lock = std::lock_guard { _mutex };
-    if (_freeHead == NoSlot)
+    auto const grown = slot == NoSlot;
+    if (grown)
     {
+        // Outside the lock (D11): only this thread changes the deque's structure, and no handle reaches the
+        // new record yet, so no post can read it.
         try
         {
             auto& made = _slab.emplace_back();
             made.completion.slot = static_cast<uint32_t>(_slab.size() - 1);
             made.completion.nextFree = NoSlot;
-            _freeHead = made.completion.slot;
+            slot = made.completion.slot;
         }
         catch (...)
         {
@@ -72,12 +88,18 @@ std::expected<CompletionHandle, canonical::Trap> CompletionQueue::open(std::shar
             throw;
         }
     }
-    auto& slot = _slab[_freeHead];
-    _freeHead = slot.completion.nextFree;
-    slot.completion.state = CompletionState::Open;
-    slot.work = std::move(work);
+    auto const lock = std::lock_guard { _mutex };
+    auto& record = _slab[slot];
+    // Only this thread changes the free list, so the slot read above is still its head.
+    if (!grown)
+    {
+        Require(_freeHead == slot);
+        _freeHead = record.completion.nextFree;
+    }
+    record.completion.state = CompletionState::Open;
+    record.work = std::move(work);
     ++_outstanding;
-    return CompletionHandle { weak_from_this(), slot.completion };
+    return CompletionHandle { weak_from_this(), record.completion };
 }
 
 void CompletionQueue::release(CompletionHandle const& handle) noexcept
@@ -85,8 +107,12 @@ void CompletionQueue::release(CompletionHandle const& handle) noexcept
     auto work = std::shared_ptr<ICompletionWork> {};
     {
         auto const lock = std::lock_guard { _mutex };
+        // Closed first: close() released every record and its bytes, and the slab is gone.
+        if (_state == QueueState::Closed)
+            return;
+        ISOLINE_PRECONDITION(isOwnerOf(handle));
         auto& record = *handle._record;
-        ISOLINE_PRECONDITION(_state == QueueState::Open && record.generation == handle._generation
+        ISOLINE_PRECONDITION(record.generation == handle._generation
                              && record.state != CompletionState::Free);
         if (record.state == CompletionState::Posted)
             unlinkLocked(record);
@@ -112,6 +138,7 @@ void CompletionQueue::post(CompletionHandle const& handle) noexcept
         return;
     record.state = CompletionState::Posted;
     record.next = nullptr;
+    record.previous = _tail;
     if (_tail != nullptr)
         _tail->next = &record;
     else
@@ -127,7 +154,10 @@ std::size_t CompletionQueue::drain(ComponentStore& store) noexcept
     // tail shortens the drain (unlinkLocked() moves _drainLast back), never lengthens it.
     {
         auto const lock = std::lock_guard { _mutex };
-        ISOLINE_PRECONDITION(_drainLast == nullptr);
+        // Its own state, not _drainLast: a release, or popping the drain's last record, clears that before
+        // the last work runs, which may be the one draining again.
+        ISOLINE_PRECONDITION(_drainState == DrainState::Idle);
+        _drainState = DrainState::Running;
         _drainLast = _tail;
     }
     auto drained = std::size_t { 0 };
@@ -137,7 +167,10 @@ std::size_t CompletionQueue::drain(ComponentStore& store) noexcept
         {
             auto const lock = std::lock_guard { _mutex };
             if (_drainLast == nullptr)
+            {
+                _drainState = DrainState::Idle;
                 break;
+            }
             // _drainLast is in the FIFO, so the head is too; popping _drainLast itself ends the drain.
             auto& record = *_head;
             unlinkLocked(record);
@@ -158,18 +191,32 @@ uint32_t CompletionQueue::outstanding() const noexcept
     return _outstanding;
 }
 
-void CompletionQueue::attach(WaitRecord* record) noexcept
+CompletionAttachment CompletionQueue::attach(WaitRecord& record) noexcept
 {
     auto const lock = std::lock_guard { _mutex };
-    ISOLINE_PRECONDITION(
-        record == nullptr
-        || (record->waiter != nullptr && record->state.load(std::memory_order_relaxed) == WaitState::Queued));
-    // Detaching under the lock waits out a post still waking the record (Waking): once it returns, no post
-    // reads the record again.
-    _attached = record;
+    ISOLINE_PRECONDITION(_attached == nullptr && record.waiter != nullptr
+                         && record.state.load(std::memory_order_relaxed) == WaitState::Queued);
+    _attached = &record;
     // A post that landed before the attach must still end the park: nobody parks yet, so no unpark is due.
-    if (record != nullptr && _head != nullptr)
-        record->state.store(WaitState::Notified, std::memory_order_release);
+    if (_head != nullptr)
+        record.state.store(WaitState::Notified, std::memory_order_release);
+    return CompletionAttachment { *this };
+}
+
+void CompletionQueue::detach() noexcept
+{
+    // Under the lock, so that it waits out a post still waking the record (Waking): once it returns, no post
+    // reads the record again.
+    auto const lock = std::lock_guard { _mutex };
+    _attached = nullptr;
+}
+
+bool CompletionQueue::isOwnerOf(CompletionHandle const& handle) const noexcept
+{
+    // Owner equivalence: the handle's weak reference may have expired (a queue destroyed while a work's end
+    // releases), and its owner is still this queue's.
+    auto const self = weak_from_this();
+    return !self.owner_before(handle._queue) && !handle._queue.owner_before(self);
 }
 
 void CompletionQueue::close() noexcept
@@ -209,23 +256,18 @@ void CompletionQueue::wakeLocked() noexcept
 void CompletionQueue::unlinkLocked(CompletionRecord& record) noexcept
 {
     ISOLINE_PRECONDITION(record.state == CompletionState::Posted);
-    auto* previous = static_cast<CompletionRecord*>(nullptr);
-    auto* current = _head;
-    while (current != &record)
-    {
-        ISOLINE_INVARIANT(current != nullptr);
-        previous = current;
-        current = current->next;
-    }
-    if (previous != nullptr)
-        previous->next = record.next;
+    if (record.previous != nullptr)
+        record.previous->next = record.next;
     else
         _head = record.next;
-    if (_tail == &record)
-        _tail = previous;
-    record.next = nullptr;
+    if (record.next != nullptr)
+        record.next->previous = record.previous;
+    else
+        _tail = record.previous;
     if (_drainLast == &record)
-        _drainLast = previous;
+        _drainLast = record.previous;
+    record.next = nullptr;
+    record.previous = nullptr;
 }
 
 } // namespace isoline::component::runtime
