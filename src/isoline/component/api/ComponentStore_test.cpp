@@ -2387,6 +2387,67 @@ struct BlockedInHostRig
 
 } // namespace
 
+TEST_CASE("ComponentStore.dropWithBlockedThreads")
+{
+    // A store that never locked down is destroyed with a thread blocked in a host function's frame. The
+    // frame ends first, then go the owns it might name, the guest's and the host's, once each. The store
+    // and its handles refuse what the frame and the host destructors call (StoreDeleted).
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = BlockedInHostRig {};
+    rig.leaveBlocked();
+    auto const held = rig.store->hostResource(rig.type, 9, Ownership::Own);
+    REQUIRE(held.has_value());
+
+    auto refusals = std::vector<ComponentCallFailure> {};
+    auto& store = *rig.store;
+    auto const function = lookup(*rig.instance, "trap");
+    REQUIRE(function.has_value());
+    auto const arguments = rig.instance->argumentsFor(*function).value().finish();
+    REQUIRE(arguments.has_value());
+    auto const callBack = [&] {
+        refusals.push_back(failureOf(rig.instance->call(*function, *arguments)).failure);
+    };
+    rig.onUnwound = [&](HostComponentContext& context) {
+        auto const dropped = context.drop(*held);
+        REQUIRE_FALSE(dropped.has_value());
+        refusals.push_back(dropped.error().failure);
+        callBack();
+    };
+    rig.destructor->onDestroy = [&, record = rig.destructor->onDestroy] {
+        record();
+        auto const fresh = store.hostResource(rig.type, 10, Ownership::Own);
+        REQUIRE_FALSE(fresh.has_value());
+        CHECK(fresh.error().code == TrapCode::StoreDeleted);
+        callBack();
+    };
+    rig.store.reset();
+
+    REQUIRE(rig.nested.has_value());
+    CHECK(std::get<Trap>(rig.nested->detail).code == TrapCode::Unwound);
+    CHECK(refusals == std::vector(4, ComponentCallFailure::StoreDeleted));
+    CHECK(rig.events == std::vector<std::string> { "host unwound", "destroyed 1", "destroyed 9" });
+    rig.destructor->onDestroy = {};
+}
+
+TEST_CASE("ComponentStore.moveAfterLockdown")
+{
+    // A store whose lockdown unwound a thread is not busy and may move: it stays locked down, its instance
+    // refuses calls, and its end destroys nothing again.
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = BlockedInHostRig {};
+    rig.leaveBlocked();
+    CHECK(trapOf(callWith(*rig.instance, "trap")) == TrapCode::Core);
+    CHECK(rig.events == std::vector<std::string> { "host unwound", "destroyed 1" });
+    CHECK_FALSE(rig.store->isBusy());
+
+    rig.store = std::make_unique<ComponentStore>(std::move(*rig.store));
+    CHECK(rig.store->isLockedDown());
+    CHECK(rig.store->runtime().scheduler().liveThreads() == 0);
+    CHECK(failureOf(callWith(*rig.instance, "trap")).failure == ComponentCallFailure::LockedDown);
+    rig.store.reset();
+    CHECK(rig.destructor->destroyed == std::vector<uint32_t> { 1 });
+}
+
 TEST_CASE("ComponentStore.unwoundCallLeavesTheFailuresReason")
 {
     // The outer call fails as the host may not hold an own. Its lockdown unwinds the call a host function

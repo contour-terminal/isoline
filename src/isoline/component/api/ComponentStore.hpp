@@ -448,9 +448,11 @@ struct StoreState final: runtime::IHostOwnSink
     StoreState& operator=(StoreState const&) = delete;
     StoreState(StoreState&&) = delete;
     StoreState& operator=(StoreState&&) = delete;
-    /// Destroys every own the host still holds once, by its host type's destructor (no guest destructor
-    /// runs), and releases the table's charge. The alive-token expires first and the table is moved out
-    /// before its loop, so a destructor that calls back into the store meets a refusal (StoreDeleted).
+    /// Unwinds the threads still blocked in the store and releases the guests' records
+    /// (runtime::ComponentStore::unwindIfLockedDown()), then destroys every own the host still holds once, by
+    /// its host type's destructor (no guest destructor runs), and releases the table's charge. The
+    /// alive-token expires first and the table is moved out before its loop, so a host function unwound or a
+    /// destructor that calls back into the store meets a refusal (StoreDeleted).
     ~StoreState() override;
 
     /// The host holds @p owns again: a lowering failed to deliver them to a guest (hostOwns).

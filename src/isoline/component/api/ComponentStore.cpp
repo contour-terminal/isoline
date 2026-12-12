@@ -691,7 +691,12 @@ StoreState::~StoreState()
     // reaches refuses (StoreDeleted); the ComponentStore no longer names this state, so the store refuses
     // too.
     alive.reset();
-    // The owns the host still holds are destroyed once each, as a guest table's are: a host type's
+    // A call that returned may have left threads blocked, some in a host function's frames, which may name
+    // any record here: they unwind first, while all of it lives, and the guests' records go with them (D13),
+    // as at a lockdown. A store its lockdown released has nothing left to do here.
+    runtime.lockDown();
+    runtime.unwindIfLockedDown();
+    // The owns the host still holds are destroyed once each, as a guest table's were: a host type's
     // destructor runs, and no guest code (R12, D6). The table is moved out first, so nothing a destructor
     // does reaches the nodes the loop walks.
     auto const held = std::exchange(hostOwns, {});
