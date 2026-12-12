@@ -108,14 +108,20 @@ Bytes loadOf(OperandType type)
     return code({ localGet(2), memoryAccess(opcode, 0, 0) });
 }
 
-/// A module of one function (param @p first, @p second, i32) with @p body, a memory and a table.
-ModuleBuilder moduleOf(ValueType first, ValueType second, Bytes const& body)
+/// A module of one function (param @p first, @p second, @p third) with @p body, a memory and a table.
+ModuleBuilder moduleOf(ValueType first, ValueType second, ValueType third, Bytes const& body)
 {
     auto builder = ModuleBuilder {};
-    builder.type(FuncType { .params = { first, second, isoline::binary::I32 }, .results = {} });
+    builder.type(FuncType { .params = { first, second, third }, .results = {} });
     builder.function(0, {}, body);
     builder.memory(isoline::compiler::translation::testing::memoryOf(isoline::binary::AddressType::I32));
     return builder;
+}
+
+/// A module of one function (param @p first, @p second, i32) with @p body, a memory and a table.
+ModuleBuilder moduleOf(ValueType first, ValueType second, Bytes const& body)
+{
+    return moduleOf(first, second, isoline::binary::I32, body);
 }
 
 /// One example of selection: a module and how it is selected.
@@ -126,9 +132,10 @@ struct Example
     SelectionOptions options; ///< How.
 };
 
-/// Every SIMD operation x86-64 lowers (P5b Task 22: the float ones), of its parameters, its result dropped,
-/// at every SimdTierTable row (each tier's rows: SSE2's, SSE4.1's, AVX's) and in both modes (Deterministic's
-/// canonicalizeNanVector); and a select of two vectors.
+/// Every SIMD operation x86-64 lowers (P5b Task 22: the float ones; Task 23b: the integer ones an AVX-512 row
+/// lowers), of its parameters, its result dropped, at every SimdTierTable row that lowers it (each tier's
+/// rows: SSE2's, SSE4.1's, AVX's, AVX-512's) and in both modes (Deterministic's canonicalizeNanVector); and a
+/// select of two vectors.
 std::vector<Example> vectorExamples()
 {
     auto result = std::vector<Example> {};
@@ -138,7 +145,16 @@ std::vector<Example> vectorExamples()
          std::views::iota(first, static_cast<std::remove_cvref_t<decltype(first)>>(last + 1)))
     {
         auto const& range = RowsByOperation[index];
-        if (SelectionTable[range.end - 1].emitter.kind == isoline::compiler::x86_64::EmitterKind::Unlowered)
+        auto const rows = std::span { SelectionTable }.subspan(range.begin, range.end - range.begin);
+        // The row a tier selects: the first whose features it has (every vector row matches Any).
+        auto const lowersAt = [&](MachineCpuFeatures features) {
+            auto const row = std::ranges::find_if(rows, [&](SelectionRow const& candidate) {
+                return features.containsAll(candidate.requirement);
+            });
+            return row->emitter.kind != isoline::compiler::x86_64::EmitterKind::Unlowered;
+        };
+        if (std::ranges::none_of(isoline::compiler::x86_64::SimdTierTable,
+                                 [&](auto const& tier) { return lowersAt(tier.features); }))
             continue;
         auto const opcode = isoline::compiler::intermediate::generatedFromOf(static_cast<Operation>(index));
         REQUIRE(opcode.has_value());
@@ -150,7 +166,9 @@ std::vector<Example> vectorExamples()
         auto body = Bytes {};
         for (auto const position: std::views::iota(std::size_t { 0 }, params.size()))
             body = code({ body, localGet(static_cast<uint32_t>(position)) });
-        for (auto const& tier: isoline::compiler::x86_64::SimdTierTable)
+        for (auto const& tier:
+             isoline::compiler::x86_64::SimdTierTable
+                 | std::views::filter([&](auto const& tier) { return lowersAt(tier.features); }))
             for (auto const mode: { isoline::runtime::ExecutionMode::Deterministic,
                                     isoline::runtime::ExecutionMode::Production })
             {
@@ -158,7 +176,11 @@ std::vector<Example> vectorExamples()
                 options.translation.mode = mode;
                 result.push_back(Example {
                     .name = std::format("{} at {}", info.text, tier.name),
-                    .module = moduleOf(typeOf(0), typeOf(1), code({ body, opcodeBytes(*opcode), { 0x1A } })),
+                    .module = moduleOf(typeOf(0),
+                                       typeOf(1),
+                                       params.size() > 2 ? typeOf(2)
+                                                         : ValueType { .kind = isoline::binary::I32.kind },
+                                       code({ body, opcodeBytes(*opcode), { 0x1A } })),
                     .options = options });
             }
     }

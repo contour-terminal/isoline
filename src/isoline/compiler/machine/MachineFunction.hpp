@@ -233,7 +233,10 @@ struct PoolRange
 /// One machine instruction: an opcode of the target's selection table, and its operands in the pool.
 struct MachineInstruction
 {
-    uint16_t opcode = 0;   ///< The target's opcode; ITarget::constraints() describes its operands.
+    uint16_t opcode = 0; ///< The target's opcode; ITarget::constraints() describes its operands.
+    /// What this instance asks of its encoding beyond its operands, in the target's spelling: 0 for nothing
+    /// (x86-64: an EVEX write mask, {z} and a broadcast, P5b D24's per-instance options).
+    uint8_t options = 0;
     PoolRange operands {}; ///< Its operands, in the operand pool.
 };
 
@@ -495,6 +498,17 @@ class MachineFunction
     /// @param operands Its operands; each register one of the function's, of its class (Require).
     /// @return Its index.
     uint32_t append(BlockId block, uint16_t opcode, std::span<MachineOperand const> operands);
+
+    /// Appends an instruction to @p block that asks @p options of its encoding (MachineInstruction::options).
+    /// @param block The block.
+    /// @param opcode The target's opcode.
+    /// @param operands Its operands; each register one of the function's, of its class (Require).
+    /// @param options The target's encoding options of the instance; 0 for none.
+    /// @return Its index.
+    uint32_t append(BlockId block,
+                    uint16_t opcode,
+                    std::span<MachineOperand const> operands,
+                    uint8_t options);
 
     /// Grows the pools append() fills, and @p block's instruction list, ahead of their appends, polled
     /// (intermediate::growAhead()): so that a selection of millions of instructions never copies them, or

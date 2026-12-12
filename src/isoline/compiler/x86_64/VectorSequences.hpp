@@ -14,6 +14,13 @@
 // row selects its VEX form). Every temporary and the result are defined once, by the first step that names
 // them, before any step reads them; the operands are only read. So a sequence is SSA, and the copies Legacy
 // adds are the register allocator's to coalesce.
+//
+// An AVX-512 row's sequence (P5b D23) is emitted in a third encoding, Evex, and may name what only it has: a
+// form of a VEX or EVEX row as it is (vrangeps, vpternlogd, vcmpps into k1), a step's write mask (k1, which
+// the sequence defines before it reads it, and which no row boundary sees live: D26), and a constant
+// broadcast from the function's pool to every lane (`{1to4}`, `{1to2}`), which takes no register. A form
+// whose first operand is read and written (vpternlogd, vfixupimmps) is written as a legacy two-address one
+// is: its destination, then the source its destination starts as, then the form's other operands.
 
 #include <algorithm>
 #include <array>
@@ -37,6 +44,7 @@ enum class SequenceSlot : uint8_t
     Result,    ///< The operation's result.
     Operand0,  ///< Its first operand, the lowest on the stack.
     Operand1,  ///< Its second.
+    Operand2,  ///< Its third (v128.bitselect's mask).
     Vector0,   ///< A temporary vector (a Float register of a V128's width).
     Vector1,   ///< @copydoc Vector0
     Vector2,   ///< @copydoc Vector0
@@ -58,17 +66,20 @@ enum class SequenceSlot : uint8_t
     Vector18,  ///< @copydoc Vector0
     Vector19,  ///< @copydoc Vector0
     Immediate, ///< The step operand's value, as an immediate.
+    Mask1,     ///< The opmask register k1: row scratch, an Immediate operand (D26).
+    Constant,  ///< The step operand's value in the function's constant pool, broadcast to every lane.
 };
 
 /// How many register slots a sequence has: every SequenceSlot before Immediate.
 inline constexpr auto SequenceRegisterSlots = static_cast<std::size_t>(SequenceSlot::Immediate);
-static_assert(SequenceRegisterSlots <= 32, "isWellFormed() keeps a bit per register slot in a uint32_t");
+static_assert(std::to_underlying(SequenceSlot::Constant) < 32,
+              "isWellFormed() keeps a bit per register slot and k1 in a uint32_t");
 
 /// One operand of a sequence step.
 struct SequenceOperand
 {
     SequenceSlot slot = SequenceSlot::Immediate; ///< What it names.
-    int64_t value = 0;                           ///< An Immediate's value.
+    int64_t value = 0;                           ///< An Immediate's or a Constant's value.
 
     /// Whether both name alike.
     [[nodiscard]] constexpr bool operator==(SequenceOperand const&) const noexcept = default;
@@ -86,8 +97,9 @@ enum class SequenceStepKind : uint8_t
     Splat64,
 };
 
-/// The most operands a sequence step has: a destination, two sources and an immediate.
-inline constexpr auto MaximumSequenceOperands = std::size_t { 4 };
+/// The most operands a sequence step has: a destination, the source a two-address form's destination starts
+/// as, two sources and an immediate (vpternlogd's).
+inline constexpr auto MaximumSequenceOperands = std::size_t { 5 };
 
 /// One step of a sequence.
 struct SequenceStep
@@ -97,6 +109,7 @@ struct SequenceStep
     std::array<SequenceOperand, MaximumSequenceOperands> operands {}; ///< The first count used.
     uint8_t count = 0;                                                ///< How many operands.
     uint64_t constant = 0;                                            ///< A splat's value.
+    Opmask mask = Opmask::K0; ///< Its instance's write mask (an Evex sequence's); k0 for none.
 };
 
 /// The most steps a sequence has.
@@ -107,6 +120,10 @@ enum class VectorEncoding : uint8_t
 {
     Legacy, ///< Legacy SSE: a two-address form after a copy of its first source.
     Vex,    ///< VEX, three-address (D10: every XMM row's form under AVX).
+    /// AVX-512 (D23): a legacy form's VEX form, a VEX or EVEX row's form as it is, a two-address one after a
+    /// copy; with write masks and broadcast constants. The encoder takes VEX for an instance that asks
+    /// nothing of EVEX and names no register past xmm15 (D24).
+    Evex,
 };
 
 /// The spelling of VectorSequences.def's steps.
@@ -117,6 +134,8 @@ namespace sequences
     inline constexpr auto Res = SequenceOperand { .slot = SequenceSlot::Result };   ///< The result.
     inline constexpr auto Op0 = SequenceOperand { .slot = SequenceSlot::Operand0 }; ///< The first operand.
     inline constexpr auto Op1 = SequenceOperand { .slot = SequenceSlot::Operand1 }; ///< The second operand.
+    inline constexpr auto Op2 = SequenceOperand { .slot = SequenceSlot::Operand2 }; ///< The third operand.
+    inline constexpr auto K1 = SequenceOperand { .slot = SequenceSlot::Mask1 };     ///< The opmask k1.
     inline constexpr auto V0 = SequenceOperand { .slot = SequenceSlot::Vector0 };   ///< A temporary vector.
     inline constexpr auto V1 = SequenceOperand { .slot = SequenceSlot::Vector1 };   ///< @copydoc V0
     inline constexpr auto V2 = SequenceOperand { .slot = SequenceSlot::Vector2 };   ///< @copydoc V0
@@ -142,6 +161,20 @@ namespace sequences
     constexpr SequenceOperand imm(int64_t value) noexcept
     {
         return SequenceOperand { .slot = SequenceSlot::Immediate, .value = value };
+    }
+
+    /// The constant @p value in the function's pool, broadcast to every lane of its row's element (an Evex
+    /// sequence's `{1to4}` or `{1to2}` memory operand).
+    constexpr SequenceOperand broadcast(uint64_t value) noexcept
+    {
+        return SequenceOperand { .slot = SequenceSlot::Constant, .value = static_cast<int64_t>(value) };
+    }
+
+    /// @p instruction with k1 as its write mask, merging: the lanes k1 leaves clear keep its destination's.
+    constexpr SequenceStep masked(SequenceStep instruction) noexcept
+    {
+        instruction.mask = Opmask::K1;
+        return instruction;
     }
 
     /// An instruction step: @p form of @p operands, three-address, its destination first.
@@ -276,15 +309,18 @@ struct VectorEncodingRow
 };
 
 /// Every VectorEncoding, in its order: the last whose requirement the target has is its encoding (D10: VEX
-/// wherever AVX is).
+/// wherever AVX is; D23: Evex wherever AVX-512 F and VL are, whose moves and legacy forms are VEX's).
 inline constexpr auto VectorEncodingTable = std::to_array<VectorEncodingRow>({
     { .encoding = VectorEncoding::Legacy, .requirement = machine::CpuFeatures {} },
     { .encoding = VectorEncoding::Vex,
       .requirement = machine::CpuFeatures {}.with(machine::CpuFeature::Avx) },
+    { .encoding = VectorEncoding::Evex,
+      .requirement =
+          machine::CpuFeatures {}.with(machine::CpuFeature::Avx512F).with(machine::CpuFeature::Avx512Vl) },
 });
 
 /// The last VectorEncoding enumerator.
-inline constexpr auto LastVectorEncoding = VectorEncoding::Vex;
+inline constexpr auto LastVectorEncoding = VectorEncoding::Evex;
 
 static_assert(
     [] {
@@ -303,6 +339,26 @@ static_assert(
         if (features.containsAll(row.requirement))
             encoding = row.encoding;
     return encoding;
+}
+
+/// Whether @p form is a VEX or EVEX row's: what only an Evex sequence names as it is.
+[[nodiscard]] constexpr bool isVexOrEvexForm(Mnemonic form) noexcept
+{
+    auto const kind = prefixRow(encodingRow(form).prefix).kind;
+    return kind == PrefixKind::Vex || kind == PrefixKind::Evex;
+}
+
+/// The form a step of @p form is emitted as in @p encoding: itself in Legacy, and a VEX or EVEX row's form in
+/// Evex; otherwise its VEX form (VexFormTable). None where it has none.
+[[nodiscard]] constexpr std::optional<Mnemonic> encodedFormOf(Mnemonic form, VectorEncoding encoding) noexcept
+{
+    switch (encoding)
+    {
+        case VectorEncoding::Legacy: return form;
+        case VectorEncoding::Vex: return vexFormOf(form);
+        case VectorEncoding::Evex: return isVexOrEvexForm(form) ? std::optional { form } : vexFormOf(form);
+    }
+    return std::nullopt;
 }
 
 /// The explicit operands of @p row: those encode() takes, in its form's order.
@@ -331,73 +387,205 @@ static_assert(
     }
 }
 
+/// Whether @p row names what only the Evex encoding emits: a VEX or EVEX row's form as it is, a write mask,
+/// or a broadcast constant (an AVX-512 row's sequence, D23).
+[[nodiscard]] constexpr bool needsEvexEncoding(VectorSequenceRow const& row) noexcept
+{
+    return std::ranges::any_of(std::span { row.steps.data(), row.count }, [](SequenceStep const& step) {
+        return step.kind == SequenceStepKind::Instruction
+               && (isVexOrEvexForm(step.form) || step.mask != Opmask::K0
+                   || std::ranges::contains(std::span { step.operands.data(), step.count },
+                                            SequenceSlot::Constant,
+                                            &SequenceOperand::slot));
+    });
+}
+
+/// What a sequence's steps have defined so far, as isWellFormed() checks them in order: a bit per register
+/// slot and one for k1, the operands defined from the start.
+class SequenceDefinitions
+{
+  public:
+    /// Whether @p slot holds a value yet.
+    [[nodiscard]] constexpr bool definedAt(SequenceSlot slot) const noexcept
+    {
+        return (_defined & bitOf(slot)) != 0;
+    }
+
+    /// Defines @p destination: a register slot, no operand, not defined before.
+    /// @return Whether it may be.
+    [[nodiscard]] constexpr bool define(SequenceOperand const& destination) noexcept
+    {
+        if (!isRegister(destination.slot) || isOperand(destination.slot) || definedAt(destination.slot))
+            return false;
+        _defined |= bitOf(destination.slot);
+        return true;
+    }
+
+    /// Writes k1 by @p destination: k1, not written before.
+    /// @return Whether it may be.
+    [[nodiscard]] constexpr bool defineMask(SequenceOperand const& destination) noexcept
+    {
+        if (destination.slot != SequenceSlot::Mask1 || definedAt(SequenceSlot::Mask1))
+            return false;
+        _defined |= bitOf(SequenceSlot::Mask1);
+        return true;
+    }
+
+    /// Whether @p operand is a source @p slot of @p encoded takes: a defined register, k1 once written, an
+    /// immediate, a broadcast of a memory operand that broadcasts.
+    [[nodiscard]] constexpr bool takes(OperandSlot const& slot,
+                                       SequenceOperand const& operand,
+                                       EncodingRow const& encoded) const noexcept
+    {
+        if (slot.role != machine::OperandRole::Use)
+            return false;
+        switch (operand.slot)
+        {
+            case SequenceSlot::Immediate: return isImmediateKind(slot.kind);
+            case SequenceSlot::Mask1:
+                return slot.kind == OperandKind::Opmask && definedAt(SequenceSlot::Mask1);
+            case SequenceSlot::Constant:
+                return isMemoryKind(slot.kind) && encoded.evex.broadcast != EvexBroadcast::None;
+            default: return slot.kind == OperandKind::Vector && definedAt(operand.slot);
+        }
+    }
+
+    /// Whether @p slot is a register's: every slot before Immediate.
+    [[nodiscard]] static constexpr bool isRegister(SequenceSlot slot) noexcept
+    {
+        return std::to_underlying(slot) < SequenceRegisterSlots;
+    }
+
+  private:
+    [[nodiscard]] static constexpr uint32_t bitOf(SequenceSlot slot) noexcept
+    {
+        return uint32_t { 1 } << std::to_underlying(slot);
+    }
+
+    [[nodiscard]] static constexpr bool isOperand(SequenceSlot slot) noexcept
+    {
+        return slot == SequenceSlot::Operand0 || slot == SequenceSlot::Operand1
+               || slot == SequenceSlot::Operand2;
+    }
+
+    uint32_t _defined =
+        bitOf(SequenceSlot::Operand0) | bitOf(SequenceSlot::Operand1) | bitOf(SequenceSlot::Operand2);
+};
+
+/// Whether the splat @p step is well formed after @p definitions, which it extends: its one operand a
+/// temporary no step defined before, and no write mask.
+[[nodiscard]] constexpr bool isWellFormedSplat(SequenceStep const& step,
+                                               SequenceDefinitions& definitions) noexcept
+{
+    return step.count == 1 && step.operands[0].slot != SequenceSlot::Result && step.mask == Opmask::K0
+           && definitions.define(step.operands[0]);
+}
+
+/// Whether the shape of @p step fits its VEX or EVEX row @p encoded, two-address by @p shift (1) or not (0):
+/// every explicit operand, its count, its write mask, the source a two-address destination starts as.
+[[nodiscard]] constexpr bool fitsVexOrEvexRow(SequenceStep const& step,
+                                              EncodingRow const& encoded,
+                                              std::size_t shift,
+                                              SequenceDefinitions const& definitions) noexcept
+{
+    auto const operands = explicitOperandsOf(encoded);
+    if (operands == 0 || operands != encoded.slots.size() || step.count != operands + shift)
+        return false;
+    if (step.mask != Opmask::K0
+        && (shift == 0 || encoded.evex.masking == EvexMasking::None
+            || !definitions.definedAt(SequenceSlot::Mask1)))
+        return false;
+    if (shift == 1
+        && (!SequenceDefinitions::isRegister(step.operands[1].slot)
+            || !definitions.definedAt(step.operands[1].slot)))
+        return false;
+    return std::ranges::all_of(
+        std::views::iota(1 + shift, std::size_t { step.count }), [&](std::size_t position) {
+            return definitions.takes(encoded.slots[position - shift], step.operands[position], encoded);
+        });
+}
+
+/// Whether the step @p step of a VEX or EVEX row's form (an Evex sequence's) is well formed after
+/// @p definitions, which it extends: fitsVexOrEvexRow(), its destination written (a UseDef where it is
+/// two-address), k1 or a new XMM register.
+[[nodiscard]] constexpr bool isWellFormedVexOrEvexStep(SequenceStep const& step,
+                                                       SequenceDefinitions& definitions) noexcept
+{
+    auto const& encoded = encodingRow(step.form);
+    auto const shift = isTwoAddress(encoded) ? std::size_t { 1 } : std::size_t { 0 };
+    if (!fitsVexOrEvexRow(step, encoded, shift, definitions))
+        return false;
+    auto const& written = encoded.slots.front();
+    if (written.role != (shift == 1 ? machine::OperandRole::UseDef : machine::OperandRole::Def))
+        return false;
+    if (written.kind == OperandKind::Opmask)
+        return definitions.defineMask(step.operands[0]);
+    return written.kind == OperandKind::Vector && definitions.define(step.operands[0]);
+}
+
+/// Whether the step @p step of a legacy form is well formed after @p definitions, which it extends: a form
+/// with a VEX form (VexFormTable) of as many operands as the step, the legacy one fewer where it is
+/// two-address, no implicit one, no write mask; each source a register or an immediate where the VEX form
+/// takes one; its destination a new register the VEX form writes (a Def).
+[[nodiscard]] constexpr bool isWellFormedLegacyStep(SequenceStep const& step,
+                                                    SequenceDefinitions& definitions) noexcept
+{
+    auto const vex = vexFormOf(step.form);
+    if (!vex || step.mask != Opmask::K0)
+        return false;
+    auto const& legacy = encodingRow(step.form);
+    auto const& encoded = encodingRow(*vex);
+    auto const operands = explicitOperandsOf(encoded);
+    if (step.count != operands || operands != encoded.slots.size()
+        || explicitOperandsOf(legacy) != legacy.slots.size()
+        || legacy.slots.size() + (isTwoAddress(legacy) ? 1U : 0U) != operands
+        || encoded.slots.front().role != machine::OperandRole::Def)
+        return false;
+    auto const takesOperand = [&](std::size_t position) {
+        auto const& operand = step.operands[position];
+        auto const& slot = encoded.slots[position];
+        if (isImmediateKind(slot.kind) != (operand.slot == SequenceSlot::Immediate))
+            return false;
+        return operand.slot == SequenceSlot::Immediate
+               || (SequenceDefinitions::isRegister(operand.slot)
+                   && definitions.takes(slot, operand, encoded));
+    };
+    return std::ranges::all_of(std::views::iota(std::size_t { 1 }, operands), takesOperand)
+           && definitions.define(step.operands[0]);
+}
+
+/// Whether @p step is well formed after @p definitions, which it extends: by its kind and form.
+[[nodiscard]] constexpr bool isWellFormedStep(SequenceStep const& step,
+                                              SequenceDefinitions& definitions) noexcept
+{
+    if (step.count == 0 || step.count > MaximumSequenceOperands)
+        return false;
+    if (step.kind != SequenceStepKind::Instruction)
+        return isWellFormedSplat(step, definitions);
+    if (isVexOrEvexForm(step.form))
+        return isWellFormedVexOrEvexStep(step, definitions);
+    return isWellFormedLegacyStep(step, definitions);
+}
+
 /// Whether @p row is well formed: at most MaximumSequenceSteps steps; each instruction step a form whose
 /// explicit operands are XMM registers and immediates, no implicit one, of as many operands as its VEX form
 /// (VexFormTable) and its legacy form one fewer where that is two-address, each a register slot or an
 /// immediate where the VEX form takes one; its destination a temporary or the result no step defined before,
 /// the VEX form's operand written (a Def), its sources defined; each splat's one operand a temporary no step
-/// defined before; and the result defined.
+/// defined before; and the result defined. A step of a VEX or EVEX row's form (an Evex sequence's) takes its
+/// own row's operands, a two-address one after the source its destination starts as: an XMM register, k1
+/// where the row names an opmask register (written before it is read), a broadcast constant where its memory
+/// operand broadcasts, an immediate; and k1 as its write mask only where it is two-address and its row masks.
 /// @param row The row.
 /// @return Whether it is.
 [[nodiscard]] constexpr bool isWellFormed(VectorSequenceRow const& row) noexcept
 {
     if (row.count == 0 || row.count > MaximumSequenceSteps)
         return false;
-    // Which register slots hold a value yet, a bit per slot: the operands from the start.
-    auto const bitOf = [](SequenceSlot slot) {
-        return uint32_t { 1 } << std::to_underlying(slot);
-    };
-    auto defined = bitOf(SequenceSlot::Operand0) | bitOf(SequenceSlot::Operand1);
-    auto const definedAt = [&](SequenceSlot slot) {
-        return (defined & bitOf(slot)) != 0;
-    };
-    auto const isOperand = [](SequenceSlot slot) {
-        return slot == SequenceSlot::Operand0 || slot == SequenceSlot::Operand1;
-    };
-    auto const define = [&](SequenceOperand const& destination) {
-        if (destination.slot == SequenceSlot::Immediate || isOperand(destination.slot)
-            || definedAt(destination.slot))
-            return false;
-        defined |= bitOf(destination.slot);
-        return true;
-    };
-    for (auto const& step: std::span { row.steps.data(), row.count })
-    {
-        if (step.count == 0 || step.count > MaximumSequenceOperands)
-            return false;
-        if (step.kind != SequenceStepKind::Instruction)
-        {
-            if (step.count != 1 || step.operands[0].slot == SequenceSlot::Result || !define(step.operands[0]))
-                return false;
-            continue;
-        }
-        auto const vex = vexFormOf(step.form);
-        if (!vex)
-            return false;
-        auto const& legacy = encodingRow(step.form);
-        auto const& encoded = encodingRow(*vex);
-        auto const operands = explicitOperandsOf(encoded);
-        if (step.count != operands || operands != encoded.slots.size()
-            || explicitOperandsOf(legacy) != legacy.slots.size()
-            || legacy.slots.size() + (isTwoAddress(legacy) ? 1U : 0U) != operands
-            || encoded.slots.front().role != machine::OperandRole::Def)
-            return false;
-        for (auto const position: std::views::iota(std::size_t { 1 }, operands))
-        {
-            auto const& operand = step.operands[position];
-            auto const& slot = encoded.slots[position];
-            if (isImmediateKind(slot.kind) != (operand.slot == SequenceSlot::Immediate))
-                return false;
-            if (operand.slot == SequenceSlot::Immediate)
-                continue;
-            if (slot.kind != OperandKind::Vector || slot.role != machine::OperandRole::Use
-                || !definedAt(operand.slot))
-                return false;
-        }
-        if (!define(step.operands[0]))
-            return false;
-    }
-    return definedAt(SequenceSlot::Result);
+    auto definitions = SequenceDefinitions {};
+    return std::ranges::all_of(std::span { row.steps.data(), row.count },
+                               [&](SequenceStep const& step) { return isWellFormedStep(step, definitions); })
+           && definitions.definedAt(SequenceSlot::Result);
 }
 
 static_assert(

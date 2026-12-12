@@ -1167,6 +1167,9 @@ ISOLINE_ENCODING(VptestnmdKRR,  RegisterVexModRm,  EvexF30F38,  W0,  (0x27),  Re
 ISOLINE_ENCODING(VptestnmdKRM,  RegisterVexModRm,  EvexF30F38,  W0,  (0x27),  Register,  None,  (def(K), use(X), use(M128)),  "vptestnmd {0}, {1}, {2}",  Evex(W0, Full, Bits32, Merge))
 ISOLINE_ENCODING(VptestnmqKRR,  RegisterVexModRm,  EvexF30F38,  W1,  (0x27),  Register,  None,  (def(K), use(X), use(X)),     "vptestnmq {0}, {1}, {2}",  Evex(W1, NoMemory, NoBroadcast, Merge))
 ISOLINE_ENCODING(VptestnmqKRM,  RegisterVexModRm,  EvexF30F38,  W1,  (0x27),  Register,  None,  (def(K), use(X), use(M128)),  "vptestnmq {0}, {1}, {2}",  Evex(W1, Full, Bits64, Merge))
+// A float comparison into an opmask register (vcmpps's EVEX form, which writes k, never an XMM register).
+ISOLINE_ENCODING(VcmppsKRRI,    RegisterVexModRmImmediate,  Evex0F,  W0,  (0xc2),  Register,  Bits8,  (def(K), use(X), use(X), use(VexPredicate)),     "vcmp{3}ps {0}, {1}, {2}",  Evex(W0, NoMemory, NoBroadcast, Merge))
+ISOLINE_ENCODING(VcmppsKRMI,    RegisterVexModRmImmediate,  Evex0F,  W0,  (0xc2),  Register,  Bits8,  (def(K), use(X), use(M128), use(VexPredicate)),  "vcmp{3}ps {0}, {1}, {2}",  Evex(W0, Full, Bits32, Merge))
 // The two-source byte permute (VBMI), the byte and word popcounts (BITALG).
 ISOLINE_ENCODING(Vpermi2bRRR,  RegisterVexModRm,  Evex660F38,  W0,  (0x75),  Register,  None,  (useDef(X), use(X), use(X)),     "vpermi2b {0}, {1}, {2}",  Evex(W0, NoMemory, NoBroadcast, MergeOrZero))
 ISOLINE_ENCODING(Vpermi2bRRM,  RegisterVexModRm,  Evex660F38,  W0,  (0x75),  Register,  None,  (useDef(X), use(X), use(M128)),  "vpermi2b {0}, {1}, {2}",  Evex(W0, FullMemory, NoBroadcast, MergeOrZero))
