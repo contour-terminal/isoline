@@ -312,6 +312,7 @@ compiler/intermediate/Function.cpp | Builder::append | 1 | allocates (std::bad_a
 compiler/intermediate/Verifier.cpp | Verification::singleResultType | 1 | a throwing interface
 compiler/intermediate/Verifier.cpp | Verification::checkCountdown | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Verifier.cpp | Verification::baseMemoriesOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/CallingConvention.cpp | assignResults | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/CodeBuffer.cpp | CodeBuffer::recordFrame | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/CodeBuffer.cpp | CodeBuffer::recordUnwind | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/CodeBuffer.cpp | CodeBuffer::closeFrame | 2 | allocates (std::bad_alloc reaches the P17 boundary)
