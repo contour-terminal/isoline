@@ -206,7 +206,7 @@ TEST_CASE("Completions.postIsIdempotentUntilDrained")
     CHECK(queue.outstanding() == 1);
 
     // Released, its handle is stale: a post through it does nothing.
-    queue.release(handle);
+    handle.release();
     CHECK(queue.outstanding() == 0);
     handle.post();
     CHECK(queue.drain(*fixture.store) == 0);
@@ -256,7 +256,7 @@ TEST_CASE("Completions.workPostingItselfRunsInTheNextDrain")
     CHECK(queue.drain(*fixture.store) == 1);
     CHECK(queue.drain(*fixture.store) == 1);
     CHECK(work->calls == 2);
-    queue.release(*work->handle);
+    work->handle->release();
     work->handle.reset();
 }
 
@@ -270,7 +270,7 @@ TEST_CASE("Completions.releasingAPostedRecordUnlinksIt")
     auto const droppedHandle = openRecord(queue, dropped);
     droppedHandle.post();
     keptHandle.post();
-    queue.release(droppedHandle);
+    droppedHandle.release();
     CHECK(queue.drain(*fixture.store) == 1);
     CHECK(kept->calls == 1);
     CHECK(dropped->calls == 0);
@@ -307,7 +307,7 @@ TEST_CASE("Completions.recordsAreChargedToLiveBytes")
     CHECK(queue->outstanding() == 2);
 
     // A released slot is reused, charged again.
-    queue->release(first);
+    first.release();
     CHECK(budget->live() == HostCallBytes);
     [[maybe_unused]] auto const third = openRecord(*queue, std::make_shared<CountingWork>());
     CHECK(budget->live() == HostCallBytes * 2);
@@ -318,7 +318,7 @@ TEST_CASE("Completions.staleHandleMissesTheReusedSlot")
     auto fixture = StoreFixture {};
     auto& queue = fixture.store->completions();
     auto const first = openRecord(queue, std::make_shared<CountingWork>());
-    queue.release(first);
+    first.release();
     auto const work = std::make_shared<CountingWork>();
     auto const second = openRecord(queue, work);
     first.post(); // stale: the slot is second's now
@@ -339,10 +339,10 @@ TEST_CASE("Completions.drainStopsAtTheTailItBeganWith")
     class SwappingWork final: public ICompletionWork
     {
       public:
-        void complete(ComponentStore& store) noexcept override
+        void complete(ComponentStore& /*store*/) noexcept override
         {
             ++calls;
-            store.completions().release(*releasing);
+            releasing->release();
             posting->post();
         }
 
@@ -450,7 +450,7 @@ TEST_CASE("Completions.workEndingAfterCloseMayReleaseASibling")
     class ReleasingWork final: public ICompletionWork
     {
       public:
-        explicit ReleasingWork(std::shared_ptr<CompletionQueue> queue): _queue { std::move(queue) } {}
+        ReleasingWork() = default;
         ReleasingWork(ReleasingWork const&) = delete;
         ReleasingWork& operator=(ReleasingWork const&) = delete;
         ReleasingWork(ReleasingWork&&) = delete;
@@ -458,19 +458,16 @@ TEST_CASE("Completions.workEndingAfterCloseMayReleaseASibling")
         ~ReleasingWork() override
         {
             if (sibling)
-                _queue->release(*sibling);
+                sibling->release();
         }
         void complete(ComponentStore& /*store*/) noexcept override {}
 
         std::optional<CompletionHandle> sibling {}; ///< The record it releases at its end.
-
-      private:
-        std::shared_ptr<CompletionQueue> _queue;
     };
 
     auto const budget = fixture.store->liveBytes();
     auto const before = budget->live();
-    auto work = std::make_shared<ReleasingWork>(queue.shared_from_this());
+    auto work = std::make_shared<ReleasingWork>();
     std::ignore = openRecord(queue, work);
     work->sibling = openRecord(queue, std::make_shared<CountingWork>());
     work.reset();
@@ -560,8 +557,8 @@ TEST_CASE("Completions.releasingFromTheMiddleKeepsPostOrder")
     auto const d = openRecord(queue, std::make_shared<OrderedWork>(4, order));
     for (auto const* handle: { &a, &b, &c, &d })
         handle->post();
-    queue.release(c);
-    queue.release(a);
+    c.release();
+    a.release();
     CHECK(queue.drain(*fixture.store) == 2);
     CHECK(*order == std::vector<uint32_t> { 2, 4 });
 
@@ -582,10 +579,10 @@ TEST_CASE("Completions.releasingTheDrainsLastMovesItsStopBack")
     class ReleasingWork final: public ICompletionWork
     {
       public:
-        void complete(ComponentStore& store) noexcept override
+        void complete(ComponentStore& /*store*/) noexcept override
         {
             ++calls;
-            store.completions().release(*releasing);
+            releasing->release();
         }
 
         std::optional<CompletionHandle> releasing {};
@@ -608,17 +605,63 @@ TEST_CASE("Completions.releasingTheDrainsLastMovesItsStopBack")
     CHECK(queue.drain(*fixture.store) == 0);
 }
 
-TEST_CASE("Completions.releasingAForeignHandleIsAContractViolation", "[.contract]")
+TEST_CASE("Completions.releasingTwiceIsAContractViolation", "[.contract]")
 {
-    // A handle belongs to the queue that opened it: releasing it through another is checked. Hidden: CTest
-    // runs it alone and expects the report (isoline_component_contract_completions_foreign_release).
+    // A record is released once: a second release through the same handle meets the next generation, and is
+    // checked. Hidden: CTest runs it alone and expects the report
+    // (isoline_component_contract_completions_stale_release).
     ReportedContractChecks const checks;
     auto fixture = StoreFixture {};
-    auto const other = CompletionQueue::create(std::make_shared<LiveBytesBudget>(HostCallBytes));
-    auto const foreign = openRecord(*other, std::make_shared<CountingWork>());
-    fixture.store->completions().release(foreign);
+    auto const handle = openRecord(fixture.store->completions(), std::make_shared<CountingWork>());
+    handle.release();
+    handle.release();
     std::puts("contract-test: the check let the call through");
-    FAIL("a foreign handle was released without a contract violation");
+    FAIL("a stale handle was released without a contract violation");
+}
+
+TEST_CASE("Completions.attachingAWaitNotQueuedIsAContractViolation", "[.contract]")
+{
+    // Only a Queued wait may attach: one already woken would never be woken again. Hidden: CTest runs it
+    // alone and expects the report (isoline_component_contract_completions_attach_not_queued).
+    ReportedContractChecks const checks;
+    auto fixture = StoreFixture {};
+    auto waiter = CountingWaiter {};
+    auto record = WaitRecord { .waiter = &waiter };
+    record.state.store(WaitState::Notified, std::memory_order_relaxed);
+    std::ignore = fixture.store->completions().attach(record);
+    std::puts("contract-test: the check let the call through");
+    FAIL("a wait not Queued was attached without a contract violation");
+}
+
+TEST_CASE("Completions.attachingToAClosedQueueIsAContractViolation", "[.contract]")
+{
+    // A closed queue takes no posts, so a wait attached to it would never be woken: checked. Hidden: CTest
+    // runs it alone and expects the report (isoline_component_contract_completions_attach_closed).
+    ReportedContractChecks const checks;
+    auto const queue = CompletionQueue::create(std::make_shared<LiveBytesBudget>(HostCallBytes));
+    queue->close();
+    auto waiter = CountingWaiter {};
+    auto record = WaitRecord { .waiter = &waiter };
+    std::ignore = queue->attach(record);
+    std::puts("contract-test: the check let the call through");
+    FAIL("a wait was attached to a closed queue without a contract violation");
+}
+
+TEST_CASE("Completions.closingWhileAttachedIsAContractViolation", "[.contract]")
+{
+    // A wait attached when its queue closes would outlive it unnoticed: checked. Hidden: CTest runs it alone
+    // and expects the report (isoline_component_contract_completions_close_attached).
+    ReportedContractChecks const checks;
+    auto const queue = CompletionQueue::create(std::make_shared<LiveBytesBudget>(HostCallBytes));
+    auto waiter = CountingWaiter {};
+    auto record = WaitRecord { .waiter = &waiter };
+    auto const closeAttached = [&] {
+        auto const attached = queue->attach(record);
+        queue->close();
+    };
+    closeAttached();
+    std::puts("contract-test: the check let the call through");
+    FAIL("a queue was closed with a wait attached without a contract violation");
 }
 
 TEST_CASE("Completions.attachingTwiceIsAContractViolation", "[.contract]")
@@ -744,10 +787,10 @@ TEST_CASE("Completions.postRacesReleaseAndReopen", "[threading]")
             auto const seenAt = postedRound.load(std::memory_order_acquire);
             if (!waitUntil([&] { return postedRound.load(std::memory_order_acquire) > seenAt + 1; }))
                 ++missed;
-            queue.release(handle);
+            handle.release();
             auto const next = openRecord(queue, reopened);
             std::ignore = queue.drain(*fixture.store);
-            queue.release(next);
+            next.release();
         }
         stop.store(1, std::memory_order_release);
     }
@@ -759,9 +802,15 @@ TEST_CASE("Completions.postRacesReleaseAndReopen", "[threading]")
 
 TEST_CASE("Completions.postRacesAttachAndDetach", "[threading]")
 {
-    // The store's wait loop against a poster that keeps posting: attach, park, detach, drain. Each park is
-    // ended by a post (or by one pending when it attached), never by its deadline, and no post touches a
-    // wait's record once its scope ended (the record ends with the round, which ASan watches).
+    // The store's wait loop against a poster: attach, park, detach, drain, in three kinds of round.
+    // - Saturated: the poster keeps posting, so a post is often pending when the wait attaches.
+    // - Gated: the poster idles until the FIFO is drained, then posts once, only after the wait attached: the
+    //   post takes the wake path and unparks it, every gated round.
+    // - Zero deadline: the park gives up at once, so the scope ends with a saturating post racing it: the
+    //   exit the scope exists for.
+    // Each park with a deadline ends by a post (or one pending when it attached), never by its deadline; no
+    // post leaves a record Waking past its scope, nor touches it after (the record ends with the round, which
+    // ASan watches).
     auto fixture = StoreFixture {};
     auto& queue = fixture.store->completions();
     auto const work = std::make_shared<CountingWork>();
@@ -769,37 +818,87 @@ TEST_CASE("Completions.postRacesAttachAndDetach", "[threading]")
     auto waiter = CountingWaiter {};
     auto const interrupter = Interrupter {};
 
-    auto stop = std::atomic<uint32_t> { 0 };
+    /// What the poster does now.
+    enum class Posting : uint8_t
+    {
+        Saturated, ///< Posts as fast as it can.
+        Gated,     ///< Posts once each time the store's thread lets it (go).
+        Stopped,   ///< Returns.
+    };
+    auto posting = std::atomic<Posting> { Posting::Saturated };
+    auto go = std::atomic<uint32_t> { 0 };
+    auto idle = std::atomic<uint32_t> { 0 };
     auto unwoken = 0U;
+    auto leftWaking = 0U;
     auto drained = std::size_t { 0 };
     auto rounds = 0U;
+    auto zeroDeadlineRounds = 0U;
+    auto gatedRounds = 0U;
     {
-        auto poster = std::jthread { [&stop, handle] {
+        auto poster = std::jthread { [&posting, &go, &idle, handle] {
             auto const deadline = std::chrono::steady_clock::now() + WakeDeadline;
-            while (stop.load(std::memory_order_acquire) == 0 && std::chrono::steady_clock::now() < deadline)
-                handle.post();
+            while (std::chrono::steady_clock::now() < deadline)
+            {
+                auto const now = posting.load(std::memory_order_acquire);
+                if (now == Posting::Stopped)
+                    return;
+                if (now == Posting::Saturated || go.exchange(0, std::memory_order_acq_rel) != 0)
+                    handle.post();
+                else
+                {
+                    // Seen gated and not let go: its earlier posts are done, and it posts no more until go.
+                    idle.fetch_add(1, std::memory_order_release);
+                    std::this_thread::yield();
+                }
+            }
         } };
         auto const clock = StressClock {};
-        for ([[maybe_unused]] auto const round: std::views::iota(0U, 5'000U))
+        for (auto const round: std::views::iota(0U, 5'000U))
         {
             if (clock.isSpent())
                 break;
             ++rounds;
+            auto const kind = round % 3;
+            auto const isGated = kind == 1;
+            auto const isZeroDeadline = kind == 2;
+            posting.store(isGated ? Posting::Gated : Posting::Saturated, std::memory_order_release);
+            auto const timeout =
+                isZeroDeadline ? std::chrono::nanoseconds::zero() : std::chrono::nanoseconds { WakeDeadline };
+            if (isGated)
+            {
+                ++gatedRounds;
+                auto const seen = idle.load(std::memory_order_acquire);
+                REQUIRE(waitUntil([&idle, seen] { return idle.load(std::memory_order_acquire) != seen; }));
+                drained += queue.drain(*fixture.store);
+            }
             auto record = WaitRecord { .waiter = &waiter };
             {
                 auto const attached = queue.attach(record);
-                waiter.park(record,
-                            parkDeadline(steadyClock(), std::chrono::nanoseconds { WakeDeadline }.count()),
-                            interrupter);
+                if (isGated)
+                    go.store(1, std::memory_order_release);
+                waiter.park(record, parkDeadline(steadyClock(), timeout.count()), interrupter);
             }
-            if (record.state.load(std::memory_order_acquire) != WaitState::Notified)
+            auto const state = record.state.load(std::memory_order_acquire);
+            if (state == WaitState::Waking)
+                ++leftWaking;
+            if (isZeroDeadline)
+                ++zeroDeadlineRounds;
+            else if (state != WaitState::Notified)
                 ++unwoken;
+            go.store(0, std::memory_order_release);
             drained += queue.drain(*fixture.store);
         }
-        stop.store(1, std::memory_order_release);
+        posting.store(Posting::Stopped, std::memory_order_release);
     }
+    UNSCOPED_INFO("unparks: " << waiter.unparks.load(std::memory_order_relaxed) << " in " << rounds
+                              << " rounds");
+    CHECK(gatedRounds > 0);
+    CHECK(waiter.unparks.load(std::memory_order_relaxed) >= gatedRounds);
     CHECK(unwoken == 0);
-    CHECK(drained == rounds);
+    CHECK(leftWaking == 0);
+    // A round with a deadline drains its post; a zero-deadline round drains one only if a post landed in
+    // time.
+    CHECK(drained >= rounds - zeroDeadlineRounds);
     CHECK(work->calls == drained);
 }
 
@@ -914,7 +1013,7 @@ TEST_CASE("Completions.slabGrowsUnderPosters", "[threading]")
     CHECK(grown->calls == grownHandles.size());
     CHECK(queue->outstanding() == Kept + grownHandles.size());
     for (auto const& handle: grownHandles)
-        queue->release(handle);
+        handle.release();
     CHECK(queue->outstanding() == Kept);
     CHECK(budget->live() == HostCallBytes * Kept);
 }
@@ -968,4 +1067,82 @@ TEST_CASE("Completions.storeEndsUnderPostersThatKeepPosting", "[threading]")
     }
     CHECK(unposted == 0);
     CHECK(unreleased == 0);
+}
+
+TEST_CASE("Completions.releaseFromAnotherThreadRacesOpen", "[threading]")
+{
+    // A work may end on a host thread and release a sibling there (ICompletionWork's thread rule), while the
+    // store's thread opens records and grows the slab: the release reaches its record through its handle,
+    // never through the slab, and pushes to the free list that open() pops under the lock.
+    constexpr auto Rounds = 5'000U;
+    auto const budget = std::make_shared<LiveBytesBudget>(uint64_t { 2 } * Rounds * HostCallBytes);
+    auto const queue = CompletionQueue::create(budget);
+
+    auto mutex = std::mutex {};
+    auto pending = std::vector<CompletionHandle> {};
+    auto finished = std::atomic<uint32_t> { 0 };
+    auto released = std::atomic<uint32_t> { 0 };
+    auto kept = std::vector<CompletionHandle> {};
+    auto handedOver = 0U;
+    {
+        auto releaser = std::jthread { [&] {
+            auto const deadline = std::chrono::steady_clock::now() + WakeDeadline;
+            while (std::chrono::steady_clock::now() < deadline)
+            {
+                // Read before the swap: the last hand-over happens before finished is set.
+                auto const isLast = finished.load(std::memory_order_acquire) != 0;
+                auto batch = std::vector<CompletionHandle> {};
+                {
+                    auto const lock = std::lock_guard { mutex };
+                    batch.swap(pending);
+                }
+                for (auto const& handle: batch)
+                {
+                    handle.release();
+                    released.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (isLast && batch.empty())
+                    break;
+                std::this_thread::yield();
+            }
+        } };
+        auto const clock = StressClock {};
+        for ([[maybe_unused]] auto const round: std::views::iota(0U, Rounds))
+        {
+            if (clock.isSpent())
+                break;
+            // One record kept, so that the slab keeps growing, and one handed over: its release races the
+            // next opens, a reuse of the slot it frees among them.
+            kept.push_back(openRecord(*queue, std::make_shared<CountingWork>()));
+            auto handle = openRecord(*queue, std::make_shared<CountingWork>());
+            {
+                auto const lock = std::lock_guard { mutex };
+                pending.push_back(handle);
+            }
+            ++handedOver;
+        }
+        finished.store(1, std::memory_order_release);
+    }
+    CHECK(released.load(std::memory_order_relaxed) == handedOver);
+    CHECK(queue->outstanding() == kept.size());
+    for (auto const& handle: kept)
+        handle.release();
+    CHECK(queue->outstanding() == 0);
+    CHECK(budget->live() == 0);
+}
+
+TEST_CASE("Completions.releaseAfterTheQueueIsGoneDoesNothing")
+{
+    // An owner that outlives the store (a member its destructor ends after the queue) may still release what
+    // it holds: through the handle's weak reference, which finds the queue gone.
+    auto fixture = StoreFixture {};
+    auto const budget = fixture.store->liveBytes();
+    auto const before = budget->live();
+    auto const handle = openRecord(fixture.store->completions(), std::make_shared<CountingWork>());
+    auto const queue = std::weak_ptr<CompletionQueue> { fixture.store->completions().shared_from_this() };
+    fixture.store.reset();
+    REQUIRE(queue.expired());
+    handle.release();
+    handle.post();
+    CHECK(budget->live() == before);
 }
