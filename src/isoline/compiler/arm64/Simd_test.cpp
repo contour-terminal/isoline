@@ -21,6 +21,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -84,7 +85,8 @@ struct VectorCase
     auto cases = std::vector<VectorCase> {};
     auto const first = std::to_underlying(isoline::compiler::intermediate::FirstGeneratedVectorOperation);
     auto const last = std::to_underlying(isoline::compiler::intermediate::LastOperation);
-    for (auto const index: std::views::iota(first, static_cast<decltype(first)>(last + 1)))
+    for (auto const index:
+         std::views::iota(first, static_cast<std::remove_cvref_t<decltype(first)>>(last + 1)))
     {
         auto const operation = static_cast<Operation>(index);
         auto const opcode = isoline::compiler::intermediate::generatedFromOf(operation);

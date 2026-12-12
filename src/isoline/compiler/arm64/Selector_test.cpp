@@ -203,7 +203,7 @@ std::string joined(std::vector<std::string_view> const& names)
 struct Example
 {
     std::string name;         ///< What it is.
-    ModuleBuilder module;     ///< Its module; function 0 is selected.
+    ModuleBuilder module {};  ///< Its module; function 0 is selected.
     SelectionOptions options; ///< How.
     std::string_view wat {};  ///< Its module as text instead, when there is one.
 };

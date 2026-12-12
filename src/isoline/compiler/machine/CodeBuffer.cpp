@@ -214,7 +214,7 @@ std::expected<void, CompileError> CodeBuffer::resolve()
         {
             // The target's address is the label's plus the addend (an entry of a pool): its page, or its
             // offset within it.
-            Require(addend >= 0 && static_cast<uint64_t>(addend) <= std::numeric_limits<uint32_t>::max());
+            Require(std::in_range<uint32_t>(addend));
             auto const reached = *target + static_cast<uint64_t>(addend);
             displacement = row.anchor == Anchor::Page ? static_cast<int64_t>(reached & ~(PageBytes - 1))
                                                             - static_cast<int64_t>(*anchor & ~(PageBytes - 1))
