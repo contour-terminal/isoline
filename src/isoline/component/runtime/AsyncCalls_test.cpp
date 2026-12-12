@@ -1076,6 +1076,64 @@ TEST_CASE("AsyncCalls.taskReturnInDirectCallTraps")
     CHECK(trapCodeOf(direct->error()) == TrapCode::TaskSynchronous);
 }
 
+TEST_CASE("AsyncCalls.directCallOnAFiberWithAFullThreadTableTrapsThreads")
+{
+    // #262 item 2: on a fiber, canonLiftDirect() begins a task and seatless thread of its own in the callee's
+    // instance first. With B's thread table full (one thread, held by a task of the test's), it traps Threads
+    // before `get` runs, and locks the store down at once, as a trap does.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto options = stagedOptions(engine);
+    options.limits.maxThreads = 1;
+    auto harness = Harness { componentOfText(AsyncCallerOfDirectTaskReturn), options };
+    auto& store = *harness.store;
+    auto plan = std::optional<isoline::component::runtime::DirectPlan> {};
+    auto direct = std::optional<std::expected<void, CallError>> {};
+    auto lockedDown = std::optional<bool> {};
+    auto reach = hostFunction([&](ComponentStore& reached,
+                                  Values const&,
+                                  ValueBuilder&) -> std::expected<void, isoline::api::HostFailure> {
+        if (!plan || reached.scheduler().currentThread() == nullptr)
+            return std::unexpected { embedderFailure() };
+        // The only thread B's table holds.
+        auto const held = isoline::component::runtime::TaskInProgress::begin(
+            reached.resources().tasks(), reached.scheduler(), *plan->instance());
+        if (!held)
+            return std::unexpected { embedderFailure(1) };
+        auto results = std::array<isoline::api::Value, 1> {};
+        auto none = [](isoline::component::canonical::LiftContext&) -> std::expected<void, CallError> {
+            return {};
+        };
+        direct = isoline::component::runtime::canonLiftDirect(
+            reached,
+            *plan,
+            isoline::component::runtime::DirectValues { .args = {}, .results = results },
+            none,
+            none);
+        lockedDown = reached.state() == StoreState::LockedDown;
+        return {};
+    });
+    auto const instance = harness.instance(importsOf({ reach }));
+    auto const function = store.function(instance, "get");
+    REQUIRE(function.has_value());
+    auto const* const get = std::get_if<isoline::component::runtime::LiftedRef>(&*function);
+    REQUIRE(get != nullptr);
+    auto const& lifted = store.lifted(*get);
+    plan = isoline::component::runtime::directPlanOf(
+        store,
+        *get,
+        isoline::component::canonical::flattenFunction(*lifted.side.layouts,
+                                                       (*lifted.side.arena)[lifted.type],
+                                                       isoline::component::canonical::AbiOptions {},
+                                                       isoline::component::canonical::FlattenContext::Lift));
+    REQUIRE(plan.has_value());
+    std::ignore = call(store, instance, "run");
+    REQUIRE(direct.has_value());
+    REQUIRE_FALSE(direct->has_value());
+    CHECK(trapCodeOf(direct->error()) == TrapCode::Threads);
+    CHECK(lockedDown == true);
+}
+
 TEST_CASE("AsyncCalls.blockingDestructorTrapsBlockSync")
 {
     // A destructor runs inline on its dropper's stack, as definitions.py's canon_resource_drop lifts it
