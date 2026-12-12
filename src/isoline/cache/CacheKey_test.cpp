@@ -228,6 +228,28 @@ TEST_CASE("CacheKey.everyIdentityFieldChangesTheKey")
     }
 }
 
+TEST_CASE("CacheKey.flippingFeaturesChangesKey")
+{
+    // P5b Decision D19, through the identity: a compiled engine's identity names its proposals' compiled
+    // part (api::identityOf()), so the features P5b-a flips to Compiled reach the identity, and code compiled
+    // with one of them is another entry than code compiled without. Before the flip both were one entry.
+    for (auto const feature: { isoline::Feature::TailCall,
+                               isoline::Feature::TypedFunctionReferences,
+                               isoline::Feature::WideArithmetic })
+    {
+        CAPTURE(isoline::featureRow(feature).name);
+        auto with = isoline::api::IdentityInputs {
+            .engine = isoline::api::ExecutionEngine::Compiled,
+            .features = isoline::FeatureSet::wasm2().with(feature).withPrerequisites()
+        };
+        auto without = with;
+        without.features = isoline::FeatureSet::wasm2();
+        auto const flipped = isoline::api::identityOf(with);
+        CHECK(flipped.features.has(feature));
+        CHECK(keyOf(flipped) != keyOf(isoline::api::identityOf(without)));
+    }
+}
+
 TEST_CASE("CacheKey.observerPollsInKey")
 {
     // P21 D10: code compiled with the observer-only poll sites is other code than code compiled without, and

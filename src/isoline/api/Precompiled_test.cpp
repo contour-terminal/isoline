@@ -494,6 +494,87 @@ TEST_CASE("Precompiled.matchesAFreshLoad")
     CHECK(trapsChecked == expectedTraps.size());
 }
 
+TEST_CASE("Precompiled.crossInstanceRestoresContext")
+{
+    // P5b Decisions D6, D7 and D19, from the artifact: a module with cross-instance tail calls reloads its
+    // context after every call (CompiledCode::contextReload, its own payload section), so a tail call into
+    // another instance returns to its caller's caller with that caller's instance context, through a table, a
+    // reference and a return_call of a Wasm import alike, and a hundred thousand return_call bounces between
+    // the two instances keep the native stack constant. Both modules are loaded from sealed objects.
+    requireCompiledHost();
+    constexpr auto Theirs = std::string_view { R"((module
+  (type $unary (func (param i32) (result i32)))
+  (global $mark i32 (i32.const 2000))
+  (table $bounce (export "bounce") 1 funcref)
+  (func (export "theirs") (param i32) (result i32) (i32.add (local.get 0) (global.get $mark)))
+  (func (export "down") (param i32) (result i32)
+    (if (result i32) (i32.eqz (local.get 0)) (then (global.get $mark))
+      (else (return_call_indirect $bounce (type $unary) (i32.sub (local.get 0) (i32.const 1)) (i32.const 0)))))
+))" };
+    constexpr auto Mine = std::string_view { R"((module
+  (type $unary (func (param i32) (result i32)))
+  (import "theirs" "theirs" (func $theirs (type $unary)))
+  (import "theirs" "down" (func $down (type $unary)))
+  (import "theirs" "bounce" (table $bounce 1 funcref))
+  (global $mine i32 (i32.const 7))
+  (table $t 1 funcref)
+  (elem (table $t) (i32.const 0) func $theirs)
+  (elem (table $bounce) (i32.const 0) func $ping)
+  (elem declare func $theirs)
+  (func $viaTable (param i32) (result i32)
+    (return_call_indirect $t (type $unary) (local.get 0) (i32.const 0)))
+  (func $viaReference (param i32) (result i32) (return_call_ref $unary (local.get 0) (ref.func $theirs)))
+  (func $viaImport (param i32) (result i32) (return_call $theirs (local.get 0)))
+  (func $ping (type $unary)
+    (if (result i32) (i32.eqz (local.get 0)) (then (global.get $mine))
+      (else (return_call $down (i32.sub (local.get 0) (i32.const 1))))))
+  (func (export "table") (param i32) (result i32) (i32.add (call $viaTable (local.get 0)) (global.get $mine)))
+  (func (export "reference") (param i32) (result i32)
+    (i32.add (call $viaReference (local.get 0)) (global.get $mine)))
+  (func (export "import") (param i32) (result i32) (i32.add (call $viaImport (local.get 0)) (global.get $mine)))
+  (func (export "ping") (param i32) (result i32) (i32.add (call $ping (local.get 0)) (global.get $mine)))
+))" };
+    auto const engine = Engine { compiledConfig() };
+    auto const fromArtifact = [&](std::string_view wat) {
+        auto const bytes = wasmOf(wat);
+        auto const sealed = sealCore(engine.identity(), bytes, precompiled(engine, bytes));
+        auto loaded = engine.loadPrecompiled(reverified(sealed), CallerModuleBytes {});
+        if (!loaded)
+            FAIL(isoline::api::describe(loaded.error()));
+        return std::move(*loaded);
+    };
+    auto const theirsModule = fromArtifact(Theirs);
+    auto const mineModule = fromArtifact(Mine);
+    auto allocator = isoline::api::HeapMemoryAllocator {};
+    auto store = isoline::api::Store { engine, allocator };
+    auto theirs = store.instantiate(theirsModule, isoline::api::Imports {});
+    REQUIRE(theirs.has_value());
+    auto imports = isoline::api::Imports {};
+    for (auto const name: { "theirs", "down", "bounce" })
+        imports.define("theirs", name, *theirs, name);
+    auto mine = store.instantiate(mineModule, imports);
+    REQUIRE(mine.has_value());
+    auto const call = [&](std::string_view function, uint32_t argument) -> int64_t {
+        auto const callee = mine->function(function);
+        REQUIRE(callee.has_value());
+        auto results = std::array<isoline::api::Value, 1> {};
+        auto const arguments = std::array<isoline::api::Value, 1> { isoline::api::I32 { argument } };
+        auto const called = mine->call(*callee, arguments, results);
+        if (!called)
+            return -1;
+        return std::get<isoline::api::I32>(results[0]).bits;
+    };
+    for (auto const exported: { "table", "reference", "import" })
+    {
+        CAPTURE(exported);
+        CHECK(call(exported, 1) == 1 + 2000 + 7);
+    }
+    // ping(n): n hops through return_call $down and return_call_indirect $bounce, ending in theirs or mine.
+    CHECK(call("ping", 0) == 7 + 7);
+    CHECK(call("ping", 1) == 2000 + 7);
+    CHECK(call("ping", 100'000) == 7 + 7);
+}
+
 TEST_CASE("Cache.roundTripsAtomicCode")
 {
     // Compiled atomics survive the AOT object: their traps (an atomic past the length, an unaligned one), the

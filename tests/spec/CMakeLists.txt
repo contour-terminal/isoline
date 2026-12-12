@@ -168,7 +168,8 @@ endfunction()
 # files have the source `derived/<source>`; a file without a row has none): `--via-object` falls back to the engine's
 # own code for a module the object route's api::Engine cannot decode or validate (a Staged feature's, which the
 # compiler compiles but the engine does not offer: typed references where no value of a concrete type occurs, wide
-# arithmetic, tail calls), and the runner fails on any count but the pinned one, so the fallback cannot widen unseen.
+# arithmetic, tail calls, until their rows flipped with P5b Task 9, which emptied the file), and the runner fails on
+# any count but the pinned one, so the fallback cannot widen unseen.
 # A row naming an architecture (X64 or Arm64, as compiled-skips.txt names them) counts on that target alone: a
 # feature staged for one target first compiles, and so falls back, there alone (CompilerFeatureTable's lowered
 # column). Every row the host counts must name a file the object route runs.

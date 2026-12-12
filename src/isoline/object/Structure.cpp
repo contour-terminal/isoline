@@ -415,26 +415,49 @@ namespace
         return {};
     }
 
-    /// Whether every frame of @p code starts an entry or is a function's entry-poll frame: the compiler opens
-    /// one frame per function, per adapter and for the trampoline, and at most one more, last in the
-    /// function's range and unsigned, for the slow path of a FunctionEntry poll (the frames' only other
-    /// source). No adapter and not the trampoline has one, and none lies before the first entry. Each
-    /// entry starting a frame is allStartFrames()'s to say.
-    [[nodiscard]] bool onlyEntriesAndPollFramesStart(compiler::CompiledCode const& code) noexcept
+    /// The frames a function of @p body may open past its own: one for the slow path of its FunctionEntry
+    /// poll, and two per tail call it holds (P5b Decision D7), the range from its restored frame to its
+    /// branch and the function's own range resumed after it (arm64), or the link-only range of its resizing
+    /// shuffles (x86-64, one in all).
+    /// @param body The function's body.
+    /// @return The most frames past its own it may open.
+    [[nodiscard]] uint64_t extraFramesOf(binary::Function const& body) noexcept
     {
-        auto pollFrameAllowed = false; // after a function's own frame, before the next entry's
+        auto const tailCalls = std::ranges::count_if(body.body, [](binary::Instruction const& instruction) {
+            auto const row = compiler::translation::callFormOf(instruction.opcode);
+            return row.has_value() && row->ending == compiler::translation::CallEnding::Tail;
+        });
+        return 1 + (2 * static_cast<uint64_t>(tailCalls));
+    }
+
+    /// Whether every frame of @p code starts an entry or is one a function opens past its own: the compiler
+    /// opens one frame per function, per adapter and for the trampoline, and past a function's own, within
+    /// its range, the slow path of a FunctionEntry poll (unsigned, last) and its tail calls' ranges
+    /// (extraFramesOf()), each signed as the target's ABI allows (checkFrame()). No adapter and not the
+    /// trampoline has one, and none lies before the first entry. Each entry starting a frame is
+    /// allStartFrames()'s to say.
+    [[nodiscard]] bool onlyEntriesAndFunctionFramesStart(StructureSubject const& subject) noexcept
+    {
+        auto const& code = subject.code;
+        auto const& bodies = subject.module.module().code;
+        auto allowed = uint64_t { 0 }; // past a function's own frame, before the next entry's
+        auto tailCalls = false;        // whether that function holds a tail call
         for (auto const& frame: code.frames)
         {
-            auto const isFunction = std::ranges::binary_search(code.functionOffsets, frame.functionOffset);
+            auto const function = std::ranges::lower_bound(code.functionOffsets, frame.functionOffset);
+            auto const isFunction =
+                function != code.functionOffsets.end() && *function == frame.functionOffset;
             if (isFunction || frame.functionOffset == code.trampolineOffset
                 || std::ranges::binary_search(code.adapterOffsets, frame.functionOffset))
             {
-                pollFrameAllowed = isFunction;
+                auto const index = static_cast<std::size_t>(function - code.functionOffsets.begin());
+                allowed = isFunction && index < bodies.size() ? extraFramesOf(bodies[index]) : 0;
+                tailCalls = allowed > 1;
                 continue;
             }
-            if (!pollFrameAllowed || frame.signing != ReturnAddressSigning::None)
+            if (allowed == 0 || (!tailCalls && frame.signing != ReturnAddressSigning::None))
                 return false;
-            pollFrameAllowed = false;
+            --allowed;
         }
         return true;
     }
@@ -457,8 +480,8 @@ namespace
 
     /// The frames: each valid on its own, sorted and contiguous (so disjoint) from the leading pad's end,
     /// ending at the code's end or within the unwind table's alignment pad before it; each function, adapter
-    /// and the trampoline starting one, no other but a function's entry-poll frame, and the trap exit inside
-    /// the trampoline's.
+    /// and the trampoline starting one, no other but those a function opens past its own, and the trap exit
+    /// inside the trampoline's.
     [[nodiscard]] Checked checkFrames(StructureSubject const& subject)
     {
         auto const& code = subject.code;
@@ -483,7 +506,7 @@ namespace
             return std::unexpected { PayloadError::FrameMismatch };
         if (!allStartFrames(frames, code.functionOffsets) || !allStartFrames(frames, code.adapterOffsets))
             return std::unexpected { PayloadError::FrameMismatch };
-        if (!onlyEntriesAndPollFramesStart(code))
+        if (!onlyEntriesAndFunctionFramesStart(subject))
             return std::unexpected { PayloadError::FrameMismatch };
         auto const trampoline =
             std::ranges::lower_bound(frames, code.trampolineOffset, {}, &FrameDescription::functionOffset);
@@ -753,29 +776,35 @@ namespace
         return static_cast<std::size_t>(found - code.functionOffsets.begin());
     }
 
-    /// The own frame of the function of code index @p codeIndex (in range): the frame that starts at its
-    /// offset. Only for the rules after "frames", which found one for every function (allStartFrames()).
-    [[nodiscard]] FrameDescription const& frameOfFunction(CompiledCode const& code, uint32_t codeIndex)
+    /// A frame of a function and that function's code index.
+    struct FunctionFrame
     {
-        auto const found = std::ranges::lower_bound(
-            code.frames, code.functionOffsets[codeIndex], {}, &FrameDescription::functionOffset);
-        ISOLINE_INVARIANT(found != code.frames.end()
-                          && found->functionOffset == code.functionOffsets[codeIndex]);
-        return *found;
-    }
+        FrameDescription const* frame = nullptr; ///< The frame.
+        std::size_t function = 0;                ///< The code index of the function it belongs to.
+    };
 
-    /// The own frame of a function that holds @p offset strictly inside it; null where no function's does.
-    [[nodiscard]] FrameDescription const* functionFrameHolding(CompiledCode const& code,
-                                                               uint32_t offset) noexcept
+    /// The frame of a function that holds @p offset strictly inside it: the function's own frame, or a range
+    /// it opens past it where its frame is built, as a tail call's resumed range (P5b Decision D7; arm64
+    /// resumes the function's own range after a tail call's branch). Never an adapter's or the trampoline's.
+    /// @return The frame and its function; none where no function's frame holds @p offset.
+    [[nodiscard]] std::optional<FunctionFrame> functionFrameHolding(CompiledCode const& code,
+                                                                    uint32_t offset) noexcept
     {
         auto const after =
             std::ranges::upper_bound(code.frames, offset, {}, &FrameDescription::functionOffset);
         if (after == code.frames.begin())
-            return nullptr;
+            return std::nullopt;
         auto const& frame = *std::prev(after);
-        if (!strictlyInside(frame, offset) || !functionOfFrame(code, frame))
-            return nullptr;
-        return &frame;
+        if (!strictlyInside(frame, offset) || frame.functionOffset == code.trampolineOffset
+            || std::ranges::binary_search(code.adapterOffsets, frame.functionOffset))
+            return std::nullopt;
+        // The function whose code the frame starts in: the last function offset at or before its start.
+        auto const owner = std::ranges::upper_bound(code.functionOffsets, frame.functionOffset);
+        if (owner == code.functionOffsets.begin())
+            return std::nullopt;
+        return FunctionFrame { .frame = &frame,
+                               .function = static_cast<std::size_t>(std::prev(owner)
+                                                                    - code.functionOffsets.begin()) };
     }
 
     /// A range of a frame, in bytes from its frame pointer.
@@ -973,13 +1002,12 @@ namespace
             if (map.firstSlot != nextSlot)
                 return std::unexpected { PayloadError::CountMismatch };
             nextSlot += map.slotCount;
-            auto const* const frame = functionFrameHolding(code, map.codeOffset);
-            if (frame == nullptr)
+            auto const holding = functionFrameHolding(code, map.codeOffset);
+            if (!holding)
                 return std::unexpected { PayloadError::SafepointOutsideFrame };
-            auto const function = *functionOfFrame(code, *frame);
-            if (uint64_t { map.slotCount } + map.opaqueCount > code.frameCosts[function])
+            if (uint64_t { map.slotCount } + map.opaqueCount > code.frameCosts[holding->function])
                 return std::unexpected { PayloadError::IndexOutOfRange };
-            auto const spill = spillRangeOf(*frame);
+            auto const spill = spillRangeOf(*holding->frame);
             for (auto const slot: std::span { code.stackMapSlots }.subspan(map.firstSlot, map.slotCount))
                 if (slot < spill.begin || int64_t { slot } + RootCellBytes > spill.end)
                     return std::unexpected { PayloadError::SlotOutsideSpillRange };
@@ -1042,8 +1070,8 @@ namespace
         {
             if (site.codeIndex >= code.functionOffsets.size() || site.codeIndex >= bodies.size())
                 return OutOfRange;
-            auto const& frame = frameOfFunction(code, site.codeIndex);
-            if (!strictlyInside(frame, site.returnOffset))
+            auto const holding = functionFrameHolding(code, site.returnOffset);
+            if (!holding || holding->function != site.codeIndex)
                 return std::unexpected { PayloadError::SafepointOutsideFrame };
             if (site.labelDepth > bodies[site.codeIndex].body.size())
                 return OutOfRange;
@@ -1063,13 +1091,18 @@ namespace
             if (site.firstLandingPad != nextPad || site.landingPadCount != clauses)
                 return std::unexpected { PayloadError::CountMismatch };
             nextPad += site.landingPadCount;
-            auto const bodyBegin = uint64_t { frame.functionOffset } + frame.prologueBytes;
             for (auto const pad:
                  std::span { code.landingPads }.subspan(site.firstLandingPad, site.landingPadCount))
             {
-                if (pad < bodyBegin || pad >= endOf(frame))
+                // A pad lies in its function's own frame or in a range it resumes after a tail call (as its
+                // site may), past that frame's prologue, where resuming finds the frame built.
+                auto const padHolding = functionFrameHolding(code, pad);
+                if (!padHolding || padHolding->function != site.codeIndex)
                     return std::unexpected { PayloadError::LandingPadOutsideFunction };
-                if (!startsAsALandingPad(subject, frame, pad))
+                auto const& padFrame = *padHolding->frame;
+                if (pad < uint64_t { padFrame.functionOffset } + padFrame.prologueBytes)
+                    return std::unexpected { PayloadError::LandingPadOutsideFunction };
+                if (!startsAsALandingPad(subject, padFrame, pad))
                     return std::unexpected { PayloadError::LandingPadEntryMismatch };
             }
         }

@@ -81,13 +81,16 @@ constexpr auto DeferredFeatures = FeatureSet::none();
 /// (exception handling left the set when P5b Tasks 14 and 15 staged it, tail calls with Task 7).
 constexpr auto IntermediateFeatures = FeatureSet::none().with(Feature::Simd).with(Feature::RelaxedSimd);
 
-/// The features P5b compiles on both targets but does not yet offer (Decision D2): typed function references,
-/// wide arithmetic and tail calls (P5b Tasks 6 and 7), whose rows flip together in the gate task, Task 9
-/// (return_call_ref needs the first and the last, and each flip carries its gate).
-constexpr auto StagedFeatures = FeatureSet::none()
-                                    .with(Feature::TypedFunctionReferences)
-                                    .with(Feature::WideArithmetic)
-                                    .with(Feature::TailCall);
+/// The features P5b-a compiles, flipped to Compiled together by its gate, Task 9 (Decision D2): typed
+/// function references, wide arithmetic and tail calls (return_call_ref needs the first and the last, and the
+/// flip carries the gate).
+constexpr auto P5bAFeatures = FeatureSet::none()
+                                  .with(Feature::TypedFunctionReferences)
+                                  .with(Feature::WideArithmetic)
+                                  .with(Feature::TailCall);
+
+/// The features compiled on some target but not yet offered (Decision D2): none since P5b-a's gate.
+constexpr auto StagedFeatures = FeatureSet::none();
 
 /// (ref null 0): a nullable reference to the module's first type.
 constexpr auto RefNullType0 = concreteRef(0, Nullable::Yes);
@@ -197,9 +200,9 @@ TEST_CASE("FeatureSupport.tableIsComplete")
             case CompilerSupport::Compiled:
                 compiled = compiled.with(row.feature);
                 CHECK(row.plan
-                      == (P21bFeatures.has(row.feature)  ? "P21b"
-                          : P5bFeatures.has(row.feature) ? "P5b"
-                                                         : "P5"));
+                      == (P21bFeatures.has(row.feature)                                   ? "P21b"
+                          : P5bFeatures.has(row.feature) || P5bAFeatures.has(row.feature) ? "P5b"
+                                                                                          : "P5"));
                 CHECK(row.lowered == EveryTarget);
                 break;
         }
@@ -214,17 +217,11 @@ TEST_CASE("FeatureSupport.tableIsComplete")
         for (auto const& row: CompilerFeatureTable)
             CHECK(isoline::compiler::refusesModules(row.feature, target.architecture)
                   == (deferred.has(row.feature) || intermediate.has(row.feature)));
-        CHECK(moduleFeatures(target.architecture)
-              == compiled.with(Feature::TypedFunctionReferences)
-                     .with(Feature::WideArithmetic)
-                     .with(Feature::TailCall));
+        CHECK(moduleFeatures(target.architecture) == compiled);
     }
     // Every plan's feature, and the ones another plan already compiles (P21b's threads): every Feature today.
     CHECK(isoline::compiler::plannedFeatures() == FeatureSet::all());
-    CHECK(moduleFeatures()
-          == compiled.with(Feature::TypedFunctionReferences)
-                 .with(Feature::WideArithmetic)
-                 .with(Feature::TailCall));
+    CHECK(moduleFeatures() == compiled);
     CHECK(compiledFeatures() == compiled);
     static_assert(!compiledFeatures().has(Feature::Simd) && compiledFeatures().has(Feature::Memory64));
     static_assert(compiledFeatures().has(Feature::ExceptionHandling));
@@ -409,10 +406,9 @@ TEST_CASE("FeatureSupport.checksEveryTypePosition")
 
 TEST_CASE("FeatureSupport.typedReferencesSkipsOnlyTailCalls")
 {
-    // Typed function references are staged (P5b Decision D2): every opcode and type position of theirs
-    // compiles, and only return_call_ref, which tail calls need too, is still refused, by checkModule(). The
-    // engine does not offer the feature until both rows flip together.
-    static_assert(!compiledFeatures().has(Feature::TypedFunctionReferences));
+    // Typed function references are compiled (P5b Decision D2, flipped with tail calls by Task 9): every
+    // opcode and type position of theirs compiles, return_call_ref included, and the engine offers both.
+    static_assert(compiledFeatures().has(Feature::TypedFunctionReferences));
     static_assert(moduleFeatures().has(Feature::TypedFunctionReferences));
     for (auto const opcode: { Opcode::CallRef, Opcode::RefAsNonNull, Opcode::BrOnNull, Opcode::BrOnNonNull })
     {
@@ -472,12 +468,12 @@ TEST_CASE("FeatureSupport.typedReferencesSkipsOnlyTailCalls")
     }
 }
 
-TEST_CASE("FeatureSupport.wideArithmeticStaged")
+TEST_CASE("FeatureSupport.wideArithmeticCompiled")
 {
-    // Wide arithmetic compiles on both targets (P5b Decision D9), but its row stays Staged until the gate
-    // task flips it with tail calls' and typed references' (D2): every instruction of it, and a module of
-    // them, compiles, while the engine does not offer it.
-    static_assert(!compiledFeatures().has(Feature::WideArithmetic));
+    // Wide arithmetic compiles on both targets (P5b Decision D9), its row flipped with tail calls' and typed
+    // references' by the gate task (D2): every instruction of it, and a module of them, compiles, and the
+    // engine offers it.
+    static_assert(compiledFeatures().has(Feature::WideArithmetic));
     static_assert(moduleFeatures().has(Feature::WideArithmetic));
     for (auto const opcode:
          { Opcode::I64Add128, Opcode::I64Sub128, Opcode::I64MulWideS, Opcode::I64MulWideU })
@@ -491,6 +487,23 @@ TEST_CASE("FeatureSupport.wideArithmeticStaged")
     // local.get 0; local.get 1; local.get 0; local.get 1; i64.add128; i64.mul_wide_u
     builder.function(0, {}, { 0x20, 0x00, 0x20, 0x01, 0x20, 0x00, 0x20, 0x01, 0xFC, 0x13, 0xFC, 0x16 });
     CHECK(checkOnEveryTarget(*validated(builder)).has_value());
+}
+
+TEST_CASE("FeatureSupport.p5bARowsFlipped")
+{
+    // P5b Task 9, Decision D2: P5b-a's three rows are Compiled, lowered by every target, P5b's plan, and in
+    // the one constexpr set the engine offers, on every host.
+    static_assert(compiledFeatures().includes(P5bAFeatures));
+    for (auto const feature: { Feature::TailCall, Feature::TypedFunctionReferences, Feature::WideArithmetic })
+    {
+        auto const& row = CompilerFeatureTable[static_cast<std::size_t>(feature)];
+        INFO(isoline::featureRow(feature).name);
+        CHECK(row.support == CompilerSupport::Compiled);
+        CHECK(row.lowered == EveryTarget);
+        CHECK(row.plan == "P5b");
+        CHECK(P5bAFeatures.has(feature));
+    }
+    CHECK(compiledFeatures().includes(P5bAFeatures.withPrerequisites()));
 }
 
 TEST_CASE("FeatureSupport.stagedOnOneTargetIsRefusedOnTheOther")
@@ -825,8 +838,8 @@ TEST_CASE("FeatureSupport.typedReferencesCompiled")
     // P5b Tasks 6 and 7, Decisions D2 and D7: a target that lowers tail calls and typed function references
     // runs their spec files whole. tests/spec/compiled-skips.txt (whose rows the spec tests add to
     // each file's pin, on the target a row names or on every one) counts no skip of a function-references or
-    // tail-call file there: the skips that remain name the other target alone. Their rows stay Staged until
-    // the gate task flips them on both targets (Task 9).
+    // tail-call file there: the skips that remain name the other target alone. Their rows flipped to Compiled
+    // on both targets with the gate task (Task 9).
     constexpr auto Files = std::to_array<std::string_view>({ "core/return_call",
                                                              "core/return_call_indirect",
                                                              "core/return_call_ref",

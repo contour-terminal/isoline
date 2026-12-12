@@ -263,12 +263,7 @@ constexpr auto SettingRows = std::to_array<SettingRow>({
 [[nodiscard]] isoline::FeatureSet compiledWasm3() noexcept
 {
     using isoline::Feature;
-    return isoline::FeatureSet::wasm3()
-        .without(Feature::Simd)
-        .without(Feature::RelaxedSimd)
-        .without(Feature::TailCall)
-        .without(Feature::TypedFunctionReferences)
-        .without(Feature::WideArithmetic);
+    return isoline::FeatureSet::wasm3().without(Feature::Simd).without(Feature::RelaxedSimd);
 }
 
 /// The smallest module: the magic and the version, nothing else.

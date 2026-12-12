@@ -1,5 +1,5 @@
 # The commands the compiled engine skips beyond files.txt's pins, per imported .wast file: those on a module
-# whose compiler refuses a feature P5 defers to P5b (SIMD, relaxed SIMD, exception handling, tail calls), and
+# whose compiler refuses a feature P5 defers to P5b (SIMD, relaxed SIMD, exception handling), and
 # on every module importing from one. A row is the suite source,
 # the file's path within it, the count, and optionally an architecture (X64 or Arm64, as
 # compiler::machine::Architecture spells it): a row naming one counts on that target alone, for a feature staged

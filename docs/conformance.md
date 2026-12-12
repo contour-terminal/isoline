@@ -454,8 +454,9 @@ the other. CMake refuses an architecture it does not know at configure time (`sp
 `requiredNativeStack()` of the default store limits and runs the script on a thread that holds it.
 
 **Implementation limits.** The compiled engine compiles the subset `compiler::compiledFeatures()` names: every
-feature of the table above but 128-bit SIMD, relaxed SIMD, tail calls, typed function references and wide
-arithmetic, which roadmap row P5b completes (exception handling it offers since its P5b-b gate, Task 17). An embedder's `api::Engine` of the compiled
+feature of the table above but 128-bit SIMD and relaxed SIMD, which roadmap row P5b completes (tail calls, typed
+function references and wide arithmetic are compiled since P5b-a's gate, Task 9, and exception handling since P5b-b's,
+Task 17). An embedder's `api::Engine` of the compiled
 engine is constructed with features within that subset (checked), so it decodes and validates exactly the
 modules the other engines do with those features. Its own caps are `compiler::CompileLimits`, each refused with
 a named `CompileRefused`: `maxFunctionInstructions` of 4'000'000 IR instructions per function, the block
@@ -490,10 +491,10 @@ the same steps; the totals are the explicit run's, command for command, with no 
 
 | Layout | Targets | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed | Derived commands |
 |---|---|---|---|---|---|---|---|
-| `parity` | x86-64, arm64 | Production | 39'878 | 36 | 24'766 | 0 | 388 |
-| `parity` | x86-64, arm64 | Deterministic | 39'878 | 36 | 24'766 | 0 | 388 |
-| `capped` | x86-64, arm64 | Production | 39'878 | 36 | 24'766 | 0 | 388 |
-| `capped` | x86-64, arm64 | Deterministic | 39'878 | 36 | 24'766 | 0 | 388 |
+| `parity` | x86-64, arm64 | Production | 39'878 | 36 | 24'766 | 0 | 0 |
+| `parity` | x86-64, arm64 | Deterministic | 39'878 | 36 | 24'766 | 0 | 0 |
+| `capped` | x86-64, arm64 | Production | 39'878 | 36 | 24'766 | 0 | 0 |
+| `capped` | x86-64, arm64 | Deterministic | 39'878 | 36 | 24'766 | 0 | 0 |
 
 ThreadSanitizer's run excludes the `guardpages` label (sanitizer jobs do not run guard mode); AddressSanitizer's
 runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled code
@@ -534,31 +535,23 @@ into `tests/spec/derived/<source>/<path>/`, each with a provenance header naming
 SHA-256. `tests/spec/derived/files.txt` lists them; CTest runs each on the reference interpreter
 (`spec.derived.*`, which shows the stripped script still means what it asserts) and on the compiled engine in
 both modes (`spec.compiled.<mode>.derived.*`), and `spec-derived-current` fails when a derivation is stale or
-this page's totals are not `files.txt`'s and `compiled-skips.txt`'s sums. The seven derived files run 388
-commands in each mode, none skipped:
+this page's totals are not `files.txt`'s and `compiled-skips.txt`'s sums. No derived file is left since P5b's
+flips (Tasks 9 and 17), which compile both features the derivations stripped.
 
-| Derived file | Commands |
-|---|---|
-| `wasm3 core/br_table` (the Spectre clamp of `br_table`) | 174 |
-| `wasm3 core/linking` | 131 |
-| `wasm3 core/ref_is_null` | 12 |
-| `wasm3 core/unreached-valid` | 12 |
-| `wasm3 core/table` | 43 |
-| `wasm3 core/bulk-memory/table-sub` | 3 |
-| `wasm3 core/ref` | 13 |
+The derivations of files that stripped typed function references alone (`core/br_table`, `core/linking`,
+`core/ref_is_null`, `core/unreached-valid`, `core/table`, `core/bulk-memory/table-sub` and `core/ref`) were
+deleted when the feature's row flipped (P5b Task 9, Decision D2): those files run whole on compiled code.
 
 **Uncovered in scope.** Every other file with deferred skips is about a deferred proposal as a whole (SIMD,
-relaxed SIMD, tail calls, exception handling), except one, which no stripping keeps meaningful:
+relaxed SIMD, exception handling), except one, which no stripping keeps meaningful:
 `compact-imports core/compact-import-section/imports-compact` (a compact import group's items are named by
-position, so dropping its tags renumbers every later import). Typed function references compile on both targets
-(P5b Task 3): their files run whole, `return_call_ref` too since tail calls compile on both targets (P5b Tasks 6
-and 7, their row `Staged` until Task 9 flips it), where the `return_call*` files run whole. The derived scripts
-above stay until the feature's row flips with tail calls' (Decision D2). Wide arithmetic compiles on both
-targets too (P5b Task 4), its row `Staged` until it flips with them: `wide-arithmetic core/wide-arithmetic` runs
-whole. Exception handling compiles on both targets (P5b Tasks 14 and 15) and is offered since its row flipped to
-`Compiled` (Task 17, the P5b-b gate): the exception scripts, `imports`, `instance`, `custom/name/name_annot` and
-`compact-imports core/compact-import-section/imports-compact` run whole (P5b Task 16), through the object route
-too, and their derivations, which stripped only exception handling, are gone.
+position, so dropping its tags renumbers every later import). Typed function references, tail calls and wide
+arithmetic are compiled on both targets (P5b Tasks 3, 4, 6 and 7, their rows flipped together by Task 9): their
+files, the `return_call*` ones and `wide-arithmetic core/wide-arithmetic`, run whole. Exception handling compiles on
+both targets (P5b Tasks 14 and 15) and is offered since its row flipped to `Compiled` (Task 17, the P5b-b gate): the
+exception scripts, `imports`, `instance`, `custom/name/name_annot` and
+`compact-imports core/compact-import-section/imports-compact` run whole (P5b Task 16), through the object route too.
+No derivation is left.
 
 ### Through objects
 
@@ -566,11 +559,13 @@ The compiled engine's code also runs through the ahead-of-time cache's object fo
 and, on guard pages, `spec.compiled-object-guard.*`, label `object`): each module is precompiled, sealed into
 an object under a fixed test key, then verified, or accepted from the trusted channel, and loaded back from
 the object's bytes, with the same skips and the same assertions as a fresh compile. The object format is
-version 4 (`cache::ObjectFormatVersion`; [cache.md](cache.md)): a change to the format bumps it, an object of
-another version is a miss, and nothing is migrated. A module of a `Staged` feature (typed function references,
-wide arithmetic) stays outside the route: the engine does not offer the feature, so it precompiles no such
-module, and the runner falls back to its own compile, as many times per file as `tests/spec/object-outside.txt`
-pins. No object carries a staged feature's code (`StagedFeatures.*`, the landing gate of P5b Tasks 2–5).
+version 5 (`cache::ObjectFormatVersion`; [cache.md](cache.md)): a change to the format bumps it, an object of
+another version is a miss, and nothing is migrated. A module of a `Staged` feature would stay outside the route:
+the engine does not offer the feature, so it precompiles no such module, and the runner falls back to its own
+compile, as many times per file as `tests/spec/object-outside.txt` pins, and no object carries a staged feature's
+code (`StagedFeatures.*`). No row is staged since P5b's gates flipped typed function references, tail calls and
+wide arithmetic (Task 9) and exception handling (Task 17), so every module of the suite goes through an object and
+the file pins none.
 
 ## The GC cut
 

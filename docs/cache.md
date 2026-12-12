@@ -165,8 +165,9 @@ of variable length is decoded before the MAC:
    module hash.
 
 **Versioning.** There is no migration and no forward compatibility: any change to the envelope, or to the
-payload's sections, bumps the format version (now `4`, since the exception records' loader checks: P5b D19), the build identity already separates builds, and an
-object of an unknown version is a miss.
+payload's sections, bumps the format version (now `5`: `4` for the exception records' loader checks, `5` for
+P5b-a's `ContextReload` section; P5b Decision D19), the build identity already separates builds, and an object
+of an unknown version is a miss.
 
 ## The payload
 
@@ -297,7 +298,10 @@ are checked in this order, cheapest first, and only after the last is the code s
    the module moments earlier (`loadPrecompiled(object, proof, caller)`, below) uses the proof's module
    instead of decoding and validating the bytes again, and refuses a proof of another module, identity or
    load limits (`PrecompiledRefused{ValidationProofMismatch}`) here;
-9. the structure of the code holds (`PrecompiledRefused{StructureInvalid}`);
+9. the structure of the code holds (`PrecompiledRefused{StructureInvalid}`). Among its rules (`object::structureRules()`),
+   P5b-a's (Decision D19): the per-module `WideValues` and `ContextReload` equal what the module derives, and the
+   frames a function opens past its own are bounded by its body, one for its entry poll's slow path and two per
+   tail call it holds (arm64's restored and resumed ranges, x86-64's link-only one);
 10. the artifact caps on the functions' code still hold (`CompileRefused{ArtifactTooLarge}`; they rely on the
     offsets the structure check has placed);
 11. guard-page code has a fault handler to go with it (`PrecompiledRefused{FaultHandlerMissing}`), the last

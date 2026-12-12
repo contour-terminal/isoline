@@ -1,10 +1,3 @@
 # The imported spec scripts the compiled engine runs a derivation of (scripts/derive-spec-tests.py): their uses of
-# typed function references and exception handling, which it defers to P5b, stripped, so that the rest of the
-# file runs on compiled code. `<source> <path> <skips>`, as tests/spec/files.txt's rows, the skips the GC cut's.
-wasm3 core/br_table 0
-wasm3 core/linking 0
-wasm3 core/ref_is_null 0
-wasm3 core/unreached-valid 0
-wasm3 core/table 0
-wasm3 core/bulk-memory/table-sub 0
-wasm3 core/ref 0
+# typed function references and exception handling stripped, so that the rest of the file ran on compiled code:
+# none since P5b's flips (Tasks 9 and 17), which compile both. `<source> <path> <skips>`, as tests/spec/files.txt's rows.
