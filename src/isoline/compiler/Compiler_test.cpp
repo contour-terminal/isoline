@@ -374,21 +374,39 @@ TEST_CASE("Compiler.compilesExceptionHandlingOnEveryTarget")
 
 TEST_CASE("Compiler.refusesDeferredFeature")
 {
-    // A feature a target does not lower yet is refused by use on it, whatever the configuration enables:
-    // SIMD, Staged and lowered on arm64 alone (P5b Tasks 25 and 26), on every target its row leaves out,
-    // compiled for from any host.
-    auto const& rows = isoline::compiler::machine::ArchitectureTable;
-    auto const unlowered = std::ranges::find_if(rows, [](auto const& row) {
-        return isoline::compiler::refusesModules(isoline::Feature::Simd, row.architecture);
+    // A feature a target does not lower yet is refused by use on it, whatever the configuration enables,
+    // compiled for from any host. The candidates are the rows still Staged on some target, each with a module
+    // using it, in Feature order: SIMD (lowered on arm64 and x86-64 since P5b Tasks 22, 25 and 26), then
+    // relaxed SIMD (lowered on arm64 alone until P5b Task 23). The first one some target refuses is the
+    // subject.
+    struct Candidate
+    {
+        isoline::Feature feature; ///< The row.
+        std::string_view wat;     ///< A module using it, and no later feature.
+    };
+    constexpr auto Candidates = std::to_array<Candidate>({
+        { .feature = isoline::Feature::Simd, .wat = "(module (func (param v128)))" },
+        { .feature = isoline::Feature::RelaxedSimd,
+          .wat = "(module (func (param v128) (result v128) (i8x16.relaxed_swizzle (local.get 0) (local.get "
+                 "0))))" },
     });
-    if (unlowered == rows.end())
-        SKIP("every target lowers SIMD");
-    auto config = configFor(unlowered->architecture, ExecutionMode::Production, {});
-    config.features = isoline::compiler::plannedFeatures();
-    auto const compiled = compileOf("(module (func (param v128)))", config);
-    REQUIRE_FALSE(compiled.has_value());
-    CHECK(compiled.error().code == CompileErrorCode::UnsupportedFeature);
-    CHECK(compiled.error().feature == isoline::Feature::Simd);
+    auto const& rows = isoline::compiler::machine::ArchitectureTable;
+    for (auto const& candidate: Candidates)
+    {
+        auto const unlowered = std::ranges::find_if(rows, [&](auto const& row) {
+            return isoline::compiler::refusesModules(candidate.feature, row.architecture);
+        });
+        if (unlowered == rows.end())
+            continue;
+        auto config = configFor(unlowered->architecture, ExecutionMode::Production, {});
+        config.features = isoline::compiler::plannedFeatures();
+        auto const compiled = compileOf(candidate.wat, config);
+        REQUIRE_FALSE(compiled.has_value());
+        CHECK(compiled.error().code == CompileErrorCode::UnsupportedFeature);
+        CHECK(compiled.error().feature == candidate.feature);
+        return;
+    }
+    SKIP("every target lowers every candidate");
 }
 
 TEST_CASE("Compiler.refusesByUseWhatNoTargetLowersYet")
