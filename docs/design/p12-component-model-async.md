@@ -393,7 +393,10 @@ reproducible. A seeded random order is a test-only option, for the fuzz target (
   synchronous task before returning` (`async/dont-block-start`). The same holds for any block on a non-fiber stack
   (D2's safety net). Resource destructors run on the stack of whoever drops the resource (`resource.drop` lifts and
   lowers the destructor synchronously), so a destructor that blocks traps the same way when that stack is not a
-  fiber.
+  fiber. A thread the destructor makes with `thread.new-indirect` is not the destructor: it runs on a fiber of
+  its own on a later tick, and its sync lower waits there as any thread's does (`canon_lower`'s `wait_until` has
+  no destructor clause, `definitions.py` ~2191). Task 4c's F3 clause had it trap `BlockSync`; that clause is
+  gone (#262, `AsyncBuiltins.destructorThreadWaitsInSyncLower`).
 - **Interrupts and steps:** D19.
 
 ### D11: Async host functions are a completion interface; streams and futures get a full host API (owner, accepted 2026-12-10: the full streaming API now)
