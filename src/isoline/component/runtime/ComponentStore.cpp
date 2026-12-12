@@ -34,6 +34,8 @@
 #include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
+#include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/Waiting.hpp>
 
 namespace isoline::component::runtime
 {
@@ -798,6 +800,41 @@ struct ComponentStore::Instantiation
     }
 };
 
+std::expected<void, CallError> StoreCompletions::drain()
+{
+    if (!_store->completions().hasPosted())
+        return recheckStore(*_store);
+    // A work may call an export whose loop drains, and so on, with no guest frame between two drains: only
+    // this counts them.
+    auto const entered = _store->coreStore().enterHostWork(_key);
+    if (!entered)
+        return std::unexpected { CallError { canonical::fromCore(entered.error()) } };
+    if (auto drained = _store->completions().drain(*_store); !drained)
+        return std::unexpected { std::move(drained.error()) };
+    // A work may have called a guest that trapped, and dropped the error: no thread may run after that.
+    return recheckStore(*_store);
+}
+
+uint32_t StoreCompletions::outstanding() const noexcept
+{
+    return _store->completions().outstanding();
+}
+
+std::expected<void, CallError> StoreCompletions::wait()
+{
+    auto& core = _store->coreStore();
+    auto& environment = core.waitEnvironment(_key);
+    auto const& interrupter = *core.interrupter();
+    auto record = isoline::runtime::WaitRecord { .waiter = &environment.waiter() };
+    {
+        auto const attached = _store->completions().attach(record);
+        environment.waiter().park(record, isoline::runtime::ParkDeadline {}, interrupter);
+    }
+    if (interrupter.state() == isoline::runtime::InterruptState::Interrupted)
+        return std::unexpected { CallError { trapOf(TrapCode::Interrupted) } };
+    return {};
+}
+
 void ComponentStore::undeliver(std::span<canonical::ResourceValue const> owns, OwnHolder holder) noexcept
 {
     if (owns.empty())
@@ -826,11 +863,13 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
                    _limits.fiberHostReserveBytes },
     _fiberPool { _fiberBudget, fiber::FiberPoolConfig {} },
     _switcher { *_store, isoline::api::ComponentRuntimeAccess::executionContextKey(), _pendingTrap },
+    _completions { CompletionQueue::create(_liveBytes) },
+    _hostCompletions { *this, isoline::api::ComponentRuntimeAccess::executionContextKey() },
     _scheduler { schedulerConfigOf(engine, _limits, config.concurrency),
                  _switcher,
                  fiber::backendOf(fiber::hostFiberBackend()),
-                 _fiberPool },
-    _completions { CompletionQueue::create(_liveBytes) },
+                 _fiberPool,
+                 _hostCompletions },
     _fiberPolicy { config.concurrency.fibers() }
 {
 }

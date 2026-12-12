@@ -14,6 +14,7 @@
 
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/runtime/CallSides.hpp>
+#include <isoline/component/runtime/Completions.hpp>
 #include <isoline/component/runtime/Threads.hpp>
 #include <isoline/fiber/Fiber.hpp>
 #include <isoline/fiber/FiberBackend.hpp>
@@ -35,14 +36,15 @@ enum class StoreState : uint8_t
 /// Whether a tick found a thread to run.
 enum class TickOutcome : uint8_t
 {
-    Idle, ///< No waiting thread was ready.
-    Ran,  ///< It resumed one.
+    Idle,         ///< No waiting thread was ready, and no host completion can make one so.
+    Ran,          ///< It resumed one.
+    AwaitingHost, ///< No waiting thread was ready; a host completion outstanding may make one so.
 };
 
 /// How Scheduler::runUntil() ended.
 enum class RunOutcome : uint8_t
 {
-    Idle, ///< No thread is ready, and what it waited for does not hold.
+    Idle, ///< No thread is ready nor a host completion outstanding, and what it waited for does not hold.
     Done, ///< What it waited for holds.
 };
 
@@ -165,14 +167,17 @@ class Scheduler
     /// @param switcher Runs a fiber on its context; outlives it.
     /// @param backend How fibers switch; outlives it.
     /// @param stacks Where fiber stacks come from: the store's pool, whose budget charges each; outlives it.
+    /// @param completions The host's completions, which its loops drain and wait for; outlives it.
     Scheduler(SchedulerConfig config,
               IStackSwitcher& switcher,
               fiber::IFiberBackend& backend,
-              fiber::IFiberStackAllocator& stacks) noexcept:
+              fiber::IFiberStackAllocator& stacks,
+              IHostCompletions& completions) noexcept:
         _config { config },
         _switcher { &switcher },
         _backend { &backend },
         _stacks { &stacks },
+        _completions { &completions },
         _random { config.concurrency.seed() }
     {
     }
@@ -237,23 +242,28 @@ class Scheduler
     /// @throws Whatever a thread of the chain threw out of its body, once that thread is released.
     [[nodiscard]] std::expected<void, CallError> resume(Thread& thread);
 
-    /// definitions.py's Store.tick: resumes a waiting thread that is ready, the one its SchedulingOrder
-    /// picks: the first to begin waiting (FIFO), or one from its seeded generator. Precondition (checked): on
-    /// the host's stack.
-    /// @return Whether it ran one; or its error.
+    /// definitions.py's Store.tick: runs the host completions posted (reconciliation item 8), then resumes a
+    /// waiting thread that is ready, the one its SchedulingOrder picks: the first to begin waiting (FIFO), or
+    /// one from its seeded generator. It never waits. Precondition (checked): on the host's stack. Its
+    /// caller counts as an entry (ActiveCall) while it runs: a completion or a thread may trap, and the
+    /// lockdown of a call under it must not unwind what the tick still uses.
+    /// @return Whether it ran one; or its error, or a completion's.
     [[nodiscard]] std::expected<TickOutcome, CallError> tick();
 
-    /// Ticks until @p done holds or nothing is ready.
+    /// Ticks until @p done holds or nothing can change: with no thread ready and a host completion
+    /// outstanding it waits for one (IHostCompletions::wait()), again after each wake, as only what is posted
+    /// or still outstanding tells whether it goes on. Its caller counts as an entry, as tick()'s.
     /// @param done What to run until.
-    /// @return Done or Idle; or a thread's error.
+    /// @return Done or Idle; or a thread's or a completion's error, or Interrupted.
     [[nodiscard]] std::expected<RunOutcome, CallError> runUntil(ReadyPredicate done);
 
     /// Resumes the ready threads of @p instance until @p done holds: a synchronous wait that may not run
-    /// another instance's threads.
+    /// another instance's threads, wherever its caller is (D10). It runs the host completions posted before
+    /// it looks, and waits for an outstanding one, as runUntil() does.
     /// @param instance The instance.
     /// @param done What to run until.
-    /// @return Nothing; BlockSync when no thread of it is ready while @p done does not hold; or a thread's
-    ///         error.
+    /// @return Nothing; BlockSync when no thread of it is ready while @p done does not hold and no host
+    ///         completion is outstanding; or a thread's or a completion's error, or Interrupted.
     [[nodiscard]] std::expected<void, CallError> runInstanceUntil(uint32_t instance, ReadyPredicate done);
 
     /// The first waiting thread that is ready, in FIFO order.
@@ -325,14 +335,11 @@ class Scheduler
     /// pool, and the thread waits on the park's predicate with no fiber.
     void park(Thread& thread, Park const& park) noexcept;
 
-    /// The host completions a tick drains before it looks for a ready thread (reconciliation item 8): none
-    /// until host calls complete asynchronously (Task 7).
-    void drainCompletions() noexcept {}
-
     SchedulerConfig _config;
     IStackSwitcher* _switcher;
     fiber::IFiberBackend* _backend;
     fiber::IFiberStackAllocator* _stacks;
+    IHostCompletions* _completions;
     std::list<Thread> _threads {}; ///< The live threads, in the order they were made: O(1) to add and remove.
     Thread* _current = nullptr;    ///< The running thread; null on the host's stack.
     Thread* _hostThread = nullptr; ///< The innermost call's seatless thread on the host's stack, if any.

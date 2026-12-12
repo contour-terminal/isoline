@@ -400,8 +400,10 @@ class ForwarderKey
     ForwarderKey() noexcept = default;
 };
 
-/// The key to Store::resumeFiber(), a passkey: only the component runtime's scheduler runs a fiber on its own
-/// execution context in a store (P12 D6), through ComponentRuntimeAccess.
+/// The key to what the component runtime's scheduler and event loops alone do to a store (P12 D6, D12), a
+/// passkey made through ComponentRuntimeAccess: run a fiber on its own execution context
+/// (Store::resumeFiber()), wait as the store waits (waitEnvironment()), and count the host code a loop runs
+/// (enterHostWork()).
 class ExecutionContextKey
 {
   private:
@@ -673,6 +675,23 @@ class Store
     [[nodiscard]] runtime::ExecutionContext fiberContext(ExecutionContextKey key,
                                                          fiber::FiberStack const& stack,
                                                          std::optional<uint32_t> nestingCap) const noexcept;
+
+    /// What the store's waits park through (StoreOptions::waitEnvironment, or the store's default): a
+    /// component's event loop waits for its host's completions through the same waiter, so that an interrupt
+    /// ends that wait as it ends an atomic one (P12 D12).
+    /// @param key The caller's key: the component runtime's.
+    /// @return The environment; it outlives the store.
+    [[nodiscard]] runtime::IWaitEnvironment& waitEnvironment(ExecutionContextKey key) const noexcept;
+
+    /// Counts host code a component's event loop runs, which may call into the guest, as one more invocation
+    /// on the current stack (StoreLimits::maxNestedInvocations), for as long as the result lives: no guest
+    /// frame lies below a loop, so nothing else counts what such a call nests on the host's stack.
+    /// Precondition (checked): on every stack, an outermost entry's step budget is running or held
+    /// (runtime::Store::isStepBudgetRunning()), which the host code charges.
+    /// @param key The caller's key: the component runtime's.
+    /// @return The invocation; or Trap{CallStackExhausted} when no more may nest on the stack.
+    [[nodiscard]] std::expected<runtime::InvocationScope, runtime::Trap> enterHostWork(
+        ExecutionContextKey key) noexcept;
 
     /// Adds a host function to the store, outside any instantiation: to define it as an import
     /// (Imports::define()), or to hand it to the guest in a table. The same implementation and type,

@@ -179,16 +179,16 @@ if(ISOLINE_TESTING)
     isoline_add_contract_test(NAME isoline_component_contract_passed_without_owns SPELLING contract
                               CHECK "ownsOf[(]values[)][.]empty[(][)]"
                               COMMAND isoline_component_test "Calls.ownsPassedAsWithoutAreAContractViolation")
-    # A drain from a completion's work is a contract violation, its drain's only record's included
-    # (CompletionQueue::drain()).
-    isoline_add_contract_test(NAME isoline_component_contract_completions_nested_drain SPELLING contract
-                              CHECK "[^\n]*_drainState == DrainState::Idle[^\n]*"
-                              COMMAND isoline_component_test "Completions.drainFromTheOnlyWorkIsAContractViolation")
     # A wait attached while not Queued (CompletionQueue::attach()): a contract violation.
     isoline_add_contract_test(NAME isoline_component_contract_completions_attach_not_queued SPELLING contract
                               CHECK "[^\n]*== WaitState::Queued"
                               COMMAND isoline_component_test
                                       "Completions.attachingAWaitNotQueuedIsAContractViolation")
+    # A loop's drain with no step budget running (api::Store::enterHostWork()): a contract violation.
+    isoline_add_contract_test(NAME isoline_component_contract_drain_without_step_budget SPELLING contract
+                              CHECK "_runtime[.]isStepBudgetRunning[(][)]"
+                              COMMAND isoline_component_test
+                                      "Completions.drainWithNoStepBudgetIsAContractViolation")
     # A wait attached to a closed queue (CompletionQueue::attach()): a contract violation.
     isoline_add_contract_test(NAME isoline_component_contract_completions_attach_closed SPELLING contract
                               CHECK "_state == QueueState::Open && _attached == nullptr[^\n]*"
