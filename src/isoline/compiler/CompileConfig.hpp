@@ -11,6 +11,7 @@
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/ObserverPolls.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
+#include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -86,6 +87,9 @@ struct CompileConfig
     /// @param features The features the modules it compiles were validated with, and the engine enables:
     ///                 every one the compiler compiles unless the caller names others; the Compiler requires
     ///                 them within plannedFeatures().
+    /// @param speculationBarrier Whether a Spectre clamp is followed by a speculation barrier; None unless
+    /// the caller
+    ///                           opts in.
     CompileConfig(machine::TargetDescription target,
                   runtime::ExecutionMode mode,
                   SpectreGuard spectre = SpectreGuard::Enabled,
@@ -93,7 +97,8 @@ struct CompileConfig
                   BoundsMode boundsMode = BoundsMode::Explicit,
                   runtime::MemoryLayout layout = {},
                   ObserverPolls observerPolls = ObserverPolls::Omitted,
-                  FeatureSet features = compiledFeatures()) noexcept:
+                  FeatureSet features = compiledFeatures(),
+                  SpeculationBarrier speculationBarrier = SpeculationBarrier::None) noexcept:
         target { target },
         mode { mode },
         spectre { spectre },
@@ -101,7 +106,8 @@ struct CompileConfig
         boundsMode { boundsMode },
         layout { layout },
         observerPolls { observerPolls },
-        features { features }
+        features { features },
+        speculationBarrier { speculationBarrier }
     {
         Require(boundsMode == BoundsMode::GuardPages ? runtime::isWellFormed(layout)
                                                      : layout == runtime::MemoryLayout {});
@@ -119,6 +125,9 @@ struct CompileConfig
     /// The features the engine enables (P5b Decision D6), part of the compile's identity: what decides the
     /// code that only some features need (exception handling's site tables, among others).
     FeatureSet features;
+    /// Whether a Spectre clamp is followed by a speculation barrier (arm64's csdb); ignored under
+    /// SpectreGuard::Disabled, and by x86-64.
+    SpeculationBarrier speculationBarrier;
 
     /// Whether both configure the same compile.
     [[nodiscard]] bool operator==(CompileConfig const&) const = default;
