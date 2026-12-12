@@ -289,10 +289,13 @@ namespace
     SlotValues labelValues(Field field, std::pmr::memory_resource& memory)
     {
         auto values = SlotValues { &memory };
-        auto const distances = field == Field::Immediate14 ? ShortLabelDistances
-                               : field == Field::Immediate12
-                                   ? std::span<int32_t const> { PageOffsetDistances }
-                                   : std::span<int32_t const> { LabelDistances };
+        auto const distances = [&]() -> std::span<int32_t const> {
+            if (field == Field::Immediate14)
+                return ShortLabelDistances;
+            if (field == Field::Immediate12)
+                return PageOffsetDistances;
+            return LabelDistances;
+        }();
         for (auto const distance: distances)
             values.push_back({ .operand = LabelOperand {}, .labelDistance = distance });
         return values;

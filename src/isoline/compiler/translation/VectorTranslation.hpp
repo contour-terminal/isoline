@@ -248,9 +248,9 @@ enum class VectorForm : uint8_t
 /// How one vector instruction translates.
 struct VectorInstruction
 {
-    VectorForm form;                   ///< What it pops and pushes, and where its immediates come from.
-    intermediate::Operation operation; ///< Its operation in the mode translated for.
-    uint8_t size = 0;                  ///< The bytes a memory access moves, or a lane's width; 0 for neither.
+    VectorForm form = {};                   ///< What it pops and pushes, and where its immediates come from.
+    intermediate::Operation operation = {}; ///< Its operation in the mode translated for.
+    uint8_t size = 0; ///< The bytes a memory access moves, or a lane's width; 0 for neither.
     intermediate::Extension extension = intermediate::Extension::Zero; ///< An extract's widening.
     intermediate::VectorLoad load = intermediate::VectorLoad::Plain;   ///< A vector load's form.
     /// The lane type its result's NaNs are canonicalized as in Deterministic mode; none in Production mode,

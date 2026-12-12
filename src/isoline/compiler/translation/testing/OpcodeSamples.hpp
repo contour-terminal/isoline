@@ -151,7 +151,7 @@ enum class Placement : uint8_t
 /// a zero vector), each result dropped.
 inline Bytes vectorSampleOf(binary::OpcodeInfo const& info)
 {
-    auto const zeroVector = code({ opcodeBytes(Opcode::V128Const), Bytes(16, 0x00) });
+    auto zeroVector = code({ opcodeBytes(Opcode::V128Const), Bytes(16, 0x00) });
     auto const constantOf = [&](binary::ValueKind kind) {
         switch (kind)
         {
@@ -163,10 +163,15 @@ inline Bytes vectorSampleOf(binary::OpcodeInfo const& info)
         }
     };
     // A lane's scalar, by the shape its text starts with.
-    auto const laneKind = info.text.starts_with("i64x2")   ? binary::ValueKind::I64
-                          : info.text.starts_with("f32x4") ? binary::ValueKind::F32
-                          : info.text.starts_with("f64x2") ? binary::ValueKind::F64
-                                                           : binary::ValueKind::I32;
+    auto const laneKind = [&] {
+        if (info.text.starts_with("i64x2"))
+            return binary::ValueKind::I64;
+        if (info.text.starts_with("f32x4"))
+            return binary::ValueKind::F32;
+        if (info.text.starts_with("f64x2"))
+            return binary::ValueKind::F64;
+        return binary::ValueKind::I32;
+    }();
     auto const isStore = info.text.contains("store");
     auto operands = Bytes {};
     auto immediates = Bytes {};
