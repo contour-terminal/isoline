@@ -416,18 +416,21 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(committed, {group.name for group in benchmark.GUEST_GROUPS})
 
     def test_runners_run_the_guests_their_features_hold(self):
-        # A P5b guest runs on Isoline's interpreters and on Wasmtime; not on WAMR, and not on the compiled engine
-        # before its gate; an MVP guest runs everywhere. P5b's groups are taken only where --guests names them.
+        # A P5b guest runs on Isoline's interpreters and on Wasmtime; not on WAMR, and on the compiled engine
+        # only once its gate flipped its feature (tail calls since P5b-a, SIMD not before P5b-c); an MVP guest
+        # runs everywhere. P5b's groups are taken only where --guests names them.
         p5b = guest("tailcall-mutual.wasm", "mvp,bulk-memory,tail-call")
+        beforeGate = guest("simd-fir.wasm", "mvp,simd")
         mvp = guest("shootout-fib2.wasm")
         self.assertEqual([r.name for r in benchmark.RUNNERS if not r.runs(mvp)], [])
         running = {r.name for r in benchmark.RUNNERS if r.runs(p5b)}
         self.assertIn("isoline-interpreter-tailcall", running)
         self.assertIn("isoline-reference", running)
         self.assertIn("wasmtime", running)
-        self.assertNotIn("isoline-compiled", running)
+        self.assertIn("isoline-compiled", running)
         self.assertNotIn("wamr-contour", running)
         self.assertNotIn("wasmtime-guard-parity", running)
+        self.assertNotIn("isoline-compiled", {r.name for r in benchmark.RUNNERS if r.runs(beforeGate)})
         self.assertEqual(p5b.group, "tailcall")
         self.assertEqual(benchmark.guestGroupOf("simd-fir.wasm").selection, "on-request")
         # Every committed guest's features are known to the runners' sets.

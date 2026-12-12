@@ -294,7 +294,9 @@ BASE_FEATURES = frozenset(("mvp", "mutable-global", "sign-extension", "saturatin
 P5B_FEATURES = frozenset(("simd", "relaxed-simd", "exceptions", "tail-call", "function-references",
                           "wide-arithmetic"))
 EVERY_FEATURE = BASE_FEATURES | P5B_FEATURES
-COMPILED_FEATURES = BASE_FEATURES
+# P5b's flips (the P5b-a gate, #242; the P5b-b gate, #254) compile these on every target: their guests run on
+# the compiled runners too. SIMD and relaxed SIMD join when P5b-c's gate (Task 28) flips them.
+COMPILED_FEATURES = BASE_FEATURES | frozenset(("tail-call", "function-references", "wide-arithmetic", "exceptions"))
 
 
 ISOLINE_BINARY = "benchmarks/isoline-benchmark"
