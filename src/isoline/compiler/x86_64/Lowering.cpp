@@ -2493,6 +2493,14 @@ void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter
         assembler.emit(Mnemonic::Test64MR, { at(Gpr::Rsp), gpr(Gpr::Rsp) });
 }
 
+void releaseStack(Assembler& assembler, uint64_t allocated, int64_t framePointerAbove)
+{
+    if (allocated > Int32Maximum)
+        assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rsp), at(Gpr::Rbp, -framePointerAbove) });
+    else if (allocated != 0)
+        assembler.emit(Mnemonic::Add64RI, { gpr(Gpr::Rsp), immediate(static_cast<int64_t>(allocated)) });
+}
+
 void enterFrame(FunctionEmitter& emitter)
 {
     auto& assembler = emitter.assembler();
@@ -2563,13 +2571,13 @@ void enterFrame(FunctionEmitter& emitter)
 
 void leaveFrame(FunctionEmitter& emitter, uint32_t popped)
 {
-    // The canonical epilogue an unwinder recognizes: rsp back to the pushes, from the frame pointer; the
-    // pops; ret, which pops the function's own stack arguments too under the internal convention (callee-pop,
-    // P5b Decision D7).
+    // The canonical epilogue an unwinder recognizes: rsp back to the pushes (the body's rsp is fixed,
+    // frameBodyBytes(), so from rsp itself); the pops; ret, which pops the function's own stack arguments too
+    // under the internal convention (callee-pop, P5b Decision D7).
     auto& assembler = emitter.assembler();
     auto const pushed = pushedRegistersOf(emitter.frame(), emitter.memory());
-    assembler.emit(Mnemonic::Lea64RM,
-                   { gpr(Gpr::Rsp), at(Gpr::Rbp, -static_cast<int64_t>(pushedBytesOf(pushed.size()))) });
+    auto const pushedBytes = pushedBytesOf(pushed.size());
+    releaseStack(assembler, bodyBytesOf(emitter.frame()) - pushedBytes, static_cast<int64_t>(pushedBytes));
     for (auto const reg: pushed | std::views::reverse)
         assembler.emit(Mnemonic::Pop64R, { operandOf(reg) });
     assembler.emit(Mnemonic::Pop64R, { gpr(Gpr::Rbp) });

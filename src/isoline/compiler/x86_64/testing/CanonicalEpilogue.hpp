@@ -22,8 +22,9 @@
 namespace isoline::compiler::x86_64::testing
 {
 
-/// The canonical epilogue of the frame whose records are @p records: `lea rsp, [rbp − 8n]` back to its n
-/// pushes after rbp's, the pops in reverse, `pop rbp`, `ret`.
+/// The canonical epilogue of the frame whose records are @p records: `add rsp, k` back to its n pushes after
+/// rbp's over the k bytes it allocated below them (frameBodyBytes() past the pushes; none where k is 0), the
+/// pops in reverse, `pop rbp`, `ret`.
 /// @param records The frame's records, in prologue order.
 /// @return Its bytes.
 [[nodiscard]] inline std::vector<uint8_t> canonicalEpilogueOf(std::span<UnwindRecord const> records)
@@ -36,8 +37,9 @@ namespace isoline::compiler::x86_64::testing
     auto memory = std::pmr::monotonic_buffer_resource {};
     auto buffer = machine::CodeBuffer { memory };
     auto assembler = Assembler { buffer, {}, nullptr };
-    assembler.emit(Mnemonic::Lea64RM,
-                   { physicalOperand(Gpr::Rsp), at(Gpr::Rbp, -8 * static_cast<int64_t>(pushes.size())) });
+    if (auto const allocated = frameBodyBytes(records) - (uint64_t { 8 } * pushes.size()); allocated != 0)
+        assembler.emit(Mnemonic::Add64RI,
+                       { physicalOperand(Gpr::Rsp), immediate(static_cast<int64_t>(allocated)) });
     for (auto const reg: pushes | std::views::reverse)
         assembler.emit(Mnemonic::Pop64R, { physicalOperand(static_cast<Gpr>(reg)) });
     assembler.emit(Mnemonic::Pop64R, { physicalOperand(Gpr::Rbp) });

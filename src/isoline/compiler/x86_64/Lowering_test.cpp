@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -698,6 +700,65 @@ TEST_CASE("Lowering.everyExitIsCanonical")
     }
 }
 
+TEST_CASE("Lowering.epiloguesReachThePushesFromRsp")
+{
+    // An epilogue moves rsp back to the pushes from rsp itself: `add rsp, k` over the k bytes the prologue
+    // allocated below them, nothing where it allocated none; never `lea rsp, [rbp − 8n]`, an rsp written from
+    // the frame pointer just before the pops and the ret that read through it (#248: shootout-fib2 15 %
+    // slower on Zen 5). Frames without pushes, with pushes (a value kept across a call), and past a page.
+    auto const i32 = isoline::binary::I32;
+    struct Row
+    {
+        std::size_t locals; ///< The function's i32 locals.
+        Bytes body;         ///< Its body, of (param i32) (result i32).
+    };
+    auto const rows = std::to_array<Row>({
+        { .locals = 0, .body = localGet(0) },
+        { .locals = 0, .body = code({ localGet(0), localGet(0), { 0x10, 0x00, 0x6A } }) },
+        { .locals = 5'000, .body = localGet(0) },
+    });
+    auto allocatedFrames = std::size_t { 0 };
+    auto bareFrames = std::size_t { 0 };
+    for (auto const& [index, row]: core::views::enumerate(rows))
+    {
+        CAPTURE(index);
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType { .params = { i32 }, .results = { i32 } });
+        builder.function(0, std::vector<isoline::binary::ValueType>(row.locals, i32), row.body);
+        auto const selected = selectOf(builder);
+        auto const encoding = x64::testing::encodingOf(*selected);
+        REQUIRE_FALSE(encoding.frames.empty());
+        auto const& function = encoding.frames[0];
+        auto const records =
+            std::span { encoding.unwindRecords }.subspan(function.firstRecord, function.recordCount);
+        auto const pushes = std::ranges::count_if(records, [](auto const& record) {
+            return record.operation == isoline::compiler::UnwindOperation::PushNonvolatile;
+        });
+        auto const allocated =
+            isoline::compiler::frameBodyBytes(records) - (uint64_t { 8 } * static_cast<uint64_t>(pushes - 1));
+        ++(allocated != 0 ? allocatedFrames : bareFrames);
+        auto const& trace = encoding.trace;
+        auto returns = std::size_t { 0 };
+        for (auto const [at, entry]: core::views::enumerate(trace))
+        {
+            if (entry.mnemonic != Mnemonic::Ret)
+                continue;
+            ++returns;
+            // The pops before the ret, rbp's included; then what moved rsp to them.
+            auto first = at;
+            while (first != 0 && trace[first - 1].mnemonic == Mnemonic::Pop64R)
+                --first;
+            CHECK(std::cmp_equal(at - first, pushes));
+            REQUIRE(first != 0);
+            CHECK(trace[first - 1].mnemonic != Mnemonic::Lea64RM);
+            CHECK((trace[first - 1].mnemonic == Mnemonic::Add64RI) == (allocated != 0));
+        }
+        CHECK(returns != 0);
+    }
+    CHECK(allocatedFrames != 0);
+    CHECK(bareFrames != 0);
+}
+
 TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
 {
     SECTION("a small frame: the native check, then one sub")
@@ -803,10 +864,11 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
                          "Jcc.b",
                          "Push64R",
                          "Sub64RI" });
-        // The canonical epilogue: rsp back to the pushes from rbp, the pops, ret.
+        // The canonical epilogue: rsp back to the pushes over the allocation (from rsp, not rbp: #248), the
+        // pops, ret.
         auto epilogue = EncodeHarness { harness.frame };
         x64::leaveFrame(epilogue.emitter, 0);
-        CHECK(epilogue.names() == Names { "Lea64RM", "Pop64R", "Pop64R", "Ret" });
+        CHECK(epilogue.names() == Names { "Add64RI", "Pop64R", "Pop64R", "Ret" });
     }
     SECTION("a function's entry: the poll, the depth, the stack values, then the native check and the frame")
     {

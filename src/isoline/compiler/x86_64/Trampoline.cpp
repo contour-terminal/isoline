@@ -325,15 +325,16 @@ void X64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLa
     for (auto const [index, reg]: core::views::enumerate(saves.floats))
         assembler.emit(Mnemonic::MovapsRM,
                        { xmm(reg), at(Gpr::Rsp, saves.floatSaveOffset(static_cast<std::size_t>(index))) });
-    // The canonical epilogue: rsp back to the pushes, from the frame pointer; the pops; ret.
-    assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rsp), at(Gpr::Rbp, -pushed) });
+    // The canonical epilogue: rsp back to the pushes over the float area (the trap exit resumes here with rsp
+    // at entryStackPointer, the frame's bottom, too); the pops; ret.
+    releaseStack(assembler, static_cast<uint64_t>(floatArea), pushed);
     for (auto const reg: saves.general | std::views::reverse)
         assembler.emit(Mnemonic::Pop64R, { gpr(reg) });
     assembler.emit(Mnemonic::Pop64R, { gpr(Gpr::Rbp) });
     assembler.emit(Mnemonic::Ret, {});
     // The trap exit: only generated frames lie between it and the trampoline, so resetting rsp skips no C++
     // frame (P5 Decision "Traps never skip a C++ frame"). r15 is pinned, so it still points at the state.
-    // rbp first, which the generated frames left as theirs (the epilogue reaches the pushes through it), then
+    // rbp first, which the generated frames left as theirs (the unwinder finds the frame through it), then
     // rsp: rbp never points below rsp, so a signal or an exception taken in between pushes its frame below
     // every frame a walker may still follow from rbp, and from the trampoline's frame pointer on the
     // unwinder recovers its caller. r11, rax and rcx are volatile in both host conventions and hold nothing
@@ -478,8 +479,8 @@ std::expected<void, CompileError> X64Target::emitEntryAdapter(binary::FuncType c
         emit(Mnemonic::Mov64MI32, { at(AdapterValues, cell + WordBytes), immediate(0) });
         emit(valueFormOf(result).store, { at(AdapterValues, cell), operandOf(source) });
     }
-    // The canonical epilogue: rsp back from the frame pointer, the pop, ret.
-    emit(Mnemonic::Lea64RM, { gpr(Gpr::Rsp), at(Gpr::Rbp, 0) });
+    // The canonical epilogue: rsp back over the frame (at its bottom again, above), the pop, ret.
+    releaseStack(assembler, static_cast<uint64_t>(frameBytes), 0);
     emit(Mnemonic::Pop64R, { gpr(Gpr::Rbp) });
     emit(Mnemonic::Ret, {});
     buffer.closeFrame();

@@ -11,6 +11,7 @@
 #include <format>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <memory_resource>
 #include <ranges>
@@ -24,6 +25,7 @@
 #include <isoline/HostTarget.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -105,6 +107,17 @@ constexpr auto ClobberingExits = std::to_array<std::string_view>({
     return text + ")\n";
 }
 
+/// How a stack recorder returns past the stack arguments the internal convention passed it (callee-pop, P5b
+/// Decision D7).
+enum class RecorderReturn : uint8_t
+{
+    /// Its code ends in its return, which pops none: its adapter takes sp back from its frame pointer.
+    LeavesArguments,
+    /// Its code ends in `ret imm16`'s opcode, the stack-argument bytes it pops to follow (little-endian), as
+    /// a compiled function's do: its adapter takes rsp back from rsp (releaseStack()).
+    PopsArguments,
+};
+
 /// One architecture's function that stores its stack pointer at its entry into a uint64_t and returns: its
 /// code before the slot's address, the address (8 bytes, little-endian), and its code after it.
 struct StackRecorderRow
@@ -112,12 +125,13 @@ struct StackRecorderRow
     isoline::compiler::machine::Architecture architecture; ///< The architecture.
     std::span<std::byte const> beforeAddress;              ///< The code before the address.
     std::span<std::byte const> afterAddress;               ///< The code after it.
+    RecorderReturn returns;                                ///< How it returns past its stack arguments.
 };
 
-/// x86-64's `mov rax, imm64` (the address follows), then `mov [rax], rsp; ret`.
+/// x86-64's `mov rax, imm64` (the address follows), then `mov [rax], rsp; ret imm16` (the bytes follow).
 constexpr auto X64RecorderBefore = std::to_array<std::byte>({ std::byte { 0x48 }, std::byte { 0xb8 } });
 constexpr auto X64RecorderAfter = std::to_array<std::byte>(
-    { std::byte { 0x48 }, std::byte { 0x89 }, std::byte { 0x20 }, std::byte { 0xc3 } });
+    { std::byte { 0x48 }, std::byte { 0x89 }, std::byte { 0x20 }, std::byte { 0xc2 } });
 
 /// arm64's `bti c; ldr x16, #20; mov x17, sp; str x17, [x16]; ret; nop`, little-endian, the address as the
 /// literal ldr loads (8-aligned, as the code starts at a 16-byte offset of its mapping).
@@ -134,10 +148,12 @@ constexpr auto Arm64RecorderBefore = std::to_array<std::byte>({
 constexpr auto StackRecorderTable = std::to_array<StackRecorderRow>({
     { .architecture = isoline::compiler::machine::Architecture::X64,
       .beforeAddress = X64RecorderBefore,
-      .afterAddress = X64RecorderAfter },
+      .afterAddress = X64RecorderAfter,
+      .returns = RecorderReturn::PopsArguments },
     { .architecture = isoline::compiler::machine::Architecture::Arm64,
       .beforeAddress = Arm64RecorderBefore,
-      .afterAddress = {} },
+      .afterAddress = {},
+      .returns = RecorderReturn::LeavesArguments },
 });
 
 } // namespace
@@ -333,19 +349,33 @@ TEST_CASE("Trampoline.entryOverheadCoversTheEntry")
     auto const row =
         std::ranges::find(StackRecorderTable, isoline::HostArchitecture, &StackRecorderRow::architecture);
     REQUIRE(row != StackRecorderTable.end());
-    auto padded = std::vector<std::byte>(16, std::byte { 0xcc });
-    std::ranges::copy(row->beforeAddress, std::back_inserter(padded));
-    std::ranges::copy(std::bit_cast<std::array<std::byte, 8>>(reinterpret_cast<std::uintptr_t>(&recorded)),
-                      std::back_inserter(padded));
-    std::ranges::copy(row->afterAddress, std::back_inserter(padded));
-    auto sealed = systemCodeMemory().seal(SealRequest { .code = padded });
-    REQUIRE(sealed.has_value());
-    auto const* recorder = (*sealed)->code().subspan(16).data();
     auto const target = isoline::compiler::machine::createTarget(hostConfig(Deterministic, {}).target);
     REQUIRE(target.has_value());
+    auto memory = std::pmr::unsynchronized_pool_resource {};
     for (auto const params: { std::size_t { 0 }, std::size_t { 6 }, std::size_t { 200 } })
     {
         INFO(params << " i64 parameters");
+        auto padded = std::vector<std::byte>(16, std::byte { 0xcc });
+        std::ranges::copy(row->beforeAddress, std::back_inserter(padded));
+        std::ranges::copy(
+            std::bit_cast<std::array<std::byte, 8>>(reinterpret_cast<std::uintptr_t>(&recorded)),
+            std::back_inserter(padded));
+        std::ranges::copy(row->afterAddress, std::back_inserter(padded));
+        if (row->returns == RecorderReturn::PopsArguments)
+        {
+            auto const arguments = std::vector(params, isoline::compiler::intermediate::Type::I64);
+            auto const popped = isoline::compiler::x86_64::poppedBytesOf(
+                (*target)->conventionRow(isoline::compiler::machine::Convention::WasmInternal),
+                arguments,
+                {},
+                memory);
+            REQUIRE(popped <= std::numeric_limits<uint16_t>::max());
+            padded.push_back(static_cast<std::byte>(popped & 0xFFU));
+            padded.push_back(static_cast<std::byte>(popped >> 8U));
+        }
+        auto sealed = systemCodeMemory().seal(SealRequest { .code = padded });
+        REQUIRE(sealed.has_value());
+        auto const* recorder = (*sealed)->code().subspan(16).data();
         auto text = std::string { "(module (func (param" };
         for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, params))
             text.append(" i64");
