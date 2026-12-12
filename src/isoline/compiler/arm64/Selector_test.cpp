@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -203,7 +204,7 @@ std::string joined(std::vector<std::string_view> const& names)
 struct Example
 {
     std::string name;         ///< What it is.
-    ModuleBuilder module;     ///< Its module; function 0 is selected.
+    ModuleBuilder module {};  ///< Its module; function 0 is selected.
     SelectionOptions options; ///< How.
     std::string_view wat {};  ///< Its module as text instead, when there is one.
 };
@@ -891,7 +892,8 @@ std::vector<Example> vectorExamples()
     };
     auto const first = std::to_underlying(isoline::compiler::intermediate::FirstGeneratedVectorOperation);
     auto const last = std::to_underlying(isoline::compiler::intermediate::LastOperation);
-    for (auto const index: std::views::iota(first, static_cast<decltype(first)>(last + 1)))
+    for (auto const index:
+         std::views::iota(first, static_cast<std::remove_cvref_t<decltype(first)>>(last + 1)))
     {
         auto const operation = static_cast<Operation>(index);
         auto const& range = RowsByOperation[index];
@@ -905,11 +907,16 @@ std::vector<Example> vectorExamples()
         auto const signature = isoline::binary::signatureInfo(info.signature);
         for (auto const [position, kind]: core::views::enumerate(signature.paramKinds()))
         {
-            params += kind == isoline::binary::ValueKind::V128  ? " v128"
-                      : kind == isoline::binary::ValueKind::I64 ? " i64"
-                      : kind == isoline::binary::ValueKind::F32 ? " f32"
-                      : kind == isoline::binary::ValueKind::F64 ? " f64"
-                                                                : " i32";
+            params += [&]() -> std::string_view {
+                switch (kind)
+                {
+                    case isoline::binary::ValueKind::V128: return " v128";
+                    case isoline::binary::ValueKind::I64: return " i64";
+                    case isoline::binary::ValueKind::F32: return " f32";
+                    case isoline::binary::ValueKind::F64: return " f64";
+                    default: return " i32";
+                }
+            }();
             gets += std::format(" (local.get {})", position);
         }
         for (auto const mode:

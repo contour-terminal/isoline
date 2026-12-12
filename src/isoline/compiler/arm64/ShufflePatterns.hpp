@@ -101,7 +101,7 @@ namespace detail
     /// The byte index of byte @p byte of operand @p operand.
     [[nodiscard]] constexpr uint8_t byteOf(uint8_t operand, std::size_t byte) noexcept
     {
-        return static_cast<uint8_t>((operand * 16U) + byte);
+        return static_cast<uint8_t>((static_cast<std::size_t>(operand) * 16U) + byte);
     }
 
     /// The indices @p row computes of operands @p first and @p second, parameter @p parameter; none for a
@@ -153,9 +153,13 @@ namespace detail
                 case ShuffleShape::Rev16:
                 case ShuffleShape::Rev32:
                 case ShuffleShape::Rev64: {
-                    auto const container = row.shape == ShuffleShape::Rev16   ? std::size_t { 2 }
-                                           : row.shape == ShuffleShape::Rev32 ? std::size_t { 4 }
-                                                                              : std::size_t { 8 };
+                    auto const container = [&] {
+                        if (row.shape == ShuffleShape::Rev16)
+                            return std::size_t { 2 };
+                        if (row.shape == ShuffleShape::Rev32)
+                            return std::size_t { 4 };
+                        return std::size_t { 8 };
+                    }();
                     auto const perContainer = container / size;
                     source =
                         ((lane / perContainer) * perContainer) + (perContainer - 1 - (lane % perContainer));

@@ -20,7 +20,8 @@ inline constexpr auto Arm64RegisterFile = machine::testing::FakeRegisterFile {
     .savingInternal = ConventionRows.data(),
     .host = &ConventionRows[1],
     .stack = StackRuleRow,
-    .abi = machine::OperatingSystemAbi::Linux,
+    .abi = machine::OperatingSystemAbi::SystemV,
+    .architecture = machine::Architecture::Arm64,
 };
 
 static_assert(machine::testing::FakeConstraints<Arm64RegisterFile>::isComplete(),

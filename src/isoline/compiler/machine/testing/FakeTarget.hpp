@@ -162,6 +162,8 @@ struct FakeRegisterFile
     ConventionRow const* host;                 ///< The host convention (a poll's slow path).
     StackRule stack;                           ///< The stack rule.
     OperatingSystemAbi abi; ///< The ABI description() names, whose host convention is host's.
+    /// The architecture whose host convention table row for abi is host's.
+    Architecture architecture = Architecture::X64;
 };
 
 /// FakeTarget's register file: two registers per class and the Fake conventions.
@@ -311,7 +313,7 @@ struct FakeConstraints
         };
         auto hostAgrees = false;
         for (auto const& row: HostConventionTable)
-            if (row.architecture == Architecture::X64 && row.abi == File.abi)
+            if (row.architecture == File.architecture && row.abi == File.abi)
                 hostAgrees = row.convention == File.host->convention;
         return index == static_cast<std::size_t>(LastFakeOpcode) + 1 && allocatable(0) && allocatable(1)
                && hostAgrees;

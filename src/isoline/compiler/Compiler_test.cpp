@@ -1056,13 +1056,14 @@ TEST_CASE("Compiler.selectionRefusesVectorsOnEveryTarget")
                 };
                 // A target that lowers SIMD (arm64, staged since P5b Task 25) selects the first two; the
                 // third, relaxed, it refuses naming relaxed SIMD until it lowers that too.
-                auto const refused =
-                    isoline::compiler::refusesModules(isoline::Feature::Simd, architecture)
-                        ? std::optional { isoline::Feature::Simd }
-                    : codeIndex == 2
-                            && isoline::compiler::refusesModules(isoline::Feature::RelaxedSimd, architecture)
-                        ? std::optional { isoline::Feature::RelaxedSimd }
-                        : std::nullopt;
+                auto const refused = [&]() -> std::optional<isoline::Feature> {
+                    if (isoline::compiler::refusesModules(isoline::Feature::Simd, architecture))
+                        return isoline::Feature::Simd;
+                    if (codeIndex == 2
+                        && isoline::compiler::refusesModules(isoline::Feature::RelaxedSimd, architecture))
+                        return isoline::Feature::RelaxedSimd;
+                    return std::nullopt;
+                }();
                 auto const selected = isoline::compiler::selectFunction(input, memory);
                 if (!refused)
                 {

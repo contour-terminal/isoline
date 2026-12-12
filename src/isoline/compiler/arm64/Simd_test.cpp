@@ -21,6 +21,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -84,7 +85,8 @@ struct VectorCase
     auto cases = std::vector<VectorCase> {};
     auto const first = std::to_underlying(isoline::compiler::intermediate::FirstGeneratedVectorOperation);
     auto const last = std::to_underlying(isoline::compiler::intermediate::LastOperation);
-    for (auto const index: std::views::iota(first, static_cast<decltype(first)>(last + 1)))
+    for (auto const index:
+         std::views::iota(first, static_cast<std::remove_cvref_t<decltype(first)>>(last + 1)))
     {
         auto const operation = static_cast<Operation>(index);
         auto const opcode = isoline::compiler::intermediate::generatedFromOf(operation);
@@ -245,13 +247,30 @@ struct VectorCase
     return actual == expected;
 }
 
+/// A splat's argument for @p scalar, by the scalar type its instruction's text names.
+[[nodiscard]] Value splatArgumentOf(std::string_view text, uint64_t scalar)
+{
+    if (text.starts_with("i64x2"))
+        return Value { I64 { scalar } };
+    if (text.starts_with("f64x2"))
+        return Value { F64 { scalar } };
+    if (text.starts_with("f32x4"))
+        return Value { F32 { static_cast<uint32_t>(scalar) } };
+    return Value { I32 { static_cast<uint32_t>(scalar) } };
+}
+
 /// A splat's vector of @p scalar, by the lane width its instruction's text names.
 [[nodiscard]] V128 splatOf(std::string_view text, uint64_t scalar)
 {
-    auto const bits = text.starts_with("i8x16")                                ? 8U
-                      : text.starts_with("i16x8")                              ? 16U
-                      : text.starts_with("i32x4") || text.starts_with("f32x4") ? 32U
-                                                                               : 64U;
+    auto const bits = [&] {
+        if (text.starts_with("i8x16"))
+            return 8U;
+        if (text.starts_with("i16x8"))
+            return 16U;
+        if (text.starts_with("i32x4") || text.starts_with("f32x4"))
+            return 32U;
+        return 64U;
+    }();
     auto const lane = bits == 64 ? scalar : scalar & ((uint64_t { 1 } << bits) - 1);
     auto word = uint64_t { 0 };
     for (auto const index: std::views::iota(0U, 64 / bits))
@@ -343,7 +362,7 @@ void runCases(Lanes lanes, ExecutionMode mode)
                 for (auto const [index, a]: core::views::enumerate(vectors))
                     for (auto const b: vectors)
                     {
-                        auto const c = vectors[(static_cast<std::size_t>(index) * 7 + 3) % vectors.size()];
+                        auto const c = vectors[((static_cast<std::size_t>(index) * 7) + 3) % vectors.size()];
                         expectVector(
                             call({ a, b, c }), kernel(a, b, c), show(a) + " " + show(b) + " " + show(c));
                     }
@@ -370,11 +389,7 @@ void runCases(Lanes lanes, ExecutionMode mode)
             case isoline::numerics::SimdShape::Splat:
                 for (auto const scalar: scalars)
                 {
-                    auto const argument = vectorCase.text.starts_with("i64x2")   ? Value { I64 { scalar } }
-                                          : vectorCase.text.starts_with("f64x2") ? Value { F64 { scalar } }
-                                          : vectorCase.text.starts_with("f32x4")
-                                              ? Value { F32 { static_cast<uint32_t>(scalar) } }
-                                              : Value { I32 { static_cast<uint32_t>(scalar) } };
+                    auto const argument = splatArgumentOf(vectorCase.text, scalar);
                     expectVector(
                         call({ argument }), splatOf(vectorCase.text, scalar), std::format("{:x}", scalar));
                 }

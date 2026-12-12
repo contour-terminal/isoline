@@ -1321,10 +1321,15 @@ namespace
                     continue;
                 }
                 auto const reg = _machine.createVirtualRegister(registerClass, width);
+                auto const loadPseudo = [&] {
+                    if (width == machine::ValueWidth::Vector)
+                        return Pseudo::LoadIncomingVector;
+                    if (registerClass == RegisterClass::Float)
+                        return Pseudo::LoadIncomingFloat;
+                    return Pseudo::LoadIncomingGeneral;
+                }();
                 _writer.emit(
-                    width == machine::ValueWidth::Vector    ? Pseudo::LoadIncomingVector
-                    : registerClass == RegisterClass::Float ? Pseudo::LoadIncomingFloat
-                                                            : Pseudo::LoadIncomingGeneral,
+                    loadPseudo,
                     { _writer.def(reg),
                       immediate(static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes)) });
                 arguments.push_back(reg);
@@ -2761,10 +2766,13 @@ namespace
                 }
                 if (auto const found = created.find(slot); found != created.end())
                     return found->second;
-                auto const reg = slot == SequenceSlot::Result ? resultOf(index)
-                                 : slot == SequenceSlot::General0 || slot == SequenceSlot::General1
-                                     ? _writer.create(RegisterClass::General)
-                                     : _writer.createVector();
+                auto const reg = [&] {
+                    if (slot == SequenceSlot::Result)
+                        return resultOf(index);
+                    if (slot == SequenceSlot::General0 || slot == SequenceSlot::General1)
+                        return _writer.create(RegisterClass::General);
+                    return _writer.createVector();
+                }();
                 created.emplace(slot, reg);
                 return reg;
             };

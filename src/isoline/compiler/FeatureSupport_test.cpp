@@ -409,11 +409,13 @@ TEST_CASE("FeatureSupport.checksEveryTypePosition")
         // stage now; SIMD is staged on arm64 (P5b Task 25), so its positions are refused where it is not
         // lowered, x86-64.
         auto const module = validated(builder);
-        auto const checked = row.expected.feature == Feature::ExceptionHandling
-                                 ? checkWithoutExceptions(*module)
-                             : row.expected.feature == Feature::Simd
-                                 ? checkModule(*module, isoline::compiler::machine::Architecture::X64)
-                                 : checkOnEveryTarget(*module);
+        auto const checked = [&] {
+            if (row.expected.feature == Feature::ExceptionHandling)
+                return checkWithoutExceptions(*module);
+            if (row.expected.feature == Feature::Simd)
+                return checkModule(*module, isoline::compiler::machine::Architecture::X64);
+            return checkOnEveryTarget(*module);
+        }();
         REQUIRE_FALSE(checked.has_value());
         CHECK(checked.error() == row.expected);
     }

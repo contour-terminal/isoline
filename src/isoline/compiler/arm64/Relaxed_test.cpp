@@ -83,7 +83,11 @@ namespace
 /// one.
 [[nodiscard]] std::size_t floatLaneBytesOf(std::string_view text)
 {
-    return text.starts_with("f32x4") ? 4U : text.starts_with("f64x2") ? 8U : 0U;
+    if (text.starts_with("f32x4"))
+        return 4U;
+    if (text.starts_with("f64x2"))
+        return 8U;
+    return 0U;
 }
 
 /// Whether the @p bytes-byte lane @p index of @p vector is a NaN.
@@ -166,7 +170,8 @@ void runRelaxed(ExecutionMode mode, ChoiceOf const& choiceOf)
             {
                 auto arguments = std::vector<V128> { a, b };
                 if (operands == 3)
-                    arguments.push_back(vectors[(static_cast<std::size_t>(first) * 5 + 2) % vectors.size()]);
+                    arguments.push_back(
+                        vectors[((static_cast<std::size_t>(first) * 5) + 2) % vectors.size()]);
                 arguments.resize(operands);
                 auto values = std::vector<Value>(arguments.begin(), arguments.end());
                 auto const result = (*instance)->call(static_cast<uint32_t>(codeIndex), values);
