@@ -129,8 +129,8 @@ component/runtime/Resources.cpp | ResourceOperations::lowerBorrow | 2 | a throwi
 component/runtime/Scheduler.cpp | Scheduler::resumeWith | 1 | a throwing interface
 component/runtime/Scheduler.cpp | Scheduler::tick | 1 | a throwing interface
 component/runtime/Streams.cpp | noValues | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-component/runtime/Streams.cpp | ReadableGuestBuffer::read | 1 | a throwing interface
-component/runtime/Streams.cpp | WritableGuestBuffer::write | 2 | a throwing interface
+component/runtime/Streams.cpp | ReadableGuestBuffer::lift | 1 | calls a function that may throw
+component/runtime/Streams.cpp | WritableGuestBuffer::lower | 2 | calls a function that may throw
 component/runtime/Streams.cpp | copyBytes | 1 | calls a function that may throw
 component/runtime/Streams.cpp | makeGuestBuffer | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Streams.cpp | copyElements | 1 | calls a function that may throw

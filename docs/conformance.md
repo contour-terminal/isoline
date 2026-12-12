@@ -890,6 +890,17 @@ assertion of the suites:
   "an assertion on a module instance is not supported"); it accepts `(module definition …)` there. The
   suites use none of these forms.
 
+### Stream copies in chunks
+
+A stream copy between a reader and a writer moves its elements in chunks (`copyElements()`,
+`src/isoline/component/runtime/Streams.cpp`): 4 KiB of bytes for integers, or `CopyChunkElements` through
+the lift and the lower, so that what it holds lifted is bounded by a chunk rather than by the copy's count.
+The pinned definitions.py (`End.copy`) and Wasmtime 51 lift every element before they lower any. Each
+chunk is lifted wholly before it is lowered, so a copy that completes writes what theirs writes. One that
+traps partway differs: the chunks before the trap are already written, and their owns are already in the
+reader's table, where the reference has written nothing. The store locks down on the trap, so no guest
+code sees the difference; only an embedder that reads guest memory afterwards could.
+
 ### Annotations beyond the reference
 
 The reference interpreter's `@name` handler (`interpreter/custom/handler_name.ml` at `wg-3.0`) names
