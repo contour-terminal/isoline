@@ -56,7 +56,16 @@ TEST_CASE("Builtins.tableCoversEveryCanonRow")
                                                                   CanonBuiltin::WaitableSetWait,
                                                                   CanonBuiltin::WaitableSetPoll,
                                                                   CanonBuiltin::WaitableSetDrop,
-                                                                  CanonBuiltin::WaitableJoin });
+                                                                  CanonBuiltin::WaitableJoin,
+                                                                  CanonBuiltin::ThreadIndex,
+                                                                  CanonBuiltin::ThreadNewIndirect,
+                                                                  CanonBuiltin::ThreadResumeLater,
+                                                                  CanonBuiltin::ThreadSuspend,
+                                                                  CanonBuiltin::ThreadYield,
+                                                                  CanonBuiltin::ThreadSuspendThenResume,
+                                                                  CanonBuiltin::ThreadYieldThenResume,
+                                                                  CanonBuiltin::ThreadSuspendThenPromote,
+                                                                  CanonBuiltin::ThreadYieldThenPromote });
     auto covered = std::size_t { 0 };
     for (auto const& canon: CanonBuiltinTable)
     {

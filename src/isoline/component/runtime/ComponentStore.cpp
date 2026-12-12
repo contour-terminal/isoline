@@ -540,14 +540,25 @@ struct ComponentStore::Instantiation
                 return fail(InstantiationFailureKind::ImportMismatch); // uncovered(validated-slot)
             type = *resource;
         }
+        auto table = std::optional<isoline::api::Table> {};
+        if (row.operand == BuiltinOperand::StartTable)
+        {
+            Require(step.immediates.size() == 2 && step.startType.has_value());
+            auto const* found =
+                std::get_if<isoline::api::Table>(&slot(frame, binary::Sort::CoreTable, step.immediates[1]));
+            if (found == nullptr)
+                return fail(InstantiationFailureKind::ImportMismatch); // uncovered(validated-slot)
+            table = *found;
+        }
         auto const builtin = row.factory(BuiltinBinding { .host = store,
                                                           .instance = frame.instance,
                                                           .type = type,
                                                           .side = sideOf(frame),
                                                           .options = resolve(frame, step.options),
                                                           .valueType = step.valueType,
-                                                          .table = std::nullopt,
+                                                          .table = std::move(table),
                                                           .immediates = step.immediates,
+                                                          .startType = step.startType,
                                                           .store = &store });
         auto defined = define(builtin.type, builtin.function);
         if (!defined)

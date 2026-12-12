@@ -337,6 +337,10 @@ std::expected<WaitOutcome, Trap> Thread::waitUntil(ReadyPredicate ready, Cancell
 
 std::expected<WaitOutcome, Trap> Thread::yield(Cancellable cancellable)
 {
+    // A seatless thread's yield returns at once, as definitions.py's wait_until may when ready (345-348) and
+    // Wasmtime 51's does for a synchronous task (concurrent.rs, 4466-4471): there is no fiber to suspend.
+    if (std::holds_alternative<Seatless>(_body))
+        return WaitOutcome::Resumed;
     return waitUntil(Always {}, cancellable);
 }
 
@@ -359,7 +363,9 @@ std::expected<WaitOutcome, Trap> Thread::suspendThenPromote(Thread& other, Cance
 
 std::expected<WaitOutcome, Trap> Thread::yieldThenPromote(Thread& other, Cancellable cancellable)
 {
-    return block(Always {}, other.ready() ? &other : nullptr, cancellable);
+    if (!other.ready())
+        return yield(cancellable);
+    return block(Always {}, &other, cancellable);
 }
 
 void Thread::resumeLater() noexcept

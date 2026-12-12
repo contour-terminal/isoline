@@ -127,6 +127,8 @@ struct DefineBuiltin
     std::vector<binary::CanonOption> options {}; ///< Its options; their indices are slots of their sorts.
     /// The value type its `resultlist` names, resolved in the arena: `task.return`'s result, if any.
     std::optional<types::TypeId> valueType {};
+    /// The core function type its core type index names: `thread.new-indirect`'s start type.
+    std::optional<isoline::binary::FuncType> startType {};
 };
 
 /// A resource type definition: each run mints a fresh runtime resource type (D5).

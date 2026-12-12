@@ -174,4 +174,65 @@ inline constexpr auto SubtaskBlocked = uint32_t { 0xFFFF'FFFF };
                                                      uint32_t waitable,
                                                      uint32_t set);
 
+/// `canon thread.index` (definitions.py's canon_thread_index, 2547-2552).
+/// @param host The store.
+/// @param instance The instance whose core code called it.
+/// @return The current thread's index in its instance's thread table; or CannotLeave, or BlockSync off a
+///         thread.
+/// @throws std::bad_alloc When the trap's message cannot be stored.
+[[nodiscard]] std::expected<uint32_t, Trap> threadIndex(IBuiltinHost& host, uint32_t instance);
+
+/// `canon thread.new-indirect` (definitions.py's canon_thread_new_indirect, 2561-2575): a new thread of the
+/// current task, suspended and registered in the instance's thread table, that calls the function at
+/// @p element of the binding's table with @p closure, then leaves the table.
+/// @param store The store.
+/// @param binding The built-in's binding: its instance, table and start type (checked: both given).
+/// @param element The function's index in the table.
+/// @param closure Its argument: an i32's bits, or an i64's.
+/// @return The thread's index; or CannotLeave, BlockSync without a task to belong to (a start function),
+///         the core traps of call_indirect (UndefinedElement, UninitializedElement,
+///         IndirectCallTypeMismatch), Threads, FiberStackBytes or FiberUnavailable.
+/// @throws std::bad_alloc When the thread cannot be stored.
+[[nodiscard]] std::expected<uint32_t, Trap> threadNewIndirect(ComponentStore& store,
+                                                              BuiltinBinding const& binding,
+                                                              uint64_t element,
+                                                              uint64_t closure);
+
+/// `canon thread.resume-later` (definitions.py's canon_thread_resume_later, 2579-2586): a later tick resumes
+/// the suspended thread at @p thread.
+/// @param host The store.
+/// @param instance The instance whose core code called it.
+/// @param thread The thread's index.
+/// @return Nothing; or CannotLeave, UnknownThread, or ResumeNotSuspended.
+/// @throws std::bad_alloc When the trap's message cannot be stored.
+[[nodiscard]] std::expected<void, Trap> threadResumeLater(IBuiltinHost& host,
+                                                          uint32_t instance,
+                                                          uint32_t thread);
+
+/// The six thread switches (definitions.py's canon_thread_suspend through canon_thread_yield_then_promote,
+/// 2590-2641): whether the current thread suspends or yields, and what runs in its place.
+enum class Switch : uint8_t
+{
+    Suspend,            ///< Suspends until an explicit resume.
+    Yield,              ///< Lets every other ready thread run first.
+    SuspendThenResume,  ///< Suspends, and runs the other thread, which must be suspended.
+    YieldThenResume,    ///< Yields, and runs the other thread, which must be suspended.
+    SuspendThenPromote, ///< Suspends, and runs the other thread if it is ready.
+    YieldThenPromote,   ///< Yields, and runs the other thread if it is ready.
+};
+
+/// A thread switch of the current thread, which blocks not cancellable.
+/// @param host The store.
+/// @param instance The instance whose core code called it.
+/// @param kind The switch.
+/// @param other The other thread's index: given exactly for the four switches that name one (checked).
+/// @return 0; or CannotLeave, BlockSync off a thread or on a seatless one (a call on its caller's stack,
+///         which may not block), UnknownThread, ResumeNotSuspended (the other thread is not suspended, or a
+///         promotion names the current one), or Unwound.
+/// @throws std::bad_alloc When the trap's message cannot be stored.
+[[nodiscard]] std::expected<uint32_t, Trap> threadSwitch(IBuiltinHost& host,
+                                                         uint32_t instance,
+                                                         Switch kind,
+                                                         std::optional<uint32_t> other);
+
 } // namespace isoline::component::runtime

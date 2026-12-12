@@ -110,8 +110,12 @@ component/canonical/Values.cpp | ValueBuilder::slotFor | 1 | allocates (std::bad
 component/canonical/Values.cpp | toText | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/AsyncBuiltins.cpp | unpackEvent | 1 | calls a function that may throw
 component/runtime/AsyncBuiltins.cpp | deliverTaskReturn | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/AsyncBuiltins.cpp | ThreadRegistration::enter | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/AsyncBuiltins.cpp | backpressureInc | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/AsyncBuiltins.cpp | subtaskCancel | 4 | a throwing interface
+component/runtime/AsyncBuiltins.cpp | threadNewIndirect | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/AsyncBuiltins.cpp | threadSwitch | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/AsyncBuiltins.cpp | makeThreadNewIndirect | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Builtins.cpp | resourceDrop | 2 | a throwing interface
 component/runtime/Calls.cpp | lowerArguments | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Calls.cpp | directPlanOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -126,10 +130,11 @@ component/runtime/Completions.cpp | CompletionQueue::open | 1 | allocates (std::
 component/runtime/ComponentPlan.cpp | PlanBuilder::plan | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/ComponentPlan.cpp | buildPlans | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/ComponentPlan.cpp | PlanBuilder::optionsOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/ComponentPlan.cpp | PlanBuilder::startTypeOf | 2 | a throwing interface
 component/runtime/ComponentPlan.cpp | PlanBuilder::valueTypeOf | 2 | a throwing interface
 component/runtime/ComponentStore.cpp | ComponentStore::bind | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/ComponentStore.cpp | ComponentStore::resolve | 2 | a throwing interface
-component/runtime/ComponentStore.cpp | ComponentStore::run | 9 | a throwing interface
+component/runtime/ComponentStore.cpp | ComponentStore::run | 10 | a throwing interface
 component/runtime/ComponentStore.cpp | ComponentStore::callGuestDestructor | 2 | a throwing interface
 component/runtime/ComponentStore.cpp | checkedLimits | 1 | calls a function that may throw
 component/runtime/HandleTable.cpp | HandleTable::add | 1 | allocates (std::bad_alloc reaches the P17 boundary)

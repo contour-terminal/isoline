@@ -728,9 +728,11 @@ TEST_CASE("Scheduler.currentTaskIsTheInnermostCall")
         auto* const enclosing = scheduler.exchangeInnermost(&*seatless);
         seen.push_back(scheduler.currentTask());
         innermost.push_back(scheduler.innermostThread());
-        // The seatless thread may not block, and the thread whose stack it borrows does not block for it.
+        // The seatless thread may not block, and the thread whose stack it borrows does not block for it; its
+        // yield returns at once.
         auto const blocked = seatless->suspend(Cancellable::No);
         CHECK((!blocked && blocked.error().code == TrapCode::BlockSync));
+        CHECK(seatless->yield(Cancellable::No) == WaitOutcome::Resumed);
         CHECK(self.state() == ThreadState::Running);
         std::ignore = scheduler.exchangeInnermost(enclosing);
         seen.push_back(scheduler.currentTask());
