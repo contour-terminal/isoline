@@ -26,9 +26,17 @@ inline constexpr uint64_t HostCallBytes = 256;
 /// What a completion does once drained: run on the store's thread by CompletionQueue::drain(), once per
 /// drain its record was posted for.
 ///
+/// Its lifetime protects what complete() reads, not its record's: a release from another thread does not wait
+/// out a complete() whose record the running drain popped already (CompletionHandle::release()). The drain
+/// holds the work until complete() returns, so what complete() reads is the work's own, or held by it. A host
+/// that releases the record and then frees something complete() reads by reference frees it too early.
+///
 /// A work ends on whichever thread drops its last reference: the store's (a release, a drain or close()), or
-/// a host thread that held one. Its destructor may therefore post and release through handles, which any
-/// thread may, but never open, drain or attach, which are the store's thread's alone.
+/// a host thread that released it or held one, which may be after the store is gone. Its destructor may
+/// therefore do only what any thread may, at any time: post and release through handles, which do nothing
+/// once the queue is closed or gone, and give back bytes to a LiveBytesBudget it shares. It never opens,
+/// drains or attaches, which are the store's thread's alone, and reaches neither the store nor anything the
+/// store owns.
 class ICompletionWork
 {
   public:
@@ -66,7 +74,7 @@ enum class DrainState : uint8_t
 /// One outstanding host call's (or host end's) record (the plan's HostCallRecord): the intrusive node a
 /// completion posts, and what draining it does. Preallocated in its queue's slab when the call starts, so
 /// that post() never allocates; charged HostCallBytes to the store's live value bytes while open. Its
-/// address is stable for the queue's life (the slab is a deque that only grows), and a released record is
+/// address is stable until close() (the slab is a deque that only grows until then), and a released record is
 /// reused. Every access goes through its address, never through the slab, so that only open() and close()
 /// touch the slab's structure. Its fields change only under its queue's lock, but for a new record's slot,
 /// which open() sets before any handle reaches it.
@@ -87,7 +95,7 @@ static_assert(sizeof(CompletionRecord) <= HostCallBytes,
 /// A weak handle on one open record of a CompletionQueue: what a host completion holds, and posts and
 /// releases through, from any thread. Copyable. It neither keeps the store alive nor the record open: a post
 /// or a release through it after the store is gone (its queue closed or destroyed) does nothing, and so
-/// does a post after the record was released.
+/// does either after the record was released.
 class CompletionHandle
 {
   public:
@@ -96,13 +104,20 @@ class CompletionHandle
     /// Never allocates.
     void post() const noexcept;
 
-    /// Releases the record and its bytes, from any thread: no completion arrives for it any more, it is no
-    /// longer outstanding, and a post through any handle on it does nothing. A posted record leaves the FIFO
-    /// unrun, in O(1). Nothing once its queue is closed or gone, which released every record already: so a
-    /// work's end, or an owner that outlives the store, may release what it holds. The work's last
+    /// Releases the record and its bytes, from any thread: it is no longer outstanding, no later drain runs
+    /// it, and a post or a release through any handle on it does nothing. A posted record leaves the FIFO
+    /// unrun, in O(1). Wakes the attached wait, which looks again at what is outstanding. The work's last
     /// reference may be dropped here (ICompletionWork's thread rule).
-    /// Requires the record still open, posted or not, under this handle's generation (checked, while the
-    /// queue is open): a record is released once.
+    ///
+    /// From another thread than the store's, it does not wait out a running drain: when that drain popped the
+    /// record already, its work's complete() may still run, or begin, after this returned. The work's own
+    /// lifetime protects what complete() reads (ICompletionWork). It cannot wait: complete() may itself
+    /// release, or wait for the thread that does.
+    ///
+    /// Nothing when the record was released already, as for a post, its slot reused or not: a record may have
+    /// two owners that release it, on two threads (a task's end and its host work's), and whichever comes
+    /// second does nothing. Nothing too once its queue is closed or gone, which released every record: so a
+    /// work's end, or an owner that outlives the store, may release what it holds.
     void release() const noexcept;
 
   private:
@@ -119,7 +134,8 @@ class CompletionHandle
 };
 
 /// The attachment of a parked wait to a CompletionQueue (CompletionQueue::attach()): detaches it when it
-/// ends, on every exit of the wait, so that no post reads the wait's record once the scope is gone.
+/// ends, on every exit of the wait, so that no post or release reads the wait's record once the scope is
+/// gone.
 class [[nodiscard]] CompletionAttachment
 {
   public:
@@ -127,7 +143,7 @@ class [[nodiscard]] CompletionAttachment
     CompletionAttachment& operator=(CompletionAttachment const&) = delete;
     CompletionAttachment(CompletionAttachment&&) = delete;
     CompletionAttachment& operator=(CompletionAttachment&&) = delete;
-    /// Detaches the wait, waiting out a post still waking its record.
+    /// Detaches the wait, waiting out a post or a release still waking its record.
     ~CompletionAttachment();
 
   private:
@@ -148,9 +164,9 @@ class [[nodiscard]] CompletionAttachment
 /// shape for host futures (a task of a FuturesUnordered wakes through a weak handle on its ready queue, at
 /// most once until polled), with a record of a slab in place of a reference-counted task.
 ///
-/// The lock order is the queue's lock, then the attached waiter's own (IAtomicWaiter): post() unparks under
-/// the queue's lock, as a notify unparks under its stripe's. No thread_local, no cached thread identity
-/// (P12 D7). Owned through a std::shared_ptr only (create()).
+/// The lock order is the queue's lock, then the attached waiter's own (IAtomicWaiter): a post or a release
+/// unparks under the queue's lock, as a notify unparks under its stripe's. No thread_local, no cached thread
+/// identity (P12 D7). Owned through a std::shared_ptr only (create()).
 class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
 {
     struct Key
@@ -167,7 +183,9 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
         std::shared_ptr<canonical::LiveBytesBudget> budget);
 
     /// For create() only.
-    CompletionQueue(Key /*key*/, std::shared_ptr<canonical::LiveBytesBudget> budget) noexcept;
+    /// @throws std::bad_alloc When the slab's first block cannot be allocated: some standard libraries'
+    ///         deques (libstdc++'s) allocate one when empty.
+    CompletionQueue(Key /*key*/, std::shared_ptr<canonical::LiveBytesBudget> budget);
 
     CompletionQueue(CompletionQueue const&) = delete;
     CompletionQueue& operator=(CompletionQueue const&) = delete;
@@ -196,10 +214,12 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     /// @return Their count.
     [[nodiscard]] uint32_t outstanding() const noexcept;
 
-    /// Attaches the parked wait a post wakes, until the returned scope ends. While attached, the first post
-    /// after it (or a post already pending when it attaches) moves @p record off WaitState::Queued and
-    /// unparks it through record.waiter, as a notify does: so a post between the loop's drain and its park
-    /// is not lost. The scope's end detaches it and waits out a post still waking the record, so the record
+    /// Attaches the parked wait a post or a release wakes, until the returned scope ends. While attached, the
+    /// first of either moves @p record off WaitState::Queued and unparks it through record.waiter, as a
+    /// notify does. Attached with a post pending, or with nothing outstanding, the record is Notified at
+    /// once: so a post or the last release between the loop's drain and its park is not lost, and no wait
+    /// parks for a completion that cannot come. A woken loop drains, and looks at outstanding() again. The
+    /// scope's end detaches the wait and waits out a post or a release still waking the record, so the record
     /// may end after the scope. The store's thread only, while the queue is open, one wait at a time
     /// (checked); the waiter is its wait environment's (IWaitEnvironment::waiter(), reconciliation item 16).
     /// @param record The wait's record, Queued, with its waiter set (checked); it outlives the scope.
@@ -251,7 +271,7 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     CompletionRecord* _drainLast = nullptr;    ///< The last record the running drain runs; none when done.
     DrainState _drainState = DrainState::Idle; ///< Whether a drain runs.
     uint32_t _outstanding = 0;                 ///< The records not Free.
-    isoline::runtime::WaitRecord* _attached = nullptr; ///< The parked wait a post wakes; none when null.
+    isoline::runtime::WaitRecord* _attached = nullptr; ///< The parked wait to wake; none when null.
     QueueState _state = QueueState::Open;              ///< Closed once close() ran.
 };
 
