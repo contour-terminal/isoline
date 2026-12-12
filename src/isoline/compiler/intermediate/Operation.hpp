@@ -443,10 +443,22 @@ enum class ImmediateField : uint8_t
     ShuffleLane,         ///< One of i8x16.shuffle's lane indices: a byte of its two operands, below 32.
     VectorLoad,          ///< A VectorLoad: what a loadVector does with the bytes it reads.
     Lanes,               ///< A vector's float lane type, F32 or F64: what canonicalizeNanVector names.
+    Tag,                 ///< A tag index of the module: what a throw throws (P5b Decision D15).
+    /// How many of a safepoint's operands are its exception roots (P5b Decision D16): the root set's exnrefs,
+    /// dead ones included, which follow its own operands.
+    Roots,
+    /// The items of a safepoint's root set that are no exnref (a number, a constant null): visited by the
+    /// sweep without being read (StackMapEntry::opaqueCount).
+    OpaqueCount,
+    LabelDepth, ///< The block, loop, if and try_table labels open at a safepoint (ExceptionSite::labelDepth).
+    /// The innermost try_table around a safepoint, by its index among its function's handler records;
+    /// NoHandler for none (ExceptionSite::innermostHandler).
+    Handler,
+    Cell, ///< Which ExecutionState::hostScratch cell a caught value is read from (caughtValue).
 };
 
 /// The last ImmediateField enumerator, for checking ImmediateFieldTable's size.
-inline constexpr auto LastImmediateField = ImmediateField::Lanes;
+inline constexpr auto LastImmediateField = ImmediateField::Cell;
 
 /// One immediate field: its name in the Printer's text, and the values it may hold.
 struct ImmediateFieldRow
@@ -583,6 +595,30 @@ inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
       .name = "lanes",
       .values = ImmediateValues::UpTo,
       .maximum = std::to_underlying(LastType) },
+    { .field = ImmediateField::Tag,
+      .name = "tag",
+      .values = ImmediateValues::UpTo,
+      .maximum = detail::IndexMaximum },
+    { .field = ImmediateField::Roots,
+      .name = "roots",
+      .values = ImmediateValues::UpTo,
+      .maximum = detail::IndexMaximum },
+    { .field = ImmediateField::OpaqueCount,
+      .name = "opaque",
+      .values = ImmediateValues::UpTo,
+      .maximum = detail::IndexMaximum },
+    { .field = ImmediateField::LabelDepth,
+      .name = "label_depth",
+      .values = ImmediateValues::UpTo,
+      .maximum = detail::IndexMaximum },
+    { .field = ImmediateField::Handler,
+      .name = "handler",
+      .values = ImmediateValues::UpTo,
+      .maximum = detail::IndexMaximum },
+    { .field = ImmediateField::Cell,
+      .name = "cell",
+      .values = ImmediateValues::UpTo,
+      .maximum = detail::IndexMaximum },
 });
 
 /// The immediate layouts of Operations.def's ImmediateSchema column: the rows of ImmediateSchemaTable.
@@ -629,10 +665,16 @@ enum class ImmediateSchema : uint8_t
     LoadVector,  ///< {memory, size, vector_load}: loadVector, of its VectorLoad's width.
     LaneAccess,  ///< {memory, size, lane}: loadLane and storeLane, of a lane's width.
     LaneType,    ///< {lanes}: canonicalizeNanVector, of a float lane type.
+    /// {roots, opaque, label_depth, handler}, then the exception edges: one target per catch clause the site
+    /// may unwind to in its own function, in unwind order (P5b Decisions D15 and D16). throwReference's, and
+    /// what a call of SafepointCallTable appends to its own immediates where it is a safepoint.
+    SafepointSite,
+    ThrowSite,   ///< {tag}, then SafepointSite's fields and exception edges: throw.
+    CaughtValue, ///< {cell, type}: caughtValue.
 };
 
 /// The last ImmediateSchema enumerator, for checking ImmediateSchemaTable's size.
-inline constexpr auto LastImmediateSchema = ImmediateSchema::LaneType;
+inline constexpr auto LastImmediateSchema = ImmediateSchema::CaughtValue;
 
 /// Which type a memory access's `size` immediate is checked against: an access is at most as wide as its
 /// type, a float access is as wide as its type, and only a narrower load extends with a sign.
@@ -711,6 +753,12 @@ namespace detail
     inline constexpr auto LoadVectorFields = std::to_array({ Memory, Size, VectorLoad });
     inline constexpr auto LaneAccessFields = std::to_array({ Memory, Size, Lane });
     inline constexpr auto LaneTypeFields = std::to_array({ Lanes });
+    inline constexpr auto SafepointSiteFields = std::to_array({ Roots, OpaqueCount, LabelDepth, Handler });
+    inline constexpr auto ThrowSiteFields = std::to_array({ Tag, Roots, OpaqueCount, LabelDepth, Handler });
+    /// The exception edges: one (block, argumentCount) per catch clause, whose arguments are the locals at
+    /// the site (P5b Decision D15).
+    inline constexpr auto ExceptionEdgeFields = TargetFields;
+    inline constexpr auto CaughtValueFields = std::to_array({ Cell, Type });
 } // namespace detail
 
 /// Every immediate layout, in ImmediateSchema order.
@@ -790,6 +838,16 @@ inline constexpr auto ImmediateSchemaTable = std::to_array<ImmediateSchemaRow>({
       .repeated = detail::NoFields,
       .width = AccessWidth::OfLane },
     { .schema = ImmediateSchema::LaneType, .fixed = detail::LaneTypeFields, .repeated = detail::NoFields },
+    { .schema = ImmediateSchema::SafepointSite,
+      .fixed = detail::SafepointSiteFields,
+      .repeated = detail::ExceptionEdgeFields },
+    { .schema = ImmediateSchema::ThrowSite,
+      .fixed = detail::ThrowSiteFields,
+      .repeated = detail::ExceptionEdgeFields },
+    { .schema = ImmediateSchema::CaughtValue,
+      .fixed = detail::CaughtValueFields,
+      .repeated = detail::NoFields,
+      .types = WasmTypes },
 });
 
 /// Every operation of the intermediate representation, generated from Operations.def. Two bytes: P5b's
@@ -998,6 +1056,102 @@ template <typename Rows, typename Projection>
 [[nodiscard]] consteval bool isInOperationOrder(Rows const& rows, Projection operation) noexcept
 {
     return std::ranges::adjacent_find(rows, std::greater_equal<> {}, operation) == std::ranges::end(rows);
+}
+
+/// The calls that are safepoints where their module uses exception handling (P5b Decision D16), in Operation
+/// order: each may append ImmediateSchema::SafepointSite's fields and exception edges to its own immediates,
+/// and its exception roots, then its edges' arguments, to its operands. throw and throwReference are
+/// safepoints by their own schemas. A runtime stub's call is none: no stub runs guest code, so no exception
+/// unwinds through one but a throw's.
+inline constexpr auto SafepointCallTable = std::to_array({
+    Operation::Call,
+    Operation::CallIndirect,
+    Operation::CallReference,
+    Operation::CallImport,
+});
+
+static_assert(
+    isInOperationOrder(SafepointCallTable, std::identity {})
+        && std::ranges::all_of(SafepointCallTable,
+                               [](Operation operation) {
+                                   auto const& schema =
+                                       immediateSchemaRow(operationRow(operation).immediates);
+                                   return effectOf(operation) == Effect::Call && schema.repeated.empty();
+                               }),
+    "SafepointCallTable must name calls without a repeated immediate group, each once, in Operation "
+    "order: their safepoint's fields follow their own fixed ones");
+
+/// Whether an instruction of @p operation may carry a safepoint after its own immediates
+/// (SafepointCallTable).
+[[nodiscard]] constexpr bool mayCarrySafepoint(Operation operation) noexcept
+{
+    return std::ranges::contains(SafepointCallTable, operation);
+}
+
+/// How one instruction's immediates are laid out: its row's schema, followed, for a call that is a safepoint,
+/// by ImmediateSchema::SafepointSite's.
+struct ImmediateLayout
+{
+    ImmediateSchemaRow const* own = nullptr;  ///< Its row's schema.
+    ImmediateSchemaRow const* site = nullptr; ///< SafepointSite's, appended; null where it carries none.
+
+    /// The fields every instruction of the layout has.
+    [[nodiscard]] constexpr std::size_t fixedCount() const noexcept
+    {
+        return own->fixed.size() + (site != nullptr ? site->fixed.size() : 0);
+    }
+
+    /// The group repeated after the fixed fields; empty where there is none.
+    [[nodiscard]] constexpr std::span<ImmediateField const> repeated() const noexcept
+    {
+        return site != nullptr ? site->repeated : own->repeated;
+    }
+
+    /// The field of the immediate at @p index.
+    /// @param index The immediate's index; past the fixed fields it must lie in a repeated group, which the
+    ///              layout must have.
+    [[nodiscard]] constexpr ImmediateField fieldAt(std::size_t index) const noexcept
+    {
+        if (site == nullptr)
+            return immediateFieldAt(*own, index);
+        if (index < own->fixed.size())
+            return own->fixed[index];
+        return immediateFieldAt(*site, index - own->fixed.size());
+    }
+
+    /// Where its safepoint's fields begin (ImmediateField::Roots, then OpaqueCount, LabelDepth and Handler):
+    /// none where it is no safepoint.
+    [[nodiscard]] constexpr std::optional<std::size_t> safepointAt() const noexcept
+    {
+        if (site != nullptr)
+            return own->fixed.size();
+        auto const found = std::ranges::find(own->fixed, ImmediateField::Roots);
+        if (found == own->fixed.end())
+            return std::nullopt;
+        return static_cast<std::size_t>(found - own->fixed.begin());
+    }
+
+    /// Whether any of its fields is a target.
+    [[nodiscard]] constexpr bool hasTargets() const noexcept
+    {
+        auto const holds = [](std::span<ImmediateField const> fields) {
+            return std::ranges::contains(fields, ImmediateField::Target);
+        };
+        return holds(own->fixed) || holds(own->repeated) || (site != nullptr && holds(site->repeated));
+    }
+};
+
+/// The layout of an instruction of @p operation with @p count immediates: a call of SafepointCallTable with
+/// more immediates than its own schema's fixed fields carries a safepoint.
+/// @param operation An Operation enumerator.
+/// @param count How many immediates the instruction has.
+/// @return Its layout.
+[[nodiscard]] constexpr ImmediateLayout immediateLayoutOf(Operation operation, std::size_t count) noexcept
+{
+    auto const& own = immediateSchemaRow(operationRow(operation).immediates);
+    if (mayCarrySafepoint(operation) && count > own.fixed.size())
+        return ImmediateLayout { .own = &own, .site = &immediateSchemaRow(ImmediateSchema::SafepointSite) };
+    return ImmediateLayout { .own = &own };
 }
 
 } // namespace isoline::compiler::intermediate

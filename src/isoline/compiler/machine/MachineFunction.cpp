@@ -3,6 +3,7 @@
 
 #include <core/Assert.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <ranges>
@@ -37,6 +38,8 @@ MachineFunction::MachineFunction(std::pmr::memory_resource& memory,
     _memory { &memory },
     _contextReload { contextReload },
     _contextSlot { contextSlot },
+    _safepoints { &memory },
+    _rootCells { &memory },
     _registerClasses { &memory },
     _registerWidths { &memory },
     _blocks { &memory },
@@ -49,6 +52,37 @@ MachineFunction::MachineFunction(std::pmr::memory_resource& memory,
     _movesBefore { &memory },
     _moves { &memory }
 {
+}
+
+void MachineFunction::addSafepoint(MachineSafepoint safepoint, std::span<VirtualRegister const> roots)
+{
+    Require(safepoint.instruction < _instructions.size());
+    Require(std::ranges::none_of(_safepoints, [&](MachineSafepoint const& recorded) {
+        return recorded.instruction == safepoint.instruction;
+    }));
+    for (auto const root: roots)
+        Require(std::to_underlying(root) < _registerClasses.size());
+    safepoint.roots = appendRegisters(roots);
+    _safepoints.push_back(safepoint);
+}
+
+std::span<VirtualRegister const> MachineFunction::roots(MachineSafepoint const& safepoint) const noexcept
+{
+    return std::span { _registers }.subspan(safepoint.roots.begin, safepoint.roots.count);
+}
+
+void MachineFunction::setRootCell(VirtualRegister reg, uint32_t offset)
+{
+    Require(std::to_underlying(reg) < _registerClasses.size());
+    if (_rootCells.size() < _registerClasses.size())
+        _rootCells.resize(_registerClasses.size(), NoRootCell);
+    _rootCells[std::to_underlying(reg)] = offset;
+}
+
+uint32_t MachineFunction::rootCell(VirtualRegister reg) const noexcept
+{
+    auto const index = std::size_t { std::to_underlying(reg) };
+    return index < _rootCells.size() ? _rootCells[index] : NoRootCell;
 }
 
 VirtualRegister MachineFunction::createVirtualRegister(RegisterClass registerClass)

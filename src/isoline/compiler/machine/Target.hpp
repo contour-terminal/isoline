@@ -244,6 +244,25 @@ void forEachClobbered(ITarget const& target, Convention convention, Visit const&
                        visit);
 }
 
+/// Visits the registers @p clobber writes on @p target: its convention's unpreserved ones (forEachClobbered()
+/// of its convention), or, for ClobberScope::Everything, every allocatable register, General then Float, in
+/// the target's order (P5b Decision D15).
+/// @param target The target.
+/// @param clobber The operand.
+/// @param visit Called with each clobbered register.
+template <typename Visit>
+void forEachClobbered(ITarget const& target, ClobberOperand const& clobber, Visit const& visit)
+{
+    if (clobber.scope == ClobberScope::Unpreserved)
+    {
+        forEachClobbered(target, clobber.convention, visit);
+        return;
+    }
+    for (auto const registerClass: { RegisterClass::General, RegisterClass::Float })
+        for (auto const reg: target.allocatable(registerClass))
+            visit(reg);
+}
+
 /// The registers a call under @p convention clobbers on @p target: every allocatable register its row does
 /// not preserve, General then Float, in the target's order. What a call's, a poll's, a stub's and CallHost's
 /// physical definitions are, derived from the convention row and never listed by hand. (Registers the

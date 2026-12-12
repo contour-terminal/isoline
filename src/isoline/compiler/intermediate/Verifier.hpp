@@ -60,10 +60,21 @@ enum class VerifierErrorCode : uint8_t
     /// A tail call's terminator does not come right after leaveFrame: its frame must be released after
     /// every check and before it leaves, as the reference's tailCall releases it (P5b Decision D7).
     FrameNotReleased,
+    /// A call with exception edges is followed by anything but its block's jump (P5b Decision D15).
+    EdgesNotBeforeJump,
+    /// A handler record's parent is not below its own index, or its clauses leave the catch records.
+    HandlerOutOfOrder,
+    /// A safepoint's exception edges do not number the clauses of its handler and the handlers around it.
+    EdgeCountMismatch,
+    /// A caughtValue is not at the start of a landing pad (a target of exception edges), before anything
+    /// else.
+    CaughtValueOutsidePad,
+    /// An exception edge's landing pad has another predecessor: each (site, clause) has its own (P5b D15).
+    PadNotAlone,
 };
 
 /// The last VerifierErrorCode enumerator.
-inline constexpr auto LastVerifierErrorCode = VerifierErrorCode::FrameNotReleased;
+inline constexpr auto LastVerifierErrorCode = VerifierErrorCode::PadNotAlone;
 
 /// How many VerifierErrorCode enumerators there are.
 inline constexpr auto VerifierErrorCodeCount = std::size_t { std::to_underlying(LastVerifierErrorCode) } + 1;
@@ -105,6 +116,14 @@ inline constexpr auto VerifierErrorTable = std::to_array<VerifierErrorRow>({
     { .code = VerifierErrorCode::AddressAcrossMemoryMotion,
       .text = "guarded address used across memory motion" },
     { .code = VerifierErrorCode::FrameNotReleased, .text = "tail call not right after leave_frame" },
+    { .code = VerifierErrorCode::EdgesNotBeforeJump,
+      .text = "call with exception edges not followed only by its block's jump" },
+    { .code = VerifierErrorCode::HandlerOutOfOrder, .text = "handler record out of order or out of bounds" },
+    { .code = VerifierErrorCode::EdgeCountMismatch,
+      .text = "exception edges do not match the clauses around the safepoint" },
+    { .code = VerifierErrorCode::CaughtValueOutsidePad,
+      .text = "caught value outside the start of a landing pad" },
+    { .code = VerifierErrorCode::PadNotAlone, .text = "landing pad entered by another edge" },
 });
 
 static_assert(
@@ -161,6 +180,10 @@ inline constexpr auto CountdownRuleTable = std::to_array<CountdownRuleRow>({
     { .operation = Operation::ReturnCall, .rule = CountdownRule::ReadsStored },
     { .operation = Operation::ReturnCallIndirect, .rule = CountdownRule::ReadsStored },
     { .operation = Operation::ReturnCallReference, .rule = CountdownRule::ReadsStored },
+    // A throw's stub reads the countdown its sweep charges and its unwinding leaves for the landing pad,
+    // which reloads it (P5b Decision D15).
+    { .operation = Operation::Throw, .rule = CountdownRule::ReadsStored },
+    { .operation = Operation::ThrowReference, .rule = CountdownRule::ReadsStored },
     { .operation = Operation::Trap, .rule = CountdownRule::TrapSite },
 });
 

@@ -104,7 +104,8 @@ struct SpecBinary
 [[nodiscard]] std::optional<std::string> digestLineOf(
     std::span<std::byte const> bytes,
     OperatingSystemAbi abi,
-    isoline::FeatureSet features = isoline::compiler::compiledFeatures())
+    isoline::FeatureSet features = isoline::compiler::compiledFeatures(),
+    isoline::compiler::testing::ExceptionRecords records = isoline::compiler::testing::ExceptionRecords::Kept)
 {
     auto const module = isoline::validate::ValidatedModule::load(
         bytes, isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
@@ -133,20 +134,25 @@ struct SpecBinary
             isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(**module);
         if (!compiled)
             return std::format("refused {}", std::to_underlying(compiled.error().code));
-        hasher.update(isoline::compiler::testing::digestOf(*compiled));
+        hasher.update(isoline::compiler::testing::digestOf(
+            records == isoline::compiler::testing::ExceptionRecords::Stripped
+                ? isoline::compiler::testing::withoutExceptionRecords(*compiled)
+                : *compiled));
     }
     return isoline::compiler::testing::hexOf(hasher.finish());
 }
 
 /// The golden text of @p binaries under @p abi: one `<digest line>  <name>` line per binary that validates.
 /// Each binary is compiled for @p features: compiledFeatures() for the goldens (the default).
-[[nodiscard]] std::string goldenTextOf(std::span<SpecBinary const> binaries,
-                                       OperatingSystemAbi abi,
-                                       isoline::FeatureSet features = isoline::compiler::compiledFeatures())
+[[nodiscard]] std::string goldenTextOf(
+    std::span<SpecBinary const> binaries,
+    OperatingSystemAbi abi,
+    isoline::FeatureSet features = isoline::compiler::compiledFeatures(),
+    isoline::compiler::testing::ExceptionRecords records = isoline::compiler::testing::ExceptionRecords::Kept)
 {
     auto text = std::string {};
     for (auto const& binary: binaries)
-        if (auto const line = digestLineOf(binary.bytes, abi, features))
+        if (auto const line = digestLineOf(binary.bytes, abi, features, records))
             std::format_to(std::back_inserter(text), "{}  {}\n", *line, binary.name);
     return text;
 }
@@ -198,13 +204,18 @@ TEST_CASE("Compiler.p5CorpusIsByteIdenticalAtAll")
     // compiler's plans compile (plannedFeatures(): FeatureSet::all(), threads compiled since P21b, GC being
     // no Feature before P20), produces P5's exact bytes, the golden x64-systemv.sha256 that
     // compiledFeatures() produces. What a feature adds to code (the context slot of a cross-instance tail
-    // call, exception handling's site tables) is added only where a module uses it, never because the
-    // configuration names it.
+    // call) is added only where a module uses it, never because the configuration names it. Exception
+    // handling's site tables are the one exception (P5b Decisions D6, D15): keyed on the features, they come
+    // with every call of compiled code, as records only, never code, so the corpus is compared with them
+    // stripped (the code, every other record and the frames but their spill ranges); StackMaps.
+    // noTablesWithoutExceptionHandling pins what they hold.
     auto const binaries = specBinaries();
     REQUIRE(binaries.size() > 1'000);
     STATIC_REQUIRE(isoline::compiler::plannedFeatures() == isoline::FeatureSet::all());
-    auto const text =
-        goldenTextOf(binaries, OperatingSystemAbi::SystemV, isoline::compiler::plannedFeatures());
+    auto const text = goldenTextOf(binaries,
+                                   OperatingSystemAbi::SystemV,
+                                   isoline::compiler::plannedFeatures(),
+                                   isoline::compiler::testing::ExceptionRecords::Stripped);
     auto const golden = readText(std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "determinism"
                                  / "x64-systemv.sha256");
     REQUIRE_FALSE(golden.empty());

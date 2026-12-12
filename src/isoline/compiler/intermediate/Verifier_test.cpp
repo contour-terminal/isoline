@@ -34,6 +34,7 @@ using isoline::compiler::intermediate::Function;
 using isoline::compiler::intermediate::Hotness;
 using isoline::compiler::intermediate::Operation;
 using isoline::compiler::intermediate::OperationCount;
+using isoline::compiler::intermediate::SafepointSite;
 using isoline::compiler::intermediate::Type;
 using isoline::compiler::intermediate::ValueId;
 using isoline::compiler::intermediate::VerifierError;
@@ -495,6 +496,75 @@ TEST_CASE("Verifier.rejectsEachErrorCode")
                   std::ignore =
                       fixture.builder.emit(Operation::ReturnCall, {}, {}, std::array { uint64_t { 0 } });
               } },
+        { .code = VerifierErrorCode::EdgesNotBeforeJump,
+          .build =
+              [](Fixture& fixture) {
+                  // A call with an exception edge that a return follows, not its block's jump.
+                  auto const pad = fixture.builder.createBlock();
+                  fixture.builder.switchTo(pad);
+                  fixture.builder.ret({});
+                  fixture.builder.switchTo(fixture.entry);
+                  auto const edges = std::array { BranchTo { .block = pad } };
+                  std::ignore = fixture.builder.emitSafepoint(
+                      Operation::Call, {}, {}, std::array { uint64_t { 0 } }, SafepointSite {}, {}, edges);
+                  fixture.builder.ret({});
+              } },
+        { .code = VerifierErrorCode::HandlerOutOfOrder,
+          .build =
+              [](Fixture& fixture) {
+                  // A handler its own parent.
+                  std::ignore = fixture.function.addHandler(
+                      isoline::compiler::HandlerRecord { .labelDepth = 1, .parent = 0 });
+                  fixture.builder.ret({});
+              } },
+        { .code = VerifierErrorCode::EdgeCountMismatch,
+          .build =
+              [](Fixture& fixture) {
+                  // An exception edge around which no handler lies.
+                  auto const pad = fixture.builder.createBlock();
+                  auto const after = fixture.builder.createBlock();
+                  fixture.builder.switchTo(pad);
+                  fixture.builder.ret({});
+                  fixture.builder.switchTo(after);
+                  fixture.builder.ret({});
+                  fixture.builder.switchTo(fixture.entry);
+                  auto const edges = std::array { BranchTo { .block = pad } };
+                  std::ignore = fixture.builder.emitSafepoint(
+                      Operation::Call, {}, {}, std::array { uint64_t { 0 } }, SafepointSite {}, {}, edges);
+                  fixture.builder.jump(after, {});
+              } },
+        { .code = VerifierErrorCode::CaughtValueOutsidePad,
+          .build =
+              [](Fixture& fixture) {
+                  // A caught value in the entry, which no exception edge enters.
+                  std::ignore = fixture.builder.emit(
+                      Operation::CaughtValue,
+                      I32Result,
+                      {},
+                      std::array { uint64_t { 0 }, uint64_t { std::to_underlying(Type::I32) } });
+                  fixture.builder.ret({});
+              } },
+        { .code = VerifierErrorCode::PadNotAlone,
+          .build =
+              [](Fixture& fixture) {
+                  // A landing pad the call's own jump enters too.
+                  std::ignore = fixture.function.addHandler(isoline::compiler::HandlerRecord {
+                      .labelDepth = 1, .clausesBegin = 0, .clausesCount = 1 });
+                  fixture.function.addCatch(
+                      isoline::compiler::CatchRecord { .kind = isoline::binary::CatchKind::CatchAll });
+                  auto const pad = fixture.builder.createBlock();
+                  auto const edges = std::array { BranchTo { .block = pad } };
+                  std::ignore = fixture.builder.emitSafepoint(Operation::Call,
+                                                              {},
+                                                              {},
+                                                              std::array { uint64_t { 0 } },
+                                                              SafepointSite { .labelDepth = 1, .handler = 0 },
+                                                              {},
+                                                              edges);
+                  fixture.builder.jump(pad, {});
+                  fixture.builder.switchTo(pad);
+                  fixture.builder.ret({});
+              } },
     };
     REQUIRE(rows.size() == VerifierErrorCodeCount);
     auto covered = std::set<VerifierErrorCode> {};
@@ -653,6 +723,15 @@ TEST_CASE("Verifier.everyCodeHasItsExactText")
         { .code = VerifierErrorCode::AddressAcrossMemoryMotion,
           .text = "guarded address used across memory motion" },
         { .code = VerifierErrorCode::FrameNotReleased, .text = "tail call not right after leave_frame" },
+        { .code = VerifierErrorCode::EdgesNotBeforeJump,
+          .text = "call with exception edges not followed only by its block's jump" },
+        { .code = VerifierErrorCode::HandlerOutOfOrder,
+          .text = "handler record out of order or out of bounds" },
+        { .code = VerifierErrorCode::EdgeCountMismatch,
+          .text = "exception edges do not match the clauses around the safepoint" },
+        { .code = VerifierErrorCode::CaughtValueOutsidePad,
+          .text = "caught value outside the start of a landing pad" },
+        { .code = VerifierErrorCode::PadNotAlone, .text = "landing pad entered by another edge" },
     });
     REQUIRE(expected.size() == VerifierErrorCodeCount);
     for (auto const index: std::views::iota(std::size_t { 0 }, VerifierErrorCodeCount))
@@ -2056,5 +2135,180 @@ TEST_CASE("Verifier.holdsVectorImmediatesToTheirLanes")
         CHECK(verified.has_value() == entry.valid);
         if (!entry.valid && !verified)
             CHECK(verified.error().code == VerifierErrorCode::ImmediateValue);
+    }
+}
+
+TEST_CASE("Verifier.exceptionEdgeArgumentsMatch")
+{
+    // A call's exception edges pass their landing pads' parameters as a branch passes its target's: as many
+    // arguments as parameters, each of its parameter's type; its roots are references; and its own operands,
+    // roots and edges' arguments are told apart by the counts its immediates hold.
+    enum class Passed : uint8_t
+    {
+        Matching, ///< An I32 for the pad's I32.
+        Fewer,    ///< None.
+        Mistyped, ///< An I64.
+    };
+    auto const verified = [](Passed passed) {
+        auto fixture = Fixture {};
+        auto& builder = fixture.builder;
+        std::ignore = fixture.function.addHandler(
+            isoline::compiler::HandlerRecord { .labelDepth = 1, .clausesBegin = 0, .clausesCount = 1 });
+        fixture.function.addCatch(
+            isoline::compiler::CatchRecord { .kind = isoline::binary::CatchKind::CatchAll });
+        auto const pad = builder.createBlock();
+        auto const after = builder.createBlock();
+        auto const parameter = builder.addParameter(pad, Type::I32);
+        builder.switchTo(pad);
+        builder.ret({});
+        builder.switchTo(after);
+        builder.ret({});
+        builder.switchTo(fixture.entry);
+        auto const argument = fixture.i32(5);
+        auto const wide = builder.emit(Operation::I64Const, std::array { Type::I64 }, {}, constant(9))[0];
+        auto const reference = builder.emit(Operation::RefNull, std::array { Type::Ref }, {}, constant(0))[0];
+        auto const one = std::array { argument };
+        auto const mistyped = std::array { wide };
+        auto arguments = std::span<ValueId const> {};
+        switch (passed)
+        {
+            case Passed::Matching: arguments = one; break;
+            case Passed::Mistyped: arguments = mistyped; break;
+            case Passed::Fewer: break;
+        }
+        auto const edges = std::array { BranchTo { .block = pad, .arguments = arguments } };
+        auto const roots = std::array { reference };
+        std::ignore = builder.emitSafepoint(Operation::Call,
+                                            {},
+                                            std::array { argument },
+                                            std::array { uint64_t { 0 } },
+                                            SafepointSite { .opaqueCount = 1, .labelDepth = 1, .handler = 0 },
+                                            roots,
+                                            edges);
+        builder.jump(after, {});
+        std::ignore = parameter;
+        return verify(fixture.function);
+    };
+    CHECK(verified(Passed::Matching).has_value());
+    auto const fewer = verified(Passed::Fewer);
+    REQUIRE_FALSE(fewer.has_value());
+    CHECK(fewer.error().code == VerifierErrorCode::ArgumentCount);
+    auto const mistyped = verified(Passed::Mistyped);
+    REQUIRE_FALSE(mistyped.has_value());
+    CHECK(mistyped.error().code == VerifierErrorCode::ArgumentType);
+
+    // A root that is no reference is refused as an operand of the wrong type.
+    auto fixture = Fixture {};
+    auto const number = fixture.i32(1);
+    std::ignore = fixture.builder.emitSafepoint(
+        Operation::Call, {}, {}, std::array { uint64_t { 0 } }, SafepointSite {}, std::array { number }, {});
+    fixture.builder.ret({});
+    auto const refused = verify(fixture.function);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == VerifierErrorCode::OperandType);
+}
+
+TEST_CASE("Verifier.landingPadSeesNoCallResult")
+{
+    // A call with exception edges defines its results on its normal path only: its landing pad, though the
+    // call's block dominates it, may not use them, as the exception path never wrote them (P5b Decision D15).
+    // The pad may use what dominates the call; the normal path the results.
+    enum class PadReturns : uint8_t
+    {
+        Before, ///< A value defined before the call.
+        Result, ///< The call's result.
+    };
+    auto const verified = [](PadReturns returned) {
+        auto fixture = Fixture {};
+        auto& builder = fixture.builder;
+        std::ignore = fixture.function.addHandler(
+            isoline::compiler::HandlerRecord { .labelDepth = 1, .clausesBegin = 0, .clausesCount = 1 });
+        fixture.function.addCatch(
+            isoline::compiler::CatchRecord { .kind = isoline::binary::CatchKind::CatchAll });
+        auto const pad = builder.createBlock();
+        auto const after = builder.createBlock();
+        auto const before = fixture.i32(3);
+        auto const edges = std::array { BranchTo { .block = pad } };
+        auto const result = builder.emitSafepoint(Operation::Call,
+                                                  I32Result,
+                                                  {},
+                                                  std::array { uint64_t { 0 } },
+                                                  SafepointSite { .labelDepth = 1, .handler = 0 },
+                                                  {},
+                                                  edges)[0];
+        builder.jump(after, {});
+        builder.switchTo(after);
+        builder.ret(std::array { result });
+        builder.switchTo(pad);
+        builder.ret(std::array { returned == PadReturns::Result ? result : before });
+        return verify(fixture.function);
+    };
+    CHECK(verified(PadReturns::Before).has_value());
+    auto const refused = verified(PadReturns::Result);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == VerifierErrorCode::UseNotDominated);
+}
+
+TEST_CASE("Verifier.edgeCallResultNotWhereThePadReaches")
+{
+    // A call's result is defined on its normal path only: a block its jump enters but its landing pad reaches
+    // too (here the jump's own target, which the pad also jumps to) may not use it, though the call's block
+    // and the jump's target both dominate it. And an exception edge's target is a pad of its own, one
+    // predecessor.
+    enum class Shape : uint8_t
+    {
+        PadJoinsTheNormalPath, ///< pad -> after, call -> after; after uses the result.
+        PadSharedByAJump,      ///< the edge's target is the jump's too.
+    };
+    auto const verified = [](Shape shape) {
+        auto fixture = Fixture {};
+        auto& builder = fixture.builder;
+        std::ignore = fixture.function.addHandler(
+            isoline::compiler::HandlerRecord { .labelDepth = 1, .clausesBegin = 0, .clausesCount = 1 });
+        fixture.function.addCatch(
+            isoline::compiler::CatchRecord { .kind = isoline::binary::CatchKind::CatchAll });
+        auto const pad = builder.createBlock();
+        auto const after = builder.createBlock();
+        auto const result = builder.addParameter(after, Type::I32);
+        auto const edges = std::array { BranchTo { .block = pad } };
+        auto const value = builder.emitSafepoint(Operation::Call,
+                                                 I32Result,
+                                                 {},
+                                                 std::array { uint64_t { 0 } },
+                                                 SafepointSite { .labelDepth = 1, .handler = 0 },
+                                                 {},
+                                                 edges)[0];
+        if (shape == Shape::PadSharedByAJump)
+        {
+            builder.jump(pad, {});
+            builder.switchTo(pad);
+            builder.ret({});
+            builder.switchTo(after);
+            builder.ret({});
+            std::ignore = result;
+            std::ignore = value;
+            return verify(fixture.function);
+        }
+        auto const passed = std::array { value };
+        auto const joining = builder.createBlock();
+        builder.jump(joining, {});
+        builder.switchTo(joining);
+        builder.jump(after, passed);
+        builder.switchTo(pad);
+        auto const zero = fixture.i32(0);
+        builder.jump(joining, {});
+        std::ignore = zero;
+        builder.switchTo(after);
+        builder.ret({});
+        // joining uses the result in its jump, and the pad reaches joining.
+        return verify(fixture.function);
+    };
+    for (auto const shape: { Shape::PadJoinsTheNormalPath, Shape::PadSharedByAJump })
+    {
+        INFO(static_cast<int>(shape));
+        auto const refused = verified(shape);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK((refused.error().code == VerifierErrorCode::UseNotDominated
+               || refused.error().code == VerifierErrorCode::PadNotAlone));
     }
 }

@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+// Exception handling's translation, as data and pure decisions (P5b Decisions D15 and D16): whether a
+// module's calls are safepoints at all, which values a safepoint's root set reads, and where a landing pad
+// finds the values its clause hands its label. The translator emits the safepoints, the exception edges and
+// the landing pads from these.
+
+#include <cstdint>
+#include <span>
+
+#include <isoline/Features.hpp>
+#include <isoline/binary/Module.hpp>
+#include <isoline/compiler/CompileLimits.hpp>
+
+namespace isoline::compiler::translation
+{
+
+/// Whether a module's calls are safepoints (P5b Decision D16).
+enum class ExceptionSites : uint8_t
+{
+    /// None is: the module uses no exception handling, so no exception is thrown, caught or held in its
+    /// frames, and its code is P5's (Compiler.p5CorpusIsByteIdenticalAtAll).
+    None,
+    /// Every call of the function index space and every throw is a safepoint: its exception roots and its
+    /// root set's count, and, inside a try_table, its exception edges.
+    AtEveryCall,
+};
+
+/// Whether a value holds an exnref (P5b Decision D16): what a safepoint's root set reads rather than counts.
+enum class ExceptionReference : uint8_t
+{
+    No,  ///< A number, a vector, a function or an external reference, or a constant null: counted, not read.
+    Yes, ///< An exnref: a root.
+};
+
+/// Whether @p module uses exception handling anywhere: a tag, defined or imported; an exnref at any type
+/// position (a function type, a local, a global, a table's element, a block type, ref.null's heap, a typed
+/// select's types); or an instruction of the feature (try_table, throw, throw_ref). One pass over the module,
+/// iterative.
+/// @param module The module.
+/// @return AtEveryCall where it does; None otherwise.
+[[nodiscard]] ExceptionSites exceptionSitesOf(binary::Module const& module);
+
+/// Whether a compile of @p features makes its calls safepoints (P5b Decision D6): where the set holds
+/// exception handling, every module's, whether it uses the feature or not.
+/// @param features The compile's features (CompileConfig::features).
+/// @return AtEveryCall where it does; None otherwise.
+[[nodiscard]] constexpr ExceptionSites exceptionSitesFor(FeatureSet features) noexcept
+{
+    return features.has(Feature::ExceptionHandling) ? ExceptionSites::AtEveryCall : ExceptionSites::None;
+}
+
+/// Whether a value of @p type holds an exnref: a reference into the exception hierarchy (exn, noexn).
+/// @param type The value type.
+/// @return Yes for one; No otherwise.
+[[nodiscard]] ExceptionReference exceptionReferenceOf(binary::ValueType const& type) noexcept;
+
+/// The ExecutionState::hostScratch cell a landing pad reads the caught exnref from, for a clause that hands
+/// it to its label (binary::handsReference()): the cell after the payload's, which the unwinder writes the
+/// payload to one value per cell (P5b Decision D15).
+/// @param payload The values of the payload the clause hands its label: its tag's parameters for a clause
+/// that
+///                catches by tag, none for catch_all_ref.
+/// @return The cell.
+[[nodiscard]] constexpr uint32_t exceptionReferenceCell(std::span<binary::ValueType const> payload) noexcept
+{
+    return static_cast<uint32_t>(payload.size());
+}
+
+/// Whether @p edges more exception edges keep a function's within @p limits, its @p carried so far included.
+/// @param carried The edges its safepoints carry so far.
+/// @param edges The edges of the next safepoint.
+/// @param limits The compile's caps (maxExceptionEdges).
+/// @return Whether they do.
+[[nodiscard]] constexpr bool withinEdgeCap(uint64_t carried,
+                                           uint64_t edges,
+                                           CompileLimits const& limits) noexcept
+{
+    return edges <= limits.maxExceptionEdges && carried <= limits.maxExceptionEdges - edges;
+}
+
+} // namespace isoline::compiler::translation

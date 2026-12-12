@@ -53,6 +53,7 @@ using machine::RegisterKind;
 using machine::RegisterName;
 using machine::RegisterOperand;
 using machine::RegisterSet;
+using machine::VirtualRegister;
 
 namespace
 {
@@ -606,9 +607,8 @@ namespace
             for (auto const& operand: operands)
                 if (auto const* clobber = std::get_if<ClobberOperand>(&operand))
                 {
-                    machine::forEachClobbered(_target, clobber->convention, [&](PhysicalRegister reg) {
-                        physicalWrite(reg, position);
-                    });
+                    machine::forEachClobbered(
+                        _target, *clobber, [&](PhysicalRegister reg) { physicalWrite(reg, position); });
                     // A Float register the convention preserves only in part (AAPCS64's low 64 bits of
                     // v8–v15) keeps no vector across the call: in a function of vectors, it is clobbered for
                     // every value (calleeSavedFor(), P5b Decision D4).
@@ -1556,10 +1556,12 @@ namespace
                                                                         uint32_t registers,
                                                                         uint32_t slotsFrom,
                                                                         uint64_t positions,
+                                                                        std::span<uint32_t const> roots,
                                                                         CancellationPoll& poll,
                                                                         std::pmr::memory_resource& memory)
         {
             auto placements = Placements { facts, registers, memory };
+            placements._roots.assign(roots.begin(), roots.end());
             using Keyed = std::pair<uint32_t, Child>;
             auto keyed = std::pmr::vector<Keyed> { &memory };
             for (auto const& child: children)
@@ -1591,9 +1593,10 @@ namespace
                 if (auto polled = poll.step(1 + parts.size()); !polled)
                     return std::unexpected { polled.error() };
                 auto const ranges = facts.ranges.of(reg);
-                if (ranges.empty() || std::ranges::none_of(parts, [](Child const& part) {
-                        return part.placement == Placement::Slot;
-                    }))
+                // A root's slot is its root cell, laid out past the packed slots.
+                if (roots[reg] != None || ranges.empty()
+                    || std::ranges::none_of(
+                        parts, [](Child const& part) { return part.placement == Placement::Slot; }))
                     continue;
                 lifetimeOf[reg] = static_cast<uint32_t>(lifetimes.size());
                 spilled.push_back(reg);
@@ -1614,11 +1617,31 @@ namespace
             placements._slotBytes = packing->bytes;
             for (auto const index: std::views::iota(std::size_t { 0 }, spilled.size()))
                 placements._slots[spilled[index]] = slotsFrom + packing->offsets[index];
+            // Every root keeps its own cell for the whole function, which no other value reuses (P5b Decision
+            // D16): one word each, past the packed slots, in the roots' order.
+            auto rootCount = uint64_t { 0 };
+            for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
+                if (roots[reg] != None)
+                {
+                    placements._slots[reg] = static_cast<uint32_t>(slotsFrom + packing->bytes
+                                                                   + (uint64_t { roots[reg] } * SlotBytes));
+                    ++rootCount;
+                }
+            placements._slotBytes += rootCount * SlotBytes;
             return placements;
         }
 
-        /// The bytes the spill slots take together.
+        /// The bytes the spill slots take together, the root cells included.
         [[nodiscard]] uint64_t slotBytes() const noexcept { return _slotBytes; }
+
+        /// The root cell of @p reg, its slot from its definition on (P5b Decision D16); none for a register
+        /// that is no safepoint's root.
+        [[nodiscard]] std::optional<uint32_t> cellOf(uint32_t reg) const noexcept
+        {
+            if (_roots[reg] == None)
+                return std::nullopt;
+            return _slots[reg];
+        }
 
         /// Where @p reg lives at @p position; kind None where it has no child.
         [[nodiscard]] Location at(uint32_t reg, uint32_t position) const noexcept
@@ -1645,13 +1668,14 @@ namespace
 
       private:
         Placements(Facts const& facts, uint32_t registers, std::pmr::memory_resource& memory):
-            _facts { facts }, _children { memory }, _slots(registers, None, &memory)
+            _facts { facts }, _children { memory }, _slots(registers, None, &memory), _roots(&memory)
         {
         }
 
         Facts const& _facts;
         Runs<Child> _children;
         std::pmr::vector<uint32_t> _slots; ///< Per virtual register, its slot's offset, or None.
+        std::pmr::vector<uint32_t> _roots; ///< Per virtual register, its index among the roots, or None.
         uint64_t _slotBytes = 0;           ///< The bytes the spill slots take together (SlotPacking::bytes).
     };
 
@@ -1753,8 +1777,11 @@ namespace
     /// The phases of one gap's moves, in the order they run.
     enum class Phase : uint8_t
     {
-        EdgeIn,  ///< The moves of an edge into a block with one predecessor, at its first gap.
-        Split,   ///< Where intervals change place, and the copies out of fixed registers.
+        EdgeIn, ///< The moves of an edge into a block with one predecessor, at its first gap.
+        Split,  ///< Where intervals change place, and the copies out of fixed registers.
+        /// The stores of exception roots into their root cells at their definitions (P5b Decision D16), from
+        /// where the split left them; one whose value dies at its definition stores in Split instead.
+        RootStores,
         Reads,   ///< The copies into fixed registers, and the stores of values leaving a register at a read.
         EdgeOut, ///< The moves of an edge out of a block with one successor, before its terminator.
     };
@@ -1812,6 +1839,7 @@ namespace
             return fixedCopies()
                 .and_then([&] { return edges(); })
                 .and_then([&] { return splits(); })
+                .and_then([&] { return rootStores(); })
                 .and_then([&] {
                     return countingSort(
                         _moves,
@@ -1867,6 +1895,11 @@ namespace
                 {
                     auto const& before = parts[index - 1];
                     auto const& after = parts[index];
+                    // A root's cell holds its value from the store after its definition on (rootStores()):
+                    // moving it there again would be a store at a safepoint, which adds none (P5b Decision
+                    // D16).
+                    if (after.placement == Placement::Slot && _placements.cellOf(reg))
+                        continue;
                     auto const handover = handoverOf(reg, copied, before, after);
                     if (!handover)
                         continue;
@@ -1879,6 +1912,48 @@ namespace
                             _placements.locationOf(before),
                             _placements.locationOf(after));
                 }
+            }
+            return {};
+        }
+
+        /// Each root's store into its root cell, in the gap after its definition, so that every safepoint
+        /// finds it there and adds no store of its own (P5b Decision D16): from where its child is after the
+        /// gap's split; for a value that dies at its definition, or whose split there lands in its cell, from
+        /// where it was defined, in the split, before any other value takes that place.
+        [[nodiscard]] std::expected<void, CompileError> rootStores()
+        {
+            for (auto const reg: std::views::iota(uint32_t { 0 }, _function.virtualRegisterCount()))
+            {
+                auto const cell = _placements.cellOf(reg);
+                if (!cell)
+                    continue;
+                if (auto polled = _poll.step(1); !polled)
+                    return polled;
+                auto const ranges = _facts.ranges.of(reg);
+                if (ranges.empty())
+                    return refused();
+                // A definition at an instruction p starts at p, an early one at the gap before it; a block's
+                // parameter at the block's entry. Either way the store runs in the gap after.
+                auto const start = ranges.front().start;
+                auto const gap = start + ((start % 2 == 0) ? 1U : 2U);
+                if (!_layout.isGap(gap))
+                    return refused();
+                auto const to = Location::slot(_facts.classes[reg], *cell);
+                // Live past the gap in a register: stored from there once the split placed it. Split into
+                // its slot right there, the child is the cell itself, and splits() moves nothing into it:
+                // like a value that dies at its definition, it is stored from where it was defined.
+                if (auto const after = _placements.at(reg, gap);
+                    after.kind != LocationKind::None && !after.samePlace(to))
+                {
+                    add(gap, Phase::RootStores, after, to);
+                    continue;
+                }
+                auto const copied = std::ranges::equal_range(_facts.copiesOut, reg, {}, &FixedCopy::reg);
+                auto const out = std::ranges::find(copied, gap, &FixedCopy::gap);
+                auto const from = out != copied.end() ? Location::of(out->fixed) : _placements.at(reg, start);
+                if (from.kind == LocationKind::None)
+                    return refused();
+                add(gap, Phase::Split, from, to);
             }
             return {};
         }
@@ -2275,6 +2350,7 @@ namespace
     {
         MachineFunction& function;          ///< The function allocated.
         machine::ITarget const& target;     ///< Its target.
+        CompileLimits const& limits;        ///< The compile's caps (maxRootCells).
         uint64_t frameCost = 0;             ///< The Wasm stack values its frame is bounded by.
         Facts const& facts;                 ///< What the scan read.
         Layout const& layout;               ///< The positions of its blocks.
@@ -2325,11 +2401,26 @@ namespace
         if (outgoing > std::numeric_limits<uint32_t>::max())
             return tooLarge(outgoing);
         enterPhase(work, AllocationPhase::Placement);
+        // The safepoints' roots, each once, in register order: each takes a root cell of its own (P5b
+        // Decision D16), within CompileLimits::maxRootCells.
+        auto roots = std::pmr::vector<uint32_t>(function.virtualRegisterCount(), None, &memory);
+        for (auto const& safepoint: function.safepoints())
+            for (auto const root: function.roots(safepoint))
+                roots[std::to_underlying(root)] = 0;
+        auto rootCount = uint32_t { 0 };
+        for (auto& root: roots)
+            if (root != None)
+                root = rootCount++;
+        if (rootCount > in.limits.maxRootCells)
+            return std::unexpected { CompileError { .code = CompileErrorCode::TooManyRootCells,
+                                                    .requested = rootCount,
+                                                    .limit = in.limits.maxRootCells } };
         auto const placed = Placements::of(scan.children(),
                                            facts,
                                            function.virtualRegisterCount(),
                                            static_cast<uint32_t>(outgoing),
                                            uint64_t { layout.end() } + 1,
+                                           roots,
                                            poll,
                                            memory);
         if (!placed)
@@ -2400,6 +2491,14 @@ namespace
                 return std::unexpected { polled.error() };
             function.setMovesBefore(instruction, run);
         }
+        for (auto const reg: std::views::iota(uint32_t { 0 }, function.virtualRegisterCount()))
+            if (auto const cell = placements.cellOf(reg))
+                function.setRootCell(VirtualRegister { reg }, *cell);
+        // Every root's cell written at its definition and at no safepoint, checked while the operands still
+        // name the virtual registers.
+        if (!function.safepoints().empty())
+            if (auto checked = machine::verifyRootCells(function); !checked)
+                return std::unexpected { checked.error() };
         return rewriteOperands(function, target, live, placements, poll).transform([&] { return frame; });
     }
 
@@ -2456,6 +2555,7 @@ std::expected<FrameLayout, CompileError> LinearScanAllocator::allocate(
         return placeAndRewrite(scan,
                                AfterScan { .function = function,
                                            .target = target,
+                                           .limits = _limits,
                                            .frameCost = frameCost,
                                            .facts = *facts,
                                            .layout = layout,

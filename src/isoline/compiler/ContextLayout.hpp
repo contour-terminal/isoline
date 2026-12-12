@@ -10,6 +10,7 @@
 //
 // Pure data: the executor (P5 Task 15) fills the records, generated code reads and writes them.
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -222,6 +223,18 @@ enum class RuntimeStub : uint8_t
 
 /// The last RuntimeStub enumerator, for checking RuntimeStubTable's size.
 inline constexpr auto LastRuntimeStub = RuntimeStub::ThrowReference;
+
+/// The stubs an exception starts unwinding from (P5b Decision D16): a throw's site is its call of one, keyed
+/// by that call's return address.
+inline constexpr auto ThrowingStubs = std::to_array({ RuntimeStub::Throw, RuntimeStub::ThrowReference });
+
+/// Whether a call of stub @p stub is a throw's site (ThrowingStubs).
+/// @param stub A RuntimeStub row, as a call's immediate names it.
+[[nodiscard]] constexpr bool isThrowingStub(uint64_t stub) noexcept
+{
+    return std::ranges::any_of(ThrowingStubs,
+                               [stub](RuntimeStub row) { return std::to_underlying(row) == stub; });
+}
 
 /// What every runtime stub returns: its status, and its value for a stub that has one (memory.grow's old
 /// size, table.get's element, FloatRound's bits); 0 when it has none. A stub is a non-member function

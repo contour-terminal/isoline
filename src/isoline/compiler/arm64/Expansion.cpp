@@ -312,6 +312,10 @@ void SizingAssembler::recordUnwind(UnwindOperation /*operation*/,
 {
 }
 
+void SizingAssembler::recordReturnAddress(uint32_t /*instruction*/)
+{
+}
+
 BufferAssembler::BufferAssembler(machine::CodeBuffer& buffer,
                                  std::span<machine::CodeLabel const> blockLabels,
                                  std::pmr::memory_resource& memory) noexcept:
@@ -415,6 +419,11 @@ void BufferAssembler::tableEntryTo(machine::BlockId block, LocalLabel anchor)
 void BufferAssembler::recordFrame(ReturnAddressSigning signing)
 {
     _buffer->recordFrame(signing);
+}
+
+void BufferAssembler::recordReturnAddress(uint32_t instruction)
+{
+    _buffer->recordReturnAddress(instruction);
 }
 
 void BufferAssembler::recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size)
@@ -589,6 +598,11 @@ void FarBranchAssembler::tableEntryTo(machine::BlockId block, LocalLabel anchor)
 void FarBranchAssembler::recordFrame(ReturnAddressSigning signing)
 {
     _inner->recordFrame(signing);
+}
+
+void FarBranchAssembler::recordReturnAddress(uint32_t instruction)
+{
+    _inner->recordReturnAddress(instruction);
 }
 
 void FarBranchAssembler::recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size)

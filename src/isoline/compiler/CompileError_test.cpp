@@ -40,7 +40,8 @@ TEST_CASE("CompileError.tableIsComplete")
         CompileErrorCode::TooManyBlockParameters, CompileErrorCode::FrameTooLarge,
         CompileErrorCode::ArtifactTooLarge,       CompileErrorCode::BranchOutOfRange,
         CompileErrorCode::PoolTooLarge,           CompileErrorCode::TooManyBranchArguments,
-        CompileErrorCode::LiveSetTooLarge,
+        CompileErrorCode::LiveSetTooLarge,        CompileErrorCode::TooManyExceptionEdges,
+        CompileErrorCode::TooManyRootCells,       CompileErrorCode::TooManyStackMapSlots,
     };
     for (auto const& row: CompileErrorTable)
     {
@@ -119,6 +120,9 @@ TEST_CASE("CompileError.everyCodeHasItsExactText")
         { .code = CompileErrorCode::UnsupportedTarget, .text = "target not supported by this backend" },
         { .code = CompileErrorCode::InternalVerificationFailed,
           .text = "internal compiler error: ill-formed intermediate code" },
+        { .code = CompileErrorCode::TooManyExceptionEdges, .text = "too many exception edges" },
+        { .code = CompileErrorCode::TooManyRootCells, .text = "too many exception root cells" },
+        { .code = CompileErrorCode::TooManyStackMapSlots, .text = "too many stack map slots" },
     });
     REQUIRE(expected.size() == CompileErrorCodeCount);
     for (auto const index: std::views::iota(std::size_t { 0 }, CompileErrorCodeCount))

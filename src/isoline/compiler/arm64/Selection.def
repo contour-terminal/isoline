@@ -288,6 +288,7 @@ ISOLINE_ARM64_SELECTION(CallImport,         CallImport,        Any,             
 ISOLINE_ARM64_SELECTION(CallStub,           CallStub,          Any,                    Baseline, 4,  special(CallStub))
 ISOLINE_ARM64_SELECTION(TrapIf,             TrapIf,            Any,                    Baseline, 2,  special(TrapIf))
 ISOLINE_ARM64_SELECTION(TrapIfSubject,      TrapIfSubject,     Any,                    Baseline, 2,  special(TrapIfSubject))
+ISOLINE_ARM64_SELECTION(CaughtValue,        CaughtValue,       Any,                    Baseline, 0,  unlowered(isoline::Feature::ExceptionHandling))
 ISOLINE_ARM64_SELECTION(Jump,               Jump,              Any,                    Baseline, 1,  of(Jump, B))
 ISOLINE_ARM64_SELECTION(BranchBitTest,      Branch,            BitTestIntoBranch,      Baseline, 2,  special(BitTestBranch))
 ISOLINE_ARM64_SELECTION(BranchZeroTest,     Branch,            ZeroTestIntoBranch,     Baseline, 2,  special(ZeroTestBranch))
@@ -299,6 +300,8 @@ ISOLINE_ARM64_SELECTION(Return,             Return,            Any,             
 ISOLINE_ARM64_SELECTION(ReturnCall,         ReturnCall,        Any,                    Baseline, 8,  special(TailCall))
 ISOLINE_ARM64_SELECTION(ReturnCallIndirect, ReturnCallIndirect, Any,                   Baseline, 12, special(TailCallIndirect))
 ISOLINE_ARM64_SELECTION(ReturnCallReference, ReturnCallReference, Any,                 Baseline, 12, special(TailCallIndirect))
+ISOLINE_ARM64_SELECTION(Throw,              Throw,             Any,                    Baseline, 0,  unlowered(isoline::Feature::ExceptionHandling))
+ISOLINE_ARM64_SELECTION(ThrowReference,     ThrowReference,    Any,                    Baseline, 0,  unlowered(isoline::Feature::ExceptionHandling))
 ISOLINE_ARM64_SELECTION(Trap,               Trap,              Any,                    Baseline, 1,  special(Trap))
 
 // Vectors (P5b Task 18): no row lowers them yet, on either target, so each refuses UnsupportedFeature naming its

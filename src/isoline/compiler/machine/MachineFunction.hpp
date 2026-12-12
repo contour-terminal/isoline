@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <memory_resource>
 #include <span>
 #include <utility>
@@ -19,6 +20,7 @@
 #include <vector>
 
 #include <isoline/compiler/BoundsMode.hpp>
+#include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Interruption.hpp>
@@ -179,13 +181,27 @@ struct ConstantOperand
     [[nodiscard]] constexpr bool operator==(ConstantOperand const&) const noexcept = default;
 };
 
+/// Which registers a ClobberOperand names.
+enum class ClobberScope : uint8_t
+{
+    /// Every allocatable register its convention's row does not preserve: an ordinary call's.
+    Unpreserved,
+    /// Every allocatable register, preserved or not (P5b Decision D15): a call or throw with exception edges,
+    /// which may resume at a landing pad of its own frame after frames that never restored what they saved.
+    /// Cranelift's try_call model; its function's prologue then saves every callee-saved register, which it
+    /// writes (the allocator's written set), so the catching frame's callers get theirs back.
+    Everything,
+};
+
 /// Every register a call under a convention clobbers: what the convention's row does not preserve, among the
-/// registers the target allocates (forEachClobbered()), all written by the instruction. One operand names the
-/// whole set, so that a call costs one operand for its clobbers, not one per register (P5 Task 18). A
-/// definition of the same instruction fixed to one of them (a result) writes it after the clobber.
+/// registers the target allocates (forEachClobbered()), all written by the instruction; or, for a call with
+/// exception edges, every allocatable register (ClobberScope::Everything). One operand names the whole set,
+/// so that a call costs one operand for its clobbers, not one per register (P5 Task 18). A definition of the
+/// same instruction fixed to one of them (a result) writes it after the clobber.
 struct ClobberOperand
 {
     Convention convention = Convention::WasmInternal; ///< The convention whose row names the set.
+    ClobberScope scope = ClobberScope::Unpreserved;   ///< Whether it names the preserved registers too.
 
     /// Whether both name the same set.
     [[nodiscard]] constexpr bool operator==(ClobberOperand const&) const noexcept = default;
@@ -327,6 +343,25 @@ struct CallSite
     [[nodiscard]] constexpr bool operator==(CallSite const&) const noexcept = default;
 };
 
+/// One safepoint of a machine function (P5b Decision D16): a call or a throw whose return address the stack
+/// maps key, and what the unwinder learns there. Its roots are virtual registers whose values the allocator
+/// keeps, from their definitions on, in root cells of their own (MachineFunction::rootCell()).
+struct MachineSafepoint
+{
+    uint32_t instruction = 0;       ///< The call or the throw's stub call, by index.
+    SiteKind kind = SiteKind::Call; ///< What its frame is to the unwinder.
+    PoolRange roots {};             ///< Its exception roots, in the register pool.
+    uint32_t opaqueCount = 0;       ///< The items of its root set that hold no exnref.
+    uint32_t labelDepth = 0;        ///< The labels open at it.
+    uint32_t handler = NoHandler;   ///< Its innermost handler among its function's; NoHandler for none.
+
+    /// Whether both are the same safepoint.
+    [[nodiscard]] constexpr bool operator==(MachineSafepoint const&) const noexcept = default;
+};
+
+/// No root cell: a virtual register that is no safepoint's root, or one not allocated yet.
+inline constexpr auto NoRootCell = std::numeric_limits<uint32_t>::max();
+
 /// What a function's frame came to, as the register allocator decides it and the encoder lays it out. From
 /// the bottom (the stack pointer every call leaves from) up: the outgoing area (every call's stack arguments,
 /// and the host convention's shadow space, which a callee may write), the spill slots, the callee-saved
@@ -349,8 +384,9 @@ struct FrameLayout
     uint64_t spillBytes = 0;    ///< How many bytes the spill slots take.
     /// The bytes of the InstanceContext slot, which the target lays out at its fixed frame-pointer-relative
     /// offset (contextSlot(), ContextLayout.hpp) beside the saved registers (P5b Decision D7):
-    /// ContextSlotBytes in a function of a ContextReload::AfterEveryCall module, 0 in every other, whose
-    /// frame is P5's.
+    /// ContextSlotBytes in a function that keeps the slot (ContextSlot::Kept: one of a
+    /// ContextReload::AfterEveryCall module, or one with exception handlers, whose landing pads reload it,
+    /// P5b Decision D15), 0 in every other, whose frame is P5's (MachineFunction::contextSlotBytes()).
     uint64_t contextSlotBytes = 0;
 
     /// Whether both lay a frame out alike.
@@ -373,7 +409,8 @@ class MachineFunction
 
     /// An empty function whose frame keeps the context slot as @p contextSlot says, whether or not it reloads
     /// the context after every call: what a function that keeps the slot without the context-reload row is
-    /// made with (P5b-b's try_table functions).
+    /// made with (P5b-b's try_table functions: their landing pads reload the context from the slot, and the
+    /// unwinder matches the frame's clauses against its instance through it, P5b Decision D15).
     /// @param memory What its containers allocate from.
     /// @param contextReload Whether it reloads its InstanceContext after every call.
     /// @param contextSlot Whether its frame keeps the context slot.
@@ -499,13 +536,32 @@ class MachineFunction
     /// What the function allocates from.
     [[nodiscard]] std::pmr::memory_resource& memory() const noexcept { return *_memory; }
 
-    /// Whether the function keeps its InstanceContext in its frame's context slot (its module's
-    /// ContextReload, fixed at construction).
+    /// Whether the function reloads its InstanceContext from its frame's context slot after every call (its
+    /// module's ContextReload, fixed at construction).
     [[nodiscard]] ContextReload contextReload() const noexcept { return _contextReload; }
 
     /// The bytes of the function's frame's context slot (FrameLayout::contextSlotBytes): ContextSlotBytes
     /// where it keeps the slot, whether or not it reloads the context (fixed at construction).
     [[nodiscard]] uint64_t contextSlotBytes() const noexcept { return contextSlotBytesOf(_contextSlot); }
+
+    /// Records that the instruction @p safepoint names is a safepoint with @p roots (Require: one of the
+    /// function's instructions, a safepoint at most once; each root one of its virtual registers).
+    /// @param safepoint Its fields; its roots range is ignored.
+    /// @param roots Its exception roots.
+    void addSafepoint(MachineSafepoint safepoint, std::span<VirtualRegister const> roots);
+
+    /// The safepoints, in the order they were recorded.
+    [[nodiscard]] std::span<MachineSafepoint const> safepoints() const noexcept { return _safepoints; }
+
+    /// The exception roots of @p safepoint.
+    [[nodiscard]] std::span<VirtualRegister const> roots(MachineSafepoint const& safepoint) const noexcept;
+
+    /// Gives @p reg, a safepoint's root, its root cell: the byte offset of its dedicated slot from the
+    /// frame's bottom (the register allocator's).
+    void setRootCell(VirtualRegister reg, uint32_t offset);
+
+    /// The root cell of @p reg: NoRootCell before allocation, or for a register that is no root.
+    [[nodiscard]] uint32_t rootCell(VirtualRegister reg) const noexcept;
 
   private:
     [[nodiscard]] PoolRange appendRegisters(std::span<VirtualRegister const> registers);
@@ -514,6 +570,8 @@ class MachineFunction
     std::pmr::memory_resource* _memory;
     ContextReload _contextReload;
     ContextSlot _contextSlot;
+    std::pmr::vector<MachineSafepoint> _safepoints;
+    std::pmr::vector<uint32_t> _rootCells; ///< Per virtual register, its root cell; empty before allocation.
     std::pmr::vector<RegisterClass> _registerClasses;
     std::pmr::vector<ValueWidth> _registerWidths; ///< Per virtual register, its values' width.
     uint32_t _vectorRegisters = 0;                ///< How many of them are Vector wide.

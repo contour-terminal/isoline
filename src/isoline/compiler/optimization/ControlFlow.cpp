@@ -226,16 +226,26 @@ namespace
         uint32_t redirect(uint32_t index)
         {
             auto& terminator = _function.instruction(index);
-            auto const& row = intermediate::operationRow(terminator.operation);
-            auto const& schema = intermediate::immediateSchemaRow(row.immediates);
+            // A throw's targets are exception edges, each entering a landing pad of its own (P5b Decision
+            // D15): never threaded onto a block other edges enter, as a call's are not either.
+            if (_function.safepointOf(terminator))
+                return 0;
             auto const immediates = _function.immediates(terminator.immediates);
+            auto const layout = intermediate::immediateLayoutOf(terminator.operation, immediates.size());
             auto const operands = _function.operands(terminator.operands);
-            auto read = std::size_t { intermediate::operandSignatureRow(row.operands).count };
+            // A target's arguments are the last operands: what comes before (a condition, a throw's payload
+            // and roots) stays.
+            auto arguments = std::size_t { 0 };
+            for (auto const position: std::views::iota(std::size_t { 0 }, immediates.size()))
+                if (layout.fieldAt(position) == ImmediateField::ArgumentCount)
+                    arguments += static_cast<std::size_t>(immediates[position]);
+            Require(arguments <= operands.size());
+            auto read = operands.size() - arguments;
             auto write = read;
             auto redirected = uint32_t { 0 };
             for (auto const position: std::views::iota(std::size_t { 0 }, immediates.size()))
             {
-                if (intermediate::immediateFieldAt(schema, position) != ImmediateField::Target)
+                if (layout.fieldAt(position) != ImmediateField::Target)
                     continue;
                 auto const target = BlockId { static_cast<uint32_t>(immediates[position]) };
                 auto const count = static_cast<std::size_t>(immediates[position + 1]);
@@ -284,16 +294,15 @@ namespace
 
     /// Merges each block that ends with a jump into a block with no other predecessor with that block, in
     /// reverse postorder, so that a chain's head takes in the whole chain and every instruction moves once.
-    /// The merged block's parameters become the jump's arguments; the head keeps its own hotness.
+    /// The merged block's parameters become the jump's arguments; the head keeps its own hotness. A block
+    /// that ends with a call with exception edges and its jump merges nothing in: only that jump may follow
+    /// the call.
     [[nodiscard]] PassOutcome mergeChains(Function& function, PassContext& context, CancellationPoll& poll)
     {
         auto predecessors = std::pmr::vector<uint32_t>(function.blockCount(), 0, &context.memory);
         for (auto const blockIndex: std::views::iota(uint32_t { 0 }, function.blockCount()))
-            if (auto const index = function.terminator(BlockId { blockIndex }))
-                function.forEachTarget(function.instruction(*index),
-                                       [&predecessors](intermediate::BranchTarget const& target) {
-                                           ++predecessors[std::to_underlying(target.block)];
-                                       });
+            for (auto const successor: function.successors(BlockId { blockIndex }))
+                ++predecessors[std::to_underlying(successor)];
         auto merged = std::pmr::vector<uint8_t>(function.blockCount(), 0, &context.memory);
         auto substitution = Substitution { function.valueCount(), context.memory };
         auto removed = std::pmr::vector<BlockId> { &context.memory };
@@ -305,6 +314,10 @@ namespace
             {
                 auto const index = function.terminator(head);
                 if (!index || function.instruction(*index).operation != Operation::Jump)
+                    break;
+                // A call with exception edges is followed only by its block's jump (P5b Decision D15): its
+                // block takes in nothing after it.
+                if (function.edgeCall(head))
                     break;
                 auto const& jump = function.instruction(*index);
                 auto const next = BlockId { static_cast<uint32_t>(function.immediates(jump.immediates)[0]) };

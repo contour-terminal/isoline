@@ -3194,6 +3194,14 @@ namespace
     }
 } // namespace
 
+void recordReturnAddress(FunctionEmitter& emitter, uint32_t instruction)
+{
+    // Only a function with safepoints keys stack maps by them (P5b Decision D16): every other one's code and
+    // records stay P5's.
+    if (!emitter.function().safepoints().empty())
+        emitter.assembler().buffer().recordReturnAddress(instruction);
+}
+
 void callDispatched(FunctionEmitter& emitter, uint32_t instruction)
 {
     // r10 holds the row and rax the function address (the instruction's fixed operands); r11 carries no
@@ -3207,6 +3215,8 @@ void callDispatched(FunctionEmitter& emitter, uint32_t instruction)
     assembler.emit(Mnemonic::Mov64RM,
                    { gpr(Gpr::R14), at(Gpr::R10, offsetOf(FunctionDispatchField::Context)) });
     assembler.emit(Mnemonic::Call64R, { gpr(Gpr::R11) });
+    // The compiled callee's return address is the safepoint's; the host path's inner CallHost has none.
+    recordReturnAddress(emitter, instruction);
     afterWasmCall(emitter, dispatchedPoppedBytesOf(emitter, instruction));
     assembler.bind(resume);
     emitter.defer(OutOfLinePath {
@@ -3494,6 +3504,7 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
             auto const codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
             Require(codeIndex < _labels->functions.size());
             assembler.callTo(_labels->functions[codeIndex]);
+            recordReturnAddress(*this, instruction);
             afterWasmCall(*this, static_cast<uint32_t>(immediateOf(operands[1])));
         }
             return;
@@ -3504,6 +3515,9 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
                            { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::Stubs)) });
             assembler.emit(Mnemonic::Call64M,
                            { at(Gpr::Rax, stub * static_cast<int64_t>(sizeof(void const*))) });
+            // A throw's stub call is its site (P5b Decision D16).
+            if (isThrowingStub(static_cast<uint64_t>(stub)))
+                recordReturnAddress(*this, instruction);
         }
             return;
         case Pseudo::Entry: return; // enterFrame() ran it before the frame

@@ -87,10 +87,16 @@ ControlFlowGraph controlFlowGraphOf(Function const& function, std::pmr::memory_r
     for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
     {
         begins.push_back(narrow(successors.size()));
+        auto const add = [&successors](BranchTarget const& target) {
+            successors.push_back(target.block);
+        };
         if (auto const index = function.terminator(BlockId { block }))
-            function.forEachTarget(function.instruction(*index), [&successors](BranchTarget const& target) {
-                successors.push_back(target.block);
-            });
+        {
+            function.forEachTarget(function.instruction(*index), add);
+            // A call's exception edges (P5b Decision D15): its landing pads follow the block too.
+            if (auto const call = function.edgeCall(BlockId { block }))
+                function.forEachTarget(function.instruction(*call), add);
+        }
     }
     begins.push_back(narrow(successors.size()));
     return ControlFlowGraph { std::move(begins), std::move(successors), memory };

@@ -722,12 +722,9 @@ TEST_CASE("Translator.refusesPastItsCaps")
         CHECK(refusalOf(*translateOf(builder, Options { .cancellation = Cancellation::Cancelled }))
               == CompileError { .code = CompileErrorCode::Cancelled, .function = 0 });
     }
-    SECTION("a deferred feature")
-    {
-        // An exnref local: exception handling is P5b's.
-        auto const exceptions = oneFunction(FuncType {}, { isoline::binary::ExnRef }, {});
-        CHECK(refusalOf(*translateOf(exceptions)).code == CompileErrorCode::UnsupportedFeature);
-    }
+    // No feature is deferred since P5b Tasks 11 and 18 (an exnref and a v128 both translate), so there is no
+    // deferred feature left for translate() to refuse here; FeatureSupport.refusesByUseNotBySet holds the
+    // refusal by use (checkOpcodeWithin()).
 }
 
 namespace
@@ -792,18 +789,20 @@ std::expected<Function, CompileError> translateOn(ModuleBuilder const& builder,
     REQUIRE(loaded.has_value());
     auto const module = std::move(*loaded);
     auto const index = ModuleIndex { module->module(), memory };
-    return translate(TranslationInput { .module = *module,
-                                        .index = index,
-                                        .codeIndex = 0,
-                                        .mode = ExecutionMode::Production,
-                                        .limits = limits,
-                                        .cancellation = cancellation,
-                                        .boundsMode = isoline::compiler::BoundsMode::Explicit,
-                                        .layout = ExplicitLayout,
-                                        .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing,
-                                        .features = loweredFeatures,
-                                        .observerPolls = isoline::compiler::ObserverPolls::Omitted },
-                     memory);
+    return translate(
+        TranslationInput { .module = *module,
+                           .index = index,
+                           .codeIndex = 0,
+                           .mode = ExecutionMode::Production,
+                           .limits = limits,
+                           .cancellation = cancellation,
+                           .boundsMode = isoline::compiler::BoundsMode::Explicit,
+                           .layout = ExplicitLayout,
+                           .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing,
+                           .features = loweredFeatures,
+                           .observerPolls = isoline::compiler::ObserverPolls::Omitted,
+                           .exceptionSites = isoline::compiler::translation::ExceptionSites::None },
+        memory);
 }
 
 /// A switch of @p cases: as many nested blocks, a br_table to each, and case i assigning local i and
@@ -1028,7 +1027,8 @@ std::vector<double> interleavedTranslationSeconds(std::span<ModuleBuilder const>
                                    .layout = ExplicitLayout,
                                    .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing,
                                    .features = loweredFeatures,
-                                   .observerPolls = isoline::compiler::ObserverPolls::Omitted },
+                                   .observerPolls = isoline::compiler::ObserverPolls::Omitted,
+                                   .exceptionSites = isoline::compiler::translation::ExceptionSites::None },
                 memory);
             auto const seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -1180,11 +1180,12 @@ TEST_CASE("Translator.callRefChecksNullOnly")
     CHECK(countOf(text, "trap_if") == 0);
 }
 
-TEST_CASE("Translator.deferredTypesAreRefusedWhereTheyAppear")
+TEST_CASE("Translator.exceptionReferencesTranslateWhereTheyAppear")
 {
-    // An exception reference at each position translation meets one: refused UnsupportedFeature, never
-    // translated as a word it cannot represent. (A typed function reference is staged now, P5b Decision D2,
-    // and translated; a v128 too, since P5b Task 18.)
+    // An exception reference at each position translation meets one, and try_table: translated, one Ref word
+    // each, since exception handling is (P5b Task 11), while checkModule() refuses the module until a target
+    // lowers it. No deferred type is left to refuse here: a typed function reference is staged (P5b Decision
+    // D2) and a v128 translated since P5b Task 18.
     auto const exceptionReference = isoline::binary::ExnRef;
     struct Case
     {
@@ -1192,7 +1193,7 @@ TEST_CASE("Translator.deferredTypesAreRefusedWhereTheyAppear")
         std::function<ModuleBuilder()> build;
     };
     auto const cases = std::vector<Case> {
-        { "an opcode of a deferred feature",
+        { "try_table, an opcode of exception handling",
           [&] {
               return oneFunction(FuncType { .params = {}, .results = {} },
                                  {},
@@ -1240,7 +1241,7 @@ TEST_CASE("Translator.deferredTypesAreRefusedWhereTheyAppear")
     {
         INFO(entry.name);
         auto const translated = translateOf(entry.build());
-        CHECK(refusalOf(*translated).code == CompileErrorCode::UnsupportedFeature);
+        CHECK(translated->function.has_value());
     }
 }
 

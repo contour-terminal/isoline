@@ -19,6 +19,7 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/translation/ExceptionTranslation.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 
@@ -71,8 +72,17 @@ class ModuleIndex
     /// The type of table @p table of the table index space (Require: within it).
     [[nodiscard]] binary::TableType const& tableType(uint32_t table) const noexcept;
 
+    /// The function type of tag @p tag of the tag index space, whose parameters are its payload (Require:
+    /// within it).
+    [[nodiscard]] binary::FuncType const& tagType(uint32_t tag) const noexcept;
+
+    /// Whether the module's calls are safepoints: whether it uses exception handling (exceptionSitesOf()).
+    [[nodiscard]] ExceptionSites exceptionSites() const noexcept { return _exceptionSites; }
+
   private:
     binary::Module const* _module;
+    ExceptionSites _exceptionSites;
+    std::pmr::vector<uint32_t> _importedTagTypes;
     std::pmr::vector<uint32_t> _importedFunctionTypes;
     std::pmr::vector<binary::GlobalType const*> _importedGlobals;
     std::pmr::vector<binary::MemoryType const*> _importedMemories;
@@ -105,6 +115,11 @@ struct TranslationInput
     /// Whether the observer-only poll sites are emitted (CompileConfig::observerPolls), and so whether every
     /// schedule-point poll reloads the shared memories' bounds (translation/Atomics.hpp).
     ObserverPolls observerPolls;
+    /// Whether every call of the function index space is a safepoint (P5b Decisions D6, D15, D16):
+    /// AtEveryCall where the compile's features hold exception handling (exceptionSitesFor()), whether or not
+    /// the module uses it, since an exception may unwind through any frame; a module that uses it is held to
+    /// it either way. A call without roots or exception edges is P5's call, with a record of its site.
+    ExceptionSites exceptionSites;
 };
 
 /// The most entries translate() lets a function's operand pool, or its immediate pool, hold: the
@@ -156,12 +171,24 @@ struct TranslationInput
 /// call instruction is its CallFormTable row (TailCalls.hpp): a tail call (return_call, return_call_indirect,
 /// return_call_ref) makes its call's checks, then leaves the frame and ends its block with its terminator
 /// (returnCall, returnCallIndirect, returnCallReference; P5b Decision D7), after which the code is dead.
+///
+/// Exception handling (P5b Decisions D15 and D16), where the module uses it (ModuleIndex::exceptionSites())
+/// and features admit it: every call of the function index space and every throw is a safepoint. Its roots
+/// are the exnrefs of the reference's root set there, dead ones included: every local, then every operand
+/// below the call's arguments or the throw's payload, bottom first, each that holds an exnref (a constant
+/// null counts as opaque); its opaque count the rest of the set; its label depth the labels open there; its
+/// handler the innermost try_table around it that has a clause. Inside such a try_table it carries one
+/// exception edge per clause it may unwind to in its function, innermost try_table first and each one's
+/// clauses in order, each passing the locals to a landing pad of its own: the pad reads the payload and, for
+/// a clause that hands it, the exnref (caughtValue), loads the context values, and goes on to the clause's
+/// label as a branch from outside the try_table would. A call with edges ends its block with a jump. A
+/// try_table records its handler (Function::handlers()); throw and throw_ref end their blocks.
 /// @param input The function and its caps.
 /// @param memory The compile's arena, which the function and every temporary allocate from. A refusal of
 ///               it throws std::bad_alloc, which the compile's boundary turns into its error.
 /// @return The function, well-formed (intermediate::verify()); or FunctionTooLarge, TooManyInstructions,
-///         TooManyBlockParameters, TooManyBranchArguments, PoolTooLarge, UnsupportedFeature or Cancelled,
-///         naming the function.
+///         TooManyBlockParameters, TooManyBranchArguments, TooManyExceptionEdges, PoolTooLarge,
+///         UnsupportedFeature or Cancelled, naming the function.
 [[nodiscard]] std::expected<intermediate::Function, CompileError> translate(
     TranslationInput const& input, std::pmr::memory_resource& memory);
 
