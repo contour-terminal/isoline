@@ -134,7 +134,7 @@ component/runtime/ComponentPlan.cpp | PlanBuilder::startTypeOf | 2 | a throwing 
 component/runtime/ComponentPlan.cpp | PlanBuilder::valueTypeOf | 2 | a throwing interface
 component/runtime/ComponentStore.cpp | ComponentStore::bind | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/ComponentStore.cpp | ComponentStore::resolve | 2 | a throwing interface
-component/runtime/ComponentStore.cpp | ComponentStore::run | 10 | a throwing interface
+component/runtime/ComponentStore.cpp | ComponentStore::run | 11 | a throwing interface
 component/runtime/ComponentStore.cpp | ComponentStore::callGuestDestructor | 2 | a throwing interface
 component/runtime/ComponentStore.cpp | checkedLimits | 1 | calls a function that may throw
 component/runtime/HandleTable.cpp | HandleTable::add | 1 | allocates (std::bad_alloc reaches the P17 boundary)

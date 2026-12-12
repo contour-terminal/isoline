@@ -597,9 +597,10 @@ std::expected<uint32_t, Trap> threadNewIndirect(ComponentStore& store,
                                                 uint64_t element,
                                                 uint64_t closure)
 {
-    Require(binding.table.has_value() && binding.startType.has_value());
+    // definitions.py's canon_thread_new_indirect checks may_leave first.
     if (auto left = checkMayLeave(store, binding.instance); !left)
         return std::unexpected { std::move(left.error()) };
+    Require(binding.table.has_value() && binding.startType.has_value());
     // definitions.py's current_task(): the thread belongs to it, whether it runs on threads of its own
     // (liftCall()) or on its caller's stack (a guest destructor's, whose task then ends with the thread,
     // TaskTable::endWhenThreadless()). Off any (a start function), there is no task to add it to.

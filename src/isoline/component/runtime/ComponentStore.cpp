@@ -430,7 +430,22 @@ struct ComponentStore::Instantiation
             externs.push_back(found->second);
         }
         ++store._coreInstances;
+        // A start function is an implicitly sync call into its component instance (dont-block-start.wast;
+        // Wasmtime 51's start_raw enters it as a sync-lifted call, with a GuestThread of its own): it runs
+        // under a task and seatless thread of its own, as callGuestDestructor()'s call does, so its
+        // thread-reading built-ins read that thread, and its blocking ones trap BlockSync. Its task, lent no
+        // borrow, resolves once it returned.
+        auto const task = TaskInProgress::begin(
+            store._resources.tasks(), store._scheduler, store.instanceState(frame.instance));
+        // A new instance's thread table has room for it.
+        if (!task)
+            return fail(InstantiationFailureKind::Trap, task.error()); // uncovered(defence)
         auto instance = store._store->instantiateByPosition(module, externs);
+        if (instance)
+        {
+            auto resolved = store._resources.tasks().resolve(task->id());
+            Require(resolved.has_value());
+        }
         if (!instance)
         {
             // A start function's failure is a component trap (or the host's failure), as a call's is.
