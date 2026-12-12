@@ -295,14 +295,15 @@ TEST_CASE("CacheKey.unreadCpuFeaturesOutOfKey")
                         .features = features } }));
     };
     auto const plain = isoline::compiler::machine::CpuFeatures {}.with(CpuFeature::Sse41);
-    auto const wide = plain.with(CpuFeature::Avx)
-                          .with(CpuFeature::Avx2)
+    auto const wide = plain.with(CpuFeature::Avx2)
                           .with(CpuFeature::Avx512F)
                           .with(CpuFeature::Avx512Bw)
                           .with(CpuFeature::Avx512Vl)
                           .with(CpuFeature::AvxVnni);
     CHECK(keyFor(wide) == keyFor(plain));
     CHECK(keyFor(plain.with(CpuFeature::Bmi2)) != keyFor(plain));
+    // AVX selects the VEX rows of x86-64's vector code (P5b Task 22), so it keys the artifact.
+    CHECK(keyFor(plain.with(CpuFeature::Avx)) != keyFor(plain));
 }
 
 TEST_CASE("CacheKey.sourceBuildKindAndKeyIdChangeTheKey")
