@@ -453,7 +453,7 @@ namespace
         auto& instance = store.instanceState(function.side.instance);
         if (type.asyncness == binary::Asyncness::Async && task.needsExclusive())
         {
-            ISOLINE_INVARIANT(instance.exclusiveThread == nullptr);
+            Require(instance.exclusiveThread == nullptr);
             instance.exclusiveThread = &thread;
         }
         if (auto registered = instance.threads.add(thread); !registered)

@@ -257,9 +257,9 @@ struct DifferentialSelection
     LaneSelection lanes = LaneSelection::Active; ///< The lanes it runs.
     EngineSet engines = EngineSet::Explicit; ///< The target's engine set, which its modules' edges follow.
     /// The generator modes its modules come in, one picked per input by its seed; none for each lane's own.
-    std::span<GeneratorMode const> modes;
+    std::span<GeneratorMode const> modes {};
     /// Its participants in a lane, the reference first; none for the engine set's own (EngineSets).
-    std::function<std::vector<differential::Participant>(differential::Lane)> participants;
+    std::function<std::vector<differential::Participant>(differential::Lane)> participants {};
     /// The features its GeneratorMode::Compiled modules draw from: the live fuzzer's, or the set a committed
     /// input names (GeneratorLimits::compiledFeatures).
     FeatureSet compiledFeatures = CompiledGeneratorFeatures;

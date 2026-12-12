@@ -110,6 +110,7 @@ component/canonical/Values.cpp | ValueBuilder::slotFor | 1 | allocates (std::bad
 component/canonical/Values.cpp | toText | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/AsyncBuiltins.cpp | deliverTaskReturn | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Builtins.cpp | resourceDrop | 2 | a throwing interface
+component/runtime/Calls.cpp | enterAndLower | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Calls.cpp | lowerArguments | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Calls.cpp | directPlanOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Calls.cpp | GuestMemory::reallocate | 1 | a throwing interface
