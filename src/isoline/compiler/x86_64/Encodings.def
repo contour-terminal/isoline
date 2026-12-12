@@ -969,6 +969,10 @@ ISOLINE_ENCODING(ShufpsRRI,      RegisterModRmImmediate,     None,       W0,  (0
 ISOLINE_ENCODING(ShufpsRMI,      RegisterModRmImmediate,     None,       W0,  (0x0f, 0xc6),        Register,  Bits8,  (useDef(X), use(M128A), use(U8)),                "shufps {0}, {1}, {2}")
 ISOLINE_ENCODING(VshufpsRRRI,    RegisterVexModRmImmediate,  Vex0F,      W0,  (0xc6),              Register,  Bits8,  (def(X), use(X), use(X), use(U8)),               "vshufps {0}, {1}, {2}, {3}", Evex(W0, NoMemory, NoBroadcast, MergeOrZero))
 ISOLINE_ENCODING(VshufpsRRMI,    RegisterVexModRmImmediate,  Vex0F,      W0,  (0xc6),              Register,  Bits8,  (def(X), use(X), use(M128), use(U8)),            "vshufps {0}, {1}, {2}, {3}", Evex(W0, Full, Bits32, MergeOrZero))
+// GFNI's affine transformation of every byte by the 8x8 bit matrix of its quadword (P5b D29: the byte shifts),
+// VEX's under GFNI and AVX, its EVEX form under GFNI and AVX-512 VL.
+ISOLINE_ENCODING(Vgf2p8affineqbRRRI,  RegisterVexModRmImmediate,  Vex660F3A,  W1,  (0xce),       Register,  Bits8,  (def(X), use(X), use(X), use(U8)),               "vgf2p8affineqb {0}, {1}, {2}, {3}", Evex(W1, NoMemory, NoBroadcast, MergeOrZero))
+ISOLINE_ENCODING(Vgf2p8affineqbRRMI,  RegisterVexModRmImmediate,  Vex660F3A,  W1,  (0xce),       Register,  Bits8,  (def(X), use(X), use(M128), use(U8)),            "vgf2p8affineqb {0}, {1}, {2}, {3}", Evex(W1, Full, Bits64, MergeOrZero))
 ISOLINE_ENCODING(ShufpdRRI,      RegisterModRmImmediate,     Hex66,      W0,  (0x0f, 0xc6),        Register,  Bits8,  (useDef(X), use(X), use(U8)),                    "shufpd {0}, {1}, {2}")
 ISOLINE_ENCODING(ShufpdRMI,      RegisterModRmImmediate,     Hex66,      W0,  (0x0f, 0xc6),        Register,  Bits8,  (useDef(X), use(M128A), use(U8)),                "shufpd {0}, {1}, {2}")
 ISOLINE_ENCODING(VshufpdRRRI,    RegisterVexModRmImmediate,  Vex660F,    W0,  (0xc6),              Register,  Bits8,  (def(X), use(X), use(X), use(U8)),               "vshufpd {0}, {1}, {2}, {3}", Evex(W1, NoMemory, NoBroadcast, MergeOrZero))

@@ -60,6 +60,12 @@ std::optional<VectorSequenceRow> shuffleSequenceOf(ShuffleLanes const& lanes,
                                 step(pattern.form, { V3, Op1, V1 }),
                                 step(Mnemonic::PorRR, { Res, V2, V3 }) });
         }
+        case ShuffleShape::PermuteTwo: {
+            // The indices overwritten by the bytes they select: vpermi2b's destination starts as them.
+            auto const indices = permuteIndicesOf(lanes);
+            return sequenceOf(
+                name, { pool(V0, indices[0], indices[1]), step(pattern.form, { Res, V0, Op0, Op1 }) });
+        }
         case ShuffleShape::Words: break;
     }
     return std::nullopt;

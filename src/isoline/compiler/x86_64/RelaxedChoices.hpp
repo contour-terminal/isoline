@@ -14,8 +14,11 @@
 // 1), q15mulr pmulhrsw (choice 1, 0x8000² 0x8000) and the dot products pmaddubsw, signed by unsigned (choice
 // 1); without it, choice 0 through the VectorSwizzle stub, a saturating q15mulr and signed dot products
 // (choice 2). The signed truncations are cvttps2dq and cvttpd2dq on every tier (choice 1, NaN and out of
-// range 0x80000000); the unsigned ones saturate (choice 0); min and max are minps and maxps of the operands
-// exchanged (choice 1: the first operand for a NaN or zeros of both signs).
+// range 0x80000000); the unsigned ones saturate (choice 0) below AVX-512, whose vcvttps2udq and vcvttpd2udq
+// give 0xFFFFFFFF there (choice 1, P5b D23); min and max are minps and maxps of the operands exchanged
+// (choice 1: the first operand for a NaN or zeros of both signs). AVX-512 VNNI's dot product sums pmaddubsw's
+// saturated pair sums by vpdpwssd, choice 1 as SSSE3's (never vpdpbusd's unsaturated choice 3: D23's
+// amendment).
 
 #include <array>
 #include <cstddef>
@@ -60,13 +63,13 @@ inline constexpr auto X64RelaxedChoiceTable = [] {
         { I8x16RelaxedSwizzleProduction, 0 },
         { I32x4RelaxedTruncF32x4SProductionAvx, 1 },
         { I32x4RelaxedTruncF32x4SProduction, 1 },
-        { I32x4RelaxedTruncF32x4UProductionAvx512, 0 },
+        { I32x4RelaxedTruncF32x4UProductionAvx512, 1 },
         { I32x4RelaxedTruncF32x4UProductionAvx, 0 },
         { I32x4RelaxedTruncF32x4UProductionSse41, 0 },
         { I32x4RelaxedTruncF32x4UProduction, 0 },
         { I32x4RelaxedTruncF64x2SZeroProductionAvx, 1 },
         { I32x4RelaxedTruncF64x2SZeroProduction, 1 },
-        { I32x4RelaxedTruncF64x2UZeroProductionAvx512, 0 },
+        { I32x4RelaxedTruncF64x2UZeroProductionAvx512, 1 },
         { I32x4RelaxedTruncF64x2UZeroProductionAvx, 0 },
         { I32x4RelaxedTruncF64x2UZeroProductionSse41, 0 },
         { I32x4RelaxedTruncF64x2UZeroProduction, 0 },
@@ -92,6 +95,7 @@ inline constexpr auto X64RelaxedChoiceTable = [] {
         { I16x8RelaxedDotI8x16I7x16SProductionAvx, 1 },
         { I16x8RelaxedDotI8x16I7x16SProductionSsse3, 1 },
         { I16x8RelaxedDotI8x16I7x16SProduction, 2 },
+        { I32x4RelaxedDotI8x16I7x16AddSProductionAvx512Vnni, 1 },
         { I32x4RelaxedDotI8x16I7x16AddSProductionAvx, 1 },
         { I32x4RelaxedDotI8x16I7x16AddSProductionSsse3, 1 },
         { I32x4RelaxedDotI8x16I7x16AddSProduction, 2 },

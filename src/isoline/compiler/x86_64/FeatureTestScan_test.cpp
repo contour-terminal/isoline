@@ -23,7 +23,8 @@
 namespace
 {
 
-/// A directory of sources the scan reads, relative to the source tree, every file beneath it but the tests.
+/// A directory of sources the scan reads, relative to the source tree, every file beneath it but the tests
+/// (isTestSource()).
 struct ScannedRoot
 {
     std::string_view path; ///< The directory.
@@ -75,6 +76,14 @@ constexpr auto PermittedFeatureTests = std::to_array<PermittedFeatureTest>({
       .reason = "VectorEncodingTable: the requirement set of each XMM encoding, the last one met chosen" },
     { .path = "src/isoline/compiler/x86_64/SimdTierTable.hpp",
       .reason = "SimdTierTable: the tiers tests mask the probe to, never consulted by selection" },
+    { .path = "src/isoline/compiler/x86_64/ShufflePatterns.hpp",
+      .reason =
+          "selectShuffle(): ShufflePatternTable's Requires column, the selector's rule for i8x16.shuffle's "
+          "rows (D12)" },
+    { .path = "src/isoline/compiler/x86_64/RelaxedChoices.hpp",
+      .reason =
+          "productionRowOf(): the selector's rule restated, so that X64RelaxedChoiceTable's static check "
+          "names the production row each tier selects (D14)" },
 });
 
 /// Where a file tests a feature: its line, and the spelling found there.
@@ -123,6 +132,18 @@ struct FeatureTest
     return found;
 }
 
+/// Whether @p path is a test's: a `_test` source, or one of a `testing` directory (the harnesses only tests
+/// include, which ask the host's probe what it runs, not the target what to select).
+[[nodiscard]] bool isTestSource(std::filesystem::path const& path)
+{
+    if (path.stem().string().ends_with("_test"))
+        return true;
+    for (auto const& part: path)
+        if (part == "testing")
+            return true;
+    return false;
+}
+
 /// Every non-test C++ source beneath the scanned roots, relative to the source tree.
 [[nodiscard]] std::vector<std::string> scannedSources()
 {
@@ -133,7 +154,7 @@ struct FeatureTest
         {
             auto const& path = entry.path();
             auto const extension = path.extension();
-            if (!entry.is_regular_file() || path.stem().string().ends_with("_test")
+            if (!entry.is_regular_file() || isTestSource(path.lexically_relative(tree))
                 || (extension != ".cpp" && extension != ".hpp" && extension != ".def"))
                 continue;
             sources.push_back(path.lexically_relative(tree).generic_string());

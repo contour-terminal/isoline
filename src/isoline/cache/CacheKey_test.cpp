@@ -284,10 +284,10 @@ TEST_CASE("CacheKey.lseInKey")
 
 TEST_CASE("CacheKey.unreadCpuFeaturesOutOfKey")
 {
-    // A CPU feature no lowering reads -- AVX-512 BW, VBMI and VNNI, AVX-VNNI, and GFNI until its byte-shift
-    // rows (D29) -- changes no code, so identityOf() leaves it out and the key with it (isoline#108): hosts that
-    // differ only in them share an entry. A feature a lowering reads (BMI2; AVX-512 F, VL, DQ and BITALG since
-    // P5b Task 23b's rows; AVX2 since Task 23's vpbroadcast loads) is other code, and another key.
+    // A CPU feature no lowering reads -- AVX-VNNI, whose VEX forms no row takes -- changes no code, so
+    // identityOf() leaves it out and the key with it (isoline#108): hosts that differ only in it share an
+    // entry. A feature a lowering reads (BMI2; AVX2 since P5b Task 23's vector loads; AVX-512 F, VL, DQ, BW,
+    // VBMI, BITALG and VNNI, and GFNI, since P5b Task 23b's rows) is other code, and another key.
     using isoline::compiler::machine::CpuFeature;
     auto const keyFor = [](isoline::compiler::machine::CpuFeatures features) {
         return keyOf(isoline::api::identityOf(isoline::api::IdentityInputs {
@@ -297,18 +297,18 @@ TEST_CASE("CacheKey.unreadCpuFeaturesOutOfKey")
                         .features = features } }));
     };
     auto const plain = isoline::compiler::machine::CpuFeatures {}.with(CpuFeature::Sse41);
-    auto const wide = plain.with(CpuFeature::Avx512Bw)
-                          .with(CpuFeature::Avx512Vbmi)
-                          .with(CpuFeature::Avx512Vnni)
-                          .with(CpuFeature::AvxVnni)
-                          .with(CpuFeature::Gfni);
+    auto const wide = plain.with(CpuFeature::AvxVnni);
     CHECK(keyFor(wide) == keyFor(plain));
     CHECK(keyFor(plain.with(CpuFeature::Bmi2)) != keyFor(plain));
+    CHECK(keyFor(plain.with(CpuFeature::Avx2)) != keyFor(plain));
     for (auto const feature: { CpuFeature::Avx512F,
                                CpuFeature::Avx512Vl,
                                CpuFeature::Avx512Dq,
                                CpuFeature::Avx512Bitalg,
-                               CpuFeature::Avx2 })
+                               CpuFeature::Avx512Bw,
+                               CpuFeature::Avx512Vbmi,
+                               CpuFeature::Avx512Vnni,
+                               CpuFeature::Gfni })
     {
         CAPTURE(std::to_underlying(feature));
         CHECK(keyFor(wide.with(feature)) != keyFor(plain));
