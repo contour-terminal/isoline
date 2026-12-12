@@ -19,6 +19,7 @@ compiler::CompileConfig compileConfigOf(EngineIdentity const& identity)
         identity.guardLayout.value_or(runtime::MemoryLayout {}),
         identity.observerPolls,
         identity.features,
+        identity.speculationBarrier,
     };
     // Exact arity (P8 D2): a field added to CompileConfig fails to compile here until the identity carries it
     // and the constructor call above sets it from there.
@@ -29,7 +30,8 @@ compiler::CompileConfig compileConfigOf(EngineIdentity const& identity)
                                   boundsMode,
                                   layout,
                                   observerPolls,
-                                  features] = config;
+                                  features,
+                                  speculationBarrier] = config;
     return config;
 }
 

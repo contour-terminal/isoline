@@ -8,6 +8,7 @@
 #include <core/Utils.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -57,6 +58,7 @@ using isoline::compiler::InstanceContextField;
 using isoline::compiler::layoutOf;
 using isoline::compiler::MemoryViewField;
 using isoline::compiler::SpectreGuard;
+using isoline::compiler::SpeculationBarrier;
 using isoline::compiler::intermediate::Type;
 using isoline::compiler::intermediate::testing::EdgeOutcome;
 using isoline::compiler::machine::BlockId;
@@ -250,10 +252,12 @@ class GuestAccessTrace
     /// A trace of @p instructions that knows every memory's base first: the blocks are listed by number, not
     /// in dominance order, so the base may be loaded in a block listed after its uses. The x27 chain is three
     /// loads deep, so three passes find it. @p inBoundsOffsets are the IR's inBoundsAddress operations, by
-    /// offset: the only base-plus-constant pointers the trace excuses from the clamp, each once.
+    /// offset: the only base-plus-constant pointers the trace excuses from the clamp, each once. A clamp is a
+    /// csel of the zero register, followed by csdb where @p barrier is SpeculationBarrier::AfterClamp.
     GuestAccessTrace(std::vector<SelectedInstruction> const& instructions,
-                     std::multiset<uint64_t> inBoundsOffsets):
-        _inBoundsOffsets { std::move(inBoundsOffsets) }
+                     std::multiset<uint64_t> inBoundsOffsets,
+                     SpeculationBarrier barrier):
+        _inBoundsOffsets { std::move(inBoundsOffsets) }, _barrier { barrier }
     {
         for ([[maybe_unused]] auto const pass: std::views::iota(0, 3))
             for (auto const& instruction: instructions)
@@ -280,8 +284,9 @@ class GuestAccessTrace
             _inBounds.insert(uses.defined.begin(), uses.defined.end());
         else if (uses.base || uses.derived)
             _derived.insert(uses.defined.begin(), uses.defined.end());
-        if (instruction.name == "CselX" && at + 1 < instructions.size()
-            && instructions[at + 1].name == "Csdb")
+        if (instruction.name == "CselX" && isZero(registerAt(instruction, 2))
+            && (_barrier == SpeculationBarrier::None
+                || (at + 1 < instructions.size() && instructions[at + 1].name == "Csdb")))
         {
             _guarded.erase(registerAt(instruction, 1).number);
             _clamped.insert(registerAt(instruction, 0).number);
@@ -441,6 +446,7 @@ class GuestAccessTrace
     std::set<uint32_t> _clamped;
     std::set<uint32_t> _guarded;
     std::multiset<uint64_t> _inBoundsOffsets;
+    SpeculationBarrier _barrier;
     int _accesses = 0;
 };
 
@@ -448,14 +454,21 @@ class GuestAccessTrace
 
 TEST_CASE("Arm64Memory.checkShapeUnderSpectre")
 {
-    // add (uxtw) into the end, cmp, b.hi, add of the base, csel ls, csdb, ldur [pointer, #−size].
-    auto const selection =
-        selectionOf(moduleOf("i32", "i32", "(drop (i32.load offset=16 (local.get 0)))"), SelectionOptions {});
+    // add (uxtw) into the end, cmp, b.hi, add of the base, csel ls, ldur [pointer, #−size]; csdb after the
+    // csel under SpeculationBarrier::AfterClamp alone.
+    auto const barrier = GENERATE(SpeculationBarrier::None, SpeculationBarrier::AfterClamp);
+    INFO("barrier " << int { std::to_underlying(barrier) });
+    auto const selection = selectionOf(moduleOf("i32", "i32", "(drop (i32.load offset=16 (local.get 0)))"),
+                                       SelectionOptions { .speculationBarrier = barrier });
     auto const& instructions = selection.instructions;
     auto const names = namesOf(*selection.selected->function);
     INFO(joined(names));
-    auto const sequence = std::vector<std::string_view> { "MoveConstant", "AddExtendedX", "SubsX", "TrapIf",
-                                                          "AddX",         "CselX",        "Csdb",  "LdurW" };
+    auto sequence = std::vector<std::string_view> { "MoveConstant", "AddExtendedX", "SubsX", "TrapIf",
+                                                    "AddX",         "CselX",        "LdurW" };
+    if (barrier == SpeculationBarrier::AfterClamp)
+        sequence.insert(sequence.end() - 1, "Csdb");
+    CHECK(std::ranges::count(names, std::string_view { "Csdb" })
+          == (barrier == SpeculationBarrier::AfterClamp ? 1 : 0));
     auto const found = std::ranges::search(names, sequence);
     REQUIRE_FALSE(found.empty());
     auto const at = static_cast<std::size_t>(std::ranges::distance(names.begin(), found.begin()));
@@ -465,7 +478,7 @@ TEST_CASE("Arm64Memory.checkShapeUnderSpectre")
     auto const& trap = instructions[at + 3];
     auto const& pointer = instructions[at + 4];
     auto const& clamp = instructions[at + 5];
-    auto const& load = instructions[at + 7];
+    auto const& load = instructions[at + sequence.size() - 1];
     // The end constant is offset + size, the index read as uxtw.
     CHECK(immediateAt(reach, 1) == 16 + 4);
     CHECK(registerAt(end, 1) == registerAt(reach, 0));
@@ -490,7 +503,7 @@ TEST_CASE("Arm64Memory.checkShapeUnderSpectre")
 
 TEST_CASE("Arm64Memory.clampCoversTheStaticOffset")
 {
-    // Review Focus 3: every guest-memory access goes through a register a csel and csdb clamped, adding no
+    // Review Focus 3: every guest-memory access goes through a register a csel clamped, adding no
     // positive displacement and no register to it; the one other use of a clamped register is guardAddress's
     // add, which is clamped again. A guest-memory access is one whose address derives from a memory's base:
     // the Base field of a memory's view, which is x27's Memory0 or an entry of x27's Memories. The one
@@ -498,17 +511,21 @@ TEST_CASE("Arm64Memory.clampCoversTheStaticOffset")
     // which an access may use as it is, reaching back from it: the exception is keyed on the IR's
     // inBoundsAddress operations, each excusing one add of its own constant, so that an unclamped base plus a
     // constant of any other origin is still caught.
+    // Under SpeculationBarrier::AfterClamp a clamp is the csel and its csdb.
     auto inBoundsOperations = std::size_t { 0 };
+    auto const barrier = GENERATE(SpeculationBarrier::None, SpeculationBarrier::AfterClamp);
+    INFO("barrier " << int { std::to_underlying(barrier) });
     for (auto const& [wat, plain]: memoryModules(SpectreGuard::Enabled))
     {
         INFO(wat);
         // The frame's operations kept, so that memory 0's base is loaded where the function reads it.
         auto options = plain;
         options.frame = arm64::testing::FrameRewrite::None;
+        options.speculationBarrier = barrier;
         auto const selection = selectionOf(wat, options);
         auto offsets = inBoundsOffsetsOf(*selection.selected->translated->function);
         inBoundsOperations += offsets.size();
-        auto trace = GuestAccessTrace { selection.instructions, std::move(offsets) };
+        auto trace = GuestAccessTrace { selection.instructions, std::move(offsets), barrier };
         for (auto const index: std::views::iota(std::size_t { 0 }, selection.instructions.size()))
         {
             INFO(index << ' ' << selection.instructions[index].name);
@@ -696,7 +713,7 @@ TEST_CASE("Arm64Memory.widenedChecksReachPastTheUnscaledRange")
 
 TEST_CASE("Arm64Memory.tableElementsByField")
 {
-    // table.get and table.set: the element pointer clamped (csel lo, csdb), then its fields one by one at
+    // table.get and table.set: the element pointer clamped (csel lo), then its fields one by one at
     // their RefLayout offsets; never a 16-byte copy.
     using isoline::compiler::RefField;
     auto const offsetOf = [](RefField field) {
@@ -708,11 +725,11 @@ TEST_CASE("Arm64Memory.tableElementsByField")
     auto const names = namesOf(*selection.selected->function);
     INFO(joined(names));
     auto clamps = std::vector<RegisterName> {};
-    for (auto const [position, instruction]: core::views::enumerate(instructions))
+    for (auto const& instruction: instructions)
         if (instruction.name == "CselX")
         {
             CHECK(immediateAt(instruction, 3) == std::to_underlying(ConditionCode::CarryClear));
-            CHECK(instructions[static_cast<std::size_t>(position) + 1].name == "Csdb");
+            CHECK(isZero(registerAt(instruction, 2)));
             clamps.push_back(registerAt(instruction, 0));
         }
     REQUIRE(clamps.size() == 2);
@@ -762,9 +779,57 @@ TEST_CASE("Arm64Memory.callIndirectChecksInTheReferenceOrder")
     CHECK(traps == expected);
     auto const names = namesOf(*selection.selected->function);
     INFO(joined(names));
-    CHECK(std::ranges::count(names, std::string_view { "Csdb" }) == 4);
+    CHECK(std::ranges::count(names, std::string_view { "CselX" }) == 4);
+    CHECK_FALSE(std::ranges::contains(names, std::string_view { "Csdb" }));
     CHECK(positionOf(selection.instructions, "CallDispatched")
           > positionOf(selection.instructions, "TrapIf"));
+}
+
+TEST_CASE("Arm64Memory.speculationBarrierOnlyWhereAskedFor")
+{
+    // Ruling 2026-12-12 (arm64's clamp without csdb): every Spectre clamp is a csel of the zero register; by
+    // default no csdb follows it, and under SpeculationBarrier::AfterClamp a csdb follows each one. Over the
+    // three kinds of clamp: a checked memory access, a table element and a dispatch row (call_indirect's
+    // checkDispatch and the function address beside it). br_table's is
+    // Arm64Lowering.switchTableClampsTheIndex.
+    struct Site
+    {
+        std::string_view name; ///< What is clamped.
+        std::string_view wat;  ///< A module that clamps it.
+        std::size_t clamps;    ///< Its clamps.
+    };
+    for (auto const& [name, wat, clamps]: std::to_array<Site>({
+             { "memory",
+               "(module (memory 1) (func (param i32) (drop (i32.load offset=16 (local.get 0)))))",
+               1 },
+             { "table", "(module (table 4 funcref) (func (param i32) (drop (table.get (local.get 0)))))", 1 },
+             { "dispatch",
+               "(module (type $t (func)) (table 2 funcref)"
+               " (func (param i32) (call_indirect (type $t) (local.get 0))))",
+               4 },
+         }))
+        for (auto const barrier: { SpeculationBarrier::None, SpeculationBarrier::AfterClamp })
+        {
+            INFO(name << " barrier " << int { std::to_underlying(barrier) });
+            auto const selection = selectionOf(wat, SelectionOptions { .speculationBarrier = barrier });
+            auto const& instructions = selection.instructions;
+            INFO(joined(namesOf(*selection.selected->function)));
+            auto selects = std::size_t { 0 };
+            auto barriers = std::size_t { 0 };
+            for (auto const [position, instruction]: core::views::enumerate(instructions))
+            {
+                if (instruction.name == "Csdb")
+                    ++barriers;
+                if (instruction.name != "CselX" || !isZero(registerAt(instruction, 2)))
+                    continue;
+                ++selects;
+                auto const next = static_cast<std::size_t>(position) + 1;
+                CHECK((next < instructions.size() && instructions[next].name == "Csdb")
+                      == (barrier == SpeculationBarrier::AfterClamp));
+            }
+            CHECK(selects == clamps);
+            CHECK(barriers == (barrier == SpeculationBarrier::AfterClamp ? clamps : 0));
+        }
 }
 
 TEST_CASE("Arm64Memory.aBoundedIndexEndsWithOneWAdd")
@@ -832,13 +897,16 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
     // as a mispredicted branch would run: the trap where the contract traps, and under SpectreGuard::Enabled
     // the pointer its csel leaves, 0 there, so that the access reaches −size and nothing the guest chose.
     constexpr auto Base = uint64_t { 0x10'0000 };
+    auto const barrier = GENERATE(SpeculationBarrier::None, SpeculationBarrier::AfterClamp);
+    INFO("barrier " << int { std::to_underlying(barrier) });
     SECTION("checkMemory")
     {
         for (auto const& edge: isoline::compiler::intermediate::testing::MemoryGuardEdges)
             for (auto const spectre: SpectreModes)
             {
                 INFO("index " << edge.index << " offset " << edge.offset << " size " << edge.size << " bound "
-                              << edge.bound << " spectre " << static_cast<int>(spectre));
+                              << edge.bound << " spectre " << static_cast<int>(spectre) << " barrier "
+                              << static_cast<int>(barrier));
                 auto scratch = Scratch {};
                 auto const index = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
                 auto const base = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
@@ -848,7 +916,8 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                                                         .bound = bound,
                                                         .offset = edge.offset,
                                                         .size = edge.size,
-                                                        .spectre = spectre };
+                                                        .spectre = spectre,
+                                                        .barrier = barrier };
                 auto const pointer = edge.indexType == Type::I32
                                          ? arm64::checkMemory32(scratch.writer, check)
                                          : arm64::checkMemory64(scratch.writer, check);
@@ -859,7 +928,11 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                                                    { std::to_underlying(base), Base },
                                                    { std::to_underlying(bound), edge.bound } });
                 CHECK(evaluation.misunderstood == 0);
-                CHECK(evaluation.barriers == (spectre == SpectreGuard::Enabled ? 1U : 0U));
+                // The csdb follows the clamp where both are asked for, and nowhere else.
+                CHECK(evaluation.barriers
+                      == (spectre == SpectreGuard::Enabled && barrier == SpeculationBarrier::AfterClamp
+                              ? 1U
+                              : 0U));
                 if (edge.outcome == EdgeOutcome::Traps)
                 {
                     CHECK(evaluation.trap == TrapCode::OutOfBoundsMemoryAccess);
@@ -881,11 +954,12 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
             {
                 auto scratch = Scratch {};
                 auto const input = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
-                auto const moved = arm64::guardAddress(scratch.writer, input, offset, SpectreGuard::Enabled);
+                auto const moved =
+                    arm64::guardAddress(scratch.writer, input, offset, SpectreGuard::Enabled, barrier);
                 auto const evaluation =
                     evaluate(scratch.function, scratch.block, { { std::to_underlying(input), address } });
                 CHECK(evaluation.misunderstood == 0);
-                CHECK(evaluation.barriers == 1);
+                CHECK(evaluation.barriers == (barrier == SpeculationBarrier::AfterClamp ? 1U : 0U));
                 CHECK(evaluation.valueOf(moved) == (address == 0 ? 0 : address + offset));
             }
     }
@@ -910,7 +984,8 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                                                                                .data = data,
                                                                                .size = size,
                                                                                .code = code,
-                                                                               .spectre = spectre });
+                                                                               .spectre = spectre,
+                                                                               .barrier = barrier });
                     auto const evaluation = evaluate(scratch.function,
                                                      scratch.block,
                                                      { { std::to_underlying(index), edge.index },
@@ -961,9 +1036,11 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                                                                 .indexType = Type::I32,
                                                                 .view = view,
                                                                 .code = TrapCode::UndefinedElement,
-                                                                .spectre = spectre });
+                                                                .spectre = spectre,
+                                                                .barrier = barrier });
                 // The function address call_indirect passes beside the row, clamped with it.
-                auto const address = arm64::dispatchAddressOf(scratch.writer, pointer, reference, spectre);
+                auto const address =
+                    arm64::dispatchAddressOf(scratch.writer, pointer, reference, spectre, barrier);
                 auto const rowsAt =
                     View + isoline::compiler::layoutOf(isoline::compiler::DispatchViewField::Rows).offset;
                 auto const chunksAt =
@@ -1122,7 +1199,7 @@ TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectreOnArm64")
 TEST_CASE("Arm64Simd.clampCoversTheElementAddress")
 {
     // #71's Review focus 10 (P5b Task 26): every vector access is checked over its whole width, and reaches
-    // memory only through the pointer a csel and csdb clamped: the check's end is offset + the access's
+    // memory only through the pointer a csel clamped: the check's end is offset + the access's
     // bytes, and the access's address is the clamped pointer, or the clamped pointer less that width for the
     // forms that take a base alone (ld1r, ld1 and st1 of a lane).
     struct Case
@@ -1145,19 +1222,23 @@ TEST_CASE("Arm64Simd.clampCoversTheElementAddress")
         auto const& instructions = selection.instructions;
         auto const names = namesOf(*selection.selected->function);
         INFO(joined(names));
-        auto const sequence =
-            std::vector<std::string_view> { "MoveConstant", "AddExtendedX", "SubsX", "TrapIf",
-                                            "AddX",         "CselX",        "Csdb" };
+        auto const sequence = std::vector<std::string_view> { "MoveConstant", "AddExtendedX", "SubsX",
+                                                              "TrapIf",       "AddX",         "CselX" };
         auto const found = std::ranges::search(names, sequence);
         REQUIRE_FALSE(found.empty());
         auto const at = static_cast<std::size_t>(std::ranges::distance(names.begin(), found.begin()));
         CHECK(immediateAt(instructions[at], 1) == 32 + bytes);
-        auto const clamped = registerAt(instructions[at + 5], 0);
-        // The access: the first instruction after the csdb with a memory operand, through the clamped pointer
+        // The clamp: the pointer (base + end) where the trap is not taken, 0 elsewhere.
+        auto const& clamp = instructions[at + 5];
+        CHECK(registerAt(clamp, 1) == registerAt(instructions[at + 4], 0));
+        CHECK(isZero(registerAt(clamp, 2)));
+        CHECK(immediateAt(clamp, 3) == std::to_underlying(*arm64::inverse(ConditionCode::Higher)));
+        auto const clamped = registerAt(clamp, 0);
+        // The access: the first instruction after the csel with a memory operand, through the clamped pointer
         // or a sub of the width from it.
         auto base = clamped;
         auto reached = false;
-        for (auto const& instruction: std::span { instructions }.subspan(at + 7))
+        for (auto const& instruction: std::span { instructions }.subspan(at + sequence.size()))
         {
             if (instruction.name == "SubImmediateX" && registerAt(instruction, 1) == clamped)
             {

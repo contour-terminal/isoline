@@ -2190,14 +2190,16 @@ namespace
             Require(_function.typeOf(operands[0]) == Type::I32);
             if (operation == Operation::CheckMemoryIndex)
             {
-                indexedResult(index,
-                              checkMemoryIndex32(_writer,
-                                                 MemoryCheck { .index = registerOf(operands[0]),
-                                                               .base = registerOf(operands[1]),
-                                                               .bound = registerOf(operands[2]),
-                                                               .offset = immediates[1],
-                                                               .size = immediates[2],
-                                                               .spectre = _context.config.spectre }));
+                indexedResult(
+                    index,
+                    checkMemoryIndex32(_writer,
+                                       MemoryCheck { .index = registerOf(operands[0]),
+                                                     .base = registerOf(operands[1]),
+                                                     .bound = registerOf(operands[2]),
+                                                     .offset = immediates[1],
+                                                     .size = immediates[2],
+                                                     .spectre = _context.config.spectre,
+                                                     .barrier = _context.config.speculationBarrier }));
                 return;
             }
             if (operation == Operation::ClampAddress)
@@ -3185,7 +3187,8 @@ namespace
                 auto const address = dispatchAddressOf(_writer,
                                                        registerOf(operands[0]),
                                                        registerOf(operandsOf(*check)[0]),
-                                                       _context.config.spectre);
+                                                       _context.config.spectre,
+                                                       _context.config.speculationBarrier);
                 emitTailThroughRow(registerOf(operands[0]), address, callArguments(index, 1));
             }
                 return;
@@ -3232,6 +3235,7 @@ namespace
                     .offset = immediates[1],
                     .size = immediates[2],
                     .spectre = spectreOf(_function.instruction(index).operation),
+                    .barrier = _context.config.speculationBarrier,
                     .address = _coverage[index] == Coverage::AddressFolded ? AddressUse::FoldedIntoUser
                                                                            : AddressUse::Formed,
                     .indexMaximum = intermediate::knownBitsOf(_function, _definition, operands[0]).maximum
@@ -3251,7 +3255,8 @@ namespace
                        guardAddress(_writer,
                                     registerOf(operands[0]),
                                     immediatesOf(index)[0],
-                                    spectreOf(rootGuardOfPointer(operands[0]))));
+                                    spectreOf(rootGuardOfPointer(operands[0])),
+                                    _context.config.speculationBarrier));
                 return;
             case EmitterKind::InBoundsAddress:
                 define(index, inBoundsAddress(_writer, registerOf(operands[0]), immediatesOf(index)[1]));
@@ -3324,7 +3329,8 @@ namespace
                                                .data = fieldOf(TableViewField::Data),
                                                .size = fieldOf(TableViewField::Size),
                                                .code = static_cast<runtime::TrapCode>(immediates[1]),
-                                               .spectre = _context.config.spectre }));
+                                               .spectre = _context.config.spectre,
+                                               .barrier = _context.config.speculationBarrier }));
             }
                 return;
             case EmitterKind::LoadTableElement:
@@ -3356,16 +3362,19 @@ namespace
                                            .indexType = _function.typeOf(operands[1]),
                                            .view = dispatchView(),
                                            .code = static_cast<runtime::TrapCode>(immediatesOf(index)[0]),
-                                           .spectre = _context.config.spectre }));
+                                           .spectre = _context.config.spectre,
+                                           .barrier = _context.config.speculationBarrier }));
                 return;
             case EmitterKind::CheckFunctionReference:
-                define(index,
-                       checkFunctionReference(_writer,
-                                              FunctionReferenceCheck { .reference = registerOf(operands[0]),
-                                                                       .view = dispatchView(),
-                                                                       .code = static_cast<runtime::TrapCode>(
-                                                                           immediatesOf(index)[0]),
-                                                                       .spectre = _context.config.spectre }));
+                define(
+                    index,
+                    checkFunctionReference(_writer,
+                                           FunctionReferenceCheck {
+                                               .reference = registerOf(operands[0]),
+                                               .view = dispatchView(),
+                                               .code = static_cast<runtime::TrapCode>(immediatesOf(index)[0]),
+                                               .spectre = _context.config.spectre,
+                                               .barrier = _context.config.speculationBarrier }));
                 return;
             case EmitterKind::LoadDispatchType:
                 define(index,
@@ -3435,7 +3444,8 @@ namespace
                 auto const address = dispatchAddressOf(_writer,
                                                        registerOf(operands[0]),
                                                        registerOf(operandsOf(*check)[0]),
-                                                       _context.config.spectre);
+                                                       _context.config.spectre,
+                                                       _context.config.speculationBarrier);
                 auto const arguments = callArguments(index, 1);
                 auto const results = resultTypesOf(index);
                 defineAll(index, callThroughRow(registerOf(operands[0]), address, arguments, results));
@@ -3488,7 +3498,11 @@ namespace
                 switchOperands.reserve(labels.size() + 3);
                 switchOperands.push_back(use(operands[0]));
                 switchOperands.push_back(immediate(static_cast<int64_t>(labels.size() - 1)));
-                switchOperands.push_back(immediate(std::to_underlying(_context.config.spectre)));
+                // The barrier after the index's clamp, which is a select whatever the guard: none without the
+                // guard.
+                switchOperands.push_back(immediate(std::to_underlying(
+                    _context.config.spectre == SpectreGuard::Disabled ? SpeculationBarrier::None
+                                                                      : _context.config.speculationBarrier)));
                 for (auto const label: labels)
                     switchOperands.push_back(labelOf(label));
                 _writer.emit(Pseudo::Switch, switchOperands);

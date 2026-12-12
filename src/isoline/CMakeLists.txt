@@ -229,6 +229,7 @@ target_sources(isoline_identity
             compiler/CompileLimits.hpp
             compiler/CompilerFeatureTable.hpp
             compiler/ObserverPolls.hpp
+            compiler/SpeculationBarrier.hpp
             compiler/SpectreGuard.hpp
             compiler/machine/TargetDescription.hpp
             compiler/x86_64/SimdTierTable.hpp

@@ -64,6 +64,8 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/SpectreGuard.hpp>
+#include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/arm64/AtomicInstructions.hpp>
 #include <isoline/compiler/arm64/DivisionOverflow.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
@@ -822,7 +824,9 @@ struct MemoryCheck
     uint64_t offset = 0;                          ///< The access's static offset.
     uint64_t size = 0;                            ///< The access's width in bytes: the pointer's bias.
     SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the pointer is clamped.
-    AddressUse address = AddressUse::Formed;      ///< Whether the pointer is formed.
+    /// Whether its clamp is followed by csdb.
+    SpeculationBarrier barrier = SpeculationBarrier::None;
+    AddressUse address = AddressUse::Formed; ///< Whether the pointer is formed.
     /// An upper bound on a 32-bit memory's index (intermediate::knownBitsOf()): where index + offset + size
     /// stays below 2^32, checkMemory32() forms the end with one W add.
     uint64_t indexMaximum = std::numeric_limits<uint32_t>::max();
@@ -848,7 +852,8 @@ struct MemoryCheck
 [[nodiscard]] machine::VirtualRegister guardAddress(Writer const& writer,
                                                     machine::VirtualRegister pointer,
                                                     uint64_t offset,
-                                                    SpectreGuard spectre);
+                                                    SpectreGuard spectre,
+                                                    SpeculationBarrier barrier);
 
 // Guard pages (BoundsMode::GuardPages, P7) bound a 32-bit memory by its reservation and guard rather than by
 // a compare of the end: an access past the end faults in the guard, and the encoder records a fault site at
@@ -1098,7 +1103,8 @@ struct TableCheck
     machine::VirtualRegister size {};                       ///< TableView::size.
     runtime::TrapCode code =
         runtime::TrapCode::Unreachable; ///< The trap: UndefinedElement names the index as its subject.
-    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the pointer is clamped.
+    SpectreGuard spectre = SpectreGuard::Enabled;          ///< Whether the pointer is clamped.
+    SpeculationBarrier barrier = SpeculationBarrier::None; ///< Whether its clamp is followed by csdb.
 };
 
 /// checkTable: an I32 index zero-extended by a W move, `cmp index, size; b.hs trap`, the element's address
@@ -1115,6 +1121,7 @@ struct DispatchCheck
     machine::VirtualRegister view {};                        ///< The store's DispatchView.
     runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap.
     SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the address and the pointer are clamped.
+    SpeculationBarrier barrier = SpeculationBarrier::None; ///< Whether each clamp is followed by csdb.
 };
 
 /// checkDispatch: the reference's address (word >> 32) against the view's rows (`b.hs trap`, naming the
@@ -1129,6 +1136,7 @@ struct FunctionReferenceCheck
     machine::VirtualRegister view {};                        ///< The store's DispatchView.
     runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap of a null reference.
     SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the address and the pointer are clamped.
+    SpeculationBarrier barrier = SpeculationBarrier::None; ///< Whether each clamp is followed by csdb.
 };
 
 /// checkFunctionReference: a null reference's kind byte traps (`tst …, #0xff; b.eq trap`), then its row's
@@ -1142,10 +1150,12 @@ struct FunctionReferenceCheck
 /// reference's address (word >> 32). Under SpectreGuard::Enabled it is clamped to 0 where the row is (cmp,
 /// csel, csdb): misspeculated past checkDispatch's trap, the row was clamped to 0, so the address is too.
 /// @param spectre Whether the address is clamped.
+/// @param barrier Whether its clamp is followed by csdb.
 [[nodiscard]] machine::VirtualRegister dispatchAddressOf(Writer const& writer,
                                                          machine::VirtualRegister row,
                                                          machine::VirtualRegister reference,
-                                                         SpectreGuard spectre);
+                                                         SpectreGuard spectre,
+                                                         SpeculationBarrier barrier);
 
 /// The dispatch row of function address @p address in @p view: chunk address >> log2(DispatchChunkRows) of
 /// the view's chunks, row address % DispatchChunkRows in it. What checkDispatch and an import's call reach.

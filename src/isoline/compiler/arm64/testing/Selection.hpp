@@ -90,7 +90,9 @@ struct SelectionOptions
     std::function<void(intermediate::Function&)> rewrite {}; ///< Applied last: IR no translation emits.
     /// The rows selected by: SelectionTable, or one of its shape the test owns (and keeps alive).
     std::span<SelectionRow const> table = SelectionTable;
-    SpectreGuard spectre = SpectreGuard::Enabled;   ///< Whether checked addresses are clamped.
+    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether checked addresses are clamped.
+    /// Whether each clamp is followed by csdb.
+    SpeculationBarrier speculationBarrier = SpeculationBarrier::None;
     Optimization optimization = Optimization::None; ///< Whether the passes run first.
 };
 
@@ -163,7 +165,10 @@ inline std::expected<std::unique_ptr<Selected>, CompileError> trySelect(std::vec
                         options.spectre,
                         {},
                         options.translation.guardLayout ? BoundsMode::GuardPages : BoundsMode::Explicit,
-                        options.translation.guardLayout.value_or(runtime::MemoryLayout {}) };
+                        options.translation.guardLayout.value_or(runtime::MemoryLayout {}),
+                        ObserverPolls::Omitted,
+                        compiledFeatures(),
+                        options.speculationBarrier };
     auto cancellation = CompileCancellation {};
     auto const interruption = CancellationInterruption { cancellation };
     auto const& module = *selected->translated->module;
