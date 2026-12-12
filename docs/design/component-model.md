@@ -340,5 +340,13 @@ The asynchronous half of the component model is decoded and refused at validatio
   function type.
 - Lift and lower keep about 10 KiB of host stack scratch at peak: a fiber with a small stack budgets for it,
   or the buffers move to the heap, charged.
+- **Lockdown unwinds blocked threads (P12 D13, built).** `runtime::ComponentStore::unwindIfLockedDown()` is the
+  one place: each entry calls it once it took its trap and is no longer counted, and it does nothing but in the
+  outermost. An entry counts (`ActiveCall`, or the fiber running) for as long as a frame of it may name the
+  store's records. The scheduler resumes each live thread with `ResumeSignal::Unwind`, its blocking built-in
+  returns `Unwound`, and every C++ frame is left by return; then the tasks end, the handle tables are released and
+  the waitables destroyed. `api::StoreState`'s destructor takes the same path before any of its own records goes,
+  since an unwound frame may be a host function's, inside a call of the API layer. (Wasmtime 51 disposes of a
+  store's fibers while the store is whole, for the same reason: `ConcurrentState::take_fibers_and_futures`.)
 - There is room for an `IAsyncHostComponentFunction` beside the synchronous host function. No fibers and
   no `core::async` enter the synchronous layer.

@@ -845,22 +845,15 @@ a component call: a trap, an interrupt, the step limit, an uncaught core excepti
 failure, and a nested trap even when a host function swallowed it. A locked-down store runs no guest code
 again (`CannotEnter`); core instances alone keep the core contract, staying callable after a trap. The
 embedder drops the store and instantiates afresh. **Lockdown gives back at the trap** (P12 D13): as the
-outermost entry that locked the store down returns (a call, a drop's guest destructor, an `instantiate`),
-the store unwinds every component thread still blocked or suspended in it, running no guest code (each
-blocked built-in returns `Unwound` without a `HostReturn` poll, so neither a poll observer nor an interrupt
-sees it), and then releases what they leave as the store's end would: their tasks end unresolved, every
-host resource a guest handle table holds is destroyed once by its host type's destructor, the handle
-tables are emptied and the waitables destroyed. Their fiber stacks, handle slots and live value bytes come
-back then, not when the store is dropped; the caller still gets the trap that locked the store down, never
-`Unwound`. The owns the host itself holds stay its own (`drop` them as before), and the store's end
-destroys nothing a second time. The store is busy until all of that is done: a host destructor it runs may
-not move or destroy the store, and an `instantiate` there is refused `Reentrant`, as inside any call. One
+outermost entry that locked the store down returns, the store unwinds every component thread still blocked or
+suspended in it and releases what they held, rather than at its end; the caller still gets the trap that locked
+it down. *Lockdown and core modules* below says what is released, what is not, and what later entries get. One
 component call runs in one invocation scope, so the argument `realloc`s, the callee and `post-return` share
-one step budget; synchronous re-entrance, a host function calling back into the store, is allowed, and each such hop is one more nested invocation of
-the store's core store. Arguments a call lifts are destroyed once lowered into the callee, so a chain of
-hops holds one copy of them live at a time. The host running out of memory during a call (`canonLift`,
-`callComponentFunction`, a lowered function) terminates the process, as it does in a core call;
-`instantiate` reports it as `HostMemoryExhausted`.
+one step budget; synchronous re-entrance, a host function calling back into the store, is allowed, and each
+such hop is one more nested invocation of the store's core store. Arguments a call lifts are destroyed once
+lowered into the callee, so a chain of hops holds one copy of them live at a time. The host running out of
+memory during a call (`canonLift`, `callComponentFunction`, a lowered function) terminates the process, as it
+does in a core call; `instantiate` reports it as `HostMemoryExhausted`.
 
 **Stack per hop.** Each hop takes host stack on the calling thread, more than a core-only nesting does,
 so the component store's core store nests at most the lower of `ComponentLimits::maxNestedCalls` (80)
@@ -972,7 +965,8 @@ function take one, and an own the host does not hold is refused (`ArgumentMismat
 function's `HostFailure`), so a resource is destroyed once. The table is capped by `maxHostOwns`
 (1000000), and each of its entries is charged `HostOwnEntryBytes` (64) to `maxLiveValueBytes`, so no
 guest grows it without bound: an own past either cap fails the call that would hand it to the host
-(`ResourceExhausted`, which locks the store down; the owns it could not hold are destroyed as it does), and `hostResource` refuses it (`HostOwns` or `LiveValueBytes`). The store's end destroys every own
+(`ResourceExhausted`, which locks the store down; the owns it could not hold are destroyed as it does), and
+`hostResource` refuses it (`HostOwns` or `LiveValueBytes`). The store's end destroys every own
 the host still holds once, by its host type's destructor (no guest destructor runs, as for the owns guest
 tables hold), so an own the host forgot no longer outlives the store. A host destructor that calls back
 into the store during that teardown (a parent's destructor dropping a child's own) is refused with
@@ -1310,6 +1304,46 @@ rule, and it is stricter than the core's: a core `Store`'s instances stay callab
 store built on the core API alone keeps that contract. What lockdown leaves untouched is the `Component`:
 its core modules were loaded once, are shared and immutable, and serve every new store, so re-instantiating
 after a lockdown costs an instantiation, not a load (nor, with a cache behind the loader, a compile).
+
+**What the lockdown releases.** As the outermost entry returns (a call, a drop's guest destructor, an
+`instantiate`), in this order:
+
+1. Every component thread still blocked or suspended in the store is unwound, running no guest code: the
+   built-in it blocked in returns the trap `Unwound`, which ends its frames. No poll observer and no interrupt
+   sees it. A host function such a thread runs in gets `Unwound` from the call it made into the store, and can
+   only return: every call is refused by then, and what it returns is dropped.
+2. Their tasks end, unresolved, and the borrows lent to them with it.
+3. Every host resource a guest handle table holds, or that the host could not hold, is destroyed once by its
+   host type's destructor. No guest destructor runs.
+4. The handle tables are emptied and the waitables destroyed.
+
+So the threads (`maxThreads`), the handle slots and the live value bytes of all that are free again. The store
+is busy (`isBusy()`) until it is done: a host destructor it runs may not move or destroy the store.
+
+**What stays until the store is destroyed:**
+
+- the owns the host itself holds: `drop` them as before, else the store's end destroys them, once;
+- the fiber stacks, pooled and charged to `maxFiberStackBytes`;
+- the core instances with their memories and tables, and the host functions and resource types they import;
+- the queue host completions are posted to: a completion posted after the lockdown resolves nothing;
+- the API layer's own records: the table of the host's owns and the resource types it named.
+
+Destroying a store that never locked down releases the same things in the same order, its blocked threads
+first, then the owns the host holds. Its handles refuse (`StoreDeleted`) whatever an unwound host function or a
+host destructor calls on it. A `HostComponentContext` names its store wherever that has moved to since the host
+function was called.
+
+**What later entries get:**
+
+| Entry into a locked-down store | Outcome |
+|---|---|
+| `ComponentInstance::call`, a typed call | `LockedDown` |
+| `ComponentStore::instantiate` | `InstantiationFailure { LockedDown }`; `Reentrant` from a host function or destructor the lockdown runs |
+| `ComponentStore::drop` of a host type's own | its destructor runs, as before |
+| `ComponentStore::drop` of a guest type's own | `LockedDown`: the host keeps it |
+| `ComponentStore::hostResource` | as before |
+| `ComponentInstance::function`, `module`, `resource` | as before |
+| Moving or destroying the store | allowed once it is not busy |
 
 ### Calls, budgets and teardown
 
