@@ -1546,6 +1546,10 @@ set(isolineHostileCases
     # P5b-b's (P5b Task 16): compiled on every host, run where the host runs compiled code.
     "Hostile.tenThousandCallsInDeepHandlers|600"
     "Hostile.fiftyThousandExnrefLocalsAcrossCalls|600"
+    # P5b-c's (P5b Task 27): compiled for every target that lowers SIMD, on every host, run where the host runs
+    # compiled SIMD code.
+    "Hostile.fiftyThousandVectorsLiveAcrossALoop|600"
+    "Hostile.manyDistinctShufflesWithinTheArtifactCap|600"
     "LoopAssignments.refusesPastTheTotalCap|300"
     "MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap|300"
     "Translator.branchArgumentsAreCharged|300"

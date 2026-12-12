@@ -1375,19 +1375,33 @@ if(ISOLINE_TESTING)
     # excludes the perf label (CMakePresets.json): a plain `ctest --preset` on a loaded box, or under an
     # emulator (wine, qemu), does not run it.
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
-        add_test(NAME isoline_interrupt_latency COMMAND isoline_test "[perf]~\"Hostile.compileTimeOf16MiBModule\"")
+        add_test(NAME isoline_interrupt_latency
+                 COMMAND isoline_test
+                         "[perf]~\"Hostile.compileTimeOf16MiBModule\"~\"Hostile.compileTimeOfSimdSmithModule\"")
         set_tests_properties(isoline_interrupt_latency PROPERTIES LABELS perf TIMEOUT 300)
-        # Spec §10's compile time, on the pinned 16 MiB smith module: the fixture makes it (fetching the pinned
-        # wasm-tools), so the perf run measures it rather than skipping it; the case fails when it is missing.
+        # Spec §10's compile time, on the pinned 16 MiB smith modules, the scalar one and the SIMD one (P5b Task
+        # 27): each fixture makes its module (fetching the pinned wasm-tools), so the perf run measures it rather
+        # than skipping it; a case fails when its module is missing. One row per module: the variant of
+        # make-compile-time-module.py, the ctest name of its case, and the case.
         find_package(Python3 COMPONENTS Interpreter)
         if(Python3_Interpreter_FOUND)
-            add_test(NAME compile-time-module
-                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/make-compile-time-module.py")
-            set_tests_properties(compile-time-module PROPERTIES LABELS perf TIMEOUT 900
-                                 FIXTURES_SETUP compileTimeModule)
-            add_test(NAME isoline_compile_time COMMAND isoline_test "Hostile.compileTimeOf16MiBModule")
-            set_tests_properties(isoline_compile_time PROPERTIES LABELS perf TIMEOUT 300
-                                 FIXTURES_REQUIRED compileTimeModule)
+            set(isolineCompileTimeModules
+                "scalar|isoline_compile_time|Hostile.compileTimeOf16MiBModule"
+                "simd|isoline_compile_time_simd|Hostile.compileTimeOfSimdSmithModule")
+            foreach(row IN LISTS isolineCompileTimeModules)
+                string(REPLACE "|" ";" fields "${row}")
+                list(GET fields 0 variant)
+                list(GET fields 1 name)
+                list(GET fields 2 case)
+                add_test(NAME compile-time-module-${variant}
+                         COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/make-compile-time-module.py"
+                                 --variant ${variant})
+                set_tests_properties(compile-time-module-${variant} PROPERTIES LABELS perf TIMEOUT 900
+                                     FIXTURES_SETUP compileTimeModule_${variant})
+                add_test(NAME ${name} COMMAND isoline_test "${case}")
+                set_tests_properties(${name} PROPERTIES LABELS perf TIMEOUT 300
+                                     FIXTURES_REQUIRED compileTimeModule_${variant})
+            endforeach()
         endif()
     endif()
 

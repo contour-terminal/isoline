@@ -14,6 +14,8 @@
 #include <format>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <print>
 #include <ranges>
 #include <span>
 #include <string>
@@ -34,9 +36,11 @@
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
+#include <isoline/compiler/arm64/RelaxedChoices.hpp>
 #include <isoline/compiler/arm64/Selector.hpp>
 #include <isoline/compiler/arm64/testing/TableTarget.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -2259,6 +2263,173 @@ TEST_CASE("Differential.exceptionLimitAtTheSameThrow")
         REQUIRE(first->globals.size() == 1);
         CHECK(first->globals.front() == runtime::Value { runtime::I32 { 65 } });
     }
+}
+
+namespace
+{
+
+/// One tier the SIMD corpus compiles the compiled engine's code for (P5b Decisions D14 and D27): the CPU
+/// features its code may use, within the host's, and, where lane 2 runs at the tier, the relaxed SIMD choices
+/// its Production rows record, which lane 2's reference computes.
+struct SimdCorpusTier
+{
+    std::string_view name;                        ///< The tier, as a failure names it.
+    compiler::machine::Architecture architecture; ///< The target whose tier it is.
+    /// What the probe is masked to, each feature of the tiers below it included; none: the host's full
+    /// features.
+    std::optional<compiler::machine::CpuFeatures> features;
+    std::optional<numerics::RelaxedChoicePolicy>
+        productionChoices; ///< Lane 2's reference; none: lane 1 only.
+};
+
+/// Every tier the SIMD corpus runs at, per target: arm64 at its full features, in both lanes, lane 2 at
+/// Arm64RelaxedChoiceTable's choices. x86-64's SimdTierTable rows join as rows of their own when its lowering
+/// lands (P5b Tasks 21 to 23d): lane 1 at each, lane 2 at AVX2 and AVX-512 full, each with its own choices.
+inline constexpr auto SimdCorpusTiers = std::to_array<SimdCorpusTier>({
+    { .name = "arm64",
+      .architecture = compiler::machine::Architecture::Arm64,
+      .features = std::nullopt,
+      .productionChoices = compiler::arm64::arm64RelaxedPolicy() },
+});
+
+static_assert(std::ranges::all_of(SimdCorpusTiers,
+                                  [](SimdCorpusTier const& tier) {
+                                      return !tier.features
+                                             || compiler::machine::extendsOnly(*tier.features,
+                                                                               tier.architecture);
+                                  }),
+              "SimdCorpusTiers: every tier's features must extend its own target");
+
+/// The hand-written SIMD modules (tests/differential/simd/), in name order.
+[[nodiscard]] std::vector<std::filesystem::path> simdCorpus()
+{
+    auto corpus = std::vector<std::filesystem::path> {};
+    for (auto const& entry:
+         std::filesystem::directory_iterator { sourceDirectory() / "tests" / "differential" / "simd" })
+        if (entry.path().extension() == ".wat")
+            corpus.push_back(entry.path());
+    std::ranges::sort(corpus);
+    return corpus;
+}
+
+/// The features @p tier compiles for: the host's, masked to the tier's; or, where the host lacks some of
+/// them, the ones it lacks named (P5b Decision D27: such a tier is skipped).
+[[nodiscard]] std::expected<compiler::machine::CpuFeatures, std::string> hostFeaturesFor(
+    SimdCorpusTier const& tier)
+{
+    auto const host = execution::HostCpuFeatureProbe {}.features();
+    if (!tier.features)
+        return host;
+    auto const missing = tier.features->without(host);
+    if (missing == compiler::machine::CpuFeatures {})
+        return *tier.features;
+    auto names = std::string {};
+    for (auto const& row: compiler::machine::CpuFeatureTable)
+        if (missing.contains(row.feature))
+            names += std::format("{}{}", names.empty() ? "" : ", ", row.name);
+    return std::unexpected { std::format("this host lacks {}", names) };
+}
+
+/// Runs @p module at @p seed with the reference computing @p choices and the compiled engine's code for
+/// @p features, in @p lane, on any argument floats (RelaxedOperands::Any's operands).
+[[nodiscard]] std::expected<Verdict, Divergence> runSimdTier(std::span<std::byte const> module,
+                                                             uint64_t seed,
+                                                             Lane lane,
+                                                             compiler::machine::CpuFeatures features,
+                                                             numerics::RelaxedChoicePolicy const& choices)
+{
+    auto const bytes = seedBytes(seed);
+    auto participants = std::vector<Participant> { referenceParticipant(choices) };
+    participants.push_back(compiledParticipant(modeOf(lane), features));
+    auto const runner = DifferentialRunner {
+        std::move(participants), lane, FuzzLimits, interruptionFor(bytes), EveryRunObserved,
+        ArgumentFloats::Any
+    };
+    return runner.run(module, bytes);
+}
+
+} // namespace
+
+TEST_CASE("Differential.simdCorpusAgrees")
+{
+    // The SIMD corpus (tests/differential/simd/: integer, float, lanes and memory, shuffles, relaxed) at
+    // every tier of this host's target (SimdCorpusTiers), on any argument bits: lane 1 against the reference
+    // at the text's deterministic profile, and lane 2, where the tier names its choices, against the
+    // reference at the choice each Production row records (P5b Decision D14), compared exactly. Float results
+    // are canonicalized in the modules, as NanPolicy::Canonicalize's are. Where a tier's choices are not the
+    // profile's, the reference at the profile must diverge from the tier's lane 2 on the relaxed module: the
+    // corpus tells the choices apart, so a row whose recorded choice is wrong is found.
+    if (!hasCompiledEngine() || !HostArchitecture.has_value())
+        SKIP("this host runs no compiled code");
+    if (!compiler::moduleFeatures(*HostArchitecture).has(Feature::Simd))
+        SKIP(std::format("{}'s compiler does not lower SIMD yet (x86-64: P5b Tasks 21 to 23d); its "
+                         "SimdTierTable rows join SimdCorpusTiers when it does",
+                         compiler::CompileArchitectureNames[std::to_underlying(*HostArchitecture)]));
+    constexpr auto Seeds = uint64_t { 8 };
+    auto const corpus = simdCorpus();
+    REQUIRE(corpus.size() >= 5);
+    auto tiersRun = std::size_t { 0 };
+    auto skipped = std::vector<std::string> {};
+    for (auto const& tier: SimdCorpusTiers)
+    {
+        if (tier.architecture != *HostArchitecture)
+            continue;
+        auto const features = hostFeaturesFor(tier);
+        if (!features)
+        {
+            skipped.push_back(std::format("{}: {}", tier.name, features.error()));
+            continue;
+        }
+        ++tiersRun;
+        for (auto const& path: corpus)
+        {
+            auto const module = readModule(path);
+            if (!module)
+                UNSCOPED_INFO(path.string() << ": " << module.error());
+            REQUIRE(module.has_value());
+            REQUIRE(loadForComparison(*module).has_value());
+            for (auto const seed: std::views::iota(uint64_t { 0 }, Seeds))
+            {
+                auto const what = std::format("{} at {} seed {}", path.filename().string(), tier.name, seed);
+                auto const deterministic = runSimdTier(*module,
+                                                       seed,
+                                                       Lane::Deterministic,
+                                                       *features,
+                                                       numerics::RelaxedChoicePolicy::deterministic());
+                requireNoFinding(deterministic, what + " lane 1");
+                INFO(what);
+                CHECK(verdictOf(deterministic) != Verdict::Inconclusive);
+                if (!tier.productionChoices)
+                    continue;
+                auto const production =
+                    runSimdTier(*module, seed, Lane::Production, *features, *tier.productionChoices);
+                requireNoFinding(production, what + " lane 2");
+                CHECK(verdictOf(production) != Verdict::Inconclusive);
+            }
+        }
+        if (!tier.productionChoices
+            || *tier.productionChoices == numerics::RelaxedChoicePolicy::deterministic())
+            continue;
+        // The reference at the profile, not the tier's choices: lane 2 finds the difference.
+        auto const relaxed =
+            readModule(sourceDirectory() / "tests" / "differential" / "simd" / "relaxed.wat");
+        REQUIRE(relaxed.has_value());
+        auto found = false;
+        for (auto const seed: std::views::iota(uint64_t { 0 }, Seeds))
+            found = found
+                    || !runSimdTier(*relaxed,
+                                    seed,
+                                    Lane::Production,
+                                    *features,
+                                    numerics::RelaxedChoicePolicy::deterministic())
+                            .has_value();
+        INFO(tier.name << ": lane 2 at the profile's choices");
+        CHECK(found);
+    }
+    for (auto const& reason: skipped)
+        UNSCOPED_INFO("SKIP " << reason);
+    std::println("{} tier(s) run, {} skipped", tiersRun, skipped.size());
+    CHECK(tiersRun > 0);
 }
 
 namespace
