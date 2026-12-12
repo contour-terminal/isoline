@@ -32,7 +32,7 @@ enum class ComponentCallFailure : uint8_t
     StoreDeleted,     ///< The store the instance or function belongs to is gone: nothing ran.
     Instantiating,    ///< The store is instantiating (a drop from a start function's host call): nothing ran.
     /// The owns the host holds would pass a cap (detail: the HostOwns or LiveValueBytes trap); the owns
-    /// that could not be held are destroyed at the store's end.
+    /// that could not be held are destroyed as the store locks down.
     ResourceExhausted,
 };
 

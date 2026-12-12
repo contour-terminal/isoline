@@ -162,10 +162,12 @@ namespace
                                            .mismatch = std::nullopt };
     }
 
-    /// @p error, or the failure a host callee of the call recorded instead (StoreState::pendingFailure).
+    /// @p error, or the failure a host callee of the call recorded instead (StoreState::pendingFailure). A
+    /// call that ends as the store unwinds leaves it alone: it is of the call whose failure locked the store
+    /// down, which takes it once the unwind is done (D13).
     [[nodiscard]] ComponentCallError pendingOr(StoreState& state, ComponentCallError error)
     {
-        if (!state.pendingFailure)
+        if (!state.pendingFailure || state.runtime.scheduler().isUnwinding())
             return error;
         auto pending = std::move(*state.pendingFailure);
         state.pendingFailure.reset();
@@ -202,7 +204,7 @@ namespace
             if (auto held = hold(*_state, owns); !held)
             {
                 // The owns left the guest's table and the host cannot hold them: the store destroys the host
-                // resources among them at its end, and the call fails ResourceExhausted.
+                // resources among them as it locks down (D13), and the call fails ResourceExhausted.
                 _state->runtime.resources().adoptOrphans(owns);
                 _state->pendingFailure =
                     callError(ComponentCallFailure::ResourceExhausted, std::move(held.error()));

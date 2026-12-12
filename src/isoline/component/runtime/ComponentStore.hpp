@@ -354,8 +354,11 @@ class StoreStackSwitcher final: public IStackSwitcher
   public:
     /// @param store The core store; outlives the switcher.
     /// @param key The component runtime's key to the switch.
-    StoreStackSwitcher(isoline::api::Store& store, isoline::api::ExecutionContextKey key) noexcept:
-        _store { &store }, _key { key }
+    /// @param pendingTrap The store's carrier of a trap crossing core frames; outlives the switcher.
+    StoreStackSwitcher(isoline::api::Store& store,
+                       isoline::api::ExecutionContextKey key,
+                       canonical::PendingTrap const& pendingTrap) noexcept:
+        _store { &store }, _key { key }, _pendingTrap { &pendingTrap }
     {
     }
 
@@ -369,12 +372,18 @@ class StoreStackSwitcher final: public IStackSwitcher
                                            fiber::Fiber& fiber,
                                            fiber::ResumeSignal signal) override
     {
-        return _store->resumeFiber(_key, context, fiber, signal);
+        auto const state = _store->resumeFiber(_key, context, fiber, signal);
+        // D13: an unwound thread's entry takes the Unwound trap its frames carried, so the carrier stays
+        // free for the trap that locked the store down, which its entry already took.
+        if (signal == fiber::ResumeSignal::Unwind)
+            Require(!_pendingTrap->isPending());
+        return state;
     }
 
   private:
     isoline::api::Store* _store;
     isoline::api::ExecutionContextKey _key;
+    canonical::PendingTrap const* _pendingTrap; ///< The store's carrier, free after each unwound thread.
 };
 
 /// The system's fiber stacks, with a shadow stack wherever the process runs on one: where a store's fiber
@@ -451,7 +460,8 @@ class ComponentStore final: public IBuiltinHost
     /// until the end. The one rule of when: no entry is in progress, neither counted on the host's stack
     /// (ActiveCall) nor on a fiber. Every entry is counted for as long as a frame of it may name the store's
     /// records, then calls this, which does nothing but in the outermost: a call, a drop's guest destructor
-    /// and instantiate() here; Task 7's tick(), runUntil() and callAsync() as they land.
+    /// and instantiate() here; Task 7's tick(), runUntil() and callAsync() as they land. Precondition
+    /// (checked): the trap that locked the store down was taken (pendingTrap() is free), before and after.
     void unwindIfLockedDown() noexcept;
 
     /// The carrier of a trap crossing core frames (canonical::PendingTrap).

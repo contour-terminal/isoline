@@ -274,6 +274,10 @@ class Scheduler
     /// Precondition (checked): on the host's stack.
     void unwindIfLockedDown(StoreState state) noexcept;
 
+    /// Whether the scheduler unwinds its threads (unwindAll()): a block then returns Unwound at once.
+    /// @return Whether it does.
+    [[nodiscard]] bool isUnwinding() const noexcept { return _unwinding == Unwinding::Yes; }
+
     /// @return The live threads.
     [[nodiscard]] std::size_t liveThreads() const noexcept { return _threads.size(); }
 
