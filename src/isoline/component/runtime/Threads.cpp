@@ -253,7 +253,7 @@ Thread::~Thread()
 {
     // A step's loop state undoes its effects on the instance (its thread-table index, its set wait) while
     // the thread is whole.
-    _body = ThreadEntry {};
+    _body.emplace<ThreadEntry>();
     --_task->_threadCount;
     if (_task->_implicitThread == this)
         _task->_implicitThread = nullptr;

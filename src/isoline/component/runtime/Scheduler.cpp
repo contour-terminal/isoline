@@ -62,7 +62,8 @@ std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createThread(Task
     auto place = _threads.end();
     try
     {
-        place = _threads.emplace(_threads.end(), *this, task, ThreadBody { std::move(entry) });
+        place = _threads.emplace(
+            _threads.end(), *this, task, ThreadBody { std::in_place_type<ThreadEntry>, std::move(entry) });
     }
     catch (...)
     {
@@ -94,7 +95,8 @@ std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createWorkerThrea
 {
     if (_threads.size() >= _config.maxThreads)
         return std::unexpected { trapOf(TrapCode::Threads, _config.maxThreads) };
-    auto const place = _threads.emplace(_threads.end(), *this, task, ThreadBody { std::move(step) });
+    auto const place = _threads.emplace(
+        _threads.end(), *this, task, ThreadBody { std::in_place_type<ThreadStep>, std::move(step) });
     place->_place = place;
     return std::ref(*place);
 }
