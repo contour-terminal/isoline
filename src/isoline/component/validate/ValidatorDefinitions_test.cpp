@@ -30,9 +30,12 @@
 #include <isoline/component/binary/testing/Builder.hpp>
 #include <isoline/component/binary/testing/DecoderFixtures.hpp>
 #include <isoline/component/testing/StagedFeatures.hpp>
+#include <isoline/component/text/ComponentReader.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/component/validate/testing/CoreModuleValidator.hpp>
+#include <isoline/text/SExpression.hpp>
+#include <isoline/text/TextError.hpp>
 
 using isoline::binary::ExternKind;
 using isoline::binary::FuncType;
@@ -2513,6 +2516,41 @@ enum AsyncLibraryFunction : uint8_t
     REQUIRE(index < functions.size());
     return (*component)->types[functions[index]];
 }
+
+/// The component @p text, in the text format (REQUIREd to read).
+[[nodiscard]] ComponentPool poolOfText(std::string_view text)
+{
+    auto const tree = isoline::text::parseSExpressions(text, {});
+    REQUIRE(tree.has_value());
+    auto const reader =
+        isoline::component::text::ComponentReader { {}, ComponentLimits {}, ComponentFeatureSet::defaults() };
+    auto pool = reader.read(*tree, tree->firstTopLevel());
+    if (!pool)
+        FAIL("unreadable: " << isoline::text::specMessage(pool.error()));
+    return std::move(*pool);
+}
+
+/// The features the task, waitable and thread built-ins validate under: stagedAsync() with threading and the
+/// more async built-ins.
+[[nodiscard]] ComponentFeatureSet stagedThreading()
+{
+    return stagedAsync()
+        .with(isoline::component::ComponentFeature::Threading)
+        .with(isoline::component::ComponentFeature::MoreAsyncBuiltins);
+}
+
+/// A component whose core table "t" holds @p element (a core table type's text), with `thread.new-indirect`
+/// of the core type @p start over it.
+[[nodiscard]] std::string newIndirectOver(std::string_view start, std::string_view element)
+{
+    return std::format(R"((component
+      (core type $start {})
+      (core module $libc (table (export "t") {}))
+      (core instance $libc (instantiate $libc))
+      (core func (canon thread.new-indirect $start (core table $libc "t")))))",
+                       start,
+                       element);
+}
 } // namespace
 
 TEST_CASE("ValidatorDefinitions.asyncCanon")
@@ -2688,15 +2726,16 @@ TEST_CASE("ValidatorDefinitions.stagedBuiltinsWithoutRules")
     using isoline::component::validate::ValidationErrorCode;
     auto builder = ComponentBuilder {};
     std::ignore = builder.canon(isoline::component::binary::CanonDefinition {
-        .builtin = isoline::component::binary::CanonBuiltin::BackpressureInc,
-        .immediates = {},
+        .builtin = isoline::component::binary::CanonBuiltin::StreamDropReadable,
+        .immediates = { 0 },
         .options = {},
         .result = std::nullopt });
     CHECK(refusalUnder(builder.pool(), stagedAsync()).second
-          == "`backpressure.inc` is staged and not validated yet");
-    CHECK(refusalUnder(builder.pool(), ComponentFeatureSet::wasi03())
-          == std::pair { ValidationErrorCode::FeatureDisabled,
-                         std::string { "`backpressure.inc` requires the component model async feature" } });
+          == "`stream.drop-readable` is staged and not validated yet");
+    CHECK(
+        refusalUnder(builder.pool(), ComponentFeatureSet::wasi03())
+        == std::pair { ValidationErrorCode::FeatureDisabled,
+                       std::string { "`stream.drop-readable` requires the component model async feature" } });
 }
 
 TEST_CASE("ValidatorDefinitions.wasiOnlyStillRefusesAsync")
@@ -2721,4 +2760,142 @@ TEST_CASE("ValidatorDefinitions.wasiOnlyStillRefusesAsync")
                        wasi)
           == std::pair { ValidationErrorCode::FeatureDisabled,
                          std::string { "`task.return` requires the component model async feature" } });
+}
+
+TEST_CASE("ValidatorDefinitions.asyncBuiltins")
+{
+    // The task, waitable and thread built-ins (wasmparser 0.262.0 component.rs:1428-1640, 2130-2357): each
+    // pushes its core type; context.get/set check their slot and type, async subtask.cancel its gate, and
+    // thread.new-indirect its start type and table.
+    using isoline::component::ComponentFeature;
+    using isoline::component::validate::ValidationErrorCode;
+    auto const refusedText = [](std::string_view text, ComponentFeatureSet features) {
+        return refusalUnder(poolOfText(text), features);
+    };
+    auto const coreTypeOf = [](std::string_view text, ComponentFeatureSet features) {
+        return coreFunctionType(validatedUnder(poolOfText(text), features), 0);
+    };
+
+    // context.get and context.set: slot 0, or slot 1 under 🧵.
+    CHECK(refusedText("(component (core func (canon context.get i32 2)))", stagedThreading())
+          == std::pair { ValidationErrorCode::ContextImmediate,
+                         std::string { "`context.get` immediate must be zero or one: 2" } });
+    CHECK(refusedText("(component (core func (canon context.set i32 100)))", stagedThreading()).second
+          == "`context.set` immediate must be zero or one: 100");
+    CHECK(refusedText("(component (core func (canon context.get i32 1)))", stagedAsync())
+          == std::pair { ValidationErrorCode::FeatureDisabled,
+                         std::string { "`context.get` immediate must be zero: 1" } });
+    CHECK(coreTypeOf("(component (core func (canon context.get i32 1)))", stagedThreading())
+          == FuncType { .params = {}, .results = { I32 } });
+    CHECK(coreTypeOf("(component (core func (canon context.set i32 0)))", stagedAsync())
+          == FuncType { .params = { I32 }, .results = {} });
+    // Only i32, or i64 under 🐘, and one type per component.
+    CHECK(refusedText("(component (core func (canon context.get f32 0)))", stagedThreading())
+          == std::pair { ValidationErrorCode::ContextType,
+                         std::string { "`context.get` only supports `i32` or `i64`" } });
+    CHECK(
+        refusedText("(component (core func (canon context.set i64 0)))", stagedThreading())
+        == std::pair { ValidationErrorCode::FeatureDisabled,
+                       std::string { "64-bit `context.set` requires the component model 64-bit feature" } });
+    CHECK(
+        refusedText("(component (core func (canon context.get i64 0)) (core func (canon context.set i32 0)))",
+                    stagedThreading().with(ComponentFeature::Memory64))
+        == std::pair { ValidationErrorCode::ContextTypeMismatch,
+                       std::string { "`context.set` type must match previous context type" } });
+    CHECK(validatedUnder(poolOfText("(component (core func (canon context.get i32 0)) (component (core func "
+                                    "(canon context.set i64 0))))"),
+                         stagedThreading().with(ComponentFeature::Memory64))
+              .has_value());
+
+    // subtask.cancel: async only under 🚝.
+    CHECK(refusedText("(component (core func (canon subtask.cancel async)))", stagedAsync())
+          == std::pair {
+              ValidationErrorCode::FeatureDisabled,
+              std::string {
+                  "async `subtask.cancel` requires the component model more async builtins feature" } });
+    CHECK(coreTypeOf("(component (core func (canon subtask.cancel async)))", stagedThreading())
+          == FuncType { .params = { I32 }, .results = { I32 } });
+
+    // The plain built-ins' core types.
+    auto const plain = std::to_array<std::pair<std::string_view, FuncType>>({
+        { "backpressure.inc", FuncType {} },
+        { "backpressure.dec", FuncType {} },
+        { "task.cancel", FuncType {} },
+        { "subtask.drop", FuncType { .params = { I32 }, .results = {} } },
+        { "waitable-set.new", FuncType { .params = {}, .results = { I32 } } },
+        { "waitable-set.drop", FuncType { .params = { I32 }, .results = {} } },
+        { "waitable.join", FuncType { .params = { I32, I32 }, .results = {} } },
+        { "thread.index", FuncType { .params = {}, .results = { I32 } } },
+        { "thread.resume-later", FuncType { .params = { I32 }, .results = {} } },
+        { "thread.suspend", FuncType { .params = {}, .results = { I32 } } },
+        { "thread.yield", FuncType { .params = {}, .results = { I32 } } },
+        { "thread.suspend-then-resume", FuncType { .params = { I32 }, .results = { I32 } } },
+        { "thread.yield-then-resume", FuncType { .params = { I32 }, .results = { I32 } } },
+        { "thread.suspend-then-promote", FuncType { .params = { I32 }, .results = { I32 } } },
+        { "thread.yield-then-promote", FuncType { .params = { I32 }, .results = { I32 } } },
+    });
+    for (auto const& [name, type]: plain)
+    {
+        CAPTURE(name);
+        CHECK(coreTypeOf(std::format("(component (core func (canon {})))", name), stagedThreading()) == type);
+    }
+
+    // waitable-set.wait and .poll take the set and a pointer into their memory.
+    auto const withMemory = [](std::string_view builtin, std::string_view memory) {
+        return std::format(R"((component
+          (core module $m (memory (export "m") {}))
+          (core instance $i (instantiate $m))
+          (alias core export $i "m" (core memory $mem))
+          (core func (canon {} (memory $mem)))))",
+                           memory,
+                           builtin);
+    };
+    CHECK(coreFunctionType(validatedUnder(poolOfText(withMemory("waitable-set.wait", "1")), stagedAsync()), 0)
+          == FuncType { .params = { I32, I32 }, .results = { I32 } });
+    CHECK(coreFunctionType(validatedUnder(poolOfText(withMemory("waitable-set.poll", "i64 1")),
+                                          stagedAsync().with(ComponentFeature::Memory64)),
+                           0)
+          == FuncType { .params = { I32, isoline::binary::I64 }, .results = { I32 } });
+
+    // thread.new-indirect: a start function of one i32 (or i64 under 🐘) returning nothing, a funcref table.
+    CHECK(coreTypeOf(newIndirectOver("(func (param i32))", "1 funcref"), stagedThreading())
+          == FuncType { .params = { I32, I32 }, .results = { I32 } });
+    CHECK(refusedText(newIndirectOver("(func (param i64))", "1 funcref"), stagedThreading())
+          == std::pair { ValidationErrorCode::ThreadStartParams,
+                         std::string { "start function must take a single `i32` argument (currently)" } });
+    CHECK(coreTypeOf(newIndirectOver("(func (param i64))", "1 funcref"),
+                     stagedThreading().with(ComponentFeature::Memory64))
+          == FuncType { .params = { I32, isoline::binary::I64 }, .results = { I32 } });
+    CHECK(refusedText(newIndirectOver("(func (param i32) (result i32))", "1 funcref"), stagedThreading())
+          == std::pair { ValidationErrorCode::ThreadStartResults,
+                         std::string { "start function must not return any values" } });
+    CHECK(refusedText(newIndirectOver("(func (param i32))", "1 externref"), stagedThreading())
+          == std::pair { ValidationErrorCode::ThreadTable,
+                         std::string { "table is not a 32-bit table of (ref null (func))\nexpected table "
+                                       "element type funcref, found externref" } });
+    CHECK(refusedText(newIndirectOver("(func (param i32))", "i64 1 funcref"), stagedThreading())
+          == std::pair { ValidationErrorCode::FeatureDisabled,
+                         std::string { "64-bit tables require the component model 64-bit feature" } });
+    CHECK(coreTypeOf(newIndirectOver("(func (param i32))", "i64 1 funcref"),
+                     stagedThreading().with(ComponentFeature::Memory64))
+          == FuncType { .params = { isoline::binary::I64, I32 }, .results = { I32 } });
+    CHECK(refusedText(R"((component
+            (core type $start (module))
+            (core module $libc (table (export "t") 1 funcref))
+            (core instance $libc (instantiate $libc))
+            (core func (canon thread.new-indirect $start (core table $libc "t")))))",
+                      stagedThreading())
+          == std::pair { ValidationErrorCode::NotCoreFunctionType,
+                         std::string { "expected a core function type" } });
+    CHECK(refusedText(R"((component
+            (core type $start (func (param i32)))
+            (core func (canon thread.new-indirect $start (core table 0)))))",
+                      stagedThreading())
+              .second
+          == "unknown table 0: table index out of bounds");
+    // Without 🧵, the thread built-ins are refused by their gate.
+    CHECK(refusedText(newIndirectOver("(func (param i32))", "1 funcref"), stagedAsync())
+          == std::pair {
+              ValidationErrorCode::FeatureDisabled,
+              std::string { "`thread.new-indirect` requires the component model threading feature" } });
 }

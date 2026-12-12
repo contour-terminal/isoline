@@ -169,6 +169,9 @@ namespace
         std::array<std::set<types::InstanceTypeId>, 2> registeredInstances {};
         /// The instance types whose exports were found nameable (per ExternKind), likewise.
         std::array<std::set<types::InstanceTypeId>, 2> nameableInstances {};
+        /// The core type of its first `context.get` or `context.set`, which every later one must use
+        /// (wasm-tools' context_type).
+        std::optional<binary::CoreValueKind> contextType {};
     };
 
     // A version suffix is refused while 🔗 is, so the rules past its gate (only instances, not empty,
@@ -336,6 +339,35 @@ namespace
         }
         return isoline::binary::I32; // uncovered(exhaustive-switch)
     }
+
+    /// A canonical built-in of a fixed core type of i32s: how many it takes and returns.
+    struct PlainBuiltinRow
+    {
+        binary::CanonBuiltin builtin; ///< The built-in.
+        uint8_t params;               ///< Its i32 parameters.
+        uint8_t results;              ///< Its i32 results.
+    };
+
+    /// The built-ins of a fixed core type (wasm-tools 1.263.0, component.rs:1428-1640, 2130-2357): a new one
+    /// is a row.
+    constexpr auto PlainBuiltinTable = std::to_array<PlainBuiltinRow>({
+        { .builtin = binary::CanonBuiltin::BackpressureInc, .params = 0, .results = 0 },
+        { .builtin = binary::CanonBuiltin::BackpressureDec, .params = 0, .results = 0 },
+        { .builtin = binary::CanonBuiltin::TaskCancel, .params = 0, .results = 0 },
+        { .builtin = binary::CanonBuiltin::SubtaskCancel, .params = 1, .results = 1 },
+        { .builtin = binary::CanonBuiltin::SubtaskDrop, .params = 1, .results = 0 },
+        { .builtin = binary::CanonBuiltin::WaitableSetNew, .params = 0, .results = 1 },
+        { .builtin = binary::CanonBuiltin::WaitableSetDrop, .params = 1, .results = 0 },
+        { .builtin = binary::CanonBuiltin::WaitableJoin, .params = 2, .results = 0 },
+        { .builtin = binary::CanonBuiltin::ThreadIndex, .params = 0, .results = 1 },
+        { .builtin = binary::CanonBuiltin::ThreadResumeLater, .params = 1, .results = 0 },
+        { .builtin = binary::CanonBuiltin::ThreadSuspend, .params = 0, .results = 1 },
+        { .builtin = binary::CanonBuiltin::ThreadYield, .params = 0, .results = 1 },
+        { .builtin = binary::CanonBuiltin::ThreadSuspendThenResume, .params = 1, .results = 1 },
+        { .builtin = binary::CanonBuiltin::ThreadYieldThenResume, .params = 1, .results = 1 },
+        { .builtin = binary::CanonBuiltin::ThreadSuspendThenPromote, .params = 1, .results = 1 },
+        { .builtin = binary::CanonBuiltin::ThreadYieldThenPromote, .params = 1, .results = 1 },
+    });
 
     /// The representations a resource may have (component.rs:620-633): every other core value type
     /// decodes, and validation refuses it.
@@ -773,6 +805,15 @@ namespace
                                                        DefinitionPosition position);
         [[nodiscard]] Result<void> taskReturn(binary::CanonDefinition const& canon,
                                               DefinitionPosition position);
+        [[nodiscard]] std::optional<Result<void>> plainBuiltin(binary::CanonDefinition const& canon,
+                                                               DefinitionPosition position);
+        [[nodiscard]] Result<void> context(binary::CanonDefinition const& canon,
+                                           std::string_view name,
+                                           DefinitionPosition position);
+        [[nodiscard]] Result<void> eventBuiltin(binary::CanonDefinition const& canon,
+                                                DefinitionPosition position);
+        [[nodiscard]] Result<void> threadNewIndirect(binary::CanonDefinition const& canon,
+                                                     DefinitionPosition position);
         [[nodiscard]] Result<void> checkLower(CanonicalOptions const& options,
                                               DefinitionPosition position) const;
         [[nodiscard]] Result<void> asyncnessOf(CanonicalOptions const& options,
@@ -3580,6 +3621,11 @@ namespace
                     });
             }
             case CanonBuiltin::TaskReturn: return taskReturn(canon, position);
+            case CanonBuiltin::ContextGet:
+            case CanonBuiltin::ContextSet: return context(canon, row->text, position);
+            case CanonBuiltin::WaitableSetWait:
+            case CanonBuiltin::WaitableSetPoll: return eventBuiltin(canon, position);
+            case CanonBuiltin::ThreadNewIndirect: return threadNewIndirect(canon, position);
             case CanonBuiltin::ResourceNew:
                 // resource_new (component.rs:1408-1413): [rep] -> [i32], of a resource of this component.
                 return localResourceAt(immediate(0), position).and_then([&](binary::CoreValueKind rep) {
@@ -3603,6 +3649,8 @@ namespace
                 });
             default: break;
         }
+        if (auto plain = plainBuiltin(canon, position))
+            return *plain;
         // Every other built-in is gated by a feature Isoline refuses, refused above, or stages and the set
         // admits: one whose rules have not landed yet is refused as such, not as a disabled feature.
         Require(row->gate.has_value());
@@ -3643,6 +3691,124 @@ namespace
                 [&] { return lowered(signature, *checked, canonical::FlattenContext::Lower, position); })
             .and_then(
                 [&](isoline::binary::FuncType type) { return pushCoreFunction(std::move(type), position); });
+    }
+
+    std::optional<Result<void>> ComponentValidator::plainBuiltin(binary::CanonDefinition const& canon,
+                                                                 DefinitionPosition position)
+    {
+        // A built-in of a fixed core type of i32s (component.rs:1428-1640, 2130-2357); subtask.cancel's
+        // `async` is gated under 🚝 (subtask_cancel, component.rs:1622-1640).
+        auto const plain = std::ranges::find(PlainBuiltinTable, canon.builtin, &PlainBuiltinRow::builtin);
+        if (plain == PlainBuiltinTable.end())
+            return std::nullopt;
+        if (canon.builtin == binary::CanonBuiltin::SubtaskCancel && !canon.immediates.empty()
+            && canon.immediates[0] != 0)
+            if (auto admitted = admit(GatedForm::AsyncSubtaskCancel, position); !admitted)
+                return admitted;
+        return pushCoreFunction(
+            isoline::binary::FuncType { .params = std::vector(plain->params, isoline::binary::I32),
+                                        .results = std::vector(plain->results, isoline::binary::I32) },
+            position);
+    }
+
+    Result<void> ComponentValidator::context(binary::CanonDefinition const& canon,
+                                             std::string_view name,
+                                             DefinitionPosition position)
+    {
+        // context_get and context_set (component.rs:1520-1608): an i32 slot, or an i64 one under 🐘, of
+        // the component's one context type; slot 0, or slot 1 under 🧵.
+        Require(canon.immediates.size() == 2);
+        auto const kind = static_cast<binary::CoreValueKind>(canon.immediates[0]);
+        auto const slot = canon.immediates[1];
+        if (kind == binary::CoreValueKind::I64)
+        {
+            auto const& gate = gatedFormRow(GatedForm::Context64);
+            if (auto admitted =
+                    admit(gate.feature, std::vformat(gate.text, std::make_format_args(name)), position);
+                !admitted)
+                return admitted;
+        }
+        else if (kind != binary::CoreValueKind::I32)
+            return std::unexpected { namedError(
+                ValidationErrorCode::ContextType, std::string { name }, {}, position) };
+        auto& frame = current();
+        if (!frame.contextType)
+            frame.contextType = kind;
+        else if (*frame.contextType != kind)
+            return std::unexpected { namedError(
+                ValidationErrorCode::ContextTypeMismatch, std::string { name }, {}, position) };
+        if (slot > 0)
+        {
+            auto const& gate = gatedFormRow(GatedForm::ContextSlot);
+            if (auto admitted =
+                    admit(gate.feature, std::vformat(gate.text, std::make_format_args(name, slot)), position);
+                !admitted)
+                return admitted;
+            if (slot > 1)
+                return std::unexpected { indexNamedError(
+                    ValidationErrorCode::ContextImmediate, slot, std::string { name }, {}, position) };
+        }
+        auto const value = coreValueOf(kind);
+        if (canon.builtin == binary::CanonBuiltin::ContextGet)
+            return pushCoreFunction(isoline::binary::FuncType { .params = {}, .results = { value } },
+                                    position);
+        return pushCoreFunction(isoline::binary::FuncType { .params = { value }, .results = {} }, position);
+    }
+
+    Result<void> ComponentValidator::eventBuiltin(binary::CanonDefinition const& canon,
+                                                  DefinitionPosition position)
+    {
+        // waitable_set_wait and waitable_set_poll (component.rs:2142-2172): a canonical memory, which the
+        // event is written to: [i32 p] -> [i32], p its pointer type.
+        Require(canon.immediates.size() == 1);
+        auto const checked = options(
+            { binary::CanonOption { .kind = binary::CanonOptionKind::Memory, .index = canon.immediates[0] } },
+            position);
+        if (!checked)
+            return std::unexpected { checked.error() };
+        auto const pointer = coreValueOf(canonical::pointerTypeRow(checked->pointer).flat);
+        return pushCoreFunction(isoline::binary::FuncType { .params = { isoline::binary::I32, pointer },
+                                                            .results = { isoline::binary::I32 } },
+                                position);
+    }
+
+    Result<void> ComponentValidator::threadNewIndirect(binary::CanonDefinition const& canon,
+                                                       DefinitionPosition position)
+    {
+        // thread_new_indirect (component.rs:2210-2276): a start function of one i32 (or i64 under 🐘)
+        // returning nothing, and a table of funcref, 64-bit under 🐘: [index closure] -> [i32].
+        Require(canon.immediates.size() == 2);
+        auto const type = coreTypeAt(current(), canon.immediates[0], position);
+        if (!type)
+            return std::unexpected { type.error() };
+        auto const* function = std::get_if<types::CoreFunctionTypeId>(&*type);
+        if (function == nullptr)
+            return std::unexpected { plainError(ValidationErrorCode::NotCoreFunctionType, position) };
+        auto const& start = _arena[*function];
+        auto const memory64 = validationAdmits(_features, ComponentFeature::Memory64);
+        if (start.params.size() != 1
+            || (start.params[0] != isoline::binary::I32
+                && (start.params[0] != isoline::binary::I64 || !memory64)))
+            return std::unexpected { plainError(ValidationErrorCode::ThreadStartParams, position) };
+        if (!start.results.empty())
+            return std::unexpected { plainError(ValidationErrorCode::ThreadStartResults, position) };
+        auto const& tables = current().spaces.coreTables;
+        if (canon.immediates[1] >= tables.size())
+            return std::unexpected { indexError(
+                ValidationErrorCode::TableIndexOutOfBounds, canon.immediates[1], position) };
+        auto const& table = tables[canon.immediates[1]];
+        auto const table64 = table.limits.addressType == isoline::binary::AddressType::I64;
+        if (table64)
+            if (auto admitted = admit(GatedForm::Table64, position); !admitted)
+                return admitted;
+        if (table.element != isoline::binary::FuncRef)
+            return std::unexpected { namedError(
+                ValidationErrorCode::ThreadTable, coreValueTypeText(table.element), {}, position) };
+        return pushCoreFunction(
+            isoline::binary::FuncType {
+                .params = { table64 ? isoline::binary::I64 : isoline::binary::I32, start.params[0] },
+                .results = { isoline::binary::I32 } },
+            position);
     }
 
     Result<void> ComponentValidator::checkLower(CanonicalOptions const& options,

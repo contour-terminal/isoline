@@ -87,7 +87,8 @@ TEST_CASE("Features.namesAreWasmToolsFlags")
 TEST_CASE("Features.p11Support")
 {
     // P11 implements what WASI 0.3.2 adopted bar concurrency and refuses the rest; P12 implements
-    // fixed-length lists and 64-bit memories and stages async and its stackful form (D16).
+    // fixed-length lists and 64-bit memories and stages async, its stackful form, threading and the more
+    // async built-ins (D16).
     for (auto const& row: ComponentFeatureTable)
     {
         auto const expected = [&] {
@@ -98,7 +99,9 @@ TEST_CASE("Features.p11Support")
                 case ComponentFeature::FixedLengthLists:
                 case ComponentFeature::Memory64: return Implementation::Implemented;
                 case ComponentFeature::Async:
-                case ComponentFeature::StackfulAsync: return Implementation::Staged;
+                case ComponentFeature::StackfulAsync:
+                case ComponentFeature::Threading:
+                case ComponentFeature::MoreAsyncBuiltins: return Implementation::Staged;
                 default: return Implementation::Refused;
             }
         }();
