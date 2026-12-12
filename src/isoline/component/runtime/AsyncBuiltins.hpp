@@ -31,7 +31,7 @@ class ComponentStore;
                                                         std::span<isoline::api::Value const> flatArgs);
 
 /// A store's IBuiltinHost::returnFromTask(): lifts @p task's result from @p flatArgs (MaxFlatParams) with
-/// @p binding's options and hands it to the task's caller (returnToCaller()).
+/// @p binding's options and hands it to the task's caller (Task::returnResult()).
 /// @param store The store.
 /// @param task The current task, which taskReturn() checked: it has a function.
 /// @param binding The built-in's binding.

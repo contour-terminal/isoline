@@ -24,6 +24,8 @@
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/CallSides.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/PassedValues.hpp>
+#include <isoline/component/runtime/Resources.hpp>
 #include <isoline/component/runtime/Scheduler.hpp>
 #include <isoline/component/runtime/Threads.hpp>
 #include <isoline/component/types/TypeArena.hpp>
@@ -111,17 +113,13 @@ class CallbackRef<R(Args...)>
 };
 
 /// definitions.py's on_start: supplies the arguments, one root per parameter of the callee's type.
-using OnStart = CallbackRef<std::expected<CallArguments, CallError>()>;
+using OnStart = CallbackRef<std::expected<PassedValues, CallError>()>;
 
 /// definitions.py's on_resolve: takes the results, one root per result of the callee's type, lifted in
-/// the callee's arena; it runs before `post-return`.
-using OnResolve = CallbackRef<std::expected<void, CallError>(canonical::Values)>;
-
-/// Every own among @p values, in pre-order. A list of scalars holds none, so it is skipped whole.
-/// @param values Lifted values.
-/// @return The owns.
-/// @throws std::bad_alloc When they cannot be stored.
-[[nodiscard]] std::vector<canonical::ResourceValue> ownsOf(canonical::Values const& values);
+/// the callee's arena; it runs before `post-return`. One that keeps them past the call keeps the
+/// PassedValues, and takes the values once the call succeeded: the call may still fail after it, and then
+/// nobody has them.
+using OnResolve = CallbackRef<std::expected<void, CallError>(PassedValues)>;
 
 /// Calls a lifted function through the canonical ABI (definitions.py's canon_lift) for a caller that waits
 /// for it: the embedder, a host function, or a resource destructor's drop.
@@ -135,8 +133,8 @@ using OnResolve = CallbackRef<std::expected<void, CallError>(canonical::Values)>
 /// It refuses a locked-down store first (CannotEnter, no guest code runs). In one InvocationScope, so
 /// that argument `realloc`s, the callee and `post-return` share one step budget and one GrowthRecord, it
 /// starts a Task, asks @p onStart for the arguments, lowers them into the callee (its `realloc` with
-/// `may_leave` cleared; a lowering that fails hands the owns among them back to their holder,
-/// ComponentStore::undeliver(), as a caller that cannot take the results does), destroys owned arguments,
+/// `may_leave` cleared; arguments and results the other side never takes give their owns back to their
+/// holder, PassedValues), destroys owned arguments,
 /// calls the core function, lifts the results, ends the task (BorrowOutstanding while a borrow lent to it is
 /// held), hands the results to @p onResolve, then runs `post-return` with `may_leave` cleared. After the
 /// callee, every `realloc` and the `post-return` it re-checks the store: locked down (a host swallowed a
@@ -194,18 +192,24 @@ using OnResolve = CallbackRef<std::expected<void, CallError>(canonical::Values)>
 [[nodiscard]] std::expected<void, CallError> requestCancellation(ComponentStore& store,
                                                                  CancelHandle handle) noexcept;
 
-/// Hands @p results, lifted out of the callee's table, to @p task's caller (definitions.py's Task.return_):
-/// a failure, the task's own (TaskResolved, BorrowOutstanding) or the caller's, gives the owns among them
-/// back to the callee's table (ComponentStore::undeliver()), as a caller that cannot take results does.
+/// lift_flat_values out of a guest, @p types from the core values @p flat: the one way values leave a guest's
+/// table. The owns among them are the result's to deliver or give back; those lifted before a failure go back
+/// to the guest at once (ComponentStore::undeliver()).
 /// @param store The store.
-/// @param task The task returning.
-/// @param results Its results.
-/// @param handles The handles the result type holds.
-/// @return Nothing, or the failure.
-[[nodiscard]] std::expected<void, CallError> returnToCaller(ComponentStore& store,
-                                                            Task& task,
-                                                            canonical::Values results,
-                                                            types::HandleContent handles);
+/// @param context The guest's side, over @p handles.
+/// @param handles The guest's handle operations.
+/// @param types The types lifted.
+/// @param flat Their flat values, or a pointer to them past @p maxFlat.
+/// @param maxFlat The most core values that pass flat.
+/// @param content The handles the types may hold.
+/// @return The values; or the trap the lift ended in.
+[[nodiscard]] std::expected<PassedValues, CallError> liftFromGuest(ComponentStore& store,
+                                                                   canonical::LiftContext& context,
+                                                                   ResourceOperations& handles,
+                                                                   std::span<types::TypeId const> types,
+                                                                   std::span<isoline::api::Value const> flat,
+                                                                   uint32_t maxFlat,
+                                                                   types::HandleContent content);
 
 /// The core values of a direct call, which its caller owns, sized by its plan: as many arguments as the
 /// callee's core function takes, and as many results as it returns.

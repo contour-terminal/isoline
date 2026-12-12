@@ -31,6 +31,7 @@ target_sources(isoline_component
         runtime/Resources.cpp
         runtime/Completions.cpp
         runtime/ComponentStore.cpp
+        runtime/PassedValues.cpp
         runtime/Calls.cpp
         runtime/Waitables.cpp
         runtime/Streams.cpp
@@ -76,6 +77,7 @@ target_sources(isoline_component
             runtime/StreamBuiltins.hpp
             runtime/Growth.hpp
             runtime/CallSides.hpp
+            runtime/PassedValues.hpp
             runtime/Threads.hpp
             runtime/Scheduler.hpp
             validate/Validator.hpp
@@ -173,6 +175,10 @@ if(ISOLINE_TESTING)
                               SPELLING require CHECK "[^\n]*_callerCode == CallerCode::Outside[^\n]*"
                               COMMAND isoline_component_test
                                       "Typed.directCallerCodeMakingAHostResourceIsAContractViolation")
+    # An own among values passed as holding none (PassedValues::withoutOwns()): a contract violation.
+    isoline_add_contract_test(NAME isoline_component_contract_passed_without_owns SPELLING contract
+                              CHECK "ownsOf[(]values[)][.]empty[(][)]"
+                              COMMAND isoline_component_test "Calls.ownsPassedAsWithoutAreAContractViolation")
     # A drain from a completion's work is a contract violation, its drain's only record's included
     # (CompletionQueue::drain()).
     isoline_add_contract_test(NAME isoline_component_contract_completions_nested_drain SPELLING contract

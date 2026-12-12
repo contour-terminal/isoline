@@ -43,7 +43,6 @@ using isoline::component::canonical::Values;
 using isoline::component::runtime::backpressureDec;
 using isoline::component::runtime::backpressureInc;
 using isoline::component::runtime::BuiltinBinding;
-using isoline::component::runtime::CallArguments;
 using isoline::component::runtime::CallError;
 using isoline::component::runtime::CancelHandle;
 using isoline::component::runtime::ComponentStore;
@@ -56,6 +55,7 @@ using isoline::component::runtime::ITaskCaller;
 using isoline::component::runtime::LiftedFunction;
 using isoline::component::runtime::MaxBackpressure;
 using isoline::component::runtime::MayLeave;
+using isoline::component::runtime::PassedValues;
 using isoline::component::runtime::ResolvedOptions;
 using isoline::component::runtime::StoreState;
 using isoline::component::runtime::taskCancel;
@@ -100,14 +100,13 @@ class UnreachedCaller final: public ITaskCaller
   public:
     void taskBegun(CancelHandle /*handle*/) noexcept override {}
 
-    [[nodiscard]] std::expected<CallArguments, CallError> start() override
+    [[nodiscard]] std::expected<PassedValues, CallError> start() override
     {
         FAIL("the caller was asked to start");
         return std::unexpected { CallError { isoline::component::canonical::trapOf(TrapCode::CannotEnter) } };
     }
 
-    [[nodiscard]] std::expected<void, CallError> resolve(
-        std::optional<isoline::component::canonical::Values> /*results*/) override
+    [[nodiscard]] std::expected<void, CallError> resolve(std::optional<PassedValues> /*results*/) override
     {
         FAIL("the caller was resolved");
         return {};
@@ -120,14 +119,13 @@ class RecordingCaller final: public ITaskCaller
   public:
     void taskBegun(CancelHandle /*handle*/) noexcept override {}
 
-    [[nodiscard]] std::expected<CallArguments, CallError> start() override
+    [[nodiscard]] std::expected<PassedValues, CallError> start() override
     {
         FAIL("the caller was asked to start");
         return std::unexpected { CallError { isoline::component::canonical::trapOf(TrapCode::CannotEnter) } };
     }
 
-    [[nodiscard]] std::expected<void, CallError> resolve(
-        std::optional<isoline::component::canonical::Values> results) override
+    [[nodiscard]] std::expected<void, CallError> resolve(std::optional<PassedValues> results) override
     {
         resolutions.push_back(results.has_value());
         return {};

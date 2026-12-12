@@ -966,7 +966,11 @@ own handle among its arguments is the host's (lifting removed it from the guest'
 a table of the owns the host holds, as Wasmtime does: lifting an own to the host, as an argument or a
 call's result, and `hostResource(Own)` add one; `drop`, passing it to a call and returning it from a host
 function take one, and an own the host does not hold is refused (`ArgumentMismatch`, or the host
-function's `HostFailure`), so a resource is destroyed once. The table is capped by `maxHostOwns`
+function's `HostFailure`), so a resource is destroyed once. An own passed to a call whose callee never takes it
+(it never starts, or its lowering fails) is the host's again (`hostHolds` tells): `drop` destroys one of a host type though the failure locked the store
+down, and refuses one of a guest's type (`LockedDown`), which ends with the store; an own a
+call returned before it failed (a trapping `post-return`, a trap after `task.return`) is destroyed as the store
+locks down. The table is capped by `maxHostOwns`
 (1000000), and each of its entries is charged `HostOwnEntryBytes` (64) to `maxLiveValueBytes`, so no
 guest grows it without bound: an own past either cap fails the call that would hand it to the host
 (`ResourceExhausted`, which locks the store down; the owns it could not hold are destroyed as it does), and

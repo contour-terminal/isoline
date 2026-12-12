@@ -28,8 +28,6 @@ using isoline::component::canonical::LiveBytesBudget;
 using isoline::component::canonical::Trap;
 using isoline::component::canonical::TrapCode;
 using isoline::component::canonical::ValueBuilder;
-using isoline::component::canonical::Values;
-using isoline::component::runtime::CallArguments;
 using isoline::component::runtime::CallError;
 using isoline::component::runtime::CancelDelivery;
 using isoline::component::runtime::CancelHandle;
@@ -37,6 +35,7 @@ using isoline::component::runtime::Cancellable;
 using isoline::component::runtime::Event;
 using isoline::component::runtime::EventCode;
 using isoline::component::runtime::ITaskCaller;
+using isoline::component::runtime::PassedValues;
 using isoline::component::runtime::Seatless;
 using isoline::component::runtime::Subtask;
 using isoline::component::runtime::SyncWaiter;
@@ -88,28 +87,28 @@ class FakeCaller final: public ITaskCaller
   public:
     void taskBegun(CancelHandle /*handle*/) noexcept override {}
 
-    [[nodiscard]] std::expected<CallArguments, CallError> start() override
+    [[nodiscard]] std::expected<PassedValues, CallError> start() override
     {
         ++started;
         auto builder = ValueBuilder { _arena, {}, _budget };
         auto built = builder.finish();
         REQUIRE(built.has_value());
-        return CallArguments { std::move(*built) };
+        return PassedValues::withoutOwns(std::move(*built));
     }
 
-    [[nodiscard]] std::expected<void, CallError> resolve(std::optional<Values> results) override
+    [[nodiscard]] std::expected<void, CallError> resolve(std::optional<PassedValues> results) override
     {
         resolutions.push_back(results.has_value() ? Resolution::Returned : Resolution::Cancelled);
         return {};
     }
 
     /// An empty result list.
-    [[nodiscard]] Values results()
+    [[nodiscard]] PassedValues results()
     {
         auto builder = ValueBuilder { _arena, {}, _budget };
         auto built = builder.finish();
         REQUIRE(built.has_value());
-        return std::move(*built);
+        return PassedValues::withoutOwns(std::move(*built));
     }
 
     int started = 0;                        ///< The start() calls.
@@ -352,7 +351,7 @@ TEST_CASE("Threads.startAsksTheCaller")
     CHECK(task.state() == Task::State::Initial);
     auto const arguments = task.start();
     REQUIRE(arguments.has_value());
-    CHECK(std::holds_alternative<Values>(*arguments));
+    CHECK(arguments->values().rootCount() == 0);
     CHECK(caller.started == 1);
     CHECK(task.state() == Task::State::Started);
     tasks.end(task.id());
