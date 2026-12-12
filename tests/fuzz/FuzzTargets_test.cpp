@@ -80,8 +80,12 @@ struct RegressionRow
           .generated = ReplaysThroughGenerator::Yes,
           .failure =
               [](std::span<std::byte const> input, FeatureSet compiledFeatures) {
-                  auto const outcome = fuzz::runDifferential(
-                      input, fuzz::DifferentialSelection { .compiledFeatures = compiledFeatures });
+                  auto const outcome = fuzz::runDifferential(input,
+                                                             fuzz::DifferentialSelection {
+                                                                 .modes = {},
+                                                                 .participants = {},
+                                                                 .compiledFeatures = compiledFeatures,
+                                                             });
                   return outcome ? std::string {}
                                  : outcome.error().participant + " in " + outcome.error().field;
               } },
