@@ -1526,7 +1526,9 @@ function(isolineAddHostileTest name spec seconds)
         add_test(NAME ${name} COMMAND isoline_test "${spec}")
     endif()
     math(EXPR timeout "${seconds} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
-    set_tests_properties(${name} PROPERTIES LABELS unit TIMEOUT ${timeout})
+    # A case whose subject this host lacks (a SIMD shape where no target the host runs lowers SIMD) skips, and
+    # Catch2 exits 4 when every case it ran skipped.
+    set_tests_properties(${name} PROPERTIES LABELS unit TIMEOUT ${timeout} SKIP_RETURN_CODE 4)
 endfunction()
 # The hostile cases, each a compile or translation of millions of body units, run an entry each, side by side:
 # one row per case, its name and its seconds; the entry is named after the case, less a "Hostile." prefix.

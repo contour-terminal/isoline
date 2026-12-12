@@ -15,7 +15,9 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/arm64/BranchLayout.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
@@ -63,6 +65,11 @@ BranchTargetEnforcement Arm64Target::branchTargets() const noexcept
     // The row the code is emitted with (encode()), not the one it is verified against: the pads are the
     // code's.
     return branchTargetsOf(hardeningFor(_description.abi).pads);
+}
+
+FeatureSet Arm64Target::loweredFeatures() const noexcept
+{
+    return moduleFeatures(machine::Architecture::Arm64);
 }
 
 machine::ConventionRow const& Arm64Target::internalConventionRow(machine::ContextReload reload) const noexcept

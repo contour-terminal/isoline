@@ -81,16 +81,17 @@ namespace isoline::compiler
 [[nodiscard]] std::expected<void, CompileError> checkModuleWithin(validate::ValidatedModule const& module,
                                                                   FeatureSet admitted);
 
-/// Whether @p target lowers every value of @p function: a V128 needs SIMD lowered for it (the lowered column
-/// of CompilerFeatureTable's row, refusesModules()). What each target's selection asks before it selects
-/// anything, so that a function checkModule() did not see (a test's) is refused rather than lowered as words;
-/// checkModule() refuses its module first in a compile.
+/// Whether a target that lowers @p lowered lowers every value of @p function: a V128 needs SIMD among them
+/// (a backend's are moduleFeatures() of its architecture, the lowered column of CompilerFeatureTable's row).
+/// What each target's selection asks before it selects anything, so that a function checkModule() did not
+/// see (a test's) is refused rather than lowered as words; checkModule() refuses its module first in a
+/// compile.
 /// @param function The function, translated.
-/// @param target The architecture it is selected for.
+/// @param lowered The features the target lowers (machine::SelectionContext::lowered).
 /// @param codeIndex Its code index, for the error.
 /// @return Nothing; or UnsupportedFeature naming SIMD.
 [[nodiscard]] std::expected<void, CompileError> checkValuesLowered(intermediate::Function const& function,
-                                                                   machine::Architecture target,
+                                                                   FeatureSet lowered,
                                                                    uint32_t codeIndex) noexcept;
 
 /// Whether @p module involves a v128 anywhere (P5b Decision D5): a function type's parameter or result (which

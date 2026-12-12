@@ -8,6 +8,7 @@
 #include <expected>
 #include <span>
 
+#include <isoline/Features.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
@@ -37,6 +38,7 @@ class ForwardingTarget: public ITarget
     {
         return _target->branchTargets();
     }
+    [[nodiscard]] FeatureSet loweredFeatures() const noexcept override { return _target->loweredFeatures(); }
     [[nodiscard]] ConventionRow const& conventionRow(Convention convention) const override
     {
         return _target->conventionRow(convention);

@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// x86-64's vector sequences (VectorSequences.hpp): one row per SIMD operation, or per tier's form of one, in
+// no order the selection depends on. Selection.def's rows name them (vectorSequence(), vexSequence()).
+//
+//   ISOLINE_X86_64_VECTOR_SEQUENCE(Name, step, …)
+//
+// A step is step(form, {operands}), three-address: its destination first, then its sources, then an
+// immediate, and its form the legacy SSE one (VexFormTable gives the VEX form); or splat32(V, value) or
+// splat64(V, value). The operands are Res (the result), Op0 and Op1 (the operation's operands, Op0 the lowest
+// on the stack), V0 … V19 (temporary vectors) and imm(n). cmpps's predicates: 0 eq, 1 lt, 2 le, 3 unord,
+// 4 neq; roundps's modes (RoundingMode, precision exceptions suppressed): 8 nearest, 9 floor, 10 ceil,
+// 11 trunc.
+//
+// The float semantics are Wasm's lane by lane (P5b Decision D13); a NaN a sequence makes may be any NaN, which
+// canonicalizeNanVector makes the canonical one in Deterministic mode.
+//
+// The file has no include guard; each includer defines ISOLINE_X86_64_VECTOR_SEQUENCE.
+//
+// clang-format off
+
+// Splats: the scalar's lane 0 (a float's register) in every lane.
+ISOLINE_X86_64_VECTOR_SEQUENCE(SplatSingle, step(PshufdRRI, { Res, Op0, imm(0x00) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SplatDouble, step(PshufdRRI, { Res, Op0, imm(0x44) }))
+
+// Comparisons by a predicate: gt and ge are lt and le of the operands exchanged. neq is unordered-or-unequal,
+// so a NaN lane is unequal, as Wasm's ne says.
+ISOLINE_X86_64_VECTOR_SEQUENCE(EqualSingles,        step(CmppsRRI, { Res, Op0, Op1, imm(0) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NotEqualSingles,     step(CmppsRRI, { Res, Op0, Op1, imm(4) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessSingles,         step(CmppsRRI, { Res, Op0, Op1, imm(1) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterSingles,      step(CmppsRRI, { Res, Op1, Op0, imm(1) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessEqualSingles,    step(CmppsRRI, { Res, Op0, Op1, imm(2) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterEqualSingles, step(CmppsRRI, { Res, Op1, Op0, imm(2) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(EqualDoubles,        step(CmppdRRI, { Res, Op0, Op1, imm(0) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NotEqualDoubles,     step(CmppdRRI, { Res, Op0, Op1, imm(4) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessDoubles,         step(CmppdRRI, { Res, Op0, Op1, imm(1) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterDoubles,      step(CmppdRRI, { Res, Op1, Op0, imm(1) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessEqualDoubles,    step(CmppdRRI, { Res, Op0, Op1, imm(2) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterEqualDoubles, step(CmppdRRI, { Res, Op1, Op0, imm(2) }))
+
+// The width conversions: cvtpd2ps zeroes the high half, as demote_f64x2_zero's lanes 2 and 3 are; cvtps2pd
+// widens the low half (an sNaN becomes a quiet NaN of its payload).
+ISOLINE_X86_64_VECTOR_SEQUENCE(DemoteZero,  step(Cvtpd2psRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(PromoteLow,  step(Cvtps2pdRR, { Res, Op0 }))
+
+// Rounding with SSE4.1: roundps and roundpd by an explicit mode, never MXCSR's (D13).
+ISOLINE_X86_64_VECTOR_SEQUENCE(CeilSingles,       step(RoundpsRRI, { Res, Op0, imm(10) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(FloorSingles,      step(RoundpsRRI, { Res, Op0, imm(9) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateSingles,   step(RoundpsRRI, { Res, Op0, imm(11) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NearestSingles,    step(RoundpsRRI, { Res, Op0, imm(8) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(CeilDoubles,       step(RoundpdRRI, { Res, Op0, imm(10) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(FloorDoubles,      step(RoundpdRRI, { Res, Op0, imm(9) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateDoubles,   step(RoundpdRRI, { Res, Op0, imm(11) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NearestDoubles,    step(RoundpdRRI, { Res, Op0, imm(8) }))
+
+// Rounding without SSE4.1 (D10's SSE2 fallback, a sequence where D13 named the VectorFloatRound stub): a lane
+// of magnitude a = |x| below M (2^23 for a single, 2^52 for a double, past which every value is an integer)
+// rounds to nearest, ties to even, as (a + M) − M under MXCSR's default mode; nearest is that with x's sign,
+// trunc that less 1 where it passed a, then with x's sign; floor is the signed nearest n less 1 where n > x,
+// ceil n plus 1 where n < x, then with x's sign (−0.5 rounds up to −0). Every other lane (|x| ≥ M, ±inf, NaN)
+// is x times 1 (nearest: x − 0), which is x but for a signalling NaN, made quiet as Wasm's arithmetic NaN is.
+// V1 is the magnitude mask, V4 the lanes below M.
+ISOLINE_X86_64_VECTOR_SEQUENCE(NearestSinglesBaseline,
+    step(PcmpeqdRR, { V0, Op0, Op0 }), step(PsrldRI, { V1, V0, imm(1) }), step(AndpsRR, { V2, V1, Op0 }),
+    splat32(V3, 0x4B00'0000), step(CmppsRRI, { V4, V2, V3, imm(1) }), step(AddpsRR, { V5, V2, V3 }),
+    step(SubpsRR, { V6, V5, V3 }), step(AndnpsRR, { V7, V1, Op0 }), step(OrpsRR, { V8, V6, V7 }),
+    step(XorpsRR, { V9, Op0, Op0 }), step(SubpsRR, { V10, Op0, V9 }), step(AndpsRR, { V11, V4, V8 }),
+    step(AndnpsRR, { V12, V4, V10 }), step(OrpsRR, { Res, V11, V12 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateSinglesBaseline,
+    step(PcmpeqdRR, { V0, Op0, Op0 }), step(PsrldRI, { V1, V0, imm(1) }), step(AndpsRR, { V2, V1, Op0 }),
+    splat32(V3, 0x4B00'0000), step(CmppsRRI, { V4, V2, V3, imm(1) }), step(AddpsRR, { V5, V2, V3 }),
+    step(SubpsRR, { V6, V5, V3 }), step(CmppsRRI, { V7, V2, V6, imm(1) }), splat32(V8, 0x3F80'0000),
+    step(AndpsRR, { V9, V7, V8 }), step(SubpsRR, { V10, V6, V9 }), step(AndnpsRR, { V11, V1, Op0 }),
+    step(OrpsRR, { V12, V10, V11 }), step(AndpsRR, { V13, V4, V12 }), step(MulpsRR, { V14, Op0, V8 }),
+    step(AndnpsRR, { V15, V4, V14 }), step(OrpsRR, { Res, V13, V15 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(FloorSinglesBaseline,
+    step(PcmpeqdRR, { V0, Op0, Op0 }), step(PsrldRI, { V1, V0, imm(1) }), step(AndpsRR, { V2, V1, Op0 }),
+    splat32(V3, 0x4B00'0000), step(CmppsRRI, { V4, V2, V3, imm(1) }), step(AddpsRR, { V5, V2, V3 }),
+    step(SubpsRR, { V6, V5, V3 }), step(AndnpsRR, { V7, V1, Op0 }), step(OrpsRR, { V8, V6, V7 }),
+    step(CmppsRRI, { V9, Op0, V8, imm(1) }), splat32(V10, 0x3F80'0000), step(AndpsRR, { V11, V9, V10 }),
+    step(SubpsRR, { V12, V8, V11 }), step(AndpsRR, { V13, V4, V12 }), step(MulpsRR, { V14, Op0, V10 }),
+    step(AndnpsRR, { V15, V4, V14 }), step(OrpsRR, { Res, V13, V15 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(CeilSinglesBaseline,
+    step(PcmpeqdRR, { V0, Op0, Op0 }), step(PsrldRI, { V1, V0, imm(1) }), step(AndpsRR, { V2, V1, Op0 }),
+    splat32(V3, 0x4B00'0000), step(CmppsRRI, { V4, V2, V3, imm(1) }), step(AddpsRR, { V5, V2, V3 }),
+    step(SubpsRR, { V6, V5, V3 }), step(AndnpsRR, { V7, V1, Op0 }), step(OrpsRR, { V8, V6, V7 }),
+    step(CmppsRRI, { V9, V8, Op0, imm(1) }), splat32(V10, 0x3F80'0000), step(AndpsRR, { V11, V9, V10 }),
+    step(AddpsRR, { V12, V8, V11 }), step(OrpsRR, { V13, V12, V7 }), step(AndpsRR, { V14, V4, V13 }),
+    step(MulpsRR, { V15, Op0, V10 }), step(AndnpsRR, { V16, V4, V15 }), step(OrpsRR, { Res, V14, V16 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NearestDoublesBaseline,
+    step(PcmpeqdRR, { V0, Op0, Op0 }), step(PsrlqRI, { V1, V0, imm(1) }), step(AndpsRR, { V2, V1, Op0 }),
+    splat64(V3, 0x4330'0000'0000'0000), step(CmppdRRI, { V4, V2, V3, imm(1) }), step(AddpdRR, { V5, V2, V3 }),
+    step(SubpdRR, { V6, V5, V3 }), step(AndnpsRR, { V7, V1, Op0 }), step(OrpsRR, { V8, V6, V7 }),
+    step(XorpsRR, { V9, Op0, Op0 }), step(SubpdRR, { V10, Op0, V9 }), step(AndpsRR, { V11, V4, V8 }),
+    step(AndnpsRR, { V12, V4, V10 }), step(OrpsRR, { Res, V11, V12 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateDoublesBaseline,
+    step(PcmpeqdRR, { V0, Op0, Op0 }), step(PsrlqRI, { V1, V0, imm(1) }), step(AndpsRR, { V2, V1, Op0 }),
+    splat64(V3, 0x4330'0000'0000'0000), step(CmppdRRI, { V4, V2, V3, imm(1) }), step(AddpdRR, { V5, V2, V3 }),
+    step(SubpdRR, { V6, V5, V3 }), step(CmppdRRI, { V7, V2, V6, imm(1) }), splat64(V8, 0x3FF0'0000'0000'0000),
+    step(AndpsRR, { V9, V7, V8 }), step(SubpdRR, { V10, V6, V9 }), step(AndnpsRR, { V11, V1, Op0 }),
+    step(OrpsRR, { V12, V10, V11 }), step(AndpsRR, { V13, V4, V12 }), step(MulpdRR, { V14, Op0, V8 }),
+    step(AndnpsRR, { V15, V4, V14 }), step(OrpsRR, { Res, V13, V15 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(FloorDoublesBaseline,
+    step(PcmpeqdRR, { V0, Op0, Op0 }), step(PsrlqRI, { V1, V0, imm(1) }), step(AndpsRR, { V2, V1, Op0 }),
+    splat64(V3, 0x4330'0000'0000'0000), step(CmppdRRI, { V4, V2, V3, imm(1) }), step(AddpdRR, { V5, V2, V3 }),
+    step(SubpdRR, { V6, V5, V3 }), step(AndnpsRR, { V7, V1, Op0 }), step(OrpsRR, { V8, V6, V7 }),
+    step(CmppdRRI, { V9, Op0, V8, imm(1) }), splat64(V10, 0x3FF0'0000'0000'0000), step(AndpsRR, { V11, V9, V10 }),
+    step(SubpdRR, { V12, V8, V11 }), step(AndpsRR, { V13, V4, V12 }), step(MulpdRR, { V14, Op0, V10 }),
+    step(AndnpsRR, { V15, V4, V14 }), step(OrpsRR, { Res, V13, V15 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(CeilDoublesBaseline,
+    step(PcmpeqdRR, { V0, Op0, Op0 }), step(PsrlqRI, { V1, V0, imm(1) }), step(AndpsRR, { V2, V1, Op0 }),
+    splat64(V3, 0x4330'0000'0000'0000), step(CmppdRRI, { V4, V2, V3, imm(1) }), step(AddpdRR, { V5, V2, V3 }),
+    step(SubpdRR, { V6, V5, V3 }), step(AndnpsRR, { V7, V1, Op0 }), step(OrpsRR, { V8, V6, V7 }),
+    step(CmppdRRI, { V9, V8, Op0, imm(1) }), splat64(V10, 0x3FF0'0000'0000'0000), step(AndpsRR, { V11, V9, V10 }),
+    step(AddpdRR, { V12, V8, V11 }), step(OrpsRR, { V13, V12, V7 }), step(AndpsRR, { V14, V4, V13 }),
+    step(MulpdRR, { V15, Op0, V10 }), step(AndnpsRR, { V16, V4, V15 }), step(OrpsRR, { Res, V14, V16 }))
+
+// abs and neg: the sign bit cleared (and with all ones shifted right by one) or flipped (xor with all ones
+// shifted left to the sign); a NaN keeps its payload, as Wasm's abs and neg are bitwise.
+ISOLINE_X86_64_VECTOR_SEQUENCE(AbsoluteSingles,
+    step(PcmpeqdRR, { V0, Op0, Op0 }), step(PsrldRI, { V1, V0, imm(1) }), step(AndpsRR, { Res, V1, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NegateSingles,
+    step(PcmpeqdRR, { V0, Op0, Op0 }), step(PslldRI, { V1, V0, imm(31) }), step(XorpsRR, { Res, V1, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AbsoluteDoubles,
+    step(PcmpeqdRR, { V0, Op0, Op0 }), step(PsrlqRI, { V1, V0, imm(1) }), step(AndpsRR, { Res, V1, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NegateDoubles,
+    step(PcmpeqdRR, { V0, Op0, Op0 }), step(PsllqRI, { V1, V0, imm(63) }), step(XorpsRR, { Res, V1, Op0 }))
+
+// The arithmetic of one instruction.
+ISOLINE_X86_64_VECTOR_SEQUENCE(SquareRootSingles, step(SqrtpsRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AddSingles,        step(AddpsRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SubtractSingles,   step(SubpsRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MultiplySingles,   step(MulpsRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(DivideSingles,     step(DivpsRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SquareRootDoubles, step(SqrtpdRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AddDoubles,        step(AddpdRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SubtractDoubles,   step(SubpdRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MultiplyDoubles,   step(MulpdRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(DivideDoubles,     step(DivpdRR, { Res, Op0, Op1 }))
+
+// min and max (D13: dedicated sequences, Cranelift's): minps and maxps give their second operand where
+// either is a NaN or both are zeros, so each runs both ways. min ors the two, which keeps −0 over +0 and
+// makes a NaN of a NaN lane, then sets every bit of each unordered lane and clears its payload's low bits;
+// max xors the two (the bits they differ in: a sign of zeros, or a NaN's), ors that into the first, which
+// makes a NaN of a NaN lane, and subtracts it, which turns −0 into +0 where the two were zeros of both signs;
+// then clears an unordered lane's payload's low bits. A NaN lane comes out a quiet NaN.
+ISOLINE_X86_64_VECTOR_SEQUENCE(MinimumSingles,
+    step(MinpsRR, { V0, Op0, Op1 }), step(MinpsRR, { V1, Op1, Op0 }), step(OrpsRR, { V2, V0, V1 }),
+    step(CmppsRRI, { V3, V2, V1, imm(3) }), step(OrpsRR, { V4, V2, V3 }), step(PsrldRI, { V5, V3, imm(10) }),
+    step(AndnpsRR, { Res, V5, V4 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MaximumSingles,
+    step(MaxpsRR, { V0, Op0, Op1 }), step(MaxpsRR, { V1, Op1, Op0 }), step(XorpsRR, { V2, V0, V1 }),
+    step(OrpsRR, { V3, V0, V2 }), step(SubpsRR, { V4, V3, V2 }), step(CmppsRRI, { V5, V3, V3, imm(3) }),
+    step(PsrldRI, { V6, V5, imm(10) }), step(AndnpsRR, { Res, V6, V4 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MinimumDoubles,
+    step(MinpdRR, { V0, Op0, Op1 }), step(MinpdRR, { V1, Op1, Op0 }), step(OrpsRR, { V2, V0, V1 }),
+    step(CmppdRRI, { V3, V2, V1, imm(3) }), step(OrpsRR, { V4, V2, V3 }), step(PsrlqRI, { V5, V3, imm(13) }),
+    step(AndnpsRR, { Res, V5, V4 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MaximumDoubles,
+    step(MaxpdRR, { V0, Op0, Op1 }), step(MaxpdRR, { V1, Op1, Op0 }), step(XorpsRR, { V2, V0, V1 }),
+    step(OrpsRR, { V3, V0, V2 }), step(SubpdRR, { V4, V3, V2 }), step(CmppdRRI, { V5, V3, V3, imm(3) }),
+    step(PsrlqRI, { V6, V5, imm(13) }), step(AndnpsRR, { Res, V6, V4 }))
+
+// pmin and pmax as Wasm defines them (b < a ? b : a, a < b ? b : a): minps and maxps of the operands
+// exchanged, which give the first operand where either is a NaN or both are zeros.
+ISOLINE_X86_64_VECTOR_SEQUENCE(PseudoMinimumSingles, step(MinpsRR, { Res, Op1, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(PseudoMaximumSingles, step(MaxpsRR, { Res, Op1, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(PseudoMinimumDoubles, step(MinpdRR, { Res, Op1, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(PseudoMaximumDoubles, step(MaxpdRR, { Res, Op1, Op0 }))
+
+// i32x4.trunc_sat_f32x4_s: a NaN lane zeroed (and with its ordered mask), truncated (an overflow of either
+// sign is 0x80000000), then the lanes that overflowed upward (x positive, the result's sign set) flipped to
+// 0x7FFFFFFF.
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateSaturatingSigned,
+    step(CmppsRRI, { V0, Op0, Op0, imm(0) }), step(AndpsRR, { V1, V0, Op0 }), step(PxorRR, { V2, V0, V1 }),
+    step(Cvttps2dqRR, { V3, V1 }), step(PandRR, { V4, V2, V3 }), step(PsradRI, { V5, V4, imm(31) }),
+    step(PxorRR, { Res, V3, V5 }))
+// i32x4.trunc_sat_f32x4_u: x clamped below at +0 (maxps gives 0 for a NaN), truncated once as it is and once
+// less 2^31 (cvtdq2ps of 0x7FFFFFFF); the second's lanes at or past 2^32 flipped to 0x7FFFFFFF, its negative
+// ones clamped to 0 (pmaxsd with SSE4.1, the sign mask's complement without), and the two added.
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateSaturatingUnsigned,
+    step(XorpsRR, { V0, Op0, Op0 }), step(MaxpsRR, { V1, Op0, V0 }), step(PcmpeqdRR, { V2, Op0, Op0 }),
+    step(PsrldRI, { V3, V2, imm(1) }), step(Cvtdq2psRR, { V4, V3 }), step(Cvttps2dqRR, { V5, V1 }),
+    step(SubpsRR, { V6, V1, V4 }), step(CmppsRRI, { V7, V4, V6, imm(2) }), step(Cvttps2dqRR, { V8, V6 }),
+    step(PxorRR, { V9, V8, V7 }), step(PmaxsdRR, { V10, V9, V0 }), step(PadddRR, { Res, V10, V5 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateSaturatingUnsignedBaseline,
+    step(XorpsRR, { V0, Op0, Op0 }), step(MaxpsRR, { V1, Op0, V0 }), step(PcmpeqdRR, { V2, Op0, Op0 }),
+    step(PsrldRI, { V3, V2, imm(1) }), step(Cvtdq2psRR, { V4, V3 }), step(Cvttps2dqRR, { V5, V1 }),
+    step(SubpsRR, { V6, V1, V4 }), step(CmppsRRI, { V7, V4, V6, imm(2) }), step(Cvttps2dqRR, { V8, V6 }),
+    step(PxorRR, { V9, V8, V7 }), step(PsradRI, { V10, V9, imm(31) }), step(PandnRR, { V11, V10, V9 }),
+    step(PadddRR, { Res, V11, V5 }))
+
+// f32x4.convert_i32x4_s: one instruction. convert_i32x4_u: the low 16 bits converted exactly, the high 16
+// halved, converted exactly and doubled, the two added, rounding once.
+ISOLINE_X86_64_VECTOR_SEQUENCE(ConvertSigned, step(Cvtdq2psRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ConvertUnsigned,
+    step(PslldRI, { V0, Op0, imm(16) }), step(PsrldRI, { V1, V0, imm(16) }), step(PsubdRR, { V2, Op0, V1 }),
+    step(Cvtdq2psRR, { V3, V1 }), step(PsrldRI, { V4, V2, imm(1) }), step(Cvtdq2psRR, { V5, V4 }),
+    step(AddpsRR, { V6, V5, V5 }), step(AddpsRR, { Res, V6, V3 }))
+
+// i32x4.trunc_sat_f64x2_s_zero: x clamped above at 2147483647.0, a NaN lane's bound 0 (minpd gives its second
+// operand for a NaN), truncated (below −2^31 is 0x80000000, the minimum); the high half zero.
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateSaturatingSignedZero,
+    step(CmppdRRI, { V0, Op0, Op0, imm(0) }), splat64(V1, 0x41DF'FFFF'FFC0'0000), step(AndpsRR, { V2, V0, V1 }),
+    step(MinpdRR, { V3, Op0, V2 }), step(Cvttpd2dqRR, { Res, V3 }))
+// i32x4.trunc_sat_f64x2_u_zero: x clamped into [+0, 4294967295.0] (a NaN to 0), truncated (roundpd with
+// SSE4.1; without, rounded to nearest and less 1 where that passed it), plus 2^52, whose low words are then
+// the integers, gathered into the low half beside zeros.
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateSaturatingUnsignedZero,
+    step(XorpsRR, { V0, Op0, Op0 }), step(MaxpdRR, { V1, Op0, V0 }), splat64(V2, 0x41EF'FFFF'FFE0'0000),
+    step(MinpdRR, { V3, V1, V2 }), step(RoundpdRRI, { V4, V3, imm(11) }), splat64(V5, 0x4330'0000'0000'0000),
+    step(AddpdRR, { V6, V4, V5 }), step(ShufpsRRI, { Res, V6, V0, imm(0x88) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateSaturatingUnsignedZeroBaseline,
+    step(XorpsRR, { V0, Op0, Op0 }), step(MaxpdRR, { V1, Op0, V0 }), splat64(V2, 0x41EF'FFFF'FFE0'0000),
+    step(MinpdRR, { V3, V1, V2 }), splat64(V4, 0x4330'0000'0000'0000), step(AddpdRR, { V5, V3, V4 }),
+    step(SubpdRR, { V6, V5, V4 }), step(CmppdRRI, { V7, V3, V6, imm(1) }), splat64(V8, 0x3FF0'0000'0000'0000),
+    step(AndpsRR, { V9, V7, V8 }), step(SubpdRR, { V10, V5, V9 }), step(ShufpsRRI, { Res, V10, V0, imm(0x88) }))
+
+// f64x2.convert_low_i32x4_s: one instruction. _u: each low word under 0x43300000 is the double 2^52 plus it,
+// less 2^52 exactly.
+ISOLINE_X86_64_VECTOR_SEQUENCE(ConvertLowSigned, step(Cvtdq2pdRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ConvertLowUnsigned,
+    splat32(V0, 0x4330'0000), step(UnpcklpsRR, { V1, Op0, V0 }), splat64(V2, 0x4330'0000'0000'0000),
+    step(SubpdRR, { Res, V1, V2 }))
+
+// canonicalizeNanVector (P5b Decision D13): every unordered lane replaced by the canonical NaN of its width
+// (positive, quiet, the payload's top bit alone), every other lane kept.
+ISOLINE_X86_64_VECTOR_SEQUENCE(CanonicalizeNanSingles,
+    step(CmppsRRI, { V0, Op0, Op0, imm(3) }), splat32(V1, 0x7FC0'0000), step(AndpsRR, { V2, V0, V1 }),
+    step(AndnpsRR, { V3, V0, Op0 }), step(OrpsRR, { Res, V2, V3 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(CanonicalizeNanDoubles,
+    step(CmppdRRI, { V0, Op0, Op0, imm(3) }), splat64(V1, 0x7FF8'0000'0000'0000), step(AndpsRR, { V2, V0, V1 }),
+    step(AndnpsRR, { V3, V0, Op0 }), step(OrpsRR, { Res, V2, V3 }))
+
+// clang-format on

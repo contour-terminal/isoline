@@ -13,9 +13,11 @@
 #include <expected>
 #include <initializer_list>
 #include <memory_resource>
+#include <optional>
 #include <span>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/IndirectTargets.hpp>
@@ -67,6 +69,10 @@ struct SelectionContext
     /// Whether the module's code records an exception site at every call (computed once per module, as the
     /// translation decides it): where it does, a host tail call's out-of-line call is a Discarded site.
     SiteTables siteTables = SiteTables::None;
+    /// The features whose values selection lowers: the compile's target's (ITarget::loweredFeatures()), which
+    /// the Compiler passes. None, where the caller does not say, for compiler::moduleFeatures() of the
+    /// architecture selected for.
+    std::optional<FeatureSet> lowered {};
 };
 
 /// What a function's code reaches beyond itself in the module's code buffer: every function of the module,
@@ -109,6 +115,12 @@ class ITarget
     /// The landing pads the target's code carries at every indirect-branch target, which sealing may enforce
     /// (CompiledCode::branchTargets): arm64's where its OS row places them, none on x86-64.
     [[nodiscard]] virtual BranchTargetEnforcement branchTargets() const noexcept = 0;
+
+    /// The features whose modules the target compiles: what the Compiler admits a module by (checkModule()),
+    /// and selection a V128 value by (SelectionContext::lowered). A backend's is compiler::moduleFeatures()
+    /// of its architecture, CompilerFeatureTable's lowered column; a test's target may name more, to run the
+    /// rows of a feature its backend lowers in part before the column names it (P5b's staged SIMD).
+    [[nodiscard]] virtual FeatureSet loweredFeatures() const noexcept = 0;
 
     /// The target's row of @p convention: its internal convention's, its polls' (Safepoint), or its host's
     /// (hostConvention(description())), which the stubs and the entry trampoline use.

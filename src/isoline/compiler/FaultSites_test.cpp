@@ -270,8 +270,8 @@ TEST_CASE("FaultSites.everyFaultingAccessHasASite")
     // instruction in memory are one site, which faults before it writes. No other instruction records one (a
     // bulk operation's stub call, a wait's and a notify's, access memory in the host).
     for (auto const placement: { Placement::Body, Placement::InLoop })
-        for (auto const& sample: everyCompiledOpcode(
-                 placement, isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64)))
+        for (auto const& sample:
+             everyCompiledOpcode(placement, isoline::compiler::x86_64::testing::sampledFeatures()))
         {
             INFO(sample.info->text << (placement == Placement::InLoop ? " in a loop" : ""));
             auto selected = selectOf(sample.module, guardPages());
@@ -308,8 +308,8 @@ TEST_CASE("FaultSites.prefixedFormsRecordTheirFirstByte")
         { .opcode = isoline::binary::Opcode::F64Load, .row = "MovsdRM", .mask = 0xFF, .prefix = 0xF2 },
         { .opcode = isoline::binary::Opcode::I64Load, .row = "Mov64RM", .mask = 0xF8, .prefix = 0x48 },
     });
-    auto const samples = everyCompiledOpcode(
-        Placement::Body, isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64));
+    auto const samples =
+        everyCompiledOpcode(Placement::Body, isoline::compiler::x86_64::testing::sampledFeatures());
     for (auto const& expected: PrefixedSites)
     {
         auto const sample = std::ranges::find_if(

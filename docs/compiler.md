@@ -507,6 +507,22 @@ lane; a production operation stays. At the host boundary a v128 is a RawValue ce
 first (`machine::HostCellTable`), and stubs stay word-only. Each target's selection rows of the vector operations are
 `Unlowered`, and its selection refuses a function of any V128 value before it reads one (`checkValuesLowered()`).
 
+x86-64 lowers the float operations and their conversions (P5b Task 22) through `x86_64/VectorSequences.def`: each
+row a short three-address program of legacy SSE forms over the operands, the result and temporaries, which the
+selector interprets (`EmitterKind::VectorSequence`) in legacy SSE (a two-address step after a `movaps` of its first
+source) or, on an `Avx` row, every step's VEX form (`VexFormTable`, D10). `min` and `max` are Cranelift's sequences
+(both `minps` orders, the unordered lanes' payload cleared), rounding is `roundps` with SSE4.1 and a `(|x| + 2^23)
+- 2^23` sequence without it, the unsigned conversions are Cranelift's, and a lane mask is synthesized through a
+General register (`splat32`, `splat64`) until the module's pool lands. Its other vector operations stay `Unlowered`
+until Tasks 21 and 23, and so SIMD's row in `CompilerFeatureTable` does not name x86-64 among the targets that
+lower it: x86-64 refuses a SIMD module in `checkModule()`, as before Task 22, until every operation lowers. Its
+executed tests (`X86_64Simd.*`) compile through a target that says it lowers SIMD: `ITarget::loweredFeatures()`,
+which the Compiler admits a module by and passes to selection (`SelectionContext::lowered`), is a backend's
+`moduleFeatures()` of its architecture, and the test harness's target (`execution::testing::compileModule()`,
+`InstanceOptions::lowered`) and the selection tests' (`SelectionOptions::lowered`) name SIMD besides, through
+`x86_64/testing/SimdLowering.hpp` (`compileSimd()`, `instantiateSimd()`, `simdSelection()`), the one seam every
+x86-64 SIMD test takes.
+
 ## Exception handling (P5b-b)
 
 Compiled code throws, catches and unwinds through tables written at compile time. Nothing runs on the normal path:

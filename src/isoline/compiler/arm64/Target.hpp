@@ -12,6 +12,7 @@
 #include <expected>
 #include <span>
 
+#include <isoline/Features.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
@@ -59,6 +60,8 @@ class Arm64Target final: public machine::ITarget
 
     [[nodiscard]] uint64_t codeLimit() const noexcept override;
     [[nodiscard]] BranchTargetEnforcement branchTargets() const noexcept override;
+
+    [[nodiscard]] FeatureSet loweredFeatures() const noexcept override;
 
     [[nodiscard]] machine::ConventionRow const& conventionRow(machine::Convention convention) const override;
 

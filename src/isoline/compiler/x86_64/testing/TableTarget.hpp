@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -75,6 +76,7 @@ class TableTarget final: public machine::ITarget
     {
         return _inner.branchTargets();
     }
+    [[nodiscard]] FeatureSet loweredFeatures() const noexcept override { return _inner.loweredFeatures(); }
     [[nodiscard]] machine::ConventionRow const& conventionRow(machine::Convention convention) const override
     {
         return _inner.conventionRow(convention);

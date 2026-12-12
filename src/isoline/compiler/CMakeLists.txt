@@ -145,7 +145,9 @@ target_sources(isoline_core
             x86_64/Selector.hpp
             x86_64/SlotCopies.hpp
             WindowsUnwind.hpp
-            x86_64/Target.hpp)
+            x86_64/Target.hpp
+            x86_64/VectorSequences.def
+            x86_64/VectorSequences.hpp)
 
 # When a compile verifies its functions (optimization::Verification, Compiler.cpp's BuildVerification): after
 # each pass in a debug build, where a pass's bug is found at the pass, and once after the pipeline in an

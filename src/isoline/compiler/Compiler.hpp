@@ -526,9 +526,9 @@ struct SelectedFunction
 ///
 /// A compile runs on the calling thread, inside a runtime::FloatEnvironmentScope (constant folding uses host
 /// float arithmetic, so the host's rounding mode or flush-to-zero never reaches the code, I9). It refuses a
-/// module that uses a feature its target does not lower yet before any function (checkModule()), then takes
-/// each function in code
-/// order: cancellation polled, its body size checked (FunctionTooLarge), its bound reserved on the arena
+/// module that uses a feature its target does not lower yet before any function (checkModuleWithin() its
+/// target's loweredFeatures(), a backend's checkModule()), then takes each function in code order:
+/// cancellation polled, its body size checked (FunctionTooLarge), its bound reserved on the arena
 /// (compileReservationOf()), translated, optimized (verified after each pass in a debug build, once at the
 /// end in a release one), selected, allocated and encoded; the artifact's cap is checked after each function,
 /// so a module whose code is too large is refused at the first function past it, not after the last.
