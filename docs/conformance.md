@@ -216,6 +216,10 @@ one.
 Two Wasmtime tests are not imported: `same-instance-call.wast` expects an entry check the pin's
 `definitions.py` does not make, and `big-strings.wast` strings past its `MAX_STRING_BYTE_LENGTH`.
 
+`waitable-set.drop` traps on a set that still has members ("cannot drop waitable set with members"), as
+the pin's `WaitableSet.drop` does (`trap_if(len(self.elems) > 0)`, definitions.py:813); Wasmtime 51
+checks only the set's waiters and drops a set with members. No suite asserts either way.
+
 <!-- component-exclusions:begin -->
 ```text
 component-wasmtime big-strings: it sends strings of 2^31 bytes, past the pin's MAX_STRING_BYTE_LENGTH of 2^28 - 1 (definitions.py:1337, trapped at definitions.py:1360), raises Wasmtime's own hostcall fuel through a `wasmtime` instance no other runtime has, and needs about 4 GiB of memory

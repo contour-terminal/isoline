@@ -191,13 +191,15 @@ TEST_CASE("Waitables.setWaitCountsItsWaiter")
     auto& thread = harness.thread(waiting(outcome, [&](Thread& self) { return set.wait(self); }));
     REQUIRE(harness.scheduler().resume(thread));
     CHECK(set.waiting() == 1);
-    CHECK(set.drop().error().code == TrapCode::DropSetWithWaiters);
+    CHECK(set.drop().error().code == TrapCode::DropSetWithMembers);
     CHECK(harness.scheduler().tick() == TickOutcome::Idle);
     second.setPendingEvent([] { return Event { .code = EventCode::StreamRead, .p1 = 2, .p2 = 5 }; });
     CHECK(harness.scheduler().tick() == TickOutcome::Ran);
     REQUIRE(outcome.has_value());
     CHECK(*outcome == Event { .code = EventCode::StreamRead, .p1 = 2, .p2 = 5 });
     CHECK(set.waiting() == 0);
+    first.join(nullptr);
+    second.join(nullptr);
     CHECK(set.drop().has_value());
 }
 

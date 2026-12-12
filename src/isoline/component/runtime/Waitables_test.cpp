@@ -157,6 +157,24 @@ TEST_CASE("Waitables.dropWithWaitersTraps")
     CHECK(set.drop().has_value());
 }
 
+TEST_CASE("Waitables.dropWithMembersTraps")
+{
+    // definitions.py's WaitableSet.drop: trap_if(len(self.elems) > 0), before its waiters' check.
+    auto set = WaitableSet {};
+    auto a = TestWaitable {};
+    a.join(&set);
+    auto const dropped = set.drop();
+    REQUIRE_FALSE(dropped.has_value());
+    CHECK(dropped.error().code == TrapCode::DropSetWithMembers);
+    CHECK(dropped.error().message() == "cannot drop waitable set with members");
+    {
+        auto const waiter = set.beginWaiting();
+        CHECK(set.drop().error().code == TrapCode::DropSetWithMembers);
+    }
+    a.join(nullptr);
+    CHECK(set.drop().has_value());
+}
+
 TEST_CASE("Waitables.storeChargesLiveBytes")
 {
     SECTION("a refused charge allocates nothing")

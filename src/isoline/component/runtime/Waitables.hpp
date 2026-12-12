@@ -260,8 +260,10 @@ class WaitableSet
     /// @throws std::bad_alloc When a trap's message cannot be stored.
     [[nodiscard]] std::expected<Event, Trap> wait(Thread& current);
 
-    /// waitable-set.drop's check: a set with waiters is not dropped.
-    /// @return Nothing; or DropSetWithWaiters while a thread waits on it.
+    /// waitable-set.drop's checks (definitions.py's WaitableSet.drop): a set with members or waiters is not
+    /// dropped. Wasmtime 51 checks only the waiters (docs/conformance.md).
+    /// @return Nothing; or DropSetWithMembers while a waitable is in it, else DropSetWithWaiters while a
+    ///         thread waits on it.
     /// @throws std::bad_alloc When the trap's message cannot be stored.
     [[nodiscard]] std::expected<void, Trap> drop() const;
 

@@ -201,6 +201,8 @@ std::expected<Event, Trap> WaitableSet::wait(Thread& current)
 
 std::expected<void, Trap> WaitableSet::drop() const
 {
+    if (_members != 0)
+        return std::unexpected { trapOf(TrapCode::DropSetWithMembers) };
     if (_waiting != 0)
         return std::unexpected { trapOf(TrapCode::DropSetWithWaiters) };
     return {};

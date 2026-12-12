@@ -109,6 +109,7 @@ TEST_CASE("Trap.asyncRows")
     CHECK(trapOf(TrapCode::WaitableSyncAndAsync).message()
           == "waitable cannot be used synchronously while added to a waitable set");
     CHECK(trapOf(TrapCode::DropSetWithWaiters).message() == "cannot drop waitable set with waiters");
+    CHECK(trapOf(TrapCode::DropSetWithMembers).message() == "cannot drop waitable set with members");
     CHECK(trapOf(TrapCode::TaskNotCancelled).message()
           == "`task.cancel` called by task which has not been cancelled");
 
