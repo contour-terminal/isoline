@@ -780,8 +780,8 @@ TEST_CASE("Engine.compiledLoadsAndRuns")
 
 TEST_CASE("Engine.compiledLoadsAndRunsWithAnUnreadCpuFeature")
 {
-    // An engine named a CPU feature no lowering reads -- SSE4.2, here, which every x86-64 CPU that has SSE4.1
-    // also has -- compiles for its identity's target, of the features a lowering reads (isoline#108). Its
+    // An engine named a CPU feature no lowering reads -- FMA, here, which only relaxed SIMD's fused rows will
+    // read -- compiles for its identity's target, of the features a lowering reads (isoline#108). Its
     // target and its compile configuration both come from that identity: one built from the named features
     // instead disagreed with the configuration, and the compiler aborted (Compiler.cpp's precondition). The
     // module it loads runs, and is the module an engine named only the read features loads.
@@ -791,8 +791,8 @@ TEST_CASE("Engine.compiledLoadsAndRunsWithAnUnreadCpuFeature")
     if (!hostRunsCompiledCode())
         SKIP("this host runs no compiled code");
     auto const probed = isoline::api::HostCpuFeatureProbe {}.features();
-    if (!probed.contains(CpuFeature::Sse42))
-        SKIP("this CPU has no SSE4.2");
+    if (!probed.contains(CpuFeature::Fma))
+        SKIP("this CPU has no FMA");
     auto named = compiledConfig();
     named.cpuFeatures = probed;
     auto readOnly = named;

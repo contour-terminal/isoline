@@ -132,10 +132,10 @@ struct Example
     SelectionOptions options; ///< How.
 };
 
-/// Every SIMD operation x86-64 lowers (P5b Task 22: the float ones; Task 23b: the integer ones an AVX-512 row
-/// lowers), of its parameters, its result dropped, at every SimdTierTable row that lowers it (each tier's
-/// rows: SSE2's, SSE4.1's, AVX's, AVX-512's) and in both modes (Deterministic's canonicalizeNanVector); and a
-/// select of two vectors.
+/// Every SIMD operation x86-64 lowers (P5b Task 22: the float ones; Task 21: the integer ones; Task 23b: the
+/// integer ones an AVX-512 row lowers), of its parameters, its result dropped, at every SimdTierTable row
+/// that lowers it (each tier's rows: SSE2's, SSE4.1's, AVX's, AVX-512's) and in both modes (Deterministic's
+/// canonicalizeNanVector); and a select of two vectors.
 std::vector<Example> vectorExamples()
 {
     auto result = std::vector<Example> {};
@@ -164,8 +164,13 @@ std::vector<Example> vectorExamples()
             return ValueType { .kind = params[std::min(position, params.size() - 1)] };
         };
         auto body = Bytes {};
+        // The module's third parameter is an i32: a third operand of another type (v128.bitselect's mask)
+        // is the first parameter again, a v128 too.
         for (auto const position: std::views::iota(std::size_t { 0 }, params.size()))
-            body = code({ body, localGet(static_cast<uint32_t>(position)) });
+        {
+            auto const isThirdVector = position == 2 && params[position] != isoline::binary::ValueKind::I32;
+            body = code({ body, localGet(isThirdVector ? 0U : static_cast<uint32_t>(position)) });
+        }
         for (auto const& tier:
              isoline::compiler::x86_64::SimdTierTable
                  | std::views::filter([&](auto const& tier) { return lowersAt(tier.features); }))

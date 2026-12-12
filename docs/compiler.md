@@ -507,14 +507,20 @@ lane; a production operation stays. At the host boundary a v128 is a RawValue ce
 first (`machine::HostCellTable`), and stubs stay word-only. Each target's selection rows of the vector operations are
 `Unlowered`, and its selection refuses a function of any V128 value before it reads one (`checkValuesLowered()`).
 
-x86-64 lowers the float operations and their conversions (P5b Task 22) through `x86_64/VectorSequences.def`: each
-row a short three-address program of legacy SSE forms over the operands, the result and temporaries, which the
-selector interprets (`EmitterKind::VectorSequence`) in legacy SSE (a two-address step after a `movaps` of its first
-source) or, on an `Avx` row, every step's VEX form (`VexFormTable`, D10). `min` and `max` are Cranelift's sequences
-(both `minps` orders, the unordered lanes' payload cleared), rounding is `roundps` with SSE4.1 and a `(|x| + 2^23)
-- 2^23` sequence without it, the unsigned conversions are Cranelift's, and a lane mask is synthesized through a
-General register (`splat32`, `splat64`) until the module's pool lands. Its other vector operations stay `Unlowered`
-until Tasks 21 and 23, and so SIMD's row in `CompilerFeatureTable` does not name x86-64 among the targets that
+x86-64 lowers the float operations and their conversions (P5b Task 22) through `x86_64/VectorSequences.def`: each row
+a short three-address program of legacy SSE forms over the operands, the result and temporaries, which the selector
+interprets (`EmitterKind::VectorSequence`) in legacy SSE (a two-address step after a `movaps` of its first source)
+or, on an `Avx` row, every step's VEX form (`VexFormTable`, D10). `min` and `max` are Cranelift's sequences (both
+`minps` orders, the unordered lanes' payload cleared), rounding is `roundps` with SSE4.1 and a `(|x| + 2^23) - 2^23`
+sequence without it, the unsigned conversions are Cranelift's, and a lane mask is synthesized through a General
+register (`splat32`, `splat64`) until the module's pool lands. The integer and bitwise operations (P5b Task 21) are
+rows of the same table: an AVX-512 row first where one lowers the operation (D23), a VEX row, then the legacy rows of
+the SSSE3, SSE4.1 and SSE4.2 instructions an operation has (`pabsb`, `pshufb`, `pmulld`, `pminsb`, `pcmpgtq`, ...),
+then its SSE2 fallback, such as `i64x2.gt_s` from `pcmpgtd` and `pcmpeqd` of operands whose low doublewords' sign
+bits are flipped, byte shifts from word shifts and a lane mask, and `popcnt` from bit sums. A count masked or a lane
+mask's bits counted takes steps of General registers (`G0` … `G2`), which have no VEX form and are emitted as they
+are. Its other vector operations (the lanes, the shuffles, `i8x16.swizzle`, the memory accesses, relaxed SIMD) stay
+`Unlowered` until Task 23, and so SIMD's row in `CompilerFeatureTable` does not name x86-64 among the targets that
 lower it: x86-64 refuses a SIMD module in `checkModule()`, as before Task 22, until every operation lowers. Its
 executed tests (`X86_64Simd.*`) compile through a target that says it lowers SIMD: `ITarget::loweredFeatures()`,
 which the Compiler admits a module by and passes to selection (`SelectionContext::lowered`), is a backend's
