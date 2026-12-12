@@ -1118,3 +1118,65 @@ TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectreOnArm64")
                     CHECK(evaluation.valueOf(pointer) == rowOf(address));
             }
 }
+
+TEST_CASE("Arm64Simd.clampCoversTheElementAddress")
+{
+    // #71's Review focus 10 (P5b Task 26): every vector access is checked over its whole width, and reaches
+    // memory only through the pointer a csel and csdb clamped: the check's end is offset + the access's
+    // bytes, and the access's address is the clamped pointer, or the clamped pointer less that width for the
+    // forms that take a base alone (ld1r, ld1 and st1 of a lane).
+    struct Case
+    {
+        std::string_view body; ///< The access, of local 0's address.
+        int64_t bytes;         ///< What it touches.
+    };
+    for (auto const& [body, bytes]: std::to_array<Case>({
+             { "(drop (v128.load offset=32 (local.get 0)))", 16 },
+             { "(drop (v128.load8x8_s offset=32 (local.get 0)))", 8 },
+             { "(drop (v128.load32_zero offset=32 (local.get 0)))", 4 },
+             { "(drop (v128.load16_splat offset=32 (local.get 0)))", 2 },
+             { "(drop (v128.load64_lane offset=32 1 (local.get 0) (v128.const i64x2 0 0)))", 8 },
+             { "(v128.store8_lane offset=32 3 (local.get 0) (v128.const i64x2 0 0))", 1 },
+             { "(v128.store offset=32 (local.get 0) (v128.const i64x2 0 0))", 16 },
+         }))
+    {
+        INFO(body);
+        auto const selection = selectionOf(std::format("(module (memory 1) (func (param i32) {}))", body));
+        auto const& instructions = selection.instructions;
+        auto const names = namesOf(*selection.selected->function);
+        INFO(joined(names));
+        auto const sequence =
+            std::vector<std::string_view> { "MoveConstant", "AddExtendedX", "SubsX", "TrapIf",
+                                            "AddX",         "CselX",        "Csdb" };
+        auto const found = std::ranges::search(names, sequence);
+        REQUIRE_FALSE(found.empty());
+        auto const at = static_cast<std::size_t>(std::ranges::distance(names.begin(), found.begin()));
+        CHECK(immediateAt(instructions[at], 1) == 32 + bytes);
+        auto const clamped = registerAt(instructions[at + 5], 0);
+        // The access: the first instruction after the csdb with a memory operand, through the clamped pointer
+        // or a sub of the width from it.
+        auto base = clamped;
+        auto reached = false;
+        for (auto const& instruction: std::span { instructions }.subspan(at + 7))
+        {
+            if (instruction.name == "SubImmediateX" && registerAt(instruction, 1) == clamped)
+            {
+                CHECK(immediateAt(instruction, 2) == bytes);
+                base = registerAt(instruction, 0);
+                continue;
+            }
+            auto const memory = std::ranges::find_if(instruction.operands, [](auto const& operand) {
+                return std::holds_alternative<MemoryOperand>(operand);
+            });
+            if (memory == instruction.operands.end())
+                continue;
+            auto const& address = std::get<MemoryOperand>(*memory);
+            CHECK(address.base == base);
+            CHECK(address.index.kind == RegisterKind::None);
+            CHECK(address.displacement == (base == clamped ? -bytes : 0));
+            reached = true;
+            break;
+        }
+        CHECK(reached);
+    }
+}

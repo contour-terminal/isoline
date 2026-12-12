@@ -8,6 +8,8 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <format>
 #include <iterator>
 #include <optional>
 #include <ranges>
@@ -30,6 +32,7 @@
 #include <isoline/compiler/arm64/Selector.hpp>
 #include <isoline/compiler/arm64/testing/Selection.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/intermediate/SimdOperations.hpp>
 #include <isoline/compiler/machine/MachineVerifier.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
@@ -61,6 +64,7 @@ using isoline::compiler::arm64::RowsByOperation;
 using isoline::compiler::arm64::SelectionRow;
 using isoline::compiler::arm64::SelectionRowCount;
 using isoline::compiler::arm64::SelectionTable;
+using isoline::compiler::arm64::VectorSequence;
 using isoline::compiler::arm64::testing::AllFeatures;
 using isoline::compiler::arm64::testing::FrameRewrite;
 using isoline::compiler::arm64::testing::instructionsOf;
@@ -449,7 +453,47 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
                      { "FmovSW", "FmovDX" } };
         case EmitterKind::CanonicalizeNan: return { { "FcmpS", "FcmpD" }, { "FcselS", "FcselD" } };
         case EmitterKind::Select:
-        case EmitterKind::CompareSelect: return { { "CselW", "CselX", "FcselS", "FcselD" } };
+        case EmitterKind::CompareSelect:
+            return { { "CselW", "CselX", "FcselS", "FcselD", "BslSixteenBytes" } };
+        case EmitterKind::SwappedBinary: return { { form } };
+        case EmitterKind::VectorSequence: {
+            // Every step's form, from the sequence's row (a Constant step's MoveConstant).
+            auto names = std::vector<std::vector<std::string_view>> {};
+            auto const& sequence =
+                isoline::compiler::arm64::vectorSequenceRow(static_cast<VectorSequence>(emitter.parameter));
+            for (auto const& step: std::span { sequence.steps.data(), sequence.count })
+                names.push_back({ step.kind == isoline::compiler::arm64::SequenceStepKind::Constant
+                                      ? std::string_view { "MoveConstant" }
+                                      : encodingRow(step.form).name });
+            return names;
+        }
+        case EmitterKind::CanonicalizeNanVector:
+            return { { "FcmeqFourSingles", "FcmeqTwoDoubles" }, { "MoveConstant" }, { "BslSixteenBytes" } };
+        case EmitterKind::VectorConstant: return { { "VectorModifiedImmediate", "LoadVectorConstant" } };
+        case EmitterKind::VectorLoad:
+            return { { "LdurQ",
+                       "LdurS",
+                       "LdurD",
+                       "Ld1rSixteenBytes",
+                       "Ld1rEightHalfwords",
+                       "Ld1rFourWords",
+                       "Ld1rTwoDoublewords" } };
+        case EmitterKind::LaneLoad:
+            return { { "OrrSixteenBytes" },
+                     { "Ld1LaneByte", "Ld1LaneHalfword", "Ld1LaneWord", "Ld1LaneDoubleword" } };
+        case EmitterKind::LaneStore:
+            return { { "St1LaneByte", "St1LaneHalfword", "St1LaneWord", "St1LaneDoubleword" } };
+        case EmitterKind::ExtractLane:
+            return { { "UmovByte",
+                       "UmovHalfword",
+                       "UmovWord",
+                       "UmovDoubleword",
+                       "SmovWByte",
+                       "SmovWHalfword",
+                       "DupScalarWord",
+                       "DupScalarDoubleword" } };
+        case EmitterKind::ReplaceLane: return { { "OrrSixteenBytes" } };
+        case EmitterKind::Shuffle: return {};
         case EmitterKind::Branch: return { { form }, { alternate } };
         case EmitterKind::BitTestBranch: return { { "Tbz", "Tbnz" }, { "B" } };
         case EmitterKind::ZeroTestBranch: return { { "CbzW", "CbzX", "CbnzW", "CbnzX" }, { "B" } };
@@ -613,7 +657,18 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::TailCallIndirect:
         case EmitterKind::CaughtValue:
         case EmitterKind::Throw:
-        case EmitterKind::ThrowReference: return emitters::special(emitter.kind);
+        case EmitterKind::ThrowReference:
+        case EmitterKind::CanonicalizeNanVector:
+        case EmitterKind::VectorConstant:
+        case EmitterKind::VectorLoad:
+        case EmitterKind::LaneLoad:
+        case EmitterKind::LaneStore:
+        case EmitterKind::ExtractLane:
+        case EmitterKind::ReplaceLane:
+        case EmitterKind::Shuffle: return emitters::special(emitter.kind);
+        case EmitterKind::SwappedBinary: return emitters::swapped(emitter.form);
+        case EmitterKind::VectorSequence:
+            return emitters::sequence(static_cast<VectorSequence>(emitter.parameter));
         case EmitterKind::AtomicReadModifyWrite:
         case EmitterKind::AtomicCompareExchange:
             return emitters::atomic(emitter.kind, static_cast<AtomicInstructions>(emitter.parameter));
@@ -820,6 +875,90 @@ constexpr auto EveryAtomic = std::string_view { R"((module (memory 1 1 shared)
     (drop (i64.atomic.rmw.cmpxchg (local.get 0) (i64.const 1) (i64.const 2)))
     (atomic.fence) (drop (memory.size))))
 )" };
+
+/// Every SIMD operation of SimdOperations.def arm64 lowers, of its parameters, its result dropped; a
+/// v128.const of a modified immediate and one synthesized; a select of vectors; a float operation in
+/// Deterministic mode (its canonicalizeNanVector).
+std::vector<Example> vectorExamples()
+{
+    static auto texts = std::deque<std::string> {};
+    auto result = std::vector<Example> {};
+    auto const add = [&](std::string name, std::string wat, isoline::runtime::ExecutionMode mode) {
+        texts.push_back(std::move(wat));
+        auto options = SelectionOptions {};
+        options.translation.mode = mode;
+        result.push_back(Example { .name = std::move(name), .options = options, .wat = texts.back() });
+    };
+    auto const first = std::to_underlying(isoline::compiler::intermediate::FirstGeneratedVectorOperation);
+    auto const last = std::to_underlying(isoline::compiler::intermediate::LastOperation);
+    for (auto const index: std::views::iota(first, static_cast<decltype(first)>(last + 1)))
+    {
+        auto const operation = static_cast<Operation>(index);
+        auto const& range = RowsByOperation[index];
+        if (SelectionTable[range.end - 1].emitter.kind == EmitterKind::Unlowered)
+            continue;
+        auto const opcode = isoline::compiler::intermediate::generatedFromOf(operation);
+        REQUIRE(opcode.has_value());
+        auto const& info = isoline::binary::opcodeInfo(*opcode);
+        auto params = std::string {};
+        auto gets = std::string {};
+        auto const signature = isoline::binary::signatureInfo(info.signature);
+        for (auto const [position, kind]: core::views::enumerate(signature.paramKinds()))
+        {
+            params += kind == isoline::binary::ValueKind::V128  ? " v128"
+                      : kind == isoline::binary::ValueKind::I64 ? " i64"
+                      : kind == isoline::binary::ValueKind::F32 ? " f32"
+                      : kind == isoline::binary::ValueKind::F64 ? " f64"
+                                                                : " i32";
+            gets += std::format(" (local.get {})", position);
+        }
+        for (auto const mode:
+             { isoline::runtime::ExecutionMode::Production, isoline::runtime::ExecutionMode::Deterministic })
+            add(std::format("{} of parameters", info.text),
+                std::format("(module (func (param{}){} {} drop))", params, gets, info.text),
+                mode);
+    }
+    // The vector memory accesses, the lanes and the shuffles (P5b Task 26): each of an address in local 0.
+    for (auto const access: std::to_array<std::string_view>({
+             "(drop (v128.load (local.get 0)))",
+             "(drop (v128.load8x8_s (local.get 0)))",
+             "(drop (v128.load16x4_u (local.get 0)))",
+             "(drop (v128.load32_zero (local.get 0)))",
+             "(drop (v128.load64_zero (local.get 0)))",
+             "(drop (v128.load8_splat (local.get 0)))",
+             "(drop (v128.load64_splat (local.get 0)))",
+             "(drop (v128.load16_lane 3 (local.get 0) (v128.const i64x2 0 0)))",
+             "(v128.store32_lane 1 (local.get 0) (v128.const i64x2 0 0))",
+             "(v128.store (local.get 0) (v128.const i64x2 0 0))",
+             "(drop (i32x4.extract_lane 2 (i32x4.splat (local.get 0))))",
+             "(drop (i8x16.extract_lane_s 9 (i32x4.splat (local.get 0))))",
+             "(drop (f64x2.extract_lane 1 (i32x4.splat (local.get 0))))",
+             "(drop (i16x8.replace_lane 5 (i32x4.splat (local.get 0)) (local.get 0)))",
+             "(drop (f32x4.replace_lane 3 (i32x4.splat (local.get 0)) (f32.const 1)))",
+             "(drop (i8x16.shuffle 0 17 2 19 4 21 6 23 8 25 10 27 12 29 14 31 (i32x4.splat (local.get 0)) "
+             "(i32x4.splat (i32.const 7))))",
+         }))
+        add(std::string { access },
+            std::format("(module (memory 1) (func (param i32) {}))", access),
+            isoline::runtime::ExecutionMode::Production);
+    add("v128.const of a modified immediate",
+        "(module (func (v128.const i32x4 0 0 0 0) drop))",
+        isoline::runtime::ExecutionMode::Production);
+    add("v128.const synthesized",
+        "(module (func (v128.const i32x4 1 2 3 4) drop))",
+        isoline::runtime::ExecutionMode::Production);
+    add("a select of vectors",
+        "(module (func (param v128 v128 i32) (result v128) (select (local.get 0) (local.get 1) (local.get "
+        "2))))",
+        isoline::runtime::ExecutionMode::Production);
+    add("f32x4.add canonicalized",
+        "(module (func (param v128 v128) (result v128) (f32x4.add (local.get 0) (local.get 1))))",
+        isoline::runtime::ExecutionMode::Deterministic);
+    add("f64x2.add canonicalized",
+        "(module (func (param v128 v128) (result v128) (f64x2.add (local.get 0) (local.get 1))))",
+        isoline::runtime::ExecutionMode::Deterministic);
+    return result;
+}
 
 std::vector<Example> memoryExamples()
 {
@@ -1032,6 +1171,29 @@ TEST_CASE("Arm64Selector.tableIsComplete")
         CHECK(respelled(row.emitter) == row.emitter);
         CHECK(isoline::compiler::arm64::nameOf(row.row) == row.name);
     }
+    // A fused multiply-add (Fusion RelaxedOnly: fmla, fmls) is relaxed SIMD's production madd and nmadd's
+    // alone (P5b Decision D14), never a Wasm float operation's (P6 Global Constraints).
+    for (auto const& row: table)
+    {
+        auto forms =
+            std::vector<isoline::compiler::arm64::Mnemonic> { row.emitter.form, row.emitter.alternate };
+        if (row.emitter.kind == EmitterKind::VectorSequence)
+        {
+            auto const& sequence = isoline::compiler::arm64::vectorSequenceRow(
+                static_cast<VectorSequence>(row.emitter.parameter));
+            for (auto const& step: std::span { sequence.steps.data(), sequence.count })
+                forms.push_back(step.form);
+        }
+        auto const fuses = std::ranges::any_of(forms, [](isoline::compiler::arm64::Mnemonic form) {
+            return encodingRow(form).fusion == isoline::compiler::arm64::Fusion::RelaxedOnly;
+        });
+        INFO(row.name);
+        CHECK(fuses
+              == (row.root == Operation::FusedMultiplyAddF32x4
+                  || row.root == Operation::FusedNegatedMultiplyAddF32x4
+                  || row.root == Operation::FusedMultiplyAddF64x2
+                  || row.root == Operation::FusedNegatedMultiplyAddF64x2));
+    }
     SECTION("a row out of operation order")
     {
         auto broken = table;
@@ -1106,6 +1268,7 @@ TEST_CASE("Arm64Selector.everyRowIsExercised")
     std::ranges::move(foldingExamples(), std::back_inserter(all));
     std::ranges::move(frameExamples(), std::back_inserter(all));
     std::ranges::move(memoryExamples(), std::back_inserter(all));
+    std::ranges::move(vectorExamples(), std::back_inserter(all));
     for (auto const& example: all)
     {
         INFO(example.name);

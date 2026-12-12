@@ -1938,7 +1938,7 @@ TEST_CASE("Optimization.everyCompiledOpcodeSurvivesThePasses")
                 CHECK(countOf(function, Operation::EnterFrame) == 1);
                 ++samples;
             }
-    CHECK(samples == 4 * 282);
+    CHECK(samples == 4 * (282 + 236 + 20)); // SIMD's and relaxed SIMD's, staged on arm64 (P5b Tasks 25, 26)
 }
 
 TEST_CASE("Optimization.verifiesAfterEveryPass")

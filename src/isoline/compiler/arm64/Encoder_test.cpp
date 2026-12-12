@@ -346,7 +346,7 @@ TEST_CASE("Arm64Encoder.everyRegisterSlotRefusesTheOther31")
             }
         }
     }
-    CHECK(slots == 557); // every General and memory slot of the 551 rows
+    CHECK(slots == 558); // every General and memory slot of the 558 rows
 }
 
 TEST_CASE("Arm64Encoder.rowsDecodeUnambiguously")
@@ -367,13 +367,17 @@ TEST_CASE("Arm64Encoder.rowsDecodeUnambiguously")
             CHECK(isoline::compiler::arm64::isUnambiguous(a, b));
             nested.emplace(EncodingTable[first].name, EncodingTable[second].name);
         }
-    CHECK(nested.size() == 16);
+    // And the pool's load (P5b Decision D11), ldr q from x16 alone, within ldr q of any base.
+    CHECK(nested.size() == 17);
+    CHECK(nested.contains(std::pair<std::string_view, std::string_view> { "LdrQ", "LdrQPageOffset" }));
     // The static_assert's own check, at run time too; and a pattern twice, which it refuses.
     CHECK(isoline::compiler::arm64::areRowsUnambiguous(RowPatterns, 0, EncodingTable.size()));
     auto const twice = std::array { RowPatterns[0], RowPatterns[0] };
     CHECK_FALSE(isoline::compiler::arm64::areRowsUnambiguous(twice, 0, twice.size()));
     for (auto const& [narrow, wide]: nested)
     {
+        if (wide == "LdrQPageOffset")
+            continue;
         INFO(narrow << " within " << wide);
         auto const shifted = std::string { narrow }.insert(std::string { narrow }.size() - 1, "Shifted");
         CHECK(shifted == wide);
@@ -707,7 +711,7 @@ TEST_CASE("Arm64Encoder.fieldsAdmitTheirRolesAlone")
         { .field = Field::Immediate26, .slot = roles::Label, .fits = true },
         { .field = Field::Immediate19, .slot = roles::Label, .fits = true },
         { .field = Field::Immediate14, .slot = roles::Label, .fits = true },
-        { .field = Field::Immediate12, .slot = roles::Label, .fits = false },
+        { .field = Field::Immediate12, .slot = roles::Label, .fits = true }, // ldr q of a pool page offset
         { .field = Field::Immediate12, .slot = roles::Offset8, .fits = true },
         { .field = Field::Immediate12, .slot = roles::PreIndex8, .fits = false },
         { .field = Field::Immediate9, .slot = roles::PreIndex8, .fits = true },
@@ -848,14 +852,18 @@ TEST_CASE("Arm64Encoder.describesEveryError")
 TEST_CASE("Arm64Encoder.hasNoFusedMultiplyAdd")
 {
     // Wasm rounds a float multiply and an add separately: no row fuses them (P6 Global Constraints) but one
-    // whose Fusion is RelaxedOnly, which relaxed SIMD's production rows alone select (D14); none is yet. A
-    // row spelled fmadd, fmsub, fnmadd, fnmsub, fmla or fmls is one (isWellFormed()).
+    // whose Fusion is RelaxedOnly, which relaxed SIMD's production rows alone select (D14): the vector fmla
+    // and fmls (P5b Task 26). A row spelled fmadd, fmsub, fnmadd, fnmsub, fmla or fmls is one
+    // (isWellFormed()).
+    auto fused = 0;
     for (auto const& row: EncodingTable)
     {
         INFO(row.name);
-        CHECK(row.fusion == isoline::compiler::arm64::Fusion::Unfused);
-        CHECK_FALSE(isoline::compiler::arm64::spellsFusedMultiplyAdd(row));
+        CHECK((row.fusion == isoline::compiler::arm64::Fusion::RelaxedOnly)
+              == isoline::compiler::arm64::spellsFusedMultiplyAdd(row));
+        fused += row.fusion == isoline::compiler::arm64::Fusion::RelaxedOnly ? 1 : 0;
     }
+    CHECK(fused == 4);
     for (auto const fused: { "fmadd", "fmsub", "fnmadd", "fnmsub", "fmla", "fmls" })
         CHECK(std::ranges::contains(isoline::compiler::arm64::FusedMultiplyAddMnemonics,
                                     std::string_view { fused }));
@@ -1029,7 +1037,7 @@ TEST_CASE("Arm64Encoder.everyVectorRowExercised")
         if (quadword != row.fields.end() && quadword->value == 0)
             ++lowHalves;
     }
-    CHECK(rows == 267);
+    CHECK(rows == 272); // with fmla, fmls and the pool's ldr q (P5b Task 26)
     CHECK(lowHalves == 27);
 }
 

@@ -440,8 +440,13 @@ std::expected<void, CompileError> Arm64Target::emitEntryAdapter(binary::FuncType
     setFramePointer(assembler);
     // The probe loop counts in x17, no input of the adapter's.
     allocateStack(assembler, static_cast<uint64_t>(layout.frameBytes), memory, UnwindRecording::Recorded);
-    transferSlot(assembler, physical(AdapterValues), layout.valuesSlot, SaveTransfer::Save);
-    transferSlot(assembler, physical(AdapterFunction), layout.functionSlot, SaveTransfer::Save);
+    transferSlot(
+        assembler, physical(AdapterValues), layout.valuesSlot, SaveTransfer::Save, machine::ValueWidth::Word);
+    transferSlot(assembler,
+                 physical(AdapterFunction),
+                 layout.functionSlot,
+                 SaveTransfer::Save,
+                 machine::ValueWidth::Word);
     moveGeneral(assembler, Cells, AdapterValues);
     // The arguments, each from its cell: x17 (v16 for a float) carries one that goes to the stack, x16 a
     // Ref's temporary. Not x16 for the value: a stack slot past ldr's scaled reach is addressed through x16
@@ -465,7 +470,8 @@ std::expected<void, CompileError> Arm64Target::emitEntryAdapter(binary::FuncType
             transferSlot(assembler,
                          target,
                          static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes),
-                         SaveTransfer::Save);
+                         SaveTransfer::Save,
+                         machine::valueWidthOf(parameter));
     }
     if (assignment.resultPointer)
     {
@@ -507,7 +513,11 @@ std::expected<void, CompileError> Arm64Target::emitEntryAdapter(binary::FuncType
                  { target, base, immediate(static_cast<int64_t>(area & 0xFFF)), immediate(0) });
         }
     }
-    transferSlot(assembler, physical(FirstScratch), layout.functionSlot, SaveTransfer::Restore);
+    transferSlot(assembler,
+                 physical(FirstScratch),
+                 layout.functionSlot,
+                 SaveTransfer::Restore,
+                 machine::ValueWidth::Word);
     emit(assembler, Mnemonic::Blr, { reg(FirstScratch) });
     // The function popped its stack arguments (StackArgumentCleanup::Callee): sp moves back to the frame's
     // bottom, which the slots below are addressed from (through w17 past 2^24 bytes, which the blr no longer
@@ -515,7 +525,8 @@ std::expected<void, CompileError> Arm64Target::emitEntryAdapter(binary::FuncType
     adjustStackPointer(assembler, assignment.arguments.memoryBytes, StackDirection::Down);
     // The results, each into its cell as it is read: x16 (v16) carries one from the result area, x10 and x11
     // a Ref's temporaries.
-    transferSlot(assembler, physical(Cells), layout.valuesSlot, SaveTransfer::Restore);
+    transferSlot(
+        assembler, physical(Cells), layout.valuesSlot, SaveTransfer::Restore, machine::ValueWidth::Word);
     auto resultCells = CellCursor { Cells };
     for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
     {
@@ -531,7 +542,8 @@ std::expected<void, CompileError> Arm64Target::emitEntryAdapter(binary::FuncType
                          source,
                          layout.resultArea
                              + static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes),
-                         SaveTransfer::Restore);
+                         SaveTransfer::Restore,
+                         machine::valueWidthOf(result));
         if (result == Type::Ref)
         {
             refWordToCell(assembler,

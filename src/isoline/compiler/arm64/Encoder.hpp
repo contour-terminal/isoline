@@ -177,8 +177,7 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
             return range != FieldRange::Register && range != FieldRange::Displacement
                    && range != FieldRange::Condition;
         case OperandRole::Condition: return range == FieldRange::Condition;
-        case OperandRole::Label:
-            return field == Field::Immediate26 || field == Field::Immediate19 || field == Field::Immediate14;
+        case OperandRole::Label: return labelFieldRow(field).has_value();
         case OperandRole::Memory:
             if (slot.addressForm == AddressForm::Base)
                 return field == Field::FirstSource;
@@ -241,7 +240,11 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
 /// llvm-mc spelling, which the encoding oracle checks the row's word against.
 [[nodiscard]] constexpr bool isLoad(EncodingRow const& row) noexcept
 {
-    return row.llvmTemplate.starts_with("ld") || row.llvmTemplate.starts_with("swp");
+    // A load of the pool by a label (ldr q of a page offset, P5b Decision D11) reads no guest memory and
+    // takes no memory operand: it is no load here, its register a Destination's.
+    return (row.llvmTemplate.starts_with("ld") || row.llvmTemplate.starts_with("swp"))
+           && std::ranges::any_of(row.slots,
+                                  [](OperandSlot const& slot) { return slot.role == OperandRole::Memory; });
 }
 
 /// Whether @p row reads its destination register too and has one: a destination operand, or a load's

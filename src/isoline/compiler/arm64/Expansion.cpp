@@ -47,8 +47,8 @@ namespace
     /// The bytes of a slot's word: what a slot's scaled 12-bit offset counts in.
     constexpr auto SlotBytes = uint32_t { 8 };
 
-    /// The largest offset a scaled 12-bit field reaches for a slot: 4095 words.
-    constexpr auto ScaledReach = uint32_t { 4095 } * SlotBytes;
+    /// The most units a scaled 12-bit offset counts: a slot's word, or a vector slot's 16 bytes.
+    constexpr auto ScaledUnits = uint32_t { 4095 };
 
     /// The first allocation past what subtractFromStackPointer()'s two sub immediates reach: 16 MiB, 12 bits
     /// shifted by 12 and 12 more.
@@ -77,15 +77,21 @@ namespace
     /// The memory operand of slot @p offset: [sp, #offset]; past the scaled reach [x16, #low] after
     /// `add x16, sp, #high, lsl #12`; and past 16 MiB, which that add's 12 bits shifted by 12 reach, [x16]
     /// after the offset's halfwords in w16 (movz, movk) and `add x16, sp, w16, uxtw`.
-    MachineOperand slotAddress(IAssembler& assembler, uint32_t offset)
+    MachineOperand slotAddress(IAssembler& assembler,
+                               uint32_t offset,
+                               machine::ValueWidth width = machine::ValueWidth::Word)
     {
         Require(offset % SlotBytes == 0); // slots are whole words
+        // A vector's ldr q and str q scale their offset by 16: an offset that is no multiple of it (a value
+        // the entry adapter moves from a result area at a word's offset) is addressed whole through x16.
+        auto const scale = machine::bytesOf(width);
+        auto const scaled = offset % scale == 0;
         auto const stackPointer = RegisterName::of(physical(GeneralRegister::StackPointer));
-        if (offset <= ScaledReach)
+        if (scaled && offset <= ScaledUnits * scale)
             return MemoryOperand { .base = stackPointer, .displacement = offset };
         auto const address = RegisterName::of(physical(AddressScratch));
         auto const high = offset >> 12;
-        if (high <= 0xFFF)
+        if (high <= 0xFFF && scaled)
         {
             auto const add = std::to_array(
                 { reg(AddressScratch), reg(GeneralRegister::StackPointer), immediate(high), immediate(1) });
@@ -119,6 +125,22 @@ namespace
     {
         auto const operands = std::to_array({ target, slotAddress(assembler, offset) });
         assembler.emit(slotAccessOf(registerClass).load, operands);
+    }
+
+    /// Loads the vector slot @p offset (16 bytes) into Float register @p target: ldr q.
+    void loadVector(IAssembler& assembler, MachineOperand const& target, uint32_t offset)
+    {
+        auto const operands =
+            std::to_array({ target, slotAddress(assembler, offset, machine::ValueWidth::Vector) });
+        assembler.emit(Mnemonic::LdrQ, operands);
+    }
+
+    /// Stores Float register @p source's 16 bytes into the vector slot @p offset: str q.
+    void storeVector(IAssembler& assembler, MachineOperand const& source, uint32_t offset)
+    {
+        auto const operands =
+            std::to_array({ source, slotAddress(assembler, offset, machine::ValueWidth::Vector) });
+        assembler.emit(Mnemonic::StrQ, operands);
     }
 
     /// Stores @p source, of @p registerClass, into slot @p offset.
@@ -226,6 +248,8 @@ namespace
             case Pseudo::Entry:
             case Pseudo::LoadIncomingGeneral:
             case Pseudo::LoadIncomingFloat:
+            case Pseudo::LoadIncomingVector:
+            case Pseudo::LoadVectorConstant:
             case Pseudo::Poll:
             case Pseudo::PollStored:
             case Pseudo::TrapIf:
@@ -621,11 +645,50 @@ void expandConstant(IAssembler& assembler,
         assembler.emit(mnemonicOf(step), synthesisOperands(step, destination));
 }
 
+namespace
+{
+    /// expandMove() of a V128 (P5b Decision D4): all 16 bytes, q to q (orr of the register with itself), by
+    /// ldr q and str q to and from a slot, and a slot to a slot as two words through x17.
+    void expandVectorMove(IAssembler& assembler, machine::Move const& move)
+    {
+        auto const fromSlot = move.from.kind == LocationKind::Slot;
+        auto const toSlot = move.to.kind == LocationKind::Slot;
+        if (fromSlot && toSlot)
+        {
+            for (auto const half: { uint32_t { 0 }, SlotBytes })
+            {
+                load(assembler, reg(ValueScratch), RegisterClass::General, move.from.index + half);
+                store(assembler, reg(ValueScratch), RegisterClass::General, move.to.index + half);
+            }
+            return;
+        }
+        Require((fromSlot || move.from.registerClass == RegisterClass::Float)
+                && (toSlot || move.to.registerClass == RegisterClass::Float));
+        if (fromSlot)
+        {
+            loadVector(assembler, registerOf(move.to), move.from.index);
+            return;
+        }
+        if (toSlot)
+        {
+            storeVector(assembler, registerOf(move.from), move.to.index);
+            return;
+        }
+        auto const operands =
+            std::to_array({ registerOf(move.to), registerOf(move.from), registerOf(move.from) });
+        assembler.emit(Mnemonic::OrrSixteenBytes, operands);
+    }
+} // namespace
+
 void expandMove(IAssembler& assembler, machine::Move const& move)
 {
-    // A vector's move is the SIMD lowering's (P5b Task 24): no function of one is selected before it
-    // (checkValuesLowered()).
-    Require(move.from.width == machine::ValueWidth::Word && move.to.width == machine::ValueWidth::Word);
+    // A move keeps its width: a vector's moves its 16 bytes (P5b Decision D4).
+    Require(move.from.width == move.to.width);
+    if (move.from.width == machine::ValueWidth::Vector)
+    {
+        expandVectorMove(assembler, move);
+        return;
+    }
     auto const fromSlot = move.from.kind == LocationKind::Slot;
     auto const toSlot = move.to.kind == LocationKind::Slot;
     if (fromSlot && toSlot)

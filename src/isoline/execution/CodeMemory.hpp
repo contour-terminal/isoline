@@ -108,9 +108,11 @@ class ICodeMemory
     virtual ~ICodeMemory() = default;
 
     /// Maps pages, copies @p request's code in and seals them executable, never writable and executable at
-    /// once. On success the code is executable by every thread of the process (amended for P6,
-    /// 2026-11-26: F5), each thread having synchronized itself (ISealedCode::synchronizeThisThread(), or
-    /// the trampoline's isb).
+    /// once. The code's first byte is a page's first, at a multiple of 4 KiB at least: arm64's code reaches
+    /// its module's vector constants by page (adrp, P5b Decision D11), counting pages from the code's start.
+    /// On success the code is executable by every thread of the process (amended for P6, 2026-11-26: F5),
+    /// each thread having synchronized itself (ISealedCode::synchronizeThisThread(), or the trampoline's
+    /// isb).
     /// @param request The code and what the platform must know of it.
     /// @return The sealed code; or why the system refused, with nothing left mapped.
     [[nodiscard]] virtual std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> seal(

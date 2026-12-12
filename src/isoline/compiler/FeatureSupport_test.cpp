@@ -77,9 +77,9 @@ constexpr auto P5bFeatures = FeatureSet::none().with(Feature::ExceptionHandling)
 constexpr auto DeferredFeatures = FeatureSet::none();
 
 /// The features P5b translates but no target lowers yet (Task 5's ruling, CompilerSupport::Intermediate):
-/// SIMD and relaxed SIMD, translated since P5b Task 18, until their x86-64 and arm64 tasks lower them
-/// (exception handling left the set when P5b Tasks 14 and 15 staged it, tail calls with Task 7).
-constexpr auto IntermediateFeatures = FeatureSet::none().with(Feature::Simd).with(Feature::RelaxedSimd);
+/// none since P5b Task 26 staged relaxed SIMD on arm64 (exception handling left the set when P5b Tasks 14 and
+/// 15 staged it, tail calls with Task 7, SIMD when Task 25 staged it on arm64).
+constexpr auto IntermediateFeatures = FeatureSet::none();
 
 /// The features P5b-a compiles, flipped to Compiled together by its gate, Task 9 (Decision D2): typed
 /// function references, wide arithmetic and tail calls (return_call_ref needs the first and the last, and the
@@ -89,8 +89,13 @@ constexpr auto P5bAFeatures = FeatureSet::none()
                                   .with(Feature::WideArithmetic)
                                   .with(Feature::TailCall);
 
-/// The features compiled on some target but not yet offered (Decision D2): none since P5b-a's gate.
-constexpr auto StagedFeatures = FeatureSet::none();
+/// The features compiled on some target but not yet offered (Decision D2): SIMD and relaxed SIMD, on arm64
+/// alone since P5b Tasks 25 and 26.
+constexpr auto StagedFeatures = FeatureSet::none().with(Feature::Simd).with(Feature::RelaxedSimd);
+
+/// The staged features lowered on one target alone: SIMD and relaxed SIMD, on arm64 (P5b Tasks 25 and 26)
+/// until x86-64's Tasks 20–23 lower them too.
+constexpr auto StagedOnArm64 = FeatureSet::none().with(Feature::Simd).with(Feature::RelaxedSimd);
 
 /// (ref null 0): a nullable reference to the module's first type.
 constexpr auto RefNullType0 = concreteRef(0, Nullable::Yes);
@@ -193,9 +198,13 @@ TEST_CASE("FeatureSupport.tableIsComplete")
             case CompilerSupport::Staged:
                 staged = staged.with(row.feature);
                 CHECK(row.plan == "P5b");
-                // No row is staged for one target alone: exception handling, the last, was lowered by both
-                // since P5b Task 14 (stagedOnOneTargetIsRefusedOnTheOther drives a table that stages one).
-                CHECK(row.lowered == EveryTarget);
+                // Every staged row is lowered by both targets but SIMD, staged on arm64 alone (P5b Task 25);
+                // exception handling is lowered by both since P5b Task 14.
+                CHECK(row.lowered
+                      == (StagedOnArm64.has(row.feature)
+                              ? isoline::compiler::NoTarget.with(
+                                    isoline::compiler::machine::Architecture::Arm64)
+                              : EveryTarget));
                 break;
             case CompilerSupport::Compiled:
                 compiled = compiled.with(row.feature);
@@ -214,14 +223,17 @@ TEST_CASE("FeatureSupport.tableIsComplete")
     // checkModule() refuses what no target lowers yet, Intermediate as Deferred, on every target alike.
     for (auto const& target: ArchitectureTable)
     {
+        auto const isArm64 = target.architecture == isoline::compiler::machine::Architecture::Arm64;
         for (auto const& row: CompilerFeatureTable)
             CHECK(isoline::compiler::refusesModules(row.feature, target.architecture)
-                  == (deferred.has(row.feature) || intermediate.has(row.feature)));
-        CHECK(moduleFeatures(target.architecture) == compiled);
+                  == (deferred.has(row.feature) || intermediate.has(row.feature)
+                      || (!isArm64 && StagedOnArm64.has(row.feature))));
+        CHECK(moduleFeatures(target.architecture)
+              == (isArm64 ? compiled.with(Feature::Simd).with(Feature::RelaxedSimd) : compiled));
     }
     // Every plan's feature, and the ones another plan already compiles (P21b's threads): every Feature today.
     CHECK(isoline::compiler::plannedFeatures() == FeatureSet::all());
-    CHECK(moduleFeatures() == compiled);
+    CHECK(moduleFeatures() == compiled.with(Feature::Simd).with(Feature::RelaxedSimd));
     CHECK(compiledFeatures() == compiled);
     static_assert(!compiledFeatures().has(Feature::Simd) && compiledFeatures().has(Feature::Memory64));
     static_assert(compiledFeatures().has(Feature::ExceptionHandling));
@@ -394,10 +406,13 @@ TEST_CASE("FeatureSupport.checksEveryTypePosition")
         builder.type(FuncType {});
         row.build(builder);
         // A position only exception handling reaches is walked against a set without it, which both targets
-        // stage now.
+        // stage now; SIMD is staged on arm64 (P5b Task 25), so its positions are refused where it is not
+        // lowered, x86-64.
         auto const module = validated(builder);
         auto const checked = row.expected.feature == Feature::ExceptionHandling
                                  ? checkWithoutExceptions(*module)
+                             : row.expected.feature == Feature::Simd
+                                 ? checkModule(*module, isoline::compiler::machine::Architecture::X64)
                                  : checkOnEveryTarget(*module);
         REQUIRE_FALSE(checked.has_value());
         CHECK(checked.error() == row.expected);

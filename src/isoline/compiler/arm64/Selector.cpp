@@ -12,6 +12,7 @@
 #include <expected>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -31,6 +32,7 @@
 #include <isoline/compiler/intermediate/KnownBits.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
+#include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -286,15 +288,22 @@ namespace
         return assignment.arguments.memoryBytes + assignment.results.memoryBytes;
     }
 
-    /// The forms that load and store a value of each type from a slot: an 8-byte word for every type.
-    [[nodiscard]] constexpr Mnemonic slotLoadOf(RegisterClass registerClass) noexcept
+    /// The forms that load and store a value of each type from a slot: an 8-byte word for every type but a
+    /// V128, whose 16 bytes are a q register's (P5b Decision D4).
+    [[nodiscard]] constexpr Mnemonic slotLoadOf(RegisterClass registerClass,
+                                                machine::ValueWidth width) noexcept
     {
+        if (width == machine::ValueWidth::Vector)
+            return Mnemonic::LdrQ;
         return registerClass == RegisterClass::Float ? Mnemonic::LdrD : Mnemonic::LdrX;
     }
 
     /// @copydoc slotLoadOf
-    [[nodiscard]] constexpr Mnemonic slotStoreOf(RegisterClass registerClass) noexcept
+    [[nodiscard]] constexpr Mnemonic slotStoreOf(RegisterClass registerClass,
+                                                 machine::ValueWidth width) noexcept
     {
+        if (width == machine::ValueWidth::Vector)
+            return Mnemonic::StrQ;
         return registerClass == RegisterClass::Float ? Mnemonic::StrD : Mnemonic::StrX;
     }
 
@@ -319,7 +328,7 @@ namespace
     struct SelectForm
     {
         Type type;     ///< The type; equal to the row's index.
-        Mnemonic form; ///< csel or fcsel.
+        Mnemonic form; ///< csel or fcsel; bsl for a V128, under a mask of the condition (emitSelect()).
     };
 
     constexpr auto SelectFormTable = std::to_array<SelectForm>({
@@ -329,20 +338,19 @@ namespace
         { .type = Type::F64, .form = Mnemonic::FcselD },
         { .type = Type::Ref, .form = Mnemonic::CselX },
         { .type = Type::Pointer, .form = Mnemonic::CselX },
+        { .type = Type::V128, .form = Mnemonic::BslSixteenBytes },
     });
 
     static_assert(
         [] {
-            // Every type but V128, whose select is the SIMD lowering's (P5b Task 24): selection refuses a
-            // function of one first (checkValuesLowered()).
-            if (SelectFormTable.size() != static_cast<std::size_t>(Type::V128))
+            if (SelectFormTable.size() != static_cast<std::size_t>(intermediate::LastType) + 1)
                 return false;
             for (auto const index: std::views::iota(std::size_t { 0 }, SelectFormTable.size()))
                 if (static_cast<std::size_t>(SelectFormTable[index].type) != index)
                     return false;
             return true;
         }(),
-        "SelectFormTable must hold one row per Type but V128, at the index of its enumerator");
+        "SelectFormTable must hold one row per Type, at the index of its enumerator");
 
     /// Which roots a shift folds into as a shifted-register operand.
     enum class ShiftRoots : uint8_t
@@ -1054,7 +1062,8 @@ namespace
             auto& reg = _registers[std::to_underlying(value)];
             if (reg == intermediate::Unnumbered)
                 reg = std::to_underlying(
-                    _machine.createVirtualRegister(machine::registerClassOf(_function.typeOf(value))));
+                    _machine.createVirtualRegister(machine::registerClassOf(_function.typeOf(value)),
+                                                   machine::valueWidthOf(_function.typeOf(value))));
             return VirtualRegister { reg };
         }
 
@@ -1090,7 +1099,8 @@ namespace
         [[nodiscard]] VirtualRegister resultOf(uint32_t index)
         {
             auto const& instruction = _function.instruction(index);
-            auto const reg = _writer.create(machine::registerClassOf(instruction.type));
+            auto const reg = _machine.createVirtualRegister(machine::registerClassOf(instruction.type),
+                                                            machine::valueWidthOf(instruction.type));
             bind(_function.operands(instruction.results)[0], reg);
             return reg;
         }
@@ -1269,11 +1279,15 @@ namespace
             if (assignment.arguments.memoryBytes != 0)
                 entryOperands.push_back(immediate(static_cast<int64_t>(assignment.arguments.memoryBytes)));
             _entryInstruction = _writer.append(Pseudo::Entry, entryOperands);
-            auto const copyIn = [&](PhysicalRegister incoming, RegisterClass registerClass) {
-                auto const reg = _writer.create(registerClass);
+            auto const copyIn = [&](PhysicalRegister incoming,
+                                    RegisterClass registerClass,
+                                    machine::ValueWidth width = machine::ValueWidth::Word) {
+                auto const reg = _machine.createVirtualRegister(registerClass, width);
                 auto const source = MachineOperand { machine::RegisterOperand {
                     .name = machine::RegisterName::of(incoming), .role = machine::OperandRole::Use } };
-                if (registerClass == RegisterClass::Float)
+                if (width == machine::ValueWidth::Vector)
+                    _writer.emit(Mnemonic::OrrSixteenBytes, { _writer.def(reg), source, source });
+                else if (registerClass == RegisterClass::Float)
                     _writer.emit(Mnemonic::FmovD, { _writer.def(reg), source });
                 else
                     _writer.emit(Mnemonic::OrrX,
@@ -1300,15 +1314,17 @@ namespace
                 auto const& location =
                     assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
                 auto const registerClass = machine::registerClassOf(type);
+                auto const width = machine::valueWidthOf(type);
                 if (auto const* incoming = std::get_if<PhysicalRegister>(&location))
                 {
-                    arguments.push_back(copyIn(*incoming, registerClass));
+                    arguments.push_back(copyIn(*incoming, registerClass, width));
                     continue;
                 }
-                auto const reg = _writer.create(registerClass);
+                auto const reg = _machine.createVirtualRegister(registerClass, width);
                 _writer.emit(
-                    registerClass == RegisterClass::Float ? Pseudo::LoadIncomingFloat
-                                                          : Pseudo::LoadIncomingGeneral,
+                    width == machine::ValueWidth::Vector    ? Pseudo::LoadIncomingVector
+                    : registerClass == RegisterClass::Float ? Pseudo::LoadIncomingFloat
+                                                            : Pseudo::LoadIncomingGeneral,
                     { _writer.def(reg),
                       immediate(static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes)) });
                 arguments.push_back(reg);
@@ -1513,6 +1529,16 @@ namespace
                 case EmitterKind::AtomicCompareExchange:
                 case EmitterKind::Fence:
                 case EmitterKind::SharedMemorySize:
+                case EmitterKind::SwappedBinary:
+                case EmitterKind::VectorSequence:
+                case EmitterKind::CanonicalizeNanVector:
+                case EmitterKind::VectorConstant:
+                case EmitterKind::VectorLoad:
+                case EmitterKind::LaneLoad:
+                case EmitterKind::LaneStore:
+                case EmitterKind::ExtractLane:
+                case EmitterKind::ReplaceLane:
+                case EmitterKind::Shuffle:
                 case EmitterKind::Switch:
                 case EmitterKind::Return:
                 case EmitterKind::Trap:
@@ -1604,6 +1630,23 @@ namespace
             auto const type = static_cast<std::size_t>(_function.instruction(index).type);
             Require(type < SelectFormTable.size());
             auto const form = SelectFormTable[type].form;
+            if (form == Mnemonic::BslSixteenBytes)
+            {
+                // No conditional select of a q: the condition's mask (csetm, every bit of it), in every lane,
+                // selects the first operand's bits where it is set and the second's where not.
+                auto const inverted = inverse(condition);
+                Require(inverted.has_value()); // no select's condition is al or nv
+                auto const mask = _writer.create(RegisterClass::General);
+                _writer.emit(Mnemonic::CsinvX,
+                             { _writer.def(mask),
+                               zeroRegister(machine::OperandRole::Use),
+                               zeroRegister(machine::OperandRole::Use),
+                               conditionOperand(*inverted) });
+                auto const result = resultOf(index);
+                _writer.emit(Mnemonic::DupGeneralTwoDoublewords, { _writer.def(result), _writer.use(mask) });
+                _writer.emit(form, { _writer.useDef(result), use(operands[0]), use(operands[1]) });
+                return;
+            }
             _writer.emit(form,
                          { _writer.def(resultOf(index)),
                            use(operands[0]),
@@ -1741,8 +1784,9 @@ namespace
                 else
                 {
                     auto const offset = std::get<machine::StackOffset>(location).bytes;
-                    _writer.emit(slotStoreOf(_machine.registerClass(argument.reg)),
-                                 { _writer.use(argument.reg), stackAt(offset) });
+                    _writer.emit(
+                        slotStoreOf(_machine.registerClass(argument.reg), _machine.width(argument.reg)),
+                        { _writer.use(argument.reg), stackAt(offset) });
                 }
             }
         }
@@ -1827,7 +1871,9 @@ namespace
             {
                 if (auto const* reg = std::get_if<PhysicalRegister>(&location))
                 {
-                    auto const result = _writer.create(reg->registerClass);
+                    auto const result = _machine.createVirtualRegister(
+                        reg->registerClass,
+                        machine::valueWidthOf(shape.results[static_cast<std::size_t>(position)]));
                     auto const slot = resultIndexOf(shape.convention, *reg);
                     Require(slot.has_value() && *slot < shape.layout.results); // one of the row's
                     operands[shape.layout.result(*slot)] = _writer.def(result);
@@ -1848,8 +1894,9 @@ namespace
             for (auto const& [position, offset]: inMemory)
             {
                 auto const type = shape.results[position];
-                auto const result = _writer.create(machine::registerClassOf(type));
-                _writer.emit(slotLoadOf(machine::registerClassOf(type)),
+                auto const result = _machine.createVirtualRegister(machine::registerClassOf(type),
+                                                                   machine::valueWidthOf(type));
+                _writer.emit(slotLoadOf(machine::registerClassOf(type), machine::valueWidthOf(type)),
                              { _writer.def(result), stackAt(offset) });
                 results[position] = result;
             }
@@ -2398,7 +2445,7 @@ namespace
                 }
                 Require(_resultArea.has_value()); // the caller passed its area
                 auto const offset = static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes);
-                _writer.emit(slotStoreOf(_machine.registerClass(value)),
+                _writer.emit(slotStoreOf(_machine.registerClass(value), _machine.width(value)),
                              { _writer.use(value), _writer.at(*_resultArea, offset) });
             }
             // The internal convention splits its results (SplitAcrossRegisters): no pointer comes back.
@@ -2408,6 +2455,356 @@ namespace
         }
 
         void emitRow(SelectionRow const& row, uint32_t index);
+
+        /// The address of the vector access at @p index, of @p bytes, as a base register alone, which ld1r,
+        /// ld1 and st1 of a lane take (and every vector access, for uniformity of a guard-page address):
+        /// explicit code's clamped pointer less its bias (accessAddressOf()'s [pointer, #-bias]); a
+        /// guard-page address's sum (indexedAccess()), its operand still one that may fault, so that its
+        /// fault site is recorded.
+        [[nodiscard]] MachineOperand vectorAccessBaseOf(uint32_t index, uint8_t bytes)
+        {
+            auto const immediates = immediatesOf(index);
+            if (auto const& indexed = _indexed[std::to_underlying(operandsOf(index)[0])])
+            {
+                auto access =
+                    indexedAccess(_writer, *indexed, static_cast<uint32_t>(immediates[0]), bytes).operand;
+                if (access.index.kind != machine::RegisterKind::None)
+                {
+                    auto const base = _writer.create(RegisterClass::General);
+                    _writer.emit(
+                        Mnemonic::AddExtendedX,
+                        { _writer.def(base),
+                          machine::RegisterOperand { .name = access.base, .role = machine::OperandRole::Use },
+                          machine::RegisterOperand { .name = access.index,
+                                                     .role = machine::OperandRole::Use },
+                          immediate(UnsignedExtendWord) });
+                    access.base = _machine.name(base);
+                }
+                else if (access.displacement != 0)
+                    access.base = _machine.name(addConstant(_writer,
+                                                            VirtualRegister { access.base.number },
+                                                            static_cast<uint64_t>(access.displacement)));
+                access.index = {};
+                access.displacement = 0;
+                access.extension = machine::IndexExtension::None;
+                return access;
+            }
+            auto const address =
+                std::get<machine::MemoryOperand>(accessAddressOf(index, AccessAddress::Unscaled));
+            if (address.displacement == 0)
+                return address;
+            auto const base = _writer.create(RegisterClass::General);
+            _writer.emit(
+                Mnemonic::SubImmediateX,
+                { _writer.def(base),
+                  machine::RegisterOperand { .name = address.base, .role = machine::OperandRole::Use },
+                  immediate(-address.displacement),
+                  immediate(0) });
+            return _writer.at(base);
+        }
+
+        /// The memory operand of the vector access at @p index of @p bytes by an unscaled load (ldur q, s,
+        /// d): explicit code's [pointer, #-bias] itself; a guard-page address's base alone
+        /// (vectorAccessBaseOf()).
+        [[nodiscard]] MachineOperand vectorAccessOperandOf(uint32_t index, uint8_t bytes)
+        {
+            if (_indexed[std::to_underlying(operandsOf(index)[0])])
+                return vectorAccessBaseOf(index, bytes);
+            return accessAddressOf(index, AccessAddress::Unscaled);
+        }
+
+        /// loadVector at @p index: [memory, size, vector_load] (EmitterKind::VectorLoad).
+        void emitVectorLoad(uint32_t index)
+        {
+            using intermediate::VectorLoad;
+            auto const immediates = immediatesOf(index);
+            auto const load = static_cast<VectorLoad>(immediates[2]);
+            auto const result = resultOf(index);
+            /// The extension each extending load's eight bytes take into wider lanes.
+            auto const extension = [&]() -> std::optional<Mnemonic> {
+                switch (load)
+                {
+                    case VectorLoad::Extend8x8S: return Mnemonic::SshllEightHalfwords;
+                    case VectorLoad::Extend8x8U: return Mnemonic::UshllEightHalfwords;
+                    case VectorLoad::Extend16x4S: return Mnemonic::SshllFourWords;
+                    case VectorLoad::Extend16x4U: return Mnemonic::UshllFourWords;
+                    case VectorLoad::Extend32x2S: return Mnemonic::SshllTwoDoublewords;
+                    case VectorLoad::Extend32x2U: return Mnemonic::UshllTwoDoublewords;
+                    default: return std::nullopt;
+                }
+            }();
+            if (extension)
+            {
+                auto const half = _writer.createVector();
+                _writer.emit(Mnemonic::LdurD, { _writer.def(half), vectorAccessOperandOf(index, 8) });
+                _writer.emit(*extension, { _writer.def(result), _writer.use(half) });
+                return;
+            }
+            switch (load)
+            {
+                case VectorLoad::Plain:
+                    _writer.emit(Mnemonic::LdurQ, { _writer.def(result), vectorAccessOperandOf(index, 16) });
+                    return;
+                // A scalar load writes the register's other bits 0.
+                case VectorLoad::Zero32:
+                    _writer.emit(Mnemonic::LdurS, { _writer.def(result), vectorAccessOperandOf(index, 4) });
+                    return;
+                case VectorLoad::Zero64:
+                    _writer.emit(Mnemonic::LdurD, { _writer.def(result), vectorAccessOperandOf(index, 8) });
+                    return;
+                default: break;
+            }
+            // Every other VectorLoad is a splat: one element into every lane, ld1r of its address.
+            auto const splat = [&] {
+                switch (load)
+                {
+                    case VectorLoad::Splat8: return Mnemonic::Ld1rSixteenBytes;
+                    case VectorLoad::Splat16: return Mnemonic::Ld1rEightHalfwords;
+                    case VectorLoad::Splat32: return Mnemonic::Ld1rFourWords;
+                    default: return Mnemonic::Ld1rTwoDoublewords;
+                }
+            }();
+            _writer.emit(
+                splat,
+                { _writer.def(result), vectorAccessBaseOf(index, static_cast<uint8_t>(immediates[1])) });
+        }
+
+        /// loadLane or storeLane at @p index: [memory, size, lane] (EmitterKind::LaneLoad, LaneStore).
+        void emitLaneAccess(EmitterKind kind, uint32_t index)
+        {
+            auto const immediates = immediatesOf(index);
+            auto const size = immediates[1];
+            auto const lane = static_cast<int64_t>(immediates[2]);
+            auto const at = static_cast<std::size_t>(std::countr_zero(size));
+            Require(at < 4); // a lane of 1, 2, 4 or 8 bytes
+            auto const vector = registerOf(operandsOf(index)[1]);
+            auto const address = vectorAccessBaseOf(index, static_cast<uint8_t>(size));
+            if (kind == EmitterKind::LaneStore)
+            {
+                auto const forms = std::to_array({ Mnemonic::St1LaneByte,
+                                                   Mnemonic::St1LaneHalfword,
+                                                   Mnemonic::St1LaneWord,
+                                                   Mnemonic::St1LaneDoubleword });
+                _writer.emit(forms[at], { _writer.use(vector), immediate(lane), address });
+                return;
+            }
+            auto const forms = std::to_array({ Mnemonic::Ld1LaneByte,
+                                               Mnemonic::Ld1LaneHalfword,
+                                               Mnemonic::Ld1LaneWord,
+                                               Mnemonic::Ld1LaneDoubleword });
+            auto const result = resultOf(index);
+            _writer.emit(Mnemonic::OrrSixteenBytes,
+                         { _writer.def(result), _writer.use(vector), _writer.use(vector) });
+            _writer.emit(forms[at], { _writer.useDef(result), immediate(lane), address });
+        }
+
+        /// extractLane at @p index: [lane, size, extension, type] (EmitterKind::ExtractLane).
+        void emitExtractLane(uint32_t index)
+        {
+            auto const immediates = immediatesOf(index);
+            auto const lane = static_cast<int64_t>(immediates[0]);
+            auto const size = immediates[1];
+            auto const extension = static_cast<intermediate::Extension>(immediates[2]);
+            auto const type = static_cast<Type>(immediates[3]);
+            auto const vector = use(operandsOf(index)[0]);
+            auto const form = [&] {
+                switch (type)
+                {
+                    case Type::F32: return Mnemonic::DupScalarWord;
+                    case Type::F64: return Mnemonic::DupScalarDoubleword;
+                    case Type::I64: return Mnemonic::UmovDoubleword;
+                    default: break;
+                }
+                auto const isSigned = extension == intermediate::Extension::Sign;
+                if (size == 1)
+                    return isSigned ? Mnemonic::SmovWByte : Mnemonic::UmovByte;
+                if (size == 2)
+                    return isSigned ? Mnemonic::SmovWHalfword : Mnemonic::UmovHalfword;
+                return Mnemonic::UmovWord;
+            }();
+            _writer.emit(form, { _writer.def(resultOf(index)), vector, immediate(lane) });
+        }
+
+        /// replaceLane at @p index: [lane, size] (EmitterKind::ReplaceLane): the vector copied, then the
+        /// scalar's low size bytes into its lane, from a General register or a Float one's lane 0.
+        void emitReplaceLane(uint32_t index)
+        {
+            auto const immediates = immediatesOf(index);
+            auto const lane = static_cast<int64_t>(immediates[0]);
+            auto const size = immediates[1];
+            auto const operands = operandsOf(index);
+            auto const result = resultOf(index);
+            _writer.emit(Mnemonic::OrrSixteenBytes,
+                         { _writer.def(result), use(operands[0]), use(operands[0]) });
+            auto const at = static_cast<std::size_t>(std::countr_zero(size));
+            Require(at < 4);
+            if (_machine.registerClass(registerOf(operands[1])) == RegisterClass::Float)
+            {
+                auto const forms = std::to_array({ Mnemonic::InsElementByte,
+                                                   Mnemonic::InsElementHalfword,
+                                                   Mnemonic::InsElementWord,
+                                                   Mnemonic::InsElementDoubleword });
+                _writer.emit(forms[at],
+                             { _writer.useDef(result), immediate(lane), use(operands[1]), immediate(0) });
+                return;
+            }
+            auto const forms = std::to_array({ Mnemonic::InsGeneralByte,
+                                               Mnemonic::InsGeneralHalfword,
+                                               Mnemonic::InsGeneralWord,
+                                               Mnemonic::InsGeneralDoubleword });
+            _writer.emit(forms[at], { _writer.useDef(result), immediate(lane), use(operands[1]) });
+        }
+
+        /// i8x16.shuffle at @p index, by ShufflePatternTable's cheapest pattern (EmitterKind::Shuffle).
+        void emitShuffle(uint32_t index)
+        {
+            auto lanes = ShuffleLanes {};
+            for (auto const [position, lane]: core::views::enumerate(immediatesOf(index)))
+                lanes[static_cast<std::size_t>(position)] = static_cast<uint8_t>(lane);
+            auto const match = selectShuffle(lanes);
+            auto const& row = ShufflePatternTable[std::to_underlying(match.pattern)];
+            auto const operands = operandsOf(index);
+            auto const first = use(operands[match.first]);
+            auto const second = use(operands[match.second]);
+            auto const result = resultOf(index);
+            // The table's indices, a pool constant: of one operand's bytes, or of both.
+            auto const indices = [&](uint8_t less) {
+                auto words = std::array<uint64_t, 2> {};
+                for (auto const [position, lane]: core::views::enumerate(lanes))
+                    words[static_cast<std::size_t>(position) / 8] |=
+                        uint64_t { static_cast<uint8_t>(lane - less) }
+                        << (8 * (static_cast<std::size_t>(position) % 8));
+                auto const reg = _writer.createVector();
+                _writer.emit(Pseudo::LoadVectorConstant,
+                             { _writer.def(reg),
+                               immediate(static_cast<int64_t>(words[0])),
+                               immediate(static_cast<int64_t>(words[1])) });
+                return reg;
+            };
+            switch (row.shape)
+            {
+                case ShuffleShape::Copy:
+                    _writer.emit(row.form, { _writer.def(result), first, first });
+                    return;
+                case ShuffleShape::Dup:
+                    _writer.emit(row.form, { _writer.def(result), first, immediate(match.parameter) });
+                    return;
+                case ShuffleShape::Ext:
+                    _writer.emit(row.form,
+                                 { _writer.def(result), first, second, immediate(match.parameter) });
+                    return;
+                case ShuffleShape::Rev16:
+                case ShuffleShape::Rev32:
+                case ShuffleShape::Rev64: _writer.emit(row.form, { _writer.def(result), first }); return;
+                case ShuffleShape::Insert:
+                    _writer.emit(Mnemonic::OrrSixteenBytes, { _writer.def(result), first, first });
+                    _writer.emit(row.form,
+                                 { _writer.useDef(result),
+                                   immediate(match.parameter),
+                                   second,
+                                   immediate(match.sourceLane) });
+                    return;
+                case ShuffleShape::TableOne: {
+                    auto const table = indices(static_cast<uint8_t>(match.first * 16));
+                    _writer.emit(row.form, { _writer.def(result), first, _writer.use(table) });
+                }
+                    return;
+                case ShuffleShape::TableTwo: {
+                    // The pair v30/v31 by the row's fixed constraints: the first operand fixed to v30, the
+                    // second to v31 after the explicit operands (P5b Decision D12).
+                    auto const table = indices(0);
+                    _writer.emit(
+                        row.form,
+                        { _writer.def(result), use(operands[0]), _writer.use(table), use(operands[1]) });
+                }
+                    return;
+                default: _writer.emit(row.form, { _writer.def(result), first, second }); return;
+            }
+        }
+
+        /// v128.const at @p index (EmitterKind::VectorConstant).
+        void emitVectorConstant(uint32_t index)
+        {
+            auto const immediates = immediatesOf(index);
+            auto const low = immediates[0];
+            auto const high = immediates[1];
+            auto const result = resultOf(index);
+            if (low == high && encodeVectorModifiedImmediate(low))
+            {
+                _writer.emit(Mnemonic::VectorModifiedImmediate,
+                             { _writer.def(result), immediate(static_cast<int64_t>(low)) });
+                return;
+            }
+            // Every other constant is the module pool's, which adrp and ldr q reach (P5b Decision D11).
+            _writer.emit(Pseudo::LoadVectorConstant,
+                         { _writer.def(result),
+                           immediate(static_cast<int64_t>(low)),
+                           immediate(static_cast<int64_t>(high)) });
+        }
+
+        /// The vector sequence @p sequence of the instruction at @p index: each step's form of its operands,
+        /// each register in the role its encoding row gives it, the temporaries created as a step first names
+        /// them (VectorSequences.hpp).
+        void emitSequence(VectorSequence sequence, uint32_t index)
+        {
+            auto const& row = vectorSequenceRow(sequence);
+            auto const operands = operandsOf(index);
+            // The result and each temporary, created as a step first names it; the operands' own registers.
+            auto created = std::pmr::map<SequenceSlot, VirtualRegister> { &_memory };
+            auto const registerFor = [&](SequenceSlot slot) -> VirtualRegister {
+                switch (slot)
+                {
+                    case SequenceSlot::Operand0: return registerOf(operands[0]);
+                    case SequenceSlot::Operand1: return registerOf(operands[1]);
+                    case SequenceSlot::Operand2: return registerOf(operands[2]);
+                    default: break;
+                }
+                if (auto const found = created.find(slot); found != created.end())
+                    return found->second;
+                auto const reg = slot == SequenceSlot::Result ? resultOf(index)
+                                 : slot == SequenceSlot::General0 || slot == SequenceSlot::General1
+                                     ? _writer.create(RegisterClass::General)
+                                     : _writer.createVector();
+                created.emplace(slot, reg);
+                return reg;
+            };
+            for (auto const& step: std::span { row.steps.data(), row.count })
+            {
+                if (step.kind == SequenceStepKind::Constant)
+                {
+                    _writer.emit(Pseudo::MoveConstant,
+                                 { _writer.def(registerFor(step.operands[0].slot)),
+                                   immediate(static_cast<int64_t>(step.constant)),
+                                   immediate(std::to_underlying(OperandWidth::X64)) });
+                    continue;
+                }
+                auto const& encoding = encodingRow(step.form);
+                auto stepOperands = std::array<MachineOperand, MaximumSequenceOperands> {};
+                for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
+                {
+                    auto const& operand = step.operands[position];
+                    switch (operand.slot)
+                    {
+                        case SequenceSlot::Immediate:
+                            stepOperands[position] = immediate(operand.value);
+                            break;
+                        case SequenceSlot::Condition:
+                            stepOperands[position] =
+                                conditionOperand(static_cast<ConditionCode>(operand.value));
+                            break;
+                        case SequenceSlot::Zero:
+                            stepOperands[position] = zeroRegister(registerRoleOf(encoding, position));
+                            break;
+                        default:
+                            stepOperands[position] =
+                                machine::RegisterOperand { .name = _machine.name(registerFor(operand.slot)),
+                                                           .role = registerRoleOf(encoding, position) };
+                            break;
+                    }
+                }
+                _writer.emit(step.form, std::span<MachineOperand const> { stepOperands.data(), step.count });
+            }
+        }
 
         intermediate::Function const& _function;
         machine::SelectionContext const& _context;
@@ -3091,6 +3488,26 @@ namespace
                 _machine.setEdges(_writer.block(), {});
                 _writer.emitTrap(Pseudo::Trap, { immediate(static_cast<int64_t>(immediatesOf(index)[0])) });
                 return;
+            case EmitterKind::SwappedBinary:
+                _writer.emit(emitter.form,
+                             { _writer.def(resultOf(index)), use(operands[1]), use(operands[0]) });
+                return;
+            case EmitterKind::VectorSequence:
+                emitSequence(static_cast<VectorSequence>(emitter.parameter), index);
+                return;
+            case EmitterKind::CanonicalizeNanVector:
+                emitSequence(static_cast<Type>(immediatesOf(index)[0]) == Type::F32
+                                 ? VectorSequence::CanonicalizeNanSingles
+                                 : VectorSequence::CanonicalizeNanDoubles,
+                             index);
+                return;
+            case EmitterKind::VectorConstant: emitVectorConstant(index); return;
+            case EmitterKind::VectorLoad: emitVectorLoad(index); return;
+            case EmitterKind::LaneLoad:
+            case EmitterKind::LaneStore: emitLaneAccess(emitter.kind, index); return;
+            case EmitterKind::ExtractLane: emitExtractLane(index); return;
+            case EmitterKind::ReplaceLane: emitReplaceLane(index); return;
+            case EmitterKind::Shuffle: emitShuffle(index); return;
             // uncovered-begin(unlowered-refused-before-emission)
             case EmitterKind::Unlowered:
                 // Refused before emitRow(): no row of this kind emits anything.

@@ -270,7 +270,9 @@ TEST_CASE("StagedFeatures.noCompiledEngineProducesOrAcceptsTheirCode")
         // there is no payload to seal or store.
         auto const loaded = engine.load(bytes);
         REQUIRE_FALSE(loaded.has_value());
-        CHECK(api::requiredFeature(loaded.error()) == std::optional { feature });
+        // Relaxed SIMD's sample needs SIMD's vectors too, which no engine offers either: its load names SIMD.
+        auto const refused = feature == Feature::RelaxedSimd ? Feature::Simd : feature;
+        CHECK(api::requiredFeature(loaded.error()) == std::optional { refused });
         auto const payload = engine.precompile(bytes);
         REQUIRE_FALSE(payload.has_value());
         CHECK(payload.error() == loaded.error());

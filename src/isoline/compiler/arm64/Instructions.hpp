@@ -54,6 +54,12 @@ enum class Pseudo : uint8_t
     LoadIncomingGeneral,
     /// A Float Def from an incoming stack argument: its offset above the caller's sp (an Immediate).
     LoadIncomingFloat,
+    /// A V128 Def (a Float register's 16 bytes) from an incoming stack argument: its offset above the
+    /// caller's sp (an Immediate).
+    LoadIncomingVector,
+    /// A V128 Def from the module's vector constant pool (P5b Decision D11): its low and its high 64 bits
+    /// (two Immediates). Expanded as adrp x16 of the constant's page, then ldr q of its offset in it.
+    LoadVectorConstant,
     /// The poll fast path on its countdown (a General UseDef) at its site (an Immediate), the slow path out
     /// of line; then the host convention's clobbers (its slow path calls a stub).
     Poll,
@@ -481,6 +487,10 @@ namespace pseudoRows
         std::to_array({ detail::general(OperandRole::Def), detail::NotRead });
     inline constexpr auto LoadIncomingFloat =
         std::to_array({ detail::ofClass(OperandRole::Def, machine::RegisterClass::Float), detail::NotRead });
+    inline constexpr auto LoadVectorConstant =
+        std::to_array({ detail::ofClass(OperandRole::Def, machine::RegisterClass::Float),
+                        detail::NotRead,
+                        detail::NotRead });
     inline constexpr auto Poll = detail::callRows<PollLayout.size()>(
         PollLayout,
         std::array {
@@ -568,6 +578,12 @@ inline constexpr auto PseudoTable = std::to_array<PseudoRow>({
     { .pseudo = Pseudo::LoadIncomingFloat,
       .name = "LoadIncomingFloat",
       .constraints = pseudoRows::LoadIncomingFloat },
+    { .pseudo = Pseudo::LoadIncomingVector,
+      .name = "LoadIncomingVector",
+      .constraints = pseudoRows::LoadIncomingFloat },
+    { .pseudo = Pseudo::LoadVectorConstant,
+      .name = "LoadVectorConstant",
+      .constraints = pseudoRows::LoadVectorConstant },
     { .pseudo = Pseudo::Poll, .name = "Poll", .constraints = pseudoRows::Poll },
     { .pseudo = Pseudo::PollStored, .name = "PollStored", .constraints = pseudoRows::PollStored },
     { .pseudo = Pseudo::TrapIf, .name = "TrapIf", .constraints = pseudoRows::TrapIf },

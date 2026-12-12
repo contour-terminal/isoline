@@ -131,6 +131,13 @@ namespace isoline::differential
 [[nodiscard]] LoweringRefusal refusalOf(compiler::CompileError const& error,
                                         compiler::machine::Architecture target) noexcept;
 
+/// The choice each relaxed SIMD operator computes in the compiled engine's Production code on this host (P5b
+/// Decision D14): arm64's production rows' (compiler/arm64/RelaxedChoices.hpp), what lane 2 runs the
+/// reference at against compiled code; the text's deterministic profile elsewhere, where no target lowers
+/// relaxed SIMD yet, and what the interpreters compute in both modes.
+/// @return The policy.
+[[nodiscard]] numerics::RelaxedChoicePolicy compiledRelaxedPolicy() noexcept;
+
 /// Whether this host runs compiled code: whether everyEngine() has a compiled participant.
 /// @return Whether a compiled backend runs on it (execution::hostFrameRule()).
 [[nodiscard]] bool hasCompiledEngine() noexcept;

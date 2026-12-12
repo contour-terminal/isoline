@@ -552,7 +552,10 @@ inline constexpr auto SafepointCalleeSaved = [] {
 /// differ in nothing this row describes.
 ///
 /// Safepoint, a poll's call out of line: no arguments or results, every allocatable register preserved
-/// (SafepointCalleeSaved).
+/// (SafepointCalleeSaved), a Float register's 16 bytes whole (PreservedWidth::Full): the slow path of a
+/// function of vectors keeps each Float register as a q, v8–v15 among them, whose upper halves the host call
+/// clobbers (PollFloatSaveBytes), so that no vector a loop keeps in a register is spilled around its poll
+/// (#210's review, S1). A function without vectors keeps them as d registers: none of its values is wider.
 inline constexpr auto ConventionRows = std::array<machine::ConventionRow, 3> { {
     {
         .convention = machine::Convention::WasmInternal,
@@ -597,7 +600,7 @@ inline constexpr auto ConventionRows = std::array<machine::ConventionRow, 3> { {
         .integerResults = {},
         .floatResults = {},
         .calleeSaved = SafepointCalleeSaved,
-        .preservedWidth = machine::PreservedWidth::Low64,
+        .preservedWidth = machine::PreservedWidth::Full,
         .slots = machine::ArgumentSlots::Independent,
         .shadowSpaceBytes = 0,
         .stackSlotBytes = 8,
@@ -731,5 +734,24 @@ inline constexpr auto StackRuleRow = machine::StackRule {
 // keeps a v128 out of v8–v15 across a call (P5b Decision D4): the register allocator clobbers them at every
 // call of a function of vectors (LinearScan.cpp's forEachPartlyPreserved(), F9), so no vector's upper half
 // needs saving.
+
+static_assert(
+    std::ranges::all_of(
+        InternalConventionTable,
+        [](machine::ConventionRow const* row) {
+            return StackRuleRow.savedRegisterBytes[std::to_underlying(machine::RegisterClass::Float)]
+                   >= machine::PreservedWidthTable[std::to_underlying(row->preservedWidth)].bytes;
+        }),
+    "the prologue's Float saves must cover what WasmInternal preserves of v8–v15");
+
+/// The bytes the slow path of a poll in a function of vectors keeps each Float register in: a q register's
+/// (str q, ldr q). What makes the Safepoint convention's PreservedWidth::Full true, which the assertion below
+/// holds it to.
+inline constexpr auto PollFloatSaveBytes = uint32_t { 16 };
+
+static_assert(
+    PollFloatSaveBytes
+        >= machine::PreservedWidthTable[std::to_underlying(ConventionRows[2].preservedWidth)].bytes,
+    "a poll's slow path must keep every Float register as wide as the Safepoint convention preserves");
 
 } // namespace isoline::compiler::arm64

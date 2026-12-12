@@ -306,6 +306,8 @@ inline constexpr auto LabelFieldTable = std::to_array<LabelFieldRow>({
     { .field = Field::Immediate26, .kind = machine::FixupKind::Branch26 },
     { .field = Field::Immediate19, .kind = machine::FixupKind::Branch19 },
     { .field = Field::Immediate14, .kind = machine::FixupKind::Branch14 },
+    { .field = Field::AddressImmediate, .kind = machine::FixupKind::Page21 },
+    { .field = Field::Immediate12, .kind = machine::FixupKind::PageOffset16 },
 });
 
 /// The label row of @p field; nullopt for a field no label stands in.

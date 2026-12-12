@@ -115,6 +115,7 @@ target_sources(isoline_core
             machine/ShadowStack.hpp
             machine/ShadowStackSamples.hpp
             machine/Target.hpp
+            machine/VectorConstantPool.hpp
             machine/TargetTable.hpp
             machine/WideValues.hpp
             optimization/FoldingTable.hpp

@@ -211,8 +211,10 @@ namespace
             state.labels.reserve(functionCount);
             for ([[maybe_unused]] auto const function: std::views::iota(uint32_t { 0 }, functionCount))
                 state.labels.push_back(buffer.createLabel());
-            auto const labels =
-                machine::ModuleLabels { .functions = state.labels, .trapExit = buffer.createLabel() };
+            auto constants = machine::VectorConstantPool { buffer, _arena };
+            auto const labels = machine::ModuleLabels { .functions = state.labels,
+                                                        .trapExit = buffer.createLabel(),
+                                                        .vectorConstants = &constants };
             // Never executed: zeros, which no target needs to decode.
             buffer.emit(std::array<uint8_t, LeadingPadBytes> {});
             auto functions = std::vector<uint64_t> {};
@@ -239,6 +241,8 @@ namespace
                     return std::unexpected { capped.error() };
             }
             _current = std::nullopt;
+            // The vector constants the functions reach (P5b Decision D11), data after them.
+            constants.emit();
             // The trampoline is a call target (CallTargetAlignment); the pad, like the leading one, never
             // runs.
             static constexpr auto Pad = std::array<uint8_t, CallTargetAlignment> {};
