@@ -132,6 +132,7 @@ std::expected<EngineChoice, EngineChoiceFailure> chooseEngine(EngineIdentity con
                                  .cpuFeatures = identity.target.features,
                                  .compile = identity.compileLimits,
                                  .spectre = identity.spectre,
+                                 .speculationBarrier = identity.speculationBarrier,
                                  .observerPolls = identity.observerPolls };
     coverDeterministicStack(config);
     if (identity.guardLayout)

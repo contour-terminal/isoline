@@ -6,6 +6,7 @@
 #include <core/platform/NativeFileSystem.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -50,6 +51,7 @@
 
 using isoline::compiler::CompiledCode;
 using isoline::compiler::SpectreGuard;
+using isoline::compiler::SpeculationBarrier;
 using isoline::compiler::arm64::encodingRow;
 using isoline::compiler::arm64::Mnemonic;
 using isoline::compiler::machine::Architecture;
@@ -150,14 +152,16 @@ struct Disassembly
     return disassembled(code, code.trampolineOffset, code.adapterOffsets.front());
 }
 
-/// @p wat compiled for Linux arm64 in @p mode with @p spectre.
+/// @p wat compiled for Linux arm64 in @p mode with @p spectre and @p barrier.
 [[nodiscard]] CompiledCode compiled(std::string_view wat,
                                     isoline::runtime::ExecutionMode mode = Deterministic,
-                                    SpectreGuard spectre = SpectreGuard::Enabled)
+                                    SpectreGuard spectre = SpectreGuard::Enabled,
+                                    SpeculationBarrier barrier = SpeculationBarrier::None)
 {
     auto config = configFor(Architecture::Arm64, mode, {});
     config.target.abi = isoline::compiler::machine::OperatingSystemAbi::SystemV;
     config.spectre = spectre;
+    config.speculationBarrier = barrier;
     auto const code = compileModule(*moduleOf(wat), config);
     if (!code)
         UNSCOPED_INFO("refused: " << describe(code.error()));
@@ -596,27 +600,29 @@ TEST_CASE("Arm64Lowering.enterFrameChecksBeforeAllocating")
 TEST_CASE("Arm64Lowering.switchTableClampsTheIndex")
 {
     // Review Focus 3: the index is clamped to the fallback's entry (cmp, csel lo) and, under
-    // SpectreGuard::Enabled, csdb follows, before the table's entry is loaded; the table holds count + 1
-    // entries, directly after the br.
+    // SpectreGuard::Enabled with SpeculationBarrier::AfterClamp, csdb follows, before the table's entry is
+    // loaded (ruling 2026-12-12: none by default); the table holds count + 1 entries, directly after the br.
     constexpr auto Switch = std::string_view { R"((module (func (param i32) (result i32)
   (block (block (block (br_table 0 1 2 (local.get 0))) (return (i32.const 10))) (return (i32.const 11)))
   (i32.const 12)))
 )" };
+    auto const barrier = GENERATE(SpeculationBarrier::None, SpeculationBarrier::AfterClamp);
     for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
     {
-        INFO("spectre " << int { std::to_underlying(spectre) });
-        auto const code = compiled(Switch, Deterministic, spectre);
+        INFO("spectre " << int { std::to_underlying(spectre) } << " barrier "
+                        << int { std::to_underlying(barrier) });
+        auto const code = compiled(Switch, Deterministic, spectre, barrier);
         auto const function = functionOf(code, 0);
         INFO(function.text());
+        auto const fenced = spectre == SpectreGuard::Enabled && barrier == SpeculationBarrier::AfterClamp;
         auto const dispatch =
-            spectre == SpectreGuard::Enabled
-                ? std::vector { Mnemonic::SubsW,         Mnemonic::CselW, Mnemonic::Csdb, Mnemonic::Adr,
-                                Mnemonic::LdrswRegister, Mnemonic::AddX,  Mnemonic::Br }
-                : std::vector { Mnemonic::SubsW,         Mnemonic::CselW, Mnemonic::Adr,
-                                Mnemonic::LdrswRegister, Mnemonic::AddX,  Mnemonic::Br };
+            fenced ? std::vector { Mnemonic::SubsW,         Mnemonic::CselW, Mnemonic::Csdb, Mnemonic::Adr,
+                                   Mnemonic::LdrswRegister, Mnemonic::AddX,  Mnemonic::Br }
+                   : std::vector { Mnemonic::SubsW,         Mnemonic::CselW, Mnemonic::Adr,
+                                   Mnemonic::LdrswRegister, Mnemonic::AddX,  Mnemonic::Br };
         auto const at = function.find(dispatch);
         REQUIRE(at.has_value());
-        CHECK(function.positionsOf(Mnemonic::Csdb).empty() == (spectre == SpectreGuard::Disabled));
+        CHECK(function.positionsOf(Mnemonic::Csdb).empty() == !fenced);
         // csel w16, wIndex, w17, lo: the index below the count, else the count.
         auto const select = function.words[*at + 1];
         CHECK(((select >> 12) & 0xF) == 3);

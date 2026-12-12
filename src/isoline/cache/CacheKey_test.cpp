@@ -22,6 +22,7 @@
 #include <isoline/cache/detail/Hex.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
+#include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
@@ -135,6 +136,8 @@ constexpr auto FieldRows = std::to_array<FieldRow>({
     { "dispatch", [](EngineIdentity& i) { i.dispatch = isoline::interpreter::Dispatch::Switch; } },
     { "observerPolls",
       [](EngineIdentity& i) { i.observerPolls = isoline::compiler::ObserverPolls::Emitted; } },
+    { "speculationBarrier",
+      [](EngineIdentity& i) { i.speculationBarrier = isoline::compiler::SpeculationBarrier::AfterClamp; } },
 });
 
 } // namespace
@@ -268,6 +271,27 @@ TEST_CASE("CacheKey.observerPollsInKey")
     CHECK(isoline::api::identityOf(inputs).observerPolls == isoline::compiler::ObserverPolls::Omitted);
 }
 
+TEST_CASE("CacheKey.speculationBarrierInKey")
+{
+    // Ruling 2026-12-12 (arm64's clamp without csdb): arm64 code with a csdb after each Spectre clamp is
+    // other code than code without, so an artifact built under one policy is never loaded under the other.
+    auto none = baseIdentity();
+    auto afterClamp = none;
+    afterClamp.speculationBarrier = isoline::compiler::SpeculationBarrier::AfterClamp;
+    REQUIRE(none.speculationBarrier == isoline::compiler::SpeculationBarrier::None);
+    CHECK(afterClamp != none);
+    CHECK(keyOf(afterClamp) != keyOf(none));
+    // What identityOf() makes of the input: kept for the compiled engine, dropped for an interpreter, whose
+    // code is the same either way.
+    auto inputs = isoline::api::IdentityInputs { .engine = isoline::api::ExecutionEngine::Compiled,
+                                                 .speculationBarrier =
+                                                     isoline::compiler::SpeculationBarrier::AfterClamp };
+    CHECK(isoline::api::identityOf(inputs).speculationBarrier
+          == isoline::compiler::SpeculationBarrier::AfterClamp);
+    inputs.engine = isoline::api::ExecutionEngine::Interpreter;
+    CHECK(isoline::api::identityOf(inputs).speculationBarrier == isoline::compiler::SpeculationBarrier::None);
+}
+
 TEST_CASE("CacheKey.lseInKey")
 {
     // P21 Task 17: arm64 code selects the LSE forms where the target has Lse and LL/SC loops where it has
@@ -341,11 +365,11 @@ TEST_CASE("CacheKey.isAKnownAnswer")
 {
     // SHA-256("isoline-cache-key-v1" ‖ 01..08 ‖ 00 ‖ 32 × 00 ‖ 32 × 22 ‖ encodeIdentity(EngineIdentity {})),
     // computed apart from Isoline (Python's hashlib over the hand-written encoding of
-    // IdentityEncoding.isTheWrittenFormat). It changes only with that format: last with fields 20 to 22,
-    // the exception-edge, root-cell and stack-map-slot caps (P5b Tasks 11 and 12).
+    // IdentityEncoding.isTheWrittenFormat). It changes only with that format: last with field 23, the
+    // speculation barrier (ruling 2026-12-12, arm64's clamp without csdb).
     auto const key = deriveKey(countingKeyId(),
                                CoreModuleSource { .moduleHash = isoline::cache::Digest {} },
                                BuildIdentity { .value = filledDigest(0x22) },
                                EngineIdentity {});
-    CHECK(toHex(key) == "c45d374bb3a603133c223e6cdfe55dc5a2e3324509493ecc77de38351f9c0f11");
+    CHECK(toHex(key) == "61e06cf460581232e2b65a3ff4f2c4f3f9ff878d7524121cafea8f1700646698");
 }

@@ -24,6 +24,7 @@
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
+#include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/PageSizeProbe.hpp>
@@ -417,6 +418,24 @@ TEST_CASE("Identity.unreadCpuFeaturesLeaveTheKeyAlone")
         isoline::api::checkIdentityRunnableHere(identityFor(plain), hostWith(CpuFeatures {}));
     REQUIRE_FALSE(lacking.has_value());
     CHECK(lacking.error().reason == isoline::api::PrecompiledRefusal::MissingCpuFeatures);
+}
+
+TEST_CASE("Identity.speculationBarrierKeysTheCompiledEngine")
+{
+    // Ruling 2026-12-12 (arm64's clamp without csdb): EngineConfig::speculationBarrier reaches the identity,
+    // so a module loaded with csdb after each clamp never runs in a store of an engine without, nor shares
+    // its cached artifact; the interpreters ignore it and keep the default.
+    auto config = EngineConfig { .engine = ExecutionEngine::Compiled };
+    REQUIRE(config.speculationBarrier == isoline::compiler::SpeculationBarrier::None);
+    auto const none = config.identity();
+    config.speculationBarrier = isoline::compiler::SpeculationBarrier::AfterClamp;
+    auto const afterClamp = config.identity();
+    CHECK(afterClamp != none);
+    CHECK(afterClamp.speculationBarrier == isoline::compiler::SpeculationBarrier::AfterClamp);
+    CHECK(isoline::api::compileConfigOf(afterClamp).speculationBarrier
+          == isoline::compiler::SpeculationBarrier::AfterClamp);
+    config.engine = ExecutionEngine::Interpreter;
+    CHECK(config.identity().speculationBarrier == isoline::compiler::SpeculationBarrier::None);
 }
 
 TEST_CASE("Identity.hostTargetIsTheBuildsHost")

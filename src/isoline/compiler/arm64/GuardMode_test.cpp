@@ -53,6 +53,7 @@
 using isoline::compiler::FaultMode;
 using isoline::compiler::FaultSite;
 using isoline::compiler::SpectreGuard;
+using isoline::compiler::SpeculationBarrier;
 using isoline::compiler::arm64::ConditionCode;
 using isoline::compiler::arm64::SelectionRowId;
 using isoline::compiler::arm64::testing::SelectionOptions;
@@ -365,8 +366,9 @@ TEST_CASE("Arm64GuardMode.aContainedStoreCheckSelectsNothing")
 {
     // Under Wasmtime parity a wide store keeps its check (it may tear) but not its clamp: the reservation and
     // its guard contain every address it can form (runtime::BoundsStrategy::Contained), so it compares and
-    // traps, `cmp end, bound; b.hi trap`, with no csel and no csdb. Capped contains nothing past its
-    // reservation, and keeps both. The store still records no fault site: it traps before it writes.
+    // traps, `cmp end, bound; b.hi trap`, with no csel. Capped contains nothing past its reservation, and
+    // keeps its csel (no csdb: SpeculationBarrier::None, the default). The store still records no fault site:
+    // it traps before it writes.
     constexpr auto Wide = std::string_view { R"((module (memory 1)
   (func (param i32) (i64.store offset=16 (local.get 0) (i64.const 1))))
 )" };
@@ -380,7 +382,7 @@ TEST_CASE("Arm64GuardMode.aContainedStoreCheckSelectsNothing")
         CHECK(selected->statistics.hitsOf(SelectionRowId::CheckMemory) == (contained ? 0U : 1U));
         auto const names = isoline::compiler::arm64::testing::namesOf(*selected->function);
         CHECK(std::ranges::count(names, std::string_view { "CselX" }) == (contained ? 0 : 1));
-        CHECK(std::ranges::count(names, std::string_view { "Csdb" }) == (contained ? 0 : 1));
+        CHECK(std::ranges::count(names, std::string_view { "Csdb" }) == 0);
         CHECK(std::ranges::count(names, std::string_view { "TrapIf" }) == 1);
         auto const wide = encodedOf(Wide, guardPages(layout));
         CHECK(wide.sites.empty());
@@ -420,7 +422,7 @@ TEST_CASE("Arm64GuardMode.loadsServedByAContainedStoreCheckStayUnclamped")
         CHECK(selected->statistics.hitsOf(SelectionRowId::CheckMemoryContained) == (contained ? 1U : 0U));
         CHECK(selected->statistics.hitsOf(SelectionRowId::GuardAddress) == 1);
         auto const names = isoline::compiler::arm64::testing::namesOf(*selected->function);
-        auto const clamps = std::ranges::count(names, std::string_view { "Csdb" });
+        auto const clamps = std::ranges::count(names, std::string_view { "CselX" });
         if (contained)
             CHECK(clamps == 0);
         else
@@ -433,13 +435,16 @@ TEST_CASE("Arm64GuardMode.loadsServedByAContainedStoreCheckStayUnclamped")
 TEST_CASE("Arm64GuardMode.indexOnlyClampsTheIndex")
 {
     // P7's clamp of the index, not the address: `cmp bound, wIndex, uxtw; b.ls trap; csel wOwn, wIndex, wzr,
-    // hi; csdb`, then the access [base + uxtw(own) + offset]; a misspeculated access reads base + offset,
-    // which the guard holds. A dominated access of the same index reuses the clamped index: no compare of its
-    // own.
+    // hi`, and csdb under SpeculationBarrier::AfterClamp, then the access [base + uxtw(own) + offset]; a
+    // misspeculated access reads base + offset, which the guard holds. A dominated access of the same index
+    // reuses the clamped index: no compare of its own.
     constexpr auto Two = std::string_view { R"((module (memory 1)
   (func (param i32) (drop (i32.load (local.get 0))) (drop (i32.load8_u offset=8 (local.get 0)))))
 )" };
+    auto const barrier = GENERATE(SpeculationBarrier::None, SpeculationBarrier::AfterClamp);
+    INFO("barrier " << int { std::to_underlying(barrier) });
     auto options = guardPages(CappedLayout);
+    options.speculationBarrier = barrier;
     options.optimization =
         isoline::compiler::arm64::testing::Optimization::Passes; // bounds-check elimination
     // Read before allocation, while every virtual register has its one definition.
@@ -451,7 +456,8 @@ TEST_CASE("Arm64GuardMode.indexOnlyClampsTheIndex")
     auto const names = isoline::compiler::arm64::testing::namesOf(function);
     CHECK(std::ranges::count(names, std::string_view { "SubsExtendedX" }) == 1);
     CHECK(std::ranges::count(names, std::string_view { "CselW" }) == 1);
-    CHECK(std::ranges::count(names, std::string_view { "Csdb" }) == 1);
+    CHECK(std::ranges::count(names, std::string_view { "Csdb" })
+          == (barrier == SpeculationBarrier::AfterClamp ? 1 : 0));
     auto const instructions = isoline::compiler::arm64::testing::instructionsOf(function);
     auto const compare = std::ranges::find(instructions,
                                            std::string_view { "SubsExtendedX" },
@@ -466,7 +472,7 @@ TEST_CASE("Arm64GuardMode.indexOnlyClampsTheIndex")
     CHECK(immediateAt(*compare, 3) == isoline::compiler::arm64::UnsignedExtendWord);
     CHECK(registerAt(*clamp, 1) == registerAt(*compare, 2));
     CHECK(immediateAt(*clamp, 3) == std::to_underlying(ConditionCode::Higher));
-    CHECK(std::ranges::next(clamp)->name == "Csdb");
+    CHECK((std::ranges::next(clamp)->name == "Csdb") == (barrier == SpeculationBarrier::AfterClamp));
     // Both accesses read the clamped index: the first at [base, wOwn, uxtw], the second through its add.
     auto const own = registerAt(*clamp, 0);
     auto const faulting = faultingOperandsOf(function);

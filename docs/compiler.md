@@ -1130,22 +1130,25 @@ emitted the bytes the layout sized. A function whose end would pass `codeLimit()
 
 On arm64 the Spectre clamp covers the final effective address, as on x86-64: the register a `csel` zeroes
 is the one the access reads through, and nothing the guest chose is added to it afterwards
-(`compiler/arm64/LoweringMemory.cpp`, P6 Task 11).
+(`compiler/arm64/LoweringMemory.cpp`, P6 Task 11). The clamp is the `csel` alone: a `csdb` after it is
+opt-in, `SpeculationBarrier::AfterClamp` (`CompileConfig::speculationBarrier`, `EngineConfig::
+speculationBarrier`, part of the engine identity and so of the cache key). The sequences below write it as
+`[; csdb]` ([ruling 2026-12-12](design/rulings/p5b/2026-12-12-arm64-clamp-without-csdb.md)).
 
 - **memory32:** the end constant `offset + size` is synthesized, then
   `add xEnd, xEnd, wIndex, uxtw; cmp xEnd, xBound; b.hi trap; add xAddr, xBase, xEnd`, and under
-  `SpectreGuard::Enabled` `csel xAddr, xAddr, xzr, ls; csdb`. The access is `ldur`/`stur [xAddr, #−size]`.
+  `SpectreGuard::Enabled` `csel xAddr, xAddr, xzr, ls[; csdb]`. The access is `ldur`/`stur [xAddr, #−size]`.
   A clamped pointer reaches `−size`, which no EL0 mapping holds. Every memory32 address reads the index
   through `uxtw`, never as the raw X register.
 - **memory64:** `adds xSum, xIndex, xEnd` folds its carry into all ones with
   `csinv xEnd, xSum, xzr, lo`. One compare, one `b.hi` and one clamp then cover the overflow too. A separate
   `b.cs` would let a wrapped end pass the `ls` clamp whenever that branch is mispredicted.
 - **guardAddress** adds its offset to the dominating check's pointer, then clamps again with
-  `cmp xPointer, #0; csel …, ne; csdb`, so a clamped 0 stays 0. **inBoundsAddress** is `base + offset`:
+  `cmp xPointer, #0; csel …, ne[; csdb]`, so a clamped 0 stays 0. **inBoundsAddress** is `base + offset`:
   no guest index reaches it.
 - **Without the guard** the sequence is the same without `csel` and `csdb`. A check of offset 0 whose one
   access is in its block leaves the address to that access: `[xBase, wIndex, uxtw]`.
-- **Tables** clamp the element pointer, `data + index << 4`, with `csel …, lo; csdb`. **Dispatch rows**
+- **Tables** clamp the element pointer, `data + index << 4`, with `csel …, lo[; csdb]`. **Dispatch rows**
   clamp the function address before the chunk walk and the row after it. **br_table** clamps its index to
   the default entry (Task 9).
 
@@ -1177,11 +1180,16 @@ Cranelift was checked at the Wasmtime version `scripts/tools.lock` pins.
   - With `signals-based-traps=n`, the configuration Contour runs and P6's benchmark bar compares against,
     each access is only a `trapnz` branch (`OobBehavior::ExplicitTrap`, lines 203–213).
 
-So in both cases Cranelift is weaker than P6's rows, and P6 keeps its stricter ones: `csel` and `csdb` on
-every checked access, table index and dispatch row under `SpectreGuard::Enabled`. Task 15's benchmark
-numbers state this difference beside them (spec §10). Against Wasmtime on explicit bounds checks, each
-checked access costs Isoline two instructions more than Cranelift emits: the `csel` and the `csdb`. With
-`SpectreGuard::Disabled`, both emit a branch only.
+P6 kept `csel` and `csdb` on every checked access, table index and dispatch row under
+`SpectreGuard::Enabled`, stricter than Cranelift. The
+[ruling of 2026-12-12](design/rulings/p5b/2026-12-12-arm64-clamp-without-csdb.md) (#81) replaced that: the
+default clamp is the `csel` alone, as Cranelift's `select_spectre_guard` is without `use_csdb`, and `csdb`
+follows it only under `SpeculationBarrier::AfterClamp`. On Apple's cores a `csdb` is a
+barrier of tens of cycles, which a checked access in a loop pays each time: on an M1 Max the P6 rows made
+`shootout-matrix` 26 times and `wide-bignum-mul` 14 times slower than the `csel` alone. Against Wasmtime on
+explicit bounds checks, each checked access now costs Isoline one instruction more than Cranelift emits, the
+`csel`, and two under `AfterClamp`. With `SpectreGuard::Disabled`, both emit a branch only, and the barrier
+policy is moot. x86-64 ignores the policy: its clamp is a `cmov`, and it never emitted a barrier after one.
 
 ## arm64: guard-page mode
 
@@ -1190,7 +1198,7 @@ spelling (`compiler/arm64/LoweringMemory.cpp`):
 
 - **The index clamp.** `IndexOnly` compares `bound − uxtw(index)` (`subs xzr, xBound, wIndex, uxtw`; a bound
   of 2^32 bytes included, which no W compare holds), traps on `ls`, and under the Spectre guard clamps the
-  **index**: `csel wIdx, wIndex, wzr, hi; csdb`. The W `csel` zero-extends, and the access reads
+  **index**: `csel wIdx, wIndex, wzr, hi[; csdb]`. The W `csel` zero-extends, and the access reads
   `[xBase, wIdx, uxtw]` (or adds its offset first): a misspeculated access reads `base + offset`, which
   the guard holds.
 - **Dominated reuse.** `clampAddress` takes the dominating check's clamped index with its own offset and

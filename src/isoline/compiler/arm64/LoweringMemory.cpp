@@ -70,9 +70,21 @@ namespace
                     { zeroRegister(machine::OperandRole::Def), writer.use(left), writer.use(right) });
     }
 
-    /// @p value where @p keep holds of the flags before it, 0 elsewhere (csel), then csdb: no later
-    /// instruction consumes a value speculated ahead of the select.
-    [[nodiscard]] VirtualRegister clamped(Writer const& writer, VirtualRegister value, ConditionCode keep)
+    /// The speculation barrier after a clamp's select: csdb under SpeculationBarrier::AfterClamp, nothing
+    /// under None.
+    void barrierAfterClamp(Writer const& writer, SpeculationBarrier barrier)
+    {
+        if (barrier == SpeculationBarrier::AfterClamp)
+            writer.emit(Mnemonic::Csdb, {});
+    }
+
+    /// @p value where @p keep holds of the flags before it, 0 elsewhere (csel), then under
+    /// SpeculationBarrier::AfterClamp csdb: no later instruction consumes a value speculated ahead of the
+    /// select. The default is the csel alone (ruling 2026-12-12, arm64's clamp without csdb).
+    [[nodiscard]] VirtualRegister clamped(Writer const& writer,
+                                          VirtualRegister value,
+                                          ConditionCode keep,
+                                          SpeculationBarrier barrier)
     {
         auto const result = writer.create(RegisterClass::General);
         writer.emit(Mnemonic::CselX,
@@ -80,7 +92,7 @@ namespace
                       writer.use(value),
                       zeroRegister(machine::OperandRole::Use),
                       conditionOperand(keep) });
-        writer.emit(Mnemonic::Csdb, {});
+        barrierAfterClamp(writer, barrier);
         return result;
     }
 
@@ -125,7 +137,7 @@ namespace
         writer.emit(Mnemonic::AddX, { writer.def(pointer), writer.use(check.base), writer.use(end) });
         if (check.spectre == SpectreGuard::Disabled)
             return pointer;
-        return clamped(writer, pointer, ConditionCode::LowerOrSame);
+        return clamped(writer, pointer, ConditionCode::LowerOrSame, check.barrier);
     }
 
     /// One load or store field width's forms: the field reads of loadField().
@@ -201,7 +213,8 @@ std::optional<VirtualRegister> checkMemory64(Writer const& writer, MemoryCheck c
 VirtualRegister guardAddress(Writer const& writer,
                              VirtualRegister pointer,
                              uint64_t offset,
-                             SpectreGuard spectre)
+                             SpectreGuard spectre,
+                             SpeculationBarrier barrier)
 {
     auto const moved = addConstant(writer, pointer, offset);
     if (spectre == SpectreGuard::Disabled)
@@ -210,7 +223,7 @@ VirtualRegister guardAddress(Writer const& writer,
     // again.
     writer.emit(Mnemonic::SubsImmediateX,
                 { zeroRegister(machine::OperandRole::Def), writer.use(pointer), immediate(0), immediate(0) });
-    return clamped(writer, moved, ConditionCode::NotEqual);
+    return clamped(writer, moved, ConditionCode::NotEqual, barrier);
 }
 
 IndexedAddress checkMemoryIndex32(Writer const& writer, MemoryCheck const& check)
@@ -225,15 +238,15 @@ IndexedAddress checkMemoryIndex32(Writer const& writer, MemoryCheck const& check
     trapIf(writer, ConditionCode::LowerOrSame, TrapCode::OutOfBoundsMemoryAccess);
     if (check.spectre == SpectreGuard::Disabled)
         return IndexedAddress { .base = check.base, .index = check.index, .offset = check.offset };
-    // The index is clamped, not the address: a W csel of its own, which zero-extends it, then csdb. A
-    // misspeculated access reads base + offset, which the guard holds.
+    // The index is clamped, not the address: a W csel of its own, which zero-extends it, then csdb under
+    // SpeculationBarrier::AfterClamp. A misspeculated access reads base + offset, which the guard holds.
     auto const index = writer.create(RegisterClass::General);
     writer.emit(Mnemonic::CselW,
                 { writer.def(index),
                   writer.use(check.index),
                   zeroRegister(machine::OperandRole::Use),
                   conditionOperand(ConditionCode::Higher) });
-    writer.emit(Mnemonic::Csdb, {});
+    barrierAfterClamp(writer, check.barrier);
     return IndexedAddress { .base = check.base, .index = index, .offset = check.offset };
 }
 
@@ -363,7 +376,7 @@ VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
                   immediate(std::countr_zero(RefBytes)) });
     if (check.spectre == SpectreGuard::Disabled)
         return pointer;
-    return clamped(writer, pointer, ConditionCode::CarryClear);
+    return clamped(writer, pointer, ConditionCode::CarryClear, check.barrier);
 }
 
 VirtualRegister dispatchRowOf(Writer const& writer, VirtualRegister view, VirtualRegister address)
@@ -398,16 +411,19 @@ namespace
     /// @param view The dispatch view.
     /// @param address The reference's address.
     /// @param rows The view's row count.
+    /// @param barrier Whether each select is followed by csdb.
     /// @return The row's pointer, or 0.
     [[nodiscard]] VirtualRegister clampedDispatchRowOf(Writer const& writer,
                                                        VirtualRegister view,
                                                        VirtualRegister address,
-                                                       VirtualRegister rows)
+                                                       VirtualRegister rows,
+                                                       SpeculationBarrier barrier)
     {
-        auto const pointer = dispatchRowOf(writer, view, clamped(writer, address, ConditionCode::CarryClear));
+        auto const pointer =
+            dispatchRowOf(writer, view, clamped(writer, address, ConditionCode::CarryClear, barrier));
         // The compare is repeated for the second select rather than trusted across the chunk walk.
         compare(writer, address, rows);
-        return clamped(writer, pointer, ConditionCode::CarryClear);
+        return clamped(writer, pointer, ConditionCode::CarryClear, barrier);
     }
 } // namespace
 
@@ -427,7 +443,7 @@ VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check)
     if (check.spectre == SpectreGuard::Disabled)
         return dispatchRowOf(writer, check.view, address);
     // Misspeculated past the trap, the chunk is loaded for address 0, and the row's address is 0.
-    return clampedDispatchRowOf(writer, check.view, address, rows);
+    return clampedDispatchRowOf(writer, check.view, address, rows, check.barrier);
 }
 
 VirtualRegister checkFunctionReference(Writer const& writer, FunctionReferenceCheck const& check)
@@ -449,13 +465,14 @@ VirtualRegister checkFunctionReference(Writer const& writer, FunctionReferenceCh
     auto const rows = loadField(
         writer, check.view, layoutOf(DispatchViewField::Rows).offset, layoutOf(DispatchViewField::Rows).size);
     compare(writer, address, rows);
-    return clampedDispatchRowOf(writer, check.view, address, rows);
+    return clampedDispatchRowOf(writer, check.view, address, rows, check.barrier);
 }
 
 VirtualRegister dispatchAddressOf(Writer const& writer,
                                   VirtualRegister row,
                                   VirtualRegister reference,
-                                  SpectreGuard spectre)
+                                  SpectreGuard spectre,
+                                  SpeculationBarrier barrier)
 {
     auto const address = writer.create(RegisterClass::General);
     writer.emit(Mnemonic::UbfmX,
@@ -468,7 +485,7 @@ VirtualRegister dispatchAddressOf(Writer const& writer,
     // A real row never lies at address 0.
     writer.emit(Mnemonic::SubsImmediateX,
                 { zeroRegister(machine::OperandRole::Def), writer.use(row), immediate(0), immediate(0) });
-    return clamped(writer, address, ConditionCode::NotEqual);
+    return clamped(writer, address, ConditionCode::NotEqual, barrier);
 }
 
 VirtualRegister loadRef(Writer const& writer, VirtualRegister pointer, RefOffsets const& offsets)

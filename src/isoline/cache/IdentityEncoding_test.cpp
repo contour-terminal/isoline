@@ -25,6 +25,7 @@
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
+#include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
@@ -108,6 +109,10 @@ constexpr auto IdentityRows = std::to_array<IdentityRow>({
       { .engine = ExecutionEngine::Compiled,
         .target = { .architecture = Architecture::X64, .abi = OperatingSystemAbi::SystemV },
         .observerPolls = isoline::compiler::ObserverPolls::Emitted } },
+    { "compiled arm64 apple explicit with a speculation barrier",
+      { .engine = ExecutionEngine::Compiled,
+        .target = { .architecture = Architecture::Arm64, .abi = OperatingSystemAbi::Apple },
+        .speculationBarrier = isoline::compiler::SpeculationBarrier::AfterClamp } },
 });
 
 /// Appends @p value to @p out as an unsigned LEB128: the test's own spelling of the format.
@@ -156,6 +161,7 @@ struct Field
         { 20, { limits.maxExceptionEdges } },            //
         { 21, { limits.maxRootCells } },                 //
         { 22, { limits.maxStackMapSlots } },             //
+        { 23, { 0 } },                                   // speculation barrier: None
     };
 }
 
@@ -321,6 +327,7 @@ TEST_CASE("IdentityEncoding.refusesUnknownEnumerators")
         { "abi past the last", withField(15, { 3 }) },
         { "dispatch past the last", withField(18, { 1, 3 }) },
         { "observer polls past the last", withField(19, { 2 }) },
+        { "speculation barrier past the last", withField(23, { 2 }) },
         { "unknown feature bit", withField(2, { uint64_t { 1 } << isoline::FeatureCount }) },
         { "unknown CPU feature bit",
           withField(16, { uint64_t { 1 } << isoline::compiler::machine::CpuFeatureCount }) },
@@ -352,9 +359,10 @@ TEST_CASE("IdentityEncoding.refusesMalformedBytes")
           [] {
               // {..., dispatch id, Present, enumerator, observer polls id, enumerator, then the exception
               // edges', root cells' and stack-map slots' ids and varints (4'000'000 in four bytes, 100'000 in
-              // three, 16'000'000 in four)}: the presence byte alone is wrong.
+              // three, 16'000'000 in four), the speculation barrier's id and enumerator}: the presence byte
+              // alone is wrong.
               auto bytes = encodeIdentity(identityOf(IdentityRows[2].inputs));
-              auto const presence = std::prev(bytes.end(), 18);
+              auto const presence = std::prev(bytes.end(), 20);
               REQUIRE(*presence == std::byte { 1 });
               *presence = std::byte { 2 };
               return bytes;
@@ -465,6 +473,9 @@ TEST_CASE("IdentityEncoding.refusesNonCanonical")
           with(interpreter, [](auto& i) { i.guardLayout = ParityLayout; }) },
         { "interpreter with observer polls emitted",
           with(interpreter, [](auto& i) { i.observerPolls = isoline::compiler::ObserverPolls::Emitted; }) },
+        { "interpreter with a speculation barrier",
+          with(interpreter,
+               [](auto& i) { i.speculationBarrier = isoline::compiler::SpeculationBarrier::AfterClamp; }) },
         { "compiled with a dispatch", with(compiled, [](auto& i) { i.dispatch = Dispatch::Threaded; }) },
         { "an x64 target with arm64's CPU features",
           with(compiled,

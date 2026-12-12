@@ -144,7 +144,8 @@ using interpreter::bestDispatch;
 using interpreter::Dispatch;
 using interpreter::isAvailable;
 
-// --- The compiled engine (EngineConfig::cpuFeatures, ::compile, ::spectre, ::codeMemory,
+// --- The compiled engine (EngineConfig::cpuFeatures, ::compile, ::spectre, ::speculationBarrier,
+// ::codeMemory,
 // ::codeMemoryFactory, ::cpuProbe, ::stackBounds, ::nativeStackBytes) ---
 using compiler::compiledFeatures;
 /// What an embedder cancels a load with (Engine::load()): cancel() from any thread stops the compile at its
@@ -154,6 +155,7 @@ using compiler::CompileError;
 using compiler::CompileErrorCode;
 using compiler::CompileLimits;
 using compiler::SpectreGuard;
+using compiler::SpeculationBarrier;
 using compiler::machine::CpuFeature;
 using compiler::machine::CpuFeatures;
 using compiler::machine::WideValues;
