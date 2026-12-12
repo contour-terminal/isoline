@@ -23,6 +23,7 @@
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/compiler/machine/HostBoundary.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
+#include <isoline/compiler/machine/ShadowStack.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -1464,11 +1465,13 @@ std::pmr::vector<VirtualRegister> emitCall(Writer const& writer, CallShape const
         writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), at(Gpr::Rsp, resultArea) });
         place(*assignment.resultPointer, pointer);
     }
-    // Every register the convention does not preserve is clobbered, and a result is a definition fixed to its
-    // register, written after the clobber.
+    // Every register the convention does not preserve is clobbered (every register for a call with exception
+    // edges, Writer::callsClobber()), and a result is a definition fixed to its register, written after the
+    // clobber.
     auto results = std::pmr::vector<VirtualRegister> { &memory };
     auto inMemory = std::pmr::vector<std::pair<std::size_t, uint32_t>> { &memory };
-    operands[shape.layout.clobber()] = machine::ClobberOperand { .convention = shape.convention.convention };
+    operands[shape.layout.clobber()] =
+        machine::ClobberOperand { .convention = shape.convention.convention, .scope = writer.callClobbers() };
     for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
     {
         if (auto const* physicalRegister = std::get_if<PhysicalRegister>(&location))
@@ -1761,34 +1764,57 @@ void tailCallImport(Writer const& writer,
     tailCallThroughRow(writer, conventions, row, address, frame, arguments, results);
 }
 
+namespace
+{
+    /// A call of runtime stub @p stub with the execution state, the instance context and @p operands (each a
+    /// 64-bit word), under the host convention.
+    /// @return Its status and its value.
+    std::pmr::vector<VirtualRegister> callStubOnly(Writer const& writer,
+                                                   CallConventions const& conventions,
+                                                   RuntimeStub stub,
+                                                   std::span<VirtualRegister const> operands)
+    {
+        auto& memory = writer.function().memory();
+        auto arguments = std::pmr::vector<CallValue> { &memory };
+        auto const state = writer.general();
+        writer.emit(Mnemonic::Mov64RR, { writer.def(state), physicalOperand(Gpr::R15) });
+        auto const context = writer.general();
+        writer.emit(Mnemonic::Mov64RR, { writer.def(context), physicalOperand(Gpr::R14) });
+        arguments.push_back(CallValue { .reg = state, .type = Type::Pointer });
+        arguments.push_back(CallValue { .reg = context, .type = Type::Pointer });
+        for (auto const operand: operands)
+            arguments.push_back(CallValue { .reg = operand, .type = Type::I64 });
+        auto const lead = std::array { immediate(std::to_underlying(stub)) };
+        auto const resultTypes = std::array { Type::I64, Type::I64 };
+        return emitCall(writer,
+                        CallShape { .pseudo = Pseudo::CallStub,
+                                    .layout = callLayoutOf(1, conventions.host, ArgumentFiles::General),
+                                    .convention = conventions.host,
+                                    .lead = lead,
+                                    .arguments = arguments,
+                                    .results = resultTypes });
+    }
+} // namespace
+
 VirtualRegister callStub(Writer const& writer,
                          CallConventions const& conventions,
                          RuntimeStub stub,
                          std::span<VirtualRegister const> operands)
 {
-    auto& memory = writer.function().memory();
-    auto arguments = std::pmr::vector<CallValue> { &memory };
-    auto const state = writer.general();
-    writer.emit(Mnemonic::Mov64RR, { writer.def(state), physicalOperand(Gpr::R15) });
-    auto const context = writer.general();
-    writer.emit(Mnemonic::Mov64RR, { writer.def(context), physicalOperand(Gpr::R14) });
-    arguments.push_back(CallValue { .reg = state, .type = Type::Pointer });
-    arguments.push_back(CallValue { .reg = context, .type = Type::Pointer });
-    for (auto const operand: operands)
-        arguments.push_back(CallValue { .reg = operand, .type = Type::I64 });
-    auto const lead = std::array { immediate(std::to_underlying(stub)) };
-    auto const resultTypes = std::array { Type::I64, Type::I64 };
-    auto const results =
-        emitCall(writer,
-                 CallShape { .pseudo = Pseudo::CallStub,
-                             .layout = callLayoutOf(1, conventions.host, ArgumentFiles::General),
-                             .convention = conventions.host,
-                             .lead = lead,
-                             .arguments = arguments,
-                             .results = resultTypes });
+    auto const results = callStubOnly(writer, conventions, stub, operands);
     writer.emit(Mnemonic::Test64RR, { writer.use(results[0]), writer.use(results[0]) });
     writer.emit(Pseudo::TrapIfPending, { conditionOperand(ConditionCode::NotEqual) });
     return results[1];
+}
+
+void throwStub(Writer const& writer,
+               CallConventions const& conventions,
+               RuntimeStub stub,
+               std::span<VirtualRegister const> operands)
+{
+    Require(isThrowingStub(std::to_underlying(stub)));
+    auto const results = callStubOnly(writer, conventions, stub, operands);
+    writer.emit(Pseudo::ThrowExit, { writer.use(results[0]) });
 }
 
 uint32_t stubOutgoingBytes(ConventionRow const& host, std::size_t operands, std::pmr::memory_resource& memory)
@@ -1884,6 +1910,39 @@ void Assembler::callTo(CodeLabel label)
 
 // --- Encode-time sequences --------------------------------------------------------------------------------
 
+namespace
+{
+    /// The resume sequence's shadow-stack pop (P7's CET row's pop sequence, P5b Decision D15), its count of
+    /// entries in rax: nothing where shadow stacks are off (rdsspq leaves rcx 0 there, and incsspq would
+    /// fault) or for no entry; otherwise the entries, popped by incsspq at most mostPopsPerInstruction at a
+    /// time (it takes its count's low byte). rcx is the chunk.
+    void emitShadowStackPop(Assembler& assembler)
+    {
+        constexpr auto const& ShadowStack = machine::shadowStackRow(machine::Architecture::X64);
+        auto const rax = physicalOperand(Gpr::Rax);
+        auto const rcx = physicalOperand(Gpr::Rcx);
+        auto const done = assembler.label();
+        auto const loop = assembler.label();
+        auto const last = assembler.label();
+        assembler.emit(Mnemonic::Xor32RR, { rcx, rcx });
+        assembler.emit(Mnemonic::Rdsspq, { rcx });
+        assembler.emit(Mnemonic::Test64RR, { rcx, rcx });
+        assembler.jumpTo(done, ConditionCode::Equal);
+        assembler.emit(Mnemonic::Test64RR, { rax, rax });
+        assembler.jumpTo(done, ConditionCode::Equal);
+        assembler.emit(Mnemonic::Mov32RI, { rcx, immediate(ShadowStack.mostPopsPerInstruction) });
+        assembler.bind(loop);
+        assembler.emit(Mnemonic::Cmp64RR, { rax, rcx });
+        assembler.jumpTo(last, ConditionCode::BelowOrEqual);
+        assembler.emit(Mnemonic::Incsspq, { rcx });
+        assembler.emit(Mnemonic::Sub64RR, { rax, rcx });
+        assembler.jumpTo(loop);
+        assembler.bind(last);
+        assembler.emit(Mnemonic::Incsspq, { rax });
+        assembler.bind(done);
+    }
+} // namespace
+
 FunctionEmitter::FunctionEmitter(Assembler& assembler,
                                  machine::MachineFunction const& function,
                                  machine::FrameLayout const& frame,
@@ -1898,8 +1957,61 @@ FunctionEmitter::FunctionEmitter(Assembler& assembler,
     _memory { &memory },
     _trapSites { &memory },
     _deferred { &memory },
-    _pendingExits { assembler.label(), assembler.label() }
+    _pendingExits { assembler.label(), assembler.label() },
+    _landingPads(function.blockCount(), BlockEntry::Direct, &memory)
 {
+    for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+        for (auto const& edge: function.edges(machine::BlockId { block }))
+            if (edge.kind == machine::EdgeKind::Exceptional)
+                _landingPads[std::to_underlying(edge.target)] = BlockEntry::LandingPad;
+}
+
+CodeLabel FunctionEmitter::unwoundExit()
+{
+    if (!_unwoundExit)
+        _unwoundExit = _assembler->label();
+    return *_unwoundExit;
+}
+
+void FunctionEmitter::enterBlock(machine::BlockId block)
+{
+    if (!isLandingPad(block))
+        return;
+    // The resume sequence's jmp lands here (P5b Decision D15): endbr64, which IBT requires of an indirect
+    // jump's target (a NOP where it is off), then this frame's own InstanceContext from its context slot,
+    // before the edge's moves and anything that reads it. rbp and rsp are this frame's; no other register is.
+    Require(_frame->contextSlotBytes != 0); // a function with handlers keeps the slot
+    _assembler->emit(Mnemonic::Endbr64, {});
+    _assembler->emit(
+        Mnemonic::Mov64RM,
+        { physicalOperand(Gpr::R14), at(Gpr::Rbp, contextSlot(machine::Architecture::X64).frameOffset) });
+}
+
+void FunctionEmitter::resumeSequence()
+{
+    // A stub's status in rax other than StubSucceeded: Resume to the landing pad the unwinder chose (P5b
+    // Decision D15), anything else to the pending exit. The shadow stack pops exactly the native frames left
+    // (physicalFrames, P7's CET row's pop; nothing without a shadow stack), then rbp and rsp are the catching
+    // frame's, and an indirect jmp enters its pad, which starts with endbr64. r15 is the store's in every
+    // frame; the pad reloads r14 itself.
+    auto& assembler = *_assembler;
+    auto const resume = [](ResumeTargetField field) {
+        return static_cast<int64_t>(offsetOf(ExecutionStateField::Resume) + layoutOf(field).offset);
+    };
+    assembler.bind(*_unwoundExit);
+    assembler.emit(Mnemonic::Cmp64RI8,
+                   { physicalOperand(Gpr::Rax), immediate(static_cast<int64_t>(StubResumed)) });
+    assembler.jumpTo(pendingExit(FramePhase::Body), ConditionCode::NotEqual);
+    assembler.emit(Mnemonic::Mov32RM,
+                   { physicalOperand(Gpr::Rax), at(Gpr::R15, resume(ResumeTargetField::PhysicalFrames)) });
+    emitShadowStackPop(assembler);
+    assembler.emit(Mnemonic::Mov64RM,
+                   { physicalOperand(Gpr::Rbp), at(Gpr::R15, resume(ResumeTargetField::FramePointer)) });
+    assembler.emit(Mnemonic::Mov64RM,
+                   { physicalOperand(Gpr::Rsp), at(Gpr::R15, resume(ResumeTargetField::StackPointer)) });
+    assembler.emit(Mnemonic::Mov64RM,
+                   { physicalOperand(Gpr::Rax), at(Gpr::R15, resume(ResumeTargetField::LandingPad)) });
+    assembler.emit(Mnemonic::RexWJmp64R, { physicalOperand(Gpr::Rax) });
 }
 
 CodeLabel FunctionEmitter::trapSiteOf(TrapCode code,
@@ -1974,6 +2086,23 @@ namespace
 
 namespace
 {
+    /// Records the exit frame before a stub call that may walk the frames (P5b Decision D17): rbp, and the
+    /// return address at @p returnAddress, a site of the code, rip-relative through rax, which the stub's
+    /// call loads the stub table into next.
+    void recordExitFrame(Assembler& assembler, CodeLabel returnAddress)
+    {
+        auto const constants = std::array { returnAddress };
+        auto const address = std::array { physicalOperand(Gpr::Rax),
+                                          MachineOperand { machine::ConstantOperand { .slot = 0 } } };
+        assembler.emit(Mnemonic::Lea64RM, address, constants);
+        assembler.emit(
+            Mnemonic::Mov64MR,
+            { at(Gpr::R15, offsetOf(ExecutionStateField::ExitReturnAddress)), physicalOperand(Gpr::Rax) });
+        assembler.emit(
+            Mnemonic::Mov64MR,
+            { at(Gpr::R15, offsetOf(ExecutionStateField::ExitFramePointer)), physicalOperand(Gpr::Rbp) });
+    }
+
     /// A value a stub call made at encode time passes: a register's, or an immediate.
     struct StubArgument
     {
@@ -1981,13 +2110,26 @@ namespace
         int64_t value = 0;         ///< The immediate.
     };
 
+    /// How a stub call made at encode time may unwind (P5b Decisions D15, D17): one that does records the
+    /// exit frame first, and takes Resume.
+    struct StubUnwinding
+    {
+        /// The return address the exit frame records, a site of the code: the call's own where none.
+        std::optional<CodeLabel> exit {};
+        /// The instruction whose site the call's own return address is; none where it is no site.
+        std::optional<uint32_t> site {};
+    };
+
     /// A call of @p stub under the host convention with @p arguments (the state, the context, then the
-    /// stub's operands), its status in rax, a failed one to the trap exit through @p phase's pending exit.
-    /// Every register the host convention clobbers is free: the instruction this belongs to declared them.
+    /// stub's operands), its status in rax, a failed one to the trap exit through @p phase's pending exit;
+    /// one that may unwind (@p unwinding) records the exit frame first, and a failed status goes on to the
+    /// resume sequence's test instead (FunctionEmitter::unwoundExit()). Every register the host convention
+    /// clobbers is free: the instruction this belongs to declared them.
     void callStubNow(FunctionEmitter& emitter,
                      RuntimeStub stub,
                      std::span<StubArgument const> arguments,
-                     FramePhase phase)
+                     FramePhase phase,
+                     std::optional<StubUnwinding> unwinding)
     {
         auto& assembler = emitter.assembler();
         auto const& host = emitter.conventions().host;
@@ -2014,15 +2156,26 @@ namespace
             Require(pointer != nullptr); // both host conventions pass it in a register
             assembler.emit(Mnemonic::Lea64RM, { operandOf(*pointer), at(Gpr::Rsp, resultArea) });
         }
+        // Only the body's stubs may unwind: the resume sequence leaves through the body's pending exit, which
+        // a stub before the frame is built must not take.
+        Require(!unwinding || phase == FramePhase::Body);
+        auto const returned = assembler.label();
+        if (unwinding)
+            recordExitFrame(assembler, unwinding->exit.value_or(returned));
         assembler.emit(Mnemonic::Mov64RM,
                        { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::Stubs)) });
-        assembler.emit(
-            Mnemonic::Call64M,
-            { at(Gpr::Rax, static_cast<int64_t>(std::to_underlying(stub) * sizeof(void const*))) });
+        assembler.emit(Mnemonic::Call64M,
+                       { at(Gpr::Rax,
+                            static_cast<int64_t>(std::to_underlying(stub))
+                                * static_cast<int64_t>(sizeof(void const*))) });
+        assembler.bind(returned);
+        if (unwinding && unwinding->site)
+            recordReturnAddress(emitter, *unwinding->site);
         if (hidden != 0)
             assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::Rsp, resultArea) });
         assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
-        assembler.jumpTo(emitter.pendingExit(phase), ConditionCode::NotEqual);
+        assembler.jumpTo(unwinding ? emitter.unwoundExit() : emitter.pendingExit(phase),
+                         ConditionCode::NotEqual);
     }
 } // namespace
 
@@ -2198,7 +2351,7 @@ namespace
         });
         auto const arguments =
             std::to_array<StubArgument>({ { .reg = Gpr::R15 }, { .reg = Gpr::R14 }, { .value = site } });
-        callStubNow(emitter, RuntimeStub::PollSlow, arguments, phase);
+        callStubNow(emitter, RuntimeStub::PollSlow, arguments, phase, std::nullopt);
         forEachSlot([&](PhysicalRegister reg, MachineOperand const& slot) {
             assembler.emit(reg.registerClass == RegisterClass::Float ? Mnemonic::MovapsRM : Mnemonic::Mov64RM,
                            { operandOf(reg), slot });
@@ -3215,12 +3368,22 @@ void callDispatched(FunctionEmitter& emitter, uint32_t instruction)
     assembler.emit(Mnemonic::Mov64RM,
                    { gpr(Gpr::R14), at(Gpr::R10, offsetOf(FunctionDispatchField::Context)) });
     assembler.emit(Mnemonic::Call64R, { gpr(Gpr::R11) });
-    // The compiled callee's return address is the safepoint's; the host path's inner CallHost has none.
+    // The compiled callee's return address is the safepoint's; the host path's inner CallHost has none, and
+    // records this one as its exit instead (P5b Decision D15).
     recordReturnAddress(emitter, instruction);
+    auto site = std::optional<CodeLabel> {};
+    if (emitter.recordsExits())
+    {
+        site = assembler.label();
+        assembler.bind(*site);
+    }
     afterWasmCall(emitter, dispatchedPoppedBytesOf(emitter, instruction));
     assembler.bind(resume);
-    emitter.defer(OutOfLinePath {
-        .kind = OutOfLinePath::Kind::HostCall, .label = host, .resume = resume, .instruction = instruction });
+    emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::HostCall,
+                                  .label = host,
+                                  .resume = resume,
+                                  .site = site,
+                                  .instruction = instruction });
 }
 
 namespace
@@ -3350,7 +3513,13 @@ namespace
             assembler.emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, pointerSlot), operandOf(*pointer) });
         auto const arguments =
             std::to_array<StubArgument>({ { .reg = Gpr::R15 }, { .reg = Gpr::R14 }, { .reg = Gpr::Rax } });
-        callStubNow(emitter, RuntimeStub::CallHost, arguments, FramePhase::Body);
+        // A host that throws unwinds from the dispatched call's site, or, on a tail call's path, from this
+        // call's own Discarded one (P5b Decisions D7, D15): its exit recorded, and Resume taken.
+        auto unwinding = std::optional<StubUnwinding> {};
+        if (emitter.recordsExits())
+            unwinding = ending == HostCallEnding::Returns ? StubUnwinding { .site = path.instruction }
+                                                          : StubUnwinding { .exit = path.site };
+        callStubNow(emitter, RuntimeStub::CallHost, arguments, FramePhase::Body, unwinding);
         assembler.emit(Mnemonic::Mov64RM,
                        { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::HostScratch)) });
         if (pointer != nullptr)
@@ -3511,14 +3680,24 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         case Pseudo::CallDispatched: callDispatched(*this, instruction); return;
         case Pseudo::CallStub: {
             auto const stub = immediateOf(operands[0]);
+            // A throw's stub call is its site (P5b Decision D16), its exit frame recorded first (D17): its
+            // own return address, where the walk starts.
+            auto const throws = isThrowingStub(static_cast<uint64_t>(stub));
+            auto const returned = assembler.label();
+            if (throws)
+                recordExitFrame(assembler, returned);
             assembler.emit(Mnemonic::Mov64RM,
                            { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::Stubs)) });
             assembler.emit(Mnemonic::Call64M,
                            { at(Gpr::Rax, stub * static_cast<int64_t>(sizeof(void const*))) });
-            // A throw's stub call is its site (P5b Decision D16).
-            if (isThrowingStub(static_cast<uint64_t>(stub)))
+            assembler.bind(returned);
+            if (throws)
                 recordReturnAddress(*this, instruction);
         }
+            return;
+        case Pseudo::ThrowExit:
+            // A throw's stub returns Resume or a pending Abrupt, never StubSucceeded.
+            assembler.jumpTo(unwoundExit());
             return;
         case Pseudo::Entry: return; // enterFrame() ran it before the frame
         case Pseudo::RestoreInstanceContext:
@@ -3575,6 +3754,8 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
             }
         }
     }
+    if (_unwoundExit)
+        resumeSequence(); // which names the body's pending exit, emitted after it
     emitExits(FramePhase::Body, PendingExit::Emitted);
     // A resizing tail call's shuffle moves the frame link and switches rbp to it, so that what the function's
     // frame description says no longer holds (P7's frames-are-code-ranges rule, P5b Decision D7): its code

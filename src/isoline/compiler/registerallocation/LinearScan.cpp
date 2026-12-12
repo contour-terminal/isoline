@@ -2293,10 +2293,11 @@ namespace
         return result;
     }
 
-    /// The frame from its bottom: the outgoing area, the spill slots, the saved registers and the context
-    /// slot of @p contextSlotBytes (the function's own, MachineFunction::contextSlotBytes(): a module that
-    /// reloads its context keeps one, and a function may keep one without reloading, P5b Decision D7), the
-    /// caller's frame pointer, the return address. The saved set is @p reload's internal row's.
+    /// The frame from its bottom: the outgoing area, the spill slots, the saved registers (by the internal
+    /// convention row of @p reload, P5b Decision D7) and the context slot of @p contextSlotBytes (the
+    /// function's own, MachineFunction::contextSlotBytes(): a module that reloads its context, a function
+    /// with handlers, or one made to keep the slot without reloading), the caller's frame pointer, the return
+    /// address.
     [[nodiscard]] FrameLayout frameOf(machine::ITarget const& target,
                                       RegisterSet written,
                                       uint64_t outgoing,

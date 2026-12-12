@@ -1112,6 +1112,7 @@ if(ISOLINE_TESTING)
         "WindowsUnwind"
         "X86Atomics"
         "X86_64Encoder|300"
+        "X86_64Exceptions|300"
         "X86_64Selector"
         "X86_64TailCall|300")
     # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is

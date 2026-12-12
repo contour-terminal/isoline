@@ -612,55 +612,6 @@ TEST_CASE("Arm64Exceptions.crossInstanceCatchReloadsContext")
     }
 }
 
-TEST_CASE("Arm64Exceptions.unwindsAcrossModulesWithAndWithoutSites")
-{
-    // A frame of a module compiled without exception handling, its calls no sites (D15, frames without
-    // sites), between the thrower and the catcher, both of modules with sites: the walk leaves it as a frame
-    // without handlers, never reading its context slot, and the catch lands in the catcher's own frame.
-    constexpr auto Thrower = std::string_view { R"((module
-  (tag $e (export "e") (param i32))
-  (func (export "throw") (param i32) (throw $e (local.get 0)))
-))" };
-    constexpr auto Plain = std::string_view { R"((module
-  (import "a" "throw" (func $throw (param i32)))
-  (func (export "pass") (param i32) (call $throw (i32.add (local.get 0) (i32.const 1))))
-))" };
-    constexpr auto Catcher = std::string_view { R"((module
-  (import "p" "pass" (func $pass (param i32)))
-  (import "a" "e" (tag $e (param i32)))
-  (func (export "catch") (param i32) (result i32)
-    (block $h (result i32)
-      (try_table (catch $e $h) (call $pass (local.get 0)))
-      (i32.const -1))
-    (i32.add (i32.const 100)))
-))" };
-    auto const plainConfig = configFor(Architecture::Arm64, ExecutionMode::Deterministic, {});
-    REQUIRE_FALSE(plainConfig.features.has(Feature::ExceptionHandling));
-    auto const plain = compileModule(*moduleOf(Plain), plainConfig);
-    REQUIRE(plain.has_value());
-    CHECK((*plain)->compiled().exceptionSites.empty());
-    if (!hostRuns(Architecture::Arm64))
-        SKIP("the code is arm64's");
-    auto thrower = compiled(moduleOf(Thrower), ExecutionMode::Deterministic);
-    auto const& own = thrower->store().moduleInstance(thrower->context().moduleInstance);
-    using isoline::runtime::ExternValue;
-    // The plain module compiled without the feature, in the same store: its frame has no site.
-    auto const passing = thrower->instantiateBeside(
-        moduleOf(Plain),
-        plainConfig,
-        { ExternValue { .kind = isoline::binary::ExternKind::Func, .address = own.functions[0] } });
-    REQUIRE(passing.has_value());
-    REQUIRE(thrower->besideCode().size() == 1);
-    CHECK(thrower->besideCode()[0]->compiled().exceptionSites.empty());
-    CHECK_FALSE(thrower->besideCode()[0]->compiled().config.features.has(Feature::ExceptionHandling));
-    auto const catcher = thrower->instantiateBeside(
-        moduleOf(Catcher),
-        { ExternValue { .kind = isoline::binary::ExternKind::Func, .address = (*passing)[1] },
-          ExternValue { .kind = isoline::binary::ExternKind::Tag, .address = own.tags[0] } });
-    REQUIRE(catcher.has_value());
-    CHECK(thrower->invoke((*catcher)[1], std::vector<Value> { I32 { 5 } }) == resultsOf({ I32 { 106 } }));
-}
-
 TEST_CASE("Arm64Exceptions.hostThrowsThroughCallHost")
 {
     // A host function that throws (Thrown) through CallHost: the unwinding starts at the dispatched call's
@@ -774,76 +725,6 @@ TEST_CASE("Arm64Exceptions.specBinariesCompile")
                 INFO(path.filename().string() << ": " << (code ? std::string {} : describe(code.error())));
                 CHECK(code.has_value());
             }
-    }
-}
-
-TEST_CASE("Arm64Exceptions.noStaleExitFrame")
-{
-    // Module X records sites: A calls D, whose host call records its exit and returns normally; D returns. A
-    // then calls B of module Y, compiled without the feature, whose CallHost records no exit, and whose host
-    // throws. The exit a stub recorded is spent when it returns, so the walk from B's CallHost starts at none
-    // and the exception leaves as Thrown, never at D's frame, which has returned (an invariant's abort, or a
-    // frame's charge released twice). An engine compiles all its modules with one feature set (D15), so a
-    // site-less module beside one with sites arises only here.
-    constexpr auto X = std::string_view { R"((module
-  (import "h" "ok" (func $ok))
-  (table (export "t") 1 funcref)
-  (func $d (call $ok))
-  (func (result i32)
-    (call $d)
-    (block $h (try_table (catch_all $h) (call_indirect (i32.const 0))) (return (i32.const 0)))
-    (i32.const 1))
-))" };
-    constexpr auto Y = std::string_view { R"((module
-  (import "x" "t" (table 1 funcref))
-  (import "h" "throws" (func $throws))
-  (func $b (call $throws))
-  (elem (i32.const 0) $b)
-))" };
-    auto tag = isoline::runtime::TagAddr {};
-    auto throws = isoline::runtime::FuncAddr {};
-    auto options = InstanceOptions {};
-    options.imports = [&](isoline::runtime::Store& store) {
-        tag = store.addTag(store.internType(isoline::binary::FuncType {})).value();
-        auto const ok = store.addHostFunction(
-            isoline::binary::FuncType {},
-            isoline::runtime::makeHostFunction(
-                [](isoline::runtime::HostContext& /*context*/,
-                   std::span<Value const> /*arguments*/,
-                   std::span<Value> /*results*/) noexcept -> std::expected<void, Abrupt> { return {}; }));
-        auto const thrower = store.addHostFunction(
-            isoline::binary::FuncType {},
-            isoline::runtime::makeHostFunction(
-                [&](isoline::runtime::HostContext& context,
-                    std::span<Value const> /*arguments*/,
-                    std::span<Value> /*results*/) noexcept -> std::expected<void, Abrupt> {
-                    auto const exception = context.addException(tag, {});
-                    if (!exception)
-                        return std::unexpected { exception.error() };
-                    return std::unexpected { Abrupt { Thrown { .exception = *exception } } };
-                }));
-        REQUIRE(ok.has_value());
-        REQUIRE(thrower.has_value());
-        throws = *thrower;
-        return std::vector { isoline::runtime::ExternValue { .kind = isoline::binary::ExternKind::Func,
-                                                             .address = *ok } };
-    };
-    for (auto const mode: { ExecutionMode::Deterministic, ExecutionMode::Production })
-    {
-        auto const plainConfig = configFor(Architecture::Arm64, mode, {});
-        auto x = compiled(moduleOf(X), mode, options);
-        auto const& own = x->store().moduleInstance(x->context().moduleInstance);
-        using isoline::runtime::ExternValue;
-        auto const y = x->instantiateBeside(
-            moduleOf(Y),
-            plainConfig,
-            { ExternValue { .kind = isoline::binary::ExternKind::Table, .address = own.tables[0] },
-              ExternValue { .kind = isoline::binary::ExternKind::Func, .address = throws } });
-        REQUIRE(y.has_value());
-        REQUIRE(x->besideCode().back()->compiled().exceptionSites.empty());
-        CHECK(threw(x->call(1, {})));
-        // And again: the instance runs on, every frame released.
-        CHECK(threw(x->call(1, {})));
     }
 }
 

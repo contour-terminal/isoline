@@ -6,13 +6,6 @@
 # for the other target first (CompilerFeatureTable's lowered column); a file may have a row for every target and
 # one per architecture, which add up. A file without a row skips none. tests/spec/CMakeLists.txt adds the rows of
 # the host's target to the file's pin for spec.compiled.*; docs/conformance.md pins the totals per target.
-compact-imports core/compact-import-section/imports-compact 19 X64
-wasm3 core/exceptions/tag 3 X64
-wasm3 core/exceptions/throw 10 X64
-wasm3 core/exceptions/throw_ref 13 X64
-wasm3 core/exceptions/try_table 51 X64
-wasm3 core/imports 59 X64
-wasm3 core/instance 21 X64
 wasm3 core/relaxed-simd/i16x8_relaxed_q15mulr_s 3
 wasm3 core/relaxed-simd/i32x4_relaxed_trunc 1
 wasm3 core/relaxed-simd/i8x16_relaxed_swizzle 6
@@ -79,4 +72,3 @@ wasm3 core/simd/simd_store 19
 wasm3 core/simd/simd_store32_lane 21
 wasm3 core/simd/simd_store64_lane 13
 wasm3 core/simd/simd_store8_lane 49
-wasm3 custom/name/name_annot 1
