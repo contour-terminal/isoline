@@ -164,6 +164,20 @@ if(ISOLINE_TESTING)
                               SPELLING require CHECK "[^\n]*_callerCode == CallerCode::Outside[^\n]*"
                               COMMAND isoline_component_test
                                       "Typed.directCallerCodeMakingAHostResourceIsAContractViolation")
+    # A drain from a completion's work is a contract violation, its drain's only record's included
+    # (CompletionQueue::drain()).
+    isoline_add_contract_test(NAME isoline_component_contract_completions_nested_drain SPELLING contract
+                              CHECK "[^\n]*_drainState == DrainState::Idle[^\n]*"
+                              COMMAND isoline_component_test "Completions.drainFromTheOnlyWorkIsAContractViolation")
+    # A handle released through a queue that did not open it is a contract violation (CompletionQueue::release()).
+    isoline_add_contract_test(NAME isoline_component_contract_completions_foreign_release SPELLING contract
+                              CHECK "[^\n]*isOwnerOf[(]handle[)][^\n]*"
+                              COMMAND isoline_component_test
+                                      "Completions.releasingAForeignHandleIsAContractViolation")
+    # A second wait attached while one is (CompletionQueue::attach()): a contract violation.
+    isoline_add_contract_test(NAME isoline_component_contract_completions_attach_twice SPELLING contract
+                              CHECK "[^\n]*_attached == nullptr[^\n]*"
+                              COMMAND isoline_component_test "Completions.attachingTwiceIsAContractViolation")
     # Destroying a store inside one of its own calls is a contract violation (~ComponentStore).
     isoline_add_contract_test(NAME isoline_component_contract_store_destroyed_while_busy SPELLING contract
                               CHECK "[^\n]*isBusy[(][)][^\n]*"

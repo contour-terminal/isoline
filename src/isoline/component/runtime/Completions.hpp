@@ -48,7 +48,15 @@ enum class CompletionState : uint8_t
 enum class QueueState : uint8_t
 {
     Open,   ///< Its store lives: posts link.
-    Closed, ///< Its store ended (CompletionQueue::close()): a post does nothing.
+    Closed, ///< Its store ended (CompletionQueue::close()): a post or a release does nothing.
+};
+
+/// Whether a CompletionQueue's drain() runs: apart from the drain's stop point, which a release may clear
+/// before the drain's last work has run, so that a drain from a work is caught whichever record it runs for.
+enum class DrainState : uint8_t
+{
+    Idle,    ///< No drain runs.
+    Running, ///< A drain runs, its works among them: another may not begin.
 };
 
 /// The intrusive node a completion posts: preallocated in its HostCallRecord when the call starts, so that
@@ -56,6 +64,7 @@ enum class QueueState : uint8_t
 struct CompletionRecord
 {
     CompletionRecord* next = nullptr;              ///< The record posted after it, while Posted.
+    CompletionRecord* previous = nullptr;          ///< The record posted before it, while Posted.
     uint64_t generation = 0;                       ///< Bumped at each release, so a stale handle misses.
     CompletionState state = CompletionState::Free; ///< Where it stands.
     uint32_t slot = 0;                             ///< Its HostCallRecord's index in the slab.
@@ -79,7 +88,9 @@ static_assert(sizeof(HostCallRecord) <= HostCallBytes, "HostCallBytes charges at
 class CompletionHandle
 {
   public:
-    /// Posts the record, from any thread (CompletionQueue::post()); nothing when its queue is gone.
+    /// Posts the record, from any thread: links it at its queue's FIFO's end, unless it is posted already (a
+    /// post is idempotent until drained), released, or its queue closed or gone; and wakes the attached wait.
+    /// Never allocates.
     void post() const noexcept;
 
   private:
@@ -92,6 +103,26 @@ class CompletionHandle
     /// frees the slab while the queue may live on).
     CompletionRecord* _record;
     uint64_t _generation; ///< The record's generation when it was opened.
+};
+
+/// The attachment of a parked wait to a CompletionQueue (CompletionQueue::attach()): detaches it when it
+/// ends, on every exit of the wait, so that no post reads the wait's record once the scope is gone.
+class [[nodiscard]] CompletionAttachment
+{
+  public:
+    CompletionAttachment(CompletionAttachment const&) = delete;
+    CompletionAttachment& operator=(CompletionAttachment const&) = delete;
+    CompletionAttachment(CompletionAttachment&&) = delete;
+    CompletionAttachment& operator=(CompletionAttachment&&) = delete;
+    /// Detaches the wait, waiting out a post still waking its record.
+    ~CompletionAttachment();
+
+  private:
+    friend class CompletionQueue;
+
+    explicit CompletionAttachment(CompletionQueue& queue) noexcept;
+
+    CompletionQueue& _queue; ///< The queue the wait is attached to.
 };
 
 /// The completions of one component store's host calls: the layer's one lock. A host completion posts its
@@ -143,19 +174,15 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     /// Releases @p handle's record and its bytes: no completion arrives for it any more, it is no longer
     /// outstanding, and a post through any handle on it does nothing. A posted record leaves the FIFO
     /// unrun (O(posted)). The store's thread only; its work's last reference may be dropped here.
-    /// @param handle A handle on an open record of this queue (checked).
+    /// Nothing once the queue is closed, which released every record already: so a work's end, or an owner
+    /// that ends after the store, may release what it holds.
+    /// @param handle A handle on an open record of this queue (checked, while the queue is open).
     void release(CompletionHandle const& handle) noexcept;
-
-    /// Posts @p handle's record: links it at the FIFO's end, unless it is posted already (a post is
-    /// idempotent until drained), released, or the queue closed; and wakes the attached waiter. Any thread;
-    /// never allocates.
-    /// @param handle A handle on a record of this queue.
-    void post(CompletionHandle const& handle) noexcept;
 
     /// Runs the work of each record posted when the drain began, in post order, on the store's thread: it
     /// stops at the FIFO's tail as it was then, so a record posted meanwhile (a work's own included) waits
     /// for the next drain. A drained record is open again: a later post links it anew. The lock is not held
-    /// while a work runs. Not from a work (checked).
+    /// while a work runs. Not from a work, nor from another drain (checked).
     /// @param store The store the queue is the completions of, handed to each work.
     /// @return How many works ran.
     [[nodiscard]] std::size_t drain(ComponentStore& store) noexcept;
@@ -164,14 +191,15 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     /// @return Their count.
     [[nodiscard]] uint32_t outstanding() const noexcept;
 
-    /// Attaches the parked wait a post wakes, or detaches it. While attached, the first post after it
-    /// (or a post already pending when it attaches) moves @p record off WaitState::Queued and unparks it
-    /// through record->waiter, as a notify does: so a post between the loop's drain and its park is not
-    /// lost. Detaching waits out a post still waking the record, so the record may end once it returns.
-    /// The store's thread only; the waiter is its wait environment's (IWaitEnvironment::waiter(),
-    /// reconciliation item 16).
-    /// @param record The wait's record, Queued, with its waiter set (checked); null detaches.
-    void attach(isoline::runtime::WaitRecord* record) noexcept;
+    /// Attaches the parked wait a post wakes, until the returned scope ends. While attached, the first post
+    /// after it (or a post already pending when it attaches) moves @p record off WaitState::Queued and
+    /// unparks it through record.waiter, as a notify does: so a post between the loop's drain and its park
+    /// is not lost. The scope's end detaches it and waits out a post still waking the record, so the record
+    /// may end after the scope. The store's thread only, one wait at a time (checked); the waiter is its wait
+    /// environment's (IWaitEnvironment::waiter(), reconciliation item 16).
+    /// @param record The wait's record, Queued, with its waiter set (checked); it outlives the scope.
+    /// @return The scope the wait is attached for.
+    [[nodiscard]] CompletionAttachment attach(isoline::runtime::WaitRecord& record) noexcept;
 
     /// Closes the queue at its store's end (reconciliation item 9): releases every record, posted or not,
     /// and their bytes, drops their works outside the lock, and turns every later post into nothing.
@@ -179,24 +207,44 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     void close() noexcept;
 
   private:
+    friend class CompletionHandle;
+    friend class CompletionAttachment;
+
     /// The slab's sentinel for "no free slot".
     static constexpr auto NoSlot = std::numeric_limits<uint32_t>::max();
+
+    /// Posts @p handle's record (CompletionHandle::post()), which holds this queue alive for the call.
+    /// @param handle A handle on a record of this queue: its own, as only the handle calls it.
+    void post(CompletionHandle const& handle) noexcept;
+
+    /// Detaches the attached wait (CompletionAttachment's end).
+    void detach() noexcept;
+
+    /// Whether @p handle was opened by this queue: they share its owner.
+    /// @param handle The handle.
+    /// @return True when this queue opened it.
+    [[nodiscard]] bool isOwnerOf(CompletionHandle const& handle) const noexcept;
 
     /// Wakes the attached wait, if any is still Queued, under the lock.
     void wakeLocked() noexcept;
 
-    /// Unlinks @p record from the FIFO under the lock (checked: it is posted). When it is the running drain's
-    /// last record, that drain's last becomes the record before it: none when it was the head.
+    /// Unlinks @p record from the FIFO under the lock in O(1) (checked: it is posted). When it is the running
+    /// drain's last record, that drain's last becomes the record before it: none when it was the head.
     void unlinkLocked(CompletionRecord& record) noexcept;
 
     std::shared_ptr<canonical::LiveBytesBudget> _budget; ///< What open records are charged to.
-    mutable std::mutex _mutex;                           ///< The layer's one lock: guards everything below.
-    std::deque<HostCallRecord> _slab {};                 ///< Every record, open or free.
-    uint32_t _freeHead = NoSlot;                         ///< The first free slot.
-    CompletionRecord* _head = nullptr;                   ///< The FIFO's first posted record.
-    CompletionRecord* _tail = nullptr;                   ///< The FIFO's last posted record.
-    CompletionRecord* _drainLast = nullptr; ///< The last record the running drain runs; none when done.
-    uint32_t _outstanding = 0;              ///< The records not Free.
+    /// The layer's one lock: guards everything below, but for the structure of _slab (not its records).
+    mutable std::mutex _mutex;
+    /// Every record, open or free. Its records are under the lock; its structure, which only the store's
+    /// thread reads or changes, is not, so that open() grows it outside the lock and nothing allocates
+    /// under it (P12 D11). A post reaches its record through its handle, never through the deque.
+    std::deque<HostCallRecord> _slab {};
+    uint32_t _freeHead = NoSlot;               ///< The first free slot.
+    CompletionRecord* _head = nullptr;         ///< The FIFO's first posted record.
+    CompletionRecord* _tail = nullptr;         ///< The FIFO's last posted record.
+    CompletionRecord* _drainLast = nullptr;    ///< The last record the running drain runs; none when done.
+    DrainState _drainState = DrainState::Idle; ///< Whether a drain runs.
+    uint32_t _outstanding = 0;                 ///< The records not Free.
     isoline::runtime::WaitRecord* _attached = nullptr; ///< The parked wait a post wakes; none when null.
     QueueState _state = QueueState::Open;              ///< Closed once close() ran.
 };
