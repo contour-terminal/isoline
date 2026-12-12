@@ -52,6 +52,19 @@ measured again, at most three times in all. `benchmark.py gate` then reads the r
 blocking engine bar is met, 5 where one is missed, and 6 where one is **unmeasured** (no verdict, or a noisy A/A
 spread) and none missed. An unmeasured bar is never met.
 
+**P5b's cells** ([D20](design/p5b-compiler-language-completion.md)) are gated one by one, a table of their own
+(`CELL_GATES`): each guest using a P5b feature is a cell, held to two bars under P4's rule, its ratio plus its A/A
+spread below 1.00. The Wasmtime bar is `isoline-compiled` over `wasmtime-p5b`; the floor is `isoline-compiled`
+over `isoline-interpreter-tailcall`. D20 asks no guard-page layout of them. A cell is **unmeasured**, and so not
+met, where its guest or either row did not run, no A/A run measured its spread, the spread is 2 % or more, or the
+run's machine does not decide it: an arm64 cell is decided by wall clock on Linux arm64 alone (`aarch64`; the
+owner's ruling of 2026-12-09), so Apple Silicon numbers are indicative only, and an x86-64 cell by instruction
+count (`benchmark.py instructions`). `run --cells p5b-a` measures the P5b-a cells (`tailcall-threaded-interpreter`,
+`tailcall-mutual`, `callref-dispatch`, `wide-bignum-mul`) on those three rows, `gate --cells p5b-a` exits as `gate`
+does (0, 5 or 6), and `report --cells p5b-a` writes the cells' own block of this page. `Benchmark arm64` runs all
+three beside the shootout bars (its cells first: minutes, before the shootout's hours), in a JSON of their own;
+its shootout bars are unchanged.
+
 **arm64 against Wasmtime, honestly, per guest.** By geomean over the 19 shootout guests arm64 meets the explicit
 and the capped bars (0.980 and 0.953 of Wasmtime, probe of 2026-12-03) and misses guard parity (1.026 of Wasmtime
 on the same layout). The geomean hides guests that miss on their own, and `benchmark.py gate` reads guests, not
@@ -123,6 +136,7 @@ A table in `scripts/benchmark.py` (`RUNNERS`):
 | `wamr-classic` | `isoline-benchmark-wamr`: Contour's WAMR with its classic interpreter instead of the fast one (information) |
 | `wamr-default` | `isoline-benchmark-wamr`: the same WAMR, unpatched, with WAMR's default options (information) |
 | `wasmtime` | the pinned Wasmtime's `wasmtime run -W timeout=86400s -O memory-reservation=0 -O memory-guard-size=0 --invoke`, the engine bar's baseline |
+| `wasmtime-p5b` | the `wasmtime` row with every P5b feature pinned on: `wasmtime.flags.p5b-features` of `scripts/tools.lock`, the flags' one source, after its arguments; P5b's cells' Wasmtime bar (D20) |
 | `wasmtime-guard-parity` | the same, in its default signals-based mode with its own default layout on 64-bit hosts, named (`-O memory-reservation=4294967296 -O memory-guard-size=33554432`) |
 | `wasmtime-guard-capped` | the same with the capped layout: `-O memory-reservation=33554432 -O memory-guard-size=33554432 -O memory-reservation-for-growth=0` |
 
@@ -568,6 +582,15 @@ callgrind's (cachegrind for the javascript guests) instruction count of one run(
 The flag table of every C and C++ build: `-O2` `-DNDEBUG` `-fno-lto` `-fPIE` `-U_FORTIFY_SOURCE` `-D_FORTIFY_SOURCE=3` `-fstack-protector-strong` `-fstack-clash-protection` `-fcf-protection` `-pie` `-Wl,-z,relro` `-Wl,-z,now` `/O2` `/Ob2` `/DNDEBUG` `/Gw` `/Gy` `/guard:cf` `/OPT:REF` `/OPT:ICF` `/CETCOMPAT`.
 
 <!-- benchmark:end -->
+
+### P5b-a cells (D20)
+
+P5b's cells are gated one by one, not over the shootout (see *P5b's cells* under *The bar*). `Benchmark arm64`
+writes this block into its artifact's copy of this page (`performance-arm64.md`), from `benchmark-arm64-p5b-a.json`.
+
+<!-- benchmark:p5b-a:begin -->
+Not measured on master yet: the first Linux arm64 run of `Benchmark arm64` writes it.
+<!-- benchmark:p5b-a:end -->
 
 ## Threads
 
