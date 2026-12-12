@@ -1867,10 +1867,13 @@ void Assembler::emit(Mnemonic mnemonic, std::span<MachineOperand const> operands
     emit(mnemonic, operands, _constants);
 }
 
-void Assembler::emit(Mnemonic mnemonic,
+void Assembler::emit(Mnemonic legacy,
                      std::span<MachineOperand const> operands,
                      std::span<CodeLabel const> constants)
 {
+    // Under VEX, a legacy SSE form of the same operands as its VEX form is that form (D10).
+    auto const mnemonic =
+        _encoding == VectorEncoding::Vex ? sameShapeVexFormOf(legacy).value_or(legacy) : legacy;
     auto const labels = EncodeLabels { .blocks = _blockLabels, .constants = constants };
     // A form whose first field is a condition names it in its first operand.
     auto condition = std::optional<ConditionCode> {};

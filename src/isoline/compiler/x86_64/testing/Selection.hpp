@@ -250,8 +250,15 @@ struct Encoding
     auto const functions = std::vector<machine::CodeLabel> { buffer.createLabel(), buffer.createLabel() };
     auto const labels = machine::ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
     auto trace = std::pmr::vector<TraceEntry> { &memory };
-    auto const encoded = encodeFunction(
-        function, *frame, selected.target->conventions(), labels, buffer, neverInterrupted, &trace, memory);
+    auto const encoded = encodeFunction(function,
+                                        *frame,
+                                        selected.target->conventions(),
+                                        vectorEncodingFor(selected.target->description().features),
+                                        labels,
+                                        buffer,
+                                        neverInterrupted,
+                                        &trace,
+                                        memory);
     REQUIRE(encoded.has_value());
     for (auto const label: functions)
         buffer.bind(label);

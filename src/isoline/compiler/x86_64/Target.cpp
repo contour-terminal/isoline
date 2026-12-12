@@ -194,7 +194,15 @@ std::expected<void, CompileError> X64Target::encode(machine::MachineFunction con
                                                     intermediate::IInterruption const& interruption) const
 {
     auto memory = std::pmr::unsynchronized_pool_resource { &function.memory() };
-    return encodeFunction(function, frame, conventions(), labels, buffer, interruption, nullptr, memory);
+    return encodeFunction(function,
+                          frame,
+                          conventions(),
+                          vectorEncodingFor(_description.features),
+                          labels,
+                          buffer,
+                          interruption,
+                          nullptr,
+                          memory);
 }
 
 namespace
@@ -356,6 +364,7 @@ namespace
 std::expected<void, CompileError> encodeFunction(machine::MachineFunction const& function,
                                                  machine::FrameLayout const& frame,
                                                  CallConventions const& conventions,
+                                                 VectorEncoding encoding,
                                                  machine::ModuleLabels const& labels,
                                                  machine::CodeBuffer& buffer,
                                                  intermediate::IInterruption const& interruption,
@@ -384,7 +393,7 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
     constantLabels.reserve(function.constants().size());
     for ([[maybe_unused]] auto const constant: function.constants())
         constantLabels.push_back(buffer.createLabel());
-    auto assembler = Assembler { buffer, blockLabels, trace, constantLabels };
+    auto assembler = Assembler { buffer, blockLabels, trace, constantLabels, encoding };
     auto emitter = FunctionEmitter { assembler, function, frame, conventions, labels, memory };
     emitter.prologue();
     auto const rotated = machine::latchesBeforeHeaders(function, graph, *order, opcodeOf(Mnemonic::Jmp));

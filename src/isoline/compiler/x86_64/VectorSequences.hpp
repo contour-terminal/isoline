@@ -25,6 +25,7 @@
 #include <utility>
 
 #include <isoline/compiler/machine/MachineFunction.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 
 namespace isoline::compiler::x86_64
@@ -213,25 +214,30 @@ struct VexFormRow
     Mnemonic vex;    ///< Its VEX form.
 };
 
-/// The VEX form of every legacy SSE form a sequence names, and of the splats' moves and shuffle (D10).
+/// The VEX form of every legacy SSE form a sequence names, of the splats' moves and shuffle, and of the
+/// vector moves, spills and reloads (D10).
 inline constexpr auto VexFormTable = [] {
     using enum Mnemonic;
     return std::to_array<VexFormRow>({
-        { MovdXR, VmovdXR },           { MovqXR, VmovqXR },           { PshufdRRI, VpshufdRRI },
-        { AddpsRR, VaddpsRRR },        { SubpsRR, VsubpsRRR },        { MulpsRR, VmulpsRRR },
-        { DivpsRR, VdivpsRRR },        { MinpsRR, VminpsRRR },        { MaxpsRR, VmaxpsRRR },
-        { SqrtpsRR, VsqrtpsRR },       { CmppsRRI, VcmppsRRRI },      { RoundpsRRI, VroundpsRRI },
-        { AddpdRR, VaddpdRRR },        { SubpdRR, VsubpdRRR },        { MulpdRR, VmulpdRRR },
-        { DivpdRR, VdivpdRRR },        { MinpdRR, VminpdRRR },        { MaxpdRR, VmaxpdRRR },
-        { SqrtpdRR, VsqrtpdRR },       { CmppdRRI, VcmppdRRRI },      { RoundpdRRI, VroundpdRRI },
-        { AndpsRR, VandpsRRR },        { AndnpsRR, VandnpsRRR },      { OrpsRR, VorpsRRR },
-        { XorpsRR, VxorpsRRR },        { PcmpeqdRR, VpcmpeqdRRR },    { PsrldRI, VpsrldRRI },
-        { PslldRI, VpslldRRI },        { PsrlqRI, VpsrlqRRI },        { PsllqRI, VpsllqRRI },
-        { PsradRI, VpsradRRI },        { PandRR, VpandRRR },          { PxorRR, VpxorRRR },
-        { PandnRR, VpandnRRR },        { PadddRR, VpadddRRR },        { PsubdRR, VpsubdRRR },
-        { PmaxsdRR, VpmaxsdRRR },      { ShufpsRRI, VshufpsRRRI },    { UnpcklpsRR, VunpcklpsRRR },
-        { Cvtdq2psRR, Vcvtdq2psRR },   { Cvttps2dqRR, Vcvttps2dqRR }, { Cvtdq2pdRR, Vcvtdq2pdRR },
-        { Cvttpd2dqRR, Vcvttpd2dqRR }, { Cvtps2pdRR, Vcvtps2pdRR },   { Cvtpd2psRR, Vcvtpd2psRR },
+        { MovapsRR, VmovapsRR },       { MovapsRM, VmovapsRM },      { MovapsMR, VmovapsMR },
+        { MovupsRM, VmovupsRM },       { MovupsMR, VmovupsMR },      { MovdquRM, VmovdquRM },
+        { MovdquMR, VmovdquMR },       { MovdqaRR, VmovdqaRR },      { MovdqaRM, VmovdqaRM },
+        { MovdqaMR, VmovdqaMR },       { MovdXR, VmovdXR },          { MovqXR, VmovqXR },
+        { PshufdRRI, VpshufdRRI },     { AddpsRR, VaddpsRRR },       { SubpsRR, VsubpsRRR },
+        { MulpsRR, VmulpsRRR },        { DivpsRR, VdivpsRRR },       { MinpsRR, VminpsRRR },
+        { MaxpsRR, VmaxpsRRR },        { SqrtpsRR, VsqrtpsRR },      { CmppsRRI, VcmppsRRRI },
+        { RoundpsRRI, VroundpsRRI },   { AddpdRR, VaddpdRRR },       { SubpdRR, VsubpdRRR },
+        { MulpdRR, VmulpdRRR },        { DivpdRR, VdivpdRRR },       { MinpdRR, VminpdRRR },
+        { MaxpdRR, VmaxpdRRR },        { SqrtpdRR, VsqrtpdRR },      { CmppdRRI, VcmppdRRRI },
+        { RoundpdRRI, VroundpdRRI },   { AndpsRR, VandpsRRR },       { AndnpsRR, VandnpsRRR },
+        { OrpsRR, VorpsRRR },          { XorpsRR, VxorpsRRR },       { PcmpeqdRR, VpcmpeqdRRR },
+        { PsrldRI, VpsrldRRI },        { PslldRI, VpslldRRI },       { PsrlqRI, VpsrlqRRI },
+        { PsllqRI, VpsllqRRI },        { PsradRI, VpsradRRI },       { PandRR, VpandRRR },
+        { PxorRR, VpxorRRR },          { PandnRR, VpandnRRR },       { PorRR, VporRRR },
+        { PadddRR, VpadddRRR },        { PsubdRR, VpsubdRRR },       { PmaxsdRR, VpmaxsdRRR },
+        { ShufpsRRI, VshufpsRRRI },    { UnpcklpsRR, VunpcklpsRRR }, { Cvtdq2psRR, Vcvtdq2psRR },
+        { Cvttps2dqRR, Vcvttps2dqRR }, { Cvtdq2pdRR, Vcvtdq2pdRR },  { Cvttpd2dqRR, Vcvttpd2dqRR },
+        { Cvtps2pdRR, Vcvtps2pdRR },   { Cvtpd2psRR, Vcvtpd2psRR },
     });
 }();
 
@@ -242,6 +248,61 @@ inline constexpr auto VexFormTable = [] {
     if (found == VexFormTable.end())
         return std::nullopt;
     return found->vex;
+}
+
+/// The VEX form of @p legacy where it takes the same operands, kind for kind and role for role: a move, a
+/// load, a store, a shuffle by an immediate or a unary conversion, which an Assembler of VectorEncoding::Vex
+/// emits in its place; none for a two-address form, whose VEX form takes an operand more.
+[[nodiscard]] constexpr std::optional<Mnemonic> sameShapeVexFormOf(Mnemonic legacy) noexcept
+{
+    auto const vex = vexFormOf(legacy);
+    if (!vex)
+        return std::nullopt;
+    auto const& from = encodingRow(legacy).slots;
+    auto const& to = encodingRow(*vex).slots;
+    auto const sameSlot = [](OperandSlot const& a, OperandSlot const& b) {
+        return a.kind == b.kind && a.role == b.role && a.placement == b.placement;
+    };
+    if (from.size() != to.size() || !std::ranges::equal(from, to, sameSlot))
+        return std::nullopt;
+    return vex;
+}
+
+/// One way of encoding XMM instructions, and the CPU features it needs.
+struct VectorEncodingRow
+{
+    VectorEncoding encoding;          ///< The encoding; equal to the row's index.
+    machine::CpuFeatures requirement; ///< The features it needs, all of them.
+};
+
+/// Every VectorEncoding, in its order: the last whose requirement the target has is its encoding (D10: VEX
+/// wherever AVX is).
+inline constexpr auto VectorEncodingTable = std::to_array<VectorEncodingRow>({
+    { .encoding = VectorEncoding::Legacy, .requirement = machine::CpuFeatures {} },
+    { .encoding = VectorEncoding::Vex,
+      .requirement = machine::CpuFeatures {}.with(machine::CpuFeature::Avx) },
+});
+
+/// The last VectorEncoding enumerator.
+inline constexpr auto LastVectorEncoding = VectorEncoding::Vex;
+
+static_assert(
+    [] {
+        for (auto const index: std::views::iota(std::size_t { 0 }, VectorEncodingTable.size()))
+            if (static_cast<std::size_t>(VectorEncodingTable[index].encoding) != index)
+                return false;
+        return VectorEncodingTable.size() == static_cast<std::size_t>(LastVectorEncoding) + 1;
+    }(),
+    "VectorEncodingTable must hold one row per VectorEncoding, at the index of its enumerator");
+
+/// The encoding of the XMM instructions of code for @p features: the last VectorEncodingTable row they have.
+[[nodiscard]] constexpr VectorEncoding vectorEncodingFor(machine::CpuFeatures features) noexcept
+{
+    auto encoding = VectorEncoding::Legacy;
+    for (auto const& row: VectorEncodingTable)
+        if (features.containsAll(row.requirement))
+            encoding = row.encoding;
+    return encoding;
 }
 
 /// The explicit operands of @p row: those encode() takes, in its form's order.

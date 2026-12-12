@@ -1325,12 +1325,24 @@ namespace
             _writer.emit(Mnemonic::MovdXR, { _writer.def(word), _writer.use(flag) });
             auto const mask = _writer.wide();
             _writer.emit(Mnemonic::PshufdRRI, { _writer.def(mask), _writer.use(word), immediate(0) });
-            auto const chosen = _writer.wide();
-            _writer.emit(Mnemonic::MovapsRR, { _writer.def(chosen), _writer.use(mask) });
-            _writer.emit(Mnemonic::PandRR, { _writer.useDef(chosen), _writer.use(registerOf(operands[0])) });
-            _writer.emit(Mnemonic::PandnRR, { _writer.useDef(mask), _writer.use(registerOf(operands[1])) });
-            _writer.emit(Mnemonic::PorRR, { _writer.useDef(chosen), _writer.use(mask) });
-            return chosen;
+            // Each a three-address step: a copy and the legacy two-address form, or its VEX form (D10).
+            auto const encoding = vectorEncodingFor(_features);
+            auto const step = [&](Mnemonic legacy, VirtualRegister left, VirtualRegister right) {
+                auto const result = _writer.wide();
+                if (encoding == VectorEncoding::Vex)
+                {
+                    auto const vex = vexFormOf(legacy);
+                    Require(vex.has_value()); // VexFormTable has every form below
+                    _writer.emit(*vex, { _writer.def(result), _writer.use(left), _writer.use(right) });
+                    return result;
+                }
+                _writer.emit(Mnemonic::MovapsRR, { _writer.def(result), _writer.use(left) });
+                _writer.emit(legacy, { _writer.useDef(result), _writer.use(right) });
+                return result;
+            };
+            auto const chosen = step(Mnemonic::PandRR, mask, registerOf(operands[0]));
+            auto const kept = step(Mnemonic::PandnRR, mask, registerOf(operands[1]));
+            return step(Mnemonic::PorRR, chosen, kept);
         }
 
         [[nodiscard]] VirtualRegister floatCopyOf(ValueId value)

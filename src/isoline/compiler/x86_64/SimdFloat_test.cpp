@@ -30,6 +30,7 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/translation/VectorTranslation.hpp>
+#include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
@@ -364,4 +365,65 @@ TEST_CASE("X86_64Simd.everyFloatRowExercised")
         ++rows;
     }
     CHECK(rows > floats.cases.size());
+}
+
+namespace
+{
+
+/// Whether @p row is a legacy SSE form of an XMM register: no VEX prefix, an XMM operand (D10 forbids one in
+/// code selected for AVX: the SSE/AVX transition).
+[[nodiscard]] bool isLegacySse(isoline::compiler::x86_64::EncodingRow const& row) noexcept
+{
+    using isoline::compiler::x86_64::OperandKind;
+    return isoline::compiler::x86_64::prefixRow(row.prefix).kind != isoline::compiler::x86_64::PrefixKind::Vex
+           && std::ranges::any_of(row.slots,
+                                  [](auto const& slot) { return slot.kind == OperandKind::Vector; });
+}
+
+/// A function of more vectors live across a call than the XMM registers hold (its parameters, which a call
+/// clobbers), so that the allocator moves, spills and reloads them, and of a select of two vectors.
+[[nodiscard]] std::string spillingModuleText()
+{
+    constexpr auto Live = 20;
+    auto params = std::string {};
+    auto sum = std::string { "(call $g (local.get 0))" };
+    for (auto const index: std::views::iota(0, Live))
+    {
+        params += " v128";
+        sum = std::format("(f32x4.add {} (local.get {}))", sum, index);
+    }
+    return std::format("(module (func $g (param v128) (result v128) (local.get 0))"
+                       " (func (param{} i32) (result v128)"
+                       "  (select {} (local.get 1) (local.get {}))))",
+                       params,
+                       sum,
+                       Live);
+}
+
+} // namespace
+
+TEST_CASE("X86_64Simd.noLegacySseMovesUnderAvx")
+{
+    // D10: under AVX every XMM instruction is VEX, the allocator's moves, spills and reloads of vectors among
+    // them, and a select of vectors. A function that keeps more vectors live across calls than registers
+    // hold, encoded for the AVX2 tier, has no legacy SSE form; and does have VEX moves, spills and reloads.
+    auto const bytes = isoline::text::compileText(spillingModuleText(), isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const& tier = *std::ranges::find(SimdTierTable, std::string_view { "AVX2" }, &SimdTierRow::name);
+    auto options = SelectionOptions { .features = tier.features };
+    options.translation.codeIndex = 1;
+    auto selected = selectOf(*bytes, options);
+    auto names = std::vector<std::string_view> {};
+    for (auto const& entry: isoline::compiler::x86_64::testing::encodedOf(*selected))
+    {
+        auto const& row = isoline::compiler::x86_64::encodingRow(entry.mnemonic);
+        INFO(row.name);
+        CHECK_FALSE(isLegacySse(row));
+        names.push_back(row.name);
+    }
+    INFO(std::ranges::fold_left(names, std::string {}, [](std::string text, std::string_view name) {
+        return std::move(text) + " " + std::string { name };
+    }));
+    CHECK(std::ranges::contains(names, std::string_view { "VmovupsMR" }));
+    CHECK(std::ranges::contains(names, std::string_view { "VmovupsRM" }));
 }

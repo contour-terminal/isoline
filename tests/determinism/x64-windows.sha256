@@ -2205,7 +2205,7 @@ refused 0  wasm3/core/simd/simd_load_splat/simd_load_splat.101.wasm
 refused 0  wasm3/core/simd/simd_load_zero/simd_load_zero.0.wasm
 refused 0  wasm3/core/simd/simd_load_zero/simd_load_zero.32.wasm
 refused 0  wasm3/core/simd/simd_memory-multi/simd_memory-multi.0.wasm
-db9406df5a8a2ee24490801df022648e622ed300788eac07106d9042335ebbda  wasm3/core/simd/simd_select/simd_select.0.wasm
+cec9b6da86adeb4cdfde0eeaf37ec8b3339aa78ca09cacbc75cbe3a8a659af4b  wasm3/core/simd/simd_select/simd_select.0.wasm
 refused 0  wasm3/core/simd/simd_splat/simd_splat.0.wasm
 refused 0  wasm3/core/simd/simd_splat/simd_splat.120.wasm
 refused 0  wasm3/core/simd/simd_splat/simd_splat.126.wasm
