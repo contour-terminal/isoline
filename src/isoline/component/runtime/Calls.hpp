@@ -564,7 +564,9 @@ class DirectCall
 /// @param values Its core values (checked: as many each way as @p plan says).
 /// @param lower Lowers the arguments into them: `std::expected<void, CallError>(canonical::LiftContext&)`.
 /// @param lift Lifts the results from them, as @p lower.
-/// @return Nothing, or the trap or host failure the call ended in; the store is locked down then.
+/// @return Nothing, or the trap or host failure the call ended in; the store is locked down then. On a
+///         component thread's fiber that includes Threads, before @p lower runs, when the callee's instance's
+///         thread table holds its limit and so has no room for the call's seatless thread.
 template <typename Lower, typename Lift>
 [[nodiscard]] ISOLINE_ALWAYS_INLINE inline std::expected<void, CallError> canonLiftDirect(
     ComponentStore& store, DirectPlan const& plan, DirectValues values, Lower& lower, Lift& lift) noexcept
