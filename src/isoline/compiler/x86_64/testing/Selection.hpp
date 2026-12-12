@@ -21,10 +21,12 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -93,6 +95,15 @@ struct SelectionOptions
     /// Applied to the translated function before selection: what builds IR no translation emits.
     std::function<void(intermediate::Function&)> rewrite {};
 };
+
+/// The features whose opcode samples (translation::testing::everyCompiledOpcode()) every x86-64 test selects:
+/// moduleFeatures() of x86-64 but SIMD and relaxed SIMD, which x86-64 lowers in part while they are Staged
+/// (its float rows, P5b Task 22; the rest refuse UnsupportedFeature in selection): their rows are tested by
+/// the SIMD tests (SimdFloat_test.cpp) and the SIMD examples of Selector.everyRowIsExercised.
+[[nodiscard]] constexpr FeatureSet sampledFeatures() noexcept
+{
+    return moduleFeatures(machine::Architecture::X64).without(Feature::Simd).without(Feature::RelaxedSimd);
+}
 
 /// The x86-64 description of @p options.
 [[nodiscard]] inline machine::TargetDescription descriptionOf(SelectionOptions const& options) noexcept

@@ -438,8 +438,14 @@ class Writer
     /// A new Float virtual register.
     [[nodiscard]] machine::VirtualRegister vector() const;
 
+    /// A new Float virtual register of a V128's width: its 16 bytes kept whole wherever it moves (P5b D4).
+    [[nodiscard]] machine::VirtualRegister wide() const;
+
     /// A new virtual register of @p registerClass.
     [[nodiscard]] machine::VirtualRegister create(machine::RegisterClass registerClass) const;
+
+    /// A new virtual register for a value of @p type: its class and its width (a V128's 16 bytes).
+    [[nodiscard]] machine::VirtualRegister create(intermediate::Type type) const;
 
     /// @p reg, read.
     [[nodiscard]] machine::MachineOperand use(machine::VirtualRegister reg) const;
@@ -465,6 +471,9 @@ class Writer
     /// Appends an instruction of @p mnemonic: its explicit operands, then its implicit ones
     /// (Instructions.hpp).
     void emit(Mnemonic mnemonic, std::initializer_list<machine::MachineOperand> operands) const;
+
+    /// @copydoc emit(Mnemonic, std::initializer_list<machine::MachineOperand>) const
+    void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) const;
 
     /// Appends a pseudo-instruction with @p operands.
     void emit(Pseudo pseudo, std::span<machine::MachineOperand const> operands) const;

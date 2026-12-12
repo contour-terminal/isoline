@@ -55,6 +55,7 @@ enum class Pseudo : uint8_t
     TrapIfPending,       ///< On a condition, leaves through the trap exit: a stub left its Abrupt pending.
     LoadIncomingGeneral, ///< Defines a General register from an incoming stack argument (its offset).
     LoadIncomingFloat,   ///< Defines a Float register from an incoming stack argument (its offset).
+    LoadIncomingVector,  ///< Defines a Float register from an incoming V128 stack argument's 16 bytes.
     Poll,                ///< The poll fast path on its countdown (a UseDef), the slow path out of line.
     PollStored,          ///< The poll fast path on the stored countdown, the slow path out of line.
     CallDirect,          ///< A call of a function of the module, by its code index and the bytes of stack
@@ -428,6 +429,7 @@ struct PseudoConstraints
         std::to_array({ machine::OperandConstraint { .role = machine::OperandRole::Def,
                                                      .registerClass = machine::RegisterClass::Float },
                         detail::NotRead });
+    static constexpr auto LoadIncomingVector = LoadIncomingFloat;
     static constexpr auto Poll =
         detail::callRows<PollLayout.size()>(std::array { detail::general(machine::OperandRole::UseDef),
                                                          detail::general(machine::OperandRole::Use),
@@ -531,6 +533,7 @@ struct PseudoConstraints
         TrapIfPending,
         LoadIncomingGeneral,
         LoadIncomingFloat,
+        LoadIncomingVector,
         Poll,
         PollStored,
         CallDirect,

@@ -507,6 +507,15 @@ lane; a production operation stays. At the host boundary a v128 is a RawValue ce
 first (`machine::HostCellTable`), and stubs stay word-only. Each target's selection rows of the vector operations are
 `Unlowered`, and its selection refuses a function of any V128 value before it reads one (`checkValuesLowered()`).
 
+x86-64 lowers the float operations and their conversions (P5b Task 22) through `x86_64/VectorSequences.def`: each
+row a short three-address program of legacy SSE forms over the operands, the result and temporaries, which the
+selector interprets (`EmitterKind::VectorSequence`) in legacy SSE (a two-address step after a `movaps` of its first
+source) or, on an `Avx` row, every step's VEX form (`VexFormTable`, D10). `min` and `max` are Cranelift's sequences
+(both `minps` orders, the unordered lanes' payload cleared), rounding is `roundps` with SSE4.1 and a `(|x| + 2^23)
+- 2^23` sequence without it, the unsigned conversions are Cranelift's, and a lane mask is synthesized through a
+General register (`splat32`, `splat64`) until the module's pool lands. Its other vector operations stay `Unlowered`
+until Tasks 21 and 23.
+
 ## Exception handling (P5b-b)
 
 Compiled code throws, catches and unwinds through tables written at compile time. Nothing runs on the normal path:
@@ -990,8 +999,8 @@ is now below what is allocated at once (most of it the code buffer), so the aren
 
 The same bar holds with SIMD (P5b Task 27): `make-compile-time-module.py --variant simd` pins a second smith module
 (seed 2, SIMD and relaxed SIMD on besides, its SHA-256 checked), which the release-only
-`Hostile.compileTimeOfSimdSmithModule` compiles for every target that lowers SIMD (arm64 while x86-64's lowering
-is open), its `compile-time-module-simd` fixture making it first.
+`Hostile.compileTimeOfSimdSmithModule` compiles for every target that lowers every SIMD operation and relaxed
+SIMD (arm64 while x86-64's lowering is open), its `compile-time-module-simd` fixture making it first.
 
 | Module | Target | Functions | Code | Compile time | Arena peak |
 |---|---|---:|---:|---:|---:|

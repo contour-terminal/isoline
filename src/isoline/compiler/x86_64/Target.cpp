@@ -47,6 +47,7 @@ namespace
         { Pseudo::TrapIfPending, "trap-if-pending" },
         { Pseudo::LoadIncomingGeneral, "load-incoming-general" },
         { Pseudo::LoadIncomingFloat, "load-incoming-float" },
+        { Pseudo::LoadIncomingVector, "load-incoming-vector" },
         { Pseudo::Poll, "poll" },
         { Pseudo::PollStored, "poll-stored" },
         { Pseudo::CallDirect, "call-direct" },
@@ -201,9 +202,10 @@ namespace
     /// Emits @p move: between registers, between a register and a slot, or between slots by push and pop.
     void emitMove(Assembler& assembler, machine::Move const& move)
     {
-        // A vector's move is the SIMD lowering's (P5b Task 20): no function of one is selected before it
-        // (checkValuesLowered()).
-        Require(move.from.width == machine::ValueWidth::Word && move.to.width == machine::ValueWidth::Word);
+        // A V128 moves its 16 bytes (P5b D4): movaps between registers, movups to and from its slot, and two
+        // words' push and pop between slots.
+        Require(move.from.width == move.to.width);
+        auto const isVector = move.from.width == machine::ValueWidth::Vector;
         auto const isFloat = move.from.registerClass == machine::RegisterClass::Float;
         auto const registerOperand = [](machine::Location const& location) {
             return machine::MachineOperand { machine::RegisterOperand {
@@ -222,17 +224,27 @@ namespace
                            { registerOperand(move.to), registerOperand(move.from) });
         }
         else if (toRegister)
-            assembler.emit(isFloat ? Mnemonic::MovsdRM : Mnemonic::Mov64RM,
+            assembler.emit(isVector  ? Mnemonic::MovupsRM
+                           : isFloat ? Mnemonic::MovsdRM
+                                     : Mnemonic::Mov64RM,
                            { registerOperand(move.to), slotOperand(move.from) });
         else if (fromRegister)
-            assembler.emit(isFloat ? Mnemonic::MovsdMR : Mnemonic::Mov64MR,
+            assembler.emit(isVector  ? Mnemonic::MovupsMR
+                           : isFloat ? Mnemonic::MovsdMR
+                                     : Mnemonic::Mov64MR,
                            { slotOperand(move.to), registerOperand(move.from) });
         else
         {
             // Without a register of the function's: push reads its operand before rsp moves, pop writes its
-            // operand after rsp moved back, so both name their slots as they are.
-            assembler.emit(Mnemonic::Push64M, { slotOperand(move.from) });
-            assembler.emit(Mnemonic::Pop64M, { slotOperand(move.to) });
+            // operand after rsp moved back, so both name their slots as they are; a word at a time.
+            for (auto const word: std::views::iota(uint32_t { 0 }, machine::bytesOf(move.from.width) / 8))
+            {
+                auto const offset = static_cast<int64_t>(word) * 8;
+                assembler.emit(Mnemonic::Push64M,
+                               { at(Gpr::Rsp, static_cast<int64_t>(move.from.index) + offset) });
+                assembler.emit(Mnemonic::Pop64M,
+                               { at(Gpr::Rsp, static_cast<int64_t>(move.to.index) + offset) });
+            }
         }
     }
 

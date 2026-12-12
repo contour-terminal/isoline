@@ -896,8 +896,7 @@ namespace
         {
             auto& reg = _registers[std::to_underlying(value)];
             if (reg == intermediate::Unnumbered)
-                reg = std::to_underlying(
-                    _machine.createVirtualRegister(machine::registerClassOf(_function.typeOf(value))));
+                reg = std::to_underlying(_writer.create(_function.typeOf(value)));
             return VirtualRegister { reg };
         }
 
@@ -1181,8 +1180,10 @@ namespace
             auto const assignment =
                 machine::assignCall(_conventions.internal, _parameterTypes, _resultTypes, _memory);
             auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
-            auto const copyIn = [&](machine::ValueLocation const& location, RegisterClass registerClass) {
-                auto const reg = _machine.createVirtualRegister(registerClass);
+            // A V128 is copied out of its register whole (movaps) or loaded as its 16 bytes.
+            auto const copyIn = [&](machine::ValueLocation const& location, Type type) {
+                auto const reg = _writer.create(type);
+                auto const registerClass = machine::registerClassOf(type);
                 if (auto const* physicalRegister = std::get_if<PhysicalRegister>(&location))
                     _writer.emit(
                         registerClass == RegisterClass::Float ? Mnemonic::MovapsRR : Mnemonic::Mov64RR,
@@ -1191,8 +1192,9 @@ namespace
                                                      .role = OperandRole::Use } });
                 else
                     _writer.emit(
-                        registerClass == RegisterClass::Float ? Pseudo::LoadIncomingFloat
-                                                              : Pseudo::LoadIncomingGeneral,
+                        type == Type::V128                      ? Pseudo::LoadIncomingVector
+                        : registerClass == RegisterClass::Float ? Pseudo::LoadIncomingFloat
+                                                                : Pseudo::LoadIncomingGeneral,
                         { _writer.def(reg), immediate(std::get<machine::StackOffset>(location).bytes) });
                 return reg;
             };
@@ -1200,12 +1202,11 @@ namespace
             // call passes on.
             _incomingBytes = poppedBytesOf(_conventions.internal, _parameterTypes, _resultTypes, _memory);
             if (hidden != 0)
-                _resultArea = copyIn(*assignment.resultPointer, RegisterClass::General);
+                _resultArea = copyIn(*assignment.resultPointer, Type::Pointer);
             auto arguments = std::pmr::vector<VirtualRegister> { &_memory };
             for (auto const [index, type]: core::views::enumerate(_parameterTypes))
                 arguments.push_back(
-                    copyIn(assignment.arguments.locations[hidden + static_cast<std::size_t>(index)],
-                           machine::registerClassOf(type)));
+                    copyIn(assignment.arguments.locations[hidden + static_cast<std::size_t>(index)], type));
             auto const first = blockOf(BlockId { 0 });
             // The function's first block's parameters are its arguments.
             auto const parameters = _function.operands(_function.block(BlockId { 0 }).parameters);
@@ -1299,6 +1300,37 @@ namespace
             _writer.emit(type == Type::I32 ? Mnemonic::Mov32RR : Mnemonic::Mov64RR,
                          { _writer.def(copy), _writer.use(registerOf(value)) });
             return copy;
+        }
+
+        /// select(a, b, c) of two V128s, at the Select or CompareSelect row @p kind: no cmov moves 16 bytes,
+        /// so the condition's mask (setcc, then neg: every bit of it) in every lane takes a's bits where it
+        /// is set and b's where not (pand, pandn, por).
+        [[nodiscard]] VirtualRegister vectorSelect(EmitterKind kind, std::span<ValueId const> operands)
+        {
+            auto condition = ConditionCode::NotEqual;
+            if (kind == EmitterKind::CompareSelect)
+            {
+                auto const compare = definitionOf(operands[2]);
+                Require(compare.has_value());
+                condition = compareFolded(*compare);
+            }
+            else
+            {
+                auto const reg = registerOf(operands[2]);
+                _writer.emit(Mnemonic::Test32RR, { _writer.use(reg), _writer.use(reg) });
+            }
+            auto const flag = flagOf(condition);
+            _writer.emit(Mnemonic::Neg32R, { _writer.useDef(flag) });
+            auto const word = _writer.wide();
+            _writer.emit(Mnemonic::MovdXR, { _writer.def(word), _writer.use(flag) });
+            auto const mask = _writer.wide();
+            _writer.emit(Mnemonic::PshufdRRI, { _writer.def(mask), _writer.use(word), immediate(0) });
+            auto const chosen = _writer.wide();
+            _writer.emit(Mnemonic::MovapsRR, { _writer.def(chosen), _writer.use(mask) });
+            _writer.emit(Mnemonic::PandRR, { _writer.useDef(chosen), _writer.use(registerOf(operands[0])) });
+            _writer.emit(Mnemonic::PandnRR, { _writer.useDef(mask), _writer.use(registerOf(operands[1])) });
+            _writer.emit(Mnemonic::PorRR, { _writer.useDef(chosen), _writer.use(mask) });
+            return chosen;
         }
 
         [[nodiscard]] VirtualRegister floatCopyOf(ValueId value)
@@ -1702,7 +1734,7 @@ namespace
         {
             auto const immediates = immediatesOf(index);
             auto const type = static_cast<Type>(immediates[1]);
-            auto const value = _writer.create(machine::registerClassOf(type));
+            auto const value = _writer.create(type);
             transferCell(value,
                          type,
                          hostScratchCells(),
@@ -1752,6 +1784,7 @@ namespace
         void emitState(SelectionRow const& row, uint32_t index);
         void emitControl(SelectionRow const& row, uint32_t index);
         void emitSequence(Sequence sequence, uint32_t index);
+        void emitVectorSequence(VectorSequence sequence, VectorEncoding encoding, uint32_t index);
         void emitReturn(uint32_t index);
 
         intermediate::Function const& _function;
@@ -1814,7 +1847,7 @@ namespace
             _memory0View.reset();
         if (endsTrapCountdown(index))
             _writer.trapsStore(std::nullopt);
-        if (kind <= EmitterKind::Sequence)
+        if (kind <= EmitterKind::CanonicalizeNanVector)
             emitArithmetic(row, index);
         else if (kind <= EmitterKind::TableSize)
             emitMemory(row, index);
@@ -1985,7 +2018,7 @@ namespace
             }
                 return;
             case EmitterKind::Unary: {
-                auto const result = _writer.create(machine::registerClassOf(type));
+                auto const result = _writer.create(type);
                 _writer.emit(emitter.form, { _writer.def(result), _writer.use(registerOf(operands[0])) });
                 define(index, result);
             }
@@ -2034,6 +2067,16 @@ namespace
             }
                 return;
             case EmitterKind::Sequence: emitSequence(static_cast<Sequence>(emitter.parameter), index); return;
+            case EmitterKind::VectorSequence:
+                emitVectorSequence(static_cast<VectorSequence>(emitter.parameter), emitter.encoding, index);
+                return;
+            case EmitterKind::CanonicalizeNanVector:
+                emitVectorSequence(static_cast<Type>(immediates[0]) == Type::F32
+                                       ? VectorSequence::CanonicalizeNanSingles
+                                       : VectorSequence::CanonicalizeNanDoubles,
+                                   emitter.encoding,
+                                   index);
+                return;
             default: Require(false); // uncovered(kind-of-another-group)
         }
     }
@@ -2050,6 +2093,11 @@ namespace
         {
             case EmitterKind::Select:
             case EmitterKind::CompareSelect: {
+                if (type == Type::V128)
+                {
+                    define(index, vectorSelect(emitter.kind, operands));
+                    return;
+                }
                 // select(a, b, c) is c ? a : b: b's bits, replaced by a's on the condition.
                 auto const isFloat = machine::registerClassOf(type) == RegisterClass::Float;
                 auto const bitsOf = [&](ValueId value) {
@@ -2152,7 +2200,7 @@ namespace
                                || candidate.type == Type::F64);
                 });
                 Require(form != LoadFormTable.end());
-                auto const result = _writer.create(machine::registerClassOf(loaded));
+                auto const result = _writer.create(loaded);
                 _writer.emit(form->form, { _writer.def(result), accessAt(operands[0], immediates[0]) });
                 define(index, result);
             }
@@ -2368,8 +2416,7 @@ namespace
                 auto const isLoad = row.emitter.kind == EmitterKind::LoadGlobal;
                 auto const valueType =
                     isLoad ? static_cast<Type>(immediates[1]) : _function.typeOf(operands[0]);
-                auto const value =
-                    isLoad ? _writer.create(machine::registerClassOf(valueType)) : registerOf(operands[0]);
+                auto const value = isLoad ? _writer.create(valueType) : registerOf(operands[0]);
                 if (valueType == Type::Ref)
                 {
                     auto const first = _writer.general();
@@ -2751,14 +2798,92 @@ namespace
             }
             Require(_resultArea.has_value()); // the caller passed its area
             auto const offset = static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes);
-            auto const isFloat = _machine.registerClass(value) == RegisterClass::Float;
-            _writer.emit(isFloat ? Mnemonic::MovsdMR : Mnemonic::Mov64MR,
-                         { _writer.at(*_resultArea, offset), _writer.use(value) });
+            // A stack result takes its slot whole: a word, or a V128's 16 bytes.
+            auto const form = _machine.width(value) == machine::ValueWidth::Vector    ? Mnemonic::MovupsMR
+                              : _machine.registerClass(value) == RegisterClass::Float ? Mnemonic::MovsdMR
+                                                                                      : Mnemonic::Mov64MR;
+            _writer.emit(form, { _writer.at(*_resultArea, offset), _writer.use(value) });
         }
         // The internal convention splits its results (SplitAcrossRegisters): no pointer to them comes back.
         Require(assignment.area != machine::ResultArea::HiddenPointer);
         _machine.setEdges(_writer.block(), {});
         _writer.emit(Pseudo::Return, operands);
+    }
+
+    /// The vector sequence @p sequence of the instruction at @p index, in @p encoding (VectorSequences.hpp):
+    /// each step's form of its operands, the result and each temporary a V128-wide register of its own,
+    /// created as a step first names it. A legacy two-address step copies its first source into its
+    /// destination first (movaps); a VEX one names all three. A splat moves its constant through a General
+    /// register into lane 0 and shuffles it into every lane.
+    void FunctionSelection::emitVectorSequence(VectorSequence sequence,
+                                               VectorEncoding encoding,
+                                               uint32_t index)
+    {
+        auto const& row = vectorSequenceRow(sequence);
+        auto const operands = operandsOf(index);
+        auto created = std::array<std::optional<VirtualRegister>, SequenceRegisterSlots> {};
+        auto const registerFor = [&](SequenceSlot slot) {
+            switch (slot)
+            {
+                case SequenceSlot::Operand0: return registerOf(operands[0]);
+                case SequenceSlot::Operand1: return registerOf(operands[1]);
+                default: break;
+            }
+            auto& reg = created[std::to_underlying(slot)];
+            if (!reg)
+                reg = _writer.wide();
+            return *reg;
+        };
+        auto const formOf = [&](Mnemonic legacy) {
+            if (encoding == VectorEncoding::Legacy)
+                return legacy;
+            auto const vex = vexFormOf(legacy);
+            Require(vex.has_value()); // isWellFormed(): every step's form has its VEX form
+            return *vex;
+        };
+        for (auto const& step: std::span { row.steps.data(), row.count })
+        {
+            if (step.kind != SequenceStepKind::Instruction)
+            {
+                // mov, movd or movq, pshufd: the constant in lane 0, then in every lane.
+                auto const isWide = step.kind == SequenceStepKind::Splat64;
+                auto const bits = _writer.general();
+                _writer.emit(isWide ? Mnemonic::Mov64RI : Mnemonic::Mov32RI,
+                             { _writer.def(bits), immediate(static_cast<int64_t>(step.constant)) });
+                auto const lane = _writer.wide();
+                _writer.emit(formOf(isWide ? Mnemonic::MovqXR : Mnemonic::MovdXR),
+                             { _writer.def(lane), _writer.use(bits) });
+                _writer.emit(formOf(Mnemonic::PshufdRRI),
+                             { _writer.def(registerFor(step.operands[0].slot)),
+                               _writer.use(lane),
+                               immediate(isWide ? 0x44 : 0x00) });
+                continue;
+            }
+            auto const operandOf = [&](SequenceOperand const& operand) {
+                return operand.slot == SequenceSlot::Immediate ? immediate(operand.value)
+                                                               : _writer.use(registerFor(operand.slot));
+            };
+            auto const destination = registerFor(step.operands[0].slot);
+            auto stepOperands = std::array<MachineOperand, MaximumSequenceOperands> {};
+            auto count = std::size_t { 0 };
+            auto const sources = std::span { step.operands.data(), step.count }.subspan(1);
+            if (encoding == VectorEncoding::Legacy && isTwoAddress(encodingRow(step.form)))
+            {
+                // The destination is the first source, read and written: a copy of it first.
+                _writer.emit(Mnemonic::MovapsRR, { _writer.def(destination), operandOf(sources[0]) });
+                stepOperands[count++] = _writer.useDef(destination);
+                for (auto const& source: sources.subspan(1))
+                    stepOperands[count++] = operandOf(source);
+            }
+            else
+            {
+                stepOperands[count++] = _writer.def(destination);
+                for (auto const& source: sources)
+                    stepOperands[count++] = operandOf(source);
+            }
+            _writer.emit(formOf(step.form), std::span<MachineOperand const> { stepOperands.data(), count });
+        }
+        define(index, registerFor(SequenceSlot::Result));
     }
 } // namespace
 

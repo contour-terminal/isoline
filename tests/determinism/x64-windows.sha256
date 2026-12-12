@@ -1803,332 +1803,332 @@ refused 0  wasm3/core/simd/simd_bitwise/simd_bitwise.0.wasm
 refused 0  wasm3/core/simd/simd_bitwise/simd_bitwise.143.wasm
 refused 0  wasm3/core/simd/simd_boolean/simd_boolean.0.wasm
 refused 0  wasm3/core/simd/simd_boolean/simd_boolean.80.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.0.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.1.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.10.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.100.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.101.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.102.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.103.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.104.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.105.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.106.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.107.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.108.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.109.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.11.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.110.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.111.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.0.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.1.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.10.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.100.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.101.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.102.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.103.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.104.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.105.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.106.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.107.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.108.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.109.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.11.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.110.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.111.wasm
 b47446612d42357bf4bb81c7e209a1e798c20dc5bc945e9630fbae0369d00fc1  wasm3/core/simd/simd_const/simd_const.112.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.12.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.13.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.14.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.15.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.16.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.17.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.18.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.19.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.12.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.13.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.14.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.15.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.16.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.17.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.18.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.19.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.198.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.2.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.20.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.2.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.20.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.200.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.202.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.204.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.206.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.208.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.21.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.21.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.210.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.212.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.214.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.216.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.218.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.22.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.22.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.220.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.222.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.224.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.226.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.228.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.23.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.23.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.230.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.232.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.234.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.236.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.238.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.24.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.24.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.240.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.242.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.244.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.246.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.248.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.25.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.25.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.250.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.252.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.254.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.256.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.258.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.26.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.26.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.260.wasm
 1ed3661d0b6f4599878513292709168b5267178d93c93087edf290982b331d65  wasm3/core/simd/simd_const/simd_const.262.wasm
 c1f04555bbf45df9726f1829a75b788eaac42c1643dfa9bb8e42a9490b17f9e0  wasm3/core/simd/simd_const/simd_const.264.wasm
 f7c8ac85bcf6bb7dd7bfacf416627c67fb1351823d9e9d43b9fa5109803b04a0  wasm3/core/simd/simd_const/simd_const.266.wasm
 309a2985b3027e11597aced663b970076572bcf08776ea23502fa4510712d399  wasm3/core/simd/simd_const/simd_const.268.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.27.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.27.wasm
 f7c8ac85bcf6bb7dd7bfacf416627c67fb1351823d9e9d43b9fa5109803b04a0  wasm3/core/simd/simd_const/simd_const.270.wasm
 309a2985b3027e11597aced663b970076572bcf08776ea23502fa4510712d399  wasm3/core/simd/simd_const/simd_const.272.wasm
 f7c8ac85bcf6bb7dd7bfacf416627c67fb1351823d9e9d43b9fa5109803b04a0  wasm3/core/simd/simd_const/simd_const.274.wasm
 309a2985b3027e11597aced663b970076572bcf08776ea23502fa4510712d399  wasm3/core/simd/simd_const/simd_const.276.wasm
 f7c8ac85bcf6bb7dd7bfacf416627c67fb1351823d9e9d43b9fa5109803b04a0  wasm3/core/simd/simd_const/simd_const.278.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.28.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.28.wasm
 309a2985b3027e11597aced663b970076572bcf08776ea23502fa4510712d399  wasm3/core/simd/simd_const/simd_const.280.wasm
 f7c8ac85bcf6bb7dd7bfacf416627c67fb1351823d9e9d43b9fa5109803b04a0  wasm3/core/simd/simd_const/simd_const.282.wasm
 309a2985b3027e11597aced663b970076572bcf08776ea23502fa4510712d399  wasm3/core/simd/simd_const/simd_const.284.wasm
 fc1b6da9fcbf17ae88e1f346004c94eba0446593d78e57336b44bd2d38cfb702  wasm3/core/simd/simd_const/simd_const.286.wasm
 fa1a17bcddf84c635bfb268ff73702582068ac9eb37c23af2dac6457ff33dccd  wasm3/core/simd/simd_const/simd_const.288.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.29.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.29.wasm
 fc1b6da9fcbf17ae88e1f346004c94eba0446593d78e57336b44bd2d38cfb702  wasm3/core/simd/simd_const/simd_const.290.wasm
 fa1a17bcddf84c635bfb268ff73702582068ac9eb37c23af2dac6457ff33dccd  wasm3/core/simd/simd_const/simd_const.292.wasm
 fc1b6da9fcbf17ae88e1f346004c94eba0446593d78e57336b44bd2d38cfb702  wasm3/core/simd/simd_const/simd_const.294.wasm
 fa1a17bcddf84c635bfb268ff73702582068ac9eb37c23af2dac6457ff33dccd  wasm3/core/simd/simd_const/simd_const.296.wasm
 fc1b6da9fcbf17ae88e1f346004c94eba0446593d78e57336b44bd2d38cfb702  wasm3/core/simd/simd_const/simd_const.298.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.3.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.30.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.3.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.30.wasm
 fa1a17bcddf84c635bfb268ff73702582068ac9eb37c23af2dac6457ff33dccd  wasm3/core/simd/simd_const/simd_const.300.wasm
 fc1b6da9fcbf17ae88e1f346004c94eba0446593d78e57336b44bd2d38cfb702  wasm3/core/simd/simd_const/simd_const.302.wasm
 fa1a17bcddf84c635bfb268ff73702582068ac9eb37c23af2dac6457ff33dccd  wasm3/core/simd/simd_const/simd_const.304.wasm
 fc1b6da9fcbf17ae88e1f346004c94eba0446593d78e57336b44bd2d38cfb702  wasm3/core/simd/simd_const/simd_const.306.wasm
 fa1a17bcddf84c635bfb268ff73702582068ac9eb37c23af2dac6457ff33dccd  wasm3/core/simd/simd_const/simd_const.308.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.31.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.31.wasm
 02e44b8572936f285771fab15cdc73b0ab4cc851ab121ae4a12ae4f6144eeac2  wasm3/core/simd/simd_const/simd_const.310.wasm
 d69269f1cc642ff08b642439e5bcb54430046e63f44820e7a36017a10387c12f  wasm3/core/simd/simd_const/simd_const.312.wasm
 1ed3661d0b6f4599878513292709168b5267178d93c93087edf290982b331d65  wasm3/core/simd/simd_const/simd_const.314.wasm
 c1f04555bbf45df9726f1829a75b788eaac42c1643dfa9bb8e42a9490b17f9e0  wasm3/core/simd/simd_const/simd_const.316.wasm
 f7c8ac85bcf6bb7dd7bfacf416627c67fb1351823d9e9d43b9fa5109803b04a0  wasm3/core/simd/simd_const/simd_const.318.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.32.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.32.wasm
 309a2985b3027e11597aced663b970076572bcf08776ea23502fa4510712d399  wasm3/core/simd/simd_const/simd_const.320.wasm
 f7c8ac85bcf6bb7dd7bfacf416627c67fb1351823d9e9d43b9fa5109803b04a0  wasm3/core/simd/simd_const/simd_const.322.wasm
 309a2985b3027e11597aced663b970076572bcf08776ea23502fa4510712d399  wasm3/core/simd/simd_const/simd_const.324.wasm
 f7c8ac85bcf6bb7dd7bfacf416627c67fb1351823d9e9d43b9fa5109803b04a0  wasm3/core/simd/simd_const/simd_const.326.wasm
 309a2985b3027e11597aced663b970076572bcf08776ea23502fa4510712d399  wasm3/core/simd/simd_const/simd_const.328.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.33.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.33.wasm
 f7c8ac85bcf6bb7dd7bfacf416627c67fb1351823d9e9d43b9fa5109803b04a0  wasm3/core/simd/simd_const/simd_const.330.wasm
 309a2985b3027e11597aced663b970076572bcf08776ea23502fa4510712d399  wasm3/core/simd/simd_const/simd_const.332.wasm
 f7c8ac85bcf6bb7dd7bfacf416627c67fb1351823d9e9d43b9fa5109803b04a0  wasm3/core/simd/simd_const/simd_const.334.wasm
 309a2985b3027e11597aced663b970076572bcf08776ea23502fa4510712d399  wasm3/core/simd/simd_const/simd_const.336.wasm
 fc1b6da9fcbf17ae88e1f346004c94eba0446593d78e57336b44bd2d38cfb702  wasm3/core/simd/simd_const/simd_const.338.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.34.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.34.wasm
 fa1a17bcddf84c635bfb268ff73702582068ac9eb37c23af2dac6457ff33dccd  wasm3/core/simd/simd_const/simd_const.340.wasm
 fc1b6da9fcbf17ae88e1f346004c94eba0446593d78e57336b44bd2d38cfb702  wasm3/core/simd/simd_const/simd_const.342.wasm
 fa1a17bcddf84c635bfb268ff73702582068ac9eb37c23af2dac6457ff33dccd  wasm3/core/simd/simd_const/simd_const.344.wasm
 fc1b6da9fcbf17ae88e1f346004c94eba0446593d78e57336b44bd2d38cfb702  wasm3/core/simd/simd_const/simd_const.346.wasm
 fa1a17bcddf84c635bfb268ff73702582068ac9eb37c23af2dac6457ff33dccd  wasm3/core/simd/simd_const/simd_const.348.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.35.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.35.wasm
 fc1b6da9fcbf17ae88e1f346004c94eba0446593d78e57336b44bd2d38cfb702  wasm3/core/simd/simd_const/simd_const.350.wasm
 fa1a17bcddf84c635bfb268ff73702582068ac9eb37c23af2dac6457ff33dccd  wasm3/core/simd/simd_const/simd_const.352.wasm
 fc1b6da9fcbf17ae88e1f346004c94eba0446593d78e57336b44bd2d38cfb702  wasm3/core/simd/simd_const/simd_const.354.wasm
 fa1a17bcddf84c635bfb268ff73702582068ac9eb37c23af2dac6457ff33dccd  wasm3/core/simd/simd_const/simd_const.356.wasm
 fc1b6da9fcbf17ae88e1f346004c94eba0446593d78e57336b44bd2d38cfb702  wasm3/core/simd/simd_const/simd_const.358.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.36.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.36.wasm
 fa1a17bcddf84c635bfb268ff73702582068ac9eb37c23af2dac6457ff33dccd  wasm3/core/simd/simd_const/simd_const.360.wasm
 02e44b8572936f285771fab15cdc73b0ab4cc851ab121ae4a12ae4f6144eeac2  wasm3/core/simd/simd_const/simd_const.362.wasm
 d69269f1cc642ff08b642439e5bcb54430046e63f44820e7a36017a10387c12f  wasm3/core/simd/simd_const/simd_const.364.wasm
 5c0a73793a8d2cd53d101845094706bc5c7fcea1843b81261a4af752032dfd3a  wasm3/core/simd/simd_const/simd_const.366.wasm
 e8125283c8664323d982c59140cad6b0b25b254bfbc0fb0189892f1427cf2129  wasm3/core/simd/simd_const/simd_const.368.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.37.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.37.wasm
 d2b578d5902514fc649c14340b5efeba77abee3c5e5df993dbd2d7847f9e3c7f  wasm3/core/simd/simd_const/simd_const.370.wasm
 c49b99db3b68ffc3aaa934d628c4a7d931da80bf831d12c195701b35e9fd72ed  wasm3/core/simd/simd_const/simd_const.372.wasm
 d2b578d5902514fc649c14340b5efeba77abee3c5e5df993dbd2d7847f9e3c7f  wasm3/core/simd/simd_const/simd_const.374.wasm
 c49b99db3b68ffc3aaa934d628c4a7d931da80bf831d12c195701b35e9fd72ed  wasm3/core/simd/simd_const/simd_const.376.wasm
 5fe3f46590697d6beb4083e90d966690fece4ffc167b9766959557058df7ea3e  wasm3/core/simd/simd_const/simd_const.378.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.38.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.38.wasm
 dce18b8e4ed441561c1426a91b6b797bee39db4d0594c11b706e19510465b1b5  wasm3/core/simd/simd_const/simd_const.380.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.382.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.384.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.386.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.388.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.39.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.39.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.390.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.392.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.394.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.396.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.398.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.4.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.40.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.4.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.40.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.400.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.402.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.404.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.406.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.408.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.41.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.41.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.410.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.412.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.414.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.416.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.418.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.42.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.42.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.420.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.422.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.424.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.426.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.428.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.43.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.43.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.430.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.432.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.434.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.436.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.438.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.44.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.44.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.440.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.442.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.444.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.446.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.448.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.45.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.45.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.450.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.452.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.454.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.456.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.458.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.46.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.46.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.460.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.462.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.464.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.466.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.468.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.47.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.47.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.470.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.472.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.474.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.476.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.478.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.48.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.48.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.480.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.482.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.484.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.486.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.488.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.49.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.49.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.490.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.492.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.494.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.496.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.498.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.5.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.50.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.5.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.50.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.500.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.502.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.504.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.506.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.508.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.51.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.51.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.510.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.512.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.514.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.516.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.518.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.52.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.52.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.520.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.522.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.524.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.526.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.528.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.53.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.53.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.530.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.532.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.534.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.536.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.538.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.54.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.54.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.540.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.542.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.544.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.546.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.548.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.55.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.55.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.550.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.552.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.554.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.556.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.558.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.56.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.56.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.560.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.562.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.564.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.566.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.568.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.57.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.57.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.570.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.572.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.574.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.58.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.59.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.58.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.59.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.595.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.6.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.60.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.600.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.6.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.60.wasm
+0a60b3ad957fa68c7fca5170732fb944b20cc14339feff81c355eb17b35ba0c1  wasm3/core/simd/simd_const/simd_const.600.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.606.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.61.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.62.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.63.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.64.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.61.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.62.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.63.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.64.wasm
 refused 0  wasm3/core/simd/simd_const/simd_const.649.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.65.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.66.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.67.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.68.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.69.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.7.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.70.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.71.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.72.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.73.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.74.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.75.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.76.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.77.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.78.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.79.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.8.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.80.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.81.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.82.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.83.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.84.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.85.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.86.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.87.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.88.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.89.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.9.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.90.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.91.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.92.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.93.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.94.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.95.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.96.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.97.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.98.wasm
-refused 0  wasm3/core/simd/simd_const/simd_const.99.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.65.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.66.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.67.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.68.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.69.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.7.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.70.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.71.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.72.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.73.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.74.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.75.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.76.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.77.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.78.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.79.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.8.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.80.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.81.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.82.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.83.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.84.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.85.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.86.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.87.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.88.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.89.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.9.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.90.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.91.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.92.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.93.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.94.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.95.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.96.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.97.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.98.wasm
+fb6594af58015d93b61c457a6f7ed897e142233880883423f40f2b9327082879  wasm3/core/simd/simd_const/simd_const.99.wasm
 refused 0  wasm3/core/simd/simd_conversions/simd_conversions.0.wasm
 refused 0  wasm3/core/simd/simd_conversions/simd_conversions.252.wasm
 refused 0  wasm3/core/simd/simd_f32x4/simd_f32x4.0.wasm
-refused 0  wasm3/core/simd/simd_f32x4/simd_f32x4.785.wasm
-refused 0  wasm3/core/simd/simd_f32x4_arith/simd_f32x4_arith.0.wasm
+4cbecb10665b59962e2f81e4121ef624fde43a333a168b5dc718b396ebdc7e85  wasm3/core/simd/simd_f32x4/simd_f32x4.785.wasm
+ad813d5a7a1997ccf7dd8b57ecdb13be692cc53ac1582116eba8e041040dbf2d  wasm3/core/simd/simd_f32x4_arith/simd_f32x4_arith.0.wasm
 refused 0  wasm3/core/simd/simd_f32x4_arith/simd_f32x4_arith.1785.wasm
-refused 0  wasm3/core/simd/simd_f32x4_arith/simd_f32x4_arith.1805.wasm
-refused 0  wasm3/core/simd/simd_f32x4_cmp/simd_f32x4_cmp.0.wasm
+de332d0bea2a22b2b1127b89176bf18f64352cda05c01f9b50ebb0cf750e174d  wasm3/core/simd/simd_f32x4_arith/simd_f32x4_arith.1805.wasm
+25f2fdaebd9b67884b9eff0212d15ec35c27117e731e34a0bda41ba75fc3a0db  wasm3/core/simd/simd_f32x4_cmp/simd_f32x4_cmp.0.wasm
 refused 0  wasm3/core/simd/simd_f32x4_cmp/simd_f32x4_cmp.2581.wasm
-refused 0  wasm3/core/simd/simd_f32x4_pmin_pmax/simd_f32x4_pmin_pmax.0.wasm
-refused 0  wasm3/core/simd/simd_f32x4_rounding/simd_f32x4_rounding.0.wasm
+cd7e6114c08fbfde041e73aa6f1829b285be7410758d3468664d052bbb3d7d49  wasm3/core/simd/simd_f32x4_pmin_pmax/simd_f32x4_pmin_pmax.0.wasm
+e92ae6e89ddc5dbab94508ef791fecfcf2abd0f24e596aaa7f448d8bfb20d493  wasm3/core/simd/simd_f32x4_rounding/simd_f32x4_rounding.0.wasm
 refused 0  wasm3/core/simd/simd_f64x2/simd_f64x2.0.wasm
-refused 0  wasm3/core/simd/simd_f64x2/simd_f64x2.798.wasm
-refused 0  wasm3/core/simd/simd_f64x2_arith/simd_f64x2_arith.0.wasm
+809dee99a03a3d4e46f32fb69fd14d19f7bf1c0694e7f941d746cdd63bf02dc8  wasm3/core/simd/simd_f64x2/simd_f64x2.798.wasm
+91f03027eb465171cf755c6148fb5905a6f5e0b7642e951e74c5dfe463eb4155  wasm3/core/simd/simd_f64x2_arith/simd_f64x2_arith.0.wasm
 refused 0  wasm3/core/simd/simd_f64x2_arith/simd_f64x2_arith.1785.wasm
-refused 0  wasm3/core/simd/simd_f64x2_arith/simd_f64x2_arith.1808.wasm
-refused 0  wasm3/core/simd/simd_f64x2_cmp/simd_f64x2_cmp.0.wasm
+95c07f4827dd4beee6795924d5f73a358af8fbbe9a070393a7eb4115ed0e8ab7  wasm3/core/simd/simd_f64x2_arith/simd_f64x2_arith.1808.wasm
+d1ec3ac1f5e54992fa369cce70d25d3a4950ff55686e0fa21a686395e5dc1ced  wasm3/core/simd/simd_f64x2_cmp/simd_f64x2_cmp.0.wasm
 refused 0  wasm3/core/simd/simd_f64x2_cmp/simd_f64x2_cmp.2671.wasm
-refused 0  wasm3/core/simd/simd_f64x2_pmin_pmax/simd_f64x2_pmin_pmax.0.wasm
-refused 0  wasm3/core/simd/simd_f64x2_rounding/simd_f64x2_rounding.0.wasm
+429ccbdcad2d3d7566d44a21c501bdc3e92654d3b39a0164eec0064b2a7b682c  wasm3/core/simd/simd_f64x2_pmin_pmax/simd_f64x2_pmin_pmax.0.wasm
+0a297bf4404bd89c5bbe95078c21dff42c2d590cf1b19be55d4a496c02fa5e22  wasm3/core/simd/simd_f64x2_rounding/simd_f64x2_rounding.0.wasm
 refused 0  wasm3/core/simd/simd_i16x8_arith/simd_i16x8_arith.0.wasm
 refused 0  wasm3/core/simd/simd_i16x8_arith/simd_i16x8_arith.186.wasm
 refused 0  wasm3/core/simd/simd_i16x8_arith2/simd_i16x8_arith2.0.wasm
@@ -2149,8 +2149,8 @@ refused 0  wasm3/core/simd/simd_i32x4_cmp/simd_i32x4_cmp.431.wasm
 refused 0  wasm3/core/simd/simd_i32x4_dot_i16x8/simd_i32x4_dot_i16x8.0.wasm
 refused 0  wasm3/core/simd/simd_i32x4_extadd_pairwise_i16x8/simd_i32x4_extadd_pairwise_i16x8.0.wasm
 refused 0  wasm3/core/simd/simd_i32x4_extmul_i16x8/simd_i32x4_extmul_i16x8.0.wasm
-refused 0  wasm3/core/simd/simd_i32x4_trunc_sat_f32x4/simd_i32x4_trunc_sat_f32x4.0.wasm
-refused 0  wasm3/core/simd/simd_i32x4_trunc_sat_f64x2/simd_i32x4_trunc_sat_f64x2.0.wasm
+559a25a39eac7091c7ed2356a326e82625409b3d321a0147dc495c1589d07773  wasm3/core/simd/simd_i32x4_trunc_sat_f32x4/simd_i32x4_trunc_sat_f32x4.0.wasm
+5268eee50a7da19a264a5776e344e2d53e8a71add0545d24d6c001b5b6d46ae4  wasm3/core/simd/simd_i32x4_trunc_sat_f64x2/simd_i32x4_trunc_sat_f64x2.0.wasm
 refused 0  wasm3/core/simd/simd_i64x2_arith/simd_i64x2_arith.0.wasm
 refused 0  wasm3/core/simd/simd_i64x2_arith/simd_i64x2_arith.192.wasm
 refused 0  wasm3/core/simd/simd_i64x2_arith2/simd_i64x2_arith2.0.wasm
@@ -2178,8 +2178,8 @@ refused 0  wasm3/core/simd/simd_lane/simd_lane.425.wasm
 refused 0  wasm3/core/simd/simd_lane/simd_lane.426.wasm
 refused 0  wasm3/core/simd/simd_lane/simd_lane.427.wasm
 refused 0  wasm3/core/simd/simd_lane/simd_lane.428.wasm
-refused 0  wasm3/core/simd/simd_linking/simd_linking.0.wasm
-refused 0  wasm3/core/simd/simd_linking/simd_linking.2.wasm
+b74fbfd699649aa935e0ed59eda3e9226c47d105b93574fda4192bab209fdd59  wasm3/core/simd/simd_linking/simd_linking.0.wasm
+b74fbfd699649aa935e0ed59eda3e9226c47d105b93574fda4192bab209fdd59  wasm3/core/simd/simd_linking/simd_linking.2.wasm
 refused 0  wasm3/core/simd/simd_load/simd_load.0.wasm
 refused 0  wasm3/core/simd/simd_load/simd_load.11.wasm
 refused 0  wasm3/core/simd/simd_load/simd_load.13.wasm
@@ -2205,7 +2205,7 @@ refused 0  wasm3/core/simd/simd_load_splat/simd_load_splat.101.wasm
 refused 0  wasm3/core/simd/simd_load_zero/simd_load_zero.0.wasm
 refused 0  wasm3/core/simd/simd_load_zero/simd_load_zero.32.wasm
 refused 0  wasm3/core/simd/simd_memory-multi/simd_memory-multi.0.wasm
-refused 0  wasm3/core/simd/simd_select/simd_select.0.wasm
+db9406df5a8a2ee24490801df022648e622ed300788eac07106d9042335ebbda  wasm3/core/simd/simd_select/simd_select.0.wasm
 refused 0  wasm3/core/simd/simd_splat/simd_splat.0.wasm
 refused 0  wasm3/core/simd/simd_splat/simd_splat.120.wasm
 refused 0  wasm3/core/simd/simd_splat/simd_splat.126.wasm

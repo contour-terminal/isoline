@@ -36,6 +36,7 @@
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
+#include <isoline/compiler/x86_64/VectorSequences.hpp>
 
 namespace isoline::compiler::x86_64
 {
@@ -119,21 +120,26 @@ enum class EmitterKind : uint8_t
     CarryChain,        ///< carryChain(): form on the low halves, alternate (adc, sbb) on the high ones.
     WideProduct,       ///< wideProduct(): the one-operand form, the full product in rdx:rax.
     Sequence,          ///< A lowering sequence (Lowering.hpp), by its Sequence.
-    Select,            ///< test, cmovne.
-    CompareSelect,     ///< The folded comparison's cmp, cmovcc.
-    CheckMemory,       ///< checkMemory32() or checkMemory64(), by the index's type.
-    GuardAddress,      ///< guardAddress().
-    InBoundsAddress,   ///< inBoundsAddress().
-    CheckMemoryIndex,  ///< checkMemoryIndex32(): a 32-bit memory's index check under guard pages.
-    ClampAddress,      ///< clampAddress32().
-    UnguardedAddress,  ///< unguardedAddress32().
-    Load,              ///< A load by LoadFormTable.
-    Store,             ///< A store by StoreFormTable.
-    StoreImmediate,    ///< A store of a constant by its StoreFormTable row's immediate form.
-    MemoryBase,        ///< A memory's base through the instance's views.
-    MemoryBound,       ///< A memory's size through the instance's views.
-    CheckAlignment,    ///< checkAlignment().
-    AtomicStore,       ///< atomicStore(): xchg.
+    /// A vector sequence (VectorSequences.hpp), by its VectorSequence, in the row's VectorEncoding.
+    VectorSequence,
+    /// canonicalizeNanVector: the CanonicalizeNanSingles or CanonicalizeNanDoubles sequence, by the lanes
+    /// its immediate names, in the row's VectorEncoding (P5b Decision D13).
+    CanonicalizeNanVector,
+    Select,                      ///< test, cmovne.
+    CompareSelect,               ///< The folded comparison's cmp, cmovcc.
+    CheckMemory,                 ///< checkMemory32() or checkMemory64(), by the index's type.
+    GuardAddress,                ///< guardAddress().
+    InBoundsAddress,             ///< inBoundsAddress().
+    CheckMemoryIndex,            ///< checkMemoryIndex32(): a 32-bit memory's index check under guard pages.
+    ClampAddress,                ///< clampAddress32().
+    UnguardedAddress,            ///< unguardedAddress32().
+    Load,                        ///< A load by LoadFormTable.
+    Store,                       ///< A store by StoreFormTable.
+    StoreImmediate,              ///< A store of a constant by its StoreFormTable row's immediate form.
+    MemoryBase,                  ///< A memory's base through the instance's views.
+    MemoryBound,                 ///< A memory's size through the instance's views.
+    CheckAlignment,              ///< checkAlignment().
+    AtomicStore,                 ///< atomicStore(): xchg.
     AtomicReadModifyWrite,       ///< atomicReadModifyWrite(): lock xadd, xchg, or Pseudo::AtomicLoop.
     AtomicUnusedReadModifyWrite, ///< readModifyWriteInMemory(): lock add, sub, and, or or xor in memory.
     /// readModifyWriteInMemoryImmediate(): the same of an imm8.
@@ -248,8 +254,9 @@ struct Emission
     Mnemonic form = Mnemonic::Ud2;                     ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Ud2;                ///< A second form: an imm8 variant.
     ConditionCode condition = ConditionCode::Overflow; ///< A comparison's condition.
-    uint8_t parameter = 0; ///< A Sequence, an OperandOrder, a RotateDirection, a RoundingMode or a
-                           ///< FloatRoundOperation.
+    uint8_t parameter = 0; ///< A Sequence, a VectorSequence, an OperandOrder, a RotateDirection, a
+                           ///< RoundingMode or a FloatRoundOperation.
+    VectorEncoding encoding = VectorEncoding::Legacy; ///< A vector sequence's: legacy SSE, or VEX under AVX.
 
     /// Whether both emit alike.
     [[nodiscard]] constexpr bool operator==(Emission const&) const noexcept = default;
@@ -352,6 +359,26 @@ namespace emitters
     {
         return Emission { .kind = EmitterKind::Sequence, .parameter = static_cast<uint8_t>(sequence) };
     }
+
+    /// The vector sequence @p sequence, in legacy SSE.
+    constexpr Emission vectorSequence(VectorSequence sequence) noexcept
+    {
+        return Emission { .kind = EmitterKind::VectorSequence, .parameter = static_cast<uint8_t>(sequence) };
+    }
+
+    /// The vector sequence @p sequence, every step its VEX form (D10: an AVX row's).
+    constexpr Emission vexSequence(VectorSequence sequence) noexcept
+    {
+        return Emission { .kind = EmitterKind::VectorSequence,
+                          .parameter = static_cast<uint8_t>(sequence),
+                          .encoding = VectorEncoding::Vex };
+    }
+
+    /// canonicalizeNanVector in @p encoding.
+    constexpr Emission canonicalizeNanVector(VectorEncoding encoding) noexcept
+    {
+        return Emission { .kind = EmitterKind::CanonicalizeNanVector, .encoding = encoding };
+    }
 } // namespace emitters
 
 /// The Requires column's spelling: the CPU features a row needs, Baseline for none.
@@ -359,6 +386,7 @@ namespace requirements
 {
     inline constexpr auto Baseline = machine::CpuFeatures {};                               ///< Every x86-64.
     inline constexpr auto Sse41 = machine::CpuFeatures {}.with(machine::CpuFeature::Sse41); ///< SSE4.1.
+    inline constexpr auto Avx = machine::CpuFeatures {}.with(machine::CpuFeature::Avx);     ///< AVX: VEX.
     inline constexpr auto Popcnt = machine::CpuFeatures {}.with(machine::CpuFeature::Popcnt); ///< POPCNT.
     inline constexpr auto Lzcnt = machine::CpuFeatures {}.with(machine::CpuFeature::Lzcnt);   ///< LZCNT.
     inline constexpr auto Bmi1 = machine::CpuFeatures {}.with(machine::CpuFeature::Bmi1);     ///< BMI1.
@@ -396,6 +424,7 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                    .cost = (rowCost),                                                     \
                    .emitter = [] {                                                        \
                        using namespace emitters;                                          \
+                       using enum x86_64::VectorSequence;                                 \
                        using enum EmitterKind;                                            \
                        using enum ConditionCode;                                          \
                        using enum x86_64::Sequence;                                       \
@@ -403,6 +432,7 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                        using enum RotateDirection;                                        \
                        using enum RoundingMode;                                           \
                        using enum FloatRoundOperation;                                    \
+                       using enum VectorEncoding;                                         \
                        return rowEmitter;                                                 \
                    }() },
 #include <isoline/compiler/x86_64/Selection.def>

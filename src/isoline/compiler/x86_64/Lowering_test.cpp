@@ -2056,7 +2056,7 @@ TEST_CASE("Lowering.dispatchedCallsReserveTheHostCallsArea")
     {
         auto const samples = isoline::compiler::translation::testing::everyCompiledOpcode(
             isoline::compiler::translation::testing::Placement::Body,
-            isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64));
+            isoline::compiler::x86_64::testing::sampledFeatures());
         auto const sample = std::ranges::find_if(samples, [](auto const& candidate) {
             return candidate.info->opcode == isoline::binary::Opcode::CallIndirect;
         });
