@@ -42,6 +42,9 @@ class ModuleIndex
     /// @param memory What the index allocates from.
     ModuleIndex(binary::Module const& module, std::pmr::memory_resource& memory);
 
+    /// The module it indexes.
+    [[nodiscard]] binary::Module const& module() const noexcept { return *_module; }
+
     /// How many functions the module imports: the first indices of its function index space.
     [[nodiscard]] uint32_t importedFunctionCount() const noexcept
     {

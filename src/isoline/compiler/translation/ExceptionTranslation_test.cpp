@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <memory_resource>
 #include <optional>
@@ -342,6 +343,47 @@ TEST_CASE("Translator.exnrefRootsAtEverySafepoint")
         auto const roots = ir.operands(site.safepoint.roots);
         CHECK(std::ranges::all_of(roots, [&](ValueId root) { return ir.typeOf(root) == Type::Ref; }));
     }
+}
+
+TEST_CASE("Translator.safepointsReserveTheirRoots")
+{
+    // A safepoint appends a root each beyond its own operands, and its site's immediates: more roots than the
+    // room every instruction reserves for its fixed part (FixedEmission, 1'024) pass a reservation that
+    // counts only its own operands, which the debug builds' reservation ceiling (ReservationCeiling) ends on
+    // (#261: Hostile.fiftyThousandExnrefLocalsAcrossCalls). A call, a throw and a throw_ref, each outside any
+    // try_table and inside one, with 2'048 exnref locals set from the parameter across them, each a root.
+    constexpr auto Locals = 2'048;
+    auto declared = std::string {};
+    auto set = std::string {};
+    for (auto const local: std::views::iota(1, Locals + 1))
+    {
+        declared += " exnref";
+        set += std::format(" (local.set {} (local.get 0))", local);
+    }
+    auto const wat = std::format(R"((module
+  (import "m" "f" (func $f (param i32)))
+  (tag $e)
+  (func (param exnref) (local{}){}
+    (call $f (i32.const 1))
+    (block $caught (result exnref)
+      (try_table (catch_all_ref $caught)
+        (call $f (i32.const 2))
+        (throw $e))
+      (unreachable))
+    (block $again (result exnref)
+      (try_table (catch_all_ref $again)
+        (throw_ref (local.get 0)))
+      (unreachable))
+    (throw_ref)))
+)",
+                                 declared,
+                                 set);
+    auto const function = translated(wat);
+    auto const& ir = *function->function;
+    auto const sites = sitesOf(ir);
+    REQUIRE(sites.size() == 5);
+    for (auto const& site: sites)
+        CHECK(ir.operands(site.safepoint.roots).size() >= Locals);
 }
 
 TEST_CASE("Translator.siteRecordsLabelDepth")

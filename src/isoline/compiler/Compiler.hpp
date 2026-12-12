@@ -55,10 +55,14 @@ enum class CompileWeightClass : uint8_t
                     ///< overran a reservation that counted none).
     ReferenceCheck, ///< br_on_null, br_on_non_null or ref.as_non_null: the test of a reference's kind byte,
                     ///< and its branch or its trap site (P5b Task 8: they overran Plain's weight on x86-64).
+    CallArgument,   ///< An argument a call of any form passes, counted one by one (callArgumentsOf()): its
+                    ///< operand, its liveness up to the call, its outgoing register or stack slot and its
+                    ///< move there (#261: a return_call of 1'000 arguments overran a reservation that
+                    ///< counted none).
 };
 
 /// The last CompileWeightClass enumerator.
-inline constexpr auto LastCompileWeightClass = CompileWeightClass::ReferenceCheck;
+inline constexpr auto LastCompileWeightClass = CompileWeightClass::CallArgument;
 
 /// One value per machine::Architecture, at its enumerator's index: x86-64's, then arm64's; each has a weight
 /// column of its own. A target's backend allocates what its own selection, allocation and encoding allocate,
@@ -146,6 +150,10 @@ inline constexpr auto CompileWeights = std::to_array<CompileWeightRow>({
       .name = "reference check",
       .bytesPerUnit = { 3'359, 1'353 },
       .measuredBy = "br_on_null and ref.as_non_null of a global" },
+    { .weightClass = CompileWeightClass::CallArgument,
+      .name = "call argument",
+      .bytesPerUnit = { 129, 0 },
+      .measuredBy = "calls of 1'000 arguments" },
 });
 
 namespace detail
@@ -348,17 +356,36 @@ inline constexpr auto CompileFunctionOverheadBytes = PerArchitecture { 187'854, 
 /// (docs/compiler.md).
 inline constexpr uint64_t CompileLiveInEntryBytes = 21;
 
+/// How many arguments @p function's calls pass, over all of them: for each call of any form (call,
+/// call_indirect, call_ref and their return_ forms, the opcodes of the Call and CallIndirect classes), its
+/// callee type's parameters. Its units of CompileWeightClass::CallArgument.
+/// @param index The index of the module that holds @p function.
+/// @param function The function, as decoded (and validated: each call names a function or a type).
+/// @return The count.
+[[nodiscard]] uint64_t callArgumentsOf(translation::ModuleIndex const& index,
+                                       binary::Function const& function) noexcept;
+
 /// The bound @p function reserves before any of its work, compiled for @p architecture: the sum of its units'
-/// weights (CompileWeights), its type's parameters among them, and CompileFunctionOverheadBytes, that
-/// architecture's columns. Its liveness reserves more as it finds its live-in entries
-/// (CompileLiveInEntryBytes each).
-/// @param module The module whose types name the function's (checked: its type index is one of them).
+/// weights (CompileWeights), its type's parameters and its calls' arguments among them, and
+/// CompileFunctionOverheadBytes, that architecture's columns. Its liveness reserves more as it finds its
+/// live-in entries (CompileLiveInEntryBytes each).
+/// @param index The index of the module that holds @p function, whose types name the function's (checked:
+///              its type index is one of them).
+/// @param function The function, as decoded.
+/// @param architecture What it is compiled for.
+/// @return The bytes.
+[[nodiscard]] uint64_t compileReservationOf(translation::ModuleIndex const& index,
+                                            binary::Function const& function,
+                                            machine::Architecture architecture) noexcept;
+
+/// compileReservationOf() for a caller without @p module's index (a test): builds one first, from the heap.
+/// @param module The module that holds @p function.
 /// @param function The function, as decoded.
 /// @param architecture What it is compiled for.
 /// @return The bytes.
 [[nodiscard]] uint64_t compileReservationOf(binary::Module const& module,
                                             binary::Function const& function,
-                                            machine::Architecture architecture) noexcept;
+                                            machine::Architecture architecture);
 
 /// One architecture's code expansion: what derives a function's code cap from its shape (artifactCapOf()).
 struct ArtifactExpansionRow

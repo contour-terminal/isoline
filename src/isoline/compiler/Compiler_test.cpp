@@ -29,6 +29,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/LiveInCharge.hpp>
 #include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/WindowsUnwind.hpp>
@@ -66,6 +67,9 @@ namespace
 
 /// A budget no test module reaches.
 constexpr auto LargeBudget = uint64_t { 1 } << 32;
+
+/// A module that throws: compiled on every target, whatever exception handling the configuration enables.
+constexpr auto ThrowModule = std::string_view { "(module (tag $e) (func (throw $e)))" };
 
 /// A module of several functions over most of what the compiler compiles: calls, loops, memory, tables,
 /// globals, float folding and a host import.
@@ -336,22 +340,55 @@ TEST_CASE("Compiler.hostFloatEnvironmentDoesNotLeak")
         REQUIRE(departed.has_value());
         CHECK(isoline::compiler::testing::digestOf(*departed)
               == isoline::compiler::testing::digestOf(*expected));
-        // The caller's environment is its own again, after a compile that succeeded and one that failed.
+        // The caller's environment is its own again, after a compile that succeeded and one that failed (on
+        // a budget it cannot fit, refused on every host alike).
         CHECK(std::fegetround() == FE_UPWARD);
-        CHECK_FALSE(compileOf("(module (tag $e) (func (throw $e)))", config).has_value());
+        auto tiny = CountingArena { 1, *std::pmr::new_delete_resource() };
+        auto const failed = compileOf(Folding, config, tiny, CompileCancellation {});
+        REQUIRE_FALSE(failed.has_value());
+        CHECK(failed.error().code == CompileErrorCode::BudgetExceeded);
         CHECK(std::fegetround() == FE_UPWARD);
+    }
+}
+
+TEST_CASE("Compiler.compilesExceptionHandlingOnEveryTarget")
+{
+    // Exception handling is Compiled on every target since P5b-b's gate (#254), so a throw compiles for each,
+    // from any host and for any host ABI alike: under a configuration whose features include it (the
+    // default, compiledFeatures()), and under one whose features leave it out, where the module's own use of
+    // it makes its calls and throws sites (P5b Decision D6, translation::exceptionSitesOf()).
+    REQUIRE(isoline::compiler::compiledFeatures().has(isoline::Feature::ExceptionHandling));
+    for (auto const& row: isoline::compiler::machine::ArchitectureTable)
+    {
+        INFO(static_cast<int>(row.architecture));
+        auto config = configFor(row.architecture, ExecutionMode::Production, {});
+        auto const enabled = compileOf(ThrowModule, config);
+        REQUIRE(enabled.has_value());
+        CHECK_FALSE(enabled->exceptionSites.empty());
+        config.features = config.features.without(isoline::Feature::ExceptionHandling);
+        auto const byUse = compileOf(ThrowModule, config);
+        REQUIRE(byUse.has_value());
+        CHECK_FALSE(byUse->exceptionSites.empty());
     }
 }
 
 TEST_CASE("Compiler.refusesDeferredFeature")
 {
-    // Exception handling is Deferred on every target (SIMD, staged on arm64, compiles there since P5b Task
-    // 25).
-    auto const compiled =
-        compileOf("(module (tag $e) (func (throw $e)))", hostConfig(ExecutionMode::Production, {}));
+    // A feature a target does not lower yet is refused by use on it, whatever the configuration enables:
+    // SIMD, Staged and lowered on arm64 alone (P5b Tasks 25 and 26), on every target its row leaves out,
+    // compiled for from any host.
+    auto const& rows = isoline::compiler::machine::ArchitectureTable;
+    auto const unlowered = std::ranges::find_if(rows, [](auto const& row) {
+        return isoline::compiler::refusesModules(isoline::Feature::Simd, row.architecture);
+    });
+    if (unlowered == rows.end())
+        SKIP("every target lowers SIMD");
+    auto config = configFor(unlowered->architecture, ExecutionMode::Production, {});
+    config.features = isoline::compiler::plannedFeatures();
+    auto const compiled = compileOf("(module (func (param v128)))", config);
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::UnsupportedFeature);
-    CHECK(compiled.error().feature == isoline::Feature::ExceptionHandling);
+    CHECK(compiled.error().feature == isoline::Feature::Simd);
 }
 
 TEST_CASE("Compiler.refusesByUseWhatNoTargetLowersYet")
@@ -383,29 +420,33 @@ TEST_CASE("Compiler.refusesByUseWhatNoTargetLowersYet")
           .wat = "(module (tag $e) (func (throw $e)))",
           .refused = Feature::ExceptionHandling },
     });
-    auto config = hostConfig(ExecutionMode::Production, {});
-    config.features = isoline::compiler::plannedFeatures();
+    // On every target, compiled for from any host: a row staged for one target is refused on the others.
     auto tried = 0;
-    for (auto const& row: isoline::compiler::CompilerFeatureTable)
+    for (auto const& target: isoline::compiler::machine::ArchitectureTable)
     {
-        // Every planned row checkModule() refuses; a feature another plan owns (threads) no Compiler is
-        // configured with.
-        if (!isoline::compiler::refusesModules(row.feature, config.target.architecture)
-            || !config.features.has(row.feature))
-            continue;
-        INFO(isoline::featureRow(row.feature).name);
-        auto const sample = std::ranges::find(samples, row.feature, &Sample::feature);
-        REQUIRE(sample != samples.end());
-        auto const compiled = compileOf(sample->wat, config);
-        REQUIRE_FALSE(compiled.has_value());
-        CHECK(compiled.error().code == CompileErrorCode::UnsupportedFeature);
-        // The first feature it uses that this target refuses: relaxed SIMD's own where SIMD compiles (arm64,
-        // staged since P5b Task 25).
-        auto const refused = isoline::compiler::refusesModules(sample->refused, config.target.architecture)
-                                 ? sample->refused
-                                 : row.feature;
-        CHECK(compiled.error().feature == refused);
-        ++tried;
+        auto config = configFor(target.architecture, ExecutionMode::Production, {});
+        config.features = isoline::compiler::plannedFeatures();
+        for (auto const& row: isoline::compiler::CompilerFeatureTable)
+        {
+            // Every planned row checkModule() refuses; a feature another plan owns (threads) no Compiler is
+            // configured with.
+            if (!isoline::compiler::refusesModules(row.feature, target.architecture)
+                || !config.features.has(row.feature))
+                continue;
+            INFO(isoline::featureRow(row.feature).name << " on " << static_cast<int>(target.architecture));
+            auto const sample = std::ranges::find(samples, row.feature, &Sample::feature);
+            REQUIRE(sample != samples.end());
+            auto const compiled = compileOf(sample->wat, config);
+            REQUIRE_FALSE(compiled.has_value());
+            CHECK(compiled.error().code == CompileErrorCode::UnsupportedFeature);
+            // The first feature it uses that this target refuses: relaxed SIMD's own where SIMD compiles
+            // (arm64, staged since P5b Task 25).
+            auto const refused = isoline::compiler::refusesModules(sample->refused, target.architecture)
+                                     ? sample->refused
+                                     : row.feature;
+            CHECK(compiled.error().feature == refused);
+            ++tried;
+        }
     }
     CHECK(tried > 0);
 }
@@ -838,6 +879,7 @@ TEST_CASE("Compiler.reservationSumsItsUnitsWeights")
                      + weight(CompileWeightClass::CheckedArithmetic) + weight(CompileWeightClass::Call)
                      + weight(CompileWeightClass::CallIndirect) + weight(CompileWeightClass::StubCall)
                      + (3 * weight(CompileWeightClass::SwitchLabel)) + (5 * weight(CompileWeightClass::Local))
+                     + weight(CompileWeightClass::CallArgument) // call $f's one argument
                      + (plain * weight(CompileWeightClass::Plain)));
         // An empty body (its end alone) reserves the overhead and one plain unit.
         CHECK(isoline::compiler::compileReservationOf(

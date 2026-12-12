@@ -778,6 +778,8 @@ and one that deletes a registered table's row, which must fail.
 - `api/Module.cpp`: `importsByKind`, indexed by ExternKind; local to its function, each row collects one kind's import positions
 - `compiler/Compiler.cpp`: `WeightClassOfOpcode`, CompileWeightOpcodes indexed by Opcode for lookup, built from it by a lambda; read by the file's reservation alone
 - `compiler/Compiler.cpp`: `classes`, the lambda's working copy that becomes WeightClassOfOpcode
+- `compiler/Compiler.cpp`: `CalleeTypeOfOpcode`, each opcode's CalleeType indexed by Opcode for lookup, derived from OpcodeTable and WeightClassOfOpcode by a lambda; read by the file's callArgumentsOf() alone
+- `compiler/Compiler.cpp`: `callees`, the lambda's working copy that becomes CalleeTypeOfOpcode
 - `compiler/optimization/FoldingTable.hpp`: `index`, the working copy of a consteval spread that becomes FoldingRowIndex
 - `compiler/x86_64/Encoder.cpp`: `ImmediateFieldBytes`, indexed by Immediate, no row struct; the field widths only the file's encoder writes
 - `compiler/x86_64/Encoder.cpp`: `Names`, indexed by EncodeError, no row struct; local to describe(), the messages it returns
