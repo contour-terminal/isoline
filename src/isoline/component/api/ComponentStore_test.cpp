@@ -104,6 +104,7 @@ using isoline::component::runtime::testing::embedderFailure;
 using isoline::component::runtime::testing::functionType;
 using isoline::component::runtime::testing::option;
 using isoline::component::runtime::testing::RecordingDestructor;
+using isoline::component::runtime::testing::stagedOptions;
 using isoline::component::types::DefinedType;
 using isoline::component::types::ValueKind;
 using isoline::runtime::testing::ReportedContractChecks;
@@ -2173,7 +2174,8 @@ class CallbackDestructor final: public IHostResourceDestructor
 
 /// A store, at most one host-held own, with an instance whose guest table keeps owns of the host resource
 /// `r`: `make` makes one and `take` is given one, which the host forgets. Its exports: `trap` makes one, then
-/// traps; `hoard` makes two and gives each to `take`, whose second the host may not hold.
+/// traps; `hoard` makes two and gives each to `take`, whose second the host may not hold; `pair` makes three
+/// and returns two.
 struct KeeperRig
 {
     KeeperRig()
@@ -2212,7 +2214,13 @@ struct KeeperRig
       (core module $m
         (import "" "make" (func $make (result i32)))
         (import "" "take" (func $take (param i32)))
+        (memory (export "mem") 1)
         (func (export "trap") (drop (call $make)) unreachable)
+        (func (export "pair") (result i32)
+          (drop (call $make))
+          (i32.store (i32.const 16) (call $make))
+          (i32.store (i32.const 20) (call $make))
+          (i32.const 16))
         (func (export "hoard") (local $first i32) (local $second i32)
           (local.set $first (call $make))
           (local.set $second (call $make))
@@ -2222,7 +2230,9 @@ struct KeeperRig
         (export "make" (func $make-core))
         (export "take" (func $take-core))))))
       (func (export "trap") (canon lift (core func $i "trap")))
-      (func (export "hoard") (canon lift (core func $i "hoard")))))"));
+      (func (export "hoard") (canon lift (core func $i "hoard")))
+      (func (export "pair") (result (tuple (own $r) (own $r)))
+        (canon lift (core func $i "pair") (memory (core memory $i "mem"))))))"));
     std::shared_ptr<CallbackDestructor> destructor = std::make_shared<CallbackDestructor>();
     Linker linker { ComponentConfig {} };
     uint32_t made = 0; ///< The representation made last.
@@ -2245,6 +2255,163 @@ TEST_CASE("ComponentStore.destroyedWhileReleasingIsAContractViolation", "[.contr
     std::ignore = callWith(*rig.instance, "trap");
     std::puts("contract-test: the check let the call through");
     FAIL("the store was destroyed mid-release without a contract violation");
+}
+
+namespace
+{
+
+/// A store, at most one host-held own, of an instance that leaves a thread blocked inside the host function
+/// `host`: called on a fiber, `host` calls the instance's async-typed export `never`, which waits forever,
+/// and runs @ref onUnwound once that call failed. Its exports: `leave` makes an own of the host resource `r`,
+/// which the guest keeps, lets a thread block in `host` and returns; `trap` traps; `overflow` does as `leave`
+/// does, then hands the host two owns, whose second it may not hold.
+struct BlockedInHostRig
+{
+    BlockedInHostRig()
+    {
+        require(linker.defineResource("r", type));
+        auto const own = linker.ownType(type);
+        REQUIRE(own.has_value());
+        require(linker.defineFunction(
+            "make",
+            functionSpec({}, *own),
+            hostFunction(
+                [this](HostComponentContext& context, Values const&, ValueBuilder& results) -> HostResult {
+                    auto fresh = context.newOwn(type, ++made);
+                    if (!fresh)
+                        return std::unexpected { embedderFailure() };
+                    results.resource(*fresh);
+                    return {};
+                })));
+        require(linker.defineFunction(
+            "take",
+            FunctionTypeSpec { .params = { { "x", *own } }, .result = std::nullopt },
+            hostFunction(
+                [](HostComponentContext&, Values const&, ValueBuilder&) -> HostResult { return {}; })));
+        require(linker.defineFunction(
+            "host",
+            functionSpec({}, std::nullopt),
+            hostFunction([this](HostComponentContext& context, Values const&, ValueBuilder&) -> HostResult {
+                nested.emplace(failureOf(callWith(*instance, "never")));
+                events.emplace_back("host unwound");
+                if (onUnwound)
+                    onUnwound(context);
+                return std::unexpected { embedderFailure() };
+            })));
+        destructor->onDestroy = [this] {
+            events.push_back(std::format("destroyed {}", destructor->destroyed.back()));
+        };
+        store = std::make_unique<ComponentStore>(
+            harness.store(isoline::component::ComponentLimits { .maxHostOwns = 1 }));
+        instance.emplace(instanceOf(store->instantiate(component, linker)));
+    }
+
+    BlockedInHostRig(BlockedInHostRig const&) = delete;
+    BlockedInHostRig(BlockedInHostRig&&) = delete;
+    BlockedInHostRig& operator=(BlockedInHostRig const&) = delete;
+    BlockedInHostRig& operator=(BlockedInHostRig&&) = delete;
+    /// The store goes while what its unwound frames and host destructors reach lives.
+    ~BlockedInHostRig() { store.reset(); }
+
+    /// Calls `leave` (REQUIREd to return), which leaves a thread blocked in `host`.
+    void leaveBlocked()
+    {
+        REQUIRE(callWith(*instance, "leave").has_value());
+        REQUIRE(store->runtime().scheduler().liveThreads() == 2); // host's and never's
+        REQUIRE_FALSE(nested.has_value());
+        CHECK_FALSE(store->isBusy());
+    }
+
+    ApiHarness harness {};
+    Component component = harness.load(
+        componentText(R"((component
+      (import "r" (type $r (sub resource)))
+      (import "make" (func $make (result (own $r))))
+      (import "take" (func $take (param "x" (own $r))))
+      (import "host" (func $host))
+      (component $G
+        (import "host" (func $host))
+        (core module $libc (memory (export "mem") 1))
+        (core instance $libc (instantiate $libc))
+        (alias core export $libc "mem" (core memory $mem))
+        (core func $host (canon lower (func $host)))
+        (core func $set-new (canon waitable-set.new))
+        (core func $wait (canon waitable-set.wait (memory $mem)))
+        (core module $m
+          (import "" "host" (func $host))
+          (import "" "set-new" (func $set-new (result i32)))
+          (import "" "wait" (func $wait (param i32 i32) (result i32)))
+          (func (export "call-host") (call $host))
+          (func (export "never") (drop (call $wait (call $set-new) (i32.const 0)))))
+        (core instance $i (instantiate $m (with "" (instance
+          (export "host" (func $host))
+          (export "set-new" (func $set-new))
+          (export "wait" (func $wait))))))
+        (func (export "call-host") async (canon lift (core func $i "call-host") async))
+        (func (export "never") async (canon lift (core func $i "never") async)))
+      (instance $g (instantiate $G (with "host" (func $host))))
+      (core func $make (canon lower (func $make)))
+      (core func $take (canon lower (func $take)))
+      (core func $call-host (canon lower (func $g "call-host") async))
+      (core module $m
+        (import "" "make" (func $make (result i32)))
+        (import "" "take" (func $take (param i32)))
+        (import "" "call-host" (func $call-host (result i32)))
+        (func $leave (export "leave") (drop (call $make)) (drop (call $call-host)))
+        (func (export "trap") unreachable)
+        (func (export "overflow") (local $first i32) (local $second i32)
+          (call $leave)
+          (local.set $first (call $make))
+          (local.set $second (call $make))
+          (call $take (local.get $first))
+          (call $take (local.get $second))))
+      (core instance $i (instantiate $m (with "" (instance
+        (export "make" (func $make))
+        (export "take" (func $take))
+        (export "call-host" (func $call-host))))))
+      (func (export "leave") (canon lift (core func $i "leave")))
+      (func (export "trap") (canon lift (core func $i "trap")))
+      (func (export "overflow") (canon lift (core func $i "overflow")))
+      (export "never" (func $g "never"))))"),
+        ComponentConfig { .features = stagedOptions(isoline::api::ExecutionEngine::Reference).features });
+    std::shared_ptr<CallbackDestructor> destructor = std::make_shared<CallbackDestructor>();
+    HostResourceType type { "r", destructor };
+    Linker linker { ComponentConfig {} };
+    uint32_t made = 0;                                       ///< The representation made last.
+    std::optional<ComponentCallError> nested {};             ///< Why host's call of `never` failed.
+    std::function<void(HostComponentContext&)> onUnwound {}; ///< What host runs after that.
+    std::vector<std::string> events {};                      ///< The unwound frame and each destruction.
+    std::unique_ptr<ComponentStore> store {};                ///< The store.
+    std::optional<ComponentInstance> instance {};            ///< Its instance.
+};
+
+} // namespace
+
+TEST_CASE("ComponentStore.unwoundCallLeavesTheFailuresReason")
+{
+    // The outer call fails as the host may not hold an own. Its lockdown unwinds the call a host function
+    // has in progress on a fiber, which fails Unwound: the reason is the outer call's.
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = BlockedInHostRig {};
+    auto const error = failureOf(callWith(*rig.instance, "overflow"));
+    CHECK(error.failure == ComponentCallFailure::ResourceExhausted);
+    REQUIRE(rig.nested.has_value());
+    REQUIRE(rig.nested->failure == ComponentCallFailure::Trap);
+    CHECK(std::get<Trap>(rig.nested->detail).code == TrapCode::Unwound);
+}
+
+TEST_CASE("ComponentStore.returnedOwnsPastTheCapLockDown")
+{
+    // A call that succeeds returns two owns where the host may hold one: it fails, and the store gives back
+    // what it held at once, the own the guest kept and the two nobody may hold.
+    auto rig = KeeperRig {};
+    auto const error = failureOf(callWith(*rig.instance, "pair"));
+    CHECK(error.failure == ComponentCallFailure::ResourceExhausted);
+    CHECK(rig.store->isLockedDown());
+    CHECK(rig.store->runtime().resources().budget().used() == 0);
+    CHECK(std::ranges::is_permutation(rig.destructor->destroyed, std::vector<uint32_t> { 1, 2, 3 }));
+    rig.store.reset();
+    CHECK(rig.destructor->destroyed.size() == 3);
 }
 
 TEST_CASE("ComponentStore.releaseKeepsTheFailuresReason")

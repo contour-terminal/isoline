@@ -292,7 +292,7 @@ bool Thread::ready() const noexcept
 
 bool Thread::isUnwinding() const noexcept
 {
-    return _scheduler->_unwinding == Scheduler::Unwinding::Yes;
+    return _scheduler->isUnwinding();
 }
 
 ISOLINE_FIBER_SWITCH_SITE std::expected<WaitOutcome, Trap> Thread::block(std::optional<ReadyPredicate> ready,
