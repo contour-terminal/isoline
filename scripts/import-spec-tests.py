@@ -1255,7 +1255,18 @@ DEFAULT_COMPONENT_FEATURES = ("cm-async", "cm-map", "cm-implements")
 # file is skipped by no `async (P12)` rule of FILE_SKIPS, runs with the staged gates its features enable, and
 # the cut gives it those gates. Adding a file is adding a row.
 STAGED_FILES = (
+    ("component-model", "async/async-calls-sync"),
     ("component-model", "async/cross-abi-calls"),
+    ("component-model", "async/deadlock"),
+    ("component-model", "async/dont-block-start"),
+    ("component-model", "async/drop-subtask"),
+    ("component-model", "async/drop-waitable-set"),
+    ("component-model", "async/during-sync-call-exclusive-resume"),
+    ("component-model", "async/during-sync-call-may-block-if-other-ready-threads"),
+    ("component-model", "async/during-sync-call-no-sibling-resume"),
+    ("component-model", "async/during-sync-scheduling-candidates"),
+    ("component-model", "async/reentrance"),
+    ("component-model", "async/self-switch-traps"),
     ("component-model", "async/validate-no-async-abi-for-sync-type"),
     ("component-model", "async/validate-task-return"),
     ("component-model", "values/variants"),
@@ -1263,6 +1274,9 @@ STAGED_FILES = (
     ("component-wasm-tools", "async/lift"),
     ("component-wasm-tools", "async/lower"),
     ("component-wasm-tools", "async/names"),
+    ("component-wasm-tools", "async/stackful"),
+    ("component-wasm-tools", "async/threading"),
+    ("component-wasm-tools", "async/threading-and-memory64"),
     ("component-wasm-tools", "naming"),
 )
 

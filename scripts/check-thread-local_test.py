@@ -69,9 +69,13 @@ ISOLINE_FIBER_SWITCH_SITE static void CALLBACK fiberProc(void* parameter) noexce
 """
 
 
-# The scheduler's, the calls' and the store's switch sites, one each.
+# The scheduler's, the calls', the built-ins' and the store's switch sites.
 SCHEDULER_SITES = {
+    "component/runtime/AsyncBuiltins.cpp": "ISOLINE_FIBER_SWITCH_SITE uint32_t threadSwitch(Thread& thread)\n{\n"
+                                           "    std::ignore = thread.suspend(Cancellable::No);\n}\n",
     "component/runtime/Calls.cpp": "ISOLINE_FIBER_SWITCH_SITE CancelHandle liftCall(Thread& thread)\n{\n"
+                                   "    std::ignore = scheduler.resume(thread);\n}\n"
+                                   "ISOLINE_FIBER_SWITCH_SITE void requestCancellation(Thread& thread)\n{\n"
                                    "    std::ignore = scheduler.resume(thread);\n}\n",
     "api/Store.cpp": "ISOLINE_FIBER_SWITCH_SITE FiberState Store::resumeFiber(Fiber& fiber)\n{\n"
                      "    return fiber.resume(ResumeSignal::Continue);\n}\n",

@@ -176,21 +176,28 @@ class Scheduler
     /// Precondition (checked): no thread lives (unwindAll() released them).
     ~Scheduler();
 
-    /// The thread that runs now.
+    /// The thread whose fiber runs now.
     /// @return It; null on the host's stack.
     [[nodiscard]] Thread* currentThread() const noexcept { return _current; }
 
-    /// The task whose code runs now (definitions.py's current_task()): the innermost call in progress on the
-    /// current stack. A call on its caller's stack (a synchronous one that runs inline) is innermost while it
-    /// runs, so it is never mistaken for the task of the thread whose stack it borrows.
-    /// @return It; the current thread's own task when no such call runs on its stack; null on the host's
-    ///         stack outside one.
+    /// The thread whose code runs now (definitions.py's current_thread()): the innermost on the current
+    /// stack. A call on its caller's stack (an inline call, a guest destructor, a `realloc`) runs under a
+    /// seatless thread of its own (TaskInProgress), innermost while it runs, so it is never mistaken for the
+    /// thread whose stack it borrows.
+    /// @return It; the current thread when no such call runs on its stack; null on the host's stack outside
+    ///         one.
+    [[nodiscard]] Thread* innermostThread() const noexcept;
+
+    /// The task whose code runs now (definitions.py's current_task()): innermostThread()'s.
+    /// @return It; null on the host's stack outside a call.
     [[nodiscard]] Task* currentTask() const noexcept;
 
-    /// Makes @p task the innermost of the current stack (currentTask()), for a call on its caller's stack.
-    /// @param task The call's task; null to restore "none" on the host's stack, or the thread's own task.
-    /// @return The innermost task the stack had before, to restore when the call ends: null for none.
-    [[nodiscard]] Task* exchangeCurrentTask(Task* task) noexcept;
+    /// Makes @p seatless the innermost thread of the current stack (innermostThread()), for a call on its
+    /// caller's stack.
+    /// @param seatless The call's seatless thread; null to restore "none".
+    /// @return The seatless thread the stack had innermost before, to restore when the call ends: null for
+    ///         none.
+    [[nodiscard]] Thread* exchangeInnermost(Thread* seatless) noexcept;
 
     /// Makes a thread of @p task that runs @p entry on a fiber of its own, not started (Suspended).
     /// @param task Its task; outlives it.
@@ -314,42 +321,54 @@ class Scheduler
     fiber::IFiberStackAllocator* _stacks;
     std::list<Thread> _threads {}; ///< The live threads, in the order they were made: O(1) to add and remove.
     Thread* _current = nullptr;    ///< The running thread; null on the host's stack.
-    Task* _hostTask = nullptr;     ///< The innermost call's task on the host's stack, if one runs there.
+    Thread* _hostThread = nullptr; ///< The innermost call's seatless thread on the host's stack, if any.
     Thread* _waitFirst = nullptr;  ///< The thread that began to wait first.
     Thread* _waitLast = nullptr;   ///< The thread that began to wait last.
     Unwinding _unwinding = Unwinding::No;
     uint64_t _random; ///< The seeded generator's state.
 };
 
-/// A synchronous call's Task in progress while it lives: started on construction, ended (returned or
-/// trapped) on destruction. While it lives, the task is the innermost of the stack the call runs on
-/// (Scheduler::currentTask()): the call borrows its caller's stack, never its caller's task. It has no
-/// function, so a `task.return` under it traps (TaskSynchronous): a sync-lifted export's, and a guest
-/// destructor's, which definitions.py's canon_resource_drop lifts synchronously.
+/// A call on its caller's stack in progress while it lives (an inline call, a guest destructor, a `realloc`):
+/// its Task, begun on construction and ended (returned or trapped) on destruction, and its seatless thread
+/// (Seatless), registered in its instance's thread table with its context slots [0,0] (definitions.py's
+/// implicit thread of the call, Wasmtime 51's GuestThread). While it lives, the thread is the innermost of
+/// the stack the call runs on (Scheduler::innermostThread()), and its task the current one: the call borrows
+/// its caller's stack, never its caller's thread or task. Its task has no function, so a `task.return` under
+/// it traps (TaskSynchronous): a sync-lifted export's, and a guest destructor's, which definitions.py's
+/// canon_resource_drop lifts synchronously. A thread its task made (a destructor's `thread.new-indirect`)
+/// outlives it, and the task ends with the last of them (TaskTable::endWhenThreadless()).
 class TaskInProgress
 {
+    /// The key of the constructor, which only begin() makes: it made room for the thread.
+    struct Admitted
+    {
+        explicit Admitted() = default;
+    };
+
   public:
-    /// Begins an exclusive task of @p instance in @p tasks and makes it @p scheduler's innermost.
+    /// Begins an exclusive task of @p instance in @p tasks, with its seatless thread, and makes that thread
+    /// @p scheduler's innermost.
     /// @param tasks The table the task lives in; outlives it.
     /// @param scheduler The scheduler whose current stack the call runs on; outlives it.
+    /// @param instance The callee's component instance, whose thread table the thread joins; outlives it.
+    /// @return It; or Threads when that table holds its limit.
+    /// @throws std::bad_alloc When the task or the thread cannot be stored; nothing is left behind.
+    [[nodiscard]] static std::expected<TaskInProgress, canonical::Trap> begin(
+        TaskTable& tasks, Scheduler& scheduler, ComponentInstanceState& instance);
+
+    /// Makes room for the thread of a call of @p instance, for a caller that keeps the TaskInProgress in
+    /// place (std::optional::emplace()) rather than take begin()'s.
     /// @param instance The callee's component instance.
-    /// @throws std::bad_alloc When the task cannot be stored.
-    TaskInProgress(TaskTable& tasks, Scheduler& scheduler, uint32_t instance):
-        _tasks { &tasks },
-        _scheduler { &scheduler },
-        _task { &tasks.begin(instance, TaskExclusivity::Exclusive) },
-        _enclosing { scheduler.exchangeCurrentTask(_task) }
-    {
-    }
+    /// @return The constructor's key; or Threads when the instance's thread table holds its limit.
+    [[nodiscard]] static std::expected<Admitted, canonical::Trap> admit(ComponentInstanceState& instance);
+
+    /// What begin() makes, once the instance's thread table has room for the thread.
+    TaskInProgress(Admitted, TaskTable& tasks, Scheduler& scheduler, ComponentInstanceState& instance);
     TaskInProgress(TaskInProgress const&) = delete;
     TaskInProgress& operator=(TaskInProgress const&) = delete;
     TaskInProgress(TaskInProgress&&) = delete;
     TaskInProgress& operator=(TaskInProgress&&) = delete;
-    ~TaskInProgress()
-    {
-        std::ignore = _scheduler->exchangeCurrentTask(_enclosing);
-        _tasks->end(_task->id());
-    }
+    ~TaskInProgress();
 
     /// @return The task's id.
     [[nodiscard]] TaskId id() const noexcept { return _task->id(); }
@@ -357,8 +376,10 @@ class TaskInProgress
   private:
     TaskTable* _tasks;
     Scheduler* _scheduler;
+    ComponentInstanceState* _instance;
     Task* _task;
-    Task* _enclosing; ///< The stack's innermost task before, restored when the call ends.
+    std::optional<Thread> _thread; ///< Its seatless thread; released before the task ends.
+    Thread* _enclosing; ///< The stack's innermost seatless thread before, restored when the call ends.
 };
 
 } // namespace isoline::component::runtime

@@ -65,6 +65,8 @@ using isoline::component::runtime::OuterSlot;
 using isoline::component::runtime::PlanStep;
 using isoline::component::runtime::SynthesizeCoreInstance;
 using isoline::component::runtime::SynthesizeInstance;
+using isoline::component::runtime::ThreadUse;
+using isoline::component::runtime::threadUseOf;
 using isoline::component::validate::validateComponent;
 using isoline::component::validate::ValidatedComponent;
 using isoline::component::validate::testing::CoreModuleValidator;
@@ -455,4 +457,26 @@ TEST_CASE("ComponentPlan.canBlockFromTable")
     CHECK(builtin(CanonBuiltin::ThreadYield) == CanBlock::Yes);
     CHECK(builtin(CanonBuiltin::ThreadNewIndirect, { 0, 0 }) == CanBlock::Yes); // item 23
     CHECK(builtin(CanonBuiltin::TaskReturn) == CanBlock::No);
+    // Those that read the current thread do not block: a call on its caller's stack has a seatless thread.
+    CHECK(builtin(CanonBuiltin::ContextGet, { 0 }) == CanBlock::No);
+    CHECK(builtin(CanonBuiltin::ContextSet, { 0 }) == CanBlock::No);
+    CHECK(builtin(CanonBuiltin::ThreadIndex) == CanBlock::No);
+}
+
+TEST_CASE("ComponentPlan.threadUseFromTable")
+{
+    // threadUseOf(): a plan reads its thread when one of its built-ins is a ThreadReadingBuiltins row.
+    auto const use = [](CanonBuiltin which) {
+        auto plan = ComponentPlan {};
+        plan.steps.emplace_back(
+            DefineBuiltin { .slot = 0, .builtin = which, .immediates = { 0 }, .options = {} });
+        return threadUseOf(plan);
+    };
+    CHECK(use(CanonBuiltin::ContextGet) == ThreadUse::Reads);
+    CHECK(use(CanonBuiltin::ContextSet) == ThreadUse::Reads);
+    CHECK(use(CanonBuiltin::ThreadIndex) == ThreadUse::Reads);
+    CHECK(use(CanonBuiltin::ThreadYield) == ThreadUse::None);
+    CHECK(use(CanonBuiltin::TaskReturn) == ThreadUse::None);
+    CHECK(threadUseOf(ComponentPlan {}) == ThreadUse::None);
+    CHECK(buildPlans(*validatedOf(doublingComponent(2))).plans[0].threadUse == ThreadUse::None);
 }

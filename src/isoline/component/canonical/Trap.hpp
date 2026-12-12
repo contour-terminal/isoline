@@ -89,7 +89,14 @@ enum class TrapCode : uint8_t
     ForwardAfterWritableDropped, ///< A stream forwarded after it was told its writable end dropped.
     ForwardAfterReadableDropped, ///< A stream forwarded after it was told its readable end dropped.
     CancelWithoutCopy,           ///< A copy cancelled on an end that has none in progress.
-    Core,                        ///< A core trap (Trap::core), its message the core's.
+    ResumeNotSuspended,    ///< A thread switch or resume named a thread that is not suspended, or itself.
+    DropUnresolvedSubtask, ///< `subtask.drop` of a subtask whose resolution was not delivered.
+    BackpressureOverflow,  ///< `backpressure.inc` would count to MaxBackpressure.
+    BackpressureUnderflow, ///< `backpressure.dec` of a counter at zero.
+    SubtaskDelivered,      ///< `subtask.cancel` of a subtask whose resolution was delivered.
+    CancelRequested,       ///< `subtask.cancel` of a subtask whose cancellation was requested already.
+    UnknownThread,         ///< A thread built-in named an index its instance's thread table does not hold.
+    Core,                  ///< A core trap (Trap::core), its message the core's.
 };
 
 /// The last TrapCode enumerator; it must name whichever enumerator is listed last above.
@@ -196,6 +203,13 @@ inline constexpr auto TrapCodeTable = std::to_array<TrapCodeRow>({
     { .code = TrapCode::ForwardAfterReadableDropped,
       .format = "cannot forward stream after being notified that the readable end dropped" },
     { .code = TrapCode::CancelWithoutCopy, .format = "stream or future {} cancelled when no {} is pending" },
+    { .code = TrapCode::ResumeNotSuspended, .format = "cannot resume thread which is not suspended" },
+    { .code = TrapCode::DropUnresolvedSubtask, .format = "cannot drop a subtask which has not yet resolved" },
+    { .code = TrapCode::BackpressureOverflow, .format = "backpressure counter overflow" },
+    { .code = TrapCode::BackpressureUnderflow, .format = "backpressure counter underflow" },
+    { .code = TrapCode::SubtaskDelivered, .format = "subtask has already delivered its resolution" },
+    { .code = TrapCode::CancelRequested, .format = "subtask cancellation was already requested" },
+    { .code = TrapCode::UnknownThread, .format = "unknown thread index {}" },
     { .code = TrapCode::Core, .format = "{}" },
 });
 

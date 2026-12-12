@@ -422,6 +422,7 @@ ISOLINE_SOURCE_LOCAL_TABLE("component/validate/Names.cpp", SemanticVersionPartWo
 ISOLINE_SOURCE_LOCAL_TABLE("component/validate/Subtyping.cpp", ValueKindRuleTable, "indexed by ValueKind; its rows hold the subtyping rules only the file's checker reads")
 ISOLINE_SOURCE_LOCAL_TABLE("component/validate/Validator.cpp", CoreAliasWords, "indexed by ExternKind, no row struct; the words only the file's core export alias refusals read")
 ISOLINE_SOURCE_LOCAL_TABLE("component/validate/Validator.cpp", SyncNames, "rows keyed by NameKind, the extern names whose function may not be async; only the file's asyncNameRule() reads it")
+ISOLINE_SOURCE_LOCAL_TABLE("component/validate/Validator.cpp", PlainBuiltinTable, "keyed by CanonBuiltin, the built-ins of a fixed core type of i32s; only the file's plainBuiltin() reads it")
 ISOLINE_SOURCE_LOCAL_TABLE("component/validate/Validator.cpp", Words, "indexed by ValueKind, a prefix up to V128, no row struct; local to coreTypeListText(), the spellings only it reads")
 ISOLINE_SOURCE_LOCAL_TABLE("runtime/Forwarders.cpp", ElementConstants, "keyed by Opcode, a subset: the two constants a forwarder names its element by, read only by the file's forwarder match")
 ISOLINE_SOURCE_LOCAL_TABLE("binary/Encoder.cpp", SectionWriters, "keyed by SectionAnchor; its rows name ModuleEncoder's member functions")

@@ -42,11 +42,13 @@ using isoline::component::runtime::CallError;
 using isoline::component::runtime::Cancellable;
 using isoline::component::runtime::Park;
 using isoline::component::runtime::SchedulingOrder;
+using isoline::component::runtime::Seatless;
 using isoline::component::runtime::Subtask;
 using isoline::component::runtime::SubtaskResolved;
 using isoline::component::runtime::Task;
 using isoline::component::runtime::TaskExclusivity;
 using isoline::component::runtime::Thread;
+using isoline::component::runtime::ThreadBody;
 using isoline::component::runtime::ThreadEntry;
 using isoline::component::runtime::ThreadIndexTable;
 using isoline::component::runtime::ThreadState;
@@ -490,8 +492,8 @@ TEST_CASE("Contract.Threads.blockingOffItsFiber", "[.contract]")
 TEST_CASE("Scheduler.cancellableBlocksDeliverTheCancellation")
 {
     // definitions.py's suspend(cancellable): a block that may not be cancelled leaves a cancellation
-    // pending; one that may returns Cancelled, delivering it, at once when it was pending already, or on the
-    // resume when it came while the thread was blocked.
+    // pending; one that may returns Cancelled on its resume, delivering it, whether it was pending before the
+    // block or came while the thread was blocked. A block always suspends (D9), a pending cancellation too.
     isoline::fiber::testing::requireFiberBackends();
     auto harness = SchedulerHarness {};
     auto outcomes = std::vector<WaitOutcome> {};
@@ -504,7 +506,7 @@ TEST_CASE("Scheduler.cancellableBlocksDeliverTheCancellation")
     auto& first = harness.thread([&](Thread& self) -> std::expected<void, CallError> {
         if (auto kept = record(self.suspend(Cancellable::No)); !kept)
             return kept;
-        // Pending already: delivered without suspending.
+        // Pending already: it still suspends, and its resume delivers it.
         return record(self.yield(Cancellable::Yes));
     });
     auto& firstTask = first.task();
@@ -512,6 +514,10 @@ TEST_CASE("Scheduler.cancellableBlocksDeliverTheCancellation")
     REQUIRE(harness.scheduler().resume(first).has_value());
     CHECK(first.cancellable() == Cancellable::No);
     firstTask.markPendingCancel();
+    REQUIRE(harness.scheduler().resume(first).has_value());
+    CHECK(outcomes == std::vector { WaitOutcome::Resumed });
+    CHECK(first.state() == ThreadState::Waiting);
+    CHECK(firstTask.state() == Task::State::PendingCancel);
     REQUIRE(harness.scheduler().resume(first).has_value());
     CHECK(outcomes == std::vector { WaitOutcome::Resumed, WaitOutcome::Cancelled });
     CHECK(firstTask.state() == Task::State::CancelDelivered);
@@ -697,30 +703,51 @@ TEST_CASE("Scheduler.unwindReleasesParkedWorkerThread")
 
 TEST_CASE("Scheduler.currentTaskIsTheInnermostCall")
 {
-    // definitions.py's current_task(): a thread's own task, or the call on its stack that runs inline;
-    // on the host's stack, only such a call's.
+    // definitions.py's current_thread() and current_task(): a thread's own, or the seatless thread of the
+    // call on its stack that runs inline, and that thread's task; on the host's stack, only such a call's.
     isoline::fiber::testing::requireFiberBackends();
     auto harness = SchedulerHarness {};
     auto& scheduler = harness.scheduler();
     auto& own = harness.tasks().begin(0, TaskExclusivity::Shared);
     auto& borrowed = harness.tasks().begin(0, TaskExclusivity::Exclusive);
+    auto seatless = std::optional<Thread> {};
+    seatless.emplace(scheduler, borrowed, ThreadBody { std::in_place_type<Seatless> });
+    CHECK(seatless->state() == ThreadState::Running);
     CHECK(scheduler.currentTask() == nullptr);
-    CHECK(scheduler.exchangeCurrentTask(&borrowed) == nullptr);
+    CHECK(scheduler.innermostThread() == nullptr);
+    CHECK(scheduler.exchangeInnermost(&*seatless) == nullptr);
+    CHECK(scheduler.innermostThread() == &*seatless);
     CHECK(scheduler.currentTask() == &borrowed);
-    CHECK(scheduler.exchangeCurrentTask(nullptr) == &borrowed);
+    CHECK(scheduler.currentThread() == nullptr);
+    CHECK(scheduler.exchangeInnermost(nullptr) == &*seatless);
     auto seen = std::vector<Task*> {};
-    auto made = scheduler.createThread(own, [&](Thread&) -> std::expected<void, CallError> {
+    auto innermost = std::vector<Thread*> {};
+    auto made = scheduler.createThread(own, [&](Thread& self) -> std::expected<void, CallError> {
         seen.push_back(scheduler.currentTask());
-        auto* const enclosing = scheduler.exchangeCurrentTask(&borrowed);
+        innermost.push_back(scheduler.innermostThread());
+        auto* const enclosing = scheduler.exchangeInnermost(&*seatless);
         seen.push_back(scheduler.currentTask());
-        std::ignore = scheduler.exchangeCurrentTask(enclosing);
+        innermost.push_back(scheduler.innermostThread());
+        // The seatless thread may not block, and the thread whose stack it borrows does not block for it; its
+        // yield returns at once.
+        auto const blocked = seatless->suspend(Cancellable::No);
+        CHECK((!blocked && blocked.error().code == TrapCode::BlockSync));
+        CHECK(seatless->yield(Cancellable::No) == WaitOutcome::Resumed);
+        CHECK(self.state() == ThreadState::Running);
+        std::ignore = scheduler.exchangeInnermost(enclosing);
         seen.push_back(scheduler.currentTask());
+        innermost.push_back(scheduler.innermostThread());
         return {};
     });
     REQUIRE(made.has_value());
-    REQUIRE(scheduler.resume(made->get()).has_value());
+    auto* const thread = &made->get();
+    REQUIRE(scheduler.resume(*thread).has_value());
     CHECK(seen == std::vector<Task*> { &own, &borrowed, &own });
+    CHECK(innermost == std::vector<Thread*> { thread, &*seatless, thread });
     CHECK(scheduler.currentTask() == nullptr);
+    CHECK(borrowed.threadCount() == 1);
+    seatless.reset();
+    CHECK(borrowed.threadCount() == 0);
     harness.tasks().end(borrowed.id());
     harness.tasks().end(own.id());
 }
