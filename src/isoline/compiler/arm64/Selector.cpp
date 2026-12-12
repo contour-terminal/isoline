@@ -2232,10 +2232,11 @@ namespace
         /// cell's two words (ldrh's 8 KiB the shortest), or from a base of its own past it.
         [[nodiscard]] std::pair<VirtualRegister, int64_t> scratchCellOf(VirtualRegister cells, uint64_t cell)
         {
-            constexpr auto CellBytes = uint64_t { sizeof(runtime::RawValue) };
+            // Lowering.hpp's CellBytes, unsigned: the offset is compared against an unsigned reach.
+            constexpr auto CellSize = static_cast<uint64_t>(CellBytes);
             constexpr auto Reach = uint64_t { 4096 };
-            auto const offset = cell * CellBytes;
-            if (offset + CellBytes <= Reach)
+            auto const offset = cell * CellSize;
+            if (offset + CellSize <= Reach)
                 return { cells, static_cast<int64_t>(offset) };
             auto const constant = _writer.create(RegisterClass::General);
             _writer.emit(Pseudo::MoveConstant,
