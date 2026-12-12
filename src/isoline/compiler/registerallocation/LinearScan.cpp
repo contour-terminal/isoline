@@ -1919,7 +1919,8 @@ namespace
         /// Each root's store into its root cell, in the gap after its definition, so that every safepoint
         /// finds it there and adds no store of its own (P5b Decision D16): from where its child is after the
         /// gap's split; for a value that dies at its definition, or whose split there lands in its cell, from
-        /// where it was defined, in the split, before any other value takes that place.
+        /// where it was defined, in the split, before any other value takes that place; for one copied out of
+        /// its fixed register into its cell, by that copy alone.
         [[nodiscard]] std::expected<void, CompileError> rootStores()
         {
             // Each block parameter's block: where a parameter is defined, which need not be its first live
@@ -1973,6 +1974,10 @@ namespace
                     continue;
                 }
                 auto const out = std::ranges::find(fixedOut, gap, &FixedCopy::gap);
+                // Copied out of its fixed register straight into its cell, the copy (fixedCopies()) is the
+                // store already: a second move into the cell would be two writes of one place in a gap.
+                if (out != fixedOut.end() && _placements.at(reg, gap).samePlace(to))
+                    continue;
                 auto const from =
                     out != fixedOut.end() ? Location::of(out->fixed) : _placements.at(reg, start);
                 if (from.kind == LocationKind::None)

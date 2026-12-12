@@ -3029,3 +3029,38 @@ TEST_CASE("LinearScan.rootSplitIntoItsCellAtItsDefinitionIsStored")
         }));
     }
 }
+
+TEST_CASE("LinearScan.rootCopiedOutIntoItsCellIsStoredOnce")
+{
+    // A call's result that is a root and lives across a call with exception edges: the allocator may place
+    // it in its slot, the root cell, straight from the copy out of its fixed register. The copy out is then
+    // the store into the cell, and the root's own store adds no second move into it, which the gap's parallel
+    // moves would refuse (two moves into one place).
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto root = VirtualRegister {};
+    auto definition = uint32_t { 0 };
+    auto const allocation = allocateAndCheck(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const block = f.createBlock(Hotness::Normal);
+            auto const target = b.general();
+            b.constant(block, target, 1);
+            root = b.general();
+            definition = b.callIndirect(block, target, root);
+            auto const call = b.edgeCall(block);
+            f.addSafepoint(isoline::compiler::machine::MachineSafepoint { .instruction = call },
+                           std::array { root });
+            auto const y = b.general();
+            b.add(block, y, root, root);
+            b.ret(block, y);
+        },
+        memory);
+    auto const& function = allocation.after;
+    auto const cell = function.rootCell(root);
+    REQUIRE(cell != isoline::compiler::machine::NoRootCell);
+    auto const intoCell =
+        std::ranges::count_if(function.movesBefore(definition + 1), [cell](Move const& move) {
+            return move.to.kind == LocationKind::Slot && move.to.index == cell;
+        });
+    CHECK(intoCell == 1);
+}
