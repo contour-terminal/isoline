@@ -7,10 +7,12 @@
 //
 // A step is step(form, {operands}), three-address: its destination first, then its sources, then an
 // immediate, and its form the legacy SSE one (VexFormTable gives the VEX form); or splat32(V, value) or
-// splat64(V, value). The operands are Res (the result), Op0 and Op1 (the operation's operands, Op0 the lowest
-// on the stack), V0 … V19 (temporary vectors) and imm(n). cmpps's predicates: 0 eq, 1 lt, 2 le, 3 unord,
-// 4 neq; roundps's modes (RoundingMode, precision exceptions suppressed): 8 nearest, 9 floor, 10 ceil,
-// 11 trunc.
+// splat64(V, value). The operands are Res (the result), Op0, Op1 and Op2 (the operation's operands, Op0 the
+// lowest on the stack), V0 … V19 (temporary vectors) and imm(n); an AVX-512 row's (evexSequence()) also K1
+// (the opmask k1), broadcast(value) (a pool constant in every lane) and masked(step) (k1 its write mask), and
+// its forms may be VEX and EVEX rows' (a two-address one written after the source its destination starts
+// as). cmpps's predicates: 0 eq, 1 lt, 2 le, 3 unord, 4 neq (vcmpps's also 0x1D ge_oq); roundps's modes
+// (RoundingMode, precision exceptions suppressed): 8 nearest, 9 floor, 10 ceil, 11 trunc.
 //
 // The float semantics are Wasm's lane by lane (P5b Decision D13); a NaN a sequence makes may be any NaN, which
 // canonicalizeNanVector makes the canonical one in Deterministic mode.
@@ -222,6 +224,68 @@ ISOLINE_X86_64_VECTOR_SEQUENCE(ConvertLowSigned, step(Cvtdq2pdRR, { Res, Op0 }))
 ISOLINE_X86_64_VECTOR_SEQUENCE(ConvertLowUnsigned,
     splat32(V0, 0x4330'0000), step(UnpcklpsRR, { V1, Op0, V0 }), splat64(V2, 0x4330'0000'0000'0000),
     step(SubpdRR, { Res, V1, V2 }))
+
+// AVX-512's rows (P5b Decision D23), emitted in the Evex encoding (VectorSequences.hpp): the VEX and EVEX rows'
+// forms as they are, k1 as a write mask, and constants broadcast from the function's pool (broadcast()).
+//
+// min and max: vrangeps orders signed zeros as Wasm does (−0 below +0) by its immediate's comparison bits
+// (00 min, 01 max) with the sign of the result it selected (bits 3:2 = 01), but gives the other operand where
+// one is a quiet NaN (Intel SDM, VRANGEPS, Table 5-23); an unordered lane is made a NaN (all ones) by an or
+// with cmpunordps' mask. 3 instructions of the AVX2 rows' 7.
+ISOLINE_X86_64_VECTOR_SEQUENCE(MinimumSinglesAvx512,
+    step(VrangepsRRRI, { V0, Op0, Op1, imm(0b0100) }), step(CmppsRRI, { V1, Op0, Op1, imm(3) }),
+    step(OrpsRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MaximumSinglesAvx512,
+    step(VrangepsRRRI, { V0, Op0, Op1, imm(0b0101) }), step(CmppsRRI, { V1, Op0, Op1, imm(3) }),
+    step(OrpsRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MinimumDoublesAvx512,
+    step(VrangepdRRRI, { V0, Op0, Op1, imm(0b0100) }), step(CmppdRRI, { V1, Op0, Op1, imm(3) }),
+    step(OrpsRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MaximumDoublesAvx512,
+    step(VrangepdRRRI, { V0, Op0, Op1, imm(0b0101) }), step(CmppdRRI, { V1, Op0, Op1, imm(3) }),
+    step(OrpsRR, { Res, V0, V1 }))
+// trunc_sat_f32x4_u and trunc_sat_f64x2_u_zero: x clamped below at +0 (maxps gives its second operand, 0, for a
+// NaN), then the unsigned truncation, whose every result past 2^32 − 1 is 0xFFFFFFFF, the saturation; the
+// double's high half zero.
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateSaturatingUnsignedAvx512,
+    step(XorpsRR, { V0, Op0, Op0 }), step(MaxpsRR, { V1, Op0, V0 }), step(Vcvttps2udqRR, { Res, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateSaturatingUnsignedZeroAvx512,
+    step(XorpsRR, { V0, Op0, Op0 }), step(MaxpdRR, { V1, Op0, V0 }), step(Vcvttpd2udqRR, { Res, V1 }))
+// trunc_sat_f32x4_s: a NaN lane made +0 by vfixupimmps (its table's response per class of x: +0 for a quiet
+// and a signalling NaN, x itself for the rest), the lanes at or past 2^31 marked in k1 (vcmpge_oqps), truncated
+// (an overflow of either sign is 0x80000000), and the marked lanes complemented to 0x7FFFFFFF.
+// trunc_sat_f64x2_s_zero: the NaN lanes made +0, x clamped above at 2147483647.0, truncated (below −2^31 is
+// 0x80000000, the minimum); the high half zero.
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateSaturatingSignedAvx512,
+    step(VfixupimmpsRRMI, { V0, Op0, Op0, broadcast(0x1111'1188), imm(0) }),
+    step(VcmppsKRMI, { K1, V0, broadcast(0x4F00'0000), imm(0x1D) }), step(Cvttps2dqRR, { V1, V0 }),
+    masked(step(VpternlogdRRRI, { Res, V1, V1, V1, imm(0x55) })))
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateSaturatingSignedZeroAvx512,
+    step(VfixupimmpdRRMI, { V0, Op0, Op0, broadcast(0x1111'1188), imm(0) }),
+    step(VminpdRRM, { V1, V0, broadcast(0x41DF'FFFF'FFC0'0000) }), step(Cvttpd2dqRR, { Res, V1 }))
+// The unsigned conversions, one instruction each.
+ISOLINE_X86_64_VECTOR_SEQUENCE(ConvertUnsignedAvx512, step(Vcvtudq2psRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ConvertLowUnsignedAvx512, step(Vcvtudq2pdRR, { Res, Op0 }))
+// The integer operations AVX-512 lowers in one or two instructions: i64x2.mul (vpmullq), i64x2.abs (vpabsq),
+// i8x16.popcnt (vpopcntb); v128.not and every ne, le_s and ge_s's complement by vpternlogq 0x55 (¬c, its three
+// operands one), v128.bitselect by vpternlogq 0xCA (the mask ? v1 : v2, bit by bit).
+ISOLINE_X86_64_VECTOR_SEQUENCE(MultiplyQuadwordsAvx512, step(VpmullqRRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AbsoluteQuadwordsAvx512, step(VpabsqRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(PopcountBytesAvx512, step(VpopcntbRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NotAvx512, step(VpternlogqRRRI, { Res, Op0, Op0, Op0, imm(0x55) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(BitselectAvx512, step(VpternlogqRRRI, { Res, Op2, Op0, Op1, imm(0xCA) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NotEqualBytesAvx512,
+    step(VpcmpeqbRRR, { V0, Op0, Op1 }), step(VpternlogqRRRI, { Res, V0, V0, V0, imm(0x55) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NotEqualWordsAvx512,
+    step(VpcmpeqwRRR, { V0, Op0, Op1 }), step(VpternlogqRRRI, { Res, V0, V0, V0, imm(0x55) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NotEqualDoublewordsAvx512,
+    step(VpcmpeqdRRR, { V0, Op0, Op1 }), step(VpternlogqRRRI, { Res, V0, V0, V0, imm(0x55) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NotEqualQuadwordsAvx512,
+    step(VpcmpeqqRRR, { V0, Op0, Op1 }), step(VpternlogqRRRI, { Res, V0, V0, V0, imm(0x55) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessEqualQuadwordsAvx512,
+    step(VpcmpgtqRRR, { V0, Op0, Op1 }), step(VpternlogqRRRI, { Res, V0, V0, V0, imm(0x55) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterEqualQuadwordsAvx512,
+    step(VpcmpgtqRRR, { V0, Op1, Op0 }), step(VpternlogqRRRI, { Res, V0, V0, V0, imm(0x55) }))
 
 // canonicalizeNanVector (P5b Decision D13): every unordered lane replaced by the canonical NaN of its width
 // (positive, quiet, the payload's top bit alone), every other lane kept.

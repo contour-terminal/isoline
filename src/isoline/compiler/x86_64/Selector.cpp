@@ -1334,7 +1334,7 @@ namespace
             auto const encoding = vectorEncodingFor(_features);
             auto const step = [&](Mnemonic legacy, VirtualRegister left, VirtualRegister right) {
                 auto const result = _writer.wide();
-                if (encoding == VectorEncoding::Vex)
+                if (encoding != VectorEncoding::Legacy)
                 {
                     auto const vex = vexFormOf(legacy);
                     Require(vex.has_value()); // VexFormTable has every form below
@@ -2828,9 +2828,11 @@ namespace
 
     /// The vector sequence @p sequence of the instruction at @p index, in @p encoding (VectorSequences.hpp):
     /// each step's form of its operands, the result and each temporary a V128-wide register of its own,
-    /// created as a step first names it. A legacy two-address step copies its first source into its
-    /// destination first (movaps); a VEX one names all three. A splat moves its constant through a General
-    /// register into lane 0 and shuffles it into every lane.
+    /// created as a step first names it. A two-address form (a legacy one, or a VEX or EVEX row's whose
+    /// destination is read) copies its first source into its destination first (movaps); a VEX one names all
+    /// three. A splat moves its constant through a General register into lane 0 and shuffles it into every
+    /// lane. In Evex (D23), k1 is the Immediate 1, a broadcast constant a slot of the function's pool, and a
+    /// step's instance asks its write mask and the broadcast of EVEX.
     void FunctionSelection::emitVectorSequence(VectorSequence sequence,
                                                VectorEncoding encoding,
                                                uint32_t index)
@@ -2843,6 +2845,7 @@ namespace
             {
                 case SequenceSlot::Operand0: return registerOf(operands[0]);
                 case SequenceSlot::Operand1: return registerOf(operands[1]);
+                case SequenceSlot::Operand2: return registerOf(operands[2]);
                 default: break;
             }
             auto& reg = created[std::to_underlying(slot)];
@@ -2850,12 +2853,10 @@ namespace
                 reg = _writer.wide();
             return *reg;
         };
-        auto const formOf = [&](Mnemonic legacy) {
-            if (encoding == VectorEncoding::Legacy)
-                return legacy;
-            auto const vex = vexFormOf(legacy);
-            Require(vex.has_value()); // isWellFormed(): every step's form has its VEX form
-            return *vex;
+        auto const formOf = [&](Mnemonic form) {
+            auto const encoded = encodedFormOf(form, encoding);
+            Require(encoded.has_value()); // isWellFormed(): every step's form has its VEX form, or is one
+            return *encoded;
         };
         for (auto const& step: std::span { row.steps.data(), row.count })
         {
@@ -2875,29 +2876,50 @@ namespace
                                immediate(isWide ? 0x44 : 0x00) });
                 continue;
             }
-            auto const operandOf = [&](SequenceOperand const& operand) {
-                return operand.slot == SequenceSlot::Immediate ? immediate(operand.value)
-                                                               : _writer.use(registerFor(operand.slot));
+            auto options = EvexOptions { .mask = step.mask };
+            auto const operandOf = [&](SequenceOperand const& operand) -> MachineOperand {
+                switch (operand.slot)
+                {
+                    case SequenceSlot::Immediate: return immediate(operand.value);
+                    case SequenceSlot::Mask1: return immediate(std::to_underlying(Opmask::K1));
+                    case SequenceSlot::Constant:
+                        options.broadcast = EmbeddedBroadcast::Element;
+                        return _machine.addConstant(static_cast<uint64_t>(operand.value));
+                    default: return _writer.use(registerFor(operand.slot));
+                }
             };
-            auto const destination = registerFor(step.operands[0].slot);
+            auto const form = formOf(step.form);
             auto stepOperands = std::array<MachineOperand, MaximumSequenceOperands> {};
             auto count = std::size_t { 0 };
             auto const sources = std::span { step.operands.data(), step.count }.subspan(1);
-            if (encoding == VectorEncoding::Legacy && isTwoAddress(encodingRow(step.form)))
+            if (step.operands[0].slot == SequenceSlot::Mask1)
+            {
+                // k1 written (vcmpps k1): an Immediate, as every opmask operand is.
+                stepOperands[count++] = immediate(std::to_underlying(Opmask::K1));
+                for (auto const& source: sources)
+                    stepOperands[count++] = operandOf(source);
+            }
+            else if (isTwoAddress(encodingRow(form)))
             {
                 // The destination is the first source, read and written: a copy of it first.
-                _writer.emit(Mnemonic::MovapsRR, { _writer.def(destination), operandOf(sources[0]) });
+                auto const destination = registerFor(step.operands[0].slot);
+                _writer.emit(encoding == VectorEncoding::Legacy ? Mnemonic::MovapsRR : Mnemonic::VmovapsRR,
+                             { _writer.def(destination), operandOf(sources[0]) });
                 stepOperands[count++] = _writer.useDef(destination);
                 for (auto const& source: sources.subspan(1))
                     stepOperands[count++] = operandOf(source);
             }
             else
             {
-                stepOperands[count++] = _writer.def(destination);
+                stepOperands[count++] = _writer.def(registerFor(step.operands[0].slot));
                 for (auto const& source: sources)
                     stepOperands[count++] = operandOf(source);
             }
-            _writer.emit(formOf(step.form), std::span<MachineOperand const> { stepOperands.data(), count });
+            auto const written = std::span<MachineOperand const> { stepOperands.data(), count };
+            if (options == EvexOptions {})
+                _writer.emit(form, written);
+            else
+                _writer.emit(form, written, options);
         }
         define(index, registerFor(SequenceSlot::Result));
     }

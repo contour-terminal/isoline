@@ -11,9 +11,10 @@
 // - Pattern: what it asks of the operands (Pattern): Any, RhsConst32, RhsNonZeroConst, StoredConst,
 //   RhsSingleUseLoad, AddressAddConst, ScaledIndexAdd, CompareIntoBranch, CompareIntoSelect, NarrowMemoryCopy,
 //   NarrowSharedMemoryCopy, UnusedResultConst, UnusedResult, StoredReadModifyWriteConst, StoredReadModifyWrite.
-// - Requires: the CPU features the row needs, a set (requirements::Sse41, Avx, Popcnt, Lzcnt, Bmi1, Bmi2), or Baseline
-//   for none. A row applies when every feature of its set is the target's (D25). Every operation's last row is its
-//   baseline: Baseline and Any, which every gated or folding row falls back to.
+// - Requires: the CPU features the row needs, a set (requirements::Sse41, Avx, Popcnt, Lzcnt, Bmi1, Bmi2, Avx512,
+//   Avx512Dq, Avx512Bitalg), or Baseline for none. A row applies when every feature of its set is the target's
+//   (D25). Every operation's last row is its baseline: Baseline and Any, which every gated or folding row falls
+//   back to.
 // - Cost: about how many instructions it emits, for the statistics.
 // - Emitter: what emits it (an Emission): an EmitterKind with the forms, condition and parameter it reads.
 //
@@ -358,9 +359,10 @@ ISOLINE_SELECTION(I16x8RelaxedQ15mulrSProduction, I16x8RelaxedQ15mulrSProduction
 ISOLINE_SELECTION(I16x8RelaxedDotI8x16I7x16SProduction, I16x8RelaxedDotI8x16I7x16SProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
 ISOLINE_SELECTION(I32x4RelaxedDotI8x16I7x16AddSProduction, I32x4RelaxedDotI8x16I7x16AddSProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
 // SimdOperations.def's operations, in its order. The float ones and their conversions (P5b Task 22) are rows of
-// VectorSequences.def: a VEX row under AVX first (D10), an SSE4.1 row where SSE4.1 has the instruction (roundps,
-// pmaxsd), then the SSE2 baseline. The integer ones are Task 21's, the relaxed ones Task 23's: until then they
-// refuse UnsupportedFeature naming their proposal.
+// VectorSequences.def: an AVX-512 row first where AVX-512 pays (P5b D23, Task 23b), a VEX row under AVX (D10), an
+// SSE4.1 row where SSE4.1 has the instruction (roundps, pmaxsd), then the SSE2 baseline. The integer ones are Task
+// 21's, the relaxed ones Task 23's: until then they refuse UnsupportedFeature naming their proposal, but where an
+// AVX-512 row lowers one whole (D23), which compiles it at the AVX-512 tiers alone.
 ISOLINE_SELECTION(I8x16Swizzle, I8x16Swizzle, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I8x16Splat, I8x16Splat, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I16x8Splat, I16x8Splat, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
@@ -371,6 +373,8 @@ ISOLINE_SELECTION(F32x4Splat,                        F32x4Splat,                
 ISOLINE_SELECTION(F64x2SplatAvx,                     F64x2Splat,                Any, Avx,      1,  vexSequence(SplatDouble))
 ISOLINE_SELECTION(F64x2Splat,                        F64x2Splat,                Any, Baseline, 1,  vectorSequence(SplatDouble))
 ISOLINE_SELECTION(I8x16Eq, I8x16Eq, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+// An AVX-512 row of an operation Task 21 lowers (P5b D23): Task 21's AVX2, SSE and baseline rows go after it.
+ISOLINE_SELECTION(I8x16NeAvx512,                       I8x16Ne,                   Any, Avx512,      2,  evexSequence(NotEqualBytesAvx512))
 ISOLINE_SELECTION(I8x16Ne, I8x16Ne, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I8x16LtS, I8x16LtS, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I8x16LtU, I8x16LtU, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
@@ -381,6 +385,8 @@ ISOLINE_SELECTION(I8x16LeU, I8x16LeU, Any, Baseline, 0, unlowered(isoline::Featu
 ISOLINE_SELECTION(I8x16GeS, I8x16GeS, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I8x16GeU, I8x16GeU, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I16x8Eq, I16x8Eq, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+// An AVX-512 row of an operation Task 21 lowers (P5b D23): Task 21's AVX2, SSE and baseline rows go after it.
+ISOLINE_SELECTION(I16x8NeAvx512,                       I16x8Ne,                   Any, Avx512,      2,  evexSequence(NotEqualWordsAvx512))
 ISOLINE_SELECTION(I16x8Ne, I16x8Ne, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I16x8LtS, I16x8LtS, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I16x8LtU, I16x8LtU, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
@@ -391,6 +397,8 @@ ISOLINE_SELECTION(I16x8LeU, I16x8LeU, Any, Baseline, 0, unlowered(isoline::Featu
 ISOLINE_SELECTION(I16x8GeS, I16x8GeS, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I16x8GeU, I16x8GeU, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I32x4Eq, I32x4Eq, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+// An AVX-512 row of an operation Task 21 lowers (P5b D23): Task 21's AVX2, SSE and baseline rows go after it.
+ISOLINE_SELECTION(I32x4NeAvx512,                       I32x4Ne,                   Any, Avx512,      2,  evexSequence(NotEqualDoublewordsAvx512))
 ISOLINE_SELECTION(I32x4Ne, I32x4Ne, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I32x4LtS, I32x4LtS, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I32x4LtU, I32x4LtU, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
@@ -424,11 +432,15 @@ ISOLINE_SELECTION(F64x2LeAvx,                        F64x2Le,                   
 ISOLINE_SELECTION(F64x2Le,                           F64x2Le,                   Any, Baseline, 1,  vectorSequence(LessEqualDoubles))
 ISOLINE_SELECTION(F64x2GeAvx,                        F64x2Ge,                   Any, Avx,      1,  vexSequence(GreaterEqualDoubles))
 ISOLINE_SELECTION(F64x2Ge,                           F64x2Ge,                   Any, Baseline, 1,  vectorSequence(GreaterEqualDoubles))
+// An AVX-512 row of an operation Task 21 lowers (P5b D23): Task 21's AVX2, SSE and baseline rows go after it.
+ISOLINE_SELECTION(V128NotAvx512,                       V128Not,                   Any, Avx512,      1,  evexSequence(NotAvx512))
 ISOLINE_SELECTION(V128Not, V128Not, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(V128And, V128And, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(V128Andnot, V128Andnot, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(V128Or, V128Or, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(V128Xor, V128Xor, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+// An AVX-512 row of an operation Task 21 lowers (P5b D23): Task 21's AVX2, SSE and baseline rows go after it.
+ISOLINE_SELECTION(V128BitselectAvx512,                 V128Bitselect,             Any, Avx512,      1,  evexSequence(BitselectAvx512))
 ISOLINE_SELECTION(V128Bitselect, V128Bitselect, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(V128AnyTrue, V128AnyTrue, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(F32x4DemoteF64x2ZeroAvx,           F32x4DemoteF64x2Zero,      Any, Avx,      1,  vexSequence(DemoteZero))
@@ -437,6 +449,8 @@ ISOLINE_SELECTION(F64x2PromoteLowF32x4Avx,           F64x2PromoteLowF32x4,      
 ISOLINE_SELECTION(F64x2PromoteLowF32x4,              F64x2PromoteLowF32x4,      Any, Baseline, 1,  vectorSequence(PromoteLow))
 ISOLINE_SELECTION(I8x16Abs, I8x16Abs, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I8x16Neg, I8x16Neg, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+// An AVX-512 row of an operation Task 21 lowers (P5b D23): Task 21's AVX2, SSE and baseline rows go after it.
+ISOLINE_SELECTION(I8x16PopcntAvx512,                   I8x16Popcnt,               Any, Avx512Bitalg, 1,  evexSequence(PopcountBytesAvx512))
 ISOLINE_SELECTION(I8x16Popcnt, I8x16Popcnt, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I8x16AllTrue, I8x16AllTrue, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I8x16Bitmask, I8x16Bitmask, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
@@ -537,6 +551,8 @@ ISOLINE_SELECTION(I32x4ExtmulLowI16x8S, I32x4ExtmulLowI16x8S, Any, Baseline, 0, 
 ISOLINE_SELECTION(I32x4ExtmulHighI16x8S, I32x4ExtmulHighI16x8S, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I32x4ExtmulLowI16x8U, I32x4ExtmulLowI16x8U, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I32x4ExtmulHighI16x8U, I32x4ExtmulHighI16x8U, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+// An AVX-512 row of an operation Task 21 lowers (P5b D23): Task 21's AVX2, SSE and baseline rows go after it.
+ISOLINE_SELECTION(I64x2AbsAvx512,                      I64x2Abs,                  Any, Avx512,      1,  evexSequence(AbsoluteQuadwordsAvx512))
 ISOLINE_SELECTION(I64x2Abs, I64x2Abs, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I64x2Neg, I64x2Neg, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I64x2AllTrue, I64x2AllTrue, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
@@ -550,12 +566,20 @@ ISOLINE_SELECTION(I64x2ShrS, I64x2ShrS, Any, Baseline, 0, unlowered(isoline::Fea
 ISOLINE_SELECTION(I64x2ShrU, I64x2ShrU, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I64x2Add, I64x2Add, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I64x2Sub, I64x2Sub, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+// An AVX-512 row of an operation Task 21 lowers (P5b D23): Task 21's AVX2, SSE and baseline rows go after it.
+ISOLINE_SELECTION(I64x2MulAvx512,                      I64x2Mul,                  Any, Avx512Dq,    1,  evexSequence(MultiplyQuadwordsAvx512))
 ISOLINE_SELECTION(I64x2Mul, I64x2Mul, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I64x2Eq, I64x2Eq, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+// An AVX-512 row of an operation Task 21 lowers (P5b D23): Task 21's AVX2, SSE and baseline rows go after it.
+ISOLINE_SELECTION(I64x2NeAvx512,                       I64x2Ne,                   Any, Avx512,      2,  evexSequence(NotEqualQuadwordsAvx512))
 ISOLINE_SELECTION(I64x2Ne, I64x2Ne, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I64x2LtS, I64x2LtS, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I64x2GtS, I64x2GtS, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+// An AVX-512 row of an operation Task 21 lowers (P5b D23): Task 21's AVX2, SSE and baseline rows go after it.
+ISOLINE_SELECTION(I64x2LeSAvx512,                      I64x2LeS,                  Any, Avx512,      2,  evexSequence(LessEqualQuadwordsAvx512))
 ISOLINE_SELECTION(I64x2LeS, I64x2LeS, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+// An AVX-512 row of an operation Task 21 lowers (P5b D23): Task 21's AVX2, SSE and baseline rows go after it.
+ISOLINE_SELECTION(I64x2GeSAvx512,                      I64x2GeS,                  Any, Avx512,      2,  evexSequence(GreaterEqualQuadwordsAvx512))
 ISOLINE_SELECTION(I64x2GeS, I64x2GeS, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I64x2ExtmulLowI32x4S, I64x2ExtmulLowI32x4S, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
 ISOLINE_SELECTION(I64x2ExtmulHighI32x4S, I64x2ExtmulHighI32x4S, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
@@ -575,8 +599,10 @@ ISOLINE_SELECTION(F32x4MulAvx,                       F32x4Mul,                  
 ISOLINE_SELECTION(F32x4Mul,                          F32x4Mul,                  Any, Baseline, 1,  vectorSequence(MultiplySingles))
 ISOLINE_SELECTION(F32x4DivAvx,                       F32x4Div,                  Any, Avx,      1,  vexSequence(DivideSingles))
 ISOLINE_SELECTION(F32x4Div,                          F32x4Div,                  Any, Baseline, 1,  vectorSequence(DivideSingles))
+ISOLINE_SELECTION(F32x4MinAvx512,                      F32x4Min,                  Any, Avx512Dq,    3,  evexSequence(MinimumSinglesAvx512))
 ISOLINE_SELECTION(F32x4MinAvx,                       F32x4Min,                  Any, Avx,      7,  vexSequence(MinimumSingles))
 ISOLINE_SELECTION(F32x4Min,                          F32x4Min,                  Any, Baseline, 7,  vectorSequence(MinimumSingles))
+ISOLINE_SELECTION(F32x4MaxAvx512,                      F32x4Max,                  Any, Avx512Dq,    3,  evexSequence(MaximumSinglesAvx512))
 ISOLINE_SELECTION(F32x4MaxAvx,                       F32x4Max,                  Any, Avx,      8,  vexSequence(MaximumSingles))
 ISOLINE_SELECTION(F32x4Max,                          F32x4Max,                  Any, Baseline, 8,  vectorSequence(MaximumSingles))
 ISOLINE_SELECTION(F32x4PminAvx,                      F32x4Pmin,                 Any, Avx,      1,  vexSequence(PseudoMinimumSingles))
@@ -597,30 +623,38 @@ ISOLINE_SELECTION(F64x2MulAvx,                       F64x2Mul,                  
 ISOLINE_SELECTION(F64x2Mul,                          F64x2Mul,                  Any, Baseline, 1,  vectorSequence(MultiplyDoubles))
 ISOLINE_SELECTION(F64x2DivAvx,                       F64x2Div,                  Any, Avx,      1,  vexSequence(DivideDoubles))
 ISOLINE_SELECTION(F64x2Div,                          F64x2Div,                  Any, Baseline, 1,  vectorSequence(DivideDoubles))
+ISOLINE_SELECTION(F64x2MinAvx512,                      F64x2Min,                  Any, Avx512Dq,    3,  evexSequence(MinimumDoublesAvx512))
 ISOLINE_SELECTION(F64x2MinAvx,                       F64x2Min,                  Any, Avx,      7,  vexSequence(MinimumDoubles))
 ISOLINE_SELECTION(F64x2Min,                          F64x2Min,                  Any, Baseline, 7,  vectorSequence(MinimumDoubles))
+ISOLINE_SELECTION(F64x2MaxAvx512,                      F64x2Max,                  Any, Avx512Dq,    3,  evexSequence(MaximumDoublesAvx512))
 ISOLINE_SELECTION(F64x2MaxAvx,                       F64x2Max,                  Any, Avx,      8,  vexSequence(MaximumDoubles))
 ISOLINE_SELECTION(F64x2Max,                          F64x2Max,                  Any, Baseline, 8,  vectorSequence(MaximumDoubles))
 ISOLINE_SELECTION(F64x2PminAvx,                      F64x2Pmin,                 Any, Avx,      1,  vexSequence(PseudoMinimumDoubles))
 ISOLINE_SELECTION(F64x2Pmin,                         F64x2Pmin,                 Any, Baseline, 1,  vectorSequence(PseudoMinimumDoubles))
 ISOLINE_SELECTION(F64x2PmaxAvx,                      F64x2Pmax,                 Any, Avx,      1,  vexSequence(PseudoMaximumDoubles))
 ISOLINE_SELECTION(F64x2Pmax,                         F64x2Pmax,                 Any, Baseline, 1,  vectorSequence(PseudoMaximumDoubles))
+ISOLINE_SELECTION(I32x4TruncSatF32x4SAvx512,           I32x4TruncSatF32x4S,       Any, Avx512,      4,  evexSequence(TruncateSaturatingSignedAvx512))
 ISOLINE_SELECTION(I32x4TruncSatF32x4SAvx,            I32x4TruncSatF32x4S,       Any, Avx,      7,  vexSequence(TruncateSaturatingSigned))
 ISOLINE_SELECTION(I32x4TruncSatF32x4S,               I32x4TruncSatF32x4S,       Any, Baseline, 7,  vectorSequence(TruncateSaturatingSigned))
+ISOLINE_SELECTION(I32x4TruncSatF32x4UAvx512,           I32x4TruncSatF32x4U,       Any, Avx512,      3,  evexSequence(TruncateSaturatingUnsignedAvx512))
 ISOLINE_SELECTION(I32x4TruncSatF32x4UAvx,            I32x4TruncSatF32x4U,       Any, Avx,      12, vexSequence(TruncateSaturatingUnsigned))
 ISOLINE_SELECTION(I32x4TruncSatF32x4USse41,          I32x4TruncSatF32x4U,       Any, Sse41,    12, vectorSequence(TruncateSaturatingUnsigned))
 ISOLINE_SELECTION(I32x4TruncSatF32x4U,               I32x4TruncSatF32x4U,       Any, Baseline, 13, vectorSequence(TruncateSaturatingUnsignedBaseline))
 ISOLINE_SELECTION(F32x4ConvertI32x4SAvx,             F32x4ConvertI32x4S,        Any, Avx,      1,  vexSequence(ConvertSigned))
 ISOLINE_SELECTION(F32x4ConvertI32x4S,                F32x4ConvertI32x4S,        Any, Baseline, 1,  vectorSequence(ConvertSigned))
+ISOLINE_SELECTION(F32x4ConvertI32x4UAvx512,            F32x4ConvertI32x4U,        Any, Avx512,      1,  evexSequence(ConvertUnsignedAvx512))
 ISOLINE_SELECTION(F32x4ConvertI32x4UAvx,             F32x4ConvertI32x4U,        Any, Avx,      8,  vexSequence(ConvertUnsigned))
 ISOLINE_SELECTION(F32x4ConvertI32x4U,                F32x4ConvertI32x4U,        Any, Baseline, 8,  vectorSequence(ConvertUnsigned))
+ISOLINE_SELECTION(I32x4TruncSatF64x2SZeroAvx512,       I32x4TruncSatF64x2SZero,   Any, Avx512,      3,  evexSequence(TruncateSaturatingSignedZeroAvx512))
 ISOLINE_SELECTION(I32x4TruncSatF64x2SZeroAvx,        I32x4TruncSatF64x2SZero,   Any, Avx,      7,  vexSequence(TruncateSaturatingSignedZero))
 ISOLINE_SELECTION(I32x4TruncSatF64x2SZero,           I32x4TruncSatF64x2SZero,   Any, Baseline, 7,  vectorSequence(TruncateSaturatingSignedZero))
+ISOLINE_SELECTION(I32x4TruncSatF64x2UZeroAvx512,       I32x4TruncSatF64x2UZero,   Any, Avx512,      3,  evexSequence(TruncateSaturatingUnsignedZeroAvx512))
 ISOLINE_SELECTION(I32x4TruncSatF64x2UZeroAvx,        I32x4TruncSatF64x2UZero,   Any, Avx,      12, vexSequence(TruncateSaturatingUnsignedZero))
 ISOLINE_SELECTION(I32x4TruncSatF64x2UZeroSse41,      I32x4TruncSatF64x2UZero,   Any, Sse41,    12, vectorSequence(TruncateSaturatingUnsignedZero))
 ISOLINE_SELECTION(I32x4TruncSatF64x2UZero,           I32x4TruncSatF64x2UZero,   Any, Baseline, 16, vectorSequence(TruncateSaturatingUnsignedZeroBaseline))
 ISOLINE_SELECTION(F64x2ConvertLowI32x4SAvx,          F64x2ConvertLowI32x4S,     Any, Avx,      1,  vexSequence(ConvertLowSigned))
 ISOLINE_SELECTION(F64x2ConvertLowI32x4S,             F64x2ConvertLowI32x4S,     Any, Baseline, 1,  vectorSequence(ConvertLowSigned))
+ISOLINE_SELECTION(F64x2ConvertLowI32x4UAvx512,         F64x2ConvertLowI32x4U,     Any, Avx512,      1,  evexSequence(ConvertLowUnsignedAvx512))
 ISOLINE_SELECTION(F64x2ConvertLowI32x4UAvx,          F64x2ConvertLowI32x4U,     Any, Avx,      8,  vexSequence(ConvertLowUnsigned))
 ISOLINE_SELECTION(F64x2ConvertLowI32x4U,             F64x2ConvertLowI32x4U,     Any, Baseline, 8,  vectorSequence(ConvertLowUnsigned))
 ISOLINE_SELECTION(I8x16RelaxedSwizzle, I8x16RelaxedSwizzle, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))

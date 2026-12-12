@@ -230841,6 +230841,326 @@ c4 41 79 5a ff	vcvtpd2ps xmm15, xmm15	Vcvtpd2psRR
 62 f2 ae 00 27 79 7f	vptestnmq k7, xmm26, xmmword ptr [rcx + 2032]	VptestnmqKRM
 62 f2 ae 11 27 b9 09 00 00 00	vptestnmq k7 {k1}, xmm26, qword ptr [rcx + 9]{1to2}	VptestnmqKRM
 62 f2 86 07 27 79 80	vptestnmq k7 {k7}, xmm31, xmmword ptr [rcx - 2048]	VptestnmqKRM
+62 f1 7c 08 c2 c0 00	vcmpeqps k0, xmm0, xmm0	VcmppsKRRI
+62 f1 44 09 c2 cf 01	vcmpltps k1 {k1}, xmm7, xmm7	VcmppsKRRI
+62 d1 3c 0f c2 d0 02	vcmpleps k2 {k7}, xmm8, xmm8	VcmppsKRRI
+62 d1 2c 08 c2 da 03	vcmpunordps k3, xmm10, xmm10	VcmppsKRRI
+62 d1 04 09 c2 e7 04	vcmpneqps k4 {k1}, xmm15, xmm15	VcmppsKRRI
+62 b1 7c 07 c2 e8 05	vcmpnltps k5 {k7}, xmm16, xmm16	VcmppsKRRI
+62 b1 44 00 c2 f7 06	vcmpnleps k6, xmm23, xmm23	VcmppsKRRI
+62 91 3c 01 c2 f8 07	vcmpordps k7 {k1}, xmm24, xmm24	VcmppsKRRI
+62 91 2c 07 c2 c2 08	vcmpeq_uqps k0 {k7}, xmm26, xmm26	VcmppsKRRI
+62 91 04 00 c2 cf 09	vcmpngeps k1, xmm31, xmm31	VcmppsKRRI
+62 f1 7c 09 c2 d0 0a	vcmpngtps k2 {k1}, xmm0, xmm0	VcmppsKRRI
+62 f1 44 0f c2 df 0b	vcmpfalseps k3 {k7}, xmm7, xmm7	VcmppsKRRI
+62 d1 3c 08 c2 e0 0c	vcmpneq_oqps k4, xmm8, xmm8	VcmppsKRRI
+62 d1 2c 09 c2 ea 0d	vcmpgeps k5 {k1}, xmm10, xmm10	VcmppsKRRI
+62 d1 04 0f c2 f7 0e	vcmpgtps k6 {k7}, xmm15, xmm15	VcmppsKRRI
+62 b1 7c 00 c2 f8 0f	vcmptrueps k7, xmm16, xmm16	VcmppsKRRI
+62 b1 44 01 c2 c7 10	vcmpeq_osps k0 {k1}, xmm23, xmm23	VcmppsKRRI
+62 91 3c 07 c2 c8 11	vcmplt_oqps k1 {k7}, xmm24, xmm24	VcmppsKRRI
+62 91 2c 00 c2 d2 12	vcmple_oqps k2, xmm26, xmm26	VcmppsKRRI
+62 91 04 01 c2 df 13	vcmpunord_sps k3 {k1}, xmm31, xmm31	VcmppsKRRI
+62 f1 7c 0f c2 e0 14	vcmpneq_usps k4 {k7}, xmm0, xmm0	VcmppsKRRI
+62 f1 44 08 c2 ef 15	vcmpnlt_uqps k5, xmm7, xmm7	VcmppsKRRI
+62 d1 3c 09 c2 f0 16	vcmpnle_uqps k6 {k1}, xmm8, xmm8	VcmppsKRRI
+62 d1 2c 0f c2 fa 17	vcmpord_sps k7 {k7}, xmm10, xmm10	VcmppsKRRI
+62 d1 04 08 c2 c7 18	vcmpeq_usps k0, xmm15, xmm15	VcmppsKRRI
+62 b1 7c 01 c2 c8 19	vcmpnge_uqps k1 {k1}, xmm16, xmm16	VcmppsKRRI
+62 b1 44 07 c2 d7 1a	vcmpngt_uqps k2 {k7}, xmm23, xmm23	VcmppsKRRI
+62 91 3c 00 c2 d8 1b	vcmpfalse_osps k3, xmm24, xmm24	VcmppsKRRI
+62 91 2c 01 c2 e2 1c	vcmpneq_osps k4 {k1}, xmm26, xmm26	VcmppsKRRI
+62 91 04 07 c2 ef 1d	vcmpge_oqps k5 {k7}, xmm31, xmm31	VcmppsKRRI
+62 f1 7c 08 c2 f0 1e	vcmpgt_oqps k6, xmm0, xmm0	VcmppsKRRI
+62 f1 44 09 c2 ff 1f	vcmptrue_usps k7 {k1}, xmm7, xmm7	VcmppsKRRI
+62 f1 7c 09 c2 c0 00	vcmpeqps k0 {k1}, xmm0, xmm0	VcmppsKRRI
+62 b1 7c 08 c2 c7 08	vcmpeq_uqps k0, xmm0, xmm23	VcmppsKRRI
+62 d1 44 08 c2 c0 10	vcmpeq_osps k0, xmm7, xmm8	VcmppsKRRI
+62 91 44 08 c2 c2 18	vcmpeq_usps k0, xmm7, xmm26	VcmppsKRRI
+62 b1 3c 08 c2 c0 00	vcmpeqps k0, xmm8, xmm16	VcmppsKRRI
+62 f1 2c 08 c2 c7 08	vcmpeq_uqps k0, xmm10, xmm7	VcmppsKRRI
+62 91 2c 08 c2 c0 10	vcmpeq_osps k0, xmm10, xmm24	VcmppsKRRI
+62 d1 04 08 c2 c2 18	vcmpeq_usps k0, xmm15, xmm10	VcmppsKRRI
+62 f1 7c 00 c2 c0 00	vcmpeqps k0, xmm16, xmm0	VcmppsKRRI
+62 b1 7c 00 c2 c7 08	vcmpeq_uqps k0, xmm16, xmm23	VcmppsKRRI
+62 d1 44 00 c2 c0 10	vcmpeq_osps k0, xmm23, xmm8	VcmppsKRRI
+62 91 44 00 c2 c2 18	vcmpeq_usps k0, xmm23, xmm26	VcmppsKRRI
+62 b1 3c 00 c2 c0 00	vcmpeqps k0, xmm24, xmm16	VcmppsKRRI
+62 f1 2c 00 c2 c7 08	vcmpeq_uqps k0, xmm26, xmm7	VcmppsKRRI
+62 91 2c 00 c2 c0 10	vcmpeq_osps k0, xmm26, xmm24	VcmppsKRRI
+62 d1 04 00 c2 c2 18	vcmpeq_usps k0, xmm31, xmm10	VcmppsKRRI
+62 f1 7c 08 c2 c8 00	vcmpeqps k1, xmm0, xmm0	VcmppsKRRI
+62 b1 7c 08 c2 cf 08	vcmpeq_uqps k1, xmm0, xmm23	VcmppsKRRI
+62 d1 44 08 c2 c8 10	vcmpeq_osps k1, xmm7, xmm8	VcmppsKRRI
+62 91 44 08 c2 ca 18	vcmpeq_usps k1, xmm7, xmm26	VcmppsKRRI
+62 b1 3c 08 c2 c8 00	vcmpeqps k1, xmm8, xmm16	VcmppsKRRI
+62 f1 2c 08 c2 cf 08	vcmpeq_uqps k1, xmm10, xmm7	VcmppsKRRI
+62 91 2c 08 c2 c8 10	vcmpeq_osps k1, xmm10, xmm24	VcmppsKRRI
+62 d1 04 08 c2 ca 18	vcmpeq_usps k1, xmm15, xmm10	VcmppsKRRI
+62 f1 7c 00 c2 c8 00	vcmpeqps k1, xmm16, xmm0	VcmppsKRRI
+62 b1 7c 00 c2 cf 08	vcmpeq_uqps k1, xmm16, xmm23	VcmppsKRRI
+62 d1 44 00 c2 c8 10	vcmpeq_osps k1, xmm23, xmm8	VcmppsKRRI
+62 91 44 00 c2 ca 18	vcmpeq_usps k1, xmm23, xmm26	VcmppsKRRI
+62 b1 3c 00 c2 c8 00	vcmpeqps k1, xmm24, xmm16	VcmppsKRRI
+62 f1 2c 00 c2 cf 08	vcmpeq_uqps k1, xmm26, xmm7	VcmppsKRRI
+62 91 2c 00 c2 c8 10	vcmpeq_osps k1, xmm26, xmm24	VcmppsKRRI
+62 d1 04 00 c2 ca 18	vcmpeq_usps k1, xmm31, xmm10	VcmppsKRRI
+62 f1 7c 08 c2 d0 00	vcmpeqps k2, xmm0, xmm0	VcmppsKRRI
+62 b1 7c 08 c2 d7 08	vcmpeq_uqps k2, xmm0, xmm23	VcmppsKRRI
+62 d1 44 08 c2 d0 10	vcmpeq_osps k2, xmm7, xmm8	VcmppsKRRI
+62 91 44 08 c2 d2 18	vcmpeq_usps k2, xmm7, xmm26	VcmppsKRRI
+62 b1 3c 08 c2 d0 00	vcmpeqps k2, xmm8, xmm16	VcmppsKRRI
+62 f1 2c 08 c2 d7 08	vcmpeq_uqps k2, xmm10, xmm7	VcmppsKRRI
+62 91 2c 08 c2 d0 10	vcmpeq_osps k2, xmm10, xmm24	VcmppsKRRI
+62 d1 04 08 c2 d2 18	vcmpeq_usps k2, xmm15, xmm10	VcmppsKRRI
+62 f1 7c 00 c2 d0 00	vcmpeqps k2, xmm16, xmm0	VcmppsKRRI
+62 b1 7c 00 c2 d7 08	vcmpeq_uqps k2, xmm16, xmm23	VcmppsKRRI
+62 d1 44 00 c2 d0 10	vcmpeq_osps k2, xmm23, xmm8	VcmppsKRRI
+62 91 44 00 c2 d2 18	vcmpeq_usps k2, xmm23, xmm26	VcmppsKRRI
+62 b1 3c 00 c2 d0 00	vcmpeqps k2, xmm24, xmm16	VcmppsKRRI
+62 f1 2c 00 c2 d7 08	vcmpeq_uqps k2, xmm26, xmm7	VcmppsKRRI
+62 91 2c 00 c2 d0 10	vcmpeq_osps k2, xmm26, xmm24	VcmppsKRRI
+62 d1 04 00 c2 d2 18	vcmpeq_usps k2, xmm31, xmm10	VcmppsKRRI
+62 f1 7c 08 c2 d8 00	vcmpeqps k3, xmm0, xmm0	VcmppsKRRI
+62 b1 7c 08 c2 df 08	vcmpeq_uqps k3, xmm0, xmm23	VcmppsKRRI
+62 d1 44 08 c2 d8 10	vcmpeq_osps k3, xmm7, xmm8	VcmppsKRRI
+62 91 44 08 c2 da 18	vcmpeq_usps k3, xmm7, xmm26	VcmppsKRRI
+62 b1 3c 08 c2 d8 00	vcmpeqps k3, xmm8, xmm16	VcmppsKRRI
+62 f1 2c 08 c2 df 08	vcmpeq_uqps k3, xmm10, xmm7	VcmppsKRRI
+62 91 2c 08 c2 d8 10	vcmpeq_osps k3, xmm10, xmm24	VcmppsKRRI
+62 d1 04 08 c2 da 18	vcmpeq_usps k3, xmm15, xmm10	VcmppsKRRI
+62 f1 7c 00 c2 d8 00	vcmpeqps k3, xmm16, xmm0	VcmppsKRRI
+62 b1 7c 00 c2 df 08	vcmpeq_uqps k3, xmm16, xmm23	VcmppsKRRI
+62 d1 44 00 c2 d8 10	vcmpeq_osps k3, xmm23, xmm8	VcmppsKRRI
+62 91 44 00 c2 da 18	vcmpeq_usps k3, xmm23, xmm26	VcmppsKRRI
+62 b1 3c 00 c2 d8 00	vcmpeqps k3, xmm24, xmm16	VcmppsKRRI
+62 f1 2c 00 c2 df 08	vcmpeq_uqps k3, xmm26, xmm7	VcmppsKRRI
+62 91 2c 00 c2 d8 10	vcmpeq_osps k3, xmm26, xmm24	VcmppsKRRI
+62 d1 04 00 c2 da 18	vcmpeq_usps k3, xmm31, xmm10	VcmppsKRRI
+62 f1 7c 08 c2 e0 00	vcmpeqps k4, xmm0, xmm0	VcmppsKRRI
+62 b1 7c 08 c2 e7 08	vcmpeq_uqps k4, xmm0, xmm23	VcmppsKRRI
+62 d1 44 08 c2 e0 10	vcmpeq_osps k4, xmm7, xmm8	VcmppsKRRI
+62 91 44 08 c2 e2 18	vcmpeq_usps k4, xmm7, xmm26	VcmppsKRRI
+62 b1 3c 08 c2 e0 00	vcmpeqps k4, xmm8, xmm16	VcmppsKRRI
+62 f1 2c 08 c2 e7 08	vcmpeq_uqps k4, xmm10, xmm7	VcmppsKRRI
+62 91 2c 08 c2 e0 10	vcmpeq_osps k4, xmm10, xmm24	VcmppsKRRI
+62 d1 04 08 c2 e2 18	vcmpeq_usps k4, xmm15, xmm10	VcmppsKRRI
+62 f1 7c 00 c2 e0 00	vcmpeqps k4, xmm16, xmm0	VcmppsKRRI
+62 b1 7c 00 c2 e7 08	vcmpeq_uqps k4, xmm16, xmm23	VcmppsKRRI
+62 d1 44 00 c2 e0 10	vcmpeq_osps k4, xmm23, xmm8	VcmppsKRRI
+62 91 44 00 c2 e2 18	vcmpeq_usps k4, xmm23, xmm26	VcmppsKRRI
+62 b1 3c 00 c2 e0 00	vcmpeqps k4, xmm24, xmm16	VcmppsKRRI
+62 f1 2c 00 c2 e7 08	vcmpeq_uqps k4, xmm26, xmm7	VcmppsKRRI
+62 91 2c 00 c2 e0 10	vcmpeq_osps k4, xmm26, xmm24	VcmppsKRRI
+62 d1 04 00 c2 e2 18	vcmpeq_usps k4, xmm31, xmm10	VcmppsKRRI
+62 f1 7c 08 c2 e8 00	vcmpeqps k5, xmm0, xmm0	VcmppsKRRI
+62 b1 7c 08 c2 ef 08	vcmpeq_uqps k5, xmm0, xmm23	VcmppsKRRI
+62 d1 44 08 c2 e8 10	vcmpeq_osps k5, xmm7, xmm8	VcmppsKRRI
+62 91 44 08 c2 ea 18	vcmpeq_usps k5, xmm7, xmm26	VcmppsKRRI
+62 b1 3c 08 c2 e8 00	vcmpeqps k5, xmm8, xmm16	VcmppsKRRI
+62 f1 2c 08 c2 ef 08	vcmpeq_uqps k5, xmm10, xmm7	VcmppsKRRI
+62 91 2c 08 c2 e8 10	vcmpeq_osps k5, xmm10, xmm24	VcmppsKRRI
+62 d1 04 08 c2 ea 18	vcmpeq_usps k5, xmm15, xmm10	VcmppsKRRI
+62 f1 7c 00 c2 e8 00	vcmpeqps k5, xmm16, xmm0	VcmppsKRRI
+62 b1 7c 00 c2 ef 08	vcmpeq_uqps k5, xmm16, xmm23	VcmppsKRRI
+62 d1 44 00 c2 e8 10	vcmpeq_osps k5, xmm23, xmm8	VcmppsKRRI
+62 91 44 00 c2 ea 18	vcmpeq_usps k5, xmm23, xmm26	VcmppsKRRI
+62 b1 3c 00 c2 e8 00	vcmpeqps k5, xmm24, xmm16	VcmppsKRRI
+62 f1 2c 00 c2 ef 08	vcmpeq_uqps k5, xmm26, xmm7	VcmppsKRRI
+62 91 2c 00 c2 e8 10	vcmpeq_osps k5, xmm26, xmm24	VcmppsKRRI
+62 d1 04 00 c2 ea 18	vcmpeq_usps k5, xmm31, xmm10	VcmppsKRRI
+62 f1 7c 08 c2 f0 00	vcmpeqps k6, xmm0, xmm0	VcmppsKRRI
+62 b1 7c 08 c2 f7 08	vcmpeq_uqps k6, xmm0, xmm23	VcmppsKRRI
+62 d1 44 08 c2 f0 10	vcmpeq_osps k6, xmm7, xmm8	VcmppsKRRI
+62 91 44 08 c2 f2 18	vcmpeq_usps k6, xmm7, xmm26	VcmppsKRRI
+62 b1 3c 08 c2 f0 00	vcmpeqps k6, xmm8, xmm16	VcmppsKRRI
+62 f1 2c 08 c2 f7 08	vcmpeq_uqps k6, xmm10, xmm7	VcmppsKRRI
+62 91 2c 08 c2 f0 10	vcmpeq_osps k6, xmm10, xmm24	VcmppsKRRI
+62 d1 04 08 c2 f2 18	vcmpeq_usps k6, xmm15, xmm10	VcmppsKRRI
+62 f1 7c 00 c2 f0 00	vcmpeqps k6, xmm16, xmm0	VcmppsKRRI
+62 b1 7c 00 c2 f7 08	vcmpeq_uqps k6, xmm16, xmm23	VcmppsKRRI
+62 d1 44 00 c2 f0 10	vcmpeq_osps k6, xmm23, xmm8	VcmppsKRRI
+62 91 44 00 c2 f2 18	vcmpeq_usps k6, xmm23, xmm26	VcmppsKRRI
+62 b1 3c 00 c2 f0 00	vcmpeqps k6, xmm24, xmm16	VcmppsKRRI
+62 f1 2c 00 c2 f7 08	vcmpeq_uqps k6, xmm26, xmm7	VcmppsKRRI
+62 91 2c 00 c2 f0 10	vcmpeq_osps k6, xmm26, xmm24	VcmppsKRRI
+62 d1 04 00 c2 f2 18	vcmpeq_usps k6, xmm31, xmm10	VcmppsKRRI
+62 f1 7c 08 c2 f8 00	vcmpeqps k7, xmm0, xmm0	VcmppsKRRI
+62 b1 7c 08 c2 ff 08	vcmpeq_uqps k7, xmm0, xmm23	VcmppsKRRI
+62 d1 44 08 c2 f8 10	vcmpeq_osps k7, xmm7, xmm8	VcmppsKRRI
+62 91 44 08 c2 fa 18	vcmpeq_usps k7, xmm7, xmm26	VcmppsKRRI
+62 b1 3c 08 c2 f8 00	vcmpeqps k7, xmm8, xmm16	VcmppsKRRI
+62 f1 2c 08 c2 ff 08	vcmpeq_uqps k7, xmm10, xmm7	VcmppsKRRI
+62 91 2c 08 c2 f8 10	vcmpeq_osps k7, xmm10, xmm24	VcmppsKRRI
+62 d1 04 08 c2 fa 18	vcmpeq_usps k7, xmm15, xmm10	VcmppsKRRI
+62 f1 7c 00 c2 f8 00	vcmpeqps k7, xmm16, xmm0	VcmppsKRRI
+62 b1 7c 00 c2 ff 08	vcmpeq_uqps k7, xmm16, xmm23	VcmppsKRRI
+62 d1 44 00 c2 f8 10	vcmpeq_osps k7, xmm23, xmm8	VcmppsKRRI
+62 91 44 00 c2 fa 18	vcmpeq_usps k7, xmm23, xmm26	VcmppsKRRI
+62 b1 3c 00 c2 f8 00	vcmpeqps k7, xmm24, xmm16	VcmppsKRRI
+62 f1 2c 00 c2 ff 08	vcmpeq_uqps k7, xmm26, xmm7	VcmppsKRRI
+62 91 2c 00 c2 f8 10	vcmpeq_osps k7, xmm26, xmm24	VcmppsKRRI
+62 d1 04 00 c2 fa 18	vcmpeq_usps k7, xmm31, xmm10	VcmppsKRRI
+62 f1 7c 08 c2 00 00	vcmpeqps k0, xmm0, xmmword ptr [rax]	VcmppsKRMI
+62 d1 44 09 c2 4d 00 01	vcmpltps k1 {k1}, xmm7, xmmword ptr [r13]	VcmppsKRMI
+62 f1 3c 0f c2 14 24 02	vcmpleps k2 {k7}, xmm8, xmmword ptr [rsp]	VcmppsKRMI
+62 91 2c 08 c2 1c d4 03	vcmpunordps k3, xmm10, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 04 09 c2 25 08 00 00 00 04	vcmpneqps k4 {k1}, xmm15, xmmword ptr [rip + 8]	VcmppsKRMI
+62 f1 7c 07 c2 69 7f 05	vcmpnltps k5 {k7}, xmm16, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 44 00 c2 71 80 06	vcmpnleps k6, xmm23, xmmword ptr [rcx - 2048]	VcmppsKRMI
+62 f1 3c 01 c2 b9 00 08 00 00 07	vcmpordps k7 {k1}, xmm24, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 f1 2c 07 c2 81 11 00 00 00 08	vcmpeq_uqps k0 {k7}, xmm26, xmmword ptr [rcx + 17]	VcmppsKRMI
+62 f1 04 00 c2 49 01 09	vcmpngeps k1, xmm31, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 f1 7c 19 c2 51 7f 0a	vcmpngtps k2 {k1}, xmm0, dword ptr [rcx + 508]{1to4}	VcmppsKRMI
+62 f1 44 1f c2 59 80 0b	vcmpfalseps k3 {k7}, xmm7, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 3c 18 c2 a1 00 02 00 00 0c	vcmpneq_oqps k4, xmm8, dword ptr [rcx + 512]{1to4}	VcmppsKRMI
+62 f1 2c 19 c2 a9 05 00 00 00 0d	vcmpgeps k5 {k1}, xmm10, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 04 1f c2 71 01 0e	vcmpgtps k6 {k7}, xmm15, dword ptr [rcx + 4]{1to4}	VcmppsKRMI
+62 f1 7c 00 c2 38 0f	vcmptrueps k7, xmm16, xmmword ptr [rax]	VcmppsKRMI
+62 d1 44 01 c2 45 00 10	vcmpeq_osps k0 {k1}, xmm23, xmmword ptr [r13]	VcmppsKRMI
+62 f1 3c 07 c2 0c 24 11	vcmplt_oqps k1 {k7}, xmm24, xmmword ptr [rsp]	VcmppsKRMI
+62 91 2c 00 c2 14 d4 12	vcmple_oqps k2, xmm26, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 04 01 c2 1d 08 00 00 00 13	vcmpunord_sps k3 {k1}, xmm31, xmmword ptr [rip + 8]	VcmppsKRMI
+62 f1 7c 0f c2 61 7f 14	vcmpneq_usps k4 {k7}, xmm0, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 44 08 c2 69 80 15	vcmpnlt_uqps k5, xmm7, xmmword ptr [rcx - 2048]	VcmppsKRMI
+62 f1 3c 09 c2 b1 00 08 00 00 16	vcmpnle_uqps k6 {k1}, xmm8, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 f1 2c 0f c2 b9 11 00 00 00 17	vcmpord_sps k7 {k7}, xmm10, xmmword ptr [rcx + 17]	VcmppsKRMI
+62 f1 04 08 c2 41 01 18	vcmpeq_usps k0, xmm15, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 f1 7c 11 c2 49 7f 19	vcmpnge_uqps k1 {k1}, xmm16, dword ptr [rcx + 508]{1to4}	VcmppsKRMI
+62 f1 44 17 c2 51 80 1a	vcmpngt_uqps k2 {k7}, xmm23, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 3c 10 c2 99 00 02 00 00 1b	vcmpfalse_osps k3, xmm24, dword ptr [rcx + 512]{1to4}	VcmppsKRMI
+62 f1 2c 11 c2 a1 05 00 00 00 1c	vcmpneq_osps k4 {k1}, xmm26, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 04 17 c2 69 01 1d	vcmpge_oqps k5 {k7}, xmm31, dword ptr [rcx + 4]{1to4}	VcmppsKRMI
+62 f1 7c 08 c2 30 1e	vcmpgt_oqps k6, xmm0, xmmword ptr [rax]	VcmppsKRMI
+62 d1 44 09 c2 7d 00 1f	vcmptrue_usps k7 {k1}, xmm7, xmmword ptr [r13]	VcmppsKRMI
+62 f1 7c 09 c2 00 00	vcmpeqps k0 {k1}, xmm0, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 08 c2 41 01 0c	vcmpneq_oqps k0, xmm0, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 08 c2 04 d4 18	vcmpeq_usps k0, xmm7, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 18 c2 81 05 00 00 00 04	vcmpneqps k0, xmm7, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 08 c2 81 00 08 00 00 10	vcmpeq_osps k0, xmm8, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 08 c2 45 00 1c	vcmpneq_osps k0, xmm10, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 18 c2 41 80 08	vcmpeq_uqps k0, xmm10, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 08 c2 41 7f 14	vcmpneq_usps k0, xmm15, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 7c 00 c2 00 00	vcmpeqps k0, xmm16, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 00 c2 41 01 0c	vcmpneq_oqps k0, xmm16, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 00 c2 04 d4 18	vcmpeq_usps k0, xmm23, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 10 c2 81 05 00 00 00 04	vcmpneqps k0, xmm23, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 00 c2 81 00 08 00 00 10	vcmpeq_osps k0, xmm24, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 00 c2 45 00 1c	vcmpneq_osps k0, xmm26, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 10 c2 41 80 08	vcmpeq_uqps k0, xmm26, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 00 c2 41 7f 14	vcmpneq_usps k0, xmm31, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 7c 08 c2 08 00	vcmpeqps k1, xmm0, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 08 c2 49 01 0c	vcmpneq_oqps k1, xmm0, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 08 c2 0c d4 18	vcmpeq_usps k1, xmm7, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 18 c2 89 05 00 00 00 04	vcmpneqps k1, xmm7, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 08 c2 89 00 08 00 00 10	vcmpeq_osps k1, xmm8, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 08 c2 4d 00 1c	vcmpneq_osps k1, xmm10, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 18 c2 49 80 08	vcmpeq_uqps k1, xmm10, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 08 c2 49 7f 14	vcmpneq_usps k1, xmm15, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 7c 00 c2 08 00	vcmpeqps k1, xmm16, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 00 c2 49 01 0c	vcmpneq_oqps k1, xmm16, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 00 c2 0c d4 18	vcmpeq_usps k1, xmm23, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 10 c2 89 05 00 00 00 04	vcmpneqps k1, xmm23, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 00 c2 89 00 08 00 00 10	vcmpeq_osps k1, xmm24, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 00 c2 4d 00 1c	vcmpneq_osps k1, xmm26, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 10 c2 49 80 08	vcmpeq_uqps k1, xmm26, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 00 c2 49 7f 14	vcmpneq_usps k1, xmm31, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 7c 08 c2 10 00	vcmpeqps k2, xmm0, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 08 c2 51 01 0c	vcmpneq_oqps k2, xmm0, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 08 c2 14 d4 18	vcmpeq_usps k2, xmm7, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 18 c2 91 05 00 00 00 04	vcmpneqps k2, xmm7, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 08 c2 91 00 08 00 00 10	vcmpeq_osps k2, xmm8, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 08 c2 55 00 1c	vcmpneq_osps k2, xmm10, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 18 c2 51 80 08	vcmpeq_uqps k2, xmm10, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 08 c2 51 7f 14	vcmpneq_usps k2, xmm15, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 7c 00 c2 10 00	vcmpeqps k2, xmm16, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 00 c2 51 01 0c	vcmpneq_oqps k2, xmm16, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 00 c2 14 d4 18	vcmpeq_usps k2, xmm23, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 10 c2 91 05 00 00 00 04	vcmpneqps k2, xmm23, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 00 c2 91 00 08 00 00 10	vcmpeq_osps k2, xmm24, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 00 c2 55 00 1c	vcmpneq_osps k2, xmm26, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 10 c2 51 80 08	vcmpeq_uqps k2, xmm26, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 00 c2 51 7f 14	vcmpneq_usps k2, xmm31, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 7c 08 c2 18 00	vcmpeqps k3, xmm0, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 08 c2 59 01 0c	vcmpneq_oqps k3, xmm0, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 08 c2 1c d4 18	vcmpeq_usps k3, xmm7, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 18 c2 99 05 00 00 00 04	vcmpneqps k3, xmm7, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 08 c2 99 00 08 00 00 10	vcmpeq_osps k3, xmm8, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 08 c2 5d 00 1c	vcmpneq_osps k3, xmm10, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 18 c2 59 80 08	vcmpeq_uqps k3, xmm10, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 08 c2 59 7f 14	vcmpneq_usps k3, xmm15, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 7c 00 c2 18 00	vcmpeqps k3, xmm16, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 00 c2 59 01 0c	vcmpneq_oqps k3, xmm16, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 00 c2 1c d4 18	vcmpeq_usps k3, xmm23, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 10 c2 99 05 00 00 00 04	vcmpneqps k3, xmm23, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 00 c2 99 00 08 00 00 10	vcmpeq_osps k3, xmm24, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 00 c2 5d 00 1c	vcmpneq_osps k3, xmm26, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 10 c2 59 80 08	vcmpeq_uqps k3, xmm26, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 00 c2 59 7f 14	vcmpneq_usps k3, xmm31, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 7c 08 c2 20 00	vcmpeqps k4, xmm0, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 08 c2 61 01 0c	vcmpneq_oqps k4, xmm0, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 08 c2 24 d4 18	vcmpeq_usps k4, xmm7, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 18 c2 a1 05 00 00 00 04	vcmpneqps k4, xmm7, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 08 c2 a1 00 08 00 00 10	vcmpeq_osps k4, xmm8, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 08 c2 65 00 1c	vcmpneq_osps k4, xmm10, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 18 c2 61 80 08	vcmpeq_uqps k4, xmm10, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 08 c2 61 7f 14	vcmpneq_usps k4, xmm15, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 7c 00 c2 20 00	vcmpeqps k4, xmm16, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 00 c2 61 01 0c	vcmpneq_oqps k4, xmm16, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 00 c2 24 d4 18	vcmpeq_usps k4, xmm23, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 10 c2 a1 05 00 00 00 04	vcmpneqps k4, xmm23, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 00 c2 a1 00 08 00 00 10	vcmpeq_osps k4, xmm24, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 00 c2 65 00 1c	vcmpneq_osps k4, xmm26, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 10 c2 61 80 08	vcmpeq_uqps k4, xmm26, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 00 c2 61 7f 14	vcmpneq_usps k4, xmm31, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 7c 08 c2 28 00	vcmpeqps k5, xmm0, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 08 c2 69 01 0c	vcmpneq_oqps k5, xmm0, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 08 c2 2c d4 18	vcmpeq_usps k5, xmm7, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 18 c2 a9 05 00 00 00 04	vcmpneqps k5, xmm7, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 08 c2 a9 00 08 00 00 10	vcmpeq_osps k5, xmm8, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 08 c2 6d 00 1c	vcmpneq_osps k5, xmm10, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 18 c2 69 80 08	vcmpeq_uqps k5, xmm10, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 08 c2 69 7f 14	vcmpneq_usps k5, xmm15, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 7c 00 c2 28 00	vcmpeqps k5, xmm16, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 00 c2 69 01 0c	vcmpneq_oqps k5, xmm16, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 00 c2 2c d4 18	vcmpeq_usps k5, xmm23, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 10 c2 a9 05 00 00 00 04	vcmpneqps k5, xmm23, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 00 c2 a9 00 08 00 00 10	vcmpeq_osps k5, xmm24, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 00 c2 6d 00 1c	vcmpneq_osps k5, xmm26, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 10 c2 69 80 08	vcmpeq_uqps k5, xmm26, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 00 c2 69 7f 14	vcmpneq_usps k5, xmm31, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 7c 08 c2 30 00	vcmpeqps k6, xmm0, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 08 c2 71 01 0c	vcmpneq_oqps k6, xmm0, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 08 c2 34 d4 18	vcmpeq_usps k6, xmm7, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 18 c2 b1 05 00 00 00 04	vcmpneqps k6, xmm7, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 08 c2 b1 00 08 00 00 10	vcmpeq_osps k6, xmm8, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 08 c2 75 00 1c	vcmpneq_osps k6, xmm10, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 18 c2 71 80 08	vcmpeq_uqps k6, xmm10, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 08 c2 71 7f 14	vcmpneq_usps k6, xmm15, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 7c 00 c2 30 00	vcmpeqps k6, xmm16, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 00 c2 71 01 0c	vcmpneq_oqps k6, xmm16, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 00 c2 34 d4 18	vcmpeq_usps k6, xmm23, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 10 c2 b1 05 00 00 00 04	vcmpneqps k6, xmm23, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 00 c2 b1 00 08 00 00 10	vcmpeq_osps k6, xmm24, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 00 c2 75 00 1c	vcmpneq_osps k6, xmm26, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 10 c2 71 80 08	vcmpeq_uqps k6, xmm26, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 00 c2 71 7f 14	vcmpneq_usps k6, xmm31, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 7c 08 c2 38 00	vcmpeqps k7, xmm0, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 08 c2 79 01 0c	vcmpneq_oqps k7, xmm0, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 08 c2 3c d4 18	vcmpeq_usps k7, xmm7, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 18 c2 b9 05 00 00 00 04	vcmpneqps k7, xmm7, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 08 c2 b9 00 08 00 00 10	vcmpeq_osps k7, xmm8, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 08 c2 7d 00 1c	vcmpneq_osps k7, xmm10, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 18 c2 79 80 08	vcmpeq_uqps k7, xmm10, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 08 c2 79 7f 14	vcmpneq_usps k7, xmm15, xmmword ptr [rcx + 2032]	VcmppsKRMI
+62 f1 7c 00 c2 38 00	vcmpeqps k7, xmm16, xmmword ptr [rax]	VcmppsKRMI
+62 f1 7c 00 c2 79 01 0c	vcmpneq_oqps k7, xmm16, xmmword ptr [rcx + 16]	VcmppsKRMI
+62 91 44 00 c2 3c d4 18	vcmpeq_usps k7, xmm23, xmmword ptr [r12 + 8*r10]	VcmppsKRMI
+62 f1 44 10 c2 b9 05 00 00 00 04	vcmpneqps k7, xmm23, dword ptr [rcx + 5]{1to4}	VcmppsKRMI
+62 f1 3c 00 c2 b9 00 08 00 00 10	vcmpeq_osps k7, xmm24, xmmword ptr [rcx + 2048]	VcmppsKRMI
+62 d1 2c 00 c2 7d 00 1c	vcmpneq_osps k7, xmm26, xmmword ptr [r13]	VcmppsKRMI
+62 f1 2c 10 c2 79 80 08	vcmpeq_uqps k7, xmm26, dword ptr [rcx - 512]{1to4}	VcmppsKRMI
+62 f1 04 00 c2 79 7f 14	vcmpneq_usps k7, xmm31, xmmword ptr [rcx + 2032]	VcmppsKRMI
 62 f2 7d 08 75 c0	vpermi2b xmm0, xmm0, xmm0	Vpermi2bRRR
 62 f2 45 09 75 ff	vpermi2b xmm7 {k1}, xmm7, xmm7	Vpermi2bRRR
 62 52 3d 0f 75 c0	vpermi2b xmm8 {k7}, xmm8, xmm8	Vpermi2bRRR

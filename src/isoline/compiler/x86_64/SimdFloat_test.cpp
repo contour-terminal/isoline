@@ -57,7 +57,6 @@ using isoline::compiler::x86_64::SimdTierTable;
 using isoline::compiler::x86_64::testing::compileSimd;
 using isoline::compiler::x86_64::testing::instantiateSimd;
 using isoline::compiler::x86_64::testing::namesOf;
-using isoline::compiler::x86_64::testing::SelectionOptions;
 using isoline::compiler::x86_64::testing::selectOf;
 using isoline::compiler::x86_64::testing::simdSelection;
 using isoline::execution::testing::CompiledInstance;
@@ -392,12 +391,14 @@ TEST_CASE("X86_64Simd.everyFloatRowExercised")
 namespace
 {
 
-/// Whether @p row is a legacy SSE form of an XMM register: no VEX prefix, an XMM operand (D10 forbids one in
-/// code selected for AVX: the SSE/AVX transition).
+/// Whether @p row is a legacy SSE form of an XMM register: neither a VEX nor an EVEX prefix, an XMM operand
+/// (D10 forbids one in code selected for AVX: the SSE/AVX transition; an AVX-512 row's EVEX form is none).
 [[nodiscard]] bool isLegacySse(isoline::compiler::x86_64::EncodingRow const& row) noexcept
 {
     using isoline::compiler::x86_64::OperandKind;
-    return isoline::compiler::x86_64::prefixRow(row.prefix).kind != isoline::compiler::x86_64::PrefixKind::Vex
+    using isoline::compiler::x86_64::PrefixKind;
+    auto const kind = isoline::compiler::x86_64::prefixRow(row.prefix).kind;
+    return kind != PrefixKind::Vex && kind != PrefixKind::Evex
            && std::ranges::any_of(row.slots,
                                   [](auto const& slot) { return slot.kind == OperandKind::Vector; });
 }
@@ -448,4 +449,33 @@ TEST_CASE("X86_64Simd.noLegacySseMovesUnderAvx")
     }));
     CHECK(std::ranges::contains(names, std::string_view { "VmovupsMR" }));
     CHECK(std::ranges::contains(names, std::string_view { "VmovupsRM" }));
+    // The AVX-512 tiers too, the spilling function and an operation only an EVEX row lowers (vpmullq): their
+    // EVEX forms are no legacy SSE either.
+    auto const evex = isoline::text::compileText(
+        "(module (func (param v128 v128) (result v128) (i64x2.mul (local.get 0) (local.get 1))))",
+        isoline::text::TextLimits {});
+    REQUIRE(evex.has_value());
+    auto evexNames = std::vector<std::string_view> {};
+    for (auto const& wide: SimdTierTable)
+    {
+        if (!wide.features.contains(isoline::compiler::machine::CpuFeature::Avx512F))
+            continue;
+        INFO("tier " << wide.name);
+        for (auto const& [module, codeIndex]: { std::pair { &*bytes, 1U }, std::pair { &*evex, 0U } })
+        {
+            auto wideOptions = simdSelection(wide.features);
+            wideOptions.translation.codeIndex = codeIndex;
+            auto const wideSelected = selectOf(*module, wideOptions);
+            for (auto const& entry: isoline::compiler::x86_64::testing::encodedOf(*wideSelected))
+            {
+                auto const& row = isoline::compiler::x86_64::encodingRow(entry.mnemonic);
+                INFO(row.name);
+                CHECK_FALSE(isLegacySse(row));
+                if (isoline::compiler::x86_64::prefixRow(row.prefix).kind
+                    == isoline::compiler::x86_64::PrefixKind::Evex)
+                    evexNames.push_back(row.name);
+            }
+        }
+    }
+    CHECK_FALSE(evexNames.empty());
 }

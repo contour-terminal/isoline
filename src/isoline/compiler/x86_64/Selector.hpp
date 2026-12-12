@@ -374,6 +374,16 @@ namespace emitters
                           .encoding = VectorEncoding::Vex };
     }
 
+    /// The vector sequence @p sequence in the Evex encoding (D23: an AVX-512 row's; VectorEncoding::Evex).
+    constexpr Emission evexSequence(VectorSequence sequence) noexcept
+    {
+        return Emission {
+            .kind = EmitterKind::VectorSequence,
+            .parameter = static_cast<uint8_t>(sequence),
+            .encoding = VectorEncoding::Evex,
+        };
+    }
+
     /// canonicalizeNanVector in @p encoding.
     constexpr Emission canonicalizeNanVector(VectorEncoding encoding) noexcept
     {
@@ -391,6 +401,11 @@ namespace requirements
     inline constexpr auto Lzcnt = machine::CpuFeatures {}.with(machine::CpuFeature::Lzcnt);   ///< LZCNT.
     inline constexpr auto Bmi1 = machine::CpuFeatures {}.with(machine::CpuFeature::Bmi1);     ///< BMI1.
     inline constexpr auto Bmi2 = machine::CpuFeatures {}.with(machine::CpuFeature::Bmi2);     ///< BMI2.
+    /// AVX-512 F and VL: EVEX on XMM, what every AVX-512 row needs (D23).
+    inline constexpr auto Avx512 =
+        machine::CpuFeatures {}.with(machine::CpuFeature::Avx512F).with(machine::CpuFeature::Avx512Vl);
+    inline constexpr auto Avx512Dq = Avx512.with(machine::CpuFeature::Avx512Dq);         ///< And DQ.
+    inline constexpr auto Avx512Bitalg = Avx512.with(machine::CpuFeature::Avx512Bitalg); ///< And BITALG.
 } // namespace requirements
 
 /// A row of the selection table: one enumerator per row of Selection.def, in its order.
@@ -497,6 +512,31 @@ inline constexpr auto RowsByOperation = [] {
 static_assert(
     isSelectionTableComplete(),
     "SelectionTable must hold its rows in Operation order, every operation's last row its baseline");
+
+/// Whether every vector sequence row of @p table is emitted in an encoding its sequence allows and its
+/// features run: a sequence that names what only Evex emits (needsEvexEncoding()) in Evex, and an Evex row
+/// requiring AVX-512 F and VL (D23); a VEX one requiring AVX (D10).
+[[nodiscard]] constexpr bool areVectorEncodingsRequired(
+    std::span<SelectionRow const> table = SelectionTable) noexcept
+{
+    return std::ranges::all_of(table, [](SelectionRow const& row) {
+        if (row.emitter.kind != EmitterKind::VectorSequence)
+            return true;
+        auto const& sequence = vectorSequenceRow(static_cast<VectorSequence>(row.emitter.parameter));
+        switch (row.emitter.encoding)
+        {
+            case VectorEncoding::Legacy: return !needsEvexEncoding(sequence);
+            case VectorEncoding::Vex:
+                return !needsEvexEncoding(sequence) && row.requirement.containsAll(requirements::Avx);
+            case VectorEncoding::Evex: return row.requirement.containsAll(requirements::Avx512);
+        }
+        return false;
+    });
+}
+
+static_assert(
+    areVectorEncodingsRequired(),
+    "a vector sequence row must be emitted in an encoding its sequence allows and its features run");
 
 /// How often each row was selected, by one selector.
 struct SelectionStatistics

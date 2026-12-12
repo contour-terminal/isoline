@@ -169,6 +169,14 @@ void MachineFunction::requireRegister(RegisterName const& name) const noexcept
 
 uint32_t MachineFunction::append(BlockId block, uint16_t opcode, std::span<MachineOperand const> operands)
 {
+    return append(block, opcode, operands, 0);
+}
+
+uint32_t MachineFunction::append(BlockId block,
+                                 uint16_t opcode,
+                                 std::span<MachineOperand const> operands,
+                                 uint8_t options)
+{
     Require(std::to_underlying(block) < _blocks.size());
     for (auto const& operand: operands)
     {
@@ -190,7 +198,10 @@ uint32_t MachineFunction::append(BlockId block, uint16_t opcode, std::span<Machi
     auto const begin = narrow(_operands.size());
     _operands.insert(_operands.end(), operands.begin(), operands.end());
     _instructions.push_back(MachineInstruction {
-        .opcode = opcode, .operands = PoolRange { .begin = begin, .count = narrow(operands.size()) } });
+        .opcode = opcode,
+        .options = options,
+        .operands = PoolRange { .begin = begin, .count = narrow(operands.size()) },
+    });
     _blocks[std::to_underlying(block)].instructions.push_back(index);
     return index;
 }
