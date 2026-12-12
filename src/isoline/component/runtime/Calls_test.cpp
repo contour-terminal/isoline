@@ -879,7 +879,7 @@ TEST_CASE("Calls.interruptIsTrapAndLocksDown")
 
 TEST_CASE("Calls.lowerDuringStartFunction")
 {
-    // The core start function calls a lowered host function while no task is in progress.
+    // The core start function calls a lowered host function while no call but its own is in progress.
     auto const engine = GENERATE(from_range(Engines));
     auto const bytes = singleModuleComponent(
         R"((module

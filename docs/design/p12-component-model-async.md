@@ -388,8 +388,8 @@ reproducible. A seeded random order is a test-only option, for the fuzz target (
   detected: event loop cannot make further progress` (Wasmtime 51 traps the same, `AsyncDeadlock`, only on its
   trap-on-idle path: `component/concurrent.rs:1305-1312`).
 - A sync *lower* that blocks waits on its subtask with `wait_until` on its own fiber, as the reference does.
-- **Blocking where the stack is not a fiber traps.** Instantiation runs on the host stack, with no fiber, as one
-  synchronous task: a built-in or a sync lower that would block in a start function traps `cannot block a
+- **Blocking where the stack is not a fiber traps.** A core start function runs on the host stack, with no fiber,
+  under a synchronous task of its own: a built-in or a sync lower that would block in a start function traps `cannot block a
   synchronous task before returning` (`async/dont-block-start`). The same holds for any block on a non-fiber stack
   (D2's safety net). Resource destructors run on the stack of whoever drops the resource (`resource.drop` lifts and
   lowers the destructor synchronously), so a destructor that blocks traps the same way when that stack is not a
