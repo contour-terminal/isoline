@@ -1078,10 +1078,10 @@ std::expected<uint64_t, Trap> GuestMemory::reallocate(uint64_t old,
         auto call = std::optional<TaskInProgress> {};
         if (_instance->threadUse == ThreadUse::Reads) [[unlikely]]
         {
-            auto admitted = TaskInProgress::admit(*_instance);
-            if (!admitted)
-                return std::unexpected { std::move(admitted.error()) };
-            call.emplace(*admitted, _store->resources().tasks(), _store->scheduler(), *_instance);
+            if (auto begun = TaskInProgress::beginIn(
+                    call, _store->resources().tasks(), _store->scheduler(), *_instance);
+                !begun)
+                return std::unexpected { std::move(begun.error()) };
         }
         auto const cleared = MayLeaveCleared { *_instance };
         auto const called = _store->coreStore().call(**_realloc, args, result);
