@@ -778,8 +778,8 @@ The published constants (checked against the code by `PublishedLimits.compilerCo
 - `CompileWeights parameter (arm64)`: 986 bytes per unit, the compile memory a unit of the class reserves, measured on functions of 1'000 parameters, with and without a call.
 - `CompileWeights reference check (x86-64)`: 3359 bytes per unit, the compile memory a unit of the class reserves, measured on br_on_null and ref.as_non_null of a global.
 - `CompileWeights reference check (arm64)`: 1353 bytes per unit, the compile memory a unit of the class reserves, measured on br_on_null and ref.as_non_null of a global.
-- `CompileWeights call argument (x86-64)`: 129 bytes per unit, the compile memory a unit of the class reserves, measured on calls of 1'000 arguments.
-- `CompileWeights call argument (arm64)`: 0 bytes per unit, the compile memory a unit of the class reserves, measured on calls of 1'000 arguments.
+- `CompileWeights call argument (x86-64)`: 248 bytes per unit, the compile memory a unit of the class reserves, measured on calls of 1'000 arguments.
+- `CompileWeights call argument (arm64)`: 230 bytes per unit, the compile memory a unit of the class reserves, measured on calls of 1'000 arguments.
 - `CompileFunctionOverheadBytes (x86-64)`: 187854 bytes, what every function reserves besides, however small its body.
 - `CompileFunctionOverheadBytes (arm64)`: 161645 bytes, what every function reserves besides, however small its body.
 - `CompileLiveInEntryBytes`: 21 bytes per live-in entry, what each value live into a block reserves past its function's bound, as liveness finds it.
@@ -847,7 +847,7 @@ and Deterministic alike, Spectre guard on (2026-11-29):
 | float rounding | `f32` and `f64` `ceil`, `floor`, `trunc` and `nearest` without SSE4.1 | 5'808 (`f32`, Deterministic) | 8'712 |
 | parameter | functions of 1'000 parameters, with and without a call (2026-12-11) | 642 (around a call) | 963 |
 | reference check | `br_on_null` and `ref.as_non_null` of a global (2026-12-11) | 2'239 | 3'359 |
-| call argument | calls of 1'000 arguments, 996 of them distinct constants (2026-12-12) | 86 | 129 |
+| call argument | calls of 1'000 arguments, 996 of them distinct constants (2026-12-12) | 165 (GCC 16 `gcc-debug` on the reference machine; 86 under Clang) | 248 |
 
 A `br_table` label is measured on one table of 16'384 labels as well as on runs of narrow ones (2026-12-02):
 a run of narrow tables frees each table's temporaries before the next, so its share is what a label keeps,
@@ -878,7 +878,7 @@ allocated does not depend on the sanitizer):
 | float rounding | 1'997 (`f64` roundings, Deterministic: `frint*` and the canonicalization) | 2'996 |
 | parameter | 657 (1'000 parameters alone, 2026-12-11) | 986 |
 | reference check | 902 | 1'353 |
-| call argument | none past its arguments' own weights (the constants' Plain 1'157 holds them) | 0 |
+| call argument | 153 (GCC 16 `gcc-debug`, 2026-12-12; under Clang none past the constants' Plain 1'157) | 230 |
 
 arm64's overhead is the most any spec selftest function allocated past its units' weights on arm64, 107'763
 bytes (`Arm64Hostile.specFunctionsStayWithinTheirReservation`), with half again of headroom: 161'645. Under
@@ -902,8 +902,12 @@ parameter whose body is 999 constants and a `return_call` of 1'000 arguments
 (`Hostile.tailCallChainsWithThousandArguments`' `rotate` entry) allocated 1'309'656 bytes on x86-64 against a
 reservation of 1'272'532 that counted no argument, as it did before exception handling was compiled (the same bytes
 at `4745a267`, and with the compile's features without exception handling: that function's calls have no site).
-Under the weight it reserves 1'401'532. On arm64 the arguments measured nothing past their constants' Plain
-weight, so the column holds 0, and the probe holds arm64 to it.
+Under the weight it reserves 1'520'532. The weights are GCC's: a debug build with GCC 16 (`gcc-debug`, libstdc++)
+allocates 165 bytes an argument on x86-64 (24'241'888 bytes for the probe's 20'000, on the reference machine, and
+the same on macOS) and 153 on arm64, where Clang's builds measured 86 and nothing past the constants' Plain weight.
+The first weights, 129 and 0, were measured under Clang alone, and GCC 16's build overran both. A weight must hold
+on every supported toolchain and build type, so each column is the largest share any of them measures, with half
+again of headroom: 248 and 230.
 
 `br_on_null`, `br_on_non_null` and `ref.as_non_null` are a class of their own too (2026-12-11): measured as plain
 units, a piece of each measured 1'303 bytes a unit on x86-64 against Plain's 992, a test of the reference's kind
