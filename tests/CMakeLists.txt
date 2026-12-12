@@ -1081,9 +1081,11 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
 
     # What a component may make the host hold, measured the same way: decoding, validating, planning,
     # instantiating and calling, under hostile inputs (deep and doubling types, deep nesting, exponential
-    # instantiation, lying lengths, handles to the store's cap, reverse drops). A binary of its own, since
-    # only it links the component model, which the core memory test must not.
-    add_executable(isoline_component_memory_test memory/AllocationCounter.cpp memory/ComponentMemory_test.cpp)
+    # instantiation, lying lengths, handles to the store's cap, reverse drops), and the async runtime's task
+    # and thread tables as they grow. A binary of its own, since only it links the component model, which the
+    # core memory test must not.
+    add_executable(isoline_component_memory_test memory/AllocationCounter.cpp memory/ComponentMemory_test.cpp
+                   memory/ComponentThreadsMemory_test.cpp)
     # The recursion runs on a thread of a measured stack size (runtime/testing/StackThread.hpp).
     if(WIN32)
         target_sources(isoline_component_memory_test PRIVATE
@@ -1445,6 +1447,7 @@ set(isolineContractRows
     "Contract.Fiber.resumeOfAFinishedFiber|_phase != Phase::Running && _phase != Phase::Finished"
     "Contract.Fiber.destroyingASuspendedFiber|hasNoLiveFrames\\(\\)"
     "Contract.Fiber.suspendOfAnotherFiber|_switcher->runsTheCaller\\(\\)"
+    "Contract.BudgetedFiberStackAllocator.releaseOnlyWhatItHandedOut|_charged >= _chargePerStack"
     "Contract.ExecutionContext.fiberInvocationNeedsARunningBudget|_store->isStepBudgetRunning\\(\\)"
     "Contract.ExecutionContext.switchRequiresASettledBudget|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.ExecutionContext.hostReturningOnAnotherContext|&returnedOn == &calledOn"

@@ -119,12 +119,27 @@ component/runtime/ComponentStore.cpp | ComponentStore::bind | 2 | allocates (std
 component/runtime/ComponentStore.cpp | ComponentStore::resolve | 2 | a throwing interface
 component/runtime/ComponentStore.cpp | ComponentStore::run | 9 | a throwing interface
 component/runtime/ComponentStore.cpp | ComponentStore::callGuestDestructor | 1 | a throwing interface
+component/runtime/ComponentStore.cpp | checkedLimits | 1 | calls a function that may throw
 component/runtime/HandleTable.cpp | HandleTable::add | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-component/runtime/Resources.cpp | TaskStack::resolve | 2 | a throwing interface
-component/runtime/Resources.cpp | Subtask::addLender | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Resources.cpp | ResourceOperations::liftOwn | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Resources.cpp | ResourceOperations::liftBorrow | 1 | a throwing interface
 component/runtime/Resources.cpp | ResourceOperations::lowerBorrow | 2 | a throwing interface
+component/runtime/Scheduler.cpp | Scheduler::resumeWith | 1 | a throwing interface
+component/runtime/Scheduler.cpp | Scheduler::tick | 1 | a throwing interface
+component/runtime/Threads.cpp | Task::cancel | 1 | calls a function that may throw
+component/runtime/Threads.cpp | Task::returnResult | 1 | calls a function that may throw
+component/runtime/Threads.cpp | Task::start | 1 | calls a function that may throw
+component/runtime/Threads.cpp | TaskTable::resolve | 1 | a throwing interface
+component/runtime/Threads.cpp | Thread::block | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Threads.cpp | Thread::suspendThenResume | 1 | calls a function that may throw
+component/runtime/Threads.cpp | Thread::yieldThenResume | 1 | calls a function that may throw
+component/runtime/Threads.cpp | ThreadIndexTable::add | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Waitables.cpp | Subtask::addLender | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Waitables.cpp | Subtask::resolve | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Waitables.cpp | Waitable::takePendingEvent | 1 | a throwing interface
+component/runtime/Waitables.cpp | Waitable::join | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Waitables.cpp | Waitable::beginSyncWait | 1 | a throwing interface
+component/runtime/Waitables.cpp | WaitableSet::takePendingEvent | 1 | a throwing interface
 component/text/ComponentReader.cpp | Reading::resolve | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/text/ComponentReader.cpp | Reading::emit | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/types/TypeArena.cpp | TypeArena::intern | 3 | allocates (std::bad_alloc reaches the P17 boundary)

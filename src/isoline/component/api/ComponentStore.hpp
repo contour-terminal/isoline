@@ -494,7 +494,10 @@ class ComponentStore
     /// An empty, live store.
     /// @param engine The engine whose components it instantiates; outlives the store.
     /// @param allocator Allocates every linear memory; outlives the store.
-    /// @param config Its caps (ComponentConfig::limits); the features are the components'.
+    /// @param config Its caps (ComponentConfig::limits); the features are the components'. Precondition
+    ///        (checked): checkStoreLimits() accepts the limits, which otherwise would refuse every thread the
+    ///        store made. An embedder that takes its limits from a user asks checkStoreLimits() first, to
+    ///        refuse the configuration with its text instead.
     /// @param observer Observes every poll; none when null; outlives the store.
     /// @throws std::bad_alloc When the host has no memory for the empty store.
     ComponentStore(isoline::api::Engine const& engine,
@@ -561,8 +564,9 @@ class ComponentStore
     /// Whether a trap locked the store down (D6): no guest code of it runs again.
     [[nodiscard]] bool isLockedDown() const noexcept;
 
-    /// Whether a call or an instantiation of the store runs: when moving it is a precondition violation,
-    /// which a C wrapper refuses as an error value instead.
+    /// Whether a call of the store runs, on the host's stack or on a fiber of one of its threads, or an
+    /// instantiation does: when moving it is a precondition violation, which a C wrapper refuses as an error
+    /// value instead.
     [[nodiscard]] bool isBusy() const noexcept;
 
     /// The runtime store, for what the api does not cover.

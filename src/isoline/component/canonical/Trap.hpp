@@ -50,7 +50,23 @@ enum class TrapCode : uint8_t
     RepresentationTooWide,
     UncaughtException, ///< A core exception no handler caught reached the component boundary.
     StoreDeleted,      ///< The component store is gone, or tearing down: what a host destructor's call meets.
-    Core,              ///< A core trap (Trap::core), its message the core's.
+    // The async canonical ABI's traps (P12): later tasks append their rows here, before Core.
+    BlockSync,          ///< A synchronous task blocked before it returned, or something blocked off a fiber.
+    Deadlock,           ///< The event loop has no thread it can run, and nothing outstanding to wait for.
+    CallbackCode,       ///< A callback returned a code the ABI does not define.
+    TaskResolved,       ///< A task resolved (`task.return`, or cancelled) a second time.
+    TaskSynchronous,    ///< A built-in only an async task may call, called by a synchronous one.
+    TaskReturnMismatch, ///< `task.return`'s type or options are not the current task's.
+    TaskUnresolved,     ///< A task's last thread exited before the task resolved.
+    Threads,            ///< The store's threads would pass ComponentLimits::maxThreads.
+    FiberStackBytes,    ///< The store's fiber stacks would pass ComponentLimits::maxFiberStackBytes.
+    FiberUnavailable,   ///< The host refused a fiber stack's mapping (not deterministic, like running out of
+                        ///< memory).
+    Unwound,            ///< The store unwound a suspended thread at its teardown (carried as a pending trap).
+    WaitableSyncAndAsync, ///< A waitable used synchronously while it is in a waitable set.
+    DropSetWithWaiters,   ///< A waitable set dropped while a thread waits on it.
+    TaskNotCancelled,     ///< `task.cancel` called by a task whose cancellation was not delivered.
+    Core,                 ///< A core trap (Trap::core), its message the core's.
 };
 
 /// The last TrapCode enumerator; it must name whichever enumerator is listed last above.
@@ -102,6 +118,26 @@ inline constexpr auto TrapCodeTable = std::to_array<TrapCodeRow>({
       .format = "resource representation {} does not fit a borrow's i32" },
     { .code = TrapCode::UncaughtException, .format = "uncaught exception" },
     { .code = TrapCode::StoreDeleted, .format = "component store is gone" },
+    { .code = TrapCode::BlockSync, .format = "cannot block a synchronous task before returning" },
+    { .code = TrapCode::Deadlock, .format = "deadlock detected: event loop cannot make further progress" },
+    { .code = TrapCode::CallbackCode, .format = "unsupported callback code" },
+    { .code = TrapCode::TaskResolved, .format = "task already resolved" },
+    { .code = TrapCode::TaskSynchronous, .format = "`{}` called by a synchronous task" },
+    { .code = TrapCode::TaskReturnMismatch,
+      .format = "invalid `task.return` signature and/or options for current task" },
+    { .code = TrapCode::TaskUnresolved, .format = "task exited without resolving" },
+    { .code = TrapCode::Threads,
+      .format = LimitTable[static_cast<std::size_t>(ComponentLimit::Threads)].message },
+    { .code = TrapCode::FiberStackBytes,
+      .format = LimitTable[static_cast<std::size_t>(ComponentLimit::FiberStackBytes)].message },
+    { .code = TrapCode::FiberUnavailable, .format = "fiber stack unavailable: {}" },
+    { .code = TrapCode::Unwound, .format = "thread unwound by its store" },
+    // Wasmtime 51's environ/src/trap_encoding.rs.
+    { .code = TrapCode::WaitableSyncAndAsync,
+      .format = "waitable cannot be used synchronously while added to a waitable set" },
+    { .code = TrapCode::DropSetWithWaiters, .format = "cannot drop waitable set with waiters" },
+    { .code = TrapCode::TaskNotCancelled,
+      .format = "`task.cancel` called by task which has not been cancelled" },
     { .code = TrapCode::Core, .format = "{}" },
 });
 

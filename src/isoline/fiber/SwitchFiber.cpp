@@ -102,7 +102,7 @@ namespace
         /// @copydoc IFiberBackend::prepare
         /// An OS-placed stack is refused (Unsupported): the switch needs its top.
         [[nodiscard]] std::expected<std::unique_ptr<IFiberSwitcher>, FiberError> prepare(
-            FiberStack& stack, FiberMain main, void* argument) noexcept override
+            FiberStack& stack, FiberMain main, void* argument) override
         {
             if (stack.placement() != StackPlacement::Isoline)
                 return std::unexpected { FiberError::Unsupported };

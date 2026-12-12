@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <string>
 #include <string_view>
@@ -90,6 +91,17 @@ struct ComponentLimits
     /// Per ComponentStore: the owns the host holds (R12), each lifted to the host or made by
     /// hostResource(); their table is charged to maxLiveValueBytes too.
     uint32_t maxHostOwns = 1'000'000;
+    /// Per ComponentStore: the live component threads, each on its own fiber (D4); one more traps
+    /// `thread.new-indirect`, and refuses a task's implicit thread before it starts. It bounds the
+    /// address space the store's fiber stacks reserve: maxThreads x the reservation of one.
+    uint32_t maxThreads = 1'024;
+    /// The host stack bytes each fiber reserves above its engine's guest part (D4): lift/lower's scratch,
+    /// the interpreter loop, the built-ins and the nested component hops, which a realtime store fits to
+    /// it. Each live or pooled fiber stack charges it to maxFiberStackBytes.
+    uint64_t fiberHostReserveBytes = uint64_t { 1 } << 20;
+    /// Per ComponentStore: the host reserves (fiberHostReserveBytes) of its live and pooled fiber stacks
+    /// together, charged before a stack is mapped and released when the pool returns it to the OS.
+    uint64_t maxFiberStackBytes = uint64_t { 1 } << 30;
 
     /// Two sets of limits are equal when every limit is.
     bool operator==(ComponentLimits const&) const = default;
@@ -127,10 +139,13 @@ enum class ComponentLimit : uint8_t
     CoreMatchingSteps,
     NestedCalls,
     HostOwns,
+    Threads,
+    FiberHostReserve,
+    FiberStackBytes,
 };
 
 /// The last ComponentLimit enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastComponentLimit = ComponentLimit::HostOwns;
+inline constexpr auto LastComponentLimit = ComponentLimit::FiberStackBytes;
 
 /// The number of ComponentLimit enumerators, as LastComponentLimit counts them.
 inline constexpr auto ComponentLimitCount = static_cast<std::size_t>(LastComponentLimit) + 1;
@@ -328,6 +343,28 @@ inline constexpr auto LimitTable = std::to_array<ComponentLimitRow>({
           "or made by hostResource(); one more fails the call ResourceExhausted",
       .message = "host-held owns exceed the limit of {}",
       .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.maxHostOwns; } },
+    // Isoline's own (D4): Wasmtime 51 caps a store's live fibers at 64 (runtime/fiber.rs).
+    { .limit = ComponentLimit::Threads,
+      .name = "maxThreads",
+      .rule = "live component threads of one ComponentStore, each on its own fiber; one more traps "
+              "`thread.new-indirect`, and refuses a task's implicit thread before it starts",
+      .message = "threads count exceeds limit of {}",
+      .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.maxThreads; } },
+    { .limit = ComponentLimit::FiberHostReserve,
+      .name = "fiberHostReserveBytes",
+      .rule = "host stack bytes each fiber reserves above its engine's guest part (D4), charged to "
+              "maxFiberStackBytes while its stack is live or pooled",
+      .message = "fiber host reserve of {} bytes exceeds the fiber stack bytes",
+      .value = [](ComponentLimits const& limits) noexcept -> uint64_t {
+          return limits.fiberHostReserveBytes;
+      } },
+    { .limit = ComponentLimit::FiberStackBytes,
+      .name = "maxFiberStackBytes",
+      .rule =
+          "host reserves of the live and pooled fiber stacks of one ComponentStore together, each charged "
+          "before its stack is mapped and released when the pool returns the stack to the OS",
+      .message = "fiber stack bytes exceed the limit of {}",
+      .value = [](ComponentLimits const& limits) noexcept -> uint64_t { return limits.maxFiberStackBytes; } },
 });
 
 static_assert(
@@ -367,6 +404,42 @@ static_assert(
 [[nodiscard]] inline std::string limitMessage(ComponentLimit limit, uint64_t value)
 {
     return std::vformat(limitRow(limit).message, std::make_format_args(value));
+}
+
+/// One way a set of limits can refuse every thread a ComponentStore would make: a row of StoreLimitRules.
+struct StoreLimitRule
+{
+    ComponentLimit limit; ///< The cap that refuses; its message words the refusal.
+    /// Whether @p limits refuse every thread by this rule.
+    bool (*refusesEveryThread)(ComponentLimits const& limits) noexcept;
+};
+
+/// The ways a set of limits refuses every thread a store would make: such a store is refused at its
+/// construction, not at its first thread.
+inline constexpr auto StoreLimitRules = std::to_array<StoreLimitRule>({
+    // No thread at all: every implicit thread and `thread.new-indirect` would trap Threads.
+    { .limit = ComponentLimit::Threads,
+      .refusesEveryThread = [](ComponentLimits const& limits) noexcept { return limits.maxThreads == 0; } },
+    // One fiber stack's host reserve past the stacks' whole budget: every stack would be refused.
+    { .limit = ComponentLimit::FiberHostReserve,
+      .refusesEveryThread =
+          [](ComponentLimits const& limits) noexcept {
+              return limits.fiberHostReserveBytes > limits.maxFiberStackBytes;
+          } },
+});
+
+/// Whether @p limits can make a ComponentStore: no rule of StoreLimitRules refuses every thread by them. The
+/// store's constructor requires it (checked); an embedder asks first to refuse its own configuration with
+/// the text.
+/// @param limits The limits.
+/// @return Nothing; or the first refusing rule's text, its limit's message formatted with that limit's value.
+/// @throws std::bad_alloc When the text cannot be stored.
+[[nodiscard]] inline std::expected<void, std::string> checkStoreLimits(ComponentLimits const& limits)
+{
+    for (auto const& rule: StoreLimitRules)
+        if (rule.refusesEveryThread(limits))
+            return std::unexpected { limitMessage(rule.limit, limitValue(limits, rule.limit)) };
+    return {};
 }
 
 } // namespace isoline::component

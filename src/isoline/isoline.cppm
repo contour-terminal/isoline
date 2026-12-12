@@ -109,6 +109,7 @@ using isoline::api::EngineUnavailableReason;
 using isoline::api::EngineUnavailableRow;
 using isoline::api::engineUnavailableRow;
 using isoline::api::EngineUnavailableTable;
+using isoline::api::ExecutionContextKey;
 using isoline::api::ExecutionEngine;
 using isoline::api::ExecutionEngineChoice;
 using isoline::api::executionEngineName;

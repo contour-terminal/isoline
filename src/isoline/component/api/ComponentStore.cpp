@@ -669,7 +669,10 @@ StoreState::StoreState(isoline::api::Engine const& engine,
                        isoline::api::IMemoryAllocator& allocator,
                        ComponentConfig const& config,
                        isoline::api::IPollObserver* observer):
-    runtime { engine, allocator, config.limits, observer, this },
+    runtime { engine,
+              allocator,
+              runtime::ComponentStoreConfig {
+                  .limits = config.limits, .observer = observer, .hostOwns = this } },
     serial { nextSerial() },
     engine { engine.identity() },
     limits { config.limits }
@@ -722,7 +725,8 @@ namespace
     /// Whether a call or an instantiation of @p state runs: what forbids moving its store.
     [[nodiscard]] bool isBusyState(StoreState const& state) noexcept
     {
-        return state.runtime.activeCalls() != 0
+        // A call on one of its fibers counts in no activeCalls(): the thread running is what tells it.
+        return state.runtime.activeCalls() != 0 || state.runtime.currentThread() != nullptr
                || state.runtime.state() == runtime::StoreState::Instantiating;
     }
 } // namespace

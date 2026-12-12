@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+// A scheduler on real fibers and pooled system stacks behind a fake stack switcher: what the Scheduler,
+// Threads and Waitables tests run their threads on.
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <utility>
+
+#include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/runtime/CallSides.hpp>
+#include <isoline/component/runtime/Scheduler.hpp>
+#include <isoline/component/runtime/Threads.hpp>
+#include <isoline/component/runtime/testing/Concurrency.hpp>
+#include <isoline/fiber/Fiber.hpp>
+#include <isoline/fiber/FiberBackend.hpp>
+#include <isoline/fiber/FiberBackendChoice.hpp>
+#include <isoline/fiber/FiberStackAllocator.hpp>
+#include <isoline/fiber/testing/SystemFiberStacks.hpp>
+#include <isoline/runtime/ExecutionContext.hpp>
+#include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/Store.hpp>
+
+namespace isoline::component::runtime::testing
+{
+
+/// A thread's outcome from a blocking call's.
+/// @param blocked What the blocking call returned.
+/// @return Nothing, or its trap as a CallError.
+[[nodiscard]] inline std::expected<void, CallError> outcomeOf(
+    std::expected<WaitOutcome, canonical::Trap> blocked)
+{
+    if (!blocked)
+        return std::unexpected { CallError { std::move(blocked.error()) } };
+    return {};
+}
+
+/// Runs a fiber with no context switch, counting how deep its resumes nest on the host's stack; its fibers'
+/// contexts belong to a bare store of its own, which no resume switches.
+class FakeSwitcher final: public IStackSwitcher
+{
+  public:
+    [[nodiscard]] isoline::runtime::ExecutionContext fiberContext(
+        fiber::FiberStack const& stack, std::optional<uint32_t> nestingCap) const override
+    {
+        return isoline::runtime::ExecutionContext::ofFiberStack(_store, stack, nestingCap);
+    }
+
+    [[nodiscard]] fiber::FiberState resume([[maybe_unused]] isoline::runtime::ExecutionContext& context,
+                                           fiber::Fiber& fiber,
+                                           fiber::ResumeSignal signal) override
+    {
+        ++_depth;
+        _maxDepth = std::max(_maxDepth, _depth);
+        auto const state = fiber.resume(signal);
+        --_depth;
+        return state;
+    }
+
+    /// @return The deepest the resumes nested.
+    [[nodiscard]] int maxDepth() const noexcept { return _maxDepth; }
+
+  private:
+    isoline::runtime::HeapMemoryAllocator _allocator {};
+    isoline::runtime::Store _store { isoline::runtime::StoreLimits {},
+                                     isoline::runtime::StoreServices { .allocator = _allocator } };
+    int _depth = 0;
+    int _maxDepth = 0;
+};
+
+/// The usable stack of the test fibers.
+inline constexpr auto TestStackBytes = uint64_t { 256 } * 1024;
+
+/// What each test fiber stack charges.
+inline constexpr auto TestReserveBytes = uint64_t { 4096 };
+
+/// What a SchedulerHarness is made with.
+struct SchedulerHarnessOptions
+{
+    uint32_t maxThreads = 16;                      ///< The thread cap.
+    fiber::FiberPoolConfig pool {};                ///< The pool's sizes.
+    uint64_t budgetBytes = uint64_t { 1 } << 30;   ///< What the stacks' budget allows.
+    SchedulingOrder order = SchedulingOrder::Fifo; ///< The order ticks pick ready threads in.
+    uint64_t seed = 0;                             ///< The seed of SchedulingOrder::SeededRandom.
+};
+
+/// A scheduler on real fibers and pooled system stacks, behind a fake switcher; it unwinds what is left at
+/// its end.
+class SchedulerHarness
+{
+  public:
+    /// @param options Its caps, sizes and order.
+    explicit SchedulerHarness(SchedulerHarnessOptions const& options = {}):
+        _budgeted { _system.allocator(), options.budgetBytes, TestReserveBytes },
+        _pool { _budgeted, options.pool },
+        _scheduler { SchedulerConfig { .maxThreads = options.maxThreads,
+                                       .stackBytes = TestStackBytes,
+                                       .stackBudgetBytes = options.budgetBytes,
+                                       .nestingCap = {},
+                                       .concurrency = concurrencyOf(options.order, options.seed) },
+                     _switcher,
+                     fiber::backendOf(fiber::hostFiberBackend()),
+                     _pool }
+    {
+    }
+
+    SchedulerHarness(SchedulerHarness const&) = delete;
+    SchedulerHarness(SchedulerHarness&&) = delete;
+    SchedulerHarness& operator=(SchedulerHarness const&) = delete;
+    SchedulerHarness& operator=(SchedulerHarness&&) = delete;
+    ~SchedulerHarness() { _scheduler.unwindAll(); }
+
+    /// A thread of a fresh task, which must be made.
+    /// @param entry What it runs.
+    /// @return It.
+    [[nodiscard]] Thread& thread(ThreadEntry entry)
+    {
+        auto made = _scheduler.createThread(_tasks.begin(0, TaskExclusivity::Shared), std::move(entry));
+        REQUIRE(made.has_value());
+        return made->get();
+    }
+
+    /// @return The scheduler.
+    [[nodiscard]] Scheduler& scheduler() noexcept { return _scheduler; }
+    /// @return The tasks its threads belong to.
+    [[nodiscard]] TaskTable& tasks() noexcept { return _tasks; }
+    /// @return The switcher.
+    [[nodiscard]] FakeSwitcher const& switcher() const noexcept { return _switcher; }
+    /// @return The stacks' budget.
+    [[nodiscard]] fiber::BudgetedFiberStackAllocator const& budget() const noexcept { return _budgeted; }
+    /// @return The stack pool.
+    [[nodiscard]] fiber::PooledFiberStackAllocator const& pool() const noexcept { return _pool; }
+
+  private:
+    fiber::testing::SystemFiberStacks _system {};
+    fiber::BudgetedFiberStackAllocator _budgeted;
+    fiber::PooledFiberStackAllocator _pool;
+    FakeSwitcher _switcher {};
+    TaskTable _tasks {};
+    Scheduler _scheduler;
+};
+
+} // namespace isoline::component::runtime::testing

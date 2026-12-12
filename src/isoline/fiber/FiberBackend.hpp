@@ -151,8 +151,9 @@ class IFiberBackend
     /// @param main What the fiber runs.
     /// @param argument Its argument.
     /// @return The switcher; or why the backend cannot run a fiber on @p stack.
+    /// @throws std::bad_alloc When the switcher cannot be allocated.
     [[nodiscard]] virtual std::expected<std::unique_ptr<IFiberSwitcher>, FiberError> prepare(
-        FiberStack& stack, FiberMain main, void* argument) noexcept = 0;
+        FiberStack& stack, FiberMain main, void* argument) = 0;
 };
 
 /// Names one backend as a type, for the backend files' instances below.

@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+// The component scheduler (P12 D1, D9; definitions.py's Store.tick and the thread switches): it makes each
+// component thread on a fiber of its own, resumes threads in one loop per resumer, and ticks the waiting ones
+// in FIFO order.
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <functional>
+#include <list>
+#include <optional>
+
+#include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/runtime/CallSides.hpp>
+#include <isoline/component/runtime/Threads.hpp>
+#include <isoline/fiber/Fiber.hpp>
+#include <isoline/fiber/FiberBackend.hpp>
+#include <isoline/fiber/FiberStack.hpp>
+#include <isoline/fiber/FiberStackAllocator.hpp>
+#include <isoline/runtime/ExecutionContext.hpp>
+
+namespace isoline::component::runtime
+{
+
+/// Whether a tick found a thread to run.
+enum class TickOutcome : uint8_t
+{
+    Idle, ///< No waiting thread was ready.
+    Ran,  ///< It resumed one.
+};
+
+/// How Scheduler::runUntil() ended.
+enum class RunOutcome : uint8_t
+{
+    Idle, ///< No thread is ready, and what it waited for does not hold.
+    Done, ///< What it waited for holds.
+};
+
+namespace testing
+{
+    struct ConcurrencyAccess;
+} // namespace testing
+
+/// When a store runs a call on a fiber (P12 D3).
+enum class FiberPolicy : uint8_t
+{
+    Static, ///< Only where the call may block.
+    Always, ///< Every call: what the spec suite's force-fibers variant runs (test only).
+};
+
+/// The order a tick picks among the ready threads (D9: definitions.py picks one at random; Isoline's
+/// default is deterministic).
+enum class SchedulingOrder : uint8_t
+{
+    Fifo,         ///< The first to begin waiting: DETERMINISTIC_PROFILE's order.
+    SeededRandom, ///< One at random from a seeded generator, reproducible by its seed (test only: the
+                  ///< fuzzer).
+};
+
+/// The key to ConcurrencyConfig's test-only knobs, a passkey: only testing::ConcurrencyAccess makes one, in a
+/// header Isoline does not install (component/runtime/testing/Concurrency.hpp), so that the tests, the spec
+/// runner and the fuzzer force every call onto a fiber or shuffle the ticks, and an embedder cannot.
+class ConcurrencyTestingKey
+{
+  private:
+    friend struct testing::ConcurrencyAccess;
+
+    constexpr ConcurrencyTestingKey() noexcept = default;
+};
+
+/// How a store runs its calls and orders its threads, fixed at its construction. The default is the only
+/// one an embedder makes: a call on a fiber only where it may block, ticks in FIFO order; the others are
+/// the tests' (ConcurrencyTestingKey).
+class ConcurrencyConfig
+{
+  public:
+    /// The embedder's: FiberPolicy::Static, SchedulingOrder::Fifo.
+    constexpr ConcurrencyConfig() noexcept = default;
+
+    /// A test's.
+    /// @param key The key only the testing header makes (ConcurrencyTestingKey).
+    /// @param fibers When a call runs on a fiber.
+    /// @param order The order ticks pick ready threads in.
+    /// @param seed SchedulingOrder::SeededRandom's seed.
+    constexpr ConcurrencyConfig([[maybe_unused]] ConcurrencyTestingKey key,
+                                FiberPolicy fibers,
+                                SchedulingOrder order,
+                                uint64_t seed) noexcept:
+        _fibers { fibers }, _order { order }, _seed { seed }
+    {
+    }
+
+    /// @return When a call runs on a fiber.
+    [[nodiscard]] constexpr FiberPolicy fibers() const noexcept { return _fibers; }
+    /// @return The order ticks pick ready threads in.
+    [[nodiscard]] constexpr SchedulingOrder order() const noexcept { return _order; }
+    /// @return SchedulingOrder::SeededRandom's seed.
+    [[nodiscard]] constexpr uint64_t seed() const noexcept { return _seed; }
+
+  private:
+    FiberPolicy _fibers = FiberPolicy::Static;
+    SchedulingOrder _order = SchedulingOrder::Fifo;
+    uint64_t _seed = 0;
+};
+
+/// Runs a fiber on its own execution context: what the scheduler resumes a thread's fiber through, so that a
+/// store's guest calls on the fiber count on the fiber's stack (P12 D6), and what a test fakes. It makes each
+/// fiber's context too, in the store whose context it switches.
+class IStackSwitcher
+{
+  public:
+    virtual ~IStackSwitcher() = default;
+
+    /// The execution context of a fiber on @p stack, in the store resume() switches in.
+    /// @param stack The fiber's stack; it is not referenced afterwards.
+    /// @param nestingCap The context's nesting cap.
+    /// @return The context, idle; the switcher's store outlives it.
+    [[nodiscard]] virtual isoline::runtime::ExecutionContext fiberContext(
+        fiber::FiberStack const& stack, std::optional<uint32_t> nestingCap) const = 0;
+
+    /// Makes @p context current, resumes @p fiber with @p signal, and, once the fiber suspends or finishes,
+    /// makes current again the context that was current before.
+    /// @param context The fiber's context.
+    /// @param fiber The fiber: neither running nor finished.
+    /// @param signal What its suspend() returns.
+    /// @return Whether it suspended again or finished.
+    [[nodiscard]] virtual fiber::FiberState resume(isoline::runtime::ExecutionContext& context,
+                                                   fiber::Fiber& fiber,
+                                                   fiber::ResumeSignal signal) = 0;
+
+  protected:
+    IStackSwitcher() = default;
+    IStackSwitcher(IStackSwitcher const&) = default;
+    IStackSwitcher& operator=(IStackSwitcher const&) = default;
+    IStackSwitcher(IStackSwitcher&&) = default;
+    IStackSwitcher& operator=(IStackSwitcher&&) = default;
+};
+
+/// How a scheduler sizes and caps its threads.
+struct SchedulerConfig
+{
+    uint32_t maxThreads = 0;       ///< The most live threads (ComponentLimits::maxThreads).
+    uint64_t stackBytes = 0;       ///< Each fiber's usable stack: the guest part plus the host part.
+    uint64_t stackBudgetBytes = 0; ///< What the stacks' budget allows (maxFiberStackBytes), as its trap says.
+    std::optional<uint32_t> nestingCap {}; ///< Each fiber context's nesting cap (fittedNesting()).
+    ConcurrencyConfig concurrency {};      ///< The order ticks pick ready threads in, and its seed.
+};
+
+/// The scheduler of one component store. Neither copied nor moved: its threads point at it.
+class Scheduler
+{
+  public:
+    /// A scheduler with no threads.
+    /// @param config Its sizes and caps.
+    /// @param switcher Runs a fiber on its context; outlives it.
+    /// @param backend How fibers switch; outlives it.
+    /// @param stacks Where fiber stacks come from: the store's pool, whose budget charges each; outlives it.
+    Scheduler(SchedulerConfig config,
+              IStackSwitcher& switcher,
+              fiber::IFiberBackend& backend,
+              fiber::IFiberStackAllocator& stacks) noexcept:
+        _config { config },
+        _switcher { &switcher },
+        _backend { &backend },
+        _stacks { &stacks },
+        _random { config.concurrency.seed() }
+    {
+    }
+
+    Scheduler(Scheduler const&) = delete;
+    Scheduler(Scheduler&&) = delete;
+    Scheduler& operator=(Scheduler const&) = delete;
+    Scheduler& operator=(Scheduler&&) = delete;
+    /// Precondition (checked): no thread lives (unwindAll() released them).
+    ~Scheduler();
+
+    /// The thread that runs now.
+    /// @return It; null on the host's stack.
+    [[nodiscard]] Thread* currentThread() const noexcept { return _current; }
+
+    /// Makes a thread of @p task that runs @p entry on a fiber of its own, not started (Suspended).
+    /// @param task Its task; outlives it.
+    /// @param entry What it runs.
+    /// @return It, until it exits; or Threads past maxThreads, FiberStackBytes past the stack budget, or
+    ///         FiberUnavailable when the system refused the fiber; a refusal leaves nothing behind.
+    /// @throws std::bad_alloc When it cannot be stored; that leaves nothing behind either, its stack back in
+    ///         the pool with its charge.
+    [[nodiscard]] std::expected<std::reference_wrapper<Thread>, canonical::Trap> createThread(
+        Task& task, ThreadEntry entry);
+
+    /// Resumes @p thread, and every thread it switches to in turn, in one loop (D1): when it suspends with a
+    /// thread to switch to, the loop resumes that one, never a host frame per hop. A thread that exits is
+    /// released.
+    /// @param thread A thread neither running nor exited (checked).
+    /// @return Nothing; or the outcome of the first thread of the chain that exited with an error.
+    [[nodiscard]] std::expected<void, CallError> resume(Thread& thread);
+
+    /// definitions.py's Store.tick: resumes a waiting thread that is ready, the one its SchedulingOrder
+    /// picks: the first to begin waiting (FIFO), or one from its seeded generator. Precondition (checked): on
+    /// the host's stack.
+    /// @return Whether it ran one; or its error.
+    [[nodiscard]] std::expected<TickOutcome, CallError> tick();
+
+    /// Ticks until @p done holds or nothing is ready.
+    /// @param done What to run until.
+    /// @return Done or Idle; or a thread's error.
+    [[nodiscard]] std::expected<RunOutcome, CallError> runUntil(ReadyPredicate done);
+
+    /// Resumes the ready threads of @p instance until @p done holds: a synchronous wait that may not run
+    /// another instance's threads.
+    /// @param instance The instance.
+    /// @param done What to run until.
+    /// @return Nothing; BlockSync when no thread of it is ready while @p done does not hold; or a thread's
+    ///         error.
+    [[nodiscard]] std::expected<void, CallError> runInstanceUntil(uint32_t instance, ReadyPredicate done);
+
+    /// The first waiting thread that is ready, in FIFO order.
+    /// @param instance Only threads of this instance's tasks, if given.
+    /// @return It; null for none.
+    [[nodiscard]] Thread* firstReady(std::optional<uint32_t> instance) const noexcept;
+
+    /// Unwinds every live thread, in the order they were made, until none lives: a store's teardown (D13).
+    /// Each started one is resumed with ResumeSignal::Unwind, so its block returns Unwound and its frames
+    /// end; a fresh one is released. Precondition (checked): on the host's stack.
+    void unwindAll() noexcept;
+
+    /// @return The live threads.
+    [[nodiscard]] std::size_t liveThreads() const noexcept { return _threads.size(); }
+
+  private:
+    friend class Thread;
+
+    /// Whether the scheduler unwinds: a block then returns Unwound without suspending.
+    enum class Unwinding : uint8_t
+    {
+        No,  ///< It runs threads normally.
+        Yes, ///< unwindAll() runs.
+    };
+
+    /// resume() with @p signal for the first thread of the chain.
+    [[nodiscard]] std::expected<void, CallError> resumeWith(Thread& thread, fiber::ResumeSignal signal);
+
+    /// Appends @p thread to the waiting list.
+    void startWaiting(Thread& thread) noexcept;
+
+    /// Takes @p thread out of the waiting list.
+    void stopWaiting(Thread& thread) noexcept;
+
+    /// The ready thread a tick resumes, by the configured order.
+    /// @return It; null when none is ready.
+    [[nodiscard]] Thread* pickReady() noexcept;
+
+    /// One of the ready threads, by the seeded generator.
+    /// @return It; null when none is ready.
+    [[nodiscard]] Thread* randomReady() noexcept;
+
+    /// The next number of the seeded generator (SplitMix64).
+    [[nodiscard]] uint64_t nextRandom() noexcept;
+
+    /// Releases an exited or never started thread: its fiber's stack back to the pool, its record freed.
+    void release(Thread& thread) noexcept;
+
+    /// The host completions a tick drains before it looks for a ready thread (reconciliation item 8): none
+    /// until host calls complete asynchronously (Task 7).
+    void drainCompletions() noexcept {}
+
+    SchedulerConfig _config;
+    IStackSwitcher* _switcher;
+    fiber::IFiberBackend* _backend;
+    fiber::IFiberStackAllocator* _stacks;
+    std::list<Thread> _threads {}; ///< The live threads, in the order they were made: O(1) to add and remove.
+    Thread* _current = nullptr;    ///< The running thread; null on the host's stack.
+    Thread* _waitFirst = nullptr;  ///< The thread that began to wait first.
+    Thread* _waitLast = nullptr;   ///< The thread that began to wait last.
+    Unwinding _unwinding = Unwinding::No;
+    uint64_t _random; ///< The seeded generator's state.
+};
+
+} // namespace isoline::component::runtime

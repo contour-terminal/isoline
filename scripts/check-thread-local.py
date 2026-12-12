@@ -46,6 +46,9 @@ SWITCH_SITE_MARK = "ISOLINE_FIBER_SWITCH_SITE"
 # The switch sites, by file under src/isoline/: the functions whose definitions carry the mark. A new one is a
 # row here, which review sees.
 SWITCH_SITES = {
+    "api/Store.cpp": {"resumeFiber"},
+    "component/runtime/Scheduler.cpp": {"resumeWith"},
+    "component/runtime/Threads.cpp": {"block"},
     "fiber/Fiber.cpp": {"switchIntoFiber", "switchOutOfFiber", "switchOutForGood"},
     "fiber/SwitchFiber.cpp": {"switchIn", "switchOut", "isolineFiberMain"},
     "fiber/FiberUContext.cpp": {"switchIn", "switchOut"},

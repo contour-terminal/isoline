@@ -30,11 +30,18 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/Builtins.hpp>
+#include <isoline/component/runtime/CallSides.hpp>
 #include <isoline/component/runtime/ComponentPlan.hpp>
 #include <isoline/component/runtime/Forwarding.hpp>
 #include <isoline/component/runtime/Resources.hpp>
+#include <isoline/component/runtime/Scheduler.hpp>
+#include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/ValidatedComponent.hpp>
+#include <isoline/fiber/Fiber.hpp>
+#include <isoline/fiber/FiberStack.hpp>
+#include <isoline/fiber/FiberStackAllocator.hpp>
+#include <isoline/runtime/ExecutionContext.hpp>
 
 namespace isoline::component::runtime
 {
@@ -57,10 +64,6 @@ enum class StoreState : uint8_t
     Instantiating, ///< It may, and an instantiate() runs: a nested one is refused (Reentrant).
     LockedDown,    ///< A trap ended a call or an instantiation: no guest code of it runs again.
 };
-
-/// How a component call failed: a trap of the canonical ABI or of a core call, or a host function's
-/// failure (R13), which the api layer reports as such rather than as a trap. Either locks the store down.
-using CallError = std::variant<canonical::Trap, isoline::api::HostFailure>;
 
 /// What a host callee's direct route works with (D7's typed route): the caller's side and core values, which
 /// it lifts its arguments from and lowers its results into itself, with no canonical::Values between.
@@ -182,28 +185,6 @@ class IHostOwnSink
     IHostOwnSink& operator=(IHostOwnSink const&) = default;
     IHostOwnSink(IHostOwnSink&&) = default;
     IHostOwnSink& operator=(IHostOwnSink&&) = default;
-};
-
-/// The canonical options of one `canon lift` or `canon lower`, resolved to the core entities of the
-/// instance that defines it.
-struct ResolvedOptions
-{
-    std::optional<isoline::api::Memory> memory {};                        ///< `memory`, if given.
-    std::optional<isoline::api::Function> realloc {};                     ///< `realloc`, if given.
-    std::optional<isoline::api::Function> postReturn {};                  ///< `post-return`, if given.
-    canonical::StringEncoding encoding = canonical::StringEncoding::Utf8; ///< `string-encoding`.
-    /// The pointer type of `memory`'s addresses (P12 D16); I32 without one.
-    canonical::PointerType pointer = canonical::PointerType::I32;
-};
-
-/// What one side of a canonical call is typed in and bound by: the component's arena and layouts, and
-/// the instance whose resources its types name.
-struct InstanceSide
-{
-    uint32_t instance = 0;                           ///< The component instance.
-    types::TypeArena const* arena = nullptr;         ///< Its component's types; never null.
-    canonical::LayoutTable const* layouts = nullptr; ///< Their layouts; never null.
-    ResourceBindings const* bindings = nullptr;      ///< Its resource bindings; never null.
 };
 
 /// A component function made by `canon lift`: a core function of an instance, called through the
@@ -373,6 +354,62 @@ struct InstantiationFailure
         detail {};
 };
 
+/// Runs a component thread's fiber on its own execution context in a store's core store
+/// (api::Store::resumeFiber()): the scheduler's switcher outside tests.
+class StoreStackSwitcher final: public IStackSwitcher
+{
+  public:
+    /// @param store The core store; outlives the switcher.
+    /// @param key The component runtime's key to the switch.
+    StoreStackSwitcher(isoline::api::Store& store, isoline::api::ExecutionContextKey key) noexcept:
+        _store { &store }, _key { key }
+    {
+    }
+
+    [[nodiscard]] isoline::runtime::ExecutionContext fiberContext(
+        fiber::FiberStack const& stack, std::optional<uint32_t> nestingCap) const override
+    {
+        return _store->fiberContext(_key, stack, nestingCap);
+    }
+
+    [[nodiscard]] fiber::FiberState resume(isoline::runtime::ExecutionContext& context,
+                                           fiber::Fiber& fiber,
+                                           fiber::ResumeSignal signal) override
+    {
+        return _store->resumeFiber(_key, context, fiber, signal);
+    }
+
+  private:
+    isoline::api::Store* _store;
+    isoline::api::ExecutionContextKey _key;
+};
+
+/// The system's fiber stacks, with a shadow stack wherever the process runs on one: where a store's fiber
+/// stacks come from when the embedder injects none. Made once per process, on first use, with its one
+/// shadow-stack probe, and shared by every store from then on; safe from any thread, as it keeps no state
+/// once made.
+/// @return It, for the rest of the process.
+/// @throws std::bad_alloc When the host has no memory for the probe, on first use.
+[[nodiscard]] fiber::IFiberStackAllocator& systemFiberStacks();
+
+/// What a ComponentStore is made with besides its engine and its allocator: all of it fixed at construction.
+struct ComponentStoreConfig
+{
+    /// The component caps it enforces; checkStoreLimits() must accept them (checked).
+    ComponentLimits limits {};
+    /// Observes every poll; none when null; outlives the store.
+    isoline::api::IPollObserver* observer = nullptr;
+    /// Takes back the owns the host passed that a lowering failed to deliver; when null, they are kept for
+    /// the store's end as a guest's are (undeliver()); outlives the store.
+    IHostOwnSink* hostOwns = nullptr;
+    /// Where its threads' fiber stacks come from, behind its budget (maxFiberStackBytes) and its pool;
+    /// systemFiberStacks() when null; outlives the store.
+    fiber::IFiberStackAllocator* fiberStacks = nullptr;
+    /// When its calls run on a fiber, and the order its ticks pick ready threads in: the embedder's default,
+    /// or a test's (ConcurrencyTestingKey).
+    ConcurrencyConfig concurrency {};
+};
+
 /// A component store (D2): one api::Store holding every core instance of every component instance,
 /// the canonical ABI's per-instance state, the resource types and tasks, the store-wide budgets, and
 /// whether it is locked down (D6).
@@ -387,21 +424,19 @@ class ComponentStore final: public IBuiltinHost
     ///               store keeps to its store limits but nests at most limits.maxNestedCalls invocations
     ///               (the lower of that and the engine's maxNestedInvocations).
     /// @param allocator Allocates every linear memory; outlives the store.
-    /// @param limits The component caps it enforces.
-    /// @param observer Observes every poll; none when null; outlives the store.
-    /// @param hostOwns Takes back the owns the host passed that a lowering failed to deliver; when null,
-    ///                 they are kept for the store's end as a guest's are (undeliver()); outlives the store.
+    /// @param config Its caps, observer, host-own sink, fiber stacks and concurrency. Precondition
+    ///               (checked): checkStoreLimits() accepts its limits, so that the store could make a thread.
     /// @throws std::bad_alloc When the host has no memory for the empty store.
     ComponentStore(isoline::api::Engine const& engine,
                    isoline::api::IMemoryAllocator& allocator,
-                   ComponentLimits const& limits,
-                   isoline::api::IPollObserver* observer = nullptr,
-                   IHostOwnSink* hostOwns = nullptr);
+                   ComponentStoreConfig const& config);
 
     ComponentStore(ComponentStore const&) = delete;
     ComponentStore& operator=(ComponentStore const&) = delete;
     ComponentStore(ComponentStore&&) = delete;
     ComponentStore& operator=(ComponentStore&&) = delete;
+    /// Locks the store down, unwinds every thread it holds (Scheduler::unwindAll()), ends the tasks they
+    /// leave, then lets go of the rest (D13, reconciliation item 9's order).
     ~ComponentStore() override;
 
     /// The core store every core instance lives in.
@@ -418,6 +453,9 @@ class ComponentStore final: public IBuiltinHost
     /// The carrier of a trap crossing core frames (canonical::PendingTrap).
     [[nodiscard]] canonical::PendingTrap& pendingTrap() noexcept override { return _pendingTrap; }
 
+    /// @copydoc IBuiltinHost::currentThread
+    [[nodiscard]] Thread* currentThread() const noexcept override { return _scheduler.currentThread(); }
+
     /// The store-wide budget of live lifted values (maxLiveValueBytes).
     [[nodiscard]] std::shared_ptr<canonical::LiveBytesBudget> const& liveBytes() const noexcept
     {
@@ -429,6 +467,17 @@ class ComponentStore final: public IBuiltinHost
 
     /// The resource state: handle tables, resource types, tasks.
     [[nodiscard]] ResourceStore& resources() noexcept override { return _resources; }
+
+    /// The scheduler of its component threads.
+    [[nodiscard]] Scheduler& scheduler() noexcept { return _scheduler; }
+
+    /// When its calls run on a fiber (P12 D3), as it was made with: what the calls read once they run on
+    /// fibers (Task 5).
+    /// @return The policy.
+    [[nodiscard]] FiberPolicy fiberPolicy() const noexcept { return _fiberPolicy; }
+
+    /// Its waitables and waitable sets.
+    [[nodiscard]] WaitableStore& waitables() noexcept { return _waitables; }
 
     /// Instantiates @p code's root plan with @p imports, executing its plans on an explicit stack of
     /// frames (D1). Before any step: refuses a call re-entering the store (Reentrant), a locked-down store,
@@ -498,15 +547,18 @@ class ComponentStore final: public IBuiltinHost
     /// @param holder Who passed them.
     void undeliver(std::span<canonical::ResourceValue const> owns, OwnHolder holder) noexcept;
 
-    /// The calls of the store in progress, nested ones included: what refuses a re-entrant instantiate().
-    [[nodiscard]] uint32_t activeCalls() const noexcept { return _activeCalls; }
+    /// The calls of the store in progress on the host's stack, nested ones included: with a call on a fiber
+    /// (scheduler().currentThread()), what refuses a re-entrant instantiate().
+    [[nodiscard]] uint32_t activeCalls() const noexcept { return _hostActiveCalls; }
 
-    /// Counts a call in progress (Calls.cpp), so instantiate() refuses to run inside it. Precondition
-    /// (checked): no direct call's caller is lowering or lifting (CallerCode::Running).
+    /// Counts a call in progress (Calls.cpp), so instantiate() refuses to run inside it: on the host's stack,
+    /// in activeCalls(); on a fiber, the fiber running is what refuses it. Precondition (checked): no direct
+    /// call's caller is lowering or lifting (CallerCode::Running).
     void enterCall() noexcept
     {
         requireOutsideCallerCode();
-        ++_activeCalls;
+        if (_scheduler.currentThread() == nullptr)
+            ++_hostActiveCalls;
     }
 
     /// Precondition (checked) of every way into the store's handles and calls: no direct call's caller is
@@ -517,8 +569,12 @@ class ComponentStore final: public IBuiltinHost
     /// (DirectCall::runCallerCode()).
     void setCallerCode(CallerCode code) noexcept { _callerCode = code; }
 
-    /// Ends what enterCall() counted.
-    void leaveCall() noexcept { --_activeCalls; }
+    /// Ends what enterCall() counted, on the stack it counted on.
+    void leaveCall() noexcept
+    {
+        if (_scheduler.currentThread() == nullptr)
+            --_hostActiveCalls;
+    }
 
     [[nodiscard]] std::expected<void, canonical::Trap> callGuestDestructor(
         GuestImplementor const& implementor, uint32_t callerInstance, uint64_t rep) override;
@@ -553,10 +609,16 @@ class ComponentStore final: public IBuiltinHost
     std::unique_ptr<isoline::api::Store> _store;
     ResourceStore _resources;
     std::shared_ptr<canonical::LiveBytesBudget> _liveBytes;
+    WaitableStore _waitables;                        ///< Its waitables, charged to _liveBytes.
+    fiber::BudgetedFiberStackAllocator _fiberBudget; ///< maxFiberStackBytes, before the system.
+    fiber::PooledFiberStackAllocator _fiberPool;     ///< Reuses stacks, still charged, before the budget.
+    StoreStackSwitcher _switcher;                    ///< Runs a thread's fiber on its context.
+    Scheduler _scheduler;                            ///< Its threads; unwound first at its end.
+    FiberPolicy _fiberPolicy;                        ///< When its calls run on a fiber.
     canonical::ScratchPool _scratch {}; ///< The buffers lifts and lowers lease, reused across calls.
     canonical::PendingTrap _pendingTrap {};
     StoreState _state = StoreState::Live;
-    uint32_t _activeCalls = 0;
+    uint32_t _hostActiveCalls = 0;                ///< The calls in progress on the host's stack.
     CallerCode _callerCode = CallerCode::Outside; ///< Whether a direct call's caller lowers or lifts.
     uint32_t _coreInstances = 0;                  ///< Core instances created, against maxCoreInstances.
     std::deque<ComponentCode> _codes {};          ///< Every code instantiated, kept for the store's life.

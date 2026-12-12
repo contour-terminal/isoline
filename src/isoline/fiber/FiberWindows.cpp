@@ -48,8 +48,9 @@ namespace
         /// @param main What the fiber runs.
         /// @param argument Its argument.
         /// @return It; or SystemRefused, where CreateFiberEx refused.
+        /// @throws std::bad_alloc When the switcher cannot be allocated.
         [[nodiscard]] static std::expected<std::unique_ptr<IFiberSwitcher>, FiberError> make(
-            FiberStack const& stack, FiberMain main, void* argument) noexcept
+            FiberStack const& stack, FiberMain main, void* argument)
         {
             // The fiber holds the switcher's address, so the switcher is placed first.
             auto switcher = std::make_unique<WindowsFiberSwitcher>(main, argument);
@@ -164,7 +165,7 @@ namespace
         /// An Isoline-placed stack is refused (Unsupported): CreateFiberEx reserves the fiber's stack itself;
         /// a refused CreateFiberEx is SystemRefused.
         [[nodiscard]] std::expected<std::unique_ptr<IFiberSwitcher>, FiberError> prepare(
-            FiberStack& stack, FiberMain main, void* argument) noexcept override
+            FiberStack& stack, FiberMain main, void* argument) override
         {
             if (stack.placement() != StackPlacement::System)
                 return std::unexpected { FiberError::Unsupported };

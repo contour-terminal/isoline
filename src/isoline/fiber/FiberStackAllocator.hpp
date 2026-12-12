@@ -116,4 +116,41 @@ class PooledFiberStackAllocator final: public IFiberStackAllocator
     std::vector<FiberStack> _pool;   ///< The pooled stacks, the most recently released last.
 };
 
+/// A budget in front of another allocator: each stack it takes from upstream charges a fixed amount, before
+/// the stack is mapped, until it goes back upstream (D4: a pool in front of it keeps its pooled stacks
+/// charged until it releases them to the system). Past the budget an allocation is BudgetSpent, and nothing
+/// is mapped.
+class BudgetedFiberStackAllocator final: public IFiberStackAllocator
+{
+  public:
+    /// @param upstream Where stacks come from and go back to; must outlive this.
+    /// @param budgetBytes The most the stacks it holds out may charge together.
+    /// @param chargePerStack What each charges (a component store's fiberHostReserveBytes).
+    BudgetedFiberStackAllocator(IFiberStackAllocator& upstream,
+                                uint64_t budgetBytes,
+                                uint64_t chargePerStack) noexcept:
+        _upstream { &upstream }, _budgetBytes { budgetBytes }, _chargePerStack { chargePerStack }
+    {
+    }
+
+    /// @copydoc IFiberStackAllocator::allocate
+    /// BudgetSpent when the charge would pass the budget; an upstream refusal gives the charge back.
+    [[nodiscard]] std::expected<FiberStack, FiberError> allocate(FiberStackConfig config) override;
+
+    /// @copydoc IFiberStackAllocator::release
+    /// Gives the stack's charge back. Precondition: it handed @p stack out. Checked only as far as the charge
+    /// goes: it holds at least one stack's charge, so a foreign stack is caught only while none is held out.
+    void release(FiberStack stack) noexcept override;
+
+    /// What the stacks it holds out charge now.
+    /// @return The bytes.
+    [[nodiscard]] uint64_t charged() const noexcept { return _charged; }
+
+  private:
+    IFiberStackAllocator* _upstream; ///< Where stacks come from and go back to.
+    uint64_t _budgetBytes;           ///< The most they may charge.
+    uint64_t _chargePerStack;        ///< What each charges.
+    uint64_t _charged = 0;           ///< What they charge now.
+};
+
 } // namespace isoline::fiber

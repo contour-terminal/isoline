@@ -12,6 +12,8 @@
 #include <tuple>
 #include <utility>
 
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::fiber
 {
 
@@ -114,6 +116,25 @@ void PooledFiberStackAllocator::release(FiberStack stack) noexcept
         return;
     }
     _pool.push_back(std::move(stack));
+}
+
+std::expected<FiberStack, FiberError> BudgetedFiberStackAllocator::allocate(FiberStackConfig config)
+{
+    if (_chargePerStack > _budgetBytes - _charged)
+        return std::unexpected { FiberError::BudgetSpent };
+    _charged += _chargePerStack;
+    auto stack = _upstream->allocate(config);
+    if (!stack)
+        _charged -= _chargePerStack;
+    return stack;
+}
+
+void BudgetedFiberStackAllocator::release(FiberStack stack) noexcept
+{
+    // Only a stack it handed out; what can be checked is that one stack's charge is held.
+    ISOLINE_PRECONDITION(_charged >= _chargePerStack);
+    _charged -= _chargePerStack;
+    _upstream->release(std::move(stack));
 }
 
 } // namespace isoline::fiber

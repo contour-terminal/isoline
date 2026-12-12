@@ -24,7 +24,14 @@
 #include <isoline/api/Engine.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/runtime/Calls.hpp>
+#include <isoline/fiber/FiberBackend.hpp>
+#include <isoline/fiber/FiberBackendChoice.hpp>
+#include <isoline/fiber/FiberStackAllocator.hpp>
+#include <isoline/fiber/ShadowStackAllocator.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/platform/ShadowStackStatus.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/ExecutionContext.hpp>
 
 namespace isoline::component::runtime
 {
@@ -84,7 +91,61 @@ namespace
         store.maxNestedInvocations = std::min(store.maxNestedInvocations, limits.maxNestedCalls);
         return isoline::api::StoreOptions { .limits = store, .observer = observer };
     }
+
+    /// How a store of @p engine sizes and caps its threads (D4): each fiber holds the engine's guest part
+    /// (compiled code's native stack; the interpreters keep guest frames on the heap) and the host part its
+    /// nesting is fitted to, or raised to hold it in Deterministic mode.
+    [[nodiscard]] SchedulerConfig schedulerConfigOf(isoline::api::Engine const& engine,
+                                                    ComponentLimits const& limits,
+                                                    ConcurrencyConfig const& concurrency) noexcept
+    {
+        auto const& config = engine.config();
+        auto const fitted = isoline::runtime::fittedNesting(config.mode,
+                                                            limits.fiberHostReserveBytes,
+                                                            limits.maxNestedCalls,
+                                                            config.store.maxNestedInvocations,
+                                                            isoline::runtime::buildHopCost());
+        auto const guestBytes = config.engine == isoline::api::ExecutionEngine::Compiled
+                                    ? config.nativeStackBytes
+                                    : uint64_t { 0 };
+        return SchedulerConfig { .maxThreads = limits.maxThreads,
+                                 .stackBytes = guestBytes + fitted.hostBytes,
+                                 .stackBudgetBytes = limits.maxFiberStackBytes,
+                                 .nestingCap = fitted.nesting,
+                                 .concurrency = concurrency };
+    }
+
+    /// @p limits, which checkStoreLimits() must accept (checked): limits that refuse every thread refuse the
+    /// store instead, before anything of it is made.
+    /// @param limits The store's caps.
+    /// @return A copy of them.
+    [[nodiscard]] ComponentLimits checkedLimits(ComponentLimits const& limits)
+    {
+        Require(checkStoreLimits(limits).has_value());
+        return limits;
+    }
+
+    /// The system's fiber stacks and what they are made of: systemFiberStacks()'s one instance.
+    struct SystemFiberStackSource
+    {
+        isoline::platform::SystemVirtualMemory memory {}; ///< The address space the stacks are reserved in.
+        /// The shadow stacks, where the process runs on one.
+        fiber::SystemShadowStackAllocator shadowStacks {
+            isoline::platform::makeSystemShadowStackStatus()->enforcement()
+        };
+        /// The stacks, placed as the host's fiber backend places them.
+        fiber::SystemFiberStackAllocator stacks {
+            memory, shadowStacks, fiber::fiberBackendRow(fiber::hostFiberBackend()).stackPlacement
+        };
+    };
 } // namespace
+
+fiber::IFiberStackAllocator& systemFiberStacks()
+{
+    // Made on first use, thread-safely: one shadow-stack probe per process, not one per store.
+    static auto source = SystemFiberStackSource {};
+    return source.stacks;
+}
 
 /// One instantiate() in progress: the explicit stack of frames (D1), the steps counted, and the root
 /// imports converted to slot values.
@@ -617,21 +678,36 @@ void ComponentStore::undeliver(std::span<canonical::ResourceValue const> owns, O
 
 ComponentStore::ComponentStore(isoline::api::Engine const& engine,
                                isoline::api::IMemoryAllocator& allocator,
-                               ComponentLimits const& limits,
-                               isoline::api::IPollObserver* observer,
-                               IHostOwnSink* hostOwns):
-    _limits { limits },
-    _hostOwns { hostOwns },
+                               ComponentStoreConfig const& config):
+    _limits { checkedLimits(config.limits) },
+    _hostOwns { config.hostOwns },
     _identity { engine.identity() },
     _store { std::make_unique<isoline::api::Store>(
-        engine, allocator, storeOptions(engine, limits, observer)) },
-    _resources { limits },
-    _liveBytes { std::make_shared<canonical::LiveBytesBudget>(limits.maxLiveValueBytes) }
+        engine, allocator, storeOptions(engine, _limits, config.observer)) },
+    _resources { _limits },
+    _liveBytes { std::make_shared<canonical::LiveBytesBudget>(_limits.maxLiveValueBytes) },
+    _waitables { *_liveBytes },
+    _fiberBudget { config.fiberStacks != nullptr ? *config.fiberStacks : systemFiberStacks(),
+                   _limits.maxFiberStackBytes,
+                   _limits.fiberHostReserveBytes },
+    _fiberPool { _fiberBudget, fiber::FiberPoolConfig {} },
+    _switcher { *_store, isoline::api::ComponentRuntimeAccess::executionContextKey() },
+    _scheduler { schedulerConfigOf(engine, _limits, config.concurrency),
+                 _switcher,
+                 fiber::backendOf(fiber::hostFiberBackend()),
+                 _fiberPool },
+    _fiberPolicy { config.concurrency.fibers() }
 {
 }
 
 ComponentStore::~ComponentStore()
 {
+    // D13 and reconciliation item 9: no guest code runs again, every suspended thread's frames end, and only
+    // then go the records they may still name.
+    lockDown();
+    _scheduler.unwindAll();
+    // The calls of the unwound threads end with them, unresolved.
+    _resources.tasks().endAll();
     _liveBytes->release(_hostNameBytes);
 }
 
@@ -639,7 +715,7 @@ std::expected<uint32_t, InstantiationFailure> ComponentStore::instantiate(
     ComponentCode const& code, ResolvedImports const& imports) noexcept
 {
     // Every refusal before the first step changes nothing, so none locks down.
-    if (_state == StoreState::Instantiating || _activeCalls > 0)
+    if (_state == StoreState::Instantiating || _scheduler.currentThread() != nullptr || _hostActiveCalls > 0)
         return fail(InstantiationFailureKind::Reentrant);
     if (_state == StoreState::LockedDown)
         return fail(InstantiationFailureKind::LockedDown);

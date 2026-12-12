@@ -54,6 +54,42 @@ std::expected<std::unique_ptr<Fiber>, FiberError> Fiber::create(IFiberBackend& b
     return fiber;
 }
 
+std::expected<std::unique_ptr<Fiber>, FiberError> Fiber::create(IFiberBackend& backend,
+                                                                FiberStack stack,
+                                                                std::function<void(Fiber&)> entry,
+                                                                IFiberStackAllocator& stacks)
+{
+    auto fiber = std::unique_ptr<Fiber> {};
+    try
+    {
+        fiber.reset(new Fiber { std::move(stack), std::move(entry) });
+    }
+    catch (...)
+    {
+        // The allocation failed before the stack moved into the fiber.
+        stacks.release(std::move(stack));
+        throw;
+    }
+    auto switcher = std::expected<std::unique_ptr<IFiberSwitcher>, FiberError> {};
+    try
+    {
+        switcher = backend.prepare(fiber->_stack, &Fiber::run, fiber.get());
+    }
+    catch (...)
+    {
+        // The backend could not allocate the switcher: the fiber never ran, and its stack goes back.
+        stacks.release(retire(std::move(fiber)));
+        throw;
+    }
+    if (!switcher)
+    {
+        stacks.release(retire(std::move(fiber)));
+        return std::unexpected { switcher.error() };
+    }
+    fiber->_switcher = std::move(*switcher);
+    return fiber;
+}
+
 Fiber::~Fiber()
 {
     // D13: no fiber is freed with live frames; its owner unwinds it first.

@@ -69,11 +69,22 @@ ISOLINE_FIBER_SWITCH_SITE static void CALLBACK fiberProc(void* parameter) noexce
 """
 
 
+# The scheduler's and the store's switch sites, one each.
+SCHEDULER_SITES = {
+    "api/Store.cpp": "ISOLINE_FIBER_SWITCH_SITE FiberState Store::resumeFiber(Fiber& fiber)\n{\n"
+                     "    return fiber.resume(ResumeSignal::Continue);\n}\n",
+    "component/runtime/Scheduler.cpp": "ISOLINE_FIBER_SWITCH_SITE void Scheduler::resumeWith(Thread& thread)\n{\n"
+                                       "    std::ignore = _switcher->resume(thread);\n}\n",
+    "component/runtime/Threads.cpp": "ISOLINE_FIBER_SWITCH_SITE void Thread::block()\n{\n"
+                                     "    std::ignore = _fiber->suspend();\n}\n",
+}
+
+
 def findingsOf(files):
-    """The findings of a fixture tree holding @p files (path under src/isoline/ to text), with the four
-    switch-site files present unless @p files replaces them."""
+    """The findings of a fixture tree holding @p files (path under src/isoline/ to text), with every
+    switch-site file present unless @p files replaces it."""
     tree = {"fiber/Fiber.cpp": FIBER, "fiber/SwitchFiber.cpp": SWITCH, "fiber/FiberUContext.cpp": UCONTEXT,
-            "fiber/FiberWindows.cpp": WINDOWS, **files}
+            "fiber/FiberWindows.cpp": WINDOWS, **SCHEDULER_SITES, **files}
     with tempfile.TemporaryDirectory() as root:
         for relative, text in tree.items():
             path = pathlib.Path(root) / "src/isoline" / relative

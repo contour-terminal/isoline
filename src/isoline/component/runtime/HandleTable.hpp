@@ -7,6 +7,7 @@
 #include <expected>
 #include <functional>
 #include <ranges>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -21,13 +22,24 @@ using canonical::ResourceTypeIndex;
 using canonical::Trap;
 
 /// A task, as a borrow handle names the call it was lent to (definitions.py's borrow_scope): a serial
-/// TaskStack hands out, never reused, so a handle naming a task that has ended names no task at all.
+/// TaskTable hands out, never reused, so a handle naming a task that has ended names no task at all.
 struct TaskId
 {
     uint64_t value = 0; ///< The serial; 0 names no task.
 
     /// Ids compare by their serial.
     auto operator<=>(TaskId const&) const = default;
+};
+
+/// A handle lent to a call in progress, by where it is: its instance and index. A lent handle cannot be
+/// removed (LendOutstanding), so the pair names it until the call returns, however its table grows.
+struct Lender
+{
+    uint32_t componentInstance = 0; ///< The instance whose table holds it.
+    uint32_t handleIndex = 0;       ///< Its index there.
+
+    /// Two lenders are equal when their members are.
+    bool operator==(Lender const&) const = default;
 };
 
 /// A handle table's slot that holds nothing: never allocated past, or freed.
@@ -51,9 +63,74 @@ struct ResourceHandle
     bool operator==(ResourceHandle const&) const = default;
 };
 
-/// What a handle table's slot holds. P12 appends Waitable, WaitableSet, Subtask, StreamEnd, FutureEnd
-/// and ErrorContext.
-using HandleEntry = std::variant<FreeSlot, ResourceHandle>;
+class Waitable;
+class WaitableSet;
+
+/// Which waitable a WaitableEntry holds (definitions.py's Waitable subclasses): a subtask, or one end of
+/// a stream or a future. Each built-in names the kind it expects, and traps WrongHandleType on another.
+enum class WaitableKind : uint8_t
+{
+    Subtask,
+    ReadableStream,
+    WritableStream,
+    ReadableFuture,
+    WritableFuture,
+};
+
+/// A waitable's handle: its kind, and the waitable, which the store's WaitableStore owns.
+struct WaitableEntry
+{
+    WaitableKind kind = WaitableKind::Subtask; ///< Which waitable it is.
+    Waitable* waitable = nullptr;              ///< It; owned by the store's WaitableStore.
+
+    /// Two entries are equal when they name the same waitable as the same kind.
+    bool operator==(WaitableEntry const&) const = default;
+};
+
+/// A waitable set's handle.
+struct WaitableSetEntry
+{
+    WaitableSet* set = nullptr; ///< It; owned by the store's WaitableStore.
+
+    /// Two entries are equal when they name the same set.
+    bool operator==(WaitableSetEntry const&) const = default;
+};
+
+/// What a handle table's slot holds (D8). Later P12 tasks append ErrorContext.
+using HandleEntry = std::variant<FreeSlot, ResourceHandle, WaitableEntry, WaitableSetEntry>;
+
+/// How a trap names each kind of HandleEntry, one row per alternative, in alternative order; a
+/// WaitableEntry is named by its kind instead (WaitableKindWords).
+inline constexpr auto HandleKindWords =
+    std::to_array<std::string_view>({ "free slot", "resource", "waitable", "waitable set" });
+
+static_assert(HandleKindWords.size() == std::variant_size_v<HandleEntry>,
+              "HandleKindWords must hold one row per HandleEntry alternative");
+
+/// How a trap names each WaitableKind, one row per enumerator, in enumerator order.
+inline constexpr auto WaitableKindWords = std::to_array<std::string_view>({
+    "subtask",
+    "readable stream end",
+    "writable stream end",
+    "readable future end",
+    "writable future end",
+});
+
+static_assert(WaitableKindWords.size() == static_cast<std::size_t>(WaitableKind::WritableFuture) + 1,
+              "WaitableKindWords must hold one row per WaitableKind");
+
+/// How a trap names what @p entry holds.
+/// @param entry A handle table's entry.
+/// @return Its WaitableKindWords row for a waitable, else its HandleKindWords row.
+[[nodiscard]] std::string_view handleKindWords(HandleEntry const& entry) noexcept;
+
+/// The trap of a handle of another kind than the one an operation expects (WrongHandleType).
+/// @param index The guest's handle index.
+/// @param expected How the kind expected reads, as HandleKindWords and WaitableKindWords word it.
+/// @param found The entry at @p index.
+/// @return The trap, naming both kinds.
+/// @throws std::bad_alloc When its message cannot be stored.
+[[nodiscard]] Trap wrongHandleKind(uint32_t index, std::string_view expected, HandleEntry const& found);
 
 /// The greatest index one handle table hands out (definitions.py's Table.MAX_LENGTH, which an add()
 /// past traps): an index fits 28 bits, so P12 packs it beside a 4-bit state.

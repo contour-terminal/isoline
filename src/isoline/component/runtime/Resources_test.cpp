@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <expected>
@@ -21,6 +22,7 @@
 #include <isoline/component/runtime/Builtins.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
 #include <isoline/component/runtime/Resources.hpp>
+#include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/component/runtime/testing/ResourceDoubles.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 
@@ -43,6 +45,7 @@ using isoline::component::runtime::Ownership;
 using isoline::component::runtime::ResourceBindings;
 using isoline::component::runtime::resourceDrop;
 using isoline::component::runtime::ResourceHandle;
+using isoline::component::runtime::resourceHandleAt;
 using isoline::component::runtime::resourceNew;
 using isoline::component::runtime::ResourceOperations;
 using isoline::component::runtime::resourceRep;
@@ -51,6 +54,11 @@ using isoline::component::runtime::ResourceTypeTable;
 using isoline::component::runtime::Subtask;
 using isoline::component::runtime::Task;
 using isoline::component::runtime::TaskId;
+using isoline::component::runtime::waitableAt;
+using isoline::component::runtime::WaitableEntry;
+using isoline::component::runtime::WaitableKind;
+using isoline::component::runtime::waitableSetAt;
+using isoline::component::runtime::WaitableSetEntry;
 using isoline::component::runtime::testing::CoreStore;
 using isoline::component::runtime::testing::DestructorCall;
 using isoline::component::runtime::testing::FakeBuiltinHost;
@@ -190,7 +198,7 @@ TEST_CASE("Handles.everyMisuseTraps")
         CHECK(host.destructorCalls.empty());
 
         subtask.deliverResolve(resources.instances());
-        CHECK(subtask.state == Subtask::State::Returned);
+        CHECK(subtask.resolveDelivered());
         CHECK(handleAt(host, a, index).lendCount == 0);
         REQUIRE(resourceDrop(host, a, r1, index).has_value());
     }
@@ -214,7 +222,7 @@ TEST_CASE("Handles.everyMisuseTraps")
         auto const returned = trapIn(resources.tasks().resolve(task));
         CHECK(returned.code == TrapCode::BorrowOutstanding);
         CHECK(returned.message() == "borrow handles still remain at the end of the call");
-        CHECK(resources.tasks().find(task)->state == Task::State::Initial);
+        CHECK(resources.tasks().find(task)->state() == Task::State::Initial);
 
         REQUIRE(resourceDrop(host, b, r1, index).has_value());
         CHECK(resources.tasks().find(task)->borrowCount == 0);
@@ -253,6 +261,50 @@ TEST_CASE("Handles.everyMisuseTraps")
         CHECK(resources.instances()[b].handles.length() == 1);
         taskScope.end();
     }
+}
+
+TEST_CASE("Handles.waitableKindsTrapWrongHandleType")
+{
+    // D8: a handle table holds waitables and waitable sets beside resources, and each lookup traps on
+    // another kind than its own, never reading the entry as its own.
+    auto host = FakeBuiltinHost {};
+    auto& resources = host.resources();
+    auto const a = resources.instances().add();
+    auto const type = createType(host, guestImplementor(a));
+    auto& table = resources.instances()[a].handles;
+    REQUIRE(valueIn(table.add(WaitableSetEntry { .set = nullptr })) == 1);
+    REQUIRE(valueIn(table.add(WaitableEntry { .kind = WaitableKind::ReadableStream, .waitable = nullptr }))
+            == 2);
+    REQUIRE(valueIn(resourceNew(host, a, type, 100)) == 3);
+
+    auto found = resourceHandleAt(resources, a, type, 1);
+    REQUIRE_FALSE(found);
+    CHECK(found.error().code == TrapCode::WrongHandleType);
+    CHECK(found.error().message().starts_with("handle index 1 used with the wrong type"));
+    CHECK(
+        found.error().message()
+        == "handle index 1 used with the wrong type, expected guest-defined resource but found waitable set");
+    CHECK(trapIn(resourceHandleAt(resources, a, type, 2)).message()
+          == "handle index 2 used with the wrong type, expected guest-defined resource but found readable "
+             "stream end");
+    CHECK(trapIn(resourceDrop(host, a, type, 2)).code == TrapCode::WrongHandleType);
+    CHECK(resourceHandleAt(resources, a, type, 3).has_value());
+
+    // The waitable lookups trap on a resource, a set, and a waitable of another kind.
+    CHECK(trapIn(waitableAt(resources.instances(), a, 3, WaitableKind::Subtask)).message()
+          == "handle index 3 used with the wrong type, expected subtask but found resource");
+    CHECK(trapIn(waitableAt(resources.instances(), a, 1, WaitableKind::Subtask)).message()
+          == "handle index 1 used with the wrong type, expected subtask but found waitable set");
+    CHECK(
+        trapIn(waitableAt(resources.instances(), a, 2, WaitableKind::WritableStream)).message()
+        == "handle index 2 used with the wrong type, expected writable stream end but found readable stream "
+           "end");
+    CHECK(trapIn(waitableSetAt(resources.instances(), a, 2)).message()
+          == "handle index 2 used with the wrong type, expected waitable set but found readable stream end");
+    CHECK(trapIn(waitableAt(resources.instances(), a, 4, WaitableKind::Subtask)).code
+          == TrapCode::UnknownHandle);
+    CHECK(valueIn(waitableAt(resources.instances(), a, 2, WaitableKind::ReadableStream)) == nullptr);
+    CHECK(valueIn(waitableSetAt(resources.instances(), a, 1)) == nullptr);
 }
 
 TEST_CASE("Handles.borrowOutlivingItsCall")
@@ -304,7 +356,7 @@ TEST_CASE("Handles.lenderSurvivesTableGrowth")
     auto subtask = Subtask {};
     auto callerSide = ResourceOperations { resources, caller, callerBindings, BorrowScope { &subtask } };
     auto const self = valueIn(callerSide.liftBorrow(ArenaR, lentIndex));
-    subtask.state = Subtask::State::Started;
+    subtask.markStarted();
 
     auto taskScope = TaskScope { resources.tasks() };
     auto const task = taskScope.id();
@@ -398,7 +450,7 @@ TEST_CASE("Handles.ownTransferMovesHandle")
     auto const value = valueIn(callerSide.liftOwn(ArenaR, moved));
     CHECK(value == ResourceValue { .type = r, .rep = 20, .ownership = Ownership::Own });
     CHECK_FALSE(holds(host, caller, moved));
-    CHECK(subtask.lenders.empty());
+    CHECK(subtask.lenders().empty());
 
     auto taskScope = TaskScope { resources.tasks() };
     auto const task = taskScope.id();
@@ -566,7 +618,8 @@ TEST_CASE("Handles.lendsChargeTheBudget")
     CHECK(resources.budget().used() == 3);
     CHECK(trapIn(side.liftBorrow(ArenaR, index)) == trapOf(TrapCode::Handles, 3));
     CHECK(handleAt(host, instance, index).lendCount == 2);
-    CHECK(subtask.lenders == std::vector<Lender> { Lender { instance, index }, Lender { instance, index } });
+    CHECK(std::ranges::equal(subtask.lenders(),
+                             std::vector<Lender> { Lender { instance, index }, Lender { instance, index } }));
 
     subtask.deliverResolve(resources.instances());
     CHECK(handleAt(host, instance, index).lendCount == 0);
@@ -666,10 +719,7 @@ TEST_CASE("Handles.matchDefinitions")
             case Op::Rep: outcome = resourceRep(host, instance, type, vector.argument); break;
             case Op::LiftOwn: outcome = repOf(lifting.liftOwn(resource, vector.argument)); break;
             case Op::LiftBorrow: outcome = repOf(lifting.liftBorrow(resource, vector.argument)); break;
-            case Op::Resolve:
-                subtask.deliverResolve(resources.instances());
-                subtask = Subtask {};
-                break;
+            case Op::Resolve: subtask.deliverResolve(resources.instances()); break;
             case Op::LowerOwn: outcome = lowering.lowerOwn(resource, value); break;
             case Op::LowerBorrow:
                 outcome = lowering.lowerBorrow(
