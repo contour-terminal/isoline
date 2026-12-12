@@ -864,9 +864,9 @@ TEST_CASE("Arm64Encoder.hasNoFusedMultiplyAdd")
         fused += row.fusion == isoline::compiler::arm64::Fusion::RelaxedOnly ? 1 : 0;
     }
     CHECK(fused == 4);
-    for (auto const fused: { "fmadd", "fmsub", "fnmadd", "fnmsub", "fmla", "fmls" })
+    for (auto const mnemonic: { "fmadd", "fmsub", "fnmadd", "fnmsub", "fmla", "fmls" })
         CHECK(std::ranges::contains(isoline::compiler::arm64::FusedMultiplyAddMnemonics,
-                                    std::string_view { fused }));
+                                    std::string_view { mnemonic }));
 }
 
 TEST_CASE("Arm64Encoder.hintRowsAreAliased")
