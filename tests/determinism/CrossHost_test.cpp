@@ -508,27 +508,23 @@ TEST_CASE("CrossHost.regenerationReportsWhichPartChanged")
 
 TEST_CASE("Compiler.p5CorpusIsByteIdenticalAtAllOnArm64")
 {
-    // P5b Task 5: P5's whole codegen corpus, every spec binary, compiled for arm64 with every feature the
+    // P5b Task 5: the whole codegen corpus, every spec binary, compiled for arm64 with every feature the
     // compiler's plans compile (plannedFeatures(): FeatureSet::all(), threads compiled since P21b, GC being
-    // no Feature before P20), produces P5's exact bytes, the golden arm64-linux.sha256 that
+    // no Feature before P20), produces today's exact bytes, the golden arm64-linux.sha256 that
     // compiledFeatures() produces. What a feature adds to code (the context slot of a cross-instance tail
     // call) is added only where a module uses it, never because the configuration names it. Exception
-    // handling's site tables are the one exception (P5b Decisions D6, D15): keyed on the features, they come
-    // with every call of compiled code, as records only, never code, so the corpus is compared with them
-    // stripped (the code, every other record and the frames but their spill ranges); StackMaps.
-    // noTablesWithoutExceptionHandling pins what they hold. Since arm64 lowers exception handling (P5b Task
-    // 15), its code changes with the feature too, out of line: every stub that may unwind records the exit
-    // frame and takes Resume (D17), a host path's CallHost among them, in every module of an engine with the
-    // feature. So the feature is left out here, every other planned one kept, and the records kept, as the
-    // golden has them for the modules that use the feature; Arm64Exceptions pins that code.
+    // handling is the one feature whose configuration changes every module's code (P5b Decisions D6, D15,
+    // D17), and it is compiled since P5b-b, so the golden holds it too: its site tables come with every call
+    // of compiled code, as records only (StackMaps.noTablesWithoutExceptionHandling), and every stub that may
+    // unwind records the exit frame and takes Resume, a host path's CallHost among them, in every module of
+    // an engine with the feature (Arm64Exceptions pins that code).
     auto const binaries = specBinaries();
     REQUIRE(binaries.size() > 1'000);
     STATIC_REQUIRE(isoline::compiler::plannedFeatures() == isoline::FeatureSet::all());
-    auto const text =
-        goldenTextOf(binaries,
-                     OperatingSystemAbi::SystemV,
-                     isoline::compiler::plannedFeatures().without(isoline::Feature::ExceptionHandling),
-                     isoline::compiler::testing::ExceptionRecords::Kept);
+    auto const text = goldenTextOf(binaries,
+                                   OperatingSystemAbi::SystemV,
+                                   isoline::compiler::plannedFeatures(),
+                                   isoline::compiler::testing::ExceptionRecords::Kept);
     auto const golden = readText(sourceDirectory() / "tests" / "determinism" / "arm64-linux.sha256");
     REQUIRE_FALSE(golden.empty());
     CHECK(text == golden);

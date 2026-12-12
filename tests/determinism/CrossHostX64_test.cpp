@@ -200,25 +200,23 @@ TEST_CASE("CrossHost.x64CodeIsIdenticalOnEveryHost")
 
 TEST_CASE("Compiler.p5CorpusIsByteIdenticalAtAll")
 {
-    // P5b Task 5: P5's whole codegen corpus, every spec binary, compiled for x86-64 with every feature the
+    // P5b Task 5: the whole codegen corpus, every spec binary, compiled for x86-64 with every feature the
     // compiler's plans compile (plannedFeatures(): FeatureSet::all(), threads compiled since P21b, GC being
-    // no Feature before P20) but exception handling, produces P5's exact bytes, the golden x64-systemv.sha256
-    // that compiledFeatures() produces. What a feature adds to code (the context slot of a cross-instance
-    // tail call) is added only where a module uses it, never because the configuration names it. Exception
+    // no Feature before P20), produces today's exact bytes, the golden x64-systemv.sha256 that
+    // compiledFeatures() produces. What a feature adds to code (the context slot of a cross-instance tail
+    // call) is added only where a module uses it, never because the configuration names it. Exception
     // handling is the one feature whose configuration changes every module's code (P5b Decisions D6, D15,
-    // D17): keyed on the features, its site tables come with every call of compiled code, and its exits with
-    // every stub call that may unwind, CallHost among them, since an exception may cross any module's host
-    // call in an engine that enables it (P5b Task 14). Its site tables are records only, which
-    // StackMaps.noTablesWithoutExceptionHandling pins; its exits are code, which X86_64Exceptions.
-    // stubExitRecordsFrameAndReturn pins.
+    // D17), and it is compiled since P5b-b, so the golden holds it too: its site tables come with every call
+    // of compiled code, and its exits with every stub call that may unwind, CallHost among them. Its site
+    // tables are records only, which StackMaps.noTablesWithoutExceptionHandling pins; its exits are code,
+    // which X86_64Exceptions.stubExitRecordsFrameAndReturn pins.
     auto const binaries = specBinaries();
     REQUIRE(binaries.size() > 1'000);
     STATIC_REQUIRE(isoline::compiler::plannedFeatures() == isoline::FeatureSet::all());
-    auto const text =
-        goldenTextOf(binaries,
-                     OperatingSystemAbi::SystemV,
-                     isoline::compiler::plannedFeatures().without(isoline::Feature::ExceptionHandling),
-                     isoline::compiler::testing::ExceptionRecords::Kept);
+    auto const text = goldenTextOf(binaries,
+                                   OperatingSystemAbi::SystemV,
+                                   isoline::compiler::plannedFeatures(),
+                                   isoline::compiler::testing::ExceptionRecords::Kept);
     auto const golden = readText(std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "determinism"
                                  / "x64-systemv.sha256");
     REQUIRE_FALSE(golden.empty());
