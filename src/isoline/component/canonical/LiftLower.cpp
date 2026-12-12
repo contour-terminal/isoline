@@ -1348,6 +1348,62 @@ std::expected<Values, Trap> load(LiftContext& context, std::span<types::TypeId c
     return liftAll(context, types, source, addresses);
 }
 
+std::expected<Values, Trap> loadElements(LiftContext& context,
+                                         types::TypeId element,
+                                         uint64_t address,
+                                         uint32_t count)
+{
+    Require(context.memory != nullptr && element.value < context.layouts.size());
+    auto const size = uint64_t { elementSize(context.layouts[element.value], context.pointer) };
+    // The roots' types, one per element: charged while the builder reads them, as a guest names the count.
+    auto const rootBytes = uint64_t { count } * sizeof(types::TypeId);
+    if (auto charged = context.budget->charge(rootBytes); !charged)
+        return std::unexpected { trapOf(TrapCode::LiveValueBytes, context.budget->limit()) };
+    auto lift = [&]() -> std::expected<Values, Trap> {
+        auto const roots = std::vector<types::TypeId>(count, element);
+        auto builder = ValueBuilder { context.arena, roots, context.budget };
+        auto source = MemorySource { context };
+        auto lifter = Lifter<MemorySource> { context, source, builder };
+        for (auto const index: std::views::iota(uint32_t { 0 }, count))
+        {
+            if (auto lifted = lifter.lift(element, address + (index * size)); !lifted)
+                return std::unexpected { std::move(lifted.error()) };
+        }
+        // As liftAll(): every refused step ended the lift as it happened.
+        auto finished = builder.finish();
+        Guarantee(finished.has_value());
+        return std::move(*finished);
+    };
+    try
+    {
+        auto values = lift();
+        context.budget->release(rootBytes);
+        return values;
+    }
+    catch (...)
+    {
+        context.budget->release(rootBytes);
+        throw;
+    }
+}
+
+std::expected<void, Trap> storeElements(LiftContext& context,
+                                        types::TypeId element,
+                                        Values const& values,
+                                        uint64_t address)
+{
+    Require(context.memory != nullptr && element.value < context.layouts.size());
+    auto const size = uint64_t { elementSize(context.layouts[element.value], context.pointer) };
+    auto sink = MemorySink { context };
+    auto lowerer = Lowerer<MemorySink> { context, sink };
+    for (auto const index: std::views::iota(std::size_t { 0 }, values.rootCount()))
+    {
+        if (auto stored = lowerer.lower(element, values.root(index), address + (index * size)); !stored)
+            return stored;
+    }
+    return {};
+}
+
 std::expected<std::vector<isoline::api::Value>, Trap> lowerFlat(LiftContext& context,
                                                                 std::span<types::TypeId const> types,
                                                                 std::span<ValueView const> values,

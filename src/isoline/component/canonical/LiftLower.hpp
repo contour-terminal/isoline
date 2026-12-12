@@ -341,6 +341,32 @@ class BlockWriter
                                                std::span<types::TypeId const> types,
                                                uint64_t address);
 
+/// Lifts @p count values of @p element laid out as a list's elements from @p address (definitions.py's
+/// load_list_from_valid_range): a range the caller checked aligned and in memory (GuestBuffer's checks).
+/// @param context The lifting side; it has a memory (checked).
+/// @param element The elements' type, of the context's arena.
+/// @param address The first element.
+/// @param count The elements.
+/// @return The values, one root per element; or the first trap, LiveValueBytes among them.
+/// @throws std::bad_alloc When the host cannot allocate what the budget allowed.
+[[nodiscard]] std::expected<Values, Trap> loadElements(LiftContext& context,
+                                                       types::TypeId element,
+                                                       uint64_t address,
+                                                       uint32_t count);
+
+/// Stores each root of @p values as @p element, one after another from @p address, as a list's elements
+/// (definitions.py's store_list_into_valid_range): a range the caller checked aligned and in memory.
+/// @param context The lowering side; it has a memory (checked).
+/// @param element The destination type, of the context's arena.
+/// @param values One root per element, each of the same structure (checked).
+/// @param address Where the first goes.
+/// @return Nothing, or the first trap: a `realloc`'s, a block's, a poll's, or a handle's.
+/// @throws std::bad_alloc When a trap's message cannot be stored.
+[[nodiscard]] std::expected<void, Trap> storeElements(LiftContext& context,
+                                                      types::TypeId element,
+                                                      Values const& values,
+                                                      uint64_t address);
+
 /// Lowers @p values as @p types into core values (definitions.py's lower_flat_values): flat when the
 /// flattening has at most @p maxFlat core values, else into a tuple in memory, at @p resultPointer
 /// when given (a lowered function's results), else in a block the context's `realloc` allocates, whose
