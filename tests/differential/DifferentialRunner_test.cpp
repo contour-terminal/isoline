@@ -590,7 +590,8 @@ struct SpecLanes
 /// NaN-valued result, global or memory word (LaneRules), so a module whose own constants or operations make a
 /// NaN that reaches what no such rule excuses (an integer reinterpretation of it, a comparison of its bits,
 /// the x86 default NaN in place of the reference's canonical one) would be red whatever its arguments.
-/// NaN-free arguments (ArgumentFloats::NanFree) keep every other module's lane 2 green whatever its seed.
+/// NaN-free arguments (ArgumentFloats::NanFree) keep every other module's lane 2 green whatever its seed;
+/// they cannot keep a module's own operations from making a NaN out of non-NaN operands (0/0, inf/inf).
 struct SpecExclusion
 {
     std::string_view module; ///< Its path under tests/spec.
@@ -606,6 +607,13 @@ constexpr auto SpecExclusions = std::to_array<SpecExclusion>({
           "f32/f64.canonical_nan_bitpattern divide floats it reinterprets from its integer arguments, and "
           "reinterpret the quotient back: a NaN's payload, which lane 2 leaves as the CPU made it, is an "
           "integer result" },
+    { .module = "wasm3/core/float_exprs/float_exprs.385.wasm",
+      .lane = Lane::Production,
+      .reason = "run divides the f32 words of its memory by its argument, which makes 0/0 a NaN from the "
+                "zeros of a fresh memory and a zero argument: x86-64's default NaN (0xffc00000) in place of "
+                "the reference's canonical one (0x7fc00000). The memory's NaN word is tolerated, but check "
+                "loads an f32 at any address, and one straddling that word reads its sign bit as a bit of a "
+                "number (#261)" },
 });
 
 static_assert(std::ranges::none_of(SpecExclusions,
@@ -835,6 +843,25 @@ TEST_CASE("Differential.specExclusionsMatchThePlatformsPaths")
         CHECK_FALSE(isExcludedSpecModule(
             native, row.lane == Lane::Production ? Lane::Deterministic : Lane::Production));
     }
+}
+
+TEST_CASE("Differential.floatExprs385DividesExactlyWhereLane2LeavesItOut")
+{
+    // float_exprs.385 at the seed lane 2 went red on in x86-64 compiled code (#261): its memories differed
+    // only in the sign of the NaN 0/0 made, which a later unaligned check read as a number (SpecExclusions).
+    // The divisions themselves are exact: lane 1, which canonicalizes every NaN, agrees at that seed on every
+    // engine, compiled code included, as no reciprocal multiply or rounding mode other than the default
+    // would.
+    auto const path =
+        sourceDirectory() / "tests" / "spec" / "wasm3" / "core" / "float_exprs" / "float_exprs.385.wasm";
+    CHECK(isExcludedSpecModule(path.string(), Lane::Production));
+    auto const module = readModule(path);
+    REQUIRE(module.has_value());
+    REQUIRE(loadForComparison(*module).has_value());
+    constexpr auto RedSeed = uint64_t { 908 };
+    auto const seed = seedBytes(RedSeed);
+    CHECK(requireLaneAgreement(*module, seed, interruptionFor(seed), path.string(), Lane::Deterministic)
+          == Verdict::Agree);
 }
 
 TEST_CASE("Differential.specPartsTakeEveryBinaryOnce")
