@@ -505,9 +505,10 @@ class Thread
     [[nodiscard]] std::expected<WaitOutcome, canonical::Trap> waitUntil(ReadyPredicate ready,
                                                                         Cancellable cancellable);
 
-    /// waitUntil(Always): lets every other ready thread run first.
+    /// waitUntil(Always): lets every other ready thread run first. A seatless thread's returns Resumed at
+    /// once, having no fiber to suspend (definitions.py's wait_until may return at once when ready).
     /// @param cancellable Whether a cancellation may wake it.
-    /// @return As suspend().
+    /// @return As suspend(); Resumed at once for a seatless thread.
     [[nodiscard]] std::expected<WaitOutcome, canonical::Trap> yield(Cancellable cancellable);
 
     /// Suspends it and runs @p other in its place (definitions.py's suspend_then_resume): the scheduler's
@@ -535,7 +536,7 @@ class Thread
     /// yieldThenResume(@p other) if @p other is ready; yield() otherwise.
     /// @param other Any other thread.
     /// @param cancellable Whether a cancellation may wake it.
-    /// @return As suspend().
+    /// @return As suspend(); as yield() when @p other is not ready.
     [[nodiscard]] std::expected<WaitOutcome, canonical::Trap> yieldThenPromote(Thread& other,
                                                                                Cancellable cancellable);
 

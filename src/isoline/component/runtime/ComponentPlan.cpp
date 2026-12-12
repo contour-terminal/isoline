@@ -236,7 +236,8 @@ namespace
                                                              .builtin = canon.builtin,
                                                              .immediates = canon.immediates,
                                                              .options = optionsOf(canon),
-                                                             .valueType = valueTypeOf(canon.result) });
+                                                             .valueType = valueTypeOf(canon.result),
+                                                             .startType = startTypeOf(canon) });
                     return;
             }
         }
@@ -277,6 +278,20 @@ namespace
                                                         .index = canon.immediates[0] });
             }
             return options;
+        }
+
+        /// The start type of a `thread.new-indirect`: the core function type its first immediate names
+        /// (validated); none for any other built-in.
+        [[nodiscard]] std::optional<isoline::binary::FuncType> startTypeOf(
+            binary::CanonDefinition const& canon) const
+        {
+            if (canon.builtin != binary::CanonBuiltin::ThreadNewIndirect)
+                return std::nullopt;
+            Require(!canon.immediates.empty() && canon.immediates[0] < _info.coreTypes.size());
+            auto const* function =
+                std::get_if<types::CoreFunctionTypeId>(&_info.coreTypes[canon.immediates[0]]);
+            Require(function != nullptr);
+            return _arena[*function];
         }
 
         /// The value type @p type names in the scope, resolved in the arena; none for none.

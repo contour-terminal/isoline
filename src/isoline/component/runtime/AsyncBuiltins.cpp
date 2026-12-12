@@ -265,6 +265,41 @@ namespace
         return static_cast<uint32_t>(event.code);
     }
 
+    /// The registration of a thread thread.new-indirect made in its instance's thread table, undone when the
+    /// thread's entry goes, however the thread ends (definitions.py's unregister_thread, its table half).
+    class ThreadRegistration
+    {
+      public:
+        explicit ThreadRegistration(ComponentInstanceState& instance) noexcept: _instance { &instance } {}
+        ThreadRegistration(ThreadRegistration const&) = delete;
+        ThreadRegistration& operator=(ThreadRegistration const&) = delete;
+        ThreadRegistration(ThreadRegistration&&) = delete;
+        ThreadRegistration& operator=(ThreadRegistration&&) = delete;
+        ~ThreadRegistration() { leave(); }
+
+        /// Registers @p thread, once.
+        /// @return Its index; or Threads at the table's cap.
+        [[nodiscard]] std::expected<uint32_t, Trap> enter(Thread& thread)
+        {
+            Require(_thread == nullptr);
+            auto added = _instance->threads.add(thread);
+            if (added)
+                _thread = &thread;
+            return added;
+        }
+
+        /// Unregisters the thread, if it still is.
+        void leave() noexcept
+        {
+            if (_thread != nullptr)
+                _instance->threads.remove(*std::exchange(_thread, nullptr));
+        }
+
+      private:
+        ComponentInstanceState* _instance;
+        Thread* _thread = nullptr;
+    };
+
 } // namespace
 
 std::expected<void, CallError> taskReturn(BuiltinBinding const& binding,
@@ -546,6 +581,142 @@ std::expected<void, Trap> waitableJoin(IBuiltinHost& host, uint32_t instance, ui
     return {};
 }
 
+std::expected<uint32_t, Trap> threadIndex(IBuiltinHost& host, uint32_t instance)
+{
+    if (auto left = checkMayLeave(host, instance); !left)
+        return std::unexpected { std::move(left.error()) };
+    return currentThreadOf(host).transform([](Thread const& thread) noexcept {
+        // A thread that runs guest code entered its instance, which registered it.
+        ISOLINE_INVARIANT(thread.index().has_value());
+        return thread.index().value_or(0);
+    });
+}
+
+std::expected<uint32_t, Trap> threadNewIndirect(ComponentStore& store,
+                                                BuiltinBinding const& binding,
+                                                uint64_t element,
+                                                uint64_t closure)
+{
+    Require(binding.table.has_value() && binding.startType.has_value());
+    if (auto left = checkMayLeave(store, binding.instance); !left)
+        return std::unexpected { std::move(left.error()) };
+    // definitions.py's current_task(): the thread belongs to it, whether it runs on threads of its own
+    // (liftCall()) or on its caller's stack (a guest destructor's, whose task then ends with the thread,
+    // TaskTable::endWhenThreadless()). Off any (a start function), there is no task to add it to.
+    auto* const task = store.currentTask();
+    if (task == nullptr)
+        return std::unexpected { trapOf(TrapCode::BlockSync) };
+    // definitions.py's ftbl.get(fi) and trap_if(f.t != ft): the core traps of call_indirect.
+    auto& core = store.coreStore();
+    auto const reference = core.tableGet(*binding.table, element);
+    if (!reference)
+        return std::unexpected { canonical::fromCore(
+            isoline::api::Trap { isoline::api::TrapCode::UndefinedElement, static_cast<int64_t>(element) }) };
+    auto function = core.function(*reference);
+    if (!function)
+    {
+        if (function.error() == isoline::api::FunctionRefError::Null)
+            return std::unexpected { canonical::fromCore(isoline::api::Trap {
+                isoline::api::TrapCode::UninitializedElement, static_cast<int64_t>(element) }) };
+        return std::unexpected { canonical::fromCore(
+            isoline::api::Trap { isoline::api::TrapCode::IndirectCallTypeMismatch }) }; // uncovered(defence)
+    }
+    if (function->type() != *binding.startType)
+        return std::unexpected { canonical::fromCore(
+            isoline::api::Trap { isoline::api::TrapCode::IndirectCallTypeMismatch }) };
+    auto& instance = store.instanceState(binding.instance);
+    // The instance's table holds seatless threads too, which the scheduler's cap does not count: its room
+    // first, so that registering the new thread cannot fail.
+    if (auto reserved = instance.threads.reserveOne(); !reserved)
+        return std::unexpected { std::move(reserved.error()) };
+    auto const registration = std::make_shared<ThreadRegistration>(instance);
+    auto const argument =
+        function->type().params.front().kind == isoline::api::ValueKind::I64
+            ? isoline::api::Value { isoline::api::I64 { .bits = closure } }
+            : isoline::api::Value { isoline::api::I32 { .bits = static_cast<uint32_t>(closure) } };
+    auto made = store.scheduler().createThread(
+        *task,
+        [&store, start = *function, argument, registration](Thread& self) -> std::expected<void, CallError> {
+            auto const args = std::array { argument };
+            if (auto called = store.coreStore().call(start, args, {}); !called)
+                return std::unexpected { fromCallError(called.error(), store.pendingTrap()) };
+            if (auto checked = recheckStore(store); !checked)
+                return checked;
+            // definitions.py's unregister_thread: it leaves the table, and a task's last thread may not leave
+            // it unresolved.
+            registration->leave();
+            if (self.task().threadCount() == 1 && self.task().state() != Task::State::Resolved)
+                return std::unexpected { CallError { trapOf(TrapCode::TaskUnresolved) } };
+            return {};
+        });
+    if (!made)
+        return std::unexpected { std::move(made.error()) };
+    // reserveOne() made room, and nothing ran since.
+    auto index = registration->enter(made->get());
+    Require(index.has_value());
+    return index;
+}
+
+std::expected<void, Trap> threadResumeLater(IBuiltinHost& host, uint32_t instance, uint32_t thread)
+{
+    auto& state = host.resources().instances()[instance];
+    if (auto left = checkMayLeave(host, instance); !left)
+        return left;
+    auto* const other = state.threads.at(thread);
+    if (other == nullptr)
+        return std::unexpected { trapOf(TrapCode::UnknownThread, thread) };
+    if (other->state() != ThreadState::Suspended)
+        return std::unexpected { trapOf(TrapCode::ResumeNotSuspended) };
+    other->resumeLater();
+    return {};
+}
+
+// A switch site (scripts/check-thread-local.py): the current thread blocks.
+ISOLINE_FIBER_SWITCH_SITE std::expected<uint32_t, Trap> threadSwitch(IBuiltinHost& host,
+                                                                     uint32_t instance,
+                                                                     Switch kind,
+                                                                     std::optional<uint32_t> other)
+{
+    Require(other.has_value() == (kind != Switch::Suspend && kind != Switch::Yield));
+    if (auto left = checkMayLeave(host, instance); !left)
+        return std::unexpected { std::move(left.error()) };
+    auto current = currentThreadOf(host);
+    if (!current)
+        return std::unexpected { std::move(current.error()) };
+    auto& thread = current->get();
+    auto target = [&]() -> std::expected<Thread*, Trap> {
+        if (!other)
+            return nullptr;
+        // definitions.py's trap_if(i == thread.index) of a promotion; a resume of itself finds it running.
+        if ((kind == Switch::SuspendThenPromote || kind == Switch::YieldThenPromote)
+            && thread.index() == *other)
+            return std::unexpected { trapOf(TrapCode::ResumeNotSuspended) };
+        auto* const found = host.resources().instances()[instance].threads.at(*other);
+        if (found == nullptr)
+            return std::unexpected { trapOf(TrapCode::UnknownThread, *other) };
+        if ((kind == Switch::SuspendThenResume || kind == Switch::YieldThenResume)
+            && found->state() != ThreadState::Suspended)
+            return std::unexpected { trapOf(TrapCode::ResumeNotSuspended) };
+        return found;
+    }();
+    if (!target)
+        return std::unexpected { std::move(target.error()) };
+    auto switched = [&]() -> std::expected<WaitOutcome, Trap> {
+        switch (kind)
+        {
+            case Switch::Suspend: return thread.suspend(Cancellable::No);
+            case Switch::Yield: return thread.yield(Cancellable::No);
+            case Switch::SuspendThenResume: return thread.suspendThenResume(**target, Cancellable::No);
+            case Switch::YieldThenResume: return thread.yieldThenResume(**target, Cancellable::No);
+            case Switch::SuspendThenPromote: return thread.suspendThenPromote(**target, Cancellable::No);
+            case Switch::YieldThenPromote: return thread.yieldThenPromote(**target, Cancellable::No);
+        }
+        std::unreachable();
+    }();
+    // A built-in's wait is never cancellable, so it only ever resumes.
+    return switched.transform([](WaitOutcome) { return uint32_t { 0 }; });
+}
+
 namespace
 {
 
@@ -577,6 +748,20 @@ namespace
     {
         ISOLINE_PRECONDITION(binding.immediates.size() == 1);
         return binding.immediates[0] != 0 ? canonical::AsyncOption::Async : canonical::AsyncOption::Sync;
+    }
+
+    /// A thread switch's core function: () -> (i32), or (i32 index) -> (i32) for one naming the other thread.
+    [[nodiscard]] BuiltinFunction makeSwitch(BuiltinBinding const& binding, Switch kind)
+    {
+        auto const named = kind != Switch::Suspend && kind != Switch::Yield;
+        return asyncBuiltin(binding,
+                            i32Type(named ? 1 : 0, 1),
+                            [&host = binding.host, instance = binding.instance, kind, named](
+                                std::span<isoline::api::Value const> args) {
+                                auto const other = named ? std::optional<uint32_t> { indexArgument(args[0]) }
+                                                         : std::optional<uint32_t> {};
+                                return oneResult(threadSwitch(host, instance, kind, other));
+                            });
     }
 
 } // namespace
@@ -695,6 +880,71 @@ BuiltinFunction makeWaitableJoin(BuiltinBinding const& binding)
         [&host = binding.host, instance = binding.instance](std::span<isoline::api::Value const> args) {
             return noResult(waitableJoin(host, instance, indexArgument(args[0]), indexArgument(args[1])));
         });
+}
+
+BuiltinFunction makeThreadIndex(BuiltinBinding const& binding)
+{
+    return asyncBuiltin(binding, i32Type(0, 1), [&host = binding.host, instance = binding.instance](auto) {
+        return oneResult(threadIndex(host, instance));
+    });
+}
+
+BuiltinFunction makeThreadNewIndirect(BuiltinBinding const& binding)
+{
+    Require(binding.table.has_value() && binding.startType.has_value());
+    auto& store = storeOf(binding);
+    auto const index = store.coreStore().tableType(*binding.table);
+    Require(index.has_value());
+    auto const indexType = index->limits.addressType == isoline::binary::AddressType::I64
+                               ? isoline::api::ValueType { .kind = isoline::api::ValueKind::I64 }
+                               : CoreI32;
+    return asyncBuiltin(binding,
+                        isoline::api::FuncType { .params = { indexType, binding.startType->params.front() },
+                                                 .results = { CoreI32 } },
+                        [&store, binding](std::span<isoline::api::Value const> args) {
+                            return oneResult(
+                                threadNewIndirect(store, binding, bitsOf(args[0]), bitsOf(args[1])));
+                        });
+}
+
+BuiltinFunction makeThreadResumeLater(BuiltinBinding const& binding)
+{
+    return asyncBuiltin(
+        binding,
+        i32Type(1, 0),
+        [&host = binding.host, instance = binding.instance](std::span<isoline::api::Value const> args) {
+            return noResult(threadResumeLater(host, instance, indexArgument(args[0])));
+        });
+}
+
+BuiltinFunction makeThreadSuspend(BuiltinBinding const& binding)
+{
+    return makeSwitch(binding, Switch::Suspend);
+}
+
+BuiltinFunction makeThreadYield(BuiltinBinding const& binding)
+{
+    return makeSwitch(binding, Switch::Yield);
+}
+
+BuiltinFunction makeThreadSuspendThenResume(BuiltinBinding const& binding)
+{
+    return makeSwitch(binding, Switch::SuspendThenResume);
+}
+
+BuiltinFunction makeThreadYieldThenResume(BuiltinBinding const& binding)
+{
+    return makeSwitch(binding, Switch::YieldThenResume);
+}
+
+BuiltinFunction makeThreadSuspendThenPromote(BuiltinBinding const& binding)
+{
+    return makeSwitch(binding, Switch::SuspendThenPromote);
+}
+
+BuiltinFunction makeThreadYieldThenPromote(BuiltinBinding const& binding)
+{
+    return makeSwitch(binding, Switch::YieldThenPromote);
 }
 
 } // namespace isoline::component::runtime

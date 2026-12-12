@@ -138,6 +138,8 @@ struct BuiltinBinding
     /// Its stored immediates, as binary::CanonDefinition keeps them (`context.get`'s type and slot,
     /// `subtask.cancel`'s `async`).
     std::vector<uint32_t> immediates {};
+    /// The core type of the functions it starts threads with (`thread.new-indirect`).
+    std::optional<isoline::api::FuncType> startType {};
     /// The store, for a built-in that reaches past IBuiltinHost (the subtask, waitable-set and
     /// `thread.new-indirect` built-ins); null under a test's host.
     ComponentStore* store = nullptr;
@@ -148,6 +150,9 @@ enum class BuiltinOperand : uint8_t
 {
     None,         ///< Nothing.
     ResourceType, ///< Its first immediate is a resource type: BuiltinBinding::type.
+    /// Its second immediate is a core table, BuiltinBinding::table, and its start type is resolved:
+    /// BuiltinBinding::startType (`thread.new-indirect`).
+    StartTable,
 };
 
 /// A built-in's core function: its core type and implementation, for api::Store::define().
@@ -205,6 +210,24 @@ struct BuiltinHandlerRow
 [[nodiscard]] BuiltinFunction makeWaitableSetDrop(BuiltinBinding const& binding);
 /// @copydoc makeBackpressureInc
 [[nodiscard]] BuiltinFunction makeWaitableJoin(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc
+[[nodiscard]] BuiltinFunction makeThreadIndex(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc A store, a table and a start type.
+[[nodiscard]] BuiltinFunction makeThreadNewIndirect(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc
+[[nodiscard]] BuiltinFunction makeThreadResumeLater(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc
+[[nodiscard]] BuiltinFunction makeThreadSuspend(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc
+[[nodiscard]] BuiltinFunction makeThreadYield(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc
+[[nodiscard]] BuiltinFunction makeThreadSuspendThenResume(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc
+[[nodiscard]] BuiltinFunction makeThreadYieldThenResume(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc
+[[nodiscard]] BuiltinFunction makeThreadSuspendThenPromote(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc
+[[nodiscard]] BuiltinFunction makeThreadYieldThenPromote(BuiltinBinding const& binding);
 
 /// A row of BuiltinHandlerTable for a built-in that needs no operand.
 /// @param builtin The built-in.
@@ -283,15 +306,18 @@ inline constexpr auto BuiltinHandlerTable = std::to_array<BuiltinHandlerRow>({
     implemented(binary::CanonBuiltin::WaitableSetPoll, &makeWaitableSetPoll),
     implemented(binary::CanonBuiltin::WaitableSetDrop, &makeWaitableSetDrop),
     implemented(binary::CanonBuiltin::WaitableJoin, &makeWaitableJoin),
-    unimplemented(binary::CanonBuiltin::ThreadIndex),
-    unimplemented(binary::CanonBuiltin::ThreadNewIndirect),
-    unimplemented(binary::CanonBuiltin::ThreadResumeLater),
-    unimplemented(binary::CanonBuiltin::ThreadSuspend),
-    unimplemented(binary::CanonBuiltin::ThreadYield),
-    unimplemented(binary::CanonBuiltin::ThreadSuspendThenResume),
-    unimplemented(binary::CanonBuiltin::ThreadYieldThenResume),
-    unimplemented(binary::CanonBuiltin::ThreadSuspendThenPromote),
-    unimplemented(binary::CanonBuiltin::ThreadYieldThenPromote),
+    implemented(binary::CanonBuiltin::ThreadIndex, &makeThreadIndex),
+    { .builtin = binary::CanonBuiltin::ThreadNewIndirect,
+      .support = BuiltinSupport::Implemented,
+      .factory = &makeThreadNewIndirect,
+      .operand = BuiltinOperand::StartTable },
+    implemented(binary::CanonBuiltin::ThreadResumeLater, &makeThreadResumeLater),
+    implemented(binary::CanonBuiltin::ThreadSuspend, &makeThreadSuspend),
+    implemented(binary::CanonBuiltin::ThreadYield, &makeThreadYield),
+    implemented(binary::CanonBuiltin::ThreadSuspendThenResume, &makeThreadSuspendThenResume),
+    implemented(binary::CanonBuiltin::ThreadYieldThenResume, &makeThreadYieldThenResume),
+    implemented(binary::CanonBuiltin::ThreadSuspendThenPromote, &makeThreadSuspendThenPromote),
+    implemented(binary::CanonBuiltin::ThreadYieldThenPromote, &makeThreadYieldThenPromote),
     unimplemented(binary::CanonBuiltin::ThreadSpawnRef),
     unimplemented(binary::CanonBuiltin::ThreadSpawnIndirect),
     unimplemented(binary::CanonBuiltin::ThreadAvailableParallelism),

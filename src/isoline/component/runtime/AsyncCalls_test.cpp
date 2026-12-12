@@ -696,6 +696,30 @@ constexpr auto SyncCalleeCallsTaskReturn = std::string_view { R"((component
   (func (export "f") (alias export $a "f")))
 )" };
 
+/// A component whose sync `a` returns what its host import `reach` returns; `b`, its nested B's, is
+/// async-typed and stackful, yields once (so its call is unresolved when its lift returns) and returns 7.
+constexpr auto InlineCallerOfHost = std::string_view { R"((component
+  (import "reach" (func $reach (result u32)))
+  (component $B
+    (core func $task.return (canon task.return (result u32)))
+    (core func $yield (canon thread.yield))
+    (core module $m
+      (import "" "task.return" (func $task.return (param i32)))
+      (import "" "yield" (func $yield (result i32)))
+      (func (export "b") (drop (call $yield)) (call $task.return (i32.const 7))))
+    (core instance $i (instantiate $m (with "" (instance
+      (export "task.return" (func $task.return)) (export "yield" (func $yield))))))
+    (func (export "b") async (result u32) (canon lift (core func $i "b") async)))
+  (instance $b (instantiate $B))
+  (core func $reach (canon lower (func $reach)))
+  (core module $m
+    (import "" "reach" (func $reach (result i32)))
+    (func (export "a") (result i32) (call $reach)))
+  (core instance $i (instantiate $m (with "" (instance (export "reach" (func $reach))))))
+  (func (export "a") (result u32) (canon lift (core func $i "a")))
+  (func (export "b") (alias export $b "b")))
+)" };
+
 /// A component whose `f`, lifted with a callback, makes an own of its resource `r` and drops it, then EXITs;
 /// `r`'s destructor calls `task.return` with 7, in `f`'s result type and options.
 constexpr auto DestructorCallsTaskReturn = std::string_view { R"((component
@@ -1063,6 +1087,40 @@ TEST_CASE("AsyncCalls.blockingDestructorTrapsBlockSync")
     auto harness = asyncHarness(DestructorBlocks, engine, fibers);
     CHECK(trapCodeOf(callF(harness)) == TrapCode::BlockSync);
     CHECK(harness.store->state() == StoreState::LockedDown);
+}
+
+TEST_CASE("AsyncCalls.hostImportOfAnInlineCallRunsAnAsyncCallee")
+{
+    // Reconciliation item 10 under an inline call: the root's sync `a` runs on the host's stack (the Values
+    // route), its seatless thread innermost there, and its host import re-enters the store to call the
+    // async-typed `b`. With no fiber to wait on, the scheduler runs `b` to resolution, as it does under the
+    // direct route, which keeps no seatless thread, and `a` returns its 7.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness = asyncHarness(InlineCallerOfHost, engine);
+    auto root = std::optional<uint32_t> {};
+    auto inner = std::optional<isoline::component::runtime::testing::CallOutcome> {};
+    auto onHostStack = std::optional<bool> {};
+    auto reach = hostFunction([&](ComponentStore& reached,
+                                  Values const&,
+                                  ValueBuilder& results) -> std::expected<void, isoline::api::HostFailure> {
+        onHostStack = reached.scheduler().currentThread() == nullptr && reached.currentThread() != nullptr;
+        if (!root)
+            return std::unexpected { embedderFailure(1) };
+        inner.emplace(call(reached, *root, "b"));
+        if (!inner->result || !inner->values)
+            return std::unexpected { embedderFailure(2) };
+        results.scalar(inner->values->root(0).scalar<uint32_t>());
+        return {};
+    });
+    root = harness.instance(importsOf({ reach }));
+    auto const outcome = call(*harness.store, *root, "a");
+    CHECK(onHostStack == true);
+    REQUIRE(inner.has_value());
+    CAPTURE(inner->result.has_value() ? 0U : static_cast<unsigned>(trapCodeOf(*inner)));
+    CHECK(u32Result(*inner) == 7);
+    CHECK(u32Result(outcome) == 7);
+    CHECK(harness.store->state() != StoreState::LockedDown);
 }
 
 TEST_CASE("AsyncCalls.entryWaitsForBackpressure")
