@@ -2471,6 +2471,34 @@ TEST_CASE("ComponentStore.movedWithBlockedThreads")
     CHECK(rig.events == std::vector<std::string> { "host unwound", "destroyed 9", "destroyed 1" });
 }
 
+TEST_CASE("ComponentStore.moveAssignedOverBlockedThreads")
+{
+    // A store with a thread blocked in a host function is assigned another's state. The old state's frames
+    // and owns end at the assignment, while the store names no state (what they call on it is refused,
+    // StoreDeleted); the state that takes its place is the other's, whose instance works through the store.
+    isoline::fiber::testing::requireFiberBackends();
+    auto incoming = BlockedInHostRig {}; // declared first: it outlives the state it hands over
+    auto rig = BlockedInHostRig {};
+    rig.leaveBlocked();
+
+    auto refused = std::optional<TrapCode> {};
+    rig.destructor->onDestroy = [&, record = rig.destructor->onDestroy] {
+        record();
+        auto const fresh = rig.store->hostResource(rig.type, 10, Ownership::Own);
+        refused = fresh.has_value() ? std::optional<TrapCode> {} : std::optional { fresh.error().code };
+    };
+    *rig.store = std::move(*incoming.store);
+
+    CHECK(rig.events == std::vector<std::string> { "host unwound", "destroyed 1" });
+    CHECK(refused == std::optional { TrapCode::StoreDeleted });
+    CHECK(rig.store->runtime().scheduler().liveThreads() == 0);
+    CHECK_FALSE(rig.store->isLockedDown());
+    CHECK(trapOf(callWith(*incoming.instance, "trap")) == TrapCode::Core);
+    CHECK(rig.store->isLockedDown());
+    CHECK(incoming.events.empty());
+    rig.destructor->onDestroy = {};
+}
+
 TEST_CASE("ComponentStore.unwoundCallLeavesTheFailuresReason")
 {
     // The outer call fails as the host may not hold an own. Its lockdown unwinds the call a host function

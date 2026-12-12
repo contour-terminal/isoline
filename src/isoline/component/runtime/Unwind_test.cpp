@@ -25,6 +25,7 @@
 #include <isoline/component/runtime/Scheduler.hpp>
 #include <isoline/component/runtime/Threads.hpp>
 #include <isoline/component/runtime/testing/ResourceDoubles.hpp>
+#include <isoline/component/runtime/testing/StackThread.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/fiber/testing/SystemFiberStacks.hpp>
 
@@ -47,6 +48,7 @@ using isoline::component::runtime::StoreState;
 using isoline::component::runtime::TaskExclusivity;
 using isoline::component::runtime::Thread;
 using isoline::component::runtime::testing::call;
+using isoline::component::runtime::testing::CallOutcome;
 using isoline::component::runtime::testing::componentOfText;
 using isoline::component::runtime::testing::embedderFailure;
 using isoline::component::runtime::testing::Engines;
@@ -503,11 +505,26 @@ TEST_CASE("Unwind.deepCompiledFramesUnwind")
             return {};
         }) }));
     auto& store = *harness.store;
-    REQUIRE(call(store, instance, "f").result.has_value());
-    REQUIRE(store.scheduler().liveThreads() == 1);
-    CHECK(marks == 0);
+    // A Deterministic compiled entry refuses a thread with less native stack left than the grant the options
+    // above need (a Windows main thread has 1 MiB), so both calls run on a thread of a stack that holds it.
+    auto stack = std::size_t { 4 } << 20;
+    if (auto const rule = isoline::api::hostFrameRule();
+        rule && engine == isoline::api::ExecutionEngine::Compiled)
+        stack += isoline::api::requiredNativeStack(*rule, options.storeLimits, isoline::api::WideValues::No);
+    auto entered = false;
+    auto liveAfterEnter = std::size_t { 0 };
+    auto marksAfterEnter = uint32_t { 0 };
+    auto outcome = CallOutcome {};
+    isoline::component::runtime::testing::runOnStack(stack, [&] {
+        entered = call(store, instance, "f").result.has_value();
+        liveAfterEnter = store.scheduler().liveThreads();
+        marksAfterEnter = marks;
+        outcome = call(store, instance, "stop");
+    });
+    REQUIRE(entered);
+    REQUIRE(liveAfterEnter == 1);
+    CHECK(marksAfterEnter == 0);
 
-    auto const outcome = call(store, instance, "stop");
     CHECK(trapCodeOf(outcome) == TrapCode::Interrupted);
     CHECK(marks == 1); // stop's own
     CHECK(store.state() == StoreState::LockedDown);
