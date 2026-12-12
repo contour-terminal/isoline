@@ -384,7 +384,9 @@ class ComponentInstance
     [[nodiscard]] ISOLINE_HOT std::expected<runtime::ComponentStore*, ComponentCallFailure> directStore(
         ComponentFunction const& function, runtime::DirectPlan const& plan) const noexcept;
 
-    /// What a direct call that failed past its refusals fails with, the store's pending failure first.
+    /// Ends a direct call that failed past its refusals, and so locked the store down: unwinds the threads
+    /// left blocked when it was the outermost entry (runtime::ComponentStore::unwindIfLockedDown()), and
+    /// gives what the call fails with, the store's pending failure first.
     /// @param error The runtime's.
     /// @return The call's error.
     [[nodiscard]] ISOLINE_COLD ComponentCallError directFailure(runtime::CallError error) const noexcept;

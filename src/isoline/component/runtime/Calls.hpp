@@ -564,9 +564,12 @@ class DirectCall
 /// @param values Its core values (checked: as many each way as @p plan says).
 /// @param lower Lowers the arguments into them: `std::expected<void, CallError>(canonical::LiftContext&)`.
 /// @param lift Lifts the results from them, as @p lower.
-/// @return Nothing, or the trap or host failure the call ended in; the store is locked down then. On a
-///         component thread's fiber that includes Threads, before @p lower runs, when the callee's instance's
-///         thread table holds its limit and so has no room for the call's seatless thread.
+/// @return Nothing, or the trap or host failure the call ended in; the store is locked down then, and the
+///         caller, for which the call no longer counts as an entry, unwinds what that left blocked
+///         (ComponentStore::unwindIfLockedDown(), D13): a second test of the outcome here, once the call
+///         ended, would cost every call that succeeds (D19). On a component thread's fiber that includes
+///         Threads, before @p lower runs, when the callee's instance's thread table holds its limit and so
+///         has no room for the call's seatless thread.
 template <typename Lower, typename Lift>
 [[nodiscard]] ISOLINE_ALWAYS_INLINE inline std::expected<void, CallError> canonLiftDirect(
     ComponentStore& store, DirectPlan const& plan, DirectValues values, Lower& lower, Lift& lift) noexcept
@@ -586,19 +589,11 @@ template <typename Lower, typename Lift>
             return std::unexpected { CallError { std::move(begun.error()) } };
         }
     }
-    auto failure = std::expected<void, CallError> {};
-    {
-        auto call = DirectCall { store, plan };
-        auto outcome = call.run(values, lower, lift);
-        // The one test of the outcome: a call that succeeded ends here (D19).
-        if (outcome) [[likely]]
-            return {};
+    auto call = DirectCall { store, plan };
+    auto outcome = call.run(values, lower, lift);
+    if (!outcome) [[unlikely]]
         call.lockDown();
-        failure = std::move(outcome);
-    }
-    // Once the call is no longer counted: the outermost entry unwinds the threads left blocked (D13).
-    store.unwindIfLockedDown();
-    return failure;
+    return outcome;
 }
 
 /// Where the memory of @p options is read from, when they give one: the store's memoryBytes() of it, looked
