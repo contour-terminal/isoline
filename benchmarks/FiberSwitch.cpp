@@ -257,8 +257,10 @@ int main(int argc, char const* argv[])
     auto shadowStacks = isoline::fiber::SystemShadowStackAllocator {
         isoline::platform::makeSystemShadowStackStatus()->enforcement()
     };
-    auto allocator = isoline::fiber::SystemFiberStackAllocator { memory, shadowStacks };
     constexpr auto Backend = isoline::fiber::hostFiberBackend();
+    auto allocator = isoline::fiber::SystemFiberStackAllocator {
+        memory, shadowStacks, isoline::fiber::fiberBackendRow(Backend).stackPlacement
+    };
     auto const backendName = isoline::fiber::fiberBackendRow(Backend).name;
     auto fiberStack = allocator.allocate({ .usableBytes = uint64_t { 64 } * 1024 });
     auto rawStack = allocator.allocate({ .usableBytes = uint64_t { 64 } * 1024 });
