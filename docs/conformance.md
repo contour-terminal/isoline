@@ -569,9 +569,9 @@ version 5 (`cache::ObjectFormatVersion`; [cache.md](cache.md)): a change to the 
 another version is a miss, and nothing is migrated. A module of a `Staged` feature would stay outside the route:
 the engine does not offer the feature, so it precompiles no such module, and the runner falls back to its own
 compile, as many times per file as `tests/spec/object-outside.txt` pins, and no object carries a staged feature's
-code (`StagedFeatures.*`). No row is staged since P5b's gates flipped typed function references, tail calls and
-wide arithmetic (Task 9) and exception handling (Task 17), so every module of the suite goes through an object and
-the file pins none.
+code (`StagedFeatures.*`). P5b's gates flipped typed function references, tail calls and wide arithmetic (Task 9)
+and exception handling (Task 17); the one staged row left is SIMD with relaxed SIMD, compiled on arm64 alone (P5b
+Tasks 25 and 26) until Task 28 flips it, so the file pins only arm64's SIMD and relaxed-SIMD modules.
 
 ## The GC cut
 
