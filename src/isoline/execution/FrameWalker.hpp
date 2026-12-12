@@ -13,6 +13,7 @@
 
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/execution/CompiledCodeIndex.hpp>
+#include <isoline/runtime/ExecutionContext.hpp>
 
 namespace isoline::execution
 {
@@ -48,6 +49,11 @@ class FrameWalker
     /// @param index Every module's code the executor runs; must outlive the walk.
     /// @param state The execution state; its exit frame is read once, here.
     FrameWalker(CompiledCodeIndex const& index, compiler::ExecutionState const& state) noexcept;
+
+    /// A walk from @p exit: an invocation's exit frame parked while it waits (runtime::ParkedExit).
+    /// @param index Every module's code the executor runs; must outlive the walk.
+    /// @param exit The exit frame.
+    FrameWalker(CompiledCodeIndex const& index, runtime::ExitFrame exit) noexcept;
 
     /// The next frame.
     /// @return It; none once the walk reached the invocation's entry adapter, or had no frame.

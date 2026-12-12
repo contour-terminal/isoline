@@ -203,12 +203,16 @@ namespace
         /// the fields of ExecutionState that are the calling stack's, which another stack's compiled
         /// invocations overwrite while this one waits (P12 D6), and the store-wide counts, whose change
         /// meanwhile is other stacks' (NativeStackState's foreign counts), and the thread it ran on, which
-        /// the stack may come back on another of (a fiber resumed elsewhere).
+        /// the stack may come back on another of (a fiber resumed elsewhere). The exit frame is parked on the
+        /// stack (NativeStackState::parked) for as long as the call runs: what the calling invocation's
+        /// exception roots walk from meanwhile, a sweep run on this stack or another (#238). Not copied nor
+        /// moved: the stack holds its address.
         class StackState
         {
           public:
-            /// Keeps @p state's per-stack fields, @p store's counts and the calling thread. Pre (checked):
-            /// nothing is pending.
+            /// Keeps @p state's per-stack fields, @p store's counts and the calling thread, and parks the
+            /// exit frame. Pre (checked): nothing is pending, and the calling invocation, the innermost on
+            /// its stack, has none parked: it calls the stub only from its running code.
             /// @param preparedThreads The stacks a thread resuming the code must have prepared; null for
             /// none.
             StackState(ExecutionState const& state,
@@ -221,8 +225,10 @@ namespace
                 _entryStackPointer { state.entryStackPointer },
                 _faultResume { state.faultResume },
                 _nativeStackLimit { state.nativeStackLimit },
-                _exitFramePointer { state.exitFramePointer },
-                _exitReturnAddress { state.exitReturnAddress },
+                _parked { .exit = { .framePointer = state.exitFramePointer,
+                                    .returnAddress = state.exitReturnAddress },
+                          .depth = _context->nativeStack().entries,
+                          .outer = _context->nativeStack().parked },
                 _callDepthLeft { state.callDepthLeft },
                 _chargedStackValues { store.chargedStackValues() },
                 _foreignCallDepth { _context->nativeStack().foreignCallDepth },
@@ -231,7 +237,15 @@ namespace
                 // Generated code leaves nothing pending across a call into the runtime: a switch carries
                 // none.
                 ISOLINE_PRECONDITION(state.pending.kind == compiler::PendingKind::None);
+                ISOLINE_PRECONDITION(_parked.outer == nullptr || _parked.outer->depth < _parked.depth);
+                _context->nativeStack().parked = &_parked;
             }
+
+            StackState(StackState const&) = delete;
+            StackState(StackState&&) = delete;
+            StackState& operator=(StackState const&) = delete;
+            StackState& operator=(StackState&&) = delete;
+            ~StackState() = default;
 
             /// Restores the kept fields to @p state, and counts what the store-wide counts changed by
             /// meanwhile as other stacks'. Pre (checked): @p store runs on the stack it ran on when kept: a
@@ -253,11 +267,16 @@ namespace
                 state.entryStackPointer = _entryStackPointer;
                 state.faultResume = _faultResume;
                 state.nativeStackLimit = _nativeStackLimit;
-                state.exitFramePointer = _exitFramePointer;
-                state.exitReturnAddress = _exitReturnAddress;
+                state.exitFramePointer = _parked.exit.framePointer;
+                state.exitReturnAddress = _parked.exit.returnAddress;
+                // Running again, the invocation's exit frame is the state's: it is parked no more. Calls
+                // parked on the stack meanwhile, by invocations nested on it, each unparked as it returned.
+                auto& native = _context->nativeStack();
+                auto const* const innermost = native.parked;
+                ISOLINE_PRECONDITION(innermost == &_parked);
+                native.parked = _parked.outer;
                 // This stack's own nested invocations each gave back what they took: the whole difference is
                 // other stacks', set absolutely, so that a nested call's update is not counted twice.
-                auto& native = _context->nativeStack();
                 native.foreignCallDepth =
                     _foreignCallDepth
                     + (static_cast<int64_t>(_callDepthLeft) - static_cast<int64_t>(state.callDepthLeft));
@@ -273,8 +292,7 @@ namespace
             std::uintptr_t _entryStackPointer;
             std::uintptr_t _faultResume;
             std::uintptr_t _nativeStackLimit;
-            std::uintptr_t _exitFramePointer;
-            std::uintptr_t _exitReturnAddress;
+            runtime::ParkedExit _parked;  ///< The exit frame, parked on the stack while the call runs.
             uint32_t _callDepthLeft;      ///< The store-wide depth left, as the call began.
             uint64_t _chargedStackValues; ///< The store's charged stack values, as the call began.
             int64_t _foreignCallDepth;    ///< The stack's foreign depth, as the call began.

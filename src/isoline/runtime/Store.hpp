@@ -1299,9 +1299,6 @@ class Store
     std::vector<uint8_t> _exceptionMarks;    ///< A sweep's mark per slot, kept to reuse its capacity.
     std::vector<ExnAddr> _exceptionWorklist; ///< A sweep's mark stack, kept to reuse its capacity.
     StableVector<ModuleInstance> _moduleInstances;
-    /// The stacks other than the current one that compiled frames wait on: their exit frames are not in
-    /// ExecutionState, so no sweep may walk them until P5b's exit-frame recording lands (P12 D6).
-    uint32_t _compiledStacksAway = 0;
     /// The contexts other than the current one with an invocation in progress or held on them
     /// (ExecutionContext::hasInvocations()): fibers suspended in an invocation, which a store must not be
     /// destroyed under.

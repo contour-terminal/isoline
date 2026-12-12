@@ -1462,7 +1462,7 @@ set(isolineContractRows
     "Contract.CompiledModuleCode.guardCodeNeedsAHandler|!guarded \\|\\| handler != nullptr"
     "Contract.CompiledModuleCode.registeredExactlyWhenItNeedsIt|_registration\\.has_value\\(\\) == needsRegistration\\(\\*_code\\)"
     "Contract.Compiler.trampolineBindsTheTrapExit|trapExitOffset\\.has_value\\(\\)"
-    "Contract.CompiledRoots.appendedOnlyWhileInnermost|\\*_invocations == _depth"
+    "Contract.CompiledRoots.appendedOnlyWhileInnermost|parked\\.has_value\\(\\) \\|\\| _stack->entries == _depth"
     "Contract.Fiber.resumeOfAFinishedFiber|_phase != Phase::Running && _phase != Phase::Finished"
     "Contract.Fiber.destroyingASuspendedFiber|hasNoLiveFrames\\(\\)"
     "Contract.Fiber.suspendOfAnotherFiber|_switcher->runsTheCaller\\(\\)"

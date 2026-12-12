@@ -380,8 +380,9 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
     ++native.entries;
     ++binding.invocations;
     // The roots' depth is the stack's own: other stacks' invocations begin and end while this one waits in a
-    // host call, never in LIFO order with it (P12 item 13).
-    auto const roots = CompiledRoots { binding.codeIndex, state, native.entries };
+    // host call, never in LIFO order with it (P12 item 13). While it waits there, they walk from the exit
+    // frame the call parked on the stack (P12 D6, #238).
+    auto const roots = CompiledRoots { binding.codeIndex, state, native };
     auto const registration = runtime::ExceptionRootsRegistration { store, roots };
     auto const entry = trampoline != nullptr ? trampoline : code.trampoline();
     auto const status =

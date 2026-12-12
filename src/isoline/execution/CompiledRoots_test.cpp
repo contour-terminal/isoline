@@ -20,8 +20,10 @@
 
 // The compiled exception roots (P5b D16) on synthetic stack maps and a hand-built frame-pointer chain: every
 // root cell of every frame of the invocation, dead ones included, and nothing past its entry adapter. Each
-// invocation's roots are appended only while it is the innermost (an outer one's, under a nested one, is an
-// invariant violation).
+// invocation's roots walk from the exit frame it parked on its stack while it waits in a host call that may
+// yield, and from
+// the execution state's otherwise, only while it is the innermost (an outer one's, under a nested one and
+// with no exit frame parked, is an invariant violation).
 
 using isoline::compiler::ExecutionState;
 using isoline::compiler::SiteKind;
@@ -35,7 +37,10 @@ using isoline::execution::testing::syntheticCode;
 using isoline::execution::testing::SyntheticFrame;
 using isoline::execution::testing::syntheticSiteOffset;
 using isoline::runtime::ExceptionRoots;
+using isoline::runtime::ExitFrame;
 using isoline::runtime::ExnAddr;
+using isoline::runtime::NativeStackState;
+using isoline::runtime::ParkedExit;
 using isoline::runtime::Ref;
 using isoline::runtime::RefKind;
 using isoline::runtime::Store;
@@ -47,6 +52,12 @@ namespace
 
 /// The root cell every synthetic frame of these tests keeps, below its frame pointer on both targets.
 constexpr auto RootSlot = int32_t { -32 };
+
+/// A stack with @p entries compiled invocations in progress on it, and no exit frame parked.
+[[nodiscard]] NativeStackState stackOf(uint32_t entries)
+{
+    return NativeStackState { .entries = entries };
+}
 
 /// The exnref of @p exception.
 [[nodiscard]] Ref exnref(ExnAddr exception)
@@ -134,8 +145,8 @@ TEST_CASE("CompiledRoots.deadExnrefIsARoot")
     auto state = ExecutionState {};
     state.exitFramePointer = chain.framePointer(0);
     state.exitReturnAddress = Base + syntheticSiteOffset(0);
-    auto const invocations = uint32_t { 1 };
-    auto const roots = CompiledRoots { index, state, invocations };
+    auto const stack = stackOf(1);
+    auto const roots = CompiledRoots { index, state, stack };
     auto const appended = rootsOf(roots);
     CHECK(valuesOf(appended) == std::vector<Value> { exnref(held), null });
     CHECK(appended.opaqueItems == 4);
@@ -171,24 +182,44 @@ TEST_CASE("CompiledRoots.walksOnlyTheCurrentInvocation")
     chain.setCell(0, RootSlot, encodeReferenceWord(exnref(innerException)));
     chain.setCell(1, RootSlot, encodeReferenceWord(exnref(outerException)));
     auto state = ExecutionState {};
-    auto invocations = uint32_t { 1 };
-    auto const roots = CompiledRoots { index, state, invocations };
+    auto stack = stackOf(1);
+    auto const roots = CompiledRoots { index, state, stack };
     state.exitFramePointer = chain.framePointer(1);
     state.exitReturnAddress = OuterBase + syntheticSiteOffset(0);
     auto const outer = rootsOf(roots);
     CHECK(valuesOf(outer) == std::vector<Value> { exnref(outerException) });
     CHECK(outer.opaqueItems == 5);
     {
-        // The nested invocation, counted before its roots are made, as the executor's enter() does.
+        // The nested invocation, counted before its roots are made, as the executor's enter() does, under the
+        // outer one's host call, which parked the outer exit frame on the stack.
+        auto const outerParked = ParkedExit { .exit = { .framePointer = state.exitFramePointer,
+                                                        .returnAddress = state.exitReturnAddress },
+                                              .depth = stack.entries,
+                                              .outer = nullptr };
+        stack.parked = &outerParked;
         auto const nested = isoline::execution::ExitFrameScope { state };
-        ++invocations;
-        auto const nestedRoots = CompiledRoots { index, state, invocations };
+        ++stack.entries;
+        auto const nestedRoots = CompiledRoots { index, state, stack };
         state.exitFramePointer = chain.framePointer(0);
         state.exitReturnAddress = InnerBase + syntheticSiteOffset(0);
         auto const inner = rootsOf(nestedRoots);
         CHECK(valuesOf(inner) == std::vector<Value> { exnref(innerException) });
         CHECK(inner.opaqueItems == 3);
-        --invocations;
+        // The outer invocation's roots, appended meanwhile, walk from the exit frame it parked: its own
+        // frame, not the nested one's, whose exit frame the state's is. So do they with the nested one
+        // waiting too, parked above it, the state's exit frame then another stack's.
+        CHECK(valuesOf(rootsOf(roots)) == std::vector<Value> { exnref(outerException) });
+        auto const innerParked = ParkedExit { .exit = { .framePointer = state.exitFramePointer,
+                                                        .returnAddress = state.exitReturnAddress },
+                                              .depth = stack.entries,
+                                              .outer = &outerParked };
+        stack.parked = &innerParked;
+        state.exitFramePointer = 0;
+        state.exitReturnAddress = 0;
+        CHECK(valuesOf(rootsOf(roots)) == std::vector<Value> { exnref(outerException) });
+        CHECK(valuesOf(rootsOf(nestedRoots)) == std::vector<Value> { exnref(innerException) });
+        stack.parked = nullptr;
+        --stack.entries;
     }
     CHECK(valuesOf(rootsOf(roots)) == std::vector<Value> { exnref(outerException) });
 }
@@ -221,11 +252,75 @@ TEST_CASE("CompiledRoots.frameWithoutSitesHoldsNoRoot")
     auto state = ExecutionState {};
     state.exitFramePointer = chain.framePointer(0);
     state.exitReturnAddress = InnerBase + syntheticSiteOffset(0);
-    auto const invocations = uint32_t { 1 };
-    auto const roots = CompiledRoots { index, state, invocations };
+    auto const stack = stackOf(1);
+    auto const roots = CompiledRoots { index, state, stack };
     auto const appended = rootsOf(roots);
     CHECK(valuesOf(appended) == std::vector<Value> { exnref(held) });
     CHECK(appended.opaqueItems == 2);
+}
+
+TEST_CASE("CompiledRoots.parkedInvocationWalksFromItsOwnExitFrame")
+{
+    // Two stacks' invocations, each with one frame holding one exception's exnref: the first waits in a host
+    // call that may yield, its exit frame parked on its stack (runtime::ParkedExit), while the second runs
+    // and its exit frame is the execution state's (P12 D6, #238). Each invocation's roots are its own
+    // frame's: the waiting one's walked from its parked exit, never from the state's, which would read the
+    // running one's frames for its own, and leave the waiting one's exception to the sweep. Once it runs
+    // again, nothing parked, its roots walk from the state's exit frame, its own again.
+    auto const architecture = GENERATE(Architecture::X64, Architecture::Arm64);
+    constexpr auto WaitingBase = std::uintptr_t { 0x1000'0000 };
+    constexpr auto RunningBase = std::uintptr_t { 0x3000'0000 };
+    auto fixture = Fixture { 3 };
+    auto const unheld = fixture.exception();
+    auto const waitingException = fixture.exception();
+    auto const runningException = fixture.exception();
+    auto const waitingCode = syntheticCode(
+        architecture, std::vector<SyntheticFrame> { { .rootSlots = { RootSlot }, .opaqueCount = 5 } });
+    auto const runningCode = syntheticCode(
+        architecture, std::vector<SyntheticFrame> { { .rootSlots = { RootSlot }, .opaqueCount = 3 } });
+    auto index = CompiledCodeIndex {};
+    index.add(waitingCode, WaitingBase);
+    index.add(runningCode, RunningBase);
+    // Each its own stack's: neither chain leads into the other.
+    auto waitingChain = FrameChain { architecture, 1 };
+    waitingChain.link(0, 0x10, WaitingBase + syntheticAdapterReturnOffset(waitingCode));
+    waitingChain.setCell(0, RootSlot, encodeReferenceWord(exnref(waitingException)));
+    auto runningChain = FrameChain { architecture, 1 };
+    runningChain.link(0, 0x10, RunningBase + syntheticAdapterReturnOffset(runningCode));
+    runningChain.setCell(0, RootSlot, encodeReferenceWord(exnref(runningException)));
+    auto const waitingExit = ExitFrame { .framePointer = waitingChain.framePointer(0),
+                                         .returnAddress = WaitingBase + syntheticSiteOffset(0) };
+    auto state = ExecutionState {};
+    state.exitFramePointer = runningChain.framePointer(0);
+    state.exitReturnAddress = RunningBase + syntheticSiteOffset(0);
+    auto waitingStack = stackOf(1);
+    auto const runningStack = stackOf(1);
+    auto const waiting = CompiledRoots { index, state, waitingStack };
+    auto const running = CompiledRoots { index, state, runningStack };
+    // Its host call parks the exit frame on its stack, as the CallHost stub's StackState does.
+    auto const parked = ParkedExit { .exit = waitingExit, .depth = 1, .outer = nullptr };
+    waitingStack.parked = &parked;
+    auto const waitingRoots = rootsOf(waiting);
+    CHECK(valuesOf(waitingRoots) == std::vector<Value> { exnref(waitingException) });
+    CHECK(waitingRoots.opaqueItems == 5);
+    CHECK(valuesOf(rootsOf(running)) == std::vector<Value> { exnref(runningException) });
+    {
+        // A sweep with both registered keeps both exceptions, and reuses the unheld one's address.
+        auto const waitingRegistration =
+            isoline::runtime::ExceptionRootsRegistration { fixture.store, waiting };
+        auto const runningRegistration =
+            isoline::runtime::ExceptionRootsRegistration { fixture.store, running };
+        auto const next = fixture.store.addException(fixture.tag, {});
+        REQUIRE(next.has_value());
+        CHECK(*next == unheld);
+        CHECK(fixture.store.isLiveException(waitingException));
+        CHECK(fixture.store.isLiveException(runningException));
+    }
+    // Back from its host call, on its own stack: the state's exit frame is its own again.
+    waitingStack.parked = nullptr;
+    state.exitFramePointer = waitingExit.framePointer;
+    state.exitReturnAddress = waitingExit.returnAddress;
+    CHECK(valuesOf(rootsOf(waiting)) == std::vector<Value> { exnref(waitingException) });
 }
 
 TEST_CASE("Contract.CompiledRoots.appendedOnlyWhileInnermost", "[.contract]")
@@ -235,9 +330,9 @@ TEST_CASE("Contract.CompiledRoots.appendedOnlyWhileInnermost", "[.contract]")
     isoline::runtime::testing::endAtContractViolation();
     auto const index = CompiledCodeIndex {};
     auto const state = ExecutionState {};
-    auto invocations = uint32_t { 1 };
-    auto const outer = CompiledRoots { index, state, invocations };
-    ++invocations;
+    auto stack = stackOf(1);
+    auto const outer = CompiledRoots { index, state, stack };
+    ++stack.entries;
     std::ignore = rootsOf(outer);
     FAIL("SURVIVED");
 }
