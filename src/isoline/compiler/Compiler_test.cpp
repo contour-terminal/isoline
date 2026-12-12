@@ -409,9 +409,8 @@ TEST_CASE("Compiler.refusesDeferredFeature")
 {
     // A feature a target does not lower yet is refused by use on it, whatever the configuration enables,
     // compiled for from any host. The candidates are the rows still Staged on some target, each with a module
-    // using it, in Feature order: SIMD (lowered on arm64 since P5b Tasks 25 and 26, on x86-64 once every
-    // operation of it lowers), then relaxed SIMD (lowered on arm64 alone until P5b Task 23). The first one
-    // some target refuses is the subject.
+    // using it, in Feature order: SIMD, then relaxed SIMD. The first one some target refuses is the subject;
+    // since P5b Task 23 every target lowers both, and the test skips until a Staged row is lowered in part.
     struct Candidate
     {
         isoline::Feature feature; ///< The row.
@@ -499,7 +498,8 @@ TEST_CASE("Compiler.refusesByUseWhatNoTargetLowersYet")
             ++tried;
         }
     }
-    CHECK(tried > 0);
+    if (tried == 0)
+        SKIP("every target lowers every planned feature");
 }
 
 TEST_CASE("Compiler.cancels")

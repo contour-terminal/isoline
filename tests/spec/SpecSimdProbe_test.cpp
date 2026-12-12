@@ -2,9 +2,8 @@
 // The spec suite's SIMD and relaxed SIMD files on x86-64 compiled code with the CPU feature probe masked
 // (P5b Decision D10, Task 23): every core/simd and core/relaxed-simd file of the wasm3 suite, in both modes,
 // with the code compiled for {SSE2} and for {SSE4.1} (with the SSSE3 below it), each module through a
-// compiled engine row whose code is made at the masked tier through a target that lowers SIMD (x86-64 lowers
-// SIMD in part until CompilerFeatureTable's lowered column names it). Where the host runs no x86-64 code it
-// is skipped.
+// compiled engine row whose code is made at the masked tier. Where the host runs no x86-64 code it is
+// skipped.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -46,7 +45,7 @@ namespace
 constexpr auto MaskedTiers = std::to_array<std::size_t>({ 0, 2 });
 
 /// The code of @p module for the compiled engine with the probe masked to SimdTierTable row @p Tier: compiled
-/// for x86-64 at its features through a target that lowers SIMD and relaxed SIMD, then sealed.
+/// for x86-64 at its features, then sealed.
 template <std::size_t Tier>
 [[nodiscard]] isoline::api::engines::CodeOutcome maskedCode(
     isoline::validate::ValidatedModule const& module,
@@ -56,9 +55,7 @@ template <std::size_t Tier>
 {
     auto const compile = isoline::execution::testing::configFor(
         isoline::compiler::machine::Architecture::X64, config.mode, SimdTierTable[Tier].features);
-    auto const lowered = isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64)
-                             .with(isoline::Feature::Simd)
-                             .with(isoline::Feature::RelaxedSimd);
+    auto const lowered = isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64);
     auto code = isoline::execution::testing::compileModule(module, compile, nullptr, nullptr, {}, lowered);
     if (!code)
         return std::unexpected { isoline::api::engines::loadErrorOf(code.error()) };
@@ -166,8 +163,8 @@ TEST_CASE("Spec.simdUnderAMaskedProbe")
                 auto const oracleSkips = std::ranges::count_if(
                     oracle->entries, [](auto const& entry) { return entry.second.skip.has_value(); });
 
-                // A module the compiler refuses (an operation x86-64 lowers no row of yet) skips its
-                // commands: only the oracle's skips are allowed.
+                // A module the compiler refused would skip its commands: only the oracle's skips are
+                // allowed.
                 if (failed != 0 || skipped != oracleSkips)
                 {
                     auto lines = std::istringstream { output.str() };

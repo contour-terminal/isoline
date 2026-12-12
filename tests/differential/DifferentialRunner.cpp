@@ -44,6 +44,7 @@
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/arm64/RelaxedChoices.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/compiler/x86_64/RelaxedChoices.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
@@ -656,8 +657,14 @@ LoweringRefusal refusalOf(compiler::CompileError const& error,
 
 numerics::RelaxedChoicePolicy compiledRelaxedPolicy() noexcept
 {
-    if (HostArchitecture == compiler::machine::Architecture::Arm64)
-        return compiler::arm64::arm64RelaxedPolicy();
+    if (!HostArchitecture)
+        return numerics::RelaxedChoicePolicy::deterministic();
+    switch (*HostArchitecture)
+    {
+        case compiler::machine::Architecture::Arm64: return compiler::arm64::arm64RelaxedPolicy();
+        case compiler::machine::Architecture::X64:
+            return compiler::x86_64::x64RelaxedPolicy(execution::HostCpuFeatureProbe {}.features());
+    }
     return numerics::RelaxedChoicePolicy::deterministic();
 }
 

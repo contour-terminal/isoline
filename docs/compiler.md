@@ -519,14 +519,11 @@ the SSSE3, SSE4.1 and SSE4.2 instructions an operation has (`pabsb`, `pshufb`, `
 then its SSE2 fallback, such as `i64x2.gt_s` from `pcmpgtd` and `pcmpeqd` of operands whose low doublewords' sign
 bits are flipped, byte shifts from word shifts and a lane mask, and `popcnt` from bit sums. A count masked or a lane
 mask's bits counted takes steps of General registers (`G0` … `G2`), which have no VEX form and are emitted as they
-are. x86-64 refuses a SIMD module in `checkModule()`, as before Task 22, until every operation lowers, and so SIMD's
-and relaxed SIMD's rows in `CompilerFeatureTable` do not name x86-64 among the targets that lower them until its
-`lowered` column flips. Its executed tests (`X86_64Simd.*`, `X86_64Relaxed.*`) compile through a target that says
-it lowers SIMD: `ITarget::loweredFeatures()`, which the Compiler admits a module by and passes to selection
-(`SelectionContext::lowered`), is a backend's `moduleFeatures()` of its architecture, and the test harness's target
-(`execution::testing::compileModule()`, `InstanceOptions::lowered`) and the selection tests'
-(`SelectionOptions::lowered`) name SIMD and relaxed SIMD besides, through `x86_64/testing/SimdLowering.hpp`
-(`compileSimd()`, `instantiateSimd()`, `simdSelection()`), the one seam every x86-64 SIMD test takes.
+are. With Task 23's rows every operation lowers, and SIMD's and relaxed SIMD's rows in `CompilerFeatureTable` name
+both targets among those that lower them (still `Staged`: Task 28 flips them to `Compiled`). Its executed tests
+(`X86_64Simd.*`, `X86_64Relaxed.*`) compile through `x86_64/testing/SimdLowering.hpp` (`compileSimd()`,
+`instantiateSimd()`, `simdSelection()`), the one seam every x86-64 SIMD test takes, which named SIMD and relaxed
+SIMD as lowered (`ITarget::loweredFeatures()`, `SelectionContext::lowered`) while the column did not.
 
 x86-64's vector memory, lanes, shuffles, constants and relaxed rows (P5b Task 23) are data too. A sequence may also
 name General operands (a replace's scalar, an extract's result) and the access's memory operand (`Mem`: what a load

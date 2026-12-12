@@ -44,7 +44,9 @@
 #include <isoline/compiler/arm64/Selector.hpp>
 #include <isoline/compiler/arm64/testing/TableTarget.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/x86_64/RelaxedChoices.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
+#include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
@@ -2310,14 +2312,21 @@ struct SimdCorpusTier
 };
 
 /// Every tier the SIMD corpus runs at, per target: arm64 at its full features, in both lanes, lane 2 at
-/// Arm64RelaxedChoiceTable's choices. x86-64's SimdTierTable rows join as rows of their own when its lowering
-/// lands (P5b Tasks 21 to 23d): lane 1 at each, lane 2 at AVX2 and AVX-512 full, each with its own choices.
-inline constexpr auto SimdCorpusTiers = std::to_array<SimdCorpusTier>({
-    { .name = "arm64",
-      .architecture = compiler::machine::Architecture::Arm64,
-      .features = std::nullopt,
-      .productionChoices = compiler::arm64::arm64RelaxedPolicy() },
-});
+/// Arm64RelaxedChoiceTable's choices, then each of x86-64's SimdTierTable rows, in both lanes, lane 2 at the
+/// choices its Production rows make at the tier (x64RelaxedPolicy()).
+inline constexpr auto SimdCorpusTiers = [] {
+    auto tiers = std::array<SimdCorpusTier, 1 + compiler::x86_64::SimdTierTable.size()> {};
+    tiers.front() = SimdCorpusTier { .name = "arm64",
+                                     .architecture = compiler::machine::Architecture::Arm64,
+                                     .features = std::nullopt,
+                                     .productionChoices = compiler::arm64::arm64RelaxedPolicy() };
+    for (auto&& [tier, row]: std::views::zip(tiers | std::views::drop(1), compiler::x86_64::SimdTierTable))
+        tier = SimdCorpusTier { .name = row.name,
+                                .architecture = compiler::machine::Architecture::X64,
+                                .features = row.features,
+                                .productionChoices = compiler::x86_64::x64RelaxedPolicy(row.features) };
+    return tiers;
+}();
 
 static_assert(std::ranges::all_of(SimdCorpusTiers,
                                   [](SimdCorpusTier const& tier) {
@@ -2388,10 +2397,6 @@ TEST_CASE("Differential.simdCorpusAgrees")
     // corpus tells the choices apart, so a row whose recorded choice is wrong is found.
     if (!hasCompiledEngine() || !HostArchitecture.has_value())
         SKIP("this host runs no compiled code");
-    if (!compiler::moduleFeatures(*HostArchitecture).has(Feature::Simd))
-        SKIP(std::format("{}'s compiler does not lower SIMD yet (x86-64: P5b Tasks 21 to 23d); its "
-                         "SimdTierTable rows join SimdCorpusTiers when it does",
-                         compiler::CompileArchitectureNames[std::to_underlying(*HostArchitecture)]));
     constexpr auto Seeds = uint64_t { 8 };
     auto const corpus = simdCorpus();
     REQUIRE(corpus.size() >= 5);
@@ -2706,12 +2711,12 @@ TEST_CASE("Differential.refusesOnlyDeferredFeaturesAsInconclusive")
     for (auto const target: { Architecture::X64, Architecture::Arm64 })
     {
         CAPTURE(static_cast<int>(target));
-        // SIMD and relaxed SIMD are staged on arm64 alone (P5b Tasks 25 and 26): deferred on x86-64 only.
+        // SIMD and relaxed SIMD, staged and lowered by both targets since P5b Task 23: a finding on either.
         for (auto const feature: { Feature::Simd, Feature::RelaxedSimd })
             CHECK(refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature, .feature = feature },
                             target)
-                  == (target == Architecture::Arm64 ? LoweringRefusal::Refused
-                                                    : LoweringRefusal::DeferredFeature));
+                  == (compiler::refusesModules(feature, target) ? LoweringRefusal::DeferredFeature
+                                                                : LoweringRefusal::Refused));
         CHECK(refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature,
                                        .feature = Feature::MultiValue },
                         target)
