@@ -480,6 +480,87 @@ TEST_CASE("Completions.resolveRacingStoreDestruction", "[threading]")
     }
 }
 
+TEST_CASE("Completions.releaseRacingStoreDestruction", "[threading]")
+{
+    // A host gives up its completions while the store goes: each record's bytes go back once, by its release
+    // or by the store's end, which counts only the records still open. A work ends where its record was
+    // released, on the host's thread or in close(), which tells how often the two met: rounds in which both
+    // released some.
+    auto const engine = isoline::api::Engine { isoline::api::EngineConfig {} };
+    auto allocator = isoline::api::HeapMemoryAllocator {};
+    auto const clock = StressClock {};
+
+    /// Counts where the works of a round end.
+    struct Ends
+    {
+        std::thread::id storeThread = std::this_thread::get_id(); ///< Where close() runs.
+        std::atomic<uint32_t> byRelease { 0 };                    ///< The works that ended elsewhere.
+        std::atomic<uint32_t> byClose { 0 };                      ///< Those that ended there.
+    };
+
+    /// Notes the thread it ends on.
+    class EndingWork final: public ICompletionWork
+    {
+      public:
+        explicit EndingWork(Ends& ends) noexcept: _ends { &ends } {}
+        EndingWork(EndingWork const&) = delete;
+        EndingWork& operator=(EndingWork const&) = delete;
+        EndingWork(EndingWork&&) = delete;
+        EndingWork& operator=(EndingWork&&) = delete;
+        ~EndingWork() override
+        {
+            ++(std::this_thread::get_id() == _ends->storeThread ? _ends->byClose : _ends->byRelease);
+        }
+
+        void complete(ComponentStore& /*store*/) noexcept override {}
+
+      private:
+        Ends* _ends;
+    };
+
+    constexpr auto Records = 128U;
+    auto miscounted = 0U;
+    auto kept = 0U;
+    auto met = 0U;
+    for (auto const round: std::views::iota(0U, 1000U))
+    {
+        if (round > 2 && clock.isSpent())
+            break;
+        auto ends = Ends {};
+        auto store = std::make_unique<ComponentStore>(engine, allocator, ComponentStoreConfig {});
+        auto const budget = store->liveBytes();
+        auto const before = budget->live();
+        auto handles = std::vector<CompletionHandle> {};
+        for ([[maybe_unused]] auto const record: std::views::iota(0U, Records))
+            handles.push_back(openRecord(store->completions(), std::make_shared<EndingWork>(ends)));
+        handles.back().post();
+        auto began = std::latch { 1 };
+        {
+            auto host = std::jthread { [&began, &handles] {
+                for (auto const& handle: handles)
+                {
+                    handle.release();
+                    if (&handle == &handles.front())
+                        began.count_down();
+                }
+            } };
+            // The host has released one by now, and goes on while the store ends.
+            began.wait();
+            store.reset();
+        }
+        // Closing turned every later release into nothing, so nothing is below the bytes it began with.
+        if (budget->live() != before)
+            ++miscounted;
+        if (ends.byRelease + ends.byClose != Records)
+            ++kept;
+        if (ends.byRelease != 0 && ends.byClose != 0)
+            ++met;
+    }
+    CHECK(miscounted == 0);
+    CHECK(kept == 0);
+    CHECK(met > 0);
+}
+
 TEST_CASE("Completions.workEndingAfterCloseMayReleaseASibling")
 {
     // close() drops the works after the queue is closed: a work whose end releases another record it holds
@@ -1345,6 +1426,61 @@ TEST_CASE("Completions.twoReleasersRaceForOneRecord", "[threading]")
     CHECK(missed == 0);
     CHECK(miscounted == 0);
     bystander.release();
+    CHECK(queue->outstanding() == 0);
+    CHECK(budget->live() == 0);
+}
+
+TEST_CASE("Completions.staleReleaseRacesTheReopenedSlot", "[threading]")
+{
+    // The store released a call's record and opens the next in its slot while the host's late release of the
+    // old one arrives: the new record stays open and charged, whichever side takes the lock first.
+    auto const budget = std::make_shared<LiveBytesBudget>(HostCallBytes);
+    auto const queue = CompletionQueue::create(budget);
+
+    auto current = std::optional<CompletionHandle> {}; // Handed over by opened.
+    auto opened = std::atomic<uint32_t> { 0 };         // The rounds whose stale handle is ready.
+    auto released = std::atomic<uint32_t> { 0 };       // The rounds whose late release the host ended.
+    auto stop = std::atomic<uint32_t> { 0 };
+    auto missed = 0U;
+    auto lost = 0U;
+    {
+        auto host = std::jthread { [&] {
+            auto const deadline = std::chrono::steady_clock::now() + WakeDeadline;
+            auto seen = 0U;
+            while (stop.load(std::memory_order_acquire) == 0 && std::chrono::steady_clock::now() < deadline)
+            {
+                if (opened.load(std::memory_order_acquire) == seen)
+                    continue;
+                ++seen;
+                current->release();
+                released.store(seen, std::memory_order_release);
+            }
+        } };
+        auto const clock = StressClock {};
+        for (auto const round: std::views::iota(1U, 20'000U))
+        {
+            if (round > 2 && clock.isSpent())
+                break;
+            current = openRecord(*queue, std::make_shared<CountingWork>());
+            auto const stale = *current;
+            opened.store(round, std::memory_order_release);
+            stale.release();
+            // The budget holds one record, so this takes the slot just freed, beside the host's release.
+            auto const work = std::make_shared<CountingWork>();
+            auto const reopened = openRecord(*queue, work);
+            if (!waitUntil([&] { return released.load(std::memory_order_acquire) == round; }))
+            {
+                ++missed;
+                break;
+            }
+            if (queue->outstanding() != 1 || budget->live() != HostCallBytes || work.use_count() != 2)
+                ++lost;
+            reopened.release();
+        }
+        stop.store(1, std::memory_order_release);
+    }
+    CHECK(missed == 0);
+    CHECK(lost == 0);
     CHECK(queue->outstanding() == 0);
     CHECK(budget->live() == 0);
 }

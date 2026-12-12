@@ -81,10 +81,11 @@ static_assert(meta::firstMisplacedRow<LastWaitOutcome>(WaitOutcomeTable, &WaitOu
 /// Where a wait's record stands (WaitRecord::state).
 enum class WaitState : uint8_t
 {
-    Queued, ///< In its stripe's list (or attached to a completion queue): a notify (or a post) may wake it.
-    Waking, ///< A notify (or post) is waking its waiter, under the stripe's (or queue's) lock: it still reads
-            ///< it.
-    Notified, ///< A notify (or post) woke it, and no longer reads it: the wait may return.
+    Queued, ///< In its stripe's list (or attached to a completion queue): a notify (or a post or a release of
+            ///< a completion) may wake it.
+    Waking, ///< A notify (or a post or a release) is waking its waiter, under the stripe's (or queue's) lock:
+            ///< it still reads it.
+    Notified, ///< A notify (or a post or a release) woke it, and no longer reads it: the wait may return.
     Removed,  ///< The wait dequeued it itself, timed out or interrupted.
 };
 
@@ -167,8 +168,10 @@ struct WaitRecord
 /// Parks a waiting thread and wakes it: a store's half of a wait (D7).
 ///
 /// The lock order is the waker's, then the waiter's own: unpark() is called under the lock of what wakes the
-/// record (a stripe's for a notify, a component store's completion queue's for a post) and never takes one,
-/// and park() is called with none held and holds no lock of its own when it returns.
+/// record (a stripe's for a notify, a component store's completion queue's for a post or a release) and never
+/// takes one, and park() is called with none held and holds no lock of its own when it returns. So a waiter
+/// of the embedder's whose unpark() takes a lock must not have it held around anything that wakes: a host
+/// that posts or releases a completion with that lock held deadlocks, as the wake takes it again.
 class IAtomicWaiter
 {
   public:
@@ -187,8 +190,9 @@ class IAtomicWaiter
                       Interrupter const& interrupter) noexcept = 0;
 
     /// Wakes the thread parked on @p record. Called by a notify under the stripe's lock, or by a completion's
-    /// post under its queue's, after it set the record's state to Waking, and returns before the waker sets
-    /// it to Notified and the lock drops, so the record is alive throughout.
+    /// post or release under its queue's, after it set the record's state to Waking, and returns before the
+    /// waker sets it to Notified and the lock drops, so the record is alive throughout. It may take no lock
+    /// that its embedder holds around a post, a release or a notify.
     /// @param record The record notified.
     virtual void unpark(WaitRecord& record) noexcept = 0;
 };
