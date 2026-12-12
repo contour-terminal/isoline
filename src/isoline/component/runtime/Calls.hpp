@@ -45,7 +45,8 @@ namespace isoline::api
 /// The component runtime's access to what the core API keeps for it alone (declared in api/Store.hpp): its
 /// members are private, so only runtime::DirectCall, whose caller checked the store is alive, makes a key to
 /// a bound invocation; only runtime::ComponentStore, which binds the imports its plans prove forwarded, a key
-/// to Store::bindForwarder(); and only api::Component, which plans the forwarding, reads a module's code.
+/// to Store::bindForwarder(); and only those two read a module's code: api::Component plans the forwarding
+/// from it, and runtime::ComponentStore asks whether it has a start function.
 struct ComponentRuntimeAccess
 {
   private:
@@ -65,7 +66,8 @@ struct ComponentRuntimeAccess
     /// @return The key.
     [[nodiscard]] static ExecutionContextKey executionContextKey() noexcept { return {}; }
 
-    /// The decoded module @p module was loaded from: the code a plan's forwarding is read from (Component).
+    /// The decoded module @p module was loaded from: the code a plan's forwarding is read from (Component),
+    /// and whether it has a start function (runtime::ComponentStore).
     /// @param module The module.
     /// @return Its decoded module, valid while any copy of @p module lives.
     [[nodiscard]] static isoline::binary::Module const& binaryOf(Module const& module) noexcept;
@@ -179,6 +181,18 @@ using OnResolve = CallbackRef<std::expected<void, CallError>(canonical::Values)>
 [[nodiscard]] std::expected<CancelHandle, CallError> liftCall(ComponentStore& store,
                                                               LiftedFunction const& function,
                                                               ITaskCaller& caller) noexcept;
+
+/// Requests the cancellation of the call @p handle names (definitions.py's Task.request_cancellation,
+/// 467-476): a task not yet started (waiting to enter its instance) has its implicit thread resumed at once,
+/// which delivers the cancellation and resolves it cancelled; a started one keeps the cancellation pending,
+/// and its implicit thread is resumed only when it blocks cancellable and is ready, which only the callback
+/// loop's YIELD and WAIT do: a stackful thread is never cancellable, and learns of no cancellation. A task
+/// that resolved or ended already, or had a cancellation requested before, is left as it is.
+/// @param store The store.
+/// @param handle The callee's cancel handle.
+/// @return Nothing; or the failure of a thread the resume ran (its resolution's included).
+[[nodiscard]] std::expected<void, CallError> requestCancellation(ComponentStore& store,
+                                                                 CancelHandle handle) noexcept;
 
 /// Hands @p results, lifted out of the callee's table, to @p task's caller (definitions.py's Task.return_):
 /// a failure, the task's own (TaskResolved, BorrowOutstanding) or the caller's, gives the owns among them
@@ -384,7 +398,10 @@ class GuestMemory final: public canonical::IGuestMemoryAccess
 
     /// @return As IGuestMemoryAccess::reallocate(); CannotLeave from its own check is the callee's
     ///         (a lowered import it calls), and CannotEnter when the store locked down meanwhile. A view
-    ///         is renewed after it, as the write that follows a `realloc` needs one.
+    ///         is renewed after it, as the write that follows a `realloc` needs one. In an instance that
+    ///         reads its thread (ThreadUse::Reads) it runs under a task and seatless thread of its own
+    ///         (TaskInProgress), so it traps Threads, calling nothing, when the instance's thread table
+    ///         holds its limit.
     ///         Precondition (checked): the options gave a `realloc`, which validation requires wherever
     ///         one is called.
     [[nodiscard]] ISOLINE_HOT std::expected<uint64_t, canonical::Trap> reallocate(uint64_t old,
@@ -531,10 +548,6 @@ class DirectCall
     DirectPlan const* _plan;
     isoline::api::BoundInvocationScope _scope; ///< The store outlives the call.
     std::optional<TaskId> _task;
-    /// On a component thread, the call's synchronous task, innermost while it runs (the task liftedCall()
-    /// pushes): a `task.return` under it traps TaskSynchronous rather than find the thread's own task. Off a
-    /// thread none (D19: no change without fibers), the host's stack having no async task to find.
-    std::optional<TaskInProgress> _innermost {};
     NoHandleOps _handles {};
     std::optional<GuestMemory> _memory;
     canonical::LiftContext _context;
@@ -551,11 +564,28 @@ class DirectCall
 /// @param values Its core values (checked: as many each way as @p plan says).
 /// @param lower Lowers the arguments into them: `std::expected<void, CallError>(canonical::LiftContext&)`.
 /// @param lift Lifts the results from them, as @p lower.
-/// @return Nothing, or the trap or host failure the call ended in; the store is locked down then.
+/// @return Nothing, or the trap or host failure the call ended in; the store is locked down then. On a
+///         component thread's fiber that includes Threads, before @p lower runs, when the callee's instance's
+///         thread table holds its limit and so has no room for the call's seatless thread.
 template <typename Lower, typename Lift>
 [[nodiscard]] ISOLINE_ALWAYS_INLINE inline std::expected<void, CallError> canonLiftDirect(
     ComponentStore& store, DirectPlan const& plan, DirectValues values, Lower& lower, Lift& lift) noexcept
 {
+    // On a component thread's fiber, the call's synchronous task and seatless thread, innermost while it
+    // runs (as liftedCall()'s): a `task.return` under it traps TaskSynchronous rather than find the fiber's
+    // own task. On the host's stack none (D19: no change without fibers): the innermost task there, if any,
+    // is an inline call's, which has no function either.
+    auto innermost = std::optional<TaskInProgress> {};
+    if (store.scheduler().currentThread() != nullptr) [[unlikely]]
+    {
+        if (auto begun = TaskInProgress::beginIn(
+                innermost, store.resources().tasks(), store.scheduler(), *plan.instance());
+            !begun)
+        {
+            store.lockDown();
+            return std::unexpected { CallError { std::move(begun.error()) } };
+        }
+    }
     auto call = DirectCall { store, plan };
     auto outcome = call.run(values, lower, lift);
     if (!outcome) [[unlikely]]
@@ -582,16 +612,16 @@ enum class LoweringMode : uint8_t
 
 /// The core function `canon lower` makes of a component function (definitions.py's canon_lower): a host
 /// function of the core store. A Concurrent one follows definitions.py's canon_lower (2149-2214): with sync
-/// options its stack Subtask is the callee's caller, and it waits for it on its thread, BlockSync off one
-/// (D10); with `async` its Subtask comes from the store's WaitableStore and, unresolved, is added to the
-/// caller's table, the lower returning `state | index << 4`, else Returned. The rest of this describes the
-/// synchronous call. It traps CannotEnter in a locked-down store and
-/// CannotLeave while its caller's `may_leave` is cleared; it starts a Subtask, lifts its arguments from
-/// the caller, calls the callee (canonLift(), or the host's IHostCallee), lowers the results into the
-/// caller, and ends the subtask's lends. A trap crosses the core frames as canonical::carrierTrap(),
-/// stored in the store's PendingTrap, and locks the store down; a host failure ends the core call as
-/// itself. It runs with no task in progress too: during instantiation, from a core start function. Its
-/// call() is noexcept, as IHostFunction's: the host running out of memory in it terminates the process.
+/// options its stack Subtask is the callee's caller, and it waits for it on its thread, BlockSync on a
+/// seatless one (D10); with `async` its Subtask comes from the store's WaitableStore and, unresolved, is
+/// added to the caller's table, the lower returning `state | index << 4`, else Returned. The rest of this
+/// describes the synchronous call. It traps CannotEnter in a locked-down store and CannotLeave while its
+/// caller's `may_leave` is cleared; it starts a Subtask, lifts its arguments from the caller, calls the
+/// callee (canonLift(), or the host's IHostCallee), lowers the results into the caller, and ends the
+/// subtask's lends. A trap crosses the core frames as canonical::carrierTrap(), stored in the store's
+/// PendingTrap, and locks the store down; a host failure ends the core call as itself. A core start function
+/// calls it too, during instantiation, under the start function's task. Its call() is noexcept, as
+/// IHostFunction's: the host running out of memory in it terminates the process.
 class LoweredFunction final: public isoline::api::IHostFunction
 {
   public:
@@ -767,8 +797,6 @@ inline DirectCall::DirectCall(ComponentStore& store, DirectPlan const& plan):
                .handles = _handles,
                .scratch = store.scratch() }
 {
-    if (store.currentThread() != nullptr) [[unlikely]]
-        _innermost.emplace(store.resources().tasks(), store.scheduler(), plan.function()->side.instance);
     store.enterCall();
 }
 

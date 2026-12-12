@@ -235,8 +235,9 @@ namespace
                     _plan.steps.emplace_back(DefineBuiltin { .slot = slot,
                                                              .builtin = canon.builtin,
                                                              .immediates = canon.immediates,
-                                                             .options = canon.options,
-                                                             .valueType = valueTypeOf(canon.result) });
+                                                             .options = optionsOf(canon),
+                                                             .valueType = valueTypeOf(canon.result),
+                                                             .startType = startTypeOf(canon) });
                     return;
             }
         }
@@ -263,6 +264,35 @@ namespace
         void plan(binary::CoreTypeDefinition const&, binary::Sort, uint32_t) noexcept {}
         void plan(binary::CustomDefinition const&, binary::Sort, uint32_t) noexcept {}  // uncovered(no-sort)
         void plan(binary::ExportDeclaration const&, binary::Sort, uint32_t) noexcept {} // uncovered(no-sort)
+
+        /// The canonical options of a built-in: its own, and the memory `waitable-set.wait` and `.poll` name
+        /// by an immediate, which they write their event to, as a `memory` option.
+        [[nodiscard]] static std::vector<binary::CanonOption> optionsOf(binary::CanonDefinition const& canon)
+        {
+            auto options = canon.options;
+            if (canon.builtin == binary::CanonBuiltin::WaitableSetWait
+                || canon.builtin == binary::CanonBuiltin::WaitableSetPoll)
+            {
+                Require(!canon.immediates.empty());
+                options.push_back(binary::CanonOption { .kind = binary::CanonOptionKind::Memory,
+                                                        .index = canon.immediates[0] });
+            }
+            return options;
+        }
+
+        /// The start type of a `thread.new-indirect`: the core function type its first immediate names
+        /// (validated); none for any other built-in.
+        [[nodiscard]] std::optional<isoline::binary::FuncType> startTypeOf(
+            binary::CanonDefinition const& canon) const
+        {
+            if (canon.builtin != binary::CanonBuiltin::ThreadNewIndirect)
+                return std::nullopt;
+            Require(!canon.immediates.empty() && canon.immediates[0] < _info.coreTypes.size());
+            auto const* function =
+                std::get_if<types::CoreFunctionTypeId>(&_info.coreTypes[canon.immediates[0]]);
+            Require(function != nullptr);
+            return _arena[*function];
+        }
 
         /// The value type @p type names in the scope, resolved in the arena; none for none.
         [[nodiscard]] std::optional<types::TypeId> valueTypeOf(
@@ -310,6 +340,15 @@ CanBlock canBlockOf(types::TypeArena const& arena, ComponentPlan const& plan) no
     return found ? CanBlock::Yes : CanBlock::No;
 }
 
+ThreadUse threadUseOf(ComponentPlan const& plan) noexcept
+{
+    auto const reads = [](PlanStep const& step) {
+        auto const* const builtin = std::get_if<DefineBuiltin>(&step);
+        return builtin != nullptr && std::ranges::contains(ThreadReadingBuiltins, builtin->builtin);
+    };
+    return std::ranges::any_of(plan.steps, reads) ? ThreadUse::Reads : ThreadUse::None;
+}
+
 ComponentPlans buildPlans(validate::ValidatedComponent const& validated)
 {
     auto const& pool = validated.pool;
@@ -333,6 +372,7 @@ ComponentPlans buildPlans(validate::ValidatedComponent const& validated)
         auto const index = static_cast<uint32_t>(scope);
         plans.plans.push_back(PlanBuilder { validated, index, ordinals[scope] }.build(component));
         plans.plans.back().canBlock = canBlockOf(validated.types, plans.plans.back());
+        plans.plans.back().threadUse = threadUseOf(plans.plans.back());
     }
     return plans;
 }

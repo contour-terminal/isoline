@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/runtime/AsyncBuiltins.hpp>
 #include <isoline/component/runtime/Calls.hpp>
@@ -214,7 +215,7 @@ struct ComponentStore::Instantiation
         // D2: an instance runs its calls on fibers only where its plan may block, or where the store forces
         // it.
         frame.instance = store._resources.instances().add(
-            store._fiberPolicy == FiberPolicy::Always ? CanBlock::Yes : plan.canBlock);
+            store._fiberPolicy == FiberPolicy::Always ? CanBlock::Yes : plan.canBlock, plan.threadUse);
         store._bindings.emplace_back();
         store._roots.push_back(UnfinishedInstance);
         return &frame;
@@ -430,7 +431,27 @@ struct ComponentStore::Instantiation
             externs.push_back(found->second);
         }
         ++store._coreInstances;
+        // A start function is an implicitly sync call into its component instance (dont-block-start.wast;
+        // Wasmtime 51's start_raw enters it as a sync-lifted call, with a GuestThread of its own, when the
+        // module needs_startup): it runs under a task and seatless thread of its own, as
+        // callGuestDestructor()'s call does, so its thread-reading built-ins read that thread, and its
+        // blocking ones trap BlockSync. Its task, lent no borrow, resolves once it returned. A module without
+        // one runs no code, and needs no room in the instance's thread table, which the threads of earlier
+        // calls (a callback export a nested instance's start function called) may have filled.
+        auto task = std::optional<TaskInProgress> {};
+        if (isoline::api::ComponentRuntimeAccess::binaryOf(module).start)
+        {
+            auto begun = TaskInProgress::beginIn(
+                task, store._resources.tasks(), store._scheduler, store.instanceState(frame.instance));
+            if (!begun)
+                return fail(InstantiationFailureKind::Trap, std::move(begun.error()));
+        }
         auto instance = store._store->instantiateByPosition(module, externs);
+        if (instance && task)
+        {
+            auto resolved = store._resources.tasks().resolve(task->id());
+            Require(resolved.has_value());
+        }
         if (!instance)
         {
             // A start function's failure is a component trap (or the host's failure), as a call's is.
@@ -540,13 +561,26 @@ struct ComponentStore::Instantiation
                 return fail(InstantiationFailureKind::ImportMismatch); // uncovered(validated-slot)
             type = *resource;
         }
+        auto table = std::optional<isoline::api::Table> {};
+        if (row.operand == BuiltinOperand::StartTable)
+        {
+            Require(step.immediates.size() == 2 && step.startType.has_value());
+            auto const* found =
+                std::get_if<isoline::api::Table>(&slot(frame, binary::Sort::CoreTable, step.immediates[1]));
+            if (found == nullptr)
+                return fail(InstantiationFailureKind::ImportMismatch); // uncovered(validated-slot)
+            table = *found;
+        }
         auto const builtin = row.factory(BuiltinBinding { .host = store,
                                                           .instance = frame.instance,
                                                           .type = type,
                                                           .side = sideOf(frame),
                                                           .options = resolve(frame, step.options),
                                                           .valueType = step.valueType,
-                                                          .table = std::nullopt });
+                                                          .table = std::move(table),
+                                                          .immediates = step.immediates,
+                                                          .startType = step.startType,
+                                                          .store = &store });
         auto defined = define(builtin.type, builtin.function);
         if (!defined)
             return std::unexpected { std::move(defined.error()) };
@@ -1063,17 +1097,27 @@ std::expected<void, Trap> ComponentStore::callGuestDestructor(GuestImplementor c
             ? isoline::api::Value { isoline::api::I64 { rep } }
             : isoline::api::Value { isoline::api::I32 { static_cast<uint32_t>(rep) } }
     };
-    // A synchronous call's task of its own, innermost while it runs: a `task.return` in it traps rather than
-    // resolve the task whose code dropped the own (Wasmtime 51 enters a sync call around it too).
-    auto const called = [&] {
-        auto const task = TaskInProgress { _resources.tasks(), _scheduler, implementor.componentInstance };
+    // A synchronous call's task and thread of its own, innermost while it runs: a `task.return` in it traps
+    // rather than resolve the task whose code dropped the own, and its context built-ins read its own slots
+    // (Wasmtime 51 enters a sync call around it too, with a GuestThread of its own). Its task resolves once
+    // it returned, as canon_lift's would, so that a thread it made may end it.
+    auto const called = [&]() -> std::expected<void, Trap> {
+        auto const task = TaskInProgress::begin(
+            _resources.tasks(), _scheduler, instanceState(implementor.componentInstance));
+        if (!task)
+            return std::unexpected { task.error() };
         enterCall();
         auto result = _store->call(*implementor.destructor, args, {});
         leaveCall();
-        return result;
+        if (!result)
+            return std::unexpected { asTrap(fromCallError(result.error(), _pendingTrap)) };
+        // A destructor's task is lent no borrow: it resolves.
+        auto resolved = _resources.tasks().resolve(task->id());
+        Require(resolved.has_value());
+        return {};
     }();
     if (!called)
-        return std::unexpected { asTrap(fromCallError(called.error(), _pendingTrap)) };
+        return called;
     if (auto pending = _pendingTrap.take())
         return std::unexpected { std::move(*pending) }; // uncovered(defence)
     if (_state == StoreState::LockedDown)

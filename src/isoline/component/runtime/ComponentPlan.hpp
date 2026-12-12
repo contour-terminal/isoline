@@ -127,6 +127,8 @@ struct DefineBuiltin
     std::vector<binary::CanonOption> options {}; ///< Its options; their indices are slots of their sorts.
     /// The value type its `resultlist` names, resolved in the arena: `task.return`'s result, if any.
     std::optional<types::TypeId> valueType {};
+    /// The core function type its core type index names: `thread.new-indirect`'s start type.
+    std::optional<isoline::binary::FuncType> startType {};
 };
 
 /// A resource type definition: each run mints a fresh runtime resource type (D5).
@@ -243,6 +245,22 @@ enum class CanBlock : uint8_t
     Yes, ///< One may: its calls run on fibers of their own.
 };
 
+/// Whether an instance of a component reads the thread its code runs on (`context.get`, `context.set`,
+/// `thread.index`): decided once, at load, so that only the calls of one that does run under a thread record
+/// of their own where a call could do without (the direct route, which keeps none).
+enum class ThreadUse : uint8_t
+{
+    None,  ///< None of its definitions reads its thread.
+    Reads, ///< One does.
+};
+
+/// The canonical built-ins that read the current thread (ThreadUse::Reads). A new one is a row.
+inline constexpr auto ThreadReadingBuiltins = std::to_array<binary::CanonBuiltin>({
+    binary::CanonBuiltin::ContextGet,
+    binary::CanonBuiltin::ContextSet,
+    binary::CanonBuiltin::ThreadIndex,
+});
+
 /// Whether a canonical built-in may block the stack that calls it (P12 D2, reconciliation items 14 and
 /// 23). A built-in taking `async` (an immediate, or the option) blocks only without it.
 enum class Blocking : uint8_t
@@ -336,6 +354,8 @@ struct ComponentPlan
     std::vector<ExportBinding> exports {};     ///< Its exports, in definition order.
     /// Whether an instance of it may block (canBlockOf()); a nested component's plan decides its own.
     CanBlock canBlock = CanBlock::No;
+    /// Whether an instance of it reads its thread (threadUseOf()); a nested component's plan decides its own.
+    ThreadUse threadUse = ThreadUse::None;
 };
 
 /// Every plan of a validated component, by pool index: the root's is 0.
@@ -354,6 +374,12 @@ struct ComponentPlans
 /// @param plan The plan.
 /// @return Yes when one of its steps may block.
 [[nodiscard]] CanBlock canBlockOf(types::TypeArena const& arena, ComponentPlan const& plan) noexcept;
+
+/// Whether an instance of @p plan reads its thread: a built-in of ThreadReadingBuiltins among its steps. A
+/// nested component's steps are its own plan's, not this one's.
+/// @param plan The plan.
+/// @return Reads when one of its steps is such a built-in.
+[[nodiscard]] ThreadUse threadUseOf(ComponentPlan const& plan) noexcept;
 
 /// The plans of a validated component: one per entry of its pool, each definition a step or none, so
 /// O(definitions) in time and memory whatever the component instantiates.

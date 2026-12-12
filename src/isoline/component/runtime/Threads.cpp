@@ -229,6 +229,16 @@ void TaskTable::end(TaskId id) noexcept
         _free.push_back(std::move(record));
 }
 
+void TaskTable::endWhenThreadless(TaskId id) noexcept
+{
+    auto* const task = find(id);
+    ISOLINE_PRECONDITION(task != nullptr);
+    if (task->_threadCount == 0)
+        end(id);
+    else
+        task->_endsIn = this;
+}
+
 void TaskTable::endAll() noexcept
 {
     ISOLINE_PRECONDITION(std::ranges::all_of(
@@ -244,7 +254,10 @@ Thread::FiberSeat::FiberSeat(IStackSwitcher const& switcher,
 }
 
 Thread::Thread(Scheduler& scheduler, Task& task, ThreadBody body) noexcept:
-    _scheduler { &scheduler }, _task { &task }, _body { std::move(body) }
+    _scheduler { &scheduler },
+    _task { &task },
+    _body { std::move(body) },
+    _state { std::holds_alternative<Seatless>(_body) ? ThreadState::Running : ThreadState::Suspended }
 {
     ++_task->_threadCount;
 }
@@ -266,7 +279,10 @@ std::expected<std::optional<Park>, CallError> Thread::run()
 {
     if (auto* const entry = std::get_if<ThreadEntry>(&_body))
         return (*entry)(*this).transform([] { return std::optional<Park> {}; });
-    return std::get<ThreadStep>(_body)(*this);
+    // A seatless thread runs nothing of its own: no scheduler resumes it.
+    auto* const step = std::get_if<ThreadStep>(&_body);
+    Require(step != nullptr);
+    return (*step)(*this);
 }
 
 bool Thread::ready() const noexcept
@@ -278,13 +294,15 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<WaitOutcome, Trap> Thread::block(std::op
                                                                          Thread* switchTo,
                                                                          Cancellable cancellable)
 {
-    // Checked before anything changes: a thread blocks only on its own fiber.
-    Require(_scheduler->_current == this);
+    // A call on its caller's stack has no fiber to suspend: it may not block (Wasmtime 51's
+    // CannotBlockSyncTask), and the thread whose stack it borrows does not block for it.
+    if (std::holds_alternative<Seatless>(_body))
+        return std::unexpected { trapOf(TrapCode::BlockSync) };
+    // Checked before anything changes: a thread blocks only on its own fiber, as the innermost thread there.
+    Require(_scheduler->_current == this && _innermost == nullptr);
     // The store unwinds: no frame of a thread suspends again.
     if (_scheduler->_unwinding == Scheduler::Unwinding::Yes)
         return std::unexpected { trapOf(TrapCode::Unwound) };
-    if (cancellable == Cancellable::Yes && _task->deliverPendingCancel() == CancelDelivery::Delivered)
-        return WaitOutcome::Cancelled;
     if (ready)
         startWaiting(*ready);
     else
@@ -295,6 +313,9 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<WaitOutcome, Trap> Thread::block(std::op
     _cancellable = Cancellable::No;
     if (signal == fiber::ResumeSignal::Unwind)
         return std::unexpected { trapOf(TrapCode::Unwound) };
+    // Only the callback loop's YIELD and WAIT are cancellable in the pin, and they park (Calls.cpp's Park)
+    // rather than block here: every built-in blocks Cancellable::No, so only the scheduler's own tests reach
+    // this delivery; it keeps the stackful wait whole for them.
     if (cancellable == Cancellable::Yes && _task->deliverPendingCancel() == CancelDelivery::Delivered)
         return WaitOutcome::Cancelled;
     return WaitOutcome::Resumed;
@@ -319,6 +340,10 @@ std::expected<WaitOutcome, Trap> Thread::waitUntil(ReadyPredicate ready, Cancell
 
 std::expected<WaitOutcome, Trap> Thread::yield(Cancellable cancellable)
 {
+    // A seatless thread's yield returns at once, as definitions.py's wait_until may when ready (345-348) and
+    // Wasmtime 51's does for a synchronous task (concurrent.rs, 4466-4471): there is no fiber to suspend.
+    if (std::holds_alternative<Seatless>(_body))
+        return WaitOutcome::Resumed;
     return waitUntil(Always {}, cancellable);
 }
 
@@ -341,7 +366,9 @@ std::expected<WaitOutcome, Trap> Thread::suspendThenPromote(Thread& other, Cance
 
 std::expected<WaitOutcome, Trap> Thread::yieldThenPromote(Thread& other, Cancellable cancellable)
 {
-    return block(Always {}, other.ready() ? &other : nullptr, cancellable);
+    if (!other.ready())
+        return yield(cancellable);
+    return block(Always {}, &other, cancellable);
 }
 
 void Thread::resumeLater() noexcept
@@ -350,15 +377,22 @@ void Thread::resumeLater() noexcept
     startWaiting(Always {});
 }
 
-std::expected<uint32_t, Trap> ThreadIndexTable::add(Thread& thread)
+std::expected<void, Trap> ThreadIndexTable::reserveOne()
 {
-    Require(!thread._index.has_value());
     if (_live >= _limit)
         return std::unexpected { trapOf(TrapCode::Threads, _limit) };
     // Both grow, geometrically, before anything changes, so that remove() never allocates.
     reserveOneMore(_slots);
     if (_free.capacity() < _slots.capacity())
         _free.reserve(_slots.capacity());
+    return {};
+}
+
+std::expected<uint32_t, Trap> ThreadIndexTable::add(Thread& thread)
+{
+    Require(!thread._index.has_value());
+    if (auto reserved = reserveOne(); !reserved)
+        return std::unexpected { std::move(reserved.error()) };
     auto index = uint32_t { 0 };
     if (_free.empty())
     {

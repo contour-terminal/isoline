@@ -14,6 +14,7 @@
 #include <utility>
 
 #include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/runtime/Resources.hpp>
 #include <isoline/fiber/FiberError.hpp>
 #include <isoline/meta/Check.hpp>
 
@@ -42,14 +43,21 @@ Scheduler::~Scheduler()
     ISOLINE_PRECONDITION(_threads.empty());
 }
 
-Task* Scheduler::currentTask() const noexcept
+Thread* Scheduler::innermostThread() const noexcept
 {
-    return _current != nullptr ? _current->innermostTask() : _hostTask;
+    return _current != nullptr ? _current->innermostThread() : _hostThread;
 }
 
-Task* Scheduler::exchangeCurrentTask(Task* task) noexcept
+Task* Scheduler::currentTask() const noexcept
 {
-    return std::exchange(_current != nullptr ? _current->_innermost : _hostTask, task);
+    auto const* const thread = innermostThread();
+    return thread != nullptr ? &thread->task() : nullptr;
+}
+
+Thread* Scheduler::exchangeInnermost(Thread* seatless) noexcept
+{
+    ISOLINE_PRECONDITION(seatless == nullptr || std::holds_alternative<Seatless>(seatless->_body));
+    return std::exchange(_current != nullptr ? _current->_innermost : _hostThread, seatless);
 }
 
 std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createThread(Task& task, ThreadEntry entry)
@@ -371,6 +379,55 @@ void Scheduler::release(Thread& thread) noexcept
     if (thread._seat)
         _stacks->release(fiber::Fiber::retire(std::move(thread._seat->fiber)));
     _threads.erase(thread._place);
+}
+
+std::expected<TaskInProgress, Trap> TaskInProgress::begin(TaskTable& tasks,
+                                                          Scheduler& scheduler,
+                                                          ComponentInstanceState& instance)
+{
+    if (auto admitted = admit(instance); !admitted)
+        return std::unexpected { std::move(admitted.error()) };
+    return std::expected<TaskInProgress, Trap> { std::in_place, Admitted {}, tasks, scheduler, instance };
+}
+
+std::expected<void, Trap> TaskInProgress::beginIn(std::optional<TaskInProgress>& slot,
+                                                  TaskTable& tasks,
+                                                  Scheduler& scheduler,
+                                                  ComponentInstanceState& instance)
+{
+    if (auto admitted = admit(instance); !admitted)
+        return std::unexpected { std::move(admitted.error()) };
+    slot.emplace(Admitted {}, tasks, scheduler, instance);
+    return {};
+}
+
+std::expected<void, Trap> TaskInProgress::admit(ComponentInstanceState& instance)
+{
+    return instance.threads.reserveOne();
+}
+
+TaskInProgress::TaskInProgress(Admitted /*admitted*/,
+                               TaskTable& tasks,
+                               Scheduler& scheduler,
+                               ComponentInstanceState& instance):
+    _tasks { &tasks },
+    _scheduler { &scheduler },
+    _instance { &instance },
+    _task { &tasks.begin(instance.number, TaskExclusivity::Exclusive) },
+    _thread { std::in_place, scheduler, *_task, ThreadBody { std::in_place_type<Seatless> } },
+    _enclosing { scheduler.exchangeInnermost(&*_thread) }
+{
+    // begin() made room: neither a refusal nor an allocation.
+    auto const registered = instance.threads.add(*_thread);
+    Require(registered.has_value());
+}
+
+TaskInProgress::~TaskInProgress()
+{
+    std::ignore = _scheduler->exchangeInnermost(_enclosing);
+    _instance->threads.remove(*_thread);
+    _thread.reset();
+    _tasks->endWhenThreadless(_task->id());
 }
 
 } // namespace isoline::component::runtime
