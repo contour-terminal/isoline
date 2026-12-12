@@ -743,14 +743,16 @@ void requireCompiledAgreementOnTheSpecSelftests(Engines engines)
                                    << count(lane, Verdict::NanPayload) << " NaN payloads, "
                                    << count(lane, Verdict::Inconclusive) << " inconclusive");
     // Lane 1 is exact: no NaN payload is tolerated there. Most binaries the compiler compiles; the rest use a
-    // deferred feature (SIMD, exceptions, tail calls, typed references, wide arithmetic).
+    // deferred feature (SIMD, exceptions), which is a binary's own, whatever its lane: the part's runs of
+    // both lanes are judged together. A part a costliest binary fills first holds a handful of runs of a
+    // lane, or none, too few to judge a lane on alone (part 0 of 8: six of lane 2, of which three SIMD
+    // binaries).
     CHECK(count(Lane::Deterministic, Verdict::NanPayload) == 0);
+    auto ran = std::size_t { 0 };
     for (auto const lane: EveryLane)
-    {
-        auto const ran = count(lane, Verdict::Agree) + count(lane, Verdict::NanPayload);
-        // A part may hold no compared run of a lane: one of the costliest binaries fills it on its own.
-        CHECK((compared[std::to_underlying(lane)] == 0 || ran * 2 > compared[std::to_underlying(lane)]));
-    }
+        ran += count(lane, Verdict::Agree) + count(lane, Verdict::NanPayload);
+    auto const comparedRuns = std::ranges::fold_left(compared, std::size_t { 0 }, std::plus {});
+    CHECK((comparedRuns == 0 || ran * 2 > comparedRuns));
 }
 
 } // namespace

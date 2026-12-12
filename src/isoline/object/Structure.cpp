@@ -776,29 +776,35 @@ namespace
         return static_cast<std::size_t>(found - code.functionOffsets.begin());
     }
 
-    /// The own frame of the function of code index @p codeIndex (in range): the frame that starts at its
-    /// offset. Only for the rules after "frames", which found one for every function (allStartFrames()).
-    [[nodiscard]] FrameDescription const& frameOfFunction(CompiledCode const& code, uint32_t codeIndex)
+    /// A frame of a function and that function's code index.
+    struct FunctionFrame
     {
-        auto const found = std::ranges::lower_bound(
-            code.frames, code.functionOffsets[codeIndex], {}, &FrameDescription::functionOffset);
-        ISOLINE_INVARIANT(found != code.frames.end()
-                          && found->functionOffset == code.functionOffsets[codeIndex]);
-        return *found;
-    }
+        FrameDescription const* frame = nullptr; ///< The frame.
+        std::size_t function = 0;                ///< The code index of the function it belongs to.
+    };
 
-    /// The own frame of a function that holds @p offset strictly inside it; null where no function's does.
-    [[nodiscard]] FrameDescription const* functionFrameHolding(CompiledCode const& code,
-                                                               uint32_t offset) noexcept
+    /// The frame of a function that holds @p offset strictly inside it: the function's own frame, or a range
+    /// it opens past it where its frame is built, as a tail call's resumed range (P5b Decision D7; arm64
+    /// resumes the function's own range after a tail call's branch). Never an adapter's or the trampoline's.
+    /// @return The frame and its function; none where no function's frame holds @p offset.
+    [[nodiscard]] std::optional<FunctionFrame> functionFrameHolding(CompiledCode const& code,
+                                                                    uint32_t offset) noexcept
     {
         auto const after =
             std::ranges::upper_bound(code.frames, offset, {}, &FrameDescription::functionOffset);
         if (after == code.frames.begin())
-            return nullptr;
+            return std::nullopt;
         auto const& frame = *std::prev(after);
-        if (!strictlyInside(frame, offset) || !functionOfFrame(code, frame))
-            return nullptr;
-        return &frame;
+        if (!strictlyInside(frame, offset) || frame.functionOffset == code.trampolineOffset
+            || std::ranges::binary_search(code.adapterOffsets, frame.functionOffset))
+            return std::nullopt;
+        // The function whose code the frame starts in: the last function offset at or before its start.
+        auto const owner = std::ranges::upper_bound(code.functionOffsets, frame.functionOffset);
+        if (owner == code.functionOffsets.begin())
+            return std::nullopt;
+        return FunctionFrame { .frame = &frame,
+                               .function = static_cast<std::size_t>(std::prev(owner)
+                                                                    - code.functionOffsets.begin()) };
     }
 
     /// A range of a frame, in bytes from its frame pointer.
@@ -996,13 +1002,12 @@ namespace
             if (map.firstSlot != nextSlot)
                 return std::unexpected { PayloadError::CountMismatch };
             nextSlot += map.slotCount;
-            auto const* const frame = functionFrameHolding(code, map.codeOffset);
-            if (frame == nullptr)
+            auto const holding = functionFrameHolding(code, map.codeOffset);
+            if (!holding)
                 return std::unexpected { PayloadError::SafepointOutsideFrame };
-            auto const function = *functionOfFrame(code, *frame);
-            if (uint64_t { map.slotCount } + map.opaqueCount > code.frameCosts[function])
+            if (uint64_t { map.slotCount } + map.opaqueCount > code.frameCosts[holding->function])
                 return std::unexpected { PayloadError::IndexOutOfRange };
-            auto const spill = spillRangeOf(*frame);
+            auto const spill = spillRangeOf(*holding->frame);
             for (auto const slot: std::span { code.stackMapSlots }.subspan(map.firstSlot, map.slotCount))
                 if (slot < spill.begin || int64_t { slot } + RootCellBytes > spill.end)
                     return std::unexpected { PayloadError::SlotOutsideSpillRange };
@@ -1065,8 +1070,8 @@ namespace
         {
             if (site.codeIndex >= code.functionOffsets.size() || site.codeIndex >= bodies.size())
                 return OutOfRange;
-            auto const& frame = frameOfFunction(code, site.codeIndex);
-            if (!strictlyInside(frame, site.returnOffset))
+            auto const holding = functionFrameHolding(code, site.returnOffset);
+            if (!holding || holding->function != site.codeIndex)
                 return std::unexpected { PayloadError::SafepointOutsideFrame };
             if (site.labelDepth > bodies[site.codeIndex].body.size())
                 return OutOfRange;
@@ -1086,13 +1091,18 @@ namespace
             if (site.firstLandingPad != nextPad || site.landingPadCount != clauses)
                 return std::unexpected { PayloadError::CountMismatch };
             nextPad += site.landingPadCount;
-            auto const bodyBegin = uint64_t { frame.functionOffset } + frame.prologueBytes;
             for (auto const pad:
                  std::span { code.landingPads }.subspan(site.firstLandingPad, site.landingPadCount))
             {
-                if (pad < bodyBegin || pad >= endOf(frame))
+                // A pad lies in its function's own frame or in a range it resumes after a tail call (as its
+                // site may), past that frame's prologue, where resuming finds the frame built.
+                auto const padHolding = functionFrameHolding(code, pad);
+                if (!padHolding || padHolding->function != site.codeIndex)
                     return std::unexpected { PayloadError::LandingPadOutsideFunction };
-                if (!startsAsALandingPad(subject, frame, pad))
+                auto const& padFrame = *padHolding->frame;
+                if (pad < uint64_t { padFrame.functionOffset } + padFrame.prologueBytes)
+                    return std::unexpected { PayloadError::LandingPadOutsideFunction };
+                if (!startsAsALandingPad(subject, padFrame, pad))
                     return std::unexpected { PayloadError::LandingPadEntryMismatch };
             }
         }
