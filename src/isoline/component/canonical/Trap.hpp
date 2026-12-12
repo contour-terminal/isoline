@@ -65,6 +65,8 @@ enum class TrapCode : uint8_t
     Unwound,            ///< The store unwound a suspended thread at its teardown (carried as a pending trap).
     WaitableSyncAndAsync, ///< A waitable used synchronously while it is in a waitable set.
     DropSetWithWaiters,   ///< A waitable set dropped while a thread waits on it.
+    DropSetWithMembers,   ///< A waitable set dropped while a waitable is in it (definitions.py's
+                          ///< WaitableSet.drop).
     TaskNotCancelled,     ///< `task.cancel` called by a task whose cancellation was not delivered.
     StreamOpTooBig,       ///< A stream copy's count past Buffer.MAX_LENGTH.
     /// A copy on a stream or future end that is copying already, or a cancel while a thread waits on it.
@@ -157,6 +159,9 @@ inline constexpr auto TrapCodeTable = std::to_array<TrapCodeRow>({
     { .code = TrapCode::WaitableSyncAndAsync,
       .format = "waitable cannot be used synchronously while added to a waitable set" },
     { .code = TrapCode::DropSetWithWaiters, .format = "cannot drop waitable set with waiters" },
+    // definitions.py's trap_if(len(self.elems) > 0), which no spec suite asserts; Wasmtime 51 has no such
+    // trap.
+    { .code = TrapCode::DropSetWithMembers, .format = "cannot drop waitable set with members" },
     { .code = TrapCode::TaskNotCancelled,
       .format = "`task.cancel` called by task which has not been cancelled" },
     // The streams' and futures' (Task 6): Wasmtime 51's trap_encoding.rs, vm/component/handle_table.rs and

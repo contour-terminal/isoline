@@ -38,12 +38,13 @@ using isoline::component::runtime::testing::valueIn;
 TEST_CASE("Builtins.tableCoversEveryCanonRow")
 {
     // One row per CanonBuiltinTable row but lift and lower; Unimplemented exactly the 🔀, 🧵, 📝 and ➡️
-    // rows, which are the gated ones.
+    // rows, which are the gated ones, but those P12 implemented already.
     constexpr auto P12Gates = std::to_array<ComponentFeature>({ ComponentFeature::Async,
                                                                 ComponentFeature::Threading,
                                                                 ComponentFeature::SharedThreading,
                                                                 ComponentFeature::ErrorContext,
                                                                 ComponentFeature::Forward });
+    constexpr auto P12Implemented = std::to_array<CanonBuiltin>({ CanonBuiltin::TaskReturn });
     auto covered = std::size_t { 0 };
     for (auto const& canon: CanonBuiltinTable)
     {
@@ -54,8 +55,9 @@ TEST_CASE("Builtins.tableCoversEveryCanonRow")
         CHECK(row.builtin == canon.builtin);
         auto const p12 = canon.gate.has_value() && std::ranges::find(P12Gates, *canon.gate) != P12Gates.end();
         CHECK(p12 == canon.gate.has_value());
-        CHECK((row.support == BuiltinSupport::Unimplemented) == p12);
-        CHECK((row.factory != nullptr) == !p12);
+        auto const pending = p12 && std::ranges::find(P12Implemented, canon.builtin) == P12Implemented.end();
+        CHECK((row.support == BuiltinSupport::Unimplemented) == pending);
+        CHECK((row.factory != nullptr) == !pending);
         ++covered;
     }
     CHECK(covered == BuiltinHandlerTable.size());

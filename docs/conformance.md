@@ -206,8 +206,19 @@ only for a reason of `SkipReasons` (`tests/spec/SpecCheck.hpp`), which the runne
   canonical ABI does otherwise at that line;
 - and every command that uses a skipped module, for its root's reason.
 
+`task.return`'s options match its task's when the string encodings are equal and, where `task.return` names
+a memory, the memory is the lift's; one that names none matches a lift with a memory. The pin's
+`LiftOptions.equal` (definitions.py:599-601, which `canon_task_return` checks at 2296) compares the memory
+too, so it traps there; Wasmtime 51 rules as Isoline does (`concurrent.rs`, `task_return`), which its
+`cross-abi-calls` test needs: a lift with a memory returns a scalar result through a `task.return` without
+one.
+
 Two Wasmtime tests are not imported: `same-instance-call.wast` expects an entry check the pin's
 `definitions.py` does not make, and `big-strings.wast` strings past its `MAX_STRING_BYTE_LENGTH`.
+
+`waitable-set.drop` traps on a set that still has members ("cannot drop waitable set with members"), as
+the pin's `WaitableSet.drop` does (`trap_if(len(self.elems) > 0)`, definitions.py:813); Wasmtime 51
+checks only the set's waiters and drops a set with members. No suite asserts either way.
 
 <!-- component-exclusions:begin -->
 ```text
@@ -231,7 +242,6 @@ component-model async/cancel-stream: 15 × async (P12)
 component-model async/cancel-subtask: 4 × async (P12)
 component-model async/cancel-targeted-resume: 10 × async (P12)
 component-model async/closed-stream: 3 × async (P12)
-component-model async/cross-abi-calls: 49 × async (P12)
 component-model async/cross-task-future: 2 × async (P12)
 component-model async/deadlock: 2 × async (P12)
 component-model async/dont-block-start: 2 × async (P12)
@@ -260,9 +270,7 @@ component-model async/trap-if-block-and-sync: 48 × async (P12)
 component-model async/trap-if-done: 31 × async (P12)
 component-model async/trap-if-sync-and-waitable-set: 29 × async (P12)
 component-model async/trap-if-transfer-in-waitable-set: 5 × async (P12)
-component-model async/validate-no-async-abi-for-sync-type: 3 × async (P12)
 component-model async/validate-no-stream-char: 1 × async (P12)
-component-model async/validate-task-return: 3 × async (P12)
 component-model async/wait-during-callback: 2 × async (P12)
 component-model async/zero-length: 27 × async (P12)
 component-model binary/binary: 4 × async (P12)
@@ -275,13 +283,8 @@ component-model validation/kebab: 1 × upstream nyi.txt
 component-model validation/max-value-size: 1 × async (P12)
 component-model values/post-return: 5 × async (P12)
 component-model values/post-return: 61 × upstream nyi.txt
-component-model values/variants: 5 × async (P12)
-component-wasm-tools async/abi: 2 × async (P12)
 component-wasm-tools async/async-builtins: 19 × async (P12)
 component-wasm-tools async/futures: 24 × async (P12)
-component-wasm-tools async/lift: 11 × async (P12)
-component-wasm-tools async/lower: 6 × async (P12)
-component-wasm-tools async/names: 4 × async (P12)
 component-wasm-tools async/stackful: 8 × async (P12)
 component-wasm-tools async/streams: 23 × async (P12)
 component-wasm-tools async/task-builtins: 49 × async (P12)
@@ -319,8 +322,7 @@ component-wasm-tools memory64/async: 6 × async (P12)
 component-wasm-tools memory64/async: 2 × gated 📝
 component-wasm-tools memory64/context: 9 × async (P12)
 component-wasm-tools memory64/waitable-set: 6 × async (P12)
-component-wasm-tools naming: 2 × async (P12)
-component-wasm-tools naming: 22 × gated 📡
+component-wasm-tools naming: 24 × gated 📡
 component-wasm-tools nested-names: 1 × gated 🪺
 component-wasm-tools options: 1 × core feature cut threads
 component-wasm-tools shared-everything-threads/globals: 3 × gated 🧵②

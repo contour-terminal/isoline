@@ -14,6 +14,8 @@
 #include <iostream>
 #include <optional>
 #include <ranges>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -23,6 +25,7 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/runtime/Scheduler.hpp>
 #include <isoline/component/runtime/Threads.hpp>
+#include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/component/runtime/testing/SchedulerFixtures.hpp>
 #include <isoline/fiber/Fiber.hpp>
 #include <isoline/fiber/FiberBackend.hpp>
@@ -37,13 +40,17 @@ using isoline::component::canonical::TrapCode;
 using isoline::component::runtime::Always;
 using isoline::component::runtime::CallError;
 using isoline::component::runtime::Cancellable;
+using isoline::component::runtime::Park;
 using isoline::component::runtime::SchedulingOrder;
+using isoline::component::runtime::Subtask;
+using isoline::component::runtime::SubtaskResolved;
 using isoline::component::runtime::Task;
 using isoline::component::runtime::TaskExclusivity;
 using isoline::component::runtime::Thread;
 using isoline::component::runtime::ThreadEntry;
 using isoline::component::runtime::ThreadIndexTable;
 using isoline::component::runtime::ThreadState;
+using isoline::component::runtime::ThreadStep;
 using isoline::component::runtime::TickOutcome;
 using isoline::component::runtime::WaitOutcome;
 
@@ -273,6 +280,45 @@ TEST_CASE("Scheduler.unwindAllUnwindsBlockedThreads")
     CHECK(harness.scheduler().liveThreads() == 0);
 }
 
+TEST_CASE("Scheduler.instanceLoopRunsOnlyThreadsThatEntered")
+{
+    // definitions.py's sync-callee loop picks from inst.threads (2122-2125): a ready thread of the instance
+    // that entered it (it has an index there) runs; one still waiting to enter has none and never runs, so
+    // with only that one ready the loop traps BlockSync.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto threads = ThreadIndexTable { 4 };
+    auto ran = std::vector<int> {};
+    auto resolvedBy = Subtask {};
+    // First in the waiting list, so a pick by order alone would take it.
+    auto& entering = harness.thread([&](Thread& self) -> std::expected<void, CallError> {
+        if (auto yielded = self.yield(Cancellable::No); !yielded)
+            return outcomeOf(std::move(yielded));
+        ran.push_back(1);
+        return {};
+    });
+    auto& entered = harness.thread([&](Thread& self) -> std::expected<void, CallError> {
+        if (auto yielded = self.yield(Cancellable::No); !yielded)
+            return outcomeOf(std::move(yielded));
+        ran.push_back(2);
+        threads.remove(self);
+        resolvedBy.resolve(Subtask::State::Returned, {});
+        return {};
+    });
+    REQUIRE(threads.add(entered).has_value());
+    REQUIRE(harness.scheduler().resume(entering).has_value());
+    REQUIRE(harness.scheduler().resume(entered).has_value());
+    CHECK(harness.scheduler().firstReady(0) == &entered);
+    REQUIRE(harness.scheduler().runInstanceUntil(0, SubtaskResolved { .subtask = &resolvedBy }).has_value());
+    CHECK(ran == std::vector { 2 });
+    auto const never = Subtask {};
+    auto const blocked = harness.scheduler().runInstanceUntil(0, SubtaskResolved { .subtask = &never });
+    REQUIRE_FALSE(blocked.has_value());
+    CHECK(std::get<Trap>(blocked.error()).code == TrapCode::BlockSync);
+    CHECK(ran == std::vector { 2 });
+    CHECK(entering.state() == ThreadState::Waiting);
+}
+
 TEST_CASE("Scheduler.errorOfAnExitedThreadIsTheResumesOutcome")
 {
     isoline::fiber::testing::requireFiberBackends();
@@ -285,6 +331,73 @@ TEST_CASE("Scheduler.errorOfAnExitedThreadIsTheResumesOutcome")
     REQUIRE_FALSE(outcome.has_value());
     CHECK(std::get<Trap>(outcome.error()).code == TrapCode::TaskResolved);
     CHECK(harness.scheduler().liveThreads() == 0);
+}
+
+namespace
+{
+/// What @p run throws.
+/// @param run What to run.
+/// @return The message of the std::runtime_error it throws; empty when it throws none.
+[[nodiscard]] std::string thrownBy(std::function<void()> const& run)
+{
+    try
+    {
+        run();
+    }
+    catch (std::runtime_error const& error)
+    {
+        return error.what();
+    }
+    return {};
+}
+} // namespace
+
+TEST_CASE("Scheduler.exceptionEscapingAThreadIsRethrownOnItsResumer")
+{
+    // #240 item 4: what a thread's entry throws is caught on its fiber, carried across the switch and
+    // rethrown by the resume or tick that ran it, never std::terminate; the thread is released.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto& atOnce = harness.thread(
+        [](Thread&) -> std::expected<void, CallError> { throw std::runtime_error { "at once" }; });
+    CHECK(thrownBy([&] { std::ignore = harness.scheduler().resume(atOnce); }) == "at once");
+    CHECK(harness.scheduler().liveThreads() == 0);
+    auto& later = harness.thread([](Thread& self) -> std::expected<void, CallError> {
+        if (auto yielded = self.yield(Cancellable::No); !yielded)
+            return outcomeOf(std::move(yielded));
+        throw std::runtime_error { "later" };
+    });
+    REQUIRE(harness.scheduler().resume(later).has_value());
+    CHECK(thrownBy([&] { std::ignore = harness.scheduler().tick(); }) == "later");
+    CHECK(harness.scheduler().liveThreads() == 0);
+    CHECK(harness.scheduler().tick() == TickOutcome::Idle);
+    // At teardown nobody is left to rethrow it to: unwindAll() drops it.
+    auto& atTeardown = harness.thread([](Thread& self) -> std::expected<void, CallError> {
+        std::ignore = self.yield(Cancellable::No);
+        throw std::runtime_error { "at teardown" };
+    });
+    REQUIRE(harness.scheduler().resume(atTeardown).has_value());
+    harness.scheduler().unwindAll();
+    CHECK(harness.scheduler().liveThreads() == 0);
+}
+
+TEST_CASE("Scheduler.exceptionEscapingAThreadIsRethrownOnAFiberResumer")
+{
+    // The resumer may be a thread on its own fiber (a sync callee's loop runs there): what the thread it
+    // resumed throws is rethrown on that fiber, where its own entry may catch it.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto& thrower = harness.thread(
+        [](Thread&) -> std::expected<void, CallError> { throw std::runtime_error { "on a fiber" }; });
+    auto caught = std::string {};
+    auto& resumer = harness.thread([&](Thread&) -> std::expected<void, CallError> {
+        caught = thrownBy([&] { std::ignore = harness.scheduler().resume(thrower); });
+        return {};
+    });
+    REQUIRE(harness.scheduler().resume(resumer).has_value());
+    CHECK(caught == "on a fiber");
+    CHECK(harness.scheduler().liveThreads() == 0);
+    CHECK(harness.scheduler().currentThread() == nullptr);
 }
 
 TEST_CASE("Threads.indexTableReusesTheLastFreed")
@@ -440,4 +553,174 @@ TEST_CASE("Scheduler.taskCountsItsLiveThreads")
     REQUIRE(harness.scheduler().resume(*b).has_value());
     CHECK(task.threadCount() == 0);
     harness.tasks().end(task.id());
+}
+
+namespace
+{
+
+/// What a worker-fiber thread's step returns: parked on @p park, or exited (nullopt).
+using StepOutcome = std::expected<std::optional<Park>, CallError>;
+
+/// The stacks @p harness has handed out and not taken back: those charged and not pooled.
+[[nodiscard]] uint64_t stacksHeld(SchedulerHarness const& harness)
+{
+    return (harness.budget().charged() / TestReserveBytes) - harness.pool().pooled();
+}
+
+} // namespace
+
+TEST_CASE("Scheduler.parkedWorkerThreadHoldsNoStack")
+{
+    // D1, reconciliation item 14: each step runs on a worker fiber of its own, given back when it parks.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto& task = harness.tasks().begin(0, TaskExclusivity::Shared);
+    auto steps = 0;
+    auto held = std::vector<uint64_t> {};
+    auto made = harness.scheduler().createWorkerThread(task, [&](Thread&) -> StepOutcome {
+        held.push_back(stacksHeld(harness));
+        if (++steps == 1)
+            return Park { .ready = Always {}, .cancellable = Cancellable::Yes };
+        return std::nullopt;
+    });
+    REQUIRE(made.has_value());
+    auto& thread = made->get();
+    // Made with no stack.
+    CHECK(stacksHeld(harness) == 0);
+    REQUIRE(harness.scheduler().resume(thread).has_value());
+    CHECK(thread.state() == ThreadState::Waiting);
+    CHECK(thread.cancellable() == Cancellable::Yes);
+    CHECK(stacksHeld(harness) == 0);
+    CHECK(harness.pool().pooled() == 1);
+    CHECK(harness.scheduler().tick() == TickOutcome::Ran);
+    CHECK(steps == 2);
+    // Each step held one stack, the pooled one taken back for the second.
+    CHECK(held == std::vector<uint64_t> { 1, 1 });
+    CHECK(harness.budget().charged() == TestReserveBytes);
+    CHECK(harness.scheduler().liveThreads() == 0);
+    harness.tasks().end(task.id());
+}
+
+TEST_CASE("Scheduler.workerThreadRefusedItsFiberIsReleased")
+{
+    // A worker fiber the budget refuses at a resume is that resume's error; the thread goes, leaking nothing.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness { SchedulerHarnessOptions { .budgetBytes = TestReserveBytes - 1 } };
+    auto& task = harness.tasks().begin(0, TaskExclusivity::Shared);
+    auto steps = 0;
+    auto made = harness.scheduler().createWorkerThread(task, [&](Thread&) -> StepOutcome {
+        ++steps;
+        return std::nullopt;
+    });
+    REQUIRE(made.has_value());
+    auto const resumed = harness.scheduler().resume(made->get());
+    REQUIRE_FALSE(resumed.has_value());
+    CHECK(std::get<Trap>(resumed.error()).code == TrapCode::FiberStackBytes);
+    CHECK(steps == 0);
+    CHECK(harness.scheduler().liveThreads() == 0);
+    CHECK(task.threadCount() == 0);
+    CHECK(harness.budget().charged() == 0);
+    harness.tasks().end(task.id());
+}
+
+TEST_CASE("Scheduler.parkedWorkerThreadRefusedItsFiberKeepsTheOthersWaiting")
+{
+    // A parked worker-fiber thread leaves the waiting list once when a tick resumes it: refused its fiber
+    // there, it goes, and the thread waiting behind it still ticks.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness { SchedulerHarnessOptions { .budgetBytes = TestReserveBytes } };
+    auto& task = harness.tasks().begin(0, TaskExclusivity::Shared);
+    auto steps = 0;
+    auto made = harness.scheduler().createWorkerThread(task, [&](Thread&) -> StepOutcome {
+        ++steps;
+        return Park { .ready = Always {}, .cancellable = Cancellable::No };
+    });
+    REQUIRE(made.has_value());
+    REQUIRE(harness.scheduler().resume(made->get()).has_value());
+    auto yielded = false;
+    auto& other = harness.thread([&](Thread& self) -> std::expected<void, CallError> {
+        if (auto waited = self.yield(Cancellable::No); !waited)
+            return outcomeOf(std::move(waited));
+        yielded = true;
+        return {};
+    });
+    // The other holds the budget's one stack while it waits behind the parked one.
+    REQUIRE(harness.scheduler().resume(other).has_value());
+    auto const refused = harness.scheduler().tick();
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(std::get<Trap>(refused.error()).code == TrapCode::FiberStackBytes);
+    CHECK(steps == 1);
+    CHECK(harness.scheduler().liveThreads() == 1);
+    CHECK(harness.scheduler().firstReady(std::nullopt) == &other);
+    CHECK(harness.scheduler().tick() == TickOutcome::Ran);
+    CHECK(yielded);
+    CHECK(harness.scheduler().liveThreads() == 0);
+    harness.tasks().end(task.id());
+}
+
+TEST_CASE("Scheduler.workerThreadCapTraps")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness { SchedulerHarnessOptions { .maxThreads = 1 } };
+    std::ignore = harness.thread([](Thread&) -> std::expected<void, CallError> { return {}; });
+    auto& task = harness.tasks().begin(0, TaskExclusivity::Shared);
+    auto const refused =
+        harness.scheduler().createWorkerThread(task, [](Thread&) -> StepOutcome { return std::nullopt; });
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == TrapCode::Threads);
+    CHECK(harness.scheduler().liveThreads() == 1);
+    CHECK(task.threadCount() == 0);
+    harness.tasks().end(task.id());
+}
+
+TEST_CASE("Scheduler.unwindReleasesParkedWorkerThread")
+{
+    // A parked worker-fiber thread has no frames to unwind: unwindAll() releases it, its step not run again.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto const never = isoline::component::runtime::Subtask {};
+    auto& task = harness.tasks().begin(0, TaskExclusivity::Shared);
+    auto steps = 0;
+    auto made = harness.scheduler().createWorkerThread(task, [&](Thread&) -> StepOutcome {
+        ++steps;
+        return Park { .ready = SubtaskResolved { .subtask = &never }, .cancellable = Cancellable::No };
+    });
+    REQUIRE(made.has_value());
+    REQUIRE(harness.scheduler().resume(made->get()).has_value());
+    CHECK(harness.scheduler().tick() == TickOutcome::Idle);
+    harness.scheduler().unwindAll();
+    CHECK(steps == 1);
+    CHECK(harness.scheduler().liveThreads() == 0);
+    CHECK(stacksHeld(harness) == 0);
+    harness.tasks().end(task.id());
+}
+
+TEST_CASE("Scheduler.currentTaskIsTheInnermostCall")
+{
+    // definitions.py's current_task(): a thread's own task, or the call on its stack that runs inline;
+    // on the host's stack, only such a call's.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto& scheduler = harness.scheduler();
+    auto& own = harness.tasks().begin(0, TaskExclusivity::Shared);
+    auto& borrowed = harness.tasks().begin(0, TaskExclusivity::Exclusive);
+    CHECK(scheduler.currentTask() == nullptr);
+    CHECK(scheduler.exchangeCurrentTask(&borrowed) == nullptr);
+    CHECK(scheduler.currentTask() == &borrowed);
+    CHECK(scheduler.exchangeCurrentTask(nullptr) == &borrowed);
+    auto seen = std::vector<Task*> {};
+    auto made = scheduler.createThread(own, [&](Thread&) -> std::expected<void, CallError> {
+        seen.push_back(scheduler.currentTask());
+        auto* const enclosing = scheduler.exchangeCurrentTask(&borrowed);
+        seen.push_back(scheduler.currentTask());
+        std::ignore = scheduler.exchangeCurrentTask(enclosing);
+        seen.push_back(scheduler.currentTask());
+        return {};
+    });
+    REQUIRE(made.has_value());
+    REQUIRE(scheduler.resume(made->get()).has_value());
+    CHECK(seen == std::vector<Task*> { &own, &borrowed, &own });
+    CHECK(scheduler.currentTask() == nullptr);
+    harness.tasks().end(borrowed.id());
+    harness.tasks().end(own.id());
 }

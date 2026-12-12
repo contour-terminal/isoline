@@ -240,6 +240,23 @@ foreach(entry IN LISTS componentSpecFiles)
                      "${CMAKE_MATCH_3}" --features "${CMAKE_MATCH_4}" --suite "${componentSuite_${CMAKE_MATCH_1}}"
                      --component-features "${CMAKE_MATCH_5}")
     set_tests_properties(${testName} PROPERTIES LABELS component-spec)
+    # A file run with the staged async features (P12) runs on every engine, in both modes; every other runs
+    # again with every component call on a fiber (`--force-fibers`), so the fiber path passes the suites too.
+    set(componentRunArguments "${CMAKE_CURRENT_SOURCE_DIR}/${CMAKE_MATCH_1}/${CMAKE_MATCH_2}" "${CMAKE_MATCH_3}"
+        --features "${CMAKE_MATCH_4}" --suite "${componentSuite_${CMAKE_MATCH_1}}"
+        --component-features "${CMAKE_MATCH_5}")
+    if(CMAKE_MATCH_5 MATCHES "(^|,)cm-async(,|$)")
+        foreach(engine IN ITEMS reference interpreter compiled)
+            foreach(mode IN ITEMS production deterministic)
+                add_test(NAME ${testName}.${engine}.${mode}
+                         COMMAND isoline_spec_runner ${componentRunArguments} --engine ${engine} --mode ${mode})
+                set_tests_properties(${testName}.${engine}.${mode} PROPERTIES LABELS component-spec)
+            endforeach()
+        endforeach()
+    else()
+        add_test(NAME ${testName}.fibers COMMAND isoline_spec_runner ${componentRunArguments} --force-fibers on)
+        set_tests_properties(${testName}.fibers PROPERTIES LABELS component-spec)
+    endif()
 endforeach()
 
 # The command line: a skip count and a feature set are required, the set must be one it knows, and so
@@ -247,6 +264,7 @@ endforeach()
 foreach(usage IN ITEMS "1" "1;--features" "1;--features;wasm4" "x;--features;wasm2" "1;--feature;wasm2"
                        "1;--features;wasm2;--engine;jit" "1;--features;wasm2;--suite;gc"
                        "1;--features;wasm2;--component-features;cm-nope"
+                       "1;--features;wasm2;--force-fibers;maybe"
                        "1;--features;wasm2;--features;wasm3" "1;--features;all,-nope" "1;--features;all,simd"
                        "1;--features;wasm3,-reference-types" "1;--features;wasm2;--suite;wasm-toolz")
     string(REPLACE ";" "-" usageName "${usage}")

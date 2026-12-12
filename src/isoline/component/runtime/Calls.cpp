@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -55,27 +56,6 @@ namespace
 
       private:
         ComponentStore* _store;
-    };
-
-    /// A synchronous call's Task in progress while it lives: started on construction, ended (returned or
-    /// trapped) on destruction.
-    class TaskInProgress
-    {
-      public:
-        TaskInProgress(TaskTable& tasks, uint32_t instance):
-            _tasks { &tasks }, _id { tasks.begin(instance, TaskExclusivity::Exclusive).id() }
-        {
-        }
-        TaskInProgress(TaskInProgress const&) = delete;
-        TaskInProgress& operator=(TaskInProgress const&) = delete;
-        TaskInProgress(TaskInProgress&&) = delete;
-        TaskInProgress& operator=(TaskInProgress&&) = delete;
-        ~TaskInProgress() { _tasks->end(_id); }
-        [[nodiscard]] TaskId id() const noexcept { return _id; }
-
-      private:
-        TaskTable* _tasks;
-        TaskId _id;
     };
 
     /// Ends a Subtask's lends while it lives, however the call ends (definitions.py's deliver_resolve).
@@ -175,6 +155,35 @@ namespace
         return lifted;
     }
 
+    /// lower_flat_values of a callee's @p arguments (MaxFlatParams), then the owned ones end. Each realloc
+    /// re-checks the store itself (GuestMemory::reallocate()). A failed lowering passed no own: those it
+    /// added leave the callee's table, and the arguments' go back to their holder, the guest that lifted
+    /// them or the host that lent them.
+    [[nodiscard]] std::expected<std::vector<isoline::api::Value>, CallError> lowerArguments(
+        ComponentStore& store,
+        canonical::LiftContext& context,
+        ResourceOperations& handles,
+        types::FunctionTypeInfo const& type,
+        CallArguments arguments)
+    {
+        auto const params = parameterTypes(type);
+        auto flatArgs = [&] {
+            auto const views = rootsOf(valuesOf(arguments));
+            Require(views.size() == params.size());
+            return canonical::lowerFlat(context, params, views, canonical::MaxFlatParams, std::nullopt);
+        }();
+        if (!flatArgs)
+        {
+            handles.rollBackLoweredOwns();
+            if (types::holds(type.handles, types::HandleContent::Own))
+                store.undeliver(ownsOf(valuesOf(arguments)),
+                                std::holds_alternative<canonical::Values>(arguments) ? OwnHolder::Guest
+                                                                                     : OwnHolder::Host);
+            return std::unexpected { CallError { std::move(flatArgs.error()) } };
+        }
+        return std::move(*flatArgs);
+    }
+
     /// canon_lift's body (canonLift() guards it).
     [[nodiscard]] std::expected<void, CallError> liftedCall(ComponentStore& store,
                                                             LiftedFunction const& function,
@@ -184,7 +193,7 @@ namespace
         auto const& side = function.side;
         auto const& type = (*side.arena)[function.type];
         auto& resources = store.resources();
-        auto const task = TaskInProgress { resources.tasks(), side.instance };
+        auto const task = TaskInProgress { resources.tasks(), store.scheduler(), side.instance };
         auto handles = ResourceOperations { resources, side.instance, *side.bindings, task.id() };
         auto memory =
             memoryOf(store, function.options, store.instanceState(side.instance), MemoryViewing::None);
@@ -204,32 +213,12 @@ namespace
         // on_start is the caller's code: an embedder's may have called into the store and swallowed a trap.
         if (auto checked = recheckStore(store); !checked)
             return checked;
-        auto arguments = std::optional<CallArguments> { std::move(*started) };
-        auto const params = parameterTypes(type);
-        auto flatArgs = [&] {
-            auto const views = rootsOf(valuesOf(*arguments));
-            Require(views.size() == params.size());
-            return canonical::lowerFlat(context, params, views, canonical::MaxFlatParams, std::nullopt);
-        }();
-        // Each realloc re-checks the store itself (GuestMemory::reallocate()). A failed lowering passed no
-        // own: those it added leave the callee's table, and the arguments' go back to their holder, the
-        // guest that lifted them or the host that lent them.
+        auto flatArgs = lowerArguments(store, context, handles, type, std::move(*started));
         if (!flatArgs)
-        {
-            handles.rollBackLoweredOwns();
-            if (types::holds(type.handles, types::HandleContent::Own))
-                store.undeliver(ownsOf(valuesOf(*arguments)),
-                                std::holds_alternative<canonical::Values>(*arguments) ? OwnHolder::Guest
-                                                                                      : OwnHolder::Host);
-            return std::unexpected { CallError { std::move(flatArgs.error()) } };
-        }
-        arguments.reset();
+            return std::unexpected { std::move(flatArgs.error()) };
 
-        auto const signature =
-            canonical::flattenFunction(*side.layouts,
-                                       type,
-                                       canonical::AbiOptions { .pointer = function.options.pointer },
-                                       canonical::FlattenContext::Lift);
+        auto const signature = canonical::flattenFunction(
+            *side.layouts, type, function.options.abiOptions(), canonical::FlattenContext::Lift);
         auto flatResults = std::vector<isoline::api::Value>(signature.results.size());
         if (auto called = store.coreStore().call(function.core, *flatArgs, flatResults); !called)
             return std::unexpected { fromCallError(called.error(), store.pendingTrap()) };
@@ -297,6 +286,444 @@ namespace
         return deliver(
             store, std::move(*built), (*resultSide.arena)[resultType].handles, OwnHolder::Host, onResolve);
     }
+
+    /// The codes a callback-lifted core function and its callback return, in the low four bits
+    /// (definitions.py's CallbackCode); the rest is a waitable set's handle index.
+    enum class CallbackCode : uint8_t
+    {
+        Exit = 0,  ///< The task is done.
+        Yield = 1, ///< Call the callback again once the instance's exclusive lock is free.
+        Wait = 2,  ///< Call the callback with the next event of the waitable set named.
+    };
+
+    /// Whether an implicit thread enters its instance.
+    enum class Entry : uint8_t
+    {
+        Enters,    ///< It enters and runs the call.
+        Cancelled, ///< Its task was cancelled while it waited to enter, and is resolved.
+    };
+
+    /// The greatest callback code the ABI defines.
+    constexpr auto MaxCallbackCode = static_cast<uint32_t>(CallbackCode::Wait);
+
+    /// The caller of a call whose frames hold it (definitions.py's on_start and on_resolve): a canon_lift's
+    /// waiting caller, or a synchronous canon_lower, whose Subtask the two callables resolve. Going away, it
+    /// detaches the callee's task (Review Focus B1): a caller whose frames unwind is never resolved after.
+    class StackCaller final: public ITaskCaller
+    {
+      public:
+        StackCaller(ComponentStore& store, OnStart onStart, OnResolve onResolve) noexcept:
+            _store { &store }, _onStart { onStart }, _onResolve { onResolve }
+        {
+        }
+        StackCaller(StackCaller const&) = delete;
+        StackCaller& operator=(StackCaller const&) = delete;
+        StackCaller(StackCaller&&) = delete;
+        StackCaller& operator=(StackCaller&&) = delete;
+        ~StackCaller() override
+        {
+            if (_task)
+                if (auto* task = _store->resources().tasks().find(*_task))
+                    task->detachCaller();
+        }
+
+        void taskBegun(CancelHandle handle) noexcept override { _task = handle.task; }
+
+        [[nodiscard]] std::expected<CallArguments, CallError> start() override { return _onStart(); }
+
+        [[nodiscard]] std::expected<void, CallError> resolve(
+            std::optional<canonical::Values> results) override
+        {
+            // Only Task 5's cancellation resolves without results, and nothing cancels a waited-for call yet.
+            Require(results.has_value());
+            return _onResolve(std::move(*results));
+        }
+
+      private:
+        ComponentStore* _store;
+        OnStart _onStart;
+        OnResolve _onResolve;
+        std::optional<TaskId> _task {}; ///< The callee's task, once it began: detached when this goes.
+    };
+
+    /// An implicit thread's place in its instance while it runs (definitions.py's enter_implicit_thread's
+    /// effects, undone by exit_implicit_thread however the thread ends): the exclusive lock, if it holds it
+    /// then, and its index in the instance's thread table.
+    class ImplicitThreadScope
+    {
+      public:
+        ImplicitThreadScope(ComponentInstanceState& instance, Thread& thread) noexcept:
+            _instance { &instance }, _thread { &thread }
+        {
+        }
+        ImplicitThreadScope(ImplicitThreadScope const&) = delete;
+        ImplicitThreadScope& operator=(ImplicitThreadScope const&) = delete;
+        ImplicitThreadScope(ImplicitThreadScope&&) = delete;
+        ImplicitThreadScope& operator=(ImplicitThreadScope&&) = delete;
+        ~ImplicitThreadScope()
+        {
+            if (_instance->exclusiveThread == _thread)
+                _instance->exclusiveThread = nullptr;
+            if (_thread->index())
+                _instance->threads.remove(*_thread);
+        }
+
+      private:
+        ComponentInstanceState* _instance;
+        Thread* _thread;
+    };
+
+    /// Calls the core function @p function with @p args, for one i32 result: a callback-lifted core
+    /// function's or its callback's packed code.
+    [[nodiscard]] std::expected<uint32_t, CallError> callForCode(ComponentStore& store,
+                                                                 isoline::api::Function const& function,
+                                                                 std::span<isoline::api::Value const> args)
+    {
+        auto results = std::array<isoline::api::Value, 1> {};
+        if (auto called = store.coreStore().call(function, args, results); !called)
+            return std::unexpected { fromCallError(called.error(), store.pendingTrap()) };
+        if (auto checked = recheckStore(store); !checked)
+            return std::unexpected { std::move(checked.error()) }; // uncovered(defence)
+        return std::get<isoline::api::I32>(results[0]).bits;
+    }
+
+    /// definitions.py's enter_implicit_thread (425-449), the waits: an async-typed task waits for its
+    /// instance's backpressure to clear, behind any task already waiting; a cancellation delivered then
+    /// cancels it.
+    /// @return Whether it enters; or the trap its wait or its cancellation ended in.
+    [[nodiscard]] std::expected<Entry, CallError> awaitEntry(Thread& thread, ComponentInstanceState& instance)
+    {
+        auto& task = thread.task();
+        auto const ready = NoBackpressure { .task = &task, .instance = &instance };
+        if (isReady(ready) && instance.waitingToEnter == 0)
+            return Entry::Enters;
+        ++instance.waitingToEnter;
+        auto waited = thread.waitUntil(ready, Cancellable::No);
+        --instance.waitingToEnter;
+        if (!waited)
+            return std::unexpected { CallError { std::move(waited.error()) } };
+        if (task.deliverPendingCancel() == CancelDelivery::NonePending)
+            return Entry::Enters;
+        if (auto cancelled = task.cancel(); !cancelled)
+            return std::unexpected { std::move(cancelled.error()) };
+        return Entry::Cancelled;
+    }
+
+    /// The callee's side of an implicit thread's call: its task's handle operations, its memory, and the
+    /// lift context over both, for its arguments and its results.
+    class CalleeContext
+    {
+      public:
+        CalleeContext(ComponentStore& store, LiftedFunction const& function, Task const& task):
+            handles { store.resources(), function.side.instance, *function.side.bindings, task.id() },
+            memory { memoryOf(
+                store, function.options, store.instanceState(function.side.instance), MemoryViewing::None) },
+            context { .arena = *function.side.arena,
+                      .layouts = function.side.layouts->all(),
+                      .memory = memory ? &*memory : nullptr,
+                      .encoding = function.options.encoding,
+                      .budget = store.liveBytes(),
+                      .handles = handles,
+                      .scratch = store.scratch(),
+                      .pointer = function.options.pointer }
+        {
+        }
+        CalleeContext(CalleeContext const&) = delete;
+        CalleeContext& operator=(CalleeContext const&) = delete;
+        CalleeContext(CalleeContext&&) = delete;
+        CalleeContext& operator=(CalleeContext&&) = delete;
+        ~CalleeContext() = default;
+
+        ResourceOperations handles;        ///< The task's handle operations.
+        std::optional<GuestMemory> memory; ///< The callee's memory, if its options give one.
+        canonical::LiftContext context;    ///< The lift context over both.
+    };
+
+    /// enter_implicit_thread's effects once the thread enters (the exclusive lock, for an async-typed task
+    /// that needs it, and its index in the thread table, both undone by an ImplicitThreadScope the caller
+    /// holds), then task.start and lower_flat_values of the arguments into the callee (definitions.py's
+    /// thread_func, 2057-2079).
+    /// @param callee The callee's side, which the caller keeps for the results.
+    /// @return The flat arguments; or the trap or failure of a step.
+    [[nodiscard]] std::expected<std::vector<isoline::api::Value>, CallError> enterAndLower(
+        ComponentStore& store, LiftedFunction const& function, Thread& thread, CalleeContext& callee)
+    {
+        auto& task = thread.task();
+        auto const& type = (*function.side.arena)[function.type];
+        auto& instance = store.instanceState(function.side.instance);
+        if (type.asyncness == binary::Asyncness::Async && task.needsExclusive())
+        {
+            ISOLINE_INVARIANT(instance.exclusiveThread == nullptr);
+            instance.exclusiveThread = &thread;
+        }
+        if (auto registered = instance.threads.add(thread); !registered)
+            return std::unexpected { CallError { std::move(registered.error()) } };
+        auto started = task.start();
+        if (!started)
+            return std::unexpected { std::move(started.error()) };
+        if (auto checked = recheckStore(store); !checked)
+            return std::unexpected { std::move(checked.error()) };
+        return lowerArguments(store, callee.context, callee.handles, type, std::move(*started));
+    }
+
+    /// definitions.py's exit_implicit_thread: its task's last thread may not leave it unresolved.
+    [[nodiscard]] std::expected<void, CallError> exitImplicitThread(Task const& task)
+    {
+        if (task.threadCount() == 1 && task.state() != Task::State::Resolved)
+            return std::unexpected { CallError { trapOf(TrapCode::TaskUnresolved) } };
+        return {};
+    }
+
+    /// An implicit thread of a stackful or synchronous lift, on its own fiber: definitions.py's thread_func
+    /// (2057-2117) without the callback loop.
+    [[nodiscard]] std::expected<void, CallError> runImplicitThread(ComponentStore& store,
+                                                                   LiftedFunction const& function,
+                                                                   Thread& thread)
+    {
+        auto& task = thread.task();
+        auto const& side = function.side;
+        auto const& type = (*side.arena)[function.type];
+        auto& instance = store.instanceState(side.instance);
+        auto const& options = function.options;
+
+        if (type.asyncness == binary::Asyncness::Async)
+        {
+            auto entry = awaitEntry(thread, instance);
+            if (!entry || *entry == Entry::Cancelled)
+                return entry.transform([](Entry) {});
+        }
+        auto const scope = ImplicitThreadScope { instance, thread };
+        auto callee = CalleeContext { store, function, task };
+        auto flatArgs = enterAndLower(store, function, thread, callee);
+        if (!flatArgs)
+            return std::unexpected { std::move(flatArgs.error()) };
+
+        if (options.abi == canonical::AsyncOption::Sync)
+        {
+            auto const signature = canonical::flattenFunction(
+                *side.layouts, type, options.abiOptions(), canonical::FlattenContext::Lift);
+            auto flatResults = std::vector<isoline::api::Value>(signature.results.size());
+            if (auto called = store.coreStore().call(function.core, *flatArgs, flatResults); !called)
+                return std::unexpected { fromCallError(called.error(), store.pendingTrap()) };
+            if (auto checked = recheckStore(store); !checked)
+                return checked; // uncovered(defence)
+            auto results = liftFrom(store, callee.handles, [&] {
+                return canonical::liftFlat(
+                    callee.context, resultTypes(type), flatResults, canonical::MaxFlatResults);
+            });
+            if (!results)
+                return std::unexpected { CallError { std::move(results.error()) } };
+            if (auto returned = returnToCaller(store, task, std::move(*results), type.handles); !returned)
+                return returned;
+            if (auto checked = recheckStore(store); !checked)
+                return checked;
+            if (options.postReturn)
+            {
+                auto const cleared = MayLeaveCleared { instance };
+                if (auto called = store.coreStore().call(*options.postReturn, flatResults, {}); !called)
+                    return std::unexpected { fromCallError(called.error(), store.pendingTrap()) };
+            }
+            if (auto checked = recheckStore(store); !checked)
+                return checked;
+        }
+        else
+        {
+            if (auto called = store.coreStore().call(function.core, *flatArgs, {}); !called)
+                return std::unexpected { fromCallError(called.error(), store.pendingTrap()) };
+            if (auto checked = recheckStore(store); !checked)
+                return checked;
+        }
+        return exitImplicitThread(task);
+    }
+
+    /// Counts a task waiting to enter its instance while it lives (definitions.py's num_waiting_to_enter).
+    class WaitingToEnter
+    {
+      public:
+        explicit WaitingToEnter(ComponentInstanceState& instance) noexcept: _instance { &instance }
+        {
+            ++_instance->waitingToEnter;
+        }
+        WaitingToEnter(WaitingToEnter const&) = delete;
+        WaitingToEnter& operator=(WaitingToEnter const&) = delete;
+        WaitingToEnter(WaitingToEnter&&) = delete;
+        WaitingToEnter& operator=(WaitingToEnter&&) = delete;
+        ~WaitingToEnter() { --_instance->waitingToEnter; }
+
+      private:
+        ComponentInstanceState* _instance;
+    };
+
+    /// A callback-lifted implicit thread (D1, reconciliation item 14): definitions.py's thread_func with its
+    /// callback loop (2057-2117), one core call per step. Each step runs on a worker fiber of its own and
+    /// ends where the loop would block (waiting to enter, YIELD, WAIT) or at EXIT; what the loop needs
+    /// between steps (where it stopped, the thread's place in its instance, the set it waits on) is kept
+    /// here, owned by the thread, never on a fiber. So a waiting callback task holds no stack.
+    class CallbackLoop
+    {
+      public:
+        CallbackLoop(ComponentStore& store, LiftedFunction const& function) noexcept:
+            _store { &store }, _function { &function }
+        {
+        }
+        CallbackLoop(CallbackLoop const&) = delete;
+        CallbackLoop& operator=(CallbackLoop const&) = delete;
+        CallbackLoop(CallbackLoop&&) = delete;
+        CallbackLoop& operator=(CallbackLoop&&) = delete;
+        ~CallbackLoop() = default;
+
+        /// The loop's next core call, on @p thread's worker fiber.
+        /// @param thread The task's implicit thread, which owns this.
+        /// @return Where it parks; nullopt once it exited; or its trap or failure.
+        [[nodiscard]] std::expected<std::optional<Park>, CallError> step(Thread& thread)
+        {
+            auto& task = thread.task();
+            auto& instance = _store->instanceState(_function->side.instance);
+            auto packed = std::expected<uint32_t, CallError> {};
+            switch (_stop)
+            {
+                case Stop::Fresh: {
+                    // enter_implicit_thread: an async-typed task waits for its instance's backpressure to
+                    // clear, behind any task already waiting (awaitEntry(), parked instead of blocked).
+                    auto const ready = NoBackpressure { .task = &task, .instance = &instance };
+                    if ((*_function->side.arena)[_function->type].asyncness == binary::Asyncness::Async
+                        && (!isReady(ready) || instance.waitingToEnter != 0))
+                    {
+                        _entering.emplace(instance);
+                        _stop = Stop::Entering;
+                        return Park { .ready = ready, .cancellable = Cancellable::No };
+                    }
+                    packed = start(thread);
+                    break;
+                }
+                case Stop::Entering: {
+                    _entering.reset();
+                    if (task.deliverPendingCancel() == CancelDelivery::Delivered)
+                    {
+                        if (auto cancelled = task.cancel(); !cancelled)
+                            return std::unexpected { std::move(cancelled.error()) };
+                        return std::nullopt;
+                    }
+                    packed = start(thread);
+                    break;
+                }
+                case Stop::Yielded:
+                case Stop::Waiting: packed = resumeAfterWait(thread, instance); break;
+            }
+            if (!packed)
+                return std::unexpected { std::move(packed.error()) };
+            return loop(thread, instance, *packed);
+        }
+
+      private:
+        /// Where the loop stopped last.
+        enum class Stop : uint8_t
+        {
+            Fresh,    ///< Nowhere: the thread never ran.
+            Entering, ///< Waiting to enter its instance.
+            Yielded,  ///< At YIELD: for its instance's exclusive lock to be free.
+            Waiting,  ///< At WAIT: for an event of _set.
+        };
+
+        /// Enters the instance, starts the task, lowers its arguments and calls the core function.
+        /// @return The packed code it returned.
+        [[nodiscard]] std::expected<uint32_t, CallError> start(Thread& thread)
+        {
+            _scope.emplace(_store->instanceState(_function->side.instance), thread);
+            auto callee = CalleeContext { *_store, *_function, thread.task() };
+            auto flatArgs = enterAndLower(*_store, *_function, thread, callee);
+            if (!flatArgs)
+                return std::unexpected { std::move(flatArgs.error()) };
+            return callForCode(*_store, _function->core, *flatArgs);
+        }
+
+        /// Takes the event its wait ended with (a delivered cancellation first), takes the exclusive lock
+        /// again and calls the callback with the event.
+        /// @return The packed code the callback returned.
+        [[nodiscard]] std::expected<uint32_t, CallError> resumeAfterWait(Thread& thread,
+                                                                         ComponentInstanceState& instance)
+        {
+            auto event = Event {};
+            if (thread.task().deliverPendingCancel() == CancelDelivery::Delivered)
+                event = Event { .code = EventCode::TaskCancelled, .p1 = 0, .p2 = 0 };
+            else if (_stop == Stop::Waiting)
+                event = _set->takePendingEvent();
+            _waiting.reset();
+            _set = nullptr;
+            instance.exclusiveThread = &thread;
+            return callback(event);
+        }
+
+        /// Calls the callback with @p event.
+        /// @return The packed code it returned.
+        [[nodiscard]] std::expected<uint32_t, CallError> callback(Event const& event)
+        {
+            auto const args = std::array<isoline::api::Value, 3> {
+                isoline::api::I32 { static_cast<uint32_t>(event.code) },
+                isoline::api::I32 { event.p1 },
+                isoline::api::I32 { event.p2 },
+            };
+            return callForCode(*_store, *_function->options.callback, args);
+        }
+
+        /// The callback loop of definitions.py's thread_func (2087-2115) from the packed code @p packed:
+        /// until it is EXIT, a pending cancellation is delivered to the callback at once; otherwise the
+        /// thread gives up the exclusive lock and parks, cancellably (YIELD: until the lock is free; WAIT:
+        /// until the waitable set at the code's index has an event).
+        /// @return Where it parks; nullopt at EXIT; or its trap or failure.
+        [[nodiscard]] std::expected<std::optional<Park>, CallError> loop(Thread& thread,
+                                                                         ComponentInstanceState& instance,
+                                                                         uint32_t packed)
+        {
+            auto& task = thread.task();
+            while (true)
+            {
+                auto const code = packed & 0xFU;
+                auto const index = packed >> 4U;
+                if (code > MaxCallbackCode)
+                    return std::unexpected { CallError { trapOf(TrapCode::CallbackCode) } };
+                if (static_cast<CallbackCode>(code) == CallbackCode::Exit)
+                    return exitImplicitThread(task).transform([] { return std::optional<Park> {}; });
+                if (task.deliverPendingCancel() == CancelDelivery::Delivered)
+                {
+                    auto next = callback(Event { .code = EventCode::TaskCancelled, .p1 = 0, .p2 = 0 });
+                    if (!next)
+                        return std::unexpected { std::move(next.error()) };
+                    packed = *next;
+                    continue;
+                }
+                instance.exclusiveThread = nullptr;
+                if (static_cast<CallbackCode>(code) == CallbackCode::Yield)
+                {
+                    _stop = Stop::Yielded;
+                    return Park { .ready = ExclusiveFree { .instance = &instance },
+                                  .cancellable = Cancellable::Yes };
+                }
+                auto entry = instance.handles.get(index);
+                if (!entry)
+                    return std::unexpected { CallError { std::move(entry.error()) } };
+                auto const* set = std::get_if<WaitableSetEntry>(&entry->get());
+                if (set == nullptr)
+                    return std::unexpected { CallError {
+                        wrongHandleKind(index, "waitable set", entry->get()) } };
+                // The one cancellable wait on a set (with YIELD): a cancellation may wake it, and its resume
+                // delivers a pending one before the members' events.
+                _set = set->set;
+                _waiting.emplace(_set->beginWaiting());
+                _stop = Stop::Waiting;
+                return Park { .ready = CallbackWait { .instance = &instance, .task = &task, .set = _set },
+                              .cancellable = Cancellable::Yes };
+            }
+        }
+
+        ComponentStore* _store;
+        LiftedFunction const* _function;
+        Stop _stop = Stop::Fresh;
+        std::optional<WaitingToEnter> _entering {};   ///< Counted as waiting to enter, while it is.
+        std::optional<ImplicitThreadScope> _scope {}; ///< Its place in its instance, once it entered.
+        WaitableSet* _set = nullptr;                  ///< The set it waits on at WAIT.
+        std::optional<SetWaitScope> _waiting {};      ///< Counted as _set's waiter, while it is.
+    };
 } // namespace
 
 std::vector<canonical::ResourceValue> ownsOf(canonical::Values const& values)
@@ -319,6 +746,87 @@ std::vector<canonical::ResourceValue> ownsOf(canonical::Values const& values)
     return owns;
 }
 
+bool runsInline(ComponentStore& store, LiftedFunction const& function) noexcept
+{
+    return store.instanceState(function.side.instance).canBlock == CanBlock::No
+           && (*function.side.arena)[function.type].asyncness == binary::Asyncness::Sync
+           && function.options.abi == canonical::AsyncOption::Sync;
+}
+
+std::expected<void, CallError> returnToCaller(ComponentStore& store,
+                                              Task& task,
+                                              canonical::Values results,
+                                              types::HandleContent handles)
+{
+    auto const owns = types::holds(handles, types::HandleContent::Own)
+                          ? ownsOf(results)
+                          : std::vector<canonical::ResourceValue> {};
+    auto returned = task.returnResult(std::move(results));
+    if (!returned)
+        store.undeliver(owns, OwnHolder::Guest);
+    return returned;
+}
+
+// A switch site (scripts/check-thread-local.py): it resumes the implicit thread it makes.
+ISOLINE_FIBER_SWITCH_SITE std::expected<CancelHandle, CallError> liftCall(ComponentStore& store,
+                                                                          LiftedFunction const& function,
+                                                                          ITaskCaller& caller) noexcept
+{
+    if (store.state() == StoreState::LockedDown)
+        return std::unexpected { CallError { trapOf(TrapCode::CannotEnter) } };
+    if (runsInline(store, function))
+    {
+        // A call that cannot block resolves before it returns: there is nothing left to cancel.
+        auto start = [&] {
+            return caller.start();
+        };
+        auto resolve = [&](canonical::Values values) {
+            return caller.resolve(std::move(values));
+        };
+        auto const active = ActiveCall { store };
+        return liftedCall(store, function, start, resolve).transform([] { return CancelHandle {}; });
+    }
+    // definitions.py's needs_exclusive: all but a stackful async callee hold the instance's exclusive lock.
+    auto const& options = function.options;
+    auto const exclusivity = options.abi == canonical::AsyncOption::Async && !options.callback
+                                 ? TaskExclusivity::Shared
+                                 : TaskExclusivity::Exclusive;
+    auto& tasks = store.resources().tasks();
+    auto& task = tasks.begin(function.side.instance, exclusivity, caller, function);
+    auto const handle = CancelHandle { .task = task.id() };
+    // Before anything runs: a caller whose frames go detaches the task, however the call ends.
+    caller.taskBegun(handle);
+    auto thread = [&] {
+        if (!options.callback)
+            return store.scheduler().createThread(
+                task, [&store, &function](Thread& self) { return runImplicitThread(store, function, self); });
+        // Reconciliation item 14: a worker fiber per core call; the loop's state lives with the thread.
+        return store.scheduler().createWorkerThread(
+            task, [loop = std::make_shared<CallbackLoop>(store, function)](Thread& self) {
+                return loop->step(self);
+            });
+    }();
+    if (!thread)
+    {
+        // A refused thread leaves nothing behind: the task ended with its thread if one was made.
+        if (tasks.find(handle.task) != nullptr)
+            tasks.end(handle.task);
+        return std::unexpected { CallError { std::move(thread.error()) } };
+    }
+    task.bindImplicitThread(thread->get());
+    auto const active = ActiveCall { store };
+    // The task may end in this resume: from here on it is named by its id only.
+    if (auto resumed = store.scheduler().resume(thread->get()); !resumed)
+        return std::unexpected { std::move(resumed.error()) };
+    // D10's sync-callee loop: the callee instance's ready threads run until the task resolves.
+    if ((*function.side.arena)[function.type].asyncness == binary::Asyncness::Sync)
+        if (auto ran = store.scheduler().runInstanceUntil(
+                function.side.instance, TaskResolved { .tasks = &tasks, .task = handle.task });
+            !ran)
+            return std::unexpected { std::move(ran.error()) };
+    return handle;
+}
+
 std::expected<void, CallError> canonLift(ComponentStore& store,
                                          LiftedFunction const& function,
                                          OnStart onStart,
@@ -328,8 +836,42 @@ std::expected<void, CallError> canonLift(ComponentStore& store,
         return std::unexpected { CallError { trapOf(TrapCode::CannotEnter) } };
     // One invocation: argument reallocs, the callee and post-return share its step budget and record.
     auto const scope = store.coreStore().openInvocation();
-    auto const active = ActiveCall { store };
-    auto outcome = liftedCall(store, function, onStart, onResolve);
+    auto outcome = [&]() -> std::expected<void, CallError> {
+        if (runsInline(store, function))
+        {
+            auto const active = ActiveCall { store };
+            return liftedCall(store, function, onStart, onResolve);
+        }
+        auto subtask = Subtask {};
+        auto resolve = [&](canonical::Values values) -> std::expected<void, CallError> {
+            if (auto resolved = onResolve(std::move(values)); !resolved)
+                return resolved;
+            subtask.resolve(Subtask::State::Returned, {});
+            return {};
+        };
+        auto caller = StackCaller { store, onStart, resolve };
+        if (auto lifted = liftCall(store, function, caller); !lifted)
+            return std::unexpected { std::move(lifted.error()) };
+        if (!subtask.resolved())
+        {
+            auto const done = SubtaskResolved { .subtask = &subtask };
+            if (auto* const current = store.currentThread())
+            {
+                if (auto waited = current->waitUntil(done, Cancellable::No); !waited)
+                    return std::unexpected { CallError { std::move(waited.error()) } };
+            }
+            else
+            {
+                // Reconciliation item 10: an async-typed callee called from the host runs to resolution.
+                auto ran = store.scheduler().runUntil(done);
+                if (!ran)
+                    return std::unexpected { std::move(ran.error()) };
+                if (*ran == RunOutcome::Idle)
+                    return std::unexpected { CallError { trapOf(TrapCode::Deadlock) } };
+            }
+        }
+        return recheckStore(store);
+    }();
     if (!outcome)
         store.lockDown();
     return outcome;
@@ -361,8 +903,10 @@ std::optional<DirectPlan> directPlanOf(ComponentStore& store,
     auto const& side = lifted.side;
     auto const& type = (*side.arena)[lifted.type];
     // The direct route's typed ABI is 32-bit only (P12 D16): a 64-bit memory's function takes the Values
-    // route.
-    if (type.handles != types::HandleContent::None || lifted.options.pointer != canonical::PointerType::I32)
+    // route. A callee that runs on a thread of its own (D2) takes liftCall()'s, decided here, at bind, so
+    // that the direct route has no per-call branch.
+    if (type.handles != types::HandleContent::None || lifted.options.pointer != canonical::PointerType::I32
+        || !runsInline(store, lifted))
         return std::nullopt;
     Require(canonical::flattenFunction(
                 *side.layouts, type, canonical::AbiOptions {}, canonical::FlattenContext::Lift)
@@ -619,19 +1163,30 @@ std::expected<void, CallError> LoweredFunction::runDirect(std::span<isoline::api
     return _direct->call(call);
 }
 
-std::expected<void, CallError> LoweredFunction::run(std::span<isoline::api::Value const> args,
-                                                    std::span<isoline::api::Value> results)
+LoweringMode LoweredFunction::modeOf(ComponentStore& store,
+                                     InstanceSide const& caller,
+                                     types::FunctionTypeId type,
+                                     ResolvedOptions const& options,
+                                     ComponentFunction const& callee,
+                                     IDirectHostCallee const* direct) noexcept
 {
-    // Guest code runs only in a call or an instantiation, which a lockdown ends at once.
-    if (_store->state() == StoreState::LockedDown)
-        return std::unexpected { CallError { trapOf(TrapCode::CannotEnter) } }; // uncovered(defence)
-    auto& caller = _store->instanceState(_caller.instance);
-    if (caller.mayLeave == MayLeave::No)
-        return std::unexpected { CallError { trapOf(TrapCode::CannotLeave) } };
-    if (_direct != nullptr)
-        return runDirect(args, results, caller);
+    if (options.abi == canonical::AsyncOption::Async
+        || (*caller.arena)[type].asyncness == binary::Asyncness::Async)
+        return LoweringMode::Concurrent;
+    // Decided at bind (D2): the callee's instance was made before the lowering that names it.
+    if (auto const* lifted = std::get_if<LiftedRef>(&callee);
+        lifted != nullptr && !runsInline(store, store.lifted(*lifted)))
+        return LoweringMode::Concurrent;
+    return direct != nullptr ? LoweringMode::Direct : LoweringMode::Inline;
+}
 
+template <typename Call>
+std::expected<void, CallError> LoweredFunction::runValues(std::span<isoline::api::Value const> args,
+                                                          std::span<isoline::api::Value> results,
+                                                          Call&& call)
+{
     auto& resources = _store->resources();
+    auto& caller = _store->instanceState(_caller.instance);
     auto const& type = (*_caller.arena)[_type];
     auto lends = SubtaskInProgress { resources.instances() };
     auto handles = ResourceOperations { resources, _caller.instance, *_caller.bindings, &lends.subtask };
@@ -675,13 +1230,230 @@ std::expected<void, CallError> LoweredFunction::run(std::span<isoline::api::Valu
         }
         Require(lowered->size() == results.size());
         std::ranges::copy(*lowered, results.begin());
+        lends.subtask.resolve(Subtask::State::Returned, {});
         return {};
     };
+    return std::forward<Call>(call)(lends.subtask, OnStart { start }, OnResolve { resolve });
+}
+
+std::expected<void, CallError> LoweredFunction::run(std::span<isoline::api::Value const> args,
+                                                    std::span<isoline::api::Value> results)
+{
+    // Guest code runs only in a call or an instantiation, which a lockdown ends at once.
+    if (_store->state() == StoreState::LockedDown)
+        return std::unexpected { CallError { trapOf(TrapCode::CannotEnter) } }; // uncovered(defence)
+    auto& caller = _store->instanceState(_caller.instance);
+    if (caller.mayLeave == MayLeave::No)
+        return std::unexpected { CallError { trapOf(TrapCode::CannotLeave) } };
+    switch (_mode)
+    {
+        case LoweringMode::Direct: return runDirect(args, results, caller);
+        case LoweringMode::Concurrent:
+            return _options.abi == canonical::AsyncOption::Async ? runConcurrentAsync(args, results)
+                                                                 : runConcurrentSync(args, results);
+        case LoweringMode::Inline: break;
+    }
     // callComponentFunction() re-checked the store after its callee, and a realloc of the results after
     // itself.
-    if (auto called = callComponentFunction(*_store, _callee, _caller, _type, start, resolve); !called)
+    return runValues(args, results, [&](Subtask&, OnStart start, OnResolve resolve) {
+        return callComponentFunction(*_store, _callee, _caller, _type, start, resolve);
+    });
+}
+
+std::expected<void, CallError> LoweredFunction::runConcurrentSync(std::span<isoline::api::Value const> args,
+                                                                  std::span<isoline::api::Value> results)
+{
+    return runValues(
+        args,
+        results,
+        [&](Subtask& subtask, OnStart start, OnResolve resolve) -> std::expected<void, CallError> {
+            // definitions.py's canon_lower, synchronous: the stack Subtask is the callee's caller.
+            auto taskCaller = StackCaller { *_store, start, resolve };
+            if (auto const* lifted = std::get_if<LiftedRef>(&_callee))
+            {
+                if (auto called = liftCall(*_store, _store->lifted(*lifted), taskCaller); !called)
+                    return std::unexpected { std::move(called.error()) };
+            }
+            else if (auto called = callComponentFunction(*_store, _callee, _caller, _type, start, resolve);
+                     !called)
+                return called;
+            if (subtask.resolved())
+                return recheckStore(*_store);
+            // D10: it waits on its own fiber; off one (a start function, a caller that cannot block), nothing
+            // may block. Nor under a call that runs inline on its caller's stack, whose task has no function
+            // (TaskInProgress): a guest destructor's, which definitions.py lifts synchronously (2235-2240)
+            // and which traps on a fiber as it does on the host's stack. (Task 5's seatless threads replace
+            // this.)
+            auto* const thread = _store->currentThread();
+            if (thread == nullptr || _store->currentTask()->function() == nullptr)
+                return std::unexpected { CallError { trapOf(TrapCode::BlockSync) } };
+            if (auto waited = thread->waitUntil(SubtaskResolved { .subtask = &subtask }, Cancellable::No);
+                !waited)
+                return std::unexpected { CallError { std::move(waited.error()) } };
+            return recheckStore(*_store);
+        });
+}
+
+/// The Subtask of an asynchronous canon_lower (definitions.py's canon_lower with `async`, 2149-2214): the
+/// callee's caller, kept by the store's WaitableStore until it is dropped or the store goes, so it holds
+/// what lifting the arguments and lowering the results needs after the lower returned: the flat arguments,
+/// up to MaxFlatAsyncParams and the out pointer, and the lowering, which the core store keeps for its life.
+/// Once its handle is in the caller's table, each start and resolution sets its pending event (on_progress).
+class AsyncLowerSubtask final: public Subtask, public ITaskCaller
+{
+  public:
+    /// The subtask of one call of @p lower with @p args (checked: at most MaxFlatAsyncParams + 1).
+    AsyncLowerSubtask(LoweredFunction const& lower, std::span<isoline::api::Value const> args) noexcept:
+        _lower { &lower }, _argCount { args.size() }
+    {
+        ISOLINE_PRECONDITION(args.size() <= _args.size());
+        std::ranges::copy(args, _args.begin());
+    }
+
+    void taskBegun(CancelHandle handle) noexcept override { bindCancel(handle); }
+
+    [[nodiscard]] std::expected<CallArguments, CallError> start() override
+    {
+        progress();
+        markStarted();
+        auto& store = *_lower->_store;
+        auto const& side = _lower->_caller;
+        auto const& type = (*side.arena)[_lower->_type];
+        auto handles = ResourceOperations { store.resources(), side.instance, *side.bindings, this };
+        auto memory =
+            memoryOf(store, _lower->_options, store.instanceState(side.instance), MemoryViewing::None);
+        auto const budget = _lower->argumentBudget();
+        auto context = contextOf(handles, memory, budget);
+        // An out pointer follows the parameters when the function has a result.
+        auto const flatParams = std::span { _args }.first(_argCount - (type.result ? 1 : 0));
+        auto lifted = liftFrom(store, handles, [&] {
+            return canonical::liftFlat(
+                context, parameterTypes(type), flatParams, canonical::MaxFlatAsyncParams);
+        });
+        if (!lifted)
+            return std::unexpected { CallError { std::move(lifted.error()) } };
+        return CallArguments { std::move(*lifted) };
+    }
+
+    [[nodiscard]] std::expected<void, CallError> resolve(std::optional<canonical::Values> results) override
+    {
+        progress();
+        // Only Task 5's cancellation resolves without results.
+        Require(results.has_value());
+        auto& store = *_lower->_store;
+        auto const& side = _lower->_caller;
+        auto const& type = (*side.arena)[_lower->_type];
+        auto handles = ResourceOperations { store.resources(), side.instance, *side.bindings, this };
+        auto memory =
+            memoryOf(store, _lower->_options, store.instanceState(side.instance), MemoryViewing::None);
+        auto context = contextOf(handles, memory, store.liveBytes());
+        // No result passes flat (max_flat_results is 0): one goes where the out pointer points.
+        auto const resultPointer = type.result ? std::optional<uint64_t> { canonical::pointerBits(
+                                                     _lower->_options.pointer, _args[_argCount - 1]) }
+                                               : std::nullopt;
+        auto const views = rootsOf(*results);
+        auto lowered = canonical::lowerFlat(context, resultTypes(type), views, 0, resultPointer);
+        if (!lowered)
+        {
+            handles.rollBackLoweredOwns();
+            return std::unexpected { CallError { std::move(lowered.error()) } };
+        }
+        Subtask::resolve(State::Returned, {});
+        return {};
+    }
+
+    /// Its handle is at @p index of the caller's table: from now on, its progress is an event there.
+    /// @param index The handle's index.
+    void attach(uint32_t index) noexcept { _index = index; }
+
+  private:
+    /// The caller's lift context over @p handles, @p memory and @p budget, which outlive it.
+    [[nodiscard]] canonical::LiftContext contextOf(
+        ResourceOperations& handles,
+        std::optional<GuestMemory>& memory,
+        std::shared_ptr<canonical::LiveBytesBudget> const& budget) const
+    {
+        auto const& side = _lower->_caller;
+        return canonical::LiftContext { .arena = *side.arena,
+                                        .layouts = side.layouts->all(),
+                                        .memory = memory ? &*memory : nullptr,
+                                        .encoding = _lower->_options.encoding,
+                                        .budget = budget,
+                                        .handles = handles,
+                                        .scratch = _lower->_store->scratch(),
+                                        .pointer = _lower->_options.pointer };
+    }
+
+    /// definitions.py's on_progress: once attached, its event, taken later, delivers its resolution and
+    /// reports `(SUBTASK, index, state)`.
+    void progress()
+    {
+        if (!_index)
+            return;
+        setPendingEvent([this]() {
+            if (resolved())
+                deliverResolve(_lower->_store->resources().instances());
+            return Event { .code = EventCode::Subtask, .p1 = *_index, .p2 = static_cast<uint32_t>(state()) };
+        });
+    }
+
+    LoweredFunction const* _lower;
+    std::array<isoline::api::Value, canonical::MaxFlatAsyncParams + 1> _args {};
+    std::size_t _argCount;
+    std::optional<uint32_t> _index {}; ///< Its handle's index in the caller's table, once there.
+};
+
+std::expected<void, CallError> LoweredFunction::runConcurrentAsync(std::span<isoline::api::Value const> args,
+                                                                   std::span<isoline::api::Value> results)
+{
+    auto made = _store->waitables().create<AsyncLowerSubtask>(*this, args);
+    if (!made)
+        return std::unexpected { CallError { std::move(made.error()) } };
+    auto& subtask = made->get();
+    // A subtask the caller never gets a handle to: its lends end, the callee's task, if it runs on, reports
+    // to it no more, and its charge goes back.
+    auto const release = [&] {
+        subtask.deliverResolve(_store->resources().instances());
+        if (auto const handle = subtask.onCancel())
+            if (auto* task = _store->resources().tasks().find(handle->task))
+                task->detachCaller();
+        _store->waitables().destroy(subtask);
+    };
+    auto called = std::expected<void, CallError> {};
+    if (auto const* lifted = std::get_if<LiftedRef>(&_callee))
+        called = liftCall(*_store, _store->lifted(*lifted), subtask).transform([](CancelHandle) {});
+    else
+    {
+        auto start = [&] {
+            return subtask.start();
+        };
+        auto resolve = [&](canonical::Values values) {
+            return subtask.resolve(std::move(values));
+        };
+        called = callComponentFunction(*_store, _callee, _caller, _type, start, resolve);
+    }
+    if (!called)
+    {
+        release();
         return called;
-    lends.subtask.resolve(Subtask::State::Returned, {});
+    }
+    Require(results.size() == 1);
+    if (subtask.resolved())
+    {
+        // Returned at once: no handle, no event.
+        release();
+        results[0] = isoline::api::I32 { static_cast<uint32_t>(Subtask::State::Returned) };
+        return {};
+    }
+    auto index = _store->instanceState(_caller.instance)
+                     .handles.add(WaitableEntry { .kind = WaitableKind::Subtask, .waitable = &subtask });
+    if (!index)
+    {
+        release();
+        return std::unexpected { CallError { std::move(index.error()) } };
+    }
+    subtask.attach(*index);
+    results[0] = isoline::api::I32 { static_cast<uint32_t>(subtask.state()) | (*index << 4U) };
     return {};
 }
 
@@ -689,8 +1461,12 @@ isoline::api::FuncType loweredCoreType(InstanceSide const& side,
                                        types::FunctionTypeId type,
                                        canonical::AbiOptions const& options)
 {
-    auto const signature = canonical::flattenFunction(
-        *side.layouts, (*side.arena)[type], options, canonical::FlattenContext::Lower);
+    return coreFunctionType(canonical::flattenFunction(
+        *side.layouts, (*side.arena)[type], options, canonical::FlattenContext::Lower));
+}
+
+isoline::api::FuncType coreFunctionType(canonical::CoreSignature const& signature)
+{
     auto result = isoline::api::FuncType {};
     for (auto const kind: signature.params)
         result.params.push_back(CoreValueTypes[static_cast<std::size_t>(kind)]);

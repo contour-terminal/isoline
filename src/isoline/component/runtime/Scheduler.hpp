@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 // The component scheduler (P12 D1, D9; definitions.py's Store.tick and the thread switches): it makes each
-// component thread on a fiber of its own, resumes threads in one loop per resumer, and ticks the waiting ones
-// in FIFO order.
+// stackful component thread on a fiber of its own and gives each callback-lifted one a worker fiber per core
+// call, resumes threads in one loop per resumer, and ticks the waiting ones in FIFO order.
 
 #include <cstddef>
 #include <cstdint>
@@ -10,6 +10,7 @@
 #include <functional>
 #include <list>
 #include <optional>
+#include <tuple>
 
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/runtime/CallSides.hpp>
@@ -179,6 +180,18 @@ class Scheduler
     /// @return It; null on the host's stack.
     [[nodiscard]] Thread* currentThread() const noexcept { return _current; }
 
+    /// The task whose code runs now (definitions.py's current_task()): the innermost call in progress on the
+    /// current stack. A call on its caller's stack (a synchronous one that runs inline) is innermost while it
+    /// runs, so it is never mistaken for the task of the thread whose stack it borrows.
+    /// @return It; the current thread's own task when no such call runs on its stack; null on the host's
+    ///         stack outside one.
+    [[nodiscard]] Task* currentTask() const noexcept;
+
+    /// Makes @p task the innermost of the current stack (currentTask()), for a call on its caller's stack.
+    /// @param task The call's task; null to restore "none" on the host's stack, or the thread's own task.
+    /// @return The innermost task the stack had before, to restore when the call ends: null for none.
+    [[nodiscard]] Task* exchangeCurrentTask(Task* task) noexcept;
+
     /// Makes a thread of @p task that runs @p entry on a fiber of its own, not started (Suspended).
     /// @param task Its task; outlives it.
     /// @param entry What it runs.
@@ -189,11 +202,24 @@ class Scheduler
     [[nodiscard]] std::expected<std::reference_wrapper<Thread>, canonical::Trap> createThread(
         Task& task, ThreadEntry entry);
 
+    /// Makes a worker-fiber thread of @p task (D1, reconciliation item 14), not started (Suspended), with no
+    /// fiber: each resume gives it a worker fiber from the stacks' pool for one run of @p step, and takes the
+    /// fiber back when the step parks (the thread then waits, holding no stack) or exits (it is released).
+    /// @param task Its task; outlives it.
+    /// @param step What it runs for each core call.
+    /// @return It, until it exits; or Threads past maxThreads; a refusal leaves nothing behind. A worker
+    ///         fiber refused later (FiberStackBytes, FiberUnavailable) is the error of the resume that asked
+    ///         for it, and the thread is released.
+    /// @throws std::bad_alloc When it cannot be stored; that leaves nothing behind either.
+    [[nodiscard]] std::expected<std::reference_wrapper<Thread>, canonical::Trap> createWorkerThread(
+        Task& task, ThreadStep step);
+
     /// Resumes @p thread, and every thread it switches to in turn, in one loop (D1): when it suspends with a
     /// thread to switch to, the loop resumes that one, never a host frame per hop. A thread that exits is
-    /// released.
+    /// released; a worker-fiber thread gets its worker fiber first, and gives it back when its step parks.
     /// @param thread A thread neither running nor exited (checked).
     /// @return Nothing; or the outcome of the first thread of the chain that exited with an error.
+    /// @throws Whatever a thread of the chain threw out of its body, once that thread is released.
     [[nodiscard]] std::expected<void, CallError> resume(Thread& thread);
 
     /// definitions.py's Store.tick: resumes a waiting thread that is ready, the one its SchedulingOrder
@@ -216,13 +242,14 @@ class Scheduler
     [[nodiscard]] std::expected<void, CallError> runInstanceUntil(uint32_t instance, ReadyPredicate done);
 
     /// The first waiting thread that is ready, in FIFO order.
-    /// @param instance Only threads of this instance's tasks, if given.
+    /// @param instance Only threads of this instance's tasks that entered it (Thread::index()), if given.
     /// @return It; null for none.
     [[nodiscard]] Thread* firstReady(std::optional<uint32_t> instance) const noexcept;
 
     /// Unwinds every live thread, in the order they were made, until none lives: a store's teardown (D13).
-    /// Each started one is resumed with ResumeSignal::Unwind, so its block returns Unwound and its frames
-    /// end; a fresh one is released. Precondition (checked): on the host's stack.
+    /// Each started one with a fiber is resumed with ResumeSignal::Unwind, so its block returns Unwound and
+    /// its frames end; a fresh one, and a parked worker-fiber thread, which has no frames, is released.
+    /// Precondition (checked): on the host's stack.
     void unwindAll() noexcept;
 
     /// @return The live threads.
@@ -258,8 +285,24 @@ class Scheduler
     /// The next number of the seeded generator (SplitMix64).
     [[nodiscard]] uint64_t nextRandom() noexcept;
 
-    /// Releases an exited or never started thread: its fiber's stack back to the pool, its record freed.
+    /// Releases an exited, parked or never started thread: its fiber's stack, if it has one, back to the
+    /// pool, its record freed.
     void release(Thread& thread) noexcept;
+
+    /// A fiber stack from the pool, charged to the budget.
+    /// @return It; or FiberStackBytes past the budget, or FiberUnavailable when the system refused it.
+    [[nodiscard]] std::expected<fiber::FiberStack, canonical::Trap> allocateStack();
+
+    /// Gives @p thread a fiber on @p stack that runs its body once (Thread::run()), and the fiber's context.
+    /// @param thread A thread with no fiber.
+    /// @param stack The fiber's stack: the fiber's from here on, back in the pool on any failure.
+    /// @return Nothing; or FiberUnavailable when the system refused the fiber, the thread left with none.
+    /// @throws std::bad_alloc When the fiber cannot be stored; the thread is left with none.
+    [[nodiscard]] std::expected<void, canonical::Trap> seat(Thread& thread, fiber::FiberStack stack);
+
+    /// Takes back the worker fiber of @p thread, whose step parked on @p park: the stack goes back to the
+    /// pool, and the thread waits on the park's predicate with no fiber.
+    void park(Thread& thread, Park const& park) noexcept;
 
     /// The host completions a tick drains before it looks for a ready thread (reconciliation item 8): none
     /// until host calls complete asynchronously (Task 7).
@@ -271,10 +314,51 @@ class Scheduler
     fiber::IFiberStackAllocator* _stacks;
     std::list<Thread> _threads {}; ///< The live threads, in the order they were made: O(1) to add and remove.
     Thread* _current = nullptr;    ///< The running thread; null on the host's stack.
+    Task* _hostTask = nullptr;     ///< The innermost call's task on the host's stack, if one runs there.
     Thread* _waitFirst = nullptr;  ///< The thread that began to wait first.
     Thread* _waitLast = nullptr;   ///< The thread that began to wait last.
     Unwinding _unwinding = Unwinding::No;
     uint64_t _random; ///< The seeded generator's state.
+};
+
+/// A synchronous call's Task in progress while it lives: started on construction, ended (returned or
+/// trapped) on destruction. While it lives, the task is the innermost of the stack the call runs on
+/// (Scheduler::currentTask()): the call borrows its caller's stack, never its caller's task. It has no
+/// function, so a `task.return` under it traps (TaskSynchronous): a sync-lifted export's, and a guest
+/// destructor's, which definitions.py's canon_resource_drop lifts synchronously.
+class TaskInProgress
+{
+  public:
+    /// Begins an exclusive task of @p instance in @p tasks and makes it @p scheduler's innermost.
+    /// @param tasks The table the task lives in; outlives it.
+    /// @param scheduler The scheduler whose current stack the call runs on; outlives it.
+    /// @param instance The callee's component instance.
+    /// @throws std::bad_alloc When the task cannot be stored.
+    TaskInProgress(TaskTable& tasks, Scheduler& scheduler, uint32_t instance):
+        _tasks { &tasks },
+        _scheduler { &scheduler },
+        _task { &tasks.begin(instance, TaskExclusivity::Exclusive) },
+        _enclosing { scheduler.exchangeCurrentTask(_task) }
+    {
+    }
+    TaskInProgress(TaskInProgress const&) = delete;
+    TaskInProgress& operator=(TaskInProgress const&) = delete;
+    TaskInProgress(TaskInProgress&&) = delete;
+    TaskInProgress& operator=(TaskInProgress&&) = delete;
+    ~TaskInProgress()
+    {
+        std::ignore = _scheduler->exchangeCurrentTask(_enclosing);
+        _tasks->end(_task->id());
+    }
+
+    /// @return The task's id.
+    [[nodiscard]] TaskId id() const noexcept { return _task->id(); }
+
+  private:
+    TaskTable* _tasks;
+    Scheduler* _scheduler;
+    Task* _task;
+    Task* _enclosing; ///< The stack's innermost task before, restored when the call ends.
 };
 
 } // namespace isoline::component::runtime

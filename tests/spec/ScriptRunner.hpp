@@ -24,6 +24,7 @@
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/component/Features.hpp>
+#include <isoline/component/runtime/Scheduler.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -194,6 +195,9 @@ struct ScriptOptions
     /// `--component-features` names others (the importer maps them per file).
     component::ComponentFeatureSet componentFeatures =
         component::ComponentFeatureSet::defaults().with(component::ComponentFeature::Implements);
+    /// When a component store runs a call on a fiber: only where it may block, unless `--force-fibers`
+    /// forces every call onto one (the `.fibers` variants), so that the suites run the fiber path too.
+    component::runtime::FiberPolicy fiberPolicy = component::runtime::FiberPolicy::Static;
     /// How long a Wait waits for its thread to end. A thread still running then is interrupted (its store's
     /// interrupter, so its guest code traps at its next poll) and fails the Wait. An agent's threads never
     /// waited for share one such deadline, from the end of its commands.

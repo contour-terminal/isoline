@@ -199,24 +199,10 @@ std::expected<Event, Trap> WaitableSet::wait(Thread& current)
     return takePendingEvent();
 }
 
-std::expected<Event, Trap> WaitableSet::waitFromCallback(Thread& current,
-                                                         ComponentInstanceState const& instance)
-{
-    auto& task = current.task();
-    auto const scope = beginWaiting();
-    // The one cancellable wait (with the callback loop's YIELD, Task 5's): a cancellation may wake it, and
-    // its resume delivers a pending one before the members' events.
-    auto waited = current.waitUntil(CallbackWait { .instance = &instance, .task = &task, .set = this },
-                                    Cancellable::Yes);
-    if (!waited)
-        return std::unexpected { std::move(waited.error()) };
-    if (*waited == WaitOutcome::Cancelled)
-        return Event { .code = EventCode::TaskCancelled, .p1 = 0, .p2 = 0 };
-    return takePendingEvent();
-}
-
 std::expected<void, Trap> WaitableSet::drop() const
 {
+    if (_members != 0)
+        return std::unexpected { trapOf(TrapCode::DropSetWithMembers) };
     if (_waiting != 0)
         return std::unexpected { trapOf(TrapCode::DropSetWithWaiters) };
     return {};

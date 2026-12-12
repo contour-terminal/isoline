@@ -24,6 +24,8 @@
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/CallSides.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/Scheduler.hpp>
+#include <isoline/component/runtime/Threads.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 
 namespace isoline::component::runtime
@@ -74,6 +76,8 @@ struct ComponentRuntimeAccess
 namespace isoline::component::runtime
 {
 
+class AsyncLowerSubtask;
+
 /// A non-owning reference to a callable: what canonLift() calls back, for the one call it runs. It binds
 /// only to an lvalue, so it never outlives a temporary.
 template <typename Signature>
@@ -117,7 +121,14 @@ using OnResolve = CallbackRef<std::expected<void, CallError>(canonical::Values)>
 /// @throws std::bad_alloc When they cannot be stored.
 [[nodiscard]] std::vector<canonical::ResourceValue> ownsOf(canonical::Values const& values);
 
-/// Calls a lifted function through the canonical ABI (definitions.py's canon_lift, synchronous).
+/// Calls a lifted function through the canonical ABI (definitions.py's canon_lift) for a caller that waits
+/// for it: the embedder, a host function, or a resource destructor's drop.
+///
+/// A call that does not runsInline() runs through liftCall() with @p onStart and @p onResolve as its caller,
+/// and is waited for: on the host's stack, an async-typed callee by the store's top-level loop
+/// (Scheduler::runUntil(), reconciliation item 10), which traps Deadlock when no thread is ready before it
+/// resolves; on a component thread, by waiting on its fiber. Every failure locks the store down. The rest
+/// of this describes the inline call.
 ///
 /// It refuses a locked-down store first (CannotEnter, no guest code runs). In one InvocationScope, so
 /// that argument `realloc`s, the callee and `post-return` share one step budget and one GrowthRecord, it
@@ -139,6 +150,48 @@ using OnResolve = CallbackRef<std::expected<void, CallError>(canonical::Values)>
                                                        LiftedFunction const& function,
                                                        OnStart onStart,
                                                        OnResolve onResolve) noexcept;
+
+/// Whether a call of @p function runs inline, on its caller's stack, with no thread of its own (P12 D2): a
+/// synchronous function, lifted without `async`, of an instance that cannot block. Every other call runs
+/// on a component thread (liftCall()).
+/// @param store The store.
+/// @param function The function, of @p store.
+/// @return Whether it runs inline.
+[[nodiscard]] bool runsInline(ComponentStore& store, LiftedFunction const& function) noexcept;
+
+/// Calls a lifted function as the caller @p caller asks (definitions.py's canon_lift, 2056-2125): the
+/// asynchronous half's entry, which async lowers, sync lowers of a callee that may block, and canonLift()
+/// share. Locked down: CannotEnter. A call that runsInline() runs at once, as canonLift() runs it. Any
+/// other starts a Task, which ends with its last thread, tells @p caller (ITaskCaller::taskBegun()), and
+/// makes its implicit thread, which it resumes: the thread enters (backpressure, the exclusive lock, the
+/// instance's thread table), takes the arguments from @p caller (Task::start()), lowers them, and calls the
+/// core function: synchronously (then returns the results through Task::returnResult() and runs
+/// `post-return`) or stackful, on a fiber the thread keeps, or in the callback loop, each core call on a
+/// worker fiber the thread gives back where the loop waits (D1, reconciliation item 14). For a sync-typed
+/// callee it then runs the callee instance's ready threads until the task resolves (D10's sync-callee
+/// loop), BlockSync when none is ready; an async-typed callee's caller waits as it may.
+/// @param store The store.
+/// @param function The function, of @p store.
+/// @param caller Who made the call: what the task reports to, until it resolves or detachCaller(); told the
+///        task before the callee runs.
+/// @return The task's cancel handle; or the trap or host failure the call, its thread or a thread its loop
+///         ran ended in. Locking the store down is the caller's.
+[[nodiscard]] std::expected<CancelHandle, CallError> liftCall(ComponentStore& store,
+                                                              LiftedFunction const& function,
+                                                              ITaskCaller& caller) noexcept;
+
+/// Hands @p results, lifted out of the callee's table, to @p task's caller (definitions.py's Task.return_):
+/// a failure, the task's own (TaskResolved, BorrowOutstanding) or the caller's, gives the owns among them
+/// back to the callee's table (ComponentStore::undeliver()), as a caller that cannot take results does.
+/// @param store The store.
+/// @param task The task returning.
+/// @param results Its results.
+/// @param handles The handles the result type holds.
+/// @return Nothing, or the failure.
+[[nodiscard]] std::expected<void, CallError> returnToCaller(ComponentStore& store,
+                                                            Task& task,
+                                                            canonical::Values results,
+                                                            types::HandleContent handles);
 
 /// The core values of a direct call, which its caller owns, sized by its plan: as many arguments as the
 /// callee's core function takes, and as many results as it returns.
@@ -478,6 +531,10 @@ class DirectCall
     DirectPlan const* _plan;
     isoline::api::BoundInvocationScope _scope; ///< The store outlives the call.
     std::optional<TaskId> _task;
+    /// On a component thread, the call's synchronous task, innermost while it runs (the task liftedCall()
+    /// pushes): a `task.return` under it traps TaskSynchronous rather than find the thread's own task. Off a
+    /// thread none (D19: no change without fibers), the host's stack having no async task to find.
+    std::optional<TaskInProgress> _innermost {};
     NoHandleOps _handles {};
     std::optional<GuestMemory> _memory;
     canonical::LiftContext _context;
@@ -514,8 +571,21 @@ template <typename Lower, typename Lift>
 [[nodiscard]] std::optional<isoline::api::MemoryBytes> memoryBytesOf(ComponentStore& store,
                                                                      ResolvedOptions const& options) noexcept;
 
-/// The core function `canon lower` makes of a component function (definitions.py's canon_lower,
-/// synchronous): a host function of the core store. It traps CannotEnter in a locked-down store and
+/// How a LoweredFunction calls its callee, decided at its construction.
+enum class LoweringMode : uint8_t
+{
+    Direct, ///< A host callee's typed route, with no canonical::Values (Task 23b).
+    Inline, ///< On the caller's stack, through canonical::Values: a sync call of a callee that runs inline.
+    Concurrent, ///< definitions.py's canon_lower in full: an async type or `async`, or a callee that may
+                ///< block.
+};
+
+/// The core function `canon lower` makes of a component function (definitions.py's canon_lower): a host
+/// function of the core store. A Concurrent one follows definitions.py's canon_lower (2149-2214): with sync
+/// options its stack Subtask is the callee's caller, and it waits for it on its thread, BlockSync off one
+/// (D10); with `async` its Subtask comes from the store's WaitableStore and, unresolved, is added to the
+/// caller's table, the lower returning `state | index << 4`, else Returned. The rest of this describes the
+/// synchronous call. It traps CannotEnter in a locked-down store and
 /// CannotLeave while its caller's `may_leave` is cleared; it starts a Subtask, lifts its arguments from
 /// the caller, calls the callee (canonLift(), or the host's IHostCallee), lowers the results into the
 /// caller, and ends the subtask's lends. A trap crosses the core frames as canonical::carrierTrap(),
@@ -541,6 +611,7 @@ class LoweredFunction final: public isoline::api::IHostFunction
         _options { std::move(options) },
         _callee { std::move(callee) },
         _direct { directOf(caller, type, _options, _callee) },
+        _mode { modeOf(store, caller, type, _options, _callee, _direct) },
         _directCap { _direct == nullptr
                          ? std::nullopt
                          : std::get<std::shared_ptr<IHostCallee>>(_callee)->maxArgumentBytes() },
@@ -555,6 +626,8 @@ class LoweredFunction final: public isoline::api::IHostFunction
         std::span<isoline::api::Value> results) noexcept override;
 
   private:
+    friend class AsyncLowerSubtask;
+
     [[nodiscard]] std::expected<void, CallError> run(std::span<isoline::api::Value const> args,
                                                      std::span<isoline::api::Value> results);
     /// run() for a host callee's direct route, given the state of @p caller, the calling instance, which
@@ -562,6 +635,27 @@ class LoweredFunction final: public isoline::api::IHostFunction
     [[nodiscard]] std::expected<void, CallError> runDirect(std::span<isoline::api::Value const> args,
                                                            std::span<isoline::api::Value> results,
                                                            ComponentInstanceState& caller);
+    /// The Values route's lift of the arguments and lowering of the results, around @p call, which calls the
+    /// callee with them as on_start and on_resolve: the Inline and the synchronous Concurrent modes'.
+    template <typename Call>
+    [[nodiscard]] std::expected<void, CallError> runValues(std::span<isoline::api::Value const> args,
+                                                           std::span<isoline::api::Value> results,
+                                                           Call&& call);
+    /// The Concurrent mode's call with synchronous options.
+    [[nodiscard]] std::expected<void, CallError> runConcurrentSync(std::span<isoline::api::Value const> args,
+                                                                   std::span<isoline::api::Value> results);
+    /// The Concurrent mode's call with `async`.
+    [[nodiscard]] std::expected<void, CallError> runConcurrentAsync(std::span<isoline::api::Value const> args,
+                                                                    std::span<isoline::api::Value> results);
+
+    /// How a lowering calls @p callee, decided once: Concurrent for an async type or `async`, or a lifted
+    /// callee whose instance may block; else Direct when @p direct is a typed route, else Inline.
+    [[nodiscard]] static LoweringMode modeOf(ComponentStore& store,
+                                             InstanceSide const& caller,
+                                             types::FunctionTypeId type,
+                                             ResolvedOptions const& options,
+                                             ComponentFunction const& callee,
+                                             IDirectHostCallee const* direct) noexcept;
     /// The direct route of @p callee for a caller of @p type on @p caller: a host callee's, or null. A call
     /// that keeps a Task (needsTaskOf()) takes the Values route, which pushes one: the direct route pushes
     /// none, so a type P12 makes need one leaves it here alone. A caller with a 64-bit memory takes the
@@ -574,7 +668,7 @@ class LoweredFunction final: public isoline::api::IHostFunction
         auto const* const host = std::get_if<std::shared_ptr<IHostCallee>>(&callee);
         auto const& info = (*caller.arena)[type];
         if (host == nullptr || needsTaskOf(info) == NeedsTask::Yes
-            || options.pointer != canonical::PointerType::I32)
+            || options.pointer != canonical::PointerType::I32 || options.abi != canonical::AsyncOption::Sync)
             return nullptr;
         return (*host)->directFor(*caller.arena, info);
     }
@@ -596,6 +690,7 @@ class LoweredFunction final: public isoline::api::IHostFunction
     /// The host callee's direct route for this caller (IHostCallee::directFor()), decided once; null for a
     /// lifted callee, or one the Values route reaches.
     IDirectHostCallee* _direct;
+    LoweringMode _mode;                 ///< How it calls its callee, decided once (modeOf()).
     std::optional<uint64_t> _directCap; ///< The direct route's IHostCallee::maxArgumentBytes(), asked once.
     /// Where the direct route renews its view of the caller's memory from, looked up once: none for no
     /// memory, or off the direct route.
@@ -626,6 +721,12 @@ class LoweredFunction final: public isoline::api::IHostFunction
 [[nodiscard]] isoline::api::FuncType loweredCoreType(InstanceSide const& side,
                                                      types::FunctionTypeId type,
                                                      canonical::AbiOptions const& options);
+
+/// The core function type of @p signature.
+/// @param signature A core signature.
+/// @return Its function type.
+/// @throws std::bad_alloc When it cannot be stored.
+[[nodiscard]] isoline::api::FuncType coreFunctionType(canonical::CoreSignature const& signature);
 
 /// The component trap a failed core call is (canon lift's step 4): a carrier HostTrap is the trap waiting
 /// in @p pending; an uncaught exception is UncaughtException; any other trap fromCore(); a host failure
@@ -666,6 +767,8 @@ inline DirectCall::DirectCall(ComponentStore& store, DirectPlan const& plan):
                .handles = _handles,
                .scratch = store.scratch() }
 {
+    if (store.currentThread() != nullptr) [[unlikely]]
+        _innermost.emplace(store.resources().tasks(), store.scheduler(), plan.function()->side.instance);
     store.enterCall();
 }
 

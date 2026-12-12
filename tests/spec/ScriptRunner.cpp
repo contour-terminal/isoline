@@ -57,6 +57,7 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/testing/Concurrency.hpp>
 #include <isoline/component/text/Forms.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/Names.hpp>
@@ -585,7 +586,10 @@ namespace
             _engine { componentEngineConfig(_config) },
             _loader { _engine },
             _validator { _engine },
-            _componentConfig { .features = context.options.componentFeatures, .limits = {} },
+            _componentConfig { .features = context.options.componentFeatures,
+                               .limits = {},
+                               .concurrency =
+                                   component::runtime::testing::concurrencyOf(context.options.fiberPolicy) },
             _linker { linkSpectest(_engine, _componentConfig) }
         {
             _registered.emplace("spectest", _store.addModuleInstance(makeSpectest(_store)));

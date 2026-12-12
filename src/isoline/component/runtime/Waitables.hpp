@@ -260,22 +260,10 @@ class WaitableSet
     /// @throws std::bad_alloc When a trap's message cannot be stored.
     [[nodiscard]] std::expected<Event, Trap> wait(Thread& current);
 
-    /// definitions.py's wait_from_callback: a callback's WAIT. @p current waits, counted as a waiter, until
-    /// @p instance's exclusive lock is free and a member has an event pending or its task a cancellation; a
-    /// pending cancellation is delivered first. It blocks cancellable (definitions.py's callback loop sets
-    /// `thread.cancellable` around its WAIT), so a cancellation may wake it. It always suspends (D9), unless
-    /// a cancellation is pending already, which it delivers at once (the callback loop delivers one before it
-    /// waits, so its WAIT never finds one).
-    /// @param current The thread that runs now (checked), its task's implicit thread.
-    /// @param instance The state of its task's instance, whose exclusive lock it waits for.
-    /// @return TASK_CANCELLED (0, 0) when it delivered its task's cancellation, else the first pending event
-    ///         in join order; or Unwound when its store unwinds the thread, no longer counted.
-    /// @throws std::bad_alloc When a trap's message cannot be stored.
-    [[nodiscard]] std::expected<Event, Trap> waitFromCallback(Thread& current,
-                                                              ComponentInstanceState const& instance);
-
-    /// waitable-set.drop's check: a set with waiters is not dropped.
-    /// @return Nothing; or DropSetWithWaiters while a thread waits on it.
+    /// waitable-set.drop's checks (definitions.py's WaitableSet.drop): a set with members or waiters is not
+    /// dropped. Wasmtime 51 checks only the waiters (docs/conformance.md).
+    /// @return Nothing; or DropSetWithMembers while a waitable is in it, else DropSetWithWaiters while a
+    ///         thread waits on it.
     /// @throws std::bad_alloc When the trap's message cannot be stored.
     [[nodiscard]] std::expected<void, Trap> drop() const;
 
@@ -311,7 +299,7 @@ class WaitableSet
 /// caller's handles until its resolution is delivered. A synchronous call's lives on the caller's stack and
 /// allocates nothing unless it lends; an asynchronous call's is a WaitableStore's, and its handle the
 /// caller's.
-class Subtask final: public Waitable
+class Subtask: public Waitable
 {
   public:
     /// Where the call is, as `subtask` events report it (the values are the ABI's).

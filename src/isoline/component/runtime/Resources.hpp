@@ -22,6 +22,7 @@
 #include <isoline/component/canonical/LiftLower.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/ComponentPlan.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
 #include <isoline/component/runtime/Threads.hpp>
 #include <isoline/component/types/TypeArena.hpp>
@@ -150,13 +151,20 @@ struct ComponentInstanceState
     /// @param budget The store's handle budget.
     /// @param maxIndex The greatest handle index its table hands out.
     /// @param maxThreads The most threads its thread table holds.
-    ComponentInstanceState(HandleBudget& budget, uint32_t maxIndex, uint32_t maxThreads) noexcept:
-        handles { budget, maxIndex }, threads { maxThreads }
+    /// @param canBlock Whether it may block.
+    ComponentInstanceState(HandleBudget& budget,
+                           uint32_t maxIndex,
+                           uint32_t maxThreads,
+                           CanBlock canBlock) noexcept:
+        handles { budget, maxIndex }, canBlock { canBlock }, threads { maxThreads }
     {
     }
 
     HandleTable handles;               ///< Its handle table.
     MayLeave mayLeave = MayLeave::Yes; ///< Whether it may leave.
+    /// Whether it may block (its plan's canBlockOf(), or Yes when the store forces fibers): where its calls
+    /// run, fixed when its plan runs.
+    CanBlock canBlock = CanBlock::No;
     uint32_t backpressure =
         0; ///< Its backpressure counter (`backpressure.inc`/`.dec`), below MaxBackpressure.
     uint32_t waitingToEnter = 0;       ///< The tasks waiting for its backpressure to clear.
@@ -180,10 +188,17 @@ class InstanceTables
     {
     }
 
-    /// Adds an instance with an empty table. The caller counts instances (maxComponentInstances).
+    /// Adds an instance with an empty table, which cannot block. The caller counts instances
+    /// (maxComponentInstances).
     /// @return Its number.
     /// @throws std::bad_alloc When it cannot be stored.
     [[nodiscard]] uint32_t add();
+
+    /// Adds an instance with an empty table.
+    /// @param canBlock Whether it may block (P12 D2).
+    /// @return Its number.
+    /// @throws std::bad_alloc When it cannot be stored.
+    [[nodiscard]] uint32_t add(CanBlock canBlock);
 
     /// The instance @p instance.
     /// @param instance A number add() returned (checked).
