@@ -2,6 +2,7 @@
 #include <core/Assert.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <cstdint>
 #include <cstdio>
@@ -2524,6 +2525,201 @@ TEST_CASE("ComponentStore.returnedOwnsPastTheCapLockDown")
     CHECK(std::ranges::is_permutation(rig.destructor->destroyed, std::vector<uint32_t> { 1, 2, 3 }));
     rig.store.reset();
     CHECK(rig.destructor->destroyed.size() == 3);
+}
+
+namespace
+{
+
+/// A store of a component whose calls fail once owns of the host resource `r` left one side and before the
+/// other took them (issue #293): an own argument of an async export that cannot start, and an own result of a
+/// call that fails after it returned it. `make` makes the host resources 1, 2, ....
+struct FailingOwnsRig
+{
+    explicit FailingOwnsRig(isoline::component::ComponentLimits const& limits = {})
+    {
+        require(linker.defineResource("r", type));
+        auto const own = linker.ownType(type);
+        REQUIRE(own.has_value());
+        require(linker.defineFunction(
+            "make",
+            functionSpec({}, *own),
+            hostFunction(
+                [this](HostComponentContext& context, Values const&, ValueBuilder& results) -> HostResult {
+                    auto fresh = context.newOwn(type, ++made);
+                    if (!fresh)
+                        return std::unexpected { embedderFailure() };
+                    results.resource(*fresh);
+                    return {};
+                })));
+        store.emplace(harness.store(limits));
+        instance.emplace(instanceOf(store->instantiate(component, linker)));
+    }
+
+    /// The host resources destroyed so far, in representation order.
+    [[nodiscard]] std::vector<uint32_t> destroyed() const
+    {
+        auto sorted = destructor->destroyed;
+        std::ranges::sort(sorted);
+        return sorted;
+    }
+
+    ApiHarness harness {};
+    Component component = harness.load(
+        componentText(R"((component
+      (import "r" (type $r (sub resource)))
+      (import "make" (func $make (result (own $r))))
+      (component $Waiter
+        (core module $libc (memory (export "mem") 1))
+        (core instance $libc (instantiate $libc))
+        (alias core export $libc "mem" (core memory $mem))
+        (core func $set-new (canon waitable-set.new))
+        (core func $wait (canon waitable-set.wait (memory $mem)))
+        (core module $m
+          (import "" "set-new" (func $set-new (result i32)))
+          (import "" "wait" (func $wait (param i32 i32) (result i32)))
+          (func (export "never") (drop (call $wait (call $set-new) (i32.const 0)))))
+        (core instance $i (instantiate $m (with "" (instance
+          (export "set-new" (func $set-new))
+          (export "wait" (func $wait))))))
+        (func (export "never") async (canon lift (core func $i "never") async)))
+      (instance $waiter (instantiate $Waiter))
+      (component $Callee
+        (import "r" (type $r (sub resource)))
+        (import "make" (func $make (result (own $r))))
+        (core func $make (canon lower (func $make)))
+        (core func $return (canon task.return (result (own $r))))
+        (core func $inc (canon backpressure.inc))
+        (core module $m
+          (import "" "make" (func $make (result i32)))
+          (import "" "return" (func $return (param i32)))
+          (import "" "inc" (func $inc))
+          (func (export "close") (call $inc))
+          (func (export "take") (param i32))
+          (func (export "return-then-trap") (call $return (call $make)) unreachable)
+          (func (export "make") (result i32) (call $make))
+          (func (export "trap") (param i32) unreachable))
+        (core instance $i (instantiate $m (with "" (instance
+          (export "make" (func $make))
+          (export "return" (func $return))
+          (export "inc" (func $inc))))))
+        (func (export "close") (canon lift (core func $i "close")))
+        (func (export "take") async (param "x" (own $r)) (canon lift (core func $i "take") async))
+        (func (export "return-then-trap") async (result (own $r))
+          (canon lift (core func $i "return-then-trap") async)))
+      (instance $callee (instantiate $Callee (with "r" (type $r)) (with "make" (func $make))))
+      (component $Inline
+        (import "r" (type $r (sub resource)))
+        (import "make" (func $make (result (own $r))))
+        (core func $make (canon lower (func $make)))
+        (core module $m
+          (import "" "make" (func $make (result i32)))
+          (func (export "post-trap") (result i32) (call $make))
+          (func (export "keep") (param i32 i32) (result i32) (local.get 1))
+          (func (export "trap") (param i32) unreachable))
+        (core instance $i (instantiate $m (with "" (instance (export "make" (func $make))))))
+        (func (export "post-trap") (result (own $r))
+          (canon lift (core func $i "post-trap") (post-return (core func $i "trap"))))
+        (func (export "keep") (param "lent" (borrow $r)) (param "back" (own $r)) (result (own $r))
+          (canon lift (core func $i "keep"))))
+      (instance $inline (instantiate $Inline (with "r" (type $r)) (with "make" (func $make))))
+      (core func $make (canon lower (func $make)))
+      (core func $never (canon lower (func $waiter "never") async))
+      (core func $keep (canon lower (func $inline "keep")))
+      (core module $m
+        (import "" "make" (func $make (result i32)))
+        (import "" "never" (func $never (result i32)))
+        (import "" "keep" (func $keep (param i32 i32) (result i32)))
+        (func (export "leave") (drop (call $never)))
+        (func (export "lend") (drop (call $keep (call $make) (call $make)))))
+      (core instance $i (instantiate $m (with "" (instance
+        (export "make" (func $make))
+        (export "never" (func $never))
+        (export "keep" (func $keep))))))
+      (func (export "leave") (canon lift (core func $i "leave")))
+      (func (export "lend") (canon lift (core func $i "lend")))
+      (export "close" (func $callee "close"))
+      (export "take" (func $callee "take"))
+      (export "return-then-trap" (func $callee "return-then-trap"))
+      (export "post-trap" (func $inline "post-trap"))))"),
+        ComponentConfig { .features = stagedOptions(isoline::api::ExecutionEngine::Reference).features });
+    std::shared_ptr<RecordingDestructor> destructor = std::make_shared<RecordingDestructor>();
+    HostResourceType type { "r", destructor };
+    Linker linker { ComponentConfig {} };
+    uint32_t made = 0; ///< The representation made last.
+    std::optional<ComponentStore> store {};
+    std::optional<ComponentInstance> instance {};
+};
+
+} // namespace
+
+TEST_CASE("HostResources.ownArgumentOfACallNotStartedIsTheHostsAgain")
+{
+    // Issue #293: the callee never took the own, so the host holds it again, as after a lowering that fails:
+    // its drop destroys it once, or else the store's end does.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const dropped = GENERATE(false, true);
+    auto const representation = uint32_t { 5 };
+    auto const giveBack = [&](FailingOwnsRig& rig, ResourceValue const& own) {
+        CHECK(rig.store->isLockedDown());
+        CHECK(rig.destroyed().empty());
+        CHECK(rig.store->hostHolds(own) == 1);
+        if (dropped)
+        {
+            CHECK(rig.store->drop(own).has_value());
+            CHECK(rig.destroyed() == std::vector { representation });
+        }
+        rig.store.reset();
+        CHECK(rig.destroyed() == std::vector { representation });
+    };
+    SECTION("it waits for the callee's backpressure, which never clears")
+    {
+        auto rig = FailingOwnsRig {};
+        REQUIRE(callWith(*rig.instance, "close").has_value());
+        auto const own = rig.store->hostResource(rig.type, representation, Ownership::Own);
+        REQUIRE(own.has_value());
+        CHECK(trapOf(callWithHandle(*rig.instance, "take", *own)) == TrapCode::Deadlock);
+        giveBack(rig, *own);
+    }
+    SECTION("the thread table is full")
+    {
+        auto limits = isoline::component::ComponentLimits {};
+        limits.maxThreads = 1;
+        auto rig = FailingOwnsRig { limits };
+        REQUIRE(callWith(*rig.instance, "leave").has_value());
+        REQUIRE(rig.store->runtime().scheduler().liveThreads() == 1);
+        auto const own = rig.store->hostResource(rig.type, representation, Ownership::Own);
+        REQUIRE(own.has_value());
+        CHECK(trapOf(callWithHandle(*rig.instance, "take", *own)) == TrapCode::Threads);
+        giveBack(rig, *own);
+    }
+}
+
+TEST_CASE("HostResources.ownResultOfACallThatFailsLaterIsDestroyedOnce")
+{
+    // Issue #293: the own left the callee's table and its call failed before anyone took it. The lockdown
+    // destroys it, with what the tables hold, and the store's end nothing more.
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = FailingOwnsRig {};
+    auto expected = std::vector<uint32_t> { 1 };
+    SECTION("its post-return traps")
+    {
+        CHECK(trapOf(callWith(*rig.instance, "post-trap")) == TrapCode::Core);
+    }
+    SECTION("it traps after task.return")
+    {
+        CHECK(trapOf(callWith(*rig.instance, "return-then-trap")) == TrapCode::Core);
+    }
+    SECTION("it keeps a borrow, called inline by another component")
+    {
+        // The other component keeps the lent own, the second to be destroyed.
+        expected.push_back(2);
+        CHECK(trapOf(callWith(*rig.instance, "lend")) == TrapCode::BorrowOutstanding);
+    }
+    CHECK(rig.store->isLockedDown());
+    CHECK(rig.destroyed() == expected);
+    CHECK(rig.store->runtime().resources().budget().used() == 0);
+    rig.store.reset();
+    CHECK(rig.destroyed() == expected);
 }
 
 TEST_CASE("ComponentStore.releaseKeepsTheFailuresReason")

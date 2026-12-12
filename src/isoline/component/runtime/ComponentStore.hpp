@@ -34,6 +34,7 @@
 #include <isoline/component/runtime/Completions.hpp>
 #include <isoline/component/runtime/ComponentPlan.hpp>
 #include <isoline/component/runtime/Forwarding.hpp>
+#include <isoline/component/runtime/PassedValues.hpp>
 #include <isoline/component/runtime/Resources.hpp>
 #include <isoline/component/runtime/Scheduler.hpp>
 #include <isoline/component/runtime/Waitables.hpp>
@@ -105,7 +106,8 @@ class IHostCallee
     /// (a mismatch is HostFailure{ResultMismatch}). The host may call back into the store (canonLift()):
     /// synchronous re-entrance is allowed.
     /// @param store The store the call runs in.
-    /// @param args The arguments, one root per parameter.
+    /// @param args The arguments, one root per parameter. The owns among them are the callee's, however the
+    ///        call ends.
     /// @param results Receives the results, one root per result.
     /// @return Nothing, or the host's failure, which ends the call and locks the store down.
     [[nodiscard]] virtual std::expected<void, isoline::api::HostFailure> call(
@@ -153,16 +155,9 @@ class IHostCallee
     IHostCallee& operator=(IHostCallee&&) = default;
 };
 
-/// Who passed the owns a lowering failed to deliver: the host (the embedder's arguments, a host function's
-/// results), or a guest whose table they were lifted from.
-enum class OwnHolder : uint8_t
-{
-    Host,  ///< The embedder or a host function.
-    Guest, ///< A guest's table.
-};
-
-/// Where the owns a lowering failed to deliver to a guest go back when the host passed them: the api
-/// layer's table of the owns the host holds.
+/// Where the owns the host passed go back when nobody took them (PassedValues), because their lowering
+/// failed, their callee never started or their caller was gone: the api layer's table of the owns the host
+/// holds.
 class IHostOwnSink
 {
   public:
@@ -562,11 +557,11 @@ class ComponentStore final: public IBuiltinHost
         return _resources.instances()[instance];
     }
 
-    /// The one undo of every lowering that failed (canon lift's arguments, canon lower's results): the
-    /// owns among the values it could not deliver were lifted out of their holder's table, and the failed
-    /// lowering added none to the receiver's (ResourceOperations::rollBackLoweredOwns()). They go back to
-    /// their holder: the host's to the sink, if any; a guest's, whose trap locks the store down, to the
-    /// store's end or lockdown, which destroys each host resource among them once.
+    /// Where the owns of values that were never delivered go (PassedValues gives them back): they left their
+    /// holder's table, and no receiver has them (a failed lowering takes back those it added,
+    /// ResourceOperations::rollBackLoweredOwns()). The host's go to the sink, if any; a guest's, whose trap
+    /// locks the store down, to the store's end or lockdown, which destroys each host resource among them
+    /// once.
     /// @param owns The owns.
     /// @param holder Who passed them.
     void undeliver(std::span<canonical::ResourceValue const> owns, OwnHolder holder) noexcept;

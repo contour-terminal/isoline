@@ -109,7 +109,7 @@ std::expected<void, Trap> Task::resolve()
     return {};
 }
 
-std::expected<CallArguments, CallError> Task::start()
+std::expected<PassedValues, CallError> Task::start()
 {
     Require(_state == State::Initial);
     if (_caller == nullptr)
@@ -118,7 +118,7 @@ std::expected<CallArguments, CallError> Task::start()
     return _caller->start();
 }
 
-std::expected<void, CallError> Task::returnResult(canonical::Values result)
+std::expected<void, CallError> Task::returnResult(PassedValues result)
 {
     // A resolved task's caller may have gone since (D15): it traps TaskResolved, whatever became of it.
     if (auto resolvable = checkResolvable(); !resolvable)

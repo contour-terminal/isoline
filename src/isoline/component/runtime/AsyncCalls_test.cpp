@@ -991,7 +991,7 @@ class RecordingCaller final: public isoline::component::runtime::ITaskCaller
 
     void taskBegun(isoline::component::runtime::CancelHandle /*handle*/) noexcept override {}
 
-    [[nodiscard]] std::expected<isoline::component::runtime::CallArguments, CallError> start() override
+    [[nodiscard]] std::expected<isoline::component::runtime::PassedValues, CallError> start() override
     {
         auto builder = ValueBuilder { *_function->side.arena,
                                       std::span<isoline::component::types::TypeId const> {},
@@ -999,10 +999,11 @@ class RecordingCaller final: public isoline::component::runtime::ITaskCaller
         auto built = builder.finish();
         if (!built)
             return std::unexpected { CallError { embedderFailure() } };
-        return isoline::component::runtime::CallArguments { std::move(*built) };
+        return isoline::component::runtime::PassedValues::withoutOwns(std::move(*built));
     }
 
-    [[nodiscard]] std::expected<void, CallError> resolve(std::optional<Values> results) override
+    [[nodiscard]] std::expected<void, CallError> resolve(
+        std::optional<isoline::component::runtime::PassedValues> results) override
     {
         if (!results)
         {
@@ -1010,7 +1011,7 @@ class RecordingCaller final: public isoline::component::runtime::ITaskCaller
             return {};
         }
         resolution = Resolution::Returned;
-        value = results->root(0).scalar<uint32_t>();
+        value = results->values().root(0).scalar<uint32_t>();
         return {};
     }
 

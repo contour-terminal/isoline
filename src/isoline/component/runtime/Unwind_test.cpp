@@ -33,7 +33,6 @@ using isoline::component::canonical::ResourceValue;
 using isoline::component::canonical::TrapCode;
 using isoline::component::canonical::ValueBuilder;
 using isoline::component::canonical::Values;
-using isoline::component::runtime::CallArguments;
 using isoline::component::runtime::CallError;
 using isoline::component::runtime::ComponentStore;
 using isoline::component::runtime::FiberPolicy;
@@ -43,6 +42,7 @@ using isoline::component::runtime::HostResourceImport;
 using isoline::component::runtime::IHostCallee;
 using isoline::component::runtime::IHostResourceDestructor;
 using isoline::component::runtime::InstantiationFailureKind;
+using isoline::component::runtime::PassedValues;
 using isoline::component::runtime::ResolvedImports;
 using isoline::component::runtime::StoreState;
 using isoline::component::runtime::TaskExclusivity;
@@ -761,10 +761,11 @@ TEST_CASE("Unwind.hostCalleeCalledByTheHost")
     auto const function = store.function(instance, "host");
     REQUIRE(function.has_value());
     auto const& lifted = liftedExport(store, instance, "f"); // the same type, `func()`
-    auto start = [&]() -> std::expected<CallArguments, CallError> {
-        return CallArguments { ValueBuilder { *lifted.side.arena, {}, store.liveBytes() }.finish().value() };
+    auto start = [&]() -> std::expected<PassedValues, CallError> {
+        return PassedValues::withoutOwns(
+            ValueBuilder { *lifted.side.arena, {}, store.liveBytes() }.finish().value());
     };
-    auto resolve = [](Values const&) -> std::expected<void, CallError> {
+    auto resolve = [](PassedValues const&) -> std::expected<void, CallError> {
         return {};
     };
     auto const called = isoline::component::runtime::callComponentFunction(

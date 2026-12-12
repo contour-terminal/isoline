@@ -88,14 +88,6 @@ namespace
         return views;
     }
 
-    /// The values the arguments hold, owned or lent.
-    [[nodiscard]] canonical::Values const& valuesOf(CallArguments const& arguments) noexcept
-    {
-        if (auto const* owned = std::get_if<canonical::Values>(&arguments))
-            return *owned;
-        return std::get<std::reference_wrapper<canonical::Values const>>(arguments).get();
-    }
-
     /// The guest memory of a canonical side, if its options give one.
     [[nodiscard]] std::optional<GuestMemory> memoryOf(ComponentStore& store,
                                                       ResolvedOptions const& options,
@@ -109,63 +101,28 @@ namespace
             store, *options.memory, options.realloc, options.pointer, instance, viewing, bytes);
     }
 
-    /// Hands @p values to @p consumer, which lowers them: the one undo every lowering path shares. When
-    /// the consumer fails, the owns among the values are in no table (a lowering that fails rolls back
-    /// what it added), so they go back to their holder (ComponentStore::undeliver()). Only values whose
-    /// type may hold an own are walked for them.
-    [[nodiscard]] std::expected<void, CallError> deliver(ComponentStore& store,
-                                                         canonical::Values values,
-                                                         types::HandleContent handles,
-                                                         OwnHolder holder,
-                                                         OnResolve consumer)
-    {
-        auto const owns = types::holds(handles, types::HandleContent::Own)
-                              ? ownsOf(values)
-                              : std::vector<canonical::ResourceValue> {};
-        auto delivered = consumer(std::move(values));
-        if (!delivered)
-            store.undeliver(owns, holder);
-        return delivered;
-    }
-
-    /// Lifts values out of a guest with @p lift: the lift-side twin of deliver(). liftOwn() takes each own
-    /// out of the guest's table as it goes, so when a later value fails the owns lifted before it are in
-    /// no table: they go back to the guest (ComponentStore::undeliver()), whose trap locks the store down.
-    template <typename Lift>
-    [[nodiscard]] auto liftFrom(ComponentStore& store, ResourceOperations& handles, Lift lift)
-    {
-        auto lifted = lift();
-        if (!lifted)
-            store.undeliver(handles.takeLiftedOwns(), OwnHolder::Guest);
-        return lifted;
-    }
-
     /// lower_flat_values of a callee's @p arguments (MaxFlatParams), then the owned ones end. Each realloc
     /// re-checks the store itself (GuestMemory::reallocate()). A failed lowering passed no own: those it
-    /// added leave the callee's table, and the arguments' go back to their holder, the guest that lifted
-    /// them or the host that lent them.
+    /// added leave the callee's table, and the arguments', never delivered, go back to their holder
+    /// (PassedValues).
     [[nodiscard]] std::expected<std::vector<isoline::api::Value>, CallError> lowerArguments(
-        ComponentStore& store,
         canonical::LiftContext& context,
         ResourceOperations& handles,
         types::FunctionTypeInfo const& type,
-        CallArguments arguments)
+        PassedValues arguments)
     {
         auto const params = parameterTypes(type);
         auto flatArgs = [&] {
-            auto const views = rootsOf(valuesOf(arguments));
+            auto const views = rootsOf(arguments.values());
             Require(views.size() == params.size());
             return canonical::lowerFlat(context, params, views, canonical::MaxFlatParams, std::nullopt);
         }();
         if (!flatArgs)
         {
             handles.rollBackLoweredOwns();
-            if (types::holds(type.handles, types::HandleContent::Own))
-                store.undeliver(ownsOf(valuesOf(arguments)),
-                                std::holds_alternative<canonical::Values>(arguments) ? OwnHolder::Guest
-                                                                                     : OwnHolder::Host);
             return std::unexpected { CallError { std::move(flatArgs.error()) } };
         }
+        arguments.delivered();
         return std::move(*flatArgs);
     }
 
@@ -201,7 +158,7 @@ namespace
         // on_start is the caller's code: an embedder's may have called into the store and swallowed a trap.
         if (auto checked = recheckStore(store); !checked)
             return checked;
-        auto flatArgs = lowerArguments(store, context, handles, type, std::move(*started));
+        auto flatArgs = lowerArguments(context, handles, type, std::move(*started));
         if (!flatArgs)
             return std::unexpected { std::move(flatArgs.error()) };
 
@@ -216,16 +173,13 @@ namespace
             return checked; // uncovered(defence)
 
         // lift_flat_values, then task.return_: on_resolve sees the results before post-return runs.
-        auto results = liftFrom(store, handles, [&] {
-            return canonical::liftFlat(context, resultTypes(type), flatResults, canonical::MaxFlatResults);
-        });
+        auto results = liftFromGuest(
+            store, context, handles, resultTypes(type), flatResults, canonical::MaxFlatResults, type.handles);
         if (!results)
-            return std::unexpected { CallError { std::move(results.error()) } };
+            return std::unexpected { std::move(results.error()) };
         if (auto resolved = resources.tasks().resolve(task->id()); !resolved)
             return std::unexpected { CallError { std::move(resolved.error()) } };
-        // The results were lifted out of the callee's table: a caller that cannot take them hands them back.
-        if (auto delivered = deliver(store, std::move(*results), type.handles, OwnHolder::Guest, onResolve);
-            !delivered)
+        if (auto delivered = onResolve(std::move(*results)); !delivered)
             return delivered;
         // on_resolve, like on_start, may have re-entered the store and swallowed a trap: no post-return then.
         if (auto checked = recheckStore(store); !checked)
@@ -251,9 +205,11 @@ namespace
         auto started = onStart();
         if (!started)
             return std::unexpected { std::move(started.error()) };
-        auto const results = resultTypes((*resultSide.arena)[resultType]);
-        auto builder = canonical::ValueBuilder { *resultSide.arena, results, store.liveBytes() };
-        if (auto called = callee.call(store, valuesOf(*started), builder); !called)
+        auto const& type = (*resultSide.arena)[resultType];
+        auto builder = canonical::ValueBuilder { *resultSide.arena, resultTypes(type), store.liveBytes() };
+        // The owns among the arguments are the callee's from here on, however its call ends.
+        started->delivered();
+        if (auto called = callee.call(store, started->values(), builder); !called)
             return std::unexpected { CallError { called.error() } };
         if (auto checked = recheckStore(store); !checked)
             return checked;
@@ -270,9 +226,8 @@ namespace
         }
         if (auto checked = callee.checkResults(store, *built); !checked)
             return std::unexpected { CallError { checked.error() } };
-        // A lowering of the results that fails passes none of their owns: the host holds them again.
-        return deliver(
-            store, std::move(*built), (*resultSide.arena)[resultType].handles, OwnHolder::Host, onResolve);
+        // checkResults() took their owns from the host: a lowering that fails gives them back.
+        return onResolve(PassedValues { store, std::move(*built), type.handles, OwnHolder::Host });
     }
 
     /// The codes a callback-lifted core function and its callback return, in the low four bits
@@ -317,10 +272,9 @@ namespace
 
         void taskBegun(CancelHandle handle) noexcept override { _task = handle.task; }
 
-        [[nodiscard]] std::expected<CallArguments, CallError> start() override { return _onStart(); }
+        [[nodiscard]] std::expected<PassedValues, CallError> start() override { return _onStart(); }
 
-        [[nodiscard]] std::expected<void, CallError> resolve(
-            std::optional<canonical::Values> results) override
+        [[nodiscard]] std::expected<void, CallError> resolve(std::optional<PassedValues> results) override
         {
             // Only `subtask.cancel` resolves a call without results, and a waited-for call has no subtask
             // handle to cancel it through.
@@ -472,7 +426,7 @@ namespace
             return std::unexpected { std::move(started.error()) };
         if (auto checked = recheckStore(store); !checked)
             return std::unexpected { std::move(checked.error()) };
-        return lowerArguments(store, callee.context, callee.handles, type, std::move(*started));
+        return lowerArguments(callee.context, callee.handles, type, std::move(*started));
     }
 
     /// definitions.py's exit_implicit_thread: its task's last thread may not leave it unresolved.
@@ -516,13 +470,16 @@ namespace
                 return std::unexpected { fromCallError(called.error(), store.pendingTrap()) };
             if (auto checked = recheckStore(store); !checked)
                 return checked; // uncovered(defence)
-            auto results = liftFrom(store, callee.handles, [&] {
-                return canonical::liftFlat(
-                    callee.context, resultTypes(type), flatResults, canonical::MaxFlatResults);
-            });
+            auto results = liftFromGuest(store,
+                                         callee.context,
+                                         callee.handles,
+                                         resultTypes(type),
+                                         flatResults,
+                                         canonical::MaxFlatResults,
+                                         type.handles);
             if (!results)
-                return std::unexpected { CallError { std::move(results.error()) } };
-            if (auto returned = returnToCaller(store, task, std::move(*results), type.handles); !returned)
+                return std::unexpected { std::move(results.error()) };
+            if (auto returned = task.returnResult(std::move(*results)); !returned)
                 return returned;
             if (auto checked = recheckStore(store); !checked)
                 return checked;
@@ -717,26 +674,6 @@ namespace
     };
 } // namespace
 
-std::vector<canonical::ResourceValue> ownsOf(canonical::Values const& values)
-{
-    auto owns = std::vector<canonical::ResourceValue> {};
-    auto pending = std::vector<canonical::ValueView> {};
-    for (auto const root: std::views::iota(std::size_t { 0 }, values.rootCount()))
-        pending.push_back(values.root(root));
-    while (!pending.empty())
-    {
-        auto const view = pending.back();
-        pending.pop_back();
-        if (view.kind() == types::ValueKind::Own)
-            owns.push_back(view.resource());
-        else if (view.kind() != types::ValueKind::Borrow && view.childCount() != 0
-                 && view.packedElementBytes().empty())
-            for (auto const child: view.children())
-                pending.push_back(child);
-    }
-    return owns;
-}
-
 bool runsInline(ComponentStore& store, LiftedFunction const& function) noexcept
 {
     return store.instanceState(function.side.instance).canBlock == CanBlock::No
@@ -744,18 +681,23 @@ bool runsInline(ComponentStore& store, LiftedFunction const& function) noexcept
            && function.options.abi == canonical::AsyncOption::Sync;
 }
 
-std::expected<void, CallError> returnToCaller(ComponentStore& store,
-                                              Task& task,
-                                              canonical::Values results,
-                                              types::HandleContent handles)
+std::expected<PassedValues, CallError> liftFromGuest(ComponentStore& store,
+                                                     canonical::LiftContext& context,
+                                                     ResourceOperations& handles,
+                                                     std::span<types::TypeId const> types,
+                                                     std::span<isoline::api::Value const> flat,
+                                                     uint32_t maxFlat,
+                                                     types::HandleContent content)
 {
-    auto const owns = types::holds(handles, types::HandleContent::Own)
-                          ? ownsOf(results)
-                          : std::vector<canonical::ResourceValue> {};
-    auto returned = task.returnResult(std::move(results));
-    if (!returned)
-        store.undeliver(owns, OwnHolder::Guest);
-    return returned;
+    auto lifted = canonical::liftFlat(context, types, flat, maxFlat);
+    if (!lifted)
+    {
+        // liftOwn() takes each own out of the guest's table as it goes: those lifted before the failure are
+        // in no value, and go back to the guest, whose trap locks the store down.
+        store.undeliver(handles.takeLiftedOwns(), OwnHolder::Guest);
+        return std::unexpected { CallError { std::move(lifted.error()) } };
+    }
+    return PassedValues { store, std::move(*lifted), content, OwnHolder::Guest };
 }
 
 // A switch site (scripts/check-thread-local.py): it resumes the implicit thread it makes.
@@ -771,7 +713,7 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<CancelHandle, CallError> liftCall(Compon
         auto start = [&] {
             return caller.start();
         };
-        auto resolve = [&](canonical::Values values) {
+        auto resolve = [&](PassedValues values) {
             return caller.resolve(std::move(values));
         };
         auto const active = ActiveCall { store };
@@ -853,7 +795,7 @@ std::expected<void, CallError> canonLift(ComponentStore& store,
         if (runsInline(store, function))
             return liftedCall(store, function, onStart, onResolve);
         auto subtask = Subtask {};
-        auto resolve = [&](canonical::Values values) -> std::expected<void, CallError> {
+        auto resolve = [&](PassedValues values) -> std::expected<void, CallError> {
             if (auto resolved = onResolve(std::move(values)); !resolved)
                 return resolved;
             subtask.resolve(Subtask::State::Returned, {});
@@ -1244,25 +1186,22 @@ std::expected<void, CallError> LoweredFunction::runValues(std::span<isoline::api
         resultsSpill ? std::optional<uint64_t> { canonical::pointerBits(_options.pointer, args.back()) }
                      : std::nullopt;
 
-    auto start = [&]() -> std::expected<CallArguments, CallError> {
+    auto start = [&]() -> std::expected<PassedValues, CallError> {
         lends.subtask.markStarted();
-        auto lifted = liftFrom(*_store, handles, [&] {
-            return canonical::liftFlat(context, params, flatParams, canonical::MaxFlatParams);
-        });
-        if (!lifted)
-            return std::unexpected { CallError { std::move(lifted.error()) } };
-        return CallArguments { std::move(*lifted) };
+        return liftFromGuest(
+            *_store, context, handles, params, flatParams, canonical::MaxFlatParams, type.handles);
     };
-    auto resolve = [&](canonical::Values values) -> std::expected<void, CallError> {
-        auto const views = rootsOf(values);
+    auto resolve = [&](PassedValues values) -> std::expected<void, CallError> {
+        auto const views = rootsOf(values.values());
         auto lowered =
             canonical::lowerFlat(context, resultTypes(type), views, canonical::MaxFlatResults, resultPointer);
         if (!lowered)
         {
-            // The owns among the results stay the callee's (hostCall() hands them back to a host).
+            // The owns among the results stay the callee's: undelivered, they go back (PassedValues).
             handles.rollBackLoweredOwns();
             return std::unexpected { CallError { std::move(lowered.error()) } };
         }
+        values.delivered();
         Require(lowered->size() == results.size());
         std::ranges::copy(*lowered, results.begin());
         lends.subtask.resolve(Subtask::State::Returned, {});
@@ -1346,7 +1285,7 @@ class AsyncLowerSubtask final: public Subtask, public ITaskCaller
 
     void taskBegun(CancelHandle handle) noexcept override { bindCancel(handle); }
 
-    [[nodiscard]] std::expected<CallArguments, CallError> start() override
+    [[nodiscard]] std::expected<PassedValues, CallError> start() override
     {
         progress();
         markStarted();
@@ -1360,16 +1299,16 @@ class AsyncLowerSubtask final: public Subtask, public ITaskCaller
         auto context = contextOf(handles, memory, budget);
         // An out pointer follows the parameters when the function has a result.
         auto const flatParams = std::span { _args }.first(_argCount - (type.result ? 1 : 0));
-        auto lifted = liftFrom(store, handles, [&] {
-            return canonical::liftFlat(
-                context, parameterTypes(type), flatParams, canonical::MaxFlatAsyncParams);
-        });
-        if (!lifted)
-            return std::unexpected { CallError { std::move(lifted.error()) } };
-        return CallArguments { std::move(*lifted) };
+        return liftFromGuest(store,
+                             context,
+                             handles,
+                             parameterTypes(type),
+                             flatParams,
+                             canonical::MaxFlatAsyncParams,
+                             type.handles);
     }
 
-    [[nodiscard]] std::expected<void, CallError> resolve(std::optional<canonical::Values> results) override
+    [[nodiscard]] std::expected<void, CallError> resolve(std::optional<PassedValues> results) override
     {
         progress();
         if (!results)
@@ -1392,13 +1331,14 @@ class AsyncLowerSubtask final: public Subtask, public ITaskCaller
         auto const resultPointer = type.result ? std::optional<uint64_t> { canonical::pointerBits(
                                                      _lower->_options.pointer, _args[_argCount - 1]) }
                                                : std::nullopt;
-        auto const views = rootsOf(*results);
+        auto const views = rootsOf(results->values());
         auto lowered = canonical::lowerFlat(context, resultTypes(type), views, 0, resultPointer);
         if (!lowered)
         {
             handles.rollBackLoweredOwns();
             return std::unexpected { CallError { std::move(lowered.error()) } };
         }
+        results->delivered();
         Subtask::resolve(State::Returned, {});
         return {};
     }
@@ -1468,7 +1408,7 @@ std::expected<void, CallError> LoweredFunction::runConcurrentAsync(std::span<iso
         auto start = [&] {
             return subtask.start();
         };
-        auto resolve = [&](canonical::Values values) {
+        auto resolve = [&](PassedValues values) {
             return subtask.resolve(std::move(values));
         };
         called = callComponentFunction(*_store, _callee, _caller, _type, start, resolve);

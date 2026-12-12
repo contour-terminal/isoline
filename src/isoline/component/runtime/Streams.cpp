@@ -197,7 +197,7 @@ namespace
     }
 
     /// After a write of @p values failed: the owns the read lifted are in no table (a failed lowering rolls
-    /// back what it added), so they go back to their holder, as Calls.cpp's deliver() gives them back.
+    /// back what it added), so they go back to their holder, as PassedValues gives a call's back.
     /// @param guestFrom The writer's buffer, when it is a guest's.
     /// @param guestTo The reader's buffer, when it is a guest's.
     void undeliverUnwritten(GuestBuffer const* guestFrom,

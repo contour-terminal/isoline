@@ -52,7 +52,7 @@ class IBuiltinHost
     [[nodiscard]] virtual Task* currentTask() const noexcept = 0;
 
     /// `task.return`'s delivery, once taskReturn() checked it: lifts @p task's result from @p flatArgs with
-    /// @p binding's options and hands it to the task's caller (returnToCaller()).
+    /// @p binding's options and hands it to the task's caller (Task::returnResult()).
     /// @param task The current task, lifted with `async`, whose result type and options @p binding matches.
     /// @param binding The `task.return` built-in's binding.
     /// @param flatArgs The core arguments: the result's flattening.

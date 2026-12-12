@@ -351,14 +351,8 @@ std::expected<void, CallError> deliverTaskReturn(ComponentStore& store,
                                             .pointer = binding.options.pointer };
     auto const results =
         type.result ? std::vector<types::TypeId> { *type.result } : std::vector<types::TypeId> {};
-    auto lifted = canonical::liftFlat(context, results, flatArgs, canonical::MaxFlatParams);
-    if (!lifted)
-    {
-        // The owns lifted before the failure left the callee's table: they go back, as liftedCall()'s do.
-        store.undeliver(handles.takeLiftedOwns(), OwnHolder::Guest);
-        return std::unexpected { CallError { std::move(lifted.error()) } };
-    }
-    return returnToCaller(store, task, std::move(*lifted), type.handles);
+    return liftFromGuest(store, context, handles, results, flatArgs, canonical::MaxFlatParams, type.handles)
+        .and_then([&](PassedValues values) { return task.returnResult(std::move(values)); });
 }
 
 BuiltinFunction makeTaskReturn(BuiltinBinding const& binding)
