@@ -110,6 +110,7 @@ component/canonical/Values.cpp | ValueBuilder::slotFor | 1 | allocates (std::bad
 component/canonical/Values.cpp | toText | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/AsyncBuiltins.cpp | deliverTaskReturn | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Builtins.cpp | resourceDrop | 2 | a throwing interface
+component/runtime/Calls.cpp | enterAndLower | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Calls.cpp | lowerArguments | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Calls.cpp | directPlanOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Calls.cpp | GuestMemory::reallocate | 1 | a throwing interface
@@ -317,6 +318,7 @@ compiler/intermediate/Function.cpp | Builder::append | 1 | allocates (std::bad_a
 compiler/intermediate/Verifier.cpp | Verification::singleResultType | 1 | a throwing interface
 compiler/intermediate/Verifier.cpp | Verification::checkCountdown | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Verifier.cpp | Verification::baseMemoriesOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/CallingConvention.cpp | assignResults | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/CodeBuffer.cpp | CodeBuffer::recordFrame | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/CodeBuffer.cpp | CodeBuffer::recordUnwind | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/CodeBuffer.cpp | CodeBuffer::closeFrame | 2 | allocates (std::bad_alloc reaches the P17 boundary)

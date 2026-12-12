@@ -2257,8 +2257,8 @@ TEST_CASE("Differential.exceptionLimitAtTheSameThrow")
         CHECK(std::ranges::count(trips, std::string { "holdEvery1" }) == DifferentialRunner::CallRounds);
         CHECK(std::ranges::count(trips, std::string { "holdEvery7" }) == DifferentialRunner::CallRounds);
         CHECK(std::ranges::count(trips, std::string { "holdEvery20" }) == 0);
-        auto const first =
-            std::ranges::find(reference->observation->calls, "holdEvery1", &Observation::exportName);
+        auto const first = std::ranges::find(
+            reference->observation->calls, std::string { "holdEvery1" }, &Observation::exportName);
         REQUIRE(first != reference->observation->calls.end());
         REQUIRE(first->globals.size() == 1);
         CHECK(first->globals.front() == runtime::Value { runtime::I32 { 65 } });

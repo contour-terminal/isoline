@@ -164,7 +164,7 @@ Assignment assignResults(ConventionRow const& row,
         else
             assignment.locations.emplace_back(StackOffset { .bytes = area.take(type) });
     }
-    ISOLINE_INVARIANT(area.end() <= UINT32_MAX);
+    Require(area.end() <= UINT32_MAX);
     assignment.memoryBytes = static_cast<uint32_t>(area.end());
     if (inMemory)
         assignment.area = ResultArea::HiddenPointer;

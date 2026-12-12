@@ -541,7 +541,7 @@ TEST_CASE("Precompiled.crossInstanceRestoresContext")
         auto loaded = engine.loadPrecompiled(reverified(sealed), CallerModuleBytes {});
         if (!loaded)
             FAIL(isoline::api::describe(loaded.error()));
-        return std::move(*loaded);
+        return *loaded;
     };
     auto const theirsModule = fromArtifact(Theirs);
     auto const mineModule = fromArtifact(Mine);

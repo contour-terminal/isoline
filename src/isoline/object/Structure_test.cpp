@@ -1759,7 +1759,7 @@ TEST_CASE("Structure.tailCallFramesAreBounded")
         while (next() - own - 1 < Bound)
         {
             splitOwn();
-            CHECK(firstRefusingRule(code, *sample.module, target) == std::string_view {});
+            CHECK(firstRefusingRule(code, *sample.module, target).empty());
         }
         splitOwn();
         auto const result = checkStructure(code, *sample.module, target);
