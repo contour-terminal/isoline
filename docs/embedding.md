@@ -827,7 +827,7 @@ A component store's handles are capped by `maxHandles` (1000000), where the comp
 `definitions.py` caps only each table's indices (2^28 − 1) and has no store-wide cap at all. The cap
 counts handle *slots*, every table's together, plus the handles lent to calls in progress: a table
 keeps a slot it grew by once the handle in it is gone (`definitions.py`'s array never shrinks, and its
-free list hands the slot out again), and gives it back only when the store goes. So the store's handle
+free list hands the slot out again), and gives it back only when the store locks down or goes. So the store's handle
 memory is bounded however handles move, at a price the reference does not have: moving handles from
 one instance's table to another's can trap `Handles` at a full budget although fewer handles are live,
 and a call passing a `list<borrow<r>>` of N handles to another instance costs about 3N: the caller's N
@@ -1215,7 +1215,7 @@ allocator). The guests' `mode` configuration makes them misbehave, each containe
 | returns 4 MiB its memory holds, against a `maxLiveValueBytes` of 1 MiB | `Trap` `LiveValueBytes`, charged before it is allocated |
 | passes 80 KiB to a host function of a 64 KiB `maxCallBytes` | `Trap` `HostCallBytes`, before the host function runs |
 | executes `unreachable` | `Trap` `Core` (`unreachable`) |
-| keeps every surface it opens, until the host's 64-slot table is full | the host body's `HostFailure`, its code `SurfaceTableFull`; the store's end destroys the 64 it kept |
+| keeps every surface it opens, until the host's 64-slot table is full | the host body's `HostFailure`, its code `SurfaceTableFull`; the lockdown destroys the 64 it kept |
 | hands out memory it does not have from `cabi_realloc` while `host.state` is lowered | `Trap` `OutOfBounds`, before a byte is written |
 
 Each locks the store down.

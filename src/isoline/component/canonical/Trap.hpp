@@ -62,7 +62,8 @@ enum class TrapCode : uint8_t
     FiberStackBytes,    ///< The store's fiber stacks would pass ComponentLimits::maxFiberStackBytes.
     FiberUnavailable,   ///< The host refused a fiber stack's mapping (not deterministic, like running out of
                         ///< memory).
-    Unwound,            ///< The store unwound a suspended thread at its teardown (carried as a pending trap).
+    Unwound, ///< The store unwound a suspended thread at its lockdown or teardown (carried as a pending
+             ///< trap).
     WaitableSyncAndAsync, ///< A waitable used synchronously while it is in a waitable set.
     DropSetWithWaiters,   ///< A waitable set dropped while a thread waits on it.
     DropSetWithMembers,   ///< A waitable set dropped while a waitable is in it (definitions.py's

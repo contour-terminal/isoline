@@ -348,5 +348,7 @@ The asynchronous half of the component model is decoded and refused at validatio
   the waitables destroyed. `api::StoreState`'s destructor takes the same path before any of its own records goes,
   since an unwound frame may be a host function's, inside a call of the API layer. (Wasmtime 51 disposes of a
   store's fibers while the store is whole, for the same reason: `ConcurrentState::take_fibers_and_futures`.)
+  The refusal of every entry holds for the guest's and the embedder's calls; the `drop` of a host type's own
+  that the unwind itself runs is not an entry, and runs the type's destructor (`ComponentStore.movedWithBlockedThreads`).
 - There is room for an `IAsyncHostComponentFunction` beside the synchronous host function. No fibers and
   no `core::async` enter the synchronous layer.

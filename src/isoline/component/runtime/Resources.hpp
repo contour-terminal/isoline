@@ -301,8 +301,8 @@ class ResourceStore
     /// @return The tasks in progress.
     [[nodiscard]] TaskTable& tasks() noexcept { return _tasks; }
 
-    /// Keeps owns no table holds any more for the store's end, which destroys each host resource among
-    /// them once, as it destroys the ones a table still holds: what a failed lowering leaves of owns
+    /// Keeps owns no table holds any more for the store's end or lockdown, which destroys each host resource
+    /// among them once, as it destroys the ones a table still holds: what a failed lowering leaves of owns
     /// whose guest holder locked the store down (ComponentStore::undeliver()).
     /// @param owns The owns.
     /// @throws std::bad_alloc When they cannot be stored.
@@ -313,7 +313,7 @@ class ResourceStore
     InstanceTables _instances;
     ResourceTypeTable _types;
     TaskTable _tasks {};
-    std::vector<ResourceValue> _orphans {}; ///< adoptOrphans(): destroyed at the store's end.
+    std::vector<ResourceValue> _orphans {}; ///< adoptOrphans(): destroyed at the store's end or lockdown.
 };
 
 /// The trap of the handle at @p index being of @p found where @p expected is wanted, worded as the
