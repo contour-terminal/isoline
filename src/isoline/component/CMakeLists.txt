@@ -26,6 +26,7 @@ target_sources(isoline_component
         runtime/ComponentPlan.cpp
         runtime/Forwarding.cpp
         runtime/Resources.cpp
+        runtime/Completions.cpp
         runtime/ComponentStore.cpp
         runtime/Calls.cpp
         runtime/Waitables.cpp
@@ -60,6 +61,7 @@ target_sources(isoline_component
             runtime/ComponentPlan.hpp
             runtime/Forwarding.hpp
             runtime/Resources.hpp
+            runtime/Completions.hpp
             runtime/ComponentStore.hpp
             runtime/Calls.hpp
             runtime/Waitables.hpp

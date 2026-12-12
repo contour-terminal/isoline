@@ -696,6 +696,7 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
                  _switcher,
                  fiber::backendOf(fiber::hostFiberBackend()),
                  _fiberPool },
+    _completions { CompletionQueue::create(_liveBytes) },
     _fiberPolicy { config.concurrency.fibers() }
 {
 }
@@ -708,6 +709,8 @@ ComponentStore::~ComponentStore()
     _scheduler.unwindAll();
     // The calls of the unwound threads end with them, unresolved.
     _resources.tasks().endAll();
+    // The host calls' records go with the tasks; a completion posting after this does nothing.
+    _completions->close();
     _liveBytes->release(_hostNameBytes);
 }
 
