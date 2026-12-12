@@ -565,8 +565,8 @@ class ComponentStore
     [[nodiscard]] bool isLockedDown() const noexcept;
 
     /// Whether a call of the store runs, on the host's stack or on a fiber of one of its threads, or an
-    /// instantiation does: when moving it is a precondition violation, which a C wrapper refuses as an error
-    /// value instead.
+    /// instantiation does, or their lockdown's release (a host destructor it runs): when moving or destroying
+    /// it is a precondition violation, which a C wrapper refuses as an error value instead.
     [[nodiscard]] bool isBusy() const noexcept;
 
     /// The runtime store, for what the api does not cover.

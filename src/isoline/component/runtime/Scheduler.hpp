@@ -24,6 +24,14 @@
 namespace isoline::component::runtime
 {
 
+/// Whether a ComponentStore may still run guest code (D6, Component Invariant #1).
+enum class StoreState : uint8_t
+{
+    Live,          ///< It may.
+    Instantiating, ///< It may, and an instantiate() runs: a nested one is refused (Reentrant).
+    LockedDown,    ///< A trap ended a call or an instantiation: no guest code of it runs again.
+};
+
 /// Whether a tick found a thread to run.
 enum class TickOutcome : uint8_t
 {
@@ -258,6 +266,13 @@ class Scheduler
     /// its frames end; a fresh one, and a parked worker-fiber thread, which has no frames, is released.
     /// Precondition (checked): on the host's stack.
     void unwindAll() noexcept;
+
+    /// Unwinds every blocked thread once the store is locked down (D13), as unwindAll() does: called by each
+    /// outermost host entry as it returns, never from a fiber (ComponentStore::unwindIfLockedDown()). Each
+    /// thread's outcome is dropped, as the entry already reported the trap that locked the store down.
+    /// @param state The store's state: nothing happens unless it is StoreState::LockedDown.
+    /// Precondition (checked): on the host's stack.
+    void unwindIfLockedDown(StoreState state) noexcept;
 
     /// @return The live threads.
     [[nodiscard]] std::size_t liveThreads() const noexcept { return _threads.size(); }

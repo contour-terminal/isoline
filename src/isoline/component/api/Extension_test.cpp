@@ -939,7 +939,7 @@ TEST_CASE("Extension.hostOwnedSurface")
         else
         {
             // The forgotten surface holds the one own: the next surface the host would hand out passes the
-            // cap, so the call fails and locks the store down; the store's end destroys the forgotten one.
+            // cap, so the call fails and locks the store down; the lockdown destroys the forgotten one (D13).
             CHECK(hostErrorOf(again) == HostError::OwnRefused);
             CHECK(run.host.journal.refusedOwns == std::vector<TrapCode> { TrapCode::HostOwns });
             CHECK(run.store.isLockedDown());
@@ -1251,7 +1251,7 @@ TEST_CASE("Extension.hostileGuestIsContained", "[memory]")
     SECTION("a guest that keeps every surface")
     {
         // The host's surfaces table holds 64: the guest keeps one per paint, so the 65th paint finds the
-        // table full, and the store's end destroys the 64 the guest kept.
+        // table full, and the lockdown that follows destroys the 64 the guest kept (D13).
         auto run = ExtensionRun { fixture, engine };
         auto instance = run.instance();
         auto exports = exportsOf(instance);
@@ -1262,7 +1262,8 @@ TEST_CASE("Extension.hostileGuestIsContained", "[memory]")
         auto const full = exports.paint(bytesOf("a"));
         CHECK(hostErrorOf(full) == HostError::SurfaceTableFull);
         lockedDown(run, exports);
-        CHECK(run.host.journal.destroyed.empty());
+        // The lockdown destroyed the surfaces the guest held (D13); the restart destroys none again.
+        CHECK(run.host.journal.destroyed.size() == 64);
         run.restart();
         CHECK(run.host.journal.destroyed.size() == 64);
         CHECK(run.host.surfaces.size() == 0);
@@ -1304,8 +1305,9 @@ TEST_CASE("Extension.hostCallBytesCapped")
     CHECK(trap->message() == "host call arguments exceed the limit of 65536 bytes");
     CHECK(extensionErrorOf(painted.error()) == ExtensionError::OutputTooLarge);
     CHECK(run.store.isLockedDown());
-    // The surface the refused write was for was never written to.
-    CHECK(run.host.surfaces.size() == 1);
+    // The surfaces the guest held, the one the refused write was for among them, went with the lockdown
+    // (D13).
+    CHECK(run.host.surfaces.size() == 0);
 }
 
 TEST_CASE("Extension.hostCallWithinTheStoresCap")

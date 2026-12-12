@@ -1,0 +1,525 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <isoline/api/Types.hpp>
+#include <isoline/component/Limits.hpp>
+#include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/Calls.hpp>
+#include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/Resources.hpp>
+#include <isoline/component/runtime/Scheduler.hpp>
+#include <isoline/component/runtime/testing/ResourceDoubles.hpp>
+#include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/fiber/testing/SystemFiberStacks.hpp>
+
+using isoline::component::canonical::ResourceValue;
+using isoline::component::canonical::TrapCode;
+using isoline::component::canonical::ValueBuilder;
+using isoline::component::canonical::Values;
+using isoline::component::runtime::CallArguments;
+using isoline::component::runtime::CallError;
+using isoline::component::runtime::ComponentStore;
+using isoline::component::runtime::FiberPolicy;
+using isoline::component::runtime::HostResourceIdentity;
+using isoline::component::runtime::HostResourceImport;
+using isoline::component::runtime::IHostCallee;
+using isoline::component::runtime::IHostResourceDestructor;
+using isoline::component::runtime::InstantiationFailureKind;
+using isoline::component::runtime::ResolvedImports;
+using isoline::component::runtime::StoreState;
+using isoline::component::runtime::testing::call;
+using isoline::component::runtime::testing::componentOfText;
+using isoline::component::runtime::testing::embedderFailure;
+using isoline::component::runtime::testing::Engines;
+using isoline::component::runtime::testing::Harness;
+using isoline::component::runtime::testing::HarnessOptions;
+using isoline::component::runtime::testing::hostFunction;
+using isoline::component::runtime::testing::liftedExport;
+using isoline::component::runtime::testing::RecordingDestructor;
+using isoline::component::runtime::testing::stagedOptions;
+using isoline::component::runtime::testing::trapCodeOf;
+
+namespace
+{
+
+/// The options of a harness of the async and threading built-ins on @p engine, its calls on fibers as
+/// @p fibers says, its polls seen by @p observer.
+[[nodiscard]] HarnessOptions unwindOptions(isoline::api::ExecutionEngine engine,
+                                           isoline::api::IPollObserver* observer = nullptr,
+                                           FiberPolicy fibers = FiberPolicy::Static)
+{
+    auto options = stagedOptions(engine, fibers);
+    options.features = options.features.with(isoline::component::ComponentFeature::Threading)
+                           .with(isoline::component::ComponentFeature::MoreAsyncBuiltins);
+    options.observer = observer;
+    return options;
+}
+
+/// A callee component G, importing a resource type `r` and exporting:
+/// - `block`, sync: raises G's backpressure, so a later async-typed call of G waits to enter;
+/// - `hold`, stackful: takes an own<r>, then waits on an empty set forever (waitable-set.wait);
+/// - `lent`, stackful: the same with a borrow<r>;
+/// - `p`, stackful: suspends its thread forever (thread.suspend);
+/// - `s`, stackful: waits on an empty set forever;
+/// - `str`, sync: returns the string "x", which its caller lowers through its `realloc`;
+/// - `trap`, sync: traps.
+constexpr auto CalleeG = std::string_view { R"(
+  (component $G
+    (import "r" (type $r (sub resource)))
+    (core module $libc (memory (export "mem") 1))
+    (core instance $libc (instantiate $libc))
+    (alias core export $libc "mem" (core memory $mem))
+    (core func $bp.inc (canon backpressure.inc))
+    (core func $set-new (canon waitable-set.new))
+    (core func $wait (canon waitable-set.wait (memory $mem)))
+    (core func $suspend (canon thread.suspend))
+    (core module $m
+      (import "" "mem" (memory 1))
+      (import "" "bp.inc" (func $bp.inc))
+      (import "" "set-new" (func $set-new (result i32)))
+      (import "" "wait" (func $wait (param i32 i32) (result i32)))
+      (import "" "suspend" (func $suspend (result i32)))
+      (data (i32.const 16) "\18\00\00\00\01\00\00\00x")
+      (func (export "block") (call $bp.inc))
+      (func (export "hold") (param i32) (drop (call $wait (call $set-new) (i32.const 0))))
+      (func (export "p") (drop (call $suspend)))
+      (func (export "s") (drop (call $wait (call $set-new) (i32.const 0))))
+      (func (export "str") (result i32) (i32.const 16))
+      (func (export "trap") unreachable))
+    (core instance $i (instantiate $m (with "" (instance
+      (export "mem" (memory $mem))
+      (export "bp.inc" (func $bp.inc))
+      (export "set-new" (func $set-new))
+      (export "wait" (func $wait))
+      (export "suspend" (func $suspend))))))
+    (func (export "block") (canon lift (core func $i "block")))
+    (func (export "hold") async (param "h" (own $r)) (canon lift (core func $i "hold") async))
+    (func (export "lent") async (param "h" (borrow $r)) (canon lift (core func $i "hold") async))
+    (func (export "p") async (canon lift (core func $i "p") async))
+    (func (export "s") async (canon lift (core func $i "s") async))
+    (func (export "str") (result string) (canon lift (core func $i "str") (memory $mem)))
+    (func (export "trap") (canon lift (core func $i "trap"))))
+  (instance $g (instantiate $G (with "r" (type $r))))
+)" };
+
+/// A root component over CalleeG, importing the resource type `r`, `mk` (which makes an own<r>) and `mark`,
+/// whose export `f` (async-typed, lifted without `async`) runs @p body, an expression of no value, then
+/// traps (`unreachable`). Its core module imports $mk, $mark, and the lowers of G: $block, $str (sync; the
+/// string lowered through a `realloc` that calls waitable-set.new) and $hold, $lent, $p, $s (async). Its
+/// export `trap` is G's.
+[[nodiscard]] std::string rootOverG(std::string_view body)
+{
+    return std::string { R"((component
+  (import "r" (type $r (sub resource)))
+  (import "mk" (func $mk (result (own $r))))
+  (import "mark" (func $mark))
+)" } + std::string { CalleeG }
+           + R"(
+  (core func $set-new (canon waitable-set.new))
+  (core module $libc
+    (import "" "set-new" (func $set-new (result i32)))
+    (memory (export "mem") 1)
+    (func (export "realloc") (param i32 i32 i32 i32) (result i32) (drop (call $set-new)) (i32.const 64)))
+  (core instance $libc (instantiate $libc (with "" (instance (export "set-new" (func $set-new))))))
+  (alias core export $libc "mem" (core memory $mem))
+  (alias core export $libc "realloc" (core func $realloc))
+  (core func $mk-core (canon lower (func $mk)))
+  (core func $mark-core (canon lower (func $mark)))
+  (core func $block (canon lower (func $g "block")))
+  (core func $str (canon lower (func $g "str") (memory $mem) (realloc $realloc)))
+  (core func $hold (canon lower (func $g "hold") async))
+  (core func $lent (canon lower (func $g "lent") async))
+  (core func $p (canon lower (func $g "p") async))
+  (core func $s (canon lower (func $g "s") async))
+  (core module $m
+    (import "" "mk" (func $mk (result i32)))
+    (import "" "mark" (func $mark))
+    (import "" "block" (func $block))
+    (import "" "str" (func $str (param i32)))
+    (import "" "hold" (func $hold (param i32) (result i32)))
+    (import "" "lent" (func $lent (param i32) (result i32)))
+    (import "" "p" (func $p (result i32)))
+    (import "" "s" (func $s (result i32)))
+    (func (export "f") (result i32)
+      )" + std::string { body }
+           + R"(
+      unreachable))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "mk" (func $mk-core))
+    (export "mark" (func $mark-core))
+    (export "block" (func $block))
+    (export "str" (func $str))
+    (export "hold" (func $hold))
+    (export "lent" (func $lent))
+    (export "p" (func $p))
+    (export "s" (func $s))))))
+  (export "trap" (func $g "trap"))
+  (func (export "f") async (result u32) (canon lift (core func $i "f"))))
+)";
+}
+
+/// Counts the HostReturn polls once armed.
+class HostReturnCounter final: public isoline::api::IPollObserver
+{
+  public:
+    void onPoll(isoline::api::PollSite site) noexcept override
+    {
+        if (armed == Armed::Yes && site == isoline::api::PollSite::HostReturn)
+            ++hostReturns;
+    }
+
+    /// Whether it counts.
+    enum class Armed : uint8_t
+    {
+        No,
+        Yes,
+    };
+
+    Armed armed = Armed::No;  ///< Whether it counts.
+    uint32_t hostReturns = 0; ///< The HostReturn polls counted.
+};
+
+/// A host function that makes the own 7 of @p resource.
+[[nodiscard]] std::shared_ptr<IHostCallee> makerOf(std::shared_ptr<HostResourceIdentity const> resource)
+{
+    return hostFunction([resource = std::move(resource)](
+                            ComponentStore& store,
+                            Values const&,
+                            ValueBuilder& results) -> std::expected<void, isoline::api::HostFailure> {
+        auto const type = store.hostResourceTypeOf(*resource);
+        if (!type)
+            return std::unexpected { embedderFailure() };
+        results.resource(ResourceValue { .type = *type, .rep = 7 });
+        return {};
+    });
+}
+
+/// A host resource's destructor that records each representation, and whether its store was busy.
+class BusyDestructor final: public IHostResourceDestructor
+{
+  public:
+    void destroy(uint32_t rep) noexcept override
+    {
+        destroyed.push_back(rep);
+        activeCalls = store != nullptr ? store->activeCalls() : 0;
+    }
+
+    ComponentStore const* store = nullptr; ///< The store whose calls it counts.
+    uint32_t activeCalls = 0;              ///< The calls in progress at the last destruction.
+    std::vector<uint32_t> destroyed {};    ///< Each representation destroyed, in order.
+};
+
+/// A component importing the resource type `r`, `mk` (which makes an own<r>), and the host functions
+/// `peek`, of a borrow<r>, and `host` and the async-typed `later`, of nothing. Its core module imports $mk,
+/// $peek, $peek-guest (a nested component's, which traps), $host and $later (lowered async). It holds
+/// @p functions.
+[[nodiscard]] std::string borrowerOf(std::string_view functions)
+{
+    return std::string { R"((component
+  (import "r" (type $r (sub resource)))
+  (import "mk" (func $mk (result (own $r))))
+  (import "peek" (func $peek (param "b" (borrow $r))))
+  (import "host" (func $host))
+  (import "later" (func $later async))
+  (component $C
+    (import "r" (type $r (sub resource)))
+    (core module $m
+      (func (export "peek") (param i32) unreachable)
+      (func (export "trap") unreachable))
+    (core instance $i (instantiate $m))
+    (func (export "peek") (param "b" (borrow $r)) (canon lift (core func $i "peek")))
+    (func (export "trap") (canon lift (core func $i "trap"))))
+  (instance $c (instantiate $C (with "r" (type $r))))
+  (core func $mk-core (canon lower (func $mk)))
+  (core func $peek-core (canon lower (func $peek)))
+  (core func $peek-guest (canon lower (func $c "peek")))
+  (core func $host-core (canon lower (func $host)))
+  (core func $later-core (canon lower (func $later) async))
+  (core module $m
+    (import "" "mk" (func $mk (result i32)))
+    (import "" "peek" (func $peek (param i32)))
+    (import "" "peek-guest" (func $peek-guest (param i32)))
+    (import "" "host" (func $host))
+    (import "" "later" (func $later (result i32)))
+)" } + std::string { functions }
+           + R"()
+  (core instance $i (instantiate $m (with "" (instance
+    (export "mk" (func $mk-core))
+    (export "peek" (func $peek-core))
+    (export "peek-guest" (func $peek-guest))
+    (export "host" (func $host-core))
+    (export "later" (func $later-core))))))
+  (func (export "f") (canon lift (core func $i "f")))
+  (export "trap" (func $c "trap"))
+  (export "host" (func $host))))";
+}
+
+/// borrowerOf() @p functions on @p engine, its imports bound: `peek` and `later` fail as embedderFailure(),
+/// `host` runs the host function given.
+struct BorrowerRig
+{
+    explicit BorrowerRig(std::string_view functions,
+                         isoline::api::ExecutionEngine engine,
+                         std::shared_ptr<IHostCallee> host):
+        harness { componentOfText(borrowerOf(functions)), stagedOptions(engine) }
+    {
+        destructor->store = harness.store.get();
+        imports.values.emplace_back(HostResourceImport { .identity = resource, .destructor = destructor });
+        imports.values.emplace_back(makerOf(resource));
+        imports.values.emplace_back(failing());
+        imports.values.emplace_back(std::move(host));
+        imports.values.emplace_back(failing());
+        imports.imports = { 0, 1, 2, 3, 4 };
+    }
+
+    /// A host function that fails as embedderFailure().
+    [[nodiscard]] static std::shared_ptr<IHostCallee> failing()
+    {
+        return hostFunction([](ComponentStore&,
+                               Values const&,
+                               ValueBuilder&) -> std::expected<void, isoline::api::HostFailure> {
+            return std::unexpected { embedderFailure() };
+        });
+    }
+
+    std::shared_ptr<HostResourceIdentity const> resource =
+        std::make_shared<HostResourceIdentity const>(HostResourceIdentity { .name = "r" });
+    std::shared_ptr<BusyDestructor> destructor = std::make_shared<BusyDestructor>();
+    ResolvedImports imports {};
+    Harness harness;
+};
+
+/// A root over CalleeG, instantiated with the host resource type `r` (destroyed by a RecordingDestructor),
+/// `mk`, which makes the own<r> 7, and `mark`, which arms the harness's HostReturnCounter, then runs the
+/// rig's @p onMark, if any.
+struct UnwindRig
+{
+    explicit UnwindRig(std::string_view body,
+                       isoline::api::ExecutionEngine engine,
+                       std::function<void(ComponentStore&)> onMark = {}):
+        marked { std::move(onMark) },
+        harness { componentOfText(rootOverG(body)), unwindOptions(engine, &counter) }
+    {
+        auto imports = ResolvedImports {};
+        imports.values.emplace_back(HostResourceImport { .identity = resource, .destructor = destructor });
+        imports.values.emplace_back(makerOf(resource));
+        imports.values.emplace_back(hostFunction([this](ComponentStore& store, Values const&, ValueBuilder&)
+                                                     -> std::expected<void, isoline::api::HostFailure> {
+            counter.armed = HostReturnCounter::Armed::Yes;
+            if (marked)
+                marked(store);
+            return {};
+        }));
+        imports.imports = { 0, 1, 2 };
+        instance = harness.instance(imports);
+    }
+
+    std::shared_ptr<HostResourceIdentity const> resource =
+        std::make_shared<HostResourceIdentity const>(HostResourceIdentity { .name = "r" });
+    std::shared_ptr<RecordingDestructor> destructor = std::make_shared<RecordingDestructor>();
+    HostReturnCounter counter {};
+    std::function<void(ComponentStore&)> marked; ///< What `mark` runs.
+    Harness harness;
+    uint32_t instance = 0;
+};
+
+} // namespace
+
+TEST_CASE("Unwind.lockdownGivesEverythingBack")
+{
+    // D13: three threads block (waitable-set.wait holding an own<r> it was passed, thread.suspend, and a
+    // backpressure wait to enter G), then `f` traps. The outermost entry unwinds them and releases what they
+    // held at the trap, not at the store's end, running no guest code and taking no HostReturn poll.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto rig = UnwindRig { R"(
+      (drop (call $hold (call $mk)))
+      (drop (call $p))
+      (call $block)
+      (drop (call $s))
+      (call $mark))",
+                           engine };
+    auto& store = *rig.harness.store;
+    auto const baselineLiveBytes = store.liveBytes()->live();
+    auto const baselineHandles = store.resources().budget().used();
+
+    auto const outcome = call(store, rig.instance, "f");
+    CHECK(trapCodeOf(outcome) == TrapCode::Core); // the original trap, never Unwound
+    CHECK(store.state() == StoreState::LockedDown);
+    CHECK(store.scheduler().liveThreads() == 0);
+    CHECK(store.liveBytes()->live() == baselineLiveBytes);
+    CHECK(store.resources().budget().used() == baselineHandles);
+    CHECK(rig.destructor->destroyed.size() == 1); // the own the blocked `hold` held
+    CHECK_FALSE(store.pendingTrap().isPending());
+    // Only `mark`'s own return polled: the unwound built-ins returned without a poll.
+    CHECK(rig.counter.hostReturns == 1);
+
+    // While locked down, every entry is refused; the store's end destroys nothing more.
+    CHECK(trapCodeOf(call(store, rig.instance, "f")) == TrapCode::CannotEnter);
+    rig.harness.store.reset();
+    CHECK(rig.destructor->destroyed.size() == 1);
+}
+
+TEST_CASE("Unwind.lockdownEndsTheLends")
+{
+    // A blocked callee was lent a borrow<r>: the lockdown gives back the lend's charge to the handle budget
+    // with the slots'.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto rig = UnwindRig { "(drop (call $lent (call $mk)))", engine };
+    auto& store = *rig.harness.store;
+    auto const baselineHandles = store.resources().budget().used();
+
+    CHECK(trapCodeOf(call(store, rig.instance, "f")) == TrapCode::Core);
+    CHECK(store.scheduler().liveThreads() == 0);
+    CHECK(store.resources().budget().used() == baselineHandles);
+    CHECK(rig.destructor->destroyed.size() == 1);
+}
+
+TEST_CASE("Unwind.onlyTheOutermostEntry")
+{
+    // A host function swallows a nested call's trap while the call it runs in goes on: the store is locked
+    // down, but nothing is unwound or released until that call returns.
+    auto const engine = GENERATE(from_range(Engines));
+
+    SECTION("on the host's stack")
+    {
+        auto nested = std::optional<TrapCode> {};
+        auto destroyedInside = std::size_t { 1 };
+        auto handlesInside = uint32_t { 0 };
+        auto instance = uint32_t { 0 };
+        auto rig = std::optional<BorrowerRig> {};
+        rig.emplace(R"((func (export "f") (drop (call $mk)) (call $host)))",
+                    engine,
+                    hostFunction([&](ComponentStore& store,
+                                     Values const&,
+                                     ValueBuilder&) -> std::expected<void, isoline::api::HostFailure> {
+                        nested = trapCodeOf(call(store, instance, "trap"));
+                        destroyedInside = rig->destructor->destroyed.size();
+                        handlesInside = store.resources().budget().used();
+                        return {};
+                    }));
+        instance = rig->harness.instance(rig->imports);
+        auto& store = *rig->harness.store;
+
+        CHECK(trapCodeOf(call(store, instance, "f")) == TrapCode::CannotEnter);
+        CHECK(nested == TrapCode::Core);
+        CHECK(destroyedInside == 0);
+        CHECK(handlesInside == 1);
+        CHECK(rig->destructor->destroyed == std::vector<uint32_t> { 7 });
+        CHECK(store.resources().budget().used() == 0);
+    }
+    SECTION("on a fiber, with a thread blocked")
+    {
+        isoline::fiber::testing::requireFiberBackends();
+        auto nested = std::optional<TrapCode> {};
+        auto destroyedInside = std::size_t { 1 };
+        auto threadsInside = std::size_t { 0 };
+        auto rig = std::optional<UnwindRig> {};
+        rig.emplace(R"((drop (call $hold (call $mk))) (call $mark))", engine, [&](ComponentStore& store) {
+            nested = trapCodeOf(call(store, rig->instance, "trap"));
+            destroyedInside = rig->destructor->destroyed.size();
+            threadsInside = store.scheduler().liveThreads();
+        });
+        auto& store = *rig->harness.store;
+
+        CHECK(trapCodeOf(call(store, rig->instance, "f")) == TrapCode::CannotEnter);
+        CHECK(nested == TrapCode::Core);
+        CHECK(destroyedInside == 0);
+        CHECK(threadsInside == 2); // f's and hold's
+        CHECK(rig->destructor->destroyed == std::vector<uint32_t> { 7 });
+        CHECK(store.scheduler().liveThreads() == 0);
+    }
+}
+
+TEST_CASE("Unwind.startFunctionIsAnEntry")
+{
+    // A failure nested in a core start function, whose frames and the calls under it are live on the host's
+    // stack: the instantiation is the outermost entry, so it unwinds and releases once they are gone.
+    auto const engine = GENERATE(from_range(Engines));
+    auto const failed = [&](std::string_view start) {
+        auto rig = BorrowerRig { std::string { "(func (export \"f\")) (func $start " } + std::string { start }
+                                     + ") (start $start)",
+                                 engine,
+                                 BorrowerRig::failing() };
+        auto& store = *rig.harness.store;
+        auto const instantiated = rig.harness.instantiate(rig.imports);
+        REQUIRE_FALSE(instantiated.has_value());
+        CHECK(store.state() == StoreState::LockedDown);
+        CHECK(rig.destructor->destroyed == std::vector<uint32_t> { 7 });
+        CHECK(store.resources().budget().used() == 0);
+        CHECK(store.liveBytes()->live() == 0);
+        CHECK(store.resources().tasks().size() == 0);
+        CHECK(store.activeCalls() == 0);
+        return instantiated.error().kind;
+    };
+
+    SECTION("a host callee lent a borrow fails")
+    {
+        CHECK(failed("(call $peek (call $mk))") == InstantiationFailureKind::HostFailure);
+    }
+    SECTION("a component callee lent a borrow traps")
+    {
+        CHECK(failed("(call $peek-guest (call $mk))") == InstantiationFailureKind::Trap);
+    }
+    SECTION("a host callee lowered async fails")
+    {
+        CHECK(failed("(drop (call $mk)) (drop (call $later))") == InstantiationFailureKind::HostFailure);
+    }
+}
+
+TEST_CASE("Unwind.hostCalleeCalledByTheHost")
+{
+    // A host function the component re-exports fails as the outermost entry: what the store held goes back.
+    auto const engine = GENERATE(from_range(Engines));
+    auto rig = BorrowerRig { R"((func (export "f") (drop (call $mk))))", engine, BorrowerRig::failing() };
+    auto const instance = rig.harness.instance(rig.imports);
+    auto& store = *rig.harness.store;
+    REQUIRE(call(store, instance, "f").result.has_value());
+    CHECK(store.resources().budget().used() == 1);
+
+    auto const function = store.function(instance, "host");
+    REQUIRE(function.has_value());
+    auto const& lifted = liftedExport(store, instance, "f"); // the same type, `func()`
+    auto start = [&]() -> std::expected<CallArguments, CallError> {
+        return CallArguments { ValueBuilder { *lifted.side.arena, {}, store.liveBytes() }.finish().value() };
+    };
+    auto resolve = [](Values const&) -> std::expected<void, CallError> {
+        return {};
+    };
+    auto const called = isoline::component::runtime::callComponentFunction(
+        store, *function, lifted.side, lifted.type, start, resolve);
+    REQUIRE_FALSE(called.has_value());
+    CHECK(std::get<isoline::api::HostFailure>(called.error()) == embedderFailure());
+    CHECK(rig.destructor->destroyed == std::vector<uint32_t> { 7 });
+    CHECK(store.resources().budget().used() == 0);
+}
+
+TEST_CASE("Unwind.storeIsBusyUntilReleased")
+{
+    // A host destructor the release runs finds the store as busy as inside any call.
+    auto const engine = GENERATE(from_range(Engines));
+    auto rig = BorrowerRig { R"((func (export "f") (drop (call $mk)) unreachable))",
+                             engine,
+                             BorrowerRig::failing() };
+    auto const instance = rig.harness.instance(rig.imports);
+    CHECK(trapCodeOf(call(*rig.harness.store, instance, "f")) == TrapCode::Core);
+    CHECK(rig.destructor->destroyed == std::vector<uint32_t> { 7 });
+    CHECK(rig.destructor->activeCalls == 1);
+    CHECK(rig.harness.store->activeCalls() == 0);
+}

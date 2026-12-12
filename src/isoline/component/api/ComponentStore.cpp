@@ -555,12 +555,13 @@ std::expected<canonical::Values, ComponentCallError> ComponentInstance::call(
         !called)
         return std::unexpected { pendingOr(*state, fromRuntime(std::move(called.error()))) };
     // The owns returned left the guest's table: the host holds them (R12), or, past its caps, the store
-    // destroys their host resources at its end and locks down, as the row says.
+    // locks down, as the row says, and destroys their host resources with the records it releases (D13).
     auto const returned = runtime::ownsOf(*results);
     if (auto held = hold(*state, returned); !held)
     {
         store.resources().adoptOrphans(returned);
         store.lockDown();
+        store.unwindIfLockedDown();
         return std::unexpected { callError(ComponentCallFailure::ResourceExhausted,
                                            std::move(held.error())) };
     }
@@ -725,12 +726,12 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
 
 namespace
 {
-    /// Whether a call or an instantiation of @p state runs: what forbids moving its store.
+    /// Whether a call or an instantiation of @p state runs, or its lockdown's release: what forbids moving
+    /// its store.
     [[nodiscard]] bool isBusyState(StoreState const& state) noexcept
     {
         // A call on one of its fibers counts in no activeCalls(): the thread running is what tells it.
-        return state.runtime.activeCalls() != 0 || state.runtime.currentThread() != nullptr
-               || state.runtime.state() == runtime::StoreState::Instantiating;
+        return state.runtime.activeCalls() != 0 || state.runtime.currentThread() != nullptr;
     }
 } // namespace
 
@@ -833,8 +834,11 @@ std::expected<ComponentInstance, InstantiateComponentError> ComponentStore::inst
         if (resolution.refusal)
             return std::unexpected { std::move(*resolution.refusal) };
         auto root = _state->runtime.instantiate(component.code(), resolution.imports);
-        // A host callee's ResourceExhausted during a start function is the instantiation's failure.
-        _state->pendingFailure.reset();
+        // A host callee's ResourceExhausted during a start function is the instantiation's failure. One
+        // pending while the store is busy is another entry's: that of the call this instantiation was refused
+        // in, or of the one whose lockdown ran the host destructor that asked for it.
+        if (!isBusyState(*_state))
+            _state->pendingFailure.reset();
         if (!root)
             return std::unexpected { InstantiateComponentError { std::move(root.error()) } };
         return ComponentInstance { *_state, _state->serial, *root, component };
@@ -899,7 +903,10 @@ std::expected<void, ComponentCallError> ComponentStore::drop(ResourceValue value
                     auto error =
                         pendingOr(*_state, fromRuntime(runtime::CallError { std::move(destroyed.error()) }));
                     if (componentCallFailureRow(error.failure).effect == StoreEffect::LocksDown)
+                    {
                         store.lockDown();
+                        store.unwindIfLockedDown();
+                    }
                     return std::unexpected { std::move(error) };
                 }
                 return {};

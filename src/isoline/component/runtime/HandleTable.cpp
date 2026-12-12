@@ -90,6 +90,23 @@ HandleTable::~HandleTable()
     _budget->release(_length - 1);
 }
 
+void HandleTable::endLends() noexcept
+{
+    forEachSlot([&](uint32_t, HandleEntry& entry) {
+        if (auto* const handle = std::get_if<ResourceHandle>(&entry))
+            _budget->release(std::exchange(handle->lendCount, 0));
+    });
+}
+
+void HandleTable::clear() noexcept
+{
+    _budget->release(_length - 1);
+    _length = 1;
+    for (auto& chunk: _chunks)
+        std::vector<HandleEntry> {}.swap(chunk);
+    std::vector<uint32_t> {}.swap(_free);
+}
+
 std::expected<uint32_t, Trap> HandleTable::add(HandleEntry entry)
 {
     Require(!std::holds_alternative<FreeSlot>(entry));

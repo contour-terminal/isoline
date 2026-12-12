@@ -487,6 +487,11 @@ class Thread
     /// @return Whether a tick could resume it.
     [[nodiscard]] bool ready() const noexcept;
 
+    /// Whether its scheduler unwinds it (D13): at a store's teardown, or once a lockdown reached the
+    /// outermost host entry (Scheduler::unwindIfLockedDown()). Every block() then returns Unwound at once.
+    /// @return Whether it unwinds.
+    [[nodiscard]] bool isUnwinding() const noexcept;
+
     /// Suspends it until an explicit resume (definitions.py's suspend). Each blocking member below checks
     /// that it runs (it is the scheduler's current thread, with no call on its stack besides its own) before
     /// it changes anything; one that blocks @p cancellable returns Cancelled on its resume when its task has

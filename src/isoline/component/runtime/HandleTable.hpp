@@ -232,6 +232,17 @@ class HandleTable
     /// @return The length definitions.py's array would have.
     [[nodiscard]] uint32_t length() const noexcept { return _length; }
 
+    /// Ends every lend of its handles, releasing the lends' charges: what a locked-down store does before it
+    /// destroys the subtasks they were lent to, none of which may deliver its resolution afterwards
+    /// (Subtask::deliverResolve()).
+    void endLends() noexcept;
+
+    /// Empties the table, releasing every slot it charged (its lends were ended: endLends()): what a
+    /// locked-down store does with its handles once its threads unwound
+    /// (ComponentStore::unwindIfLockedDown()). It holds no handle afterwards and may grow again; whatever its
+    /// handles named is the caller's to have released.
+    void clear() noexcept;
+
     /// Calls @p visit with each slot's index and entry, free slots included, in index order: for a
     /// store's teardown, which runs no guest code.
     /// @param visit Called as visit(uint32_t index, HandleEntry&); it must not add to the table.

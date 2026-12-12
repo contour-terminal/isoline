@@ -905,9 +905,9 @@ TEST_CASE("ContourClock.renderShowsTime")
             == std::format("memory allocation of {} bytes failed\n"
                            "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
                            tabs * RustTabBytes));
-        // The adapter opened the three standard streams, and Rust read the environment (for RUST_BACKTRACE)
-        // once.
-        CHECK(run.wasi->openStreams() == 3);
+        // The adapter's standard streams, which its tables held, closed with the lockdown (D13), and Rust
+        // read the environment (for RUST_BACKTRACE) once.
+        CHECK(run.wasi->openStreams() == 0);
         CHECK(run.wasi->capture().environmentReads == 1);
         CHECK(run.wasi->capture().standardOutput.empty());
         CHECK(run.store.isLockedDown());

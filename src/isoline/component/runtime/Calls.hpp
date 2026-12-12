@@ -584,11 +584,19 @@ template <typename Lower, typename Lift>
             return std::unexpected { CallError { std::move(begun.error()) } };
         }
     }
-    auto call = DirectCall { store, plan };
-    auto outcome = call.run(values, lower, lift);
-    if (!outcome) [[unlikely]]
+    auto failure = std::expected<void, CallError> {};
+    {
+        auto call = DirectCall { store, plan };
+        auto outcome = call.run(values, lower, lift);
+        // The one test of the outcome: a call that succeeded ends here (D19).
+        if (outcome) [[likely]]
+            return {};
         call.lockDown();
-    return outcome;
+        failure = std::move(outcome);
+    }
+    // Once the call is no longer counted: the outermost entry unwinds the threads left blocked (D13).
+    store.unwindIfLockedDown();
+    return failure;
 }
 
 /// Where the memory of @p options is read from, when they give one: the store's memoryBytes() of it, looked

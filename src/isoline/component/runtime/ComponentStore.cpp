@@ -765,11 +765,29 @@ ComponentStore::~ComponentStore()
     _liveBytes->release(_hostNameBytes);
 }
 
+void ComponentStore::unwindIfLockedDown() noexcept
+{
+    if (_state != StoreState::LockedDown || _hostActiveCalls != 0 || _scheduler.currentThread() != nullptr)
+        return;
+    // An entry of its own until everything is released: a host destructor it runs finds the store busy.
+    auto const active = ActiveCall { *this };
+    {
+        // As the store's end does: the unwound threads' invocations charge a running step budget (P12 D6).
+        auto const scope = _store->openInvocation();
+        _scheduler.unwindIfLockedDown(_state);
+    }
+    // The calls of the unwound threads end with them, unresolved; then go the records they named, as at the
+    // store's end (reconciliation item 9's order), which then finds nothing more to release.
+    _resources.tasks().endAll();
+    _resources.releaseHandles();
+    _waitables.destroyAll();
+}
+
 std::expected<uint32_t, InstantiationFailure> ComponentStore::instantiate(
     ComponentCode const& code, ResolvedImports const& imports) noexcept
 {
     // Every refusal before the first step changes nothing, so none locks down.
-    if (_state == StoreState::Instantiating || _scheduler.currentThread() != nullptr || _hostActiveCalls > 0)
+    if (_scheduler.currentThread() != nullptr || _hostActiveCalls > 0)
         return fail(InstantiationFailureKind::Reentrant);
     if (_state == StoreState::LockedDown)
         return fail(InstantiationFailureKind::LockedDown);
@@ -793,6 +811,8 @@ std::expected<uint32_t, InstantiationFailure> ComponentStore::instantiate(
     auto result = std::expected<uint32_t, InstantiationFailure> {};
     try
     {
+        // Its start functions' frames, and those of every call under them, are live on the host's stack.
+        auto const active = ActiveCall { *this };
         result = run(code, imports);
     }
     catch (std::bad_alloc const&)
@@ -811,7 +831,10 @@ std::expected<uint32_t, InstantiationFailure> ComponentStore::instantiate(
     if (_state == StoreState::Instantiating)
         _state = StoreState::Live;
     if (!result)
+    {
         lockDown();
+        unwindIfLockedDown();
+    }
     return result;
 }
 
@@ -1096,13 +1119,12 @@ std::expected<void, Trap> ComponentStore::callGuestDestructor(GuestImplementor c
     // (Wasmtime 51 enters a sync call around it too, with a GuestThread of its own). Its task resolves once
     // it returned, as canon_lift's would, so that a thread it made may end it.
     auto const called = [&]() -> std::expected<void, Trap> {
+        auto const active = ActiveCall { *this };
         auto const task = TaskInProgress::begin(
             _resources.tasks(), _scheduler, instanceState(implementor.componentInstance));
         if (!task)
             return std::unexpected { task.error() };
-        enterCall();
         auto result = _store->call(*implementor.destructor, args, {});
-        leaveCall();
         if (!result)
             return std::unexpected { asTrap(fromCallError(result.error(), _pendingTrap)) };
         // A destructor's task is lent no borrow: it resolves.
