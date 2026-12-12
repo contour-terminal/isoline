@@ -57,7 +57,7 @@ std::shared_ptr<CompletionQueue> CompletionQueue::create(std::shared_ptr<canonic
     return std::make_shared<CompletionQueue>(Key {}, std::move(budget));
 }
 
-CompletionQueue::CompletionQueue(Key /*key*/, std::shared_ptr<canonical::LiveBytesBudget> budget) noexcept:
+CompletionQueue::CompletionQueue(Key /*key*/, std::shared_ptr<canonical::LiveBytesBudget> budget):
     _budget { std::move(budget) }
 {
 }
@@ -117,8 +117,10 @@ void CompletionQueue::release(CompletionHandle const& handle) noexcept
         if (_state == QueueState::Closed)
             return;
         auto& record = *handle._record;
-        ISOLINE_PRECONDITION(record.generation == handle._generation
-                             && record.state != CompletionState::Free);
+        // Released already, its slot reused or not (each release bumps the generation): another owner was
+        // first, and gave back the bytes.
+        if (record.generation != handle._generation)
+            return;
         if (record.state == CompletionState::Posted)
             unlinkLocked(record);
         record.state = CompletionState::Free;
@@ -127,8 +129,11 @@ void CompletionQueue::release(CompletionHandle const& handle) noexcept
         _freeHead = record.slot;
         work = std::move(record.work);
         --_outstanding;
+        // Before the wake, so that the woken wait finds them back.
+        _budget->release(HostCallBytes);
+        // Nothing may ever be posted again, so the parked wait looks at what is outstanding now.
+        wakeLocked();
     }
-    _budget->release(HostCallBytes);
     // The work's last reference may go here, outside the lock, so that its end may post or release.
 }
 
@@ -202,16 +207,17 @@ CompletionAttachment CompletionQueue::attach(WaitRecord& record) noexcept
     ISOLINE_PRECONDITION(_state == QueueState::Open && _attached == nullptr && record.waiter != nullptr
                          && record.state.load(std::memory_order_relaxed) == WaitState::Queued);
     _attached = &record;
-    // A post that landed before the attach must still end the park: nobody parks yet, so no unpark is due.
-    if (_head != nullptr)
+    // A post that landed before the attach must still end the park, and so must the last release: with
+    // nothing outstanding, nothing is left to wake it. Nobody parks yet, so no unpark is due.
+    if (_head != nullptr || _outstanding == 0)
         record.state.store(WaitState::Notified, std::memory_order_release);
     return CompletionAttachment { *this };
 }
 
 void CompletionQueue::detach() noexcept
 {
-    // Under the lock, so that it waits out a post still waking the record (Waking): once it returns, no post
-    // reads the record again.
+    // Under the lock, so that it waits out a post or a release still waking the record (Waking): once it
+    // returns, neither reads the record again.
     auto const lock = std::lock_guard { _mutex };
     _attached = nullptr;
 }
