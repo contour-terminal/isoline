@@ -71,18 +71,15 @@ class ComponentStore;
 /// `canon context.get` (definitions.py's canon_context_get, 2255-2262): the current thread's context slot.
 /// @param host The store.
 /// @param slot The slot, 0 or 1 (checked: validation admits no other).
-/// @return Its value; or BlockSync off a thread, where no context lives (a start function).
-/// @throws std::bad_alloc When the trap's message cannot be stored.
-[[nodiscard]] std::expected<uint64_t, Trap> contextGet(IBuiltinHost& host, uint32_t slot);
+/// @return Its value.
+[[nodiscard]] uint64_t contextGet(IBuiltinHost& host, uint32_t slot) noexcept;
 
 /// `canon context.set` (definitions.py's canon_context_set, 2264-2269): sets the current thread's context
 /// slot.
 /// @param host The store.
 /// @param slot The slot, 0 or 1 (checked).
 /// @param value Its new value.
-/// @return Nothing; or BlockSync off a thread.
-/// @throws std::bad_alloc When the trap's message cannot be stored.
-[[nodiscard]] std::expected<void, Trap> contextSet(IBuiltinHost& host, uint32_t slot, uint64_t value);
+void contextSet(IBuiltinHost& host, uint32_t slot, uint64_t value) noexcept;
 
 /// What `subtask.cancel` answers when the subtask did not resolve yet (definitions.py's BLOCKED).
 inline constexpr auto SubtaskBlocked = uint32_t { 0xFFFF'FFFF };
@@ -95,8 +92,8 @@ inline constexpr auto SubtaskBlocked = uint32_t { 0xFFFF'FFFF };
 /// @param index The subtask's handle index.
 /// @return The subtask's state, its resolution delivered; SubtaskBlocked when it is still unresolved; or
 ///         CannotLeave, UnknownHandle, WrongHandleType, SubtaskDelivered, CancelRequested,
-///         WaitableSyncAndAsync while it is in a waitable set, BlockSync for a wait off a thread, or the
-///         failure of a thread the cancellation ran.
+///         WaitableSyncAndAsync while it is in a waitable set, BlockSync for a wait on a seatless thread, or
+///         the failure of a thread the cancellation ran.
 /// @throws std::bad_alloc When a trap's message cannot be stored.
 [[nodiscard]] std::expected<uint32_t, CallError> subtaskCancel(ComponentStore& store,
                                                                uint32_t instance,
@@ -126,7 +123,8 @@ inline constexpr auto SubtaskBlocked = uint32_t { 0xFFFF'FFFF };
 /// @param binding The built-in's binding: its instance and its memory.
 /// @param set The set's handle index.
 /// @param pointer Where the event goes in the binding's memory.
-/// @return The event's code; or CannotLeave, UnknownHandle, WrongHandleType, BlockSync off a thread, Unwound,
+/// @return The event's code; or CannotLeave, UnknownHandle, WrongHandleType, BlockSync on a seatless thread,
+/// Unwound,
 ///         or UnalignedPointer or OutOfBounds as `store` traps.
 /// @throws std::bad_alloc When a trap's message cannot be stored.
 [[nodiscard]] std::expected<uint32_t, Trap> waitableSetWait(ComponentStore& store,
@@ -177,8 +175,7 @@ inline constexpr auto SubtaskBlocked = uint32_t { 0xFFFF'FFFF };
 /// `canon thread.index` (definitions.py's canon_thread_index, 2547-2552).
 /// @param host The store.
 /// @param instance The instance whose core code called it.
-/// @return The current thread's index in its instance's thread table; or CannotLeave, or BlockSync off a
-///         thread.
+/// @return The current thread's index in its instance's thread table; or CannotLeave.
 /// @throws std::bad_alloc When the trap's message cannot be stored.
 [[nodiscard]] std::expected<uint32_t, Trap> threadIndex(IBuiltinHost& host, uint32_t instance);
 
@@ -189,8 +186,8 @@ inline constexpr auto SubtaskBlocked = uint32_t { 0xFFFF'FFFF };
 /// @param binding The built-in's binding: its instance, table and start type (checked: both given).
 /// @param element The function's index in the table.
 /// @param closure Its argument: an i32's bits, or an i64's.
-/// @return The thread's index; or CannotLeave, BlockSync without a task to belong to (a start function),
-///         the core traps of call_indirect (UndefinedElement, UninitializedElement,
+/// @return The thread's index; or CannotLeave, the core traps of call_indirect (UndefinedElement,
+/// UninitializedElement,
 ///         IndirectCallTypeMismatch), Threads, FiberStackBytes or FiberUnavailable.
 /// @throws std::bad_alloc When the thread cannot be stored.
 [[nodiscard]] std::expected<uint32_t, Trap> threadNewIndirect(ComponentStore& store,
@@ -226,8 +223,8 @@ enum class Switch : uint8_t
 /// @param instance The instance whose core code called it.
 /// @param kind The switch.
 /// @param other The other thread's index: given exactly for the four switches that name one (checked).
-/// @return 0; or CannotLeave, BlockSync off a thread or on a seatless one (a call on its caller's stack,
-///         which may not block), UnknownThread, ResumeNotSuspended (the other thread is not suspended, or a
+/// @return 0; or CannotLeave, BlockSync on a seatless thread (a call on its caller's stack, which may not
+///         block), UnknownThread, ResumeNotSuspended (the other thread is not suspended, or a
 ///         promotion names the current one), or Unwound.
 /// @throws std::bad_alloc When the trap's message cannot be stored.
 [[nodiscard]] std::expected<uint32_t, Trap> threadSwitch(IBuiltinHost& host,

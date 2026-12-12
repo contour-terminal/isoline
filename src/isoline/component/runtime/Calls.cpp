@@ -1317,13 +1317,13 @@ std::expected<void, CallError> LoweredFunction::runConcurrentSync(std::span<isol
                 return called;
             if (subtask.resolved())
                 return recheckStore(*_store);
-            // D10: it waits on its own fiber; off one (a start function, a caller that cannot block), nothing
-            // may block. Nor may a call on its caller's stack (an inline call, a guest destructor, which
-            // definitions.py lifts synchronously, 2235-2240): its seatless thread refuses (BlockSync), on a
-            // fiber as on the host's stack.
+            // D10: it waits on its own fiber. A call on its caller's stack may not block (a start function,
+            // an inline call, a guest destructor, which definitions.py lifts synchronously, 2235-2240): its
+            // seatless thread refuses (BlockSync), on a fiber as on the host's stack. There is always a
+            // thread: only an async-typed callee is unresolved here, and an instance that lowers one
+            // synchronously may block (canBlockOf()), so no direct call, which keeps none, runs its code.
             auto* const thread = _store->currentThread();
-            if (thread == nullptr)
-                return std::unexpected { CallError { trapOf(TrapCode::BlockSync) } };
+            Require(thread != nullptr);
             if (auto waited = thread->waitUntil(SubtaskResolved { .subtask = &subtask }, Cancellable::No);
                 !waited)
                 return std::unexpected { CallError { std::move(waited.error()) } };

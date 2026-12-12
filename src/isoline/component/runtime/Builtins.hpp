@@ -42,8 +42,9 @@ class IBuiltinHost
     /// The component thread whose code runs now (definitions.py's current_thread(),
     /// Scheduler::innermostThread()): what a built-in reading its thread reads, and what a blocking one
     /// suspends; a seatless one, of a call on its caller's stack, blocks never (BlockSync).
-    /// @return It; null on the host's stack outside a call (a start function), where nothing runs on a
-    ///         thread.
+    /// @return It; null on the host's stack outside a call, or in a direct call, which keeps no thread, as
+    /// its
+    ///         callee has no built-in that reads or blocks one (directPlanOf()).
     [[nodiscard]] virtual Thread* currentThread() const noexcept = 0;
 
     /// The task whose code runs now: the innermost call in progress on the current stack (definitions.py's

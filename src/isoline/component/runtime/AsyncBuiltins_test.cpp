@@ -11,7 +11,9 @@
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/api/Types.hpp>
@@ -33,6 +35,7 @@
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/fiber/testing/SystemFiberStacks.hpp>
 
+using isoline::component::canonical::Trap;
 using isoline::component::canonical::TrapCode;
 using isoline::component::canonical::ValueBuilder;
 using isoline::component::canonical::Values;
@@ -47,11 +50,13 @@ using isoline::component::runtime::contextGet;
 using isoline::component::runtime::contextSet;
 using isoline::component::runtime::FiberPolicy;
 using isoline::component::runtime::GuestImplementor;
+using isoline::component::runtime::InstantiationFailureKind;
 using isoline::component::runtime::ITaskCaller;
 using isoline::component::runtime::LiftedFunction;
 using isoline::component::runtime::MaxBackpressure;
 using isoline::component::runtime::MayLeave;
 using isoline::component::runtime::ResolvedOptions;
+using isoline::component::runtime::StoreState;
 using isoline::component::runtime::taskCancel;
 using isoline::component::runtime::TaskExclusivity;
 using isoline::component::runtime::TaskId;
@@ -185,8 +190,10 @@ class AsyncFunction
 /// - `g`, callback-lifted: YIELDs once, then returns; its callback cancels the task on TASK_CANCELLED;
 /// - `w`, callback-lifted: WAITs on a set of its own forever, unless cancelled (as `g`'s callback);
 /// - `s`, stackful: waits on an empty set forever, cancellable never;
-/// - `drop-w`, sync: drops the set `w` waits on.
-/// Then the root's lowers of them: $block, $drop-w (sync) and $g, $w, $s (async).
+/// - `drop-w`, sync: drops the set `w` waits on;
+/// - `r`, callback-lifted: YIELDs once; its callback returns, a cancellation included;
+/// - `x`, async-typed, lifted without `async`: waits on an empty set forever, holding G's exclusive lock.
+/// Then the root's lowers of them: $block, $drop-w (sync) and $g, $w, $s, $r, $x (async).
 constexpr auto CalleeG = std::string_view { R"(
   (component $G
     (core module $libc (memory (export "mem") 1))
@@ -216,6 +223,7 @@ constexpr auto CalleeG = std::string_view { R"(
           (then (call $task.cancel) (return (i32.const 0))))
         (call $task.return)
         (i32.const 0))
+      (func (export "cb-r") (param i32 i32 i32) (result i32) (call $task.return) (i32.const 0))
       (func (export "s") (drop (call $wait (call $set-new) (i32.const 0))))
       (func (export "drop-w") (call $set-drop (global.get $wset))))
     (core instance $i (instantiate $m (with "" (instance
@@ -229,13 +237,17 @@ constexpr auto CalleeG = std::string_view { R"(
     (func (export "g") async (canon lift (core func $i "g") async (callback (core func $i "cb"))))
     (func (export "w") async (canon lift (core func $i "w") async (callback (core func $i "cb"))))
     (func (export "s") async (canon lift (core func $i "s") async))
-    (func (export "drop-w") (canon lift (core func $i "drop-w"))))
+    (func (export "drop-w") (canon lift (core func $i "drop-w")))
+    (func (export "r") async (canon lift (core func $i "g") async (callback (core func $i "cb-r"))))
+    (func (export "x") async (canon lift (core func $i "s"))))
   (instance $g (instantiate $G))
   (core func $block (canon lower (func $g "block")))
   (core func $drop-w (canon lower (func $g "drop-w")))
   (core func $g (canon lower (func $g "g") async))
   (core func $w (canon lower (func $g "w") async))
   (core func $s (canon lower (func $g "s") async))
+  (core func $r (canon lower (func $g "r") async))
+  (core func $x (canon lower (func $g "x") async))
 )" };
 
 /// A root component calling CalleeG: its async-typed export `f`, lifted without `async`, runs @p body, an i32
@@ -263,6 +275,8 @@ constexpr auto CalleeG = std::string_view { R"(
     (import "" "g" (func $g (result i32)))
     (import "" "w" (func $w (result i32)))
     (import "" "s" (func $s (result i32)))
+    (import "" "r" (func $r (result i32)))
+    (import "" "x" (func $x (result i32)))
     (import "" "cancel" (func $cancel (param i32) (result i32)))
     (import "" "cancel-async" (func $cancel-async (param i32) (result i32)))
     (import "" "subtask-drop" (func $subtask-drop (param i32)))
@@ -281,6 +295,8 @@ constexpr auto CalleeG = std::string_view { R"(
     (export "g" (func $g))
     (export "w" (func $w))
     (export "s" (func $s))
+    (export "r" (func $r))
+    (export "x" (func $x))
     (export "cancel" (func $cancel))
     (export "cancel-async" (func $cancel-async))
     (export "subtask-drop" (func $subtask-drop))
@@ -657,6 +673,193 @@ void tickUntilIdle(Harness& harness)
 
 } // namespace
 
+/// A component whose core start function sets context slot 0 to 42, reads it back and reads its thread's
+/// index, all on the start function's own task: `seen` returns the slot it read, `index` whether
+/// `thread.index` answered, and `f`, a later call on a task of its own, its own slot 0.
+constexpr auto StartReadsContext = std::string_view { R"((component
+  (core func $get (canon context.get i32 0))
+  (core func $set (canon context.set i32 0))
+  (core func $index (canon thread.index))
+  (core module $m
+    (import "" "get" (func $get (result i32)))
+    (import "" "set" (func $set (param i32)))
+    (import "" "index" (func $index (result i32)))
+    (global $seen (mut i32) (i32.const 0))
+    (global $index (mut i32) (i32.const 0))
+    (func $start
+      (call $set (i32.const 42))
+      (global.set $seen (call $get))
+      (global.set $index (i32.add (call $index) (i32.const 1))))
+    (start $start)
+    (func (export "seen") (result i32) (global.get $seen))
+    (func (export "index") (result i32) (global.get $index))
+    (func (export "f") (result i32) (call $get)))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "get" (func $get))
+    (export "set" (func $set))
+    (export "index" (func $index))))))
+  (func (export "seen") (result u32) (canon lift (core func $i "seen")))
+  (func (export "index") (result u32) (canon lift (core func $i "index")))
+  (func (export "f") (result u32) (canon lift (core func $i "f"))))
+)" };
+
+TEST_CASE("AsyncBuiltins.startFunctionHasItsOwnContext")
+{
+    // A core start function runs as an implicitly sync call into its component instance (the pin's
+    // dont-block-start.wast; Wasmtime 51's start_raw enters it as a sync-lifted call, with a GuestThread of
+    // its own): its thread-reading built-ins read its own task's thread, whose storage starts [0,0].
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const fibers = GENERATE(FiberPolicy::Static, FiberPolicy::Always);
+    auto harness = Harness { componentOfText(StartReadsContext), threadingOptions(engine, fibers) };
+    auto const instance = harness.instance();
+    CHECK(u32Result(call(*harness.store, instance, "seen")) == 42);
+    CHECK(u32Result(call(*harness.store, instance, "index")) != 0);
+    CHECK(u32Result(call(*harness.store, instance, "f")) == 0);
+}
+
+/// A component whose core start function runs @p body, with the thread built-ins $new (thread.new-indirect
+/// over a table whose slot 0 holds $thread, which stores its closure in global $seen), $resume-later and
+/// $yield imported; `seen` returns the global.
+[[nodiscard]] std::string startRunning(std::string_view body)
+{
+    return std::string { R"((component
+  (core type $thread (func (param i32)))
+  (core module $libc (table (export "t") 1 funcref))
+  (core instance $libc (instantiate $libc))
+  (alias core export $libc "t" (core table $t))
+  (core func $new (canon thread.new-indirect $thread (core table $libc "t")))
+  (core func $resume-later (canon thread.resume-later))
+  (core func $yield (canon thread.yield))
+  (core module $m
+    (import "" "t" (table 1 funcref))
+    (import "" "new" (func $new (param i32 i32) (result i32)))
+    (import "" "resume-later" (func $resume-later (param i32)))
+    (import "" "yield" (func $yield (result i32)))
+    (global $seen (mut i32) (i32.const -1))
+    (elem (i32.const 0) func $thread)
+    (func $thread (param $c i32) (global.set $seen (local.get $c)))
+    (func $start )" }
+           + std::string { body } + R"()
+    (start $start)
+    (func (export "seen") (result i32) (global.get $seen)))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "t" (table $t))
+    (export "new" (func $new))
+    (export "resume-later" (func $resume-later))
+    (export "yield" (func $yield))))))
+  (func (export "seen") (result u32) (canon lift (core func $i "seen"))))
+)";
+}
+
+TEST_CASE("AsyncBuiltins.newIndirectInStartFunction")
+{
+    // newIndirectInDestructor's twin: the thread joins the start function's task, which resolved once the
+    // function returned, so the thread runs on a later tick and ends the task rather than trap
+    // TaskUnresolved.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness = Harness { componentOfText(startRunning(
+                                 "(call $resume-later (call $new (i32.const 0) (i32.const 5)))")),
+                             threadingOptions(engine) };
+    auto const instance = harness.instance();
+    CHECK(harness.store->scheduler().liveThreads() == 1);
+    tickUntilIdle(harness);
+    CHECK(harness.store->state() != StoreState::LockedDown);
+    CHECK(harness.store->scheduler().liveThreads() == 0);
+    CHECK(harness.store->resources().tasks().size() == 0);
+    CHECK(u32Result(call(*harness.store, instance, "seen")) == 5);
+}
+
+TEST_CASE("AsyncBuiltins.startFunctionYieldReturnsAtOnce")
+{
+    // destructorYieldReturnsAtOnce's twin: a yield on the start function's seatless thread returns 0 at once.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness =
+        Harness { componentOfText(startRunning("(global.set $seen (i32.add (call $yield) (i32.const 3)))")),
+                  threadingOptions(engine) };
+    auto const instance = harness.instance();
+    CHECK(u32Result(call(*harness.store, instance, "seen")) == 3);
+}
+
+TEST_CASE("AsyncBuiltins.threadOutlivesTrappedStartFunction")
+{
+    // A start function that makes a thread and then traps: the thread never runs, and the store's teardown
+    // ends it and the task it keeps.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness =
+        Harness { componentOfText(startRunning(
+                      "(call $resume-later (call $new (i32.const 0) (i32.const 5))) (unreachable)")),
+                  threadingOptions(engine) };
+    auto const outcome = harness.instantiate();
+    REQUIRE_FALSE(outcome.has_value());
+    REQUIRE(outcome.error().kind == InstantiationFailureKind::Trap);
+    CHECK(std::get<Trap>(outcome.error().detail).core == isoline::api::TrapCode::Unreachable);
+    CHECK(harness.store->state() == StoreState::LockedDown);
+    CHECK(harness.store->scheduler().liveThreads() == 1);
+    CHECK(harness.store->resources().tasks().size() == 1);
+    harness.store.reset();
+}
+
+/// A component whose async callback export `y` yields to its loop before it returns; a nested component's
+/// start function calls `y` through an `async` lower, so `y`'s parked thread keeps its index in the root's
+/// thread table while the root instantiates one more core module, of fields @p last.
+[[nodiscard]] std::string instantiatingBesideParkedThread(std::string_view last)
+{
+    return std::string { R"((component
+  (core func $task.return (canon task.return))
+  (core module $m
+    (import "" "task.return" (func $task.return))
+    (func (export "y") (result i32) (i32.const 1))
+    (func (export "cb") (param i32 i32 i32) (result i32) (call $task.return) (i32.const 0)))
+  (core instance $i (instantiate $m (with "" (instance (export "task.return" (func $task.return))))))
+  (func $y async (canon lift (core func $i "y") async (callback (core func $i "cb"))))
+  (component $C
+    (import "y" (func $y async))
+    (core func $lowered (canon lower (func $y) async))
+    (core module $m
+      (import "" "y" (func $y (result i32)))
+      (func $start (drop (call $y)))
+      (start $start))
+    (core instance (instantiate $m (with "" (instance (export "y" (func $lowered)))))))
+  (instance (instantiate $C (with "y" (func $y))))
+  (core module $last )" }
+           + std::string { last } + R"()
+  (core instance (instantiate $last)))
+)";
+}
+
+TEST_CASE("AsyncBuiltins.startTaskNeedsRoomInTheThreadTable")
+{
+    // Only a module with a start function calls into the component instance (Wasmtime 51's needs_startup), so
+    // only its instantiation needs a thread index; the instance's other threads may have taken the last one.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto options = threadingOptions(engine);
+    options.limits.maxThreads = 1;
+    SECTION("a module without a start function needs none")
+    {
+        auto harness = Harness { componentOfText(instantiatingBesideParkedThread("(func)")), options };
+        std::ignore = harness.instance();
+        CHECK(harness.store->scheduler().liveThreads() == 1);
+        tickUntilIdle(harness);
+        CHECK(harness.store->scheduler().liveThreads() == 0);
+    }
+    SECTION("one with a start function traps")
+    {
+        auto harness =
+            Harness { componentOfText(instantiatingBesideParkedThread("(func $start) (start $start)")),
+                      options };
+        auto const outcome = harness.instantiate();
+        REQUIRE_FALSE(outcome.has_value());
+        REQUIRE(outcome.error().kind == InstantiationFailureKind::Trap);
+        CHECK(std::get<Trap>(outcome.error().detail).code == TrapCode::Threads);
+        CHECK(harness.store->state() == StoreState::LockedDown);
+    }
+}
+
 TEST_CASE("AsyncBuiltins.destructorHasItsOwnContext")
 {
     // definitions.py's canon_resource_drop lifts the destructor into a task and thread of its own, whose
@@ -784,7 +987,7 @@ TEST_CASE("AsyncBuiltins.foreignDestructorHasItsImplementorsThread")
 TEST_CASE("AsyncBuiltins.contextIsPerThread")
 {
     // definitions.py's canon_context_get/set: the slots are the current thread's (Thread.storage), so two
-    // threads of one task each read their own; off a thread there is none to read.
+    // threads of one task each read their own.
     auto harness = SchedulerHarness {};
     auto host = FakeBuiltinHost {};
     auto& task = harness.tasks().begin(0, TaskExclusivity::Shared);
@@ -797,18 +1000,15 @@ TEST_CASE("AsyncBuiltins.contextIsPerThread")
     REQUIRE(second.has_value());
 
     host.thread = &first->get();
-    REQUIRE(contextSet(host, 0, 7).has_value());
+    contextSet(host, 0, 7);
     host.thread = &second->get();
-    REQUIRE(contextSet(host, 0, 9).has_value());
-    REQUIRE(contextSet(host, 1, 11).has_value());
+    contextSet(host, 0, 9);
+    contextSet(host, 1, 11);
     CHECK(contextGet(host, 0) == 9U);
     CHECK(contextGet(host, 1) == 11U);
     host.thread = &first->get();
     CHECK(contextGet(host, 0) == 7U);
     CHECK(contextGet(host, 1) == 0U);
-    host.thread = nullptr;
-    CHECK(trapCodeOf(CallError { contextGet(host, 0).error() }) == TrapCode::BlockSync);
-    CHECK(trapCodeOf(CallError { contextSet(host, 0, 1).error() }) == TrapCode::BlockSync);
 }
 
 TEST_CASE("AsyncBuiltins.contextIsPerGuestThread")
@@ -884,6 +1084,121 @@ TEST_CASE("AsyncBuiltins.taskCancelNotDelivered")
     CHECK(task.state() == isoline::component::runtime::Task::State::Resolved);
     CHECK(trapCodeOf(taskCancel(host, 0).error()) == TrapCode::TaskNotCancelled);
     host.resources().tasks().end(task.id());
+}
+
+namespace
+{
+/// The trap an outcome carries; nothing when it succeeded.
+template <typename T, typename E>
+[[nodiscard]] std::optional<TrapCode> trapOfOutcome(std::expected<T, E> const& outcome)
+{
+    if (outcome)
+        return std::nullopt;
+    return trapCodeOf(CallError { outcome.error() });
+}
+
+/// One built-in that checks may_leave first, called on an instance that may not leave.
+struct MayLeaveRow
+{
+    std::string_view name; ///< The built-in.
+    /// Calls it for the instance of the binding.
+    std::optional<TrapCode> (*call)(isoline::component::runtime::ComponentStore& store,
+                                    BuiltinBinding const& binding);
+};
+
+using isoline::component::runtime::Switch;
+
+/// Every built-in of this file that traps while its instance may not leave, but task.cancel
+/// (taskCancelNotDelivered).
+constexpr auto MayLeaveRows = std::to_array<MayLeaveRow>({
+    { "task.return",
+      [](auto& /*store*/, auto const& binding) { return trapOfOutcome(taskReturn(binding, {})); } },
+    { "subtask.cancel",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::subtaskCancel(
+              store, binding.instance, isoline::component::canonical::AsyncOption::Async, 1));
+      } },
+    { "subtask.drop",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::subtaskDrop(store, binding.instance, 1));
+      } },
+    { "waitable-set.new",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::waitableSetNew(store, binding.instance));
+      } },
+    { "waitable-set.wait",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::waitableSetWait(store, binding, 1, 0));
+      } },
+    { "waitable-set.poll",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::waitableSetPoll(store, binding, 1, 0));
+      } },
+    { "waitable-set.drop",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::waitableSetDrop(store, binding.instance, 1));
+      } },
+    { "waitable.join",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::waitableJoin(store, binding.instance, 1, 0));
+      } },
+    { "thread.index",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::threadIndex(store, binding.instance));
+      } },
+    { "thread.new-indirect",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::threadNewIndirect(store, binding, 0, 0));
+      } },
+    { "thread.resume-later",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::threadResumeLater(store, binding.instance, 1));
+      } },
+    { "thread.suspend",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::threadSwitch(
+              store, binding.instance, Switch::Suspend, std::nullopt));
+      } },
+    { "thread.yield",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::threadSwitch(
+              store, binding.instance, Switch::Yield, std::nullopt));
+      } },
+    { "thread.suspend-then-resume",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::threadSwitch(
+              store, binding.instance, Switch::SuspendThenResume, 1U));
+      } },
+    { "thread.yield-then-resume",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::threadSwitch(
+              store, binding.instance, Switch::YieldThenResume, 1U));
+      } },
+    { "thread.suspend-then-promote",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::threadSwitch(
+              store, binding.instance, Switch::SuspendThenPromote, 1U));
+      } },
+    { "thread.yield-then-promote",
+      [](auto& store, auto const& binding) {
+          return trapOfOutcome(isoline::component::runtime::threadSwitch(
+              store, binding.instance, Switch::YieldThenPromote, 1U));
+      } },
+});
+} // namespace
+
+TEST_CASE("AsyncBuiltins.mayLeaveTrapsFirst")
+{
+    // definitions.py: each of these built-ins begins with trap_if(not task.inst.may_leave), so on an instance
+    // that may not leave it traps CannotLeave before it reads a handle, a thread or memory.
+    auto harness = Harness { componentOfText("(component)") };
+    auto& store = *harness.store;
+    auto const instance = store.resources().instances().add();
+    store.resources().instances()[instance].mayLeave = MayLeave::No;
+    auto const binding = BuiltinBinding { .host = store, .instance = instance };
+    auto const& row = GENERATE(from_range(MayLeaveRows));
+    CAPTURE(row.name);
+    CHECK(row.call(store, binding) == TrapCode::CannotLeave);
 }
 
 TEST_CASE("AsyncBuiltins.taskReturnChecksThroughItsHost")
@@ -1175,6 +1490,59 @@ TEST_CASE("AsyncBuiltins.cancelStackfulIsNeverDelivered")
           == TrapCode::CancelRequested);
     CHECK(trapCodeOf(callRootCallingG("(call $cancel (i32.shr_u (call $s) (i32.const 4)))", engine))
           == TrapCode::Deadlock);
+}
+
+TEST_CASE("AsyncBuiltins.cancelYieldParkedCallbackDeliversTaskCancelled")
+{
+    // definitions.py (2093-2098): a callback task parked at YIELD is cancellable and ready while its instance
+    // is free, so a cancellation resumes it at once: its callback gets TASK_CANCELLED and cancels the task,
+    // CANCELLED_BEFORE_RETURNED (4).
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const cancel = GENERATE(std::string_view { "$cancel" }, std::string_view { "$cancel-async" });
+    CAPTURE(cancel);
+    auto const outcome = callRootCallingG(std::string { R"(
+      (local.set $h (i32.shr_u (call $g) (i32.const 4)))
+      (call )" } + std::string { cancel } + R"( (local.get $h)))",
+                                          engine);
+    CHECK(u32Result(outcome) == 4U);
+}
+
+TEST_CASE("AsyncBuiltins.cancelAnsweredByTaskReturn")
+{
+    // definitions.py's subtask.cancel: a callee that answers TASK_CANCELLED with `task.return` resolves
+    // with its results, so the cancel reads RETURNED (2), not a cancelled state.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const cancel = GENERATE(std::string_view { "$cancel" }, std::string_view { "$cancel-async" });
+    CAPTURE(cancel);
+    auto const outcome = callRootCallingG(std::string { R"(
+      (local.set $h (i32.shr_u (call $r) (i32.const 4)))
+      (call )" } + std::string { cancel } + R"( (local.get $h)))",
+                                          engine);
+    CHECK(u32Result(outcome) == 2U);
+}
+
+TEST_CASE("AsyncBuiltins.cancelWhileSiblingHoldsTheLockStaysPending")
+{
+    // definitions.py's request_cancellation (467-476): a started task is resumed only when its wait is
+    // cancellable and ready. `w` waits cancellably, but `x`, a sibling in G, holds G's exclusive lock, so
+    // `w` is not ready: the cancellation stays pending, an async cancel answers BLOCKED, and a second traps.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    CHECK(u32Result(callRootCallingG(R"(
+      (local.set $h (i32.shr_u (call $w) (i32.const 4)))
+      (drop (call $x))
+      (call $cancel-async (local.get $h)))",
+                                     engine))
+          == 0xFFFF'FFFFU);
+    CHECK(trapCodeOf(callRootCallingG(R"(
+      (local.set $h (i32.shr_u (call $w) (i32.const 4)))
+      (drop (call $x))
+      (drop (call $cancel-async (local.get $h)))
+      (call $cancel-async (local.get $h)))",
+                                      engine))
+          == TrapCode::CancelRequested);
 }
 
 TEST_CASE("AsyncBuiltins.switchToSelfTraps")

@@ -224,14 +224,14 @@ namespace
         return {};
     }
 
-    /// The current thread: what a built-in reading or blocking its thread needs.
-    /// @return It; or BlockSync off one (a start function), where nothing runs on a thread.
-    [[nodiscard]] std::expected<std::reference_wrapper<Thread>, Trap> currentThreadOf(IBuiltinHost& host)
+    /// The current thread: what a built-in reading or blocking its thread needs. All guest code has one, a
+    /// start function and a destructor too, but a direct call's on the host's stack, whose instance has no
+    /// such built-in (directPlanOf()).
+    [[nodiscard]] Thread& currentThreadOf(IBuiltinHost& host) noexcept
     {
         auto* const thread = host.currentThread();
-        if (thread == nullptr)
-            return std::unexpected { trapOf(TrapCode::BlockSync) };
-        return std::ref(*thread);
+        ISOLINE_PRECONDITION(thread != nullptr);
+        return *thread;
     }
 
     /// definitions.py's unpack_event (2329-2335): @p event's index and payload at @p pointer of the binding's
@@ -402,22 +402,18 @@ std::expected<void, CallError> taskCancel(IBuiltinHost& host, uint32_t instance)
     return task->cancel();
 }
 
-std::expected<uint64_t, Trap> contextGet(IBuiltinHost& host, uint32_t slot)
+uint64_t contextGet(IBuiltinHost& host, uint32_t slot) noexcept
 {
-    return currentThreadOf(host).transform([slot](Thread& thread) noexcept {
-        auto const& storage = thread.storage();
-        ISOLINE_PRECONDITION(slot < storage.size());
-        return storage[slot];
-    });
+    auto const& storage = currentThreadOf(host).storage();
+    ISOLINE_PRECONDITION(slot < storage.size());
+    return storage[slot];
 }
 
-std::expected<void, Trap> contextSet(IBuiltinHost& host, uint32_t slot, uint64_t value)
+void contextSet(IBuiltinHost& host, uint32_t slot, uint64_t value) noexcept
 {
-    return currentThreadOf(host).transform([slot, value](Thread& thread) noexcept {
-        auto& storage = thread.storage();
-        ISOLINE_PRECONDITION(slot < storage.size());
-        storage[slot] = value;
-    });
+    auto& storage = currentThreadOf(host).storage();
+    ISOLINE_PRECONDITION(slot < storage.size());
+    storage[slot] = value;
 }
 
 std::expected<uint32_t, CallError> subtaskCancel(ComponentStore& store,
@@ -450,15 +446,10 @@ std::expected<uint32_t, CallError> subtaskCancel(ComponentStore& store,
         if (auto requested = requestCancellation(store, *handle); !requested)
             return std::unexpected { std::move(requested.error()) };
         if (async == canonical::AsyncOption::Sync && !subtask.resolved())
-        {
-            auto thread = currentThreadOf(store);
-            if (!thread)
-                return std::unexpected { CallError { std::move(thread.error()) } };
-            if (auto waited =
-                    thread->get().waitUntil(SubtaskResolved { .subtask = &subtask }, Cancellable::No);
+            if (auto waited = currentThreadOf(store).waitUntil(SubtaskResolved { .subtask = &subtask },
+                                                               Cancellable::No);
                 !waited)
                 return std::unexpected { CallError { std::move(waited.error()) } };
-        }
         if (!subtask.resolved())
             return SubtaskBlocked;
     }
@@ -514,11 +505,8 @@ std::expected<uint32_t, Trap> waitableSetWait(ComponentStore& store,
     auto found = waitableSetAt(store.resources().instances(), binding.instance, set);
     if (!found)
         return std::unexpected { std::move(found.error()) };
-    auto thread = currentThreadOf(store);
-    if (!thread)
-        return std::unexpected { std::move(thread.error()) };
     // A set with a waiter is never dropped (DropSetWithWaiters), so it outlives the wait.
-    return (*found)->wait(thread->get()).and_then([&](Event const& event) {
+    return (*found)->wait(currentThreadOf(store)).and_then([&](Event const& event) {
         return unpackEvent(store, binding, pointer, event);
     });
 }
@@ -585,11 +573,10 @@ std::expected<uint32_t, Trap> threadIndex(IBuiltinHost& host, uint32_t instance)
 {
     if (auto left = checkMayLeave(host, instance); !left)
         return std::unexpected { std::move(left.error()) };
-    return currentThreadOf(host).transform([](Thread const& thread) noexcept {
-        // A thread that runs guest code entered its instance, which registered it.
-        ISOLINE_INVARIANT(thread.index().has_value());
-        return thread.index().value_or(0);
-    });
+    // A thread that runs guest code entered its instance, which registered it.
+    auto const index = currentThreadOf(host).index();
+    Require(index.has_value());
+    return *index;
 }
 
 std::expected<uint32_t, Trap> threadNewIndirect(ComponentStore& store,
@@ -597,15 +584,16 @@ std::expected<uint32_t, Trap> threadNewIndirect(ComponentStore& store,
                                                 uint64_t element,
                                                 uint64_t closure)
 {
-    Require(binding.table.has_value() && binding.startType.has_value());
+    // definitions.py's canon_thread_new_indirect checks may_leave first.
     if (auto left = checkMayLeave(store, binding.instance); !left)
         return std::unexpected { std::move(left.error()) };
+    Require(binding.table.has_value() && binding.startType.has_value());
     // definitions.py's current_task(): the thread belongs to it, whether it runs on threads of its own
-    // (liftCall()) or on its caller's stack (a guest destructor's, whose task then ends with the thread,
-    // TaskTable::endWhenThreadless()). Off any (a start function), there is no task to add it to.
+    // (liftCall()) or on its caller's stack (a guest destructor's or a start function's, whose task then ends
+    // with the thread, TaskTable::endWhenThreadless()). There is one, as there is a current thread
+    // (currentThreadOf()).
     auto* const task = store.currentTask();
-    if (task == nullptr)
-        return std::unexpected { trapOf(TrapCode::BlockSync) };
+    Require(task != nullptr);
     // definitions.py's ftbl.get(fi) and trap_if(f.t != ft): the core traps of call_indirect.
     auto& core = store.coreStore();
     auto const reference = core.tableGet(*binding.table, element);
@@ -680,10 +668,7 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<uint32_t, Trap> threadSwitch(IBuiltinHos
     Require(other.has_value() == (kind != Switch::Suspend && kind != Switch::Yield));
     if (auto left = checkMayLeave(host, instance); !left)
         return std::unexpected { std::move(left.error()) };
-    auto current = currentThreadOf(host);
-    if (!current)
-        return std::unexpected { std::move(current.error()) };
-    auto& thread = current->get();
+    auto& thread = currentThreadOf(host);
     auto target = [&]() -> std::expected<Thread*, Trap> {
         if (!other)
             return nullptr;
@@ -794,11 +779,11 @@ BuiltinFunction makeTaskCancel(BuiltinBinding const& binding)
 
 BuiltinFunction makeContextGet(BuiltinBinding const& binding)
 {
-    return asyncBuiltin(binding,
-                        isoline::api::FuncType { .params = {}, .results = { contextTypeOf(binding) } },
-                        [&host = binding.host, slot = contextSlotOf(binding)](auto) {
-                            return oneResult(contextGet(host, slot));
-                        });
+    return asyncBuiltin(
+        binding,
+        isoline::api::FuncType { .params = {}, .results = { contextTypeOf(binding) } },
+        [&host = binding.host, slot = contextSlotOf(binding)](
+            auto) -> std::expected<std::optional<uint64_t>, CallError> { return contextGet(host, slot); });
 }
 
 BuiltinFunction makeContextSet(BuiltinBinding const& binding)
@@ -806,8 +791,10 @@ BuiltinFunction makeContextSet(BuiltinBinding const& binding)
     return asyncBuiltin(
         binding,
         isoline::api::FuncType { .params = { contextTypeOf(binding) }, .results = {} },
-        [&host = binding.host, slot = contextSlotOf(binding)](std::span<isoline::api::Value const> args) {
-            return noResult(contextSet(host, slot, bitsOf(args[0])));
+        [&host = binding.host, slot = contextSlotOf(binding)](
+            std::span<isoline::api::Value const> args) -> std::expected<std::optional<uint64_t>, CallError> {
+            contextSet(host, slot, bitsOf(args[0]));
+            return std::optional<uint64_t> {};
         });
 }
 
