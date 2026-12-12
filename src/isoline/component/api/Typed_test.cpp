@@ -1912,14 +1912,16 @@ TEST_CASE("Typed.hostOwnsAreBoundedAndTornDown")
         CHECK(refused.error().message() == "host-held owns exceed the limit of 1");
         REQUIRE(isoline::component::api::typed::drop(store, one).has_value());
         // hoard()'s second forget() hands the host a second own while it holds the first: the call fails
-        // ResourceExhausted and locks the store down; the store's end destroys both.
+        // ResourceExhausted and locks the store down, which destroys the one it could not hold (D13); the
+        // store's end destroys the one the host holds.
         auto const hoarded = bound<void()>(instance, "hoard")();
         REQUIRE(failureOf(hoarded) == ComponentCallFailure::ResourceExhausted);
         CHECK(hoarded.error().message()
               == "component store resources exhausted: host-held owns exceed the limit of 1");
         CHECK(store.isLockedDown());
+        CHECK(world.destructor->destroyed == std::vector<uint32_t> { 7, 2 });
         store = world.store();
-        CHECK(world.destructor->destroyed == std::vector<uint32_t> { 7, 1, 2 });
+        CHECK(world.destructor->destroyed == std::vector<uint32_t> { 7, 2, 1 });
     }
     SECTION("owns a call returns past maxHostOwns fail it")
     {

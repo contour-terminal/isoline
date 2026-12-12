@@ -58,14 +58,6 @@ enum class CallerCode : uint8_t
     Running, ///< A caller is lowering or lifting: entering the store is a contract violation.
 };
 
-/// Whether a ComponentStore may still run guest code (D6, Component Invariant #1).
-enum class StoreState : uint8_t
-{
-    Live,          ///< It may.
-    Instantiating, ///< It may, and an instantiate() runs: a nested one is refused (Reentrant).
-    LockedDown,    ///< A trap ended a call or an instantiation: no guest code of it runs again.
-};
-
 /// What a host callee's direct route works with (D7's typed route): the caller's side and core values, which
 /// it lifts its arguments from and lowers its results into itself, with no canonical::Values between.
 struct DirectHostCall
@@ -451,6 +443,17 @@ class ComponentStore final: public IBuiltinHost
     /// as every other member: another thread stops a running call with coreStore().interrupter().
     void lockDown() noexcept { _state = StoreState::LockedDown; }
 
+    /// D13: once the store is locked down and the outermost host entry returns, unwinds every thread it holds
+    /// (Scheduler::unwindIfLockedDown()), then releases the records they leave as its end would: the tasks
+    /// end, every host resource a handle table holds (or an orphan) is destroyed once, every handle table is
+    /// emptied and every waitable destroyed. Budgets, stacks and host resources come back at the trap, not at
+    /// the store's end; no guest code runs on the way. The completion queue and the API layer's records stay
+    /// until the end. The one rule of when: no entry is in progress, neither counted on the host's stack
+    /// (ActiveCall) nor on a fiber. Every entry is counted for as long as a frame of it may name the store's
+    /// records, then calls this, which does nothing but in the outermost: a call, a drop's guest destructor
+    /// and instantiate() here; Task 7's tick(), runUntil() and callAsync() as they land.
+    void unwindIfLockedDown() noexcept;
+
     /// The carrier of a trap crossing core frames (canonical::PendingTrap).
     [[nodiscard]] canonical::PendingTrap& pendingTrap() noexcept override { return _pendingTrap; }
 
@@ -558,12 +561,13 @@ class ComponentStore final: public IBuiltinHost
     /// @param holder Who passed them.
     void undeliver(std::span<canonical::ResourceValue const> owns, OwnHolder holder) noexcept;
 
-    /// The calls of the store in progress on the host's stack, nested ones included: with a call on a fiber
-    /// (scheduler().currentThread()), what refuses a re-entrant instantiate().
+    /// The entries of the store in progress on the host's stack, nested ones included: calls, an
+    /// instantiation and a lockdown's unwind and release (unwindIfLockedDown()). With a call on a fiber
+    /// (scheduler().currentThread()), what makes the store busy: it refuses a re-entrant instantiate().
     [[nodiscard]] uint32_t activeCalls() const noexcept { return _hostActiveCalls; }
 
-    /// Counts a call in progress (Calls.cpp), so instantiate() refuses to run inside it: on the host's stack,
-    /// in activeCalls(); on a fiber, the fiber running is what refuses it. Precondition (checked): no direct
+    /// Counts an entry in progress (ActiveCall, DirectCall): on the host's stack, in activeCalls(); on a
+    /// fiber, the fiber running is what tells it. Precondition (checked): no direct
     /// call's caller is lowering or lifting (CallerCode::Running).
     void enterCall() noexcept
     {
@@ -630,7 +634,7 @@ class ComponentStore final: public IBuiltinHost
     canonical::ScratchPool _scratch {}; ///< The buffers lifts and lowers lease, reused across calls.
     canonical::PendingTrap _pendingTrap {};
     StoreState _state = StoreState::Live;
-    uint32_t _hostActiveCalls = 0;                ///< The calls in progress on the host's stack.
+    uint32_t _hostActiveCalls = 0;                ///< The entries in progress on the host's stack.
     CallerCode _callerCode = CallerCode::Outside; ///< Whether a direct call's caller lowers or lifts.
     uint32_t _coreInstances = 0;                  ///< Core instances created, against maxCoreInstances.
     std::deque<ComponentCode> _codes {};          ///< Every code instantiated, kept for the store's life.
@@ -647,6 +651,24 @@ class ComponentStore final: public IBuiltinHost
     std::deque<std::string> _hostNames {}; ///< The host's export names, copied.
     std::map<HostResourceIdentity const*, ResourceTypeIndex> _hostResources {};  ///< By identity.
     std::vector<std::shared_ptr<HostResourceIdentity const>> _hostIdentities {}; ///< Keeps them alive.
+};
+
+/// Counts an entry of a store in progress while it lives (ComponentStore::enterCall()): the store is busy, so
+/// it refuses instantiate(), may not be moved or destroyed, and its lockdown unwinds and releases nothing.
+/// Held for as long as a frame of the entry may name the store's records.
+class ActiveCall
+{
+  public:
+    /// @param store The store entered; outlives the entry.
+    explicit ActiveCall(ComponentStore& store) noexcept: _store { &store } { store.enterCall(); }
+    ActiveCall(ActiveCall const&) = delete;
+    ActiveCall& operator=(ActiveCall const&) = delete;
+    ActiveCall(ActiveCall&&) = delete;
+    ActiveCall& operator=(ActiveCall&&) = delete;
+    ~ActiveCall() { _store->leaveCall(); }
+
+  private:
+    ComponentStore* _store;
 };
 
 } // namespace isoline::component::runtime

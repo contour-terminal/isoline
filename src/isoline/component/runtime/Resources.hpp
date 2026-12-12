@@ -285,6 +285,11 @@ class ResourceStore
     /// (checked): no task is in progress, so no call is running in the store.
     void destroyHostResources() noexcept;
 
+    /// Ends every lend, destroys every host resource as destroyHostResources() does, then empties every
+    /// handle table, releasing its slots: a locked-down store's records once its threads unwound (D13).
+    /// Precondition (checked): no task is in progress.
+    void releaseHandles() noexcept;
+
     /// @return The handle budget.
     [[nodiscard]] HandleBudget& budget() noexcept { return _budget; }
     /// @return The instances.

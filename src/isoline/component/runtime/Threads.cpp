@@ -290,6 +290,11 @@ bool Thread::ready() const noexcept
     return _state == ThreadState::Waiting && isReady(_ready);
 }
 
+bool Thread::isUnwinding() const noexcept
+{
+    return _scheduler->_unwinding == Scheduler::Unwinding::Yes;
+}
+
 ISOLINE_FIBER_SWITCH_SITE std::expected<WaitOutcome, Trap> Thread::block(std::optional<ReadyPredicate> ready,
                                                                          Thread* switchTo,
                                                                          Cancellable cancellable)
@@ -301,7 +306,7 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<WaitOutcome, Trap> Thread::block(std::op
     // Checked before anything changes: a thread blocks only on its own fiber, as the innermost thread there.
     Require(_scheduler->_current == this && _innermost == nullptr);
     // The store unwinds: no frame of a thread suspends again.
-    if (_scheduler->_unwinding == Scheduler::Unwinding::Yes)
+    if (isUnwinding())
         return std::unexpected { trapOf(TrapCode::Unwound) };
     if (ready)
         startWaiting(*ready);

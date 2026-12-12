@@ -834,8 +834,8 @@ TEST_CASE("AsyncBuiltins.startFunctionYieldReturnsAtOnce")
 
 TEST_CASE("AsyncBuiltins.threadOutlivesTrappedStartFunction")
 {
-    // A start function that makes a thread and then traps: the thread never runs, and the store's teardown
-    // ends it and the task it keeps.
+    // A start function that makes a thread and then traps: the thread and the task it keeps outlive the
+    // function's frames, and the lockdown ends both as the instantiation returns (D13), not the store's end.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
     auto harness =
@@ -847,9 +847,8 @@ TEST_CASE("AsyncBuiltins.threadOutlivesTrappedStartFunction")
     REQUIRE(outcome.error().kind == InstantiationFailureKind::Trap);
     CHECK(std::get<Trap>(outcome.error().detail).core == isoline::api::TrapCode::Unreachable);
     CHECK(harness.store->state() == StoreState::LockedDown);
-    CHECK(harness.store->scheduler().liveThreads() == 1);
-    CHECK(harness.store->resources().tasks().size() == 1);
-    harness.store.reset();
+    CHECK(harness.store->scheduler().liveThreads() == 0);
+    CHECK(harness.store->resources().tasks().size() == 0);
 }
 
 namespace
