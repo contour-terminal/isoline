@@ -189,10 +189,15 @@ TEST_CASE("Waitables.storeChargesLiveBytes")
         CHECK(store.waitables() == 0);
         CHECK(budget.live() == 0);
 
-        auto const setRefused = store.createSet();
+        // A set's size depends on the standard library (libc++'s is smaller than a TestWaitable's), so it
+        // is refused by a budget of its own.
+        auto setBudget = LiveBytesBudget { sizeof(WaitableSet) - 1 };
+        auto setStore = WaitableStore { setBudget };
+        auto const setRefused = setStore.createSet();
         REQUIRE_FALSE(setRefused.has_value());
         CHECK(setRefused.error().code == TrapCode::LiveValueBytes);
-        CHECK(store.sets() == 0);
+        CHECK(setStore.sets() == 0);
+        CHECK(setBudget.live() == 0);
     }
 
     SECTION("each waitable and set is charged until it is destroyed")
