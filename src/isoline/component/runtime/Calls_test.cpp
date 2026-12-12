@@ -1431,7 +1431,7 @@ TEST_CASE("Calls.guestDestructorRunsOnDrop")
 TEST_CASE("Calls.guestToGuestFailedLoweringKeepsTheOwn")
 {
     // An own A passes to B, or B returns to A, whose lowering fails is in no guest table: it goes back
-    // to its holder, whose trap locked the store down, so the store's end destroys it, once.
+    // to its holder, whose trap locked the store down, so the lockdown destroys it, once (D13).
     auto const engine = GENERATE(from_range(Engines));
     struct Case
     {
@@ -1467,7 +1467,7 @@ TEST_CASE("Calls.guestToGuestFailedLoweringKeepsTheOwn")
     auto const root = harness.instance(imports);
     CHECK(trapCodeOf(call(*harness.store, root, run)) == trap);
     CHECK(harness.store->state() == StoreState::LockedDown);
-    CHECK(destructor->destroyed.empty());
+    CHECK(destructor->destroyed == std::vector<uint32_t> { 20 });
     harness.store.reset();
     CHECK(destructor->destroyed == std::vector<uint32_t> { 20 });
 }
@@ -1475,8 +1475,8 @@ TEST_CASE("Calls.guestToGuestFailedLoweringKeepsTheOwn")
 TEST_CASE("Calls.failedLiftKeepsTheOwn")
 {
     // A lift that fails after it took an own out of the guest's table (a string out of bounds, the
-    // handle index 99) hands the own back to the guest, whose trap locks the store down: the store's
-    // end destroys it, once, and no callee runs.
+    // handle index 99) hands the own back to the guest, whose trap locks the store down: the lockdown
+    // destroys it, once (D13), and no callee runs.
     auto const engine = GENERATE(from_range(Engines));
     auto const run = GENERATE(from_range(isoline::component::runtime::testing::LiftFailureExports));
     INFO(run);
@@ -1509,7 +1509,7 @@ TEST_CASE("Calls.failedLiftKeepsTheOwn")
     CHECK((code == TrapCode::OutOfBounds || code == TrapCode::UnknownHandle));
     CHECK(unreached->calls == 0);
     CHECK(harness.store->state() == StoreState::LockedDown);
-    CHECK(destructor->destroyed.empty());
+    CHECK(destructor->destroyed == std::vector<uint32_t> { 30 });
     harness.store.reset();
     CHECK(destructor->destroyed == std::vector<uint32_t> { 30 });
 }

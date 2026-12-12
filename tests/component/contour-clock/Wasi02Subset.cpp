@@ -178,6 +178,7 @@ std::expected<Own<Tag>, isoline::api::HostFailure> Wasi02Subset::openStream(
         table.erase(*rep);
         return std::unexpected { failureOf(Wasi02Failure::OwnRefused) };
     }
+    ++_capture.streamsOpened;
     return std::move(*own);
 }
 

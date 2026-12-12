@@ -171,6 +171,11 @@ if(ISOLINE_TESTING)
     isoline_add_contract_test(NAME isoline_component_contract_store_destroyed_while_busy SPELLING contract
                               CHECK "[^\n]*isBusy[(][)][^\n]*"
                               COMMAND isoline_component_test "ComponentStore.destroyedWhileBusyIsAContractViolation")
+    # So is destroying it from a host destructor its lockdown's release runs (ComponentStore::unwindIfLockedDown()).
+    isoline_add_contract_test(NAME isoline_component_contract_store_destroyed_while_releasing SPELLING contract
+                              CHECK "[^\n]*isBusy[(][)][^\n]*"
+                              COMMAND isoline_component_test
+                                      "ComponentStore.destroyedWhileReleasingIsAContractViolation")
     # Limits that refuse every thread the store would make refuse the store (checkStoreLimits(), Limits.hpp).
     isoline_add_contract_test(NAME isoline_component_contract_store_limits_unsatisfiable SPELLING require
                               CHECK "[^\n]*checkStoreLimits[(]limits[)][^\n]*"

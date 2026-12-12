@@ -44,8 +44,11 @@ std::expected<void, Abrupt> callHostFunction(Store& store,
     auto const& returnedOn = std::as_const(store).executionContext();
     ISOLINE_PRECONDITION(&returnedOn == &calledOn);
     store.releaseFrame(cost);
-    if (auto const polled = store.poll(PollSite::HostReturn); !polled)
-        return std::unexpected { Abrupt { polled.error() } };
+    // An unwinding stack (P12 D13) returns its trap as it is: no observer sees the return, and no interrupt
+    // replaces the trap.
+    if (!calledOn.isUnwinding())
+        if (auto const polled = store.poll(PollSite::HostReturn); !polled)
+            return std::unexpected { Abrupt { polled.error() } };
     // A host's null result enters as its hierarchy's bottom, as every engine stores it: checked first, so
     // its heap is one checkValues() accepts.
     if (done)

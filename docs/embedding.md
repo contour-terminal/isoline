@@ -843,9 +843,19 @@ no instance left) changes nothing; **any failure after it locks the store down**
 a component call: a trap, an interrupt, the step limit, an uncaught core exception, a host function's
 failure, and a nested trap even when a host function swallowed it. A locked-down store runs no guest code
 again (`CannotEnter`); core instances alone keep the core contract, staying callable after a trap. The
-embedder drops the store and instantiates afresh. One component call runs in one invocation scope, so the
-argument `realloc`s, the callee and `post-return` share one step budget; synchronous re-entrance, a host
-function calling back into the store, is allowed, and each such hop is one more nested invocation of
+embedder drops the store and instantiates afresh. **Lockdown gives back at the trap** (P12 D13): as the
+outermost entry that locked the store down returns (a call, a drop's guest destructor, an `instantiate`),
+the store unwinds every component thread still blocked or suspended in it, running no guest code (each
+blocked built-in returns `Unwound` without a `HostReturn` poll, so neither a poll observer nor an interrupt
+sees it), and then releases what they leave as the store's end would: their tasks end unresolved, every
+host resource a guest handle table holds is destroyed once by its host type's destructor, the handle
+tables are emptied and the waitables destroyed. Their fiber stacks, handle slots and live value bytes come
+back then, not when the store is dropped; the caller still gets the trap that locked the store down, never
+`Unwound`. The owns the host itself holds stay its own (`drop` them as before), and the store's end
+destroys nothing a second time. The store is busy until all of that is done: a host destructor it runs may
+not move or destroy the store, and an `instantiate` there is refused `Reentrant`, as inside any call. One
+component call runs in one invocation scope, so the argument `realloc`s, the callee and `post-return` share
+one step budget; synchronous re-entrance, a host function calling back into the store, is allowed, and each such hop is one more nested invocation of
 the store's core store. Arguments a call lifts are destroyed once lowered into the callee, so a chain of
 hops holds one copy of them live at a time. The host running out of memory during a call (`canonLift`,
 `callComponentFunction`, a lowered function) terminates the process, as it does in a core call;
@@ -961,16 +971,15 @@ function take one, and an own the host does not hold is refused (`ArgumentMismat
 function's `HostFailure`), so a resource is destroyed once. The table is capped by `maxHostOwns`
 (1000000), and each of its entries is charged `HostOwnEntryBytes` (64) to `maxLiveValueBytes`, so no
 guest grows it without bound: an own past either cap fails the call that would hand it to the host
-(`ResourceExhausted`, which locks the store down; the owns it could not hold are destroyed at the store's
-end), and `hostResource` refuses it (`HostOwns` or `LiveValueBytes`). The store's end destroys every own
+(`ResourceExhausted`, which locks the store down; the owns it could not hold are destroyed as it does), and `hostResource` refuses it (`HostOwns` or `LiveValueBytes`). The store's end destroys every own
 the host still holds once, by its host type's destructor (no guest destructor runs, as for the owns guest
 tables hold), so an own the host forgot no longer outlives the store. A host destructor that calls back
 into the store during that teardown (a parent's destructor dropping a child's own) is refused with
 `StoreDeleted`: the store names no state once its teardown starts, and its instances' tokens have expired. The host hands an own back or drops it with
 `ComponentStore::drop`, which runs a host type's destructor, or a guest
 type's through the canonical ABI (refused in a locked-down store), and refuses a borrow. A host type's
-destructor also runs once for each own a guest table still holds when the store is destroyed, never at
-lockdown. The store is move-only; its instances and functions stay valid across a move, and moving it
+destructor also runs once for each own a guest table still holds when the store locks down or, if it
+never does, when it is destroyed. The store is move-only; its instances and functions stay valid across a move, and moving it
 while a call or an instantiation of it runs is a precondition violation (`isBusy()` tells). A drop while
 the store instantiates, from a host function a start function calls, is refused (`Instantiating`).
 
@@ -1318,10 +1327,11 @@ What a component store takes from the core store under it, and what it gives bac
   instances define two fails to instantiate with `AllocationFailure { Memory, Embedder }`. Give each
   `ComponentStore` an allocator of its own.
 - **Host destructors.** A host resource's destructor runs when its own handle is dropped, by the guest or the
-  host, and for every own the host still holds when the store is destroyed: once each, then. Lockdown runs
-  none; the store's destruction does, after the store refuses further calls, so a destructor that calls back
-  meets `StoreDeleted` (a call, a drop, a host own), and one that instantiates is refused `Reentrant`, as an
-  instantiate from inside the store is. Keep what the destructors reach alive until the store is gone.
+  host; for every own a guest still holds, when the store locks down or else is destroyed; and for every own
+  the host still holds, when the store is destroyed: once each. The store's destruction runs them after the
+  store refuses further calls, so a destructor that calls back meets `StoreDeleted` (a call, a drop, a host
+  own); one a lockdown runs finds calls refused `LockedDown`. One that instantiates is refused `Reentrant`,
+  as an instantiate from inside the store is. Keep what the destructors reach alive until the store is gone.
 - **No re-entrant instantiate.** `instantiate` while the store is instantiating or running a call (from a
   host function, say) is refused (`Reentrant`) before its first step, so it changes nothing and does not
   lock the store down. Instantiate before calling, or in a store of its own.

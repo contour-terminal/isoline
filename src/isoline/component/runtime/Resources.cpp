@@ -114,6 +114,16 @@ void ResourceStore::destroyHostResources() noexcept
             host->destructor->destroy(hostRepresentation(orphan.rep));
 }
 
+void ResourceStore::releaseHandles() noexcept
+{
+    // First the lends: a handle freed with its host resource takes its count with it.
+    for (auto const instance: std::views::iota(std::size_t { 0 }, _instances.size()))
+        _instances[static_cast<uint32_t>(instance)].handles.endLends();
+    destroyHostResources();
+    for (auto const instance: std::views::iota(std::size_t { 0 }, _instances.size()))
+        _instances[static_cast<uint32_t>(instance)].handles.clear();
+}
+
 void ResourceStore::adoptOrphans(std::span<ResourceValue const> owns)
 {
     _orphans.insert(_orphans.end(), owns.begin(), owns.end());

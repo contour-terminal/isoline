@@ -43,21 +43,6 @@ namespace
     });
     static_assert(CoreValueTypes.size() == static_cast<std::size_t>(binary::CoreValueKind::F64) + 1);
 
-    /// Counts a call of the store in progress while it lives, so instantiate() refuses to run in it.
-    class ActiveCall
-    {
-      public:
-        explicit ActiveCall(ComponentStore& store) noexcept: _store { &store } { store.enterCall(); }
-        ActiveCall(ActiveCall const&) = delete;
-        ActiveCall& operator=(ActiveCall const&) = delete;
-        ActiveCall(ActiveCall&&) = delete;
-        ActiveCall& operator=(ActiveCall&&) = delete;
-        ~ActiveCall() { _store->leaveCall(); }
-
-      private:
-        ComponentStore* _store;
-    };
-
     /// Ends a Subtask's lends while it lives, however the call ends (definitions.py's deliver_resolve).
     class SubtaskInProgress
     {
@@ -391,6 +376,24 @@ namespace
         return std::get<isoline::api::I32>(results[0]).bits;
     }
 
+    /// Counts a task waiting to enter its instance while it lives (definitions.py's num_waiting_to_enter).
+    class WaitingToEnter
+    {
+      public:
+        explicit WaitingToEnter(ComponentInstanceState& instance) noexcept: _instance { &instance }
+        {
+            ++_instance->waitingToEnter;
+        }
+        WaitingToEnter(WaitingToEnter const&) = delete;
+        WaitingToEnter& operator=(WaitingToEnter const&) = delete;
+        WaitingToEnter(WaitingToEnter&&) = delete;
+        WaitingToEnter& operator=(WaitingToEnter&&) = delete;
+        ~WaitingToEnter() { --_instance->waitingToEnter; }
+
+      private:
+        ComponentInstanceState* _instance;
+    };
+
     /// definitions.py's enter_implicit_thread (425-449), the waits: an async-typed task waits for its
     /// instance's backpressure to clear, behind any task already waiting; a cancellation delivered then
     /// cancels it.
@@ -401,9 +404,11 @@ namespace
         auto const ready = NoBackpressure { .task = &task, .instance = &instance };
         if (isReady(ready) && instance.waitingToEnter == 0)
             return Entry::Enters;
-        ++instance.waitingToEnter;
-        auto waited = thread.waitUntil(ready, Cancellable::No);
-        --instance.waitingToEnter;
+        auto waited = [&] {
+            // Counted while it waits, on every way out of the wait (an unwound one included).
+            auto const waiting = WaitingToEnter { instance };
+            return thread.waitUntil(ready, Cancellable::No);
+        }();
         if (!waited)
             return std::unexpected { CallError { std::move(waited.error()) } };
         if (task.deliverPendingCancel() == CancelDelivery::NonePending)
@@ -539,24 +544,6 @@ namespace
         }
         return exitImplicitThread(task);
     }
-
-    /// Counts a task waiting to enter its instance while it lives (definitions.py's num_waiting_to_enter).
-    class WaitingToEnter
-    {
-      public:
-        explicit WaitingToEnter(ComponentInstanceState& instance) noexcept: _instance { &instance }
-        {
-            ++_instance->waitingToEnter;
-        }
-        WaitingToEnter(WaitingToEnter const&) = delete;
-        WaitingToEnter& operator=(WaitingToEnter const&) = delete;
-        WaitingToEnter(WaitingToEnter&&) = delete;
-        WaitingToEnter& operator=(WaitingToEnter&&) = delete;
-        ~WaitingToEnter() { --_instance->waitingToEnter; }
-
-      private:
-        ComponentInstanceState* _instance;
-    };
 
     /// A callback-lifted implicit thread (D1, reconciliation item 14): definitions.py's thread_func with its
     /// callback loop (2057-2117), one core call per step. Each step runs on a worker fiber of its own and
@@ -860,11 +847,11 @@ std::expected<void, CallError> canonLift(ComponentStore& store,
     // One invocation: argument reallocs, the callee and post-return share its step budget and record.
     auto const scope = store.coreStore().openInvocation();
     auto outcome = [&]() -> std::expected<void, CallError> {
+        // Counted until it ends, the scheduler it may run included: its caller's and its subtask's frames are
+        // live until then.
+        auto const active = ActiveCall { store };
         if (runsInline(store, function))
-        {
-            auto const active = ActiveCall { store };
             return liftedCall(store, function, onStart, onResolve);
-        }
         auto subtask = Subtask {};
         auto resolve = [&](canonical::Values values) -> std::expected<void, CallError> {
             if (auto resolved = onResolve(std::move(values)); !resolved)
@@ -899,7 +886,11 @@ std::expected<void, CallError> canonLift(ComponentStore& store,
         return recheckStore(store);
     }();
     if (!outcome)
+    {
         store.lockDown();
+        // The outermost entry unwinds the threads the trap left blocked (D13).
+        store.unwindIfLockedDown();
+    }
     return outcome;
 }
 
@@ -1006,12 +997,18 @@ std::expected<void, CallError> callComponentFunction(ComponentStore& store,
         return canonLift(store, store.lifted(*lifted), onStart, onResolve);
     if (store.state() == StoreState::LockedDown)
         return std::unexpected { CallError { trapOf(TrapCode::CannotEnter) } };
-    auto const active = ActiveCall { store };
     auto const& callee = std::get<std::shared_ptr<IHostCallee>>(function);
     ISOLINE_PRECONDITION(callee != nullptr);
-    auto outcome = hostCall(store, *callee, resultSide, resultType, onStart, onResolve);
+    auto outcome = [&] {
+        auto const active = ActiveCall { store };
+        return hostCall(store, *callee, resultSide, resultType, onStart, onResolve);
+    }();
     if (!outcome)
+    {
         store.lockDown();
+        // Once the call is no longer counted: the outermost entry unwinds the threads left blocked (D13).
+        store.unwindIfLockedDown();
+    }
     return outcome;
 }
 

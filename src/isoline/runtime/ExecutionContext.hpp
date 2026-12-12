@@ -140,11 +140,28 @@ class ExecutionContext
     /// @return It.
     [[nodiscard]] NativeStackState const& nativeStack() const noexcept { return _native; }
 
+    /// Marks the stack as unwinding (P12 D13): a component thread's fiber resumed to end its frames, which
+    /// run no guest code. A host function returning on it skips its HostReturn poll (callHostFunction()), so
+    /// neither an observer nor an interrupt replaces the trap that ends the frames. For good: an unwound
+    /// fiber's context is not resumed again.
+    void markUnwinding() noexcept { _unwinding = StackUnwinding::Yes; }
+
+    /// Whether the stack is unwinding (markUnwinding()).
+    /// @return Whether it is.
+    [[nodiscard]] bool isUnwinding() const noexcept { return _unwinding == StackUnwinding::Yes; }
+
   private:
     friend class Store;
     friend class InvocationScope;
     friend class SharedInvocationScope;
     friend class RefusalScope;
+
+    /// Whether the stack unwinds (markUnwinding()).
+    enum class StackUnwinding : uint8_t
+    {
+        No,  ///< Its frames run as usual.
+        Yes, ///< Its frames end, running no guest code.
+    };
 
     /// Whether a store runs on the context.
     enum class Use : uint8_t
@@ -164,6 +181,7 @@ class ExecutionContext
     GrowthRecord _growthRecord {};      ///< The current refusal scope's first refused grow per kind.
     NativeStackState _native {};        ///< What the compiled executor keeps for the stack.
     Use _use = Use::Idle;               ///< Whether a store runs on it.
+    StackUnwinding _unwinding = StackUnwinding::No; ///< Whether its frames unwind.
 };
 
 /// What one host-to-guest hop takes of a stack, and what the stack's first entry takes before any hop: the

@@ -259,6 +259,11 @@ void Subtask::deliverResolve(InstanceTables& instances) noexcept
 
 WaitableStore::~WaitableStore()
 {
+    destroyAll();
+}
+
+void WaitableStore::destroyAll() noexcept
+{
     // Waitables first: each leaves its set, so no set is destroyed with members it would have to detach.
     while (!_waitables.empty())
         destroy(*_waitables.back().waitable);

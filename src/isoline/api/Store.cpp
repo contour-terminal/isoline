@@ -1089,6 +1089,9 @@ ISOLINE_FIBER_SWITCH_SITE fiber::FiberState Store::resumeFiber([[maybe_unused]] 
                                                                fiber::Fiber& fiber,
                                                                fiber::ResumeSignal signal)
 {
+    // An unwound fiber's frames run no guest code (P12 D13): its host functions return without a poll.
+    if (signal == fiber::ResumeSignal::Unwind)
+        context.markUnwinding();
     auto const on = runtime::ExecutionContextSwitch { _runtime, context };
     return fiber.resume(signal);
 }
