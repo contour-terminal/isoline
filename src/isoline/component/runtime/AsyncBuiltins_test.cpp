@@ -809,13 +809,25 @@ TEST_CASE("AsyncBuiltins.startFunctionHasItsOwnContext")
 
 namespace
 {
+/// Whether startRunning()'s component imports a host function `probe`.
+enum class ProbeImport : uint8_t
+{
+    No,
+    Yes,
+};
+
 /// A component whose core start function runs @p body, with the thread built-ins $new (thread.new-indirect
 /// over a table whose slot 0 holds $thread, which stores its closure in global $seen), $resume-later and
-/// $yield imported; `seen` returns the global.
-[[nodiscard]] std::string startRunning(std::string_view body)
+/// $yield imported (and $probe, a host function without parameters, when @p probe is Yes); `seen` returns
+/// the global.
+[[nodiscard]] std::string startRunning(std::string_view body, ProbeImport probe = ProbeImport::No)
 {
-    return std::string { R"((component
-  (core type $thread (func (param i32)))
+    auto const optional = [&](std::string_view text) {
+        return probe == ProbeImport::Yes ? std::string { text } : std::string {};
+    };
+    return std::string { "(component\n" } + optional(R"(  (import "probe" (func $probe))
+  (core func $probe (canon lower (func $probe)))
+)") + R"(  (core type $thread (func (param i32)))
   (core module $libc (table (export "t") 1 funcref))
   (core instance $libc (instantiate $libc))
   (alias core export $libc "t" (core table $t))
@@ -827,10 +839,11 @@ namespace
     (import "" "new" (func $new (param i32 i32) (result i32)))
     (import "" "resume-later" (func $resume-later (param i32)))
     (import "" "yield" (func $yield (result i32)))
-    (global $seen (mut i32) (i32.const -1))
+)" + optional(R"(    (import "" "probe" (func $probe))
+)") + R"(    (global $seen (mut i32) (i32.const -1))
     (elem (i32.const 0) func $thread)
     (func $thread (param $c i32) (global.set $seen (local.get $c)))
-    (func $start )" }
+    (func $start )"
            + std::string { body } + R"()
     (start $start)
     (func (export "seen") (result i32) (global.get $seen)))
@@ -838,7 +851,9 @@ namespace
     (export "t" (table $t))
     (export "new" (func $new))
     (export "resume-later" (func $resume-later))
-    (export "yield" (func $yield))))))
+    (export "yield" (func $yield))
+)" + optional(R"(    (export "probe" (func $probe))
+)") + R"(  ))))
   (func (export "seen") (result u32) (canon lift (core func $i "seen"))))
 )";
 }
@@ -882,14 +897,24 @@ TEST_CASE("AsyncBuiltins.threadOutlivesTrappedStartFunction")
     // function's frames, and the lockdown ends both as the instantiation returns (D13), not the store's end.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
-    auto harness =
-        Harness { componentOfText(startRunning(
-                      "(call $resume-later (call $new (i32.const 0) (i32.const 5))) (unreachable)")),
-                  threadingOptions(engine) };
-    auto const outcome = harness.instantiate();
+    // The start function's own probe, called while the thread exists, sees it live (liveThreads() == 1).
+    auto liveAtProbe = std::size_t { 0 };
+    auto probe = hostFunction([&](ComponentStore& store,
+                                  Values const&,
+                                  ValueBuilder&) -> std::expected<void, isoline::api::HostFailure> {
+        liveAtProbe = store.scheduler().liveThreads();
+        return {};
+    });
+    auto harness = Harness { componentOfText(startRunning(
+                                 "(call $resume-later (call $new (i32.const 0) (i32.const 5))) (call $probe) "
+                                 "(unreachable)",
+                                 ProbeImport::Yes)),
+                             threadingOptions(engine) };
+    auto const outcome = harness.instantiate(importsOf({ probe }));
     REQUIRE_FALSE(outcome.has_value());
     REQUIRE(outcome.error().kind == InstantiationFailureKind::Trap);
     CHECK(std::get<Trap>(outcome.error().detail).core == isoline::api::TrapCode::Unreachable);
+    CHECK(liveAtProbe == 1);
     CHECK(harness.store->state() == StoreState::LockedDown);
     CHECK(harness.store->scheduler().liveThreads() == 0);
     CHECK(harness.store->resources().tasks().size() == 0);
