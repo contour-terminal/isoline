@@ -161,8 +161,24 @@ namespace
         return 0; // uncovered(defence)
     }
 
+    /// A handle or thread index a built-in took as its i32 argument.
+    [[nodiscard]] uint32_t indexArgument(isoline::api::Value const& value) noexcept
+    {
+        auto const bits = bitsOf(value);
+        ISOLINE_PRECONDITION(bits <= std::numeric_limits<uint32_t>::max());
+        return static_cast<uint32_t>(bits);
+    }
+
     /// The core i32 type.
     constexpr auto CoreI32 = isoline::api::ValueType { .kind = isoline::api::ValueKind::I32 };
+
+    /// The core type of a pointer of @p pointer.
+    [[nodiscard]] isoline::api::ValueType pointerValueType(canonical::PointerType pointer) noexcept
+    {
+        return pointer == canonical::PointerType::I64
+                   ? isoline::api::ValueType { .kind = isoline::api::ValueKind::I64 }
+                   : CoreI32;
+    }
 
     /// A built-in's core function of type @p type running @p operation.
     [[nodiscard]] BuiltinFunction asyncBuiltin(BuiltinBinding const& binding,
@@ -173,6 +189,13 @@ namespace
         return BuiltinFunction { .type = std::move(type),
                                  .function = std::make_shared<AsyncBuiltin>(
                                      binding.host, result, std::move(operation)) };
+    }
+
+    /// The store a built-in reaching past IBuiltinHost is bound to (checked: the binding has one).
+    [[nodiscard]] ComponentStore& storeOf(BuiltinBinding const& binding) noexcept
+    {
+        ISOLINE_PRECONDITION(binding.store != nullptr);
+        return *binding.store;
     }
 
     /// Nothing, as an operation without a result returns it.
@@ -209,6 +232,37 @@ namespace
         if (thread == nullptr)
             return std::unexpected { trapOf(TrapCode::BlockSync) };
         return std::ref(*thread);
+    }
+
+    /// definitions.py's unpack_event (2329-2335): @p event's index and payload at @p pointer of the binding's
+    /// memory, each as `store` writes a u32.
+    /// @return The event's code; or UnalignedPointer or OutOfBounds.
+    [[nodiscard]] std::expected<uint32_t, Trap> unpackEvent(ComponentStore& store,
+                                                            BuiltinBinding const& binding,
+                                                            uint64_t pointer,
+                                                            Event const& event)
+    {
+        // Validation gives each event built-in a memory.
+        Require(binding.options.memory.has_value());
+        auto memory = GuestMemory { store,
+                                    *binding.options.memory,
+                                    binding.options.realloc,
+                                    binding.options.pointer,
+                                    store.instanceState(binding.instance),
+                                    MemoryViewing::None };
+        for (auto const& [offset, value]:
+             std::to_array<std::pair<uint64_t, uint32_t>>({ { 0, event.p1 }, { 4, event.p2 } }))
+        {
+            auto const address = pointer + offset;
+            auto bytes = std::array<std::byte, 4> {};
+            for (auto const index: std::views::iota(std::size_t { 0 }, bytes.size()))
+                bytes[index] = static_cast<std::byte>((value >> (8U * index)) & 0xFFU);
+            if (auto checked = canonical::checkRange(address, bytes.size(), 4, memory.size()); !checked)
+                return std::unexpected { std::move(checked.error()) };
+            if (auto written = memory.write(address, bytes); !written)
+                return std::unexpected { std::move(written.error()) }; // uncovered(defence)
+        }
+        return static_cast<uint32_t>(event.code);
     }
 
 } // namespace
@@ -331,6 +385,167 @@ std::expected<void, Trap> contextSet(IBuiltinHost& host, uint32_t slot, uint64_t
     });
 }
 
+std::expected<uint32_t, CallError> subtaskCancel(ComponentStore& store,
+                                                 uint32_t instance,
+                                                 canonical::AsyncOption async,
+                                                 uint32_t index)
+{
+    auto& resources = store.resources();
+    if (auto left = checkMayLeave(store, instance); !left)
+        return std::unexpected { CallError { std::move(left.error()) } };
+    auto found = waitableAt(resources.instances(), instance, index, WaitableKind::Subtask);
+    if (!found)
+        return std::unexpected { CallError { std::move(found.error()) } };
+    auto& subtask = static_cast<Subtask&>(**found);
+    if (subtask.resolveDelivered())
+        return std::unexpected { CallError { trapOf(TrapCode::SubtaskDelivered) } };
+    if (subtask.cancellationRequested())
+        return std::unexpected { CallError { trapOf(TrapCode::CancelRequested) } };
+    if (subtask.waitableSet() != nullptr)
+        return std::unexpected { CallError { trapOf(TrapCode::WaitableSyncAndAsync) } };
+    if (!subtask.resolved())
+    {
+        subtask.markCancellationRequested();
+        // Not in a set (checked above), so the synchronous wait begins.
+        auto waiting = subtask.beginSyncWait();
+        Require(waiting.has_value());
+        // An unresolved subtask's callee is a lifted function's task: a host callee resolves at once.
+        auto const handle = subtask.onCancel();
+        Require(handle.has_value());
+        if (auto requested = requestCancellation(store, *handle); !requested)
+            return std::unexpected { std::move(requested.error()) };
+        if (async == canonical::AsyncOption::Sync && !subtask.resolved())
+        {
+            auto thread = currentThreadOf(store);
+            if (!thread)
+                return std::unexpected { CallError { std::move(thread.error()) } };
+            if (auto waited =
+                    thread->get().waitUntil(SubtaskResolved { .subtask = &subtask }, Cancellable::No);
+                !waited)
+                return std::unexpected { CallError { std::move(waited.error()) } };
+        }
+        if (!subtask.resolved())
+            return SubtaskBlocked;
+    }
+    // Its resolution's event, taken now, delivers it: (SUBTASK, index, state).
+    Require(subtask.hasPendingEvent());
+    auto const event = subtask.takePendingEvent();
+    Require(event.code == EventCode::Subtask && event.p1 == index && subtask.resolveDelivered());
+    return event.p2;
+}
+
+std::expected<void, Trap> subtaskDrop(ComponentStore& store, uint32_t instance, uint32_t index)
+{
+    auto& resources = store.resources();
+    if (auto left = checkMayLeave(store, instance); !left)
+        return left;
+    auto found = waitableAt(resources.instances(), instance, index, WaitableKind::Subtask);
+    if (!found)
+        return std::unexpected { std::move(found.error()) };
+    auto& subtask = static_cast<Subtask&>(**found);
+    if (!subtask.resolveDelivered())
+        return std::unexpected { trapOf(TrapCode::DropUnresolvedSubtask) };
+    if (auto removed = resources.instances()[instance].handles.remove(index); !removed)
+        return std::unexpected { std::move(removed.error()) }; // uncovered(defence)
+    // The callee's task, if its threads run on, reports to it no more.
+    if (auto const handle = subtask.onCancel())
+        if (auto* task = resources.tasks().find(handle->task))
+            task->detachCaller();
+    subtask.drop();
+    store.waitables().destroy(subtask);
+    return {};
+}
+
+std::expected<uint32_t, Trap> waitableSetNew(ComponentStore& store, uint32_t instance)
+{
+    if (auto left = checkMayLeave(store, instance); !left)
+        return std::unexpected { std::move(left.error()) };
+    auto made = store.waitables().createSet();
+    if (!made)
+        return std::unexpected { std::move(made.error()) };
+    auto added = store.instanceState(instance).handles.add(WaitableSetEntry { .set = &made->get() });
+    if (!added)
+        store.waitables().destroy(made->get());
+    return added;
+}
+
+std::expected<uint32_t, Trap> waitableSetWait(ComponentStore& store,
+                                              BuiltinBinding const& binding,
+                                              uint32_t set,
+                                              uint64_t pointer)
+{
+    if (auto left = checkMayLeave(store, binding.instance); !left)
+        return std::unexpected { std::move(left.error()) };
+    auto found = waitableSetAt(store.resources().instances(), binding.instance, set);
+    if (!found)
+        return std::unexpected { std::move(found.error()) };
+    auto thread = currentThreadOf(store);
+    if (!thread)
+        return std::unexpected { std::move(thread.error()) };
+    // A set with a waiter is never dropped (DropSetWithWaiters), so it outlives the wait.
+    return (*found)->wait(thread->get()).and_then([&](Event const& event) {
+        return unpackEvent(store, binding, pointer, event);
+    });
+}
+
+std::expected<uint32_t, Trap> waitableSetPoll(ComponentStore& store,
+                                              BuiltinBinding const& binding,
+                                              uint32_t set,
+                                              uint64_t pointer)
+{
+    if (auto left = checkMayLeave(store, binding.instance); !left)
+        return std::unexpected { std::move(left.error()) };
+    auto found = waitableSetAt(store.resources().instances(), binding.instance, set);
+    if (!found)
+        return std::unexpected { std::move(found.error()) };
+    return unpackEvent(store, binding, pointer, (*found)->poll());
+}
+
+std::expected<void, Trap> waitableSetDrop(ComponentStore& store, uint32_t instance, uint32_t set)
+{
+    if (auto left = checkMayLeave(store, instance); !left)
+        return left;
+    auto found = waitableSetAt(store.resources().instances(), instance, set);
+    if (!found)
+        return std::unexpected { std::move(found.error()) };
+    // Every check before the handle goes: a refused drop keeps it.
+    if (auto dropped = (*found)->drop(); !dropped)
+        return dropped;
+    if (auto removed = store.instanceState(instance).handles.remove(set); !removed)
+        return std::unexpected { std::move(removed.error()) }; // uncovered(defence)
+    store.waitables().destroy(**found);
+    return {};
+}
+
+std::expected<void, Trap> waitableJoin(IBuiltinHost& host, uint32_t instance, uint32_t waitable, uint32_t set)
+{
+    auto& instances = host.resources().instances();
+    if (auto left = checkMayLeave(host, instance); !left)
+        return left;
+    auto entry = instances[instance].handles.get(waitable);
+    if (!entry)
+        return std::unexpected { std::move(entry.error()) };
+    auto const* const found = std::get_if<WaitableEntry>(&entry->get());
+    if (found == nullptr)
+        return std::unexpected { wrongHandleKind(
+            waitable, handleKindWords(HandleEntry { WaitableEntry {} }), entry->get()) };
+    auto& member = *found->waitable;
+    // definitions.py's trap_if(w.has_sync_waiter), in Wasmtime 51's words, which the suite asserts
+    // (reentrance.wast:864).
+    if (member.syncWaiter() == SyncWaiter::Waiting)
+        return std::unexpected { trapOf(TrapCode::WaitableSyncAndAsync) };
+    if (set == 0)
+    {
+        member.join(nullptr);
+        return {};
+    }
+    auto target = waitableSetAt(instances, instance, set);
+    if (!target)
+        return std::unexpected { std::move(target.error()) };
+    member.join(*target);
+    return {};
+}
+
 namespace
 {
 
@@ -355,6 +570,13 @@ namespace
     {
         ISOLINE_PRECONDITION(binding.immediates.size() == 2);
         return binding.immediates[1];
+    }
+
+    /// Whether a `subtask.cancel` takes `async`: its one immediate.
+    [[nodiscard]] canonical::AsyncOption asyncImmediateOf(BuiltinBinding const& binding) noexcept
+    {
+        ISOLINE_PRECONDITION(binding.immediates.size() == 1);
+        return binding.immediates[0] != 0 ? canonical::AsyncOption::Async : canonical::AsyncOption::Sync;
     }
 
 } // namespace
@@ -401,6 +623,77 @@ BuiltinFunction makeContextSet(BuiltinBinding const& binding)
         isoline::api::FuncType { .params = { contextTypeOf(binding) }, .results = {} },
         [&host = binding.host, slot = contextSlotOf(binding)](std::span<isoline::api::Value const> args) {
             return noResult(contextSet(host, slot, bitsOf(args[0])));
+        });
+}
+
+BuiltinFunction makeSubtaskCancel(BuiltinBinding const& binding)
+{
+    return asyncBuiltin(binding,
+                        i32Type(1, 1),
+                        [&store = storeOf(binding),
+                         instance = binding.instance,
+                         async = asyncImmediateOf(binding)](std::span<isoline::api::Value const> args) {
+                            return oneResult(subtaskCancel(store, instance, async, indexArgument(args[0])));
+                        });
+}
+
+BuiltinFunction makeSubtaskDrop(BuiltinBinding const& binding)
+{
+    return asyncBuiltin(
+        binding,
+        i32Type(1, 0),
+        [&store = storeOf(binding), instance = binding.instance](std::span<isoline::api::Value const> args) {
+            return noResult(subtaskDrop(store, instance, indexArgument(args[0])));
+        });
+}
+
+BuiltinFunction makeWaitableSetNew(BuiltinBinding const& binding)
+{
+    return asyncBuiltin(
+        binding, i32Type(0, 1), [&store = storeOf(binding), instance = binding.instance](auto) {
+            return oneResult(waitableSetNew(store, instance));
+        });
+}
+
+BuiltinFunction makeWaitableSetWait(BuiltinBinding const& binding)
+{
+    return asyncBuiltin(
+        binding,
+        isoline::api::FuncType { .params = { CoreI32, pointerValueType(binding.options.pointer) },
+                                 .results = { CoreI32 } },
+        [&store = storeOf(binding), binding](std::span<isoline::api::Value const> args) {
+            return oneResult(waitableSetWait(store, binding, indexArgument(args[0]), bitsOf(args[1])));
+        });
+}
+
+BuiltinFunction makeWaitableSetPoll(BuiltinBinding const& binding)
+{
+    return asyncBuiltin(
+        binding,
+        isoline::api::FuncType { .params = { CoreI32, pointerValueType(binding.options.pointer) },
+                                 .results = { CoreI32 } },
+        [&store = storeOf(binding), binding](std::span<isoline::api::Value const> args) {
+            return oneResult(waitableSetPoll(store, binding, indexArgument(args[0]), bitsOf(args[1])));
+        });
+}
+
+BuiltinFunction makeWaitableSetDrop(BuiltinBinding const& binding)
+{
+    return asyncBuiltin(
+        binding,
+        i32Type(1, 0),
+        [&store = storeOf(binding), instance = binding.instance](std::span<isoline::api::Value const> args) {
+            return noResult(waitableSetDrop(store, instance, indexArgument(args[0])));
+        });
+}
+
+BuiltinFunction makeWaitableJoin(BuiltinBinding const& binding)
+{
+    return asyncBuiltin(
+        binding,
+        i32Type(2, 0),
+        [&host = binding.host, instance = binding.instance](std::span<isoline::api::Value const> args) {
+            return noResult(waitableJoin(host, instance, indexArgument(args[0]), indexArgument(args[1])));
         });
 }
 

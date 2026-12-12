@@ -161,6 +161,137 @@ class AsyncFunction
     LiftedFunction _function;
 };
 
+/// The options of a harness of every feature Task 5's built-ins need: staged async, its stackful form,
+/// threading and the more async built-ins, on @p engine.
+[[nodiscard]] HarnessOptions threadingOptions(isoline::api::ExecutionEngine engine)
+{
+    auto options = stagedOptions(engine);
+    options.features = options.features.with(isoline::component::ComponentFeature::Threading)
+                           .with(isoline::component::ComponentFeature::MoreAsyncBuiltins);
+    return options;
+}
+
+/// A callee component G, instantiated as $g, exporting:
+/// - `block`, sync: raises G's backpressure, so a later async-typed call of G waits to enter;
+/// - `g`, callback-lifted: YIELDs once, then returns; its callback cancels the task on TASK_CANCELLED;
+/// - `w`, callback-lifted: WAITs on a set of its own forever, unless cancelled (as `g`'s callback);
+/// - `s`, stackful: waits on an empty set forever, cancellable never;
+/// - `drop-w`, sync: drops the set `w` waits on.
+/// Then the root's lowers of them: $block, $drop-w (sync) and $g, $w, $s (async).
+constexpr auto CalleeG = std::string_view { R"(
+  (component $G
+    (core module $libc (memory (export "mem") 1))
+    (core instance $libc (instantiate $libc))
+    (alias core export $libc "mem" (core memory $mem))
+    (core func $task.return (canon task.return))
+    (core func $task.cancel (canon task.cancel))
+    (core func $bp.inc (canon backpressure.inc))
+    (core func $set-new (canon waitable-set.new))
+    (core func $set-drop (canon waitable-set.drop))
+    (core func $wait (canon waitable-set.wait (memory $mem)))
+    (core module $m
+      (import "" "task.return" (func $task.return))
+      (import "" "task.cancel" (func $task.cancel))
+      (import "" "bp.inc" (func $bp.inc))
+      (import "" "set-new" (func $set-new (result i32)))
+      (import "" "set-drop" (func $set-drop (param i32)))
+      (import "" "wait" (func $wait (param i32 i32) (result i32)))
+      (global $wset (mut i32) (i32.const 0))
+      (func (export "block") (call $bp.inc))
+      (func (export "g") (result i32) (i32.const 1))
+      (func (export "w") (result i32)
+        (global.set $wset (call $set-new))
+        (i32.or (i32.shl (global.get $wset) (i32.const 4)) (i32.const 2)))
+      (func (export "cb") (param $code i32) (param i32 i32) (result i32)
+        (if (i32.eq (local.get $code) (i32.const 6))
+          (then (call $task.cancel) (return (i32.const 0))))
+        (call $task.return)
+        (i32.const 0))
+      (func (export "s") (drop (call $wait (call $set-new) (i32.const 0))))
+      (func (export "drop-w") (call $set-drop (global.get $wset))))
+    (core instance $i (instantiate $m (with "" (instance
+      (export "task.return" (func $task.return))
+      (export "task.cancel" (func $task.cancel))
+      (export "bp.inc" (func $bp.inc))
+      (export "set-new" (func $set-new))
+      (export "set-drop" (func $set-drop))
+      (export "wait" (func $wait))))))
+    (func (export "block") (canon lift (core func $i "block")))
+    (func (export "g") async (canon lift (core func $i "g") async (callback (core func $i "cb"))))
+    (func (export "w") async (canon lift (core func $i "w") async (callback (core func $i "cb"))))
+    (func (export "s") async (canon lift (core func $i "s") async))
+    (func (export "drop-w") (canon lift (core func $i "drop-w"))))
+  (instance $g (instantiate $G))
+  (core func $block (canon lower (func $g "block")))
+  (core func $drop-w (canon lower (func $g "drop-w")))
+  (core func $g (canon lower (func $g "g") async))
+  (core func $w (canon lower (func $g "w") async))
+  (core func $s (canon lower (func $g "s") async))
+)" };
+
+/// A root component calling CalleeG: its async-typed export `f`, lifted without `async`, runs @p body, an i32
+/// expression over the locals $h and $s and memory "mem" (a page), with every subtask and waitable built-in
+/// imported: $cancel, $cancel-async, $subtask-drop, $set-new, $set-drop, $join, $wait, $poll, and the lowers
+/// of CalleeG.
+[[nodiscard]] std::string rootCallingG(std::string_view body)
+{
+    return std::string { "(component" } + std::string { CalleeG } + R"(
+  (core module $libc (memory (export "mem") 1))
+  (core instance $libc (instantiate $libc))
+  (alias core export $libc "mem" (core memory $mem))
+  (core func $cancel (canon subtask.cancel))
+  (core func $cancel-async (canon subtask.cancel async))
+  (core func $subtask-drop (canon subtask.drop))
+  (core func $set-new (canon waitable-set.new))
+  (core func $set-drop (canon waitable-set.drop))
+  (core func $join (canon waitable.join))
+  (core func $wait (canon waitable-set.wait (memory $mem)))
+  (core func $poll (canon waitable-set.poll (memory $mem)))
+  (core module $m
+    (import "" "mem" (memory 1))
+    (import "" "block" (func $block))
+    (import "" "drop-w" (func $drop-w))
+    (import "" "g" (func $g (result i32)))
+    (import "" "w" (func $w (result i32)))
+    (import "" "s" (func $s (result i32)))
+    (import "" "cancel" (func $cancel (param i32) (result i32)))
+    (import "" "cancel-async" (func $cancel-async (param i32) (result i32)))
+    (import "" "subtask-drop" (func $subtask-drop (param i32)))
+    (import "" "set-new" (func $set-new (result i32)))
+    (import "" "set-drop" (func $set-drop (param i32)))
+    (import "" "join" (func $join (param i32 i32)))
+    (import "" "wait" (func $wait (param i32 i32) (result i32)))
+    (import "" "poll" (func $poll (param i32 i32) (result i32)))
+    (func (export "f") (result i32) (local $h i32) (local $s i32)
+      )" + std::string { body }
+           + R"())
+  (core instance $i (instantiate $m (with "" (instance
+    (export "mem" (memory $mem))
+    (export "block" (func $block))
+    (export "drop-w" (func $drop-w))
+    (export "g" (func $g))
+    (export "w" (func $w))
+    (export "s" (func $s))
+    (export "cancel" (func $cancel))
+    (export "cancel-async" (func $cancel-async))
+    (export "subtask-drop" (func $subtask-drop))
+    (export "set-new" (func $set-new))
+    (export "set-drop" (func $set-drop))
+    (export "join" (func $join))
+    (export "wait" (func $wait))
+    (export "poll" (func $poll))))))
+  (func (export "f") async (result u32) (canon lift (core func $i "f"))))
+)";
+}
+
+/// What `f` of rootCallingG(@p body) did on @p engine.
+[[nodiscard]] isoline::component::runtime::testing::CallOutcome callRootCallingG(
+    std::string_view body, isoline::api::ExecutionEngine engine)
+{
+    auto harness = Harness { componentOfText(rootCallingG(body)), threadingOptions(engine) };
+    return call(*harness.store, harness.instance(), "f");
+}
+
 } // namespace
 
 TEST_CASE("AsyncBuiltins.contextIsPerThread")
@@ -311,4 +442,222 @@ TEST_CASE("AsyncBuiltins.taskReturnFromSyncTaskTraps")
     auto harness =
         Harness { componentOfText(syncLiftCallingTaskReturn(asyncness)), stagedOptions(engine, fibers) };
     CHECK(trapCodeOf(call(*harness.store, harness.instance(), "f")) == TrapCode::TaskSynchronous);
+}
+
+TEST_CASE("AsyncBuiltins.waitWritesEvent")
+{
+    // definitions.py's canon_waitable_set_wait and unpack_event: the wait ends with g's resolution, its code
+    // returned, its index and payload written as two little-endian u32 at the pointer. A poll before it finds
+    // NONE (0, 0).
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const outcome = callRootCallingG(R"(
+      (local.set $h (i32.shr_u (call $g) (i32.const 4)))
+      (local.set $s (call $set-new))
+      (call $join (local.get $h) (local.get $s))
+      (i32.store (i32.const 16) (i32.const -1))
+      (drop (call $poll (local.get $s) (i32.const 16)))
+      (i32.or (i32.shl (i32.load (i32.const 16)) (i32.const 24))
+        (i32.or (call $wait (local.get $s) (i32.const 8))
+          (i32.or (i32.shl (i32.load (i32.const 8)) (i32.const 8))
+                  (i32.shl (i32.load (i32.const 12)) (i32.const 16))))))",
+                                          engine);
+    // Code SUBTASK (1), index 1, state RETURNED (2); the poll wrote index 0.
+    CHECK(u32Result(outcome) == (1U | (1U << 8U) | (2U << 16U)));
+}
+
+TEST_CASE("AsyncBuiltins.eventPointerTraps")
+{
+    // unpack_event stores each u32 as `store` does: aligned to 4, inside the memory; the first one is written
+    // before the second traps.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const pollAt = [&](std::string_view pointer) {
+        return callRootCallingG(std::string { "(call $poll (call $set-new) (i32.const " }
+                                    + std::string { pointer } + "))",
+                                engine);
+    };
+    CHECK(trapCodeOf(pollAt("2")) == TrapCode::UnalignedPointer);
+    CHECK(trapCodeOf(pollAt("65532")) == TrapCode::OutOfBounds);
+    CHECK(u32Result(pollAt("65528")) == 0);
+}
+
+TEST_CASE("AsyncBuiltins.dropSetWithWaiters")
+{
+    // definitions.py's WaitableSet.drop: a set a thread waits on (w's callback WAIT) is not dropped.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const outcome = callRootCallingG("(drop (call $w)) (call $drop-w) (i32.const 0)", engine);
+    CHECK(trapCodeOf(outcome) == TrapCode::DropSetWithWaiters);
+}
+
+TEST_CASE("AsyncBuiltins.waitableSetLifecycle")
+{
+    // waitable-set.new, waitable.join and waitable-set.drop: a set with a member is not dropped; once the
+    // member left (join 0), it is, and its handle is gone.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    CHECK(trapCodeOf(callRootCallingG(R"(
+      (local.set $h (i32.shr_u (call $w) (i32.const 4)))
+      (local.set $s (call $set-new))
+      (call $join (local.get $h) (local.get $s))
+      (call $set-drop (local.get $s))
+      (i32.const 0))",
+                                      engine))
+          == TrapCode::DropSetWithMembers);
+    CHECK(trapCodeOf(callRootCallingG(R"(
+      (local.set $h (i32.shr_u (call $w) (i32.const 4)))
+      (local.set $s (call $set-new))
+      (call $join (local.get $h) (local.get $s))
+      (call $join (local.get $h) (i32.const 0))
+      (call $set-drop (local.get $s))
+      (call $set-drop (local.get $s))
+      (i32.const 0))",
+                                      engine))
+          == TrapCode::UnknownHandle);
+    CHECK(trapCodeOf(callRootCallingG("(call $join (i32.const 1) (i32.const 0)) (i32.const 0)", engine))
+          == TrapCode::UnknownHandle);
+    CHECK(trapCodeOf(callRootCallingG("(call $join (call $set-new) (i32.const 0)) (i32.const 0)", engine))
+          == TrapCode::WrongHandleType);
+}
+
+TEST_CASE("AsyncBuiltins.subtaskCancelInSet")
+{
+    // definitions.py's canon_subtask_cancel: trap_if(subtask.in_waitable_set()).
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const cancel = GENERATE(std::string_view { "$cancel" }, std::string_view { "$cancel-async" });
+    CAPTURE(cancel);
+    auto const outcome = callRootCallingG(std::string { R"(
+      (local.set $h (i32.shr_u (call $w) (i32.const 4)))
+      (local.set $s (call $set-new))
+      (call $join (local.get $h) (local.get $s))
+      (call )" } + std::string { cancel } + " (local.get $h))",
+                                          engine);
+    CHECK(trapCodeOf(outcome) == TrapCode::WaitableSyncAndAsync);
+}
+
+TEST_CASE("AsyncBuiltins.subtaskDropUnresolved")
+{
+    // definitions.py's Subtask.drop: trap_if(not self.resolve_delivered()); once delivered, it drops.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    CHECK(trapCodeOf(callRootCallingG(
+              "(call $subtask-drop (i32.shr_u (call $w) (i32.const 4))) (i32.const 0)", engine))
+          == TrapCode::DropUnresolvedSubtask);
+    // Cancelled and delivered: the handle drops, and is gone.
+    CHECK(trapCodeOf(callRootCallingG(R"(
+      (local.set $h (i32.shr_u (call $w) (i32.const 4)))
+      (drop (call $cancel (local.get $h)))
+      (call $subtask-drop (local.get $h))
+      (call $subtask-drop (local.get $h))
+      (i32.const 0))",
+                                      engine))
+          == TrapCode::UnknownHandle);
+}
+
+TEST_CASE("AsyncBuiltins.joinWithSyncWaiter")
+{
+    // definitions.py's canon_waitable_join: trap_if(w.has_sync_waiter), in Wasmtime 51's words
+    // (reentrance.wast:864). R's `start` cancels s's subtask
+    // synchronously, which s (stackful, never cancellable) never answers, so it waits with a sync waiter on
+    // it; R's `join`, another task of R, then joins that subtask.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const text = std::string { R"((component
+  (component $R)" } + std::string { CalleeG }
+                      + R"(
+    (core func $cancel (canon subtask.cancel))
+    (core func $join (canon waitable.join))
+    (core module $m
+      (import "" "s" (func $s (result i32)))
+      (import "" "cancel" (func $cancel (param i32) (result i32)))
+      (import "" "join" (func $join (param i32 i32)))
+      (global $h (mut i32) (i32.const 0))
+      (func (export "start")
+        (global.set $h (i32.shr_u (call $s) (i32.const 4)))
+        (drop (call $cancel (global.get $h))))
+      (func (export "join") (call $join (global.get $h) (i32.const 0))))
+    (core instance $i (instantiate $m (with "" (instance
+      (export "s" (func $s)) (export "cancel" (func $cancel)) (export "join" (func $join))))))
+    (func (export "start") async (canon lift (core func $i "start")))
+    (func (export "join") (canon lift (core func $i "join"))))
+  (instance $r (instantiate $R))
+  (core func $start (canon lower (func $r "start") async))
+  (core func $join (canon lower (func $r "join")))
+  (core module $m
+    (import "" "start" (func $start (result i32)))
+    (import "" "join" (func $join))
+    (func (export "f") (result i32) (drop (call $start)) (call $join) (i32.const 0)))
+  (core instance $i (instantiate $m (with "" (instance (export "start" (func $start)) (export "join" (func $join))))))
+  (func (export "f") async (result u32) (canon lift (core func $i "f"))))
+)";
+    auto harness = Harness { componentOfText(text), threadingOptions(engine) };
+    CHECK(trapCodeOf(call(*harness.store, harness.instance(), "f")) == TrapCode::WaitableSyncAndAsync);
+}
+
+TEST_CASE("AsyncBuiltins.cancelBeforeStartDeliversCancelledBeforeStarted")
+{
+    // definitions.py's request_cancellation of an INITIAL task: its implicit thread, waiting to enter behind
+    // G's backpressure, is resumed at once, delivers the cancellation and resolves: the subtask reads
+    // CANCELLED_BEFORE_STARTED (3), synchronously or not, and its resolution is delivered (it drops).
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const callee = GENERATE(std::string_view { "$g" }, std::string_view { "$s" });
+    auto const cancel = GENERATE(std::string_view { "$cancel" }, std::string_view { "$cancel-async" });
+    CAPTURE(callee, cancel);
+    auto const outcome = callRootCallingG(std::string { R"(
+      (call $block)
+      (local.set $h (call )" } + std::string { callee }
+                                              + R"())
+      (local.set $s (i32.and (local.get $h) (i32.const 15)))
+      (local.set $h (i32.shr_u (local.get $h) (i32.const 4)))
+      (local.set $s (i32.or (i32.shl (local.get $s) (i32.const 8)) (call )"
+                                              + std::string { cancel } + R"( (local.get $h))))
+      (call $subtask-drop (local.get $h))
+      (local.get $s))",
+                                          engine);
+    // The lower returned STARTING (0); the cancel, 3.
+    CHECK(u32Result(outcome) == 3U);
+}
+
+TEST_CASE("AsyncBuiltins.cancelStartedCallbackDeliversTaskCancelled")
+{
+    // A started callback task blocked at WAIT is cancellable and ready once a cancellation is pending: it is
+    // resumed at once, its callback gets TASK_CANCELLED and cancels the task, CANCELLED_BEFORE_RETURNED (4).
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const cancel = GENERATE(std::string_view { "$cancel" }, std::string_view { "$cancel-async" });
+    CAPTURE(cancel);
+    auto const outcome = callRootCallingG(std::string { R"(
+      (local.set $h (i32.shr_u (call $w) (i32.const 4)))
+      (call )" } + std::string { cancel } + R"( (local.get $h)))",
+                                          engine);
+    CHECK(u32Result(outcome) == 4U);
+    // Cancelling again, or after the resolution was delivered, traps.
+    CHECK(trapCodeOf(callRootCallingG(R"(
+      (local.set $h (i32.shr_u (call $w) (i32.const 4)))
+      (drop (call $cancel (local.get $h)))
+      (call $cancel (local.get $h)))",
+                                      engine))
+          == TrapCode::SubtaskDelivered);
+}
+
+TEST_CASE("AsyncBuiltins.cancelStackfulIsNeverDelivered")
+{
+    // definitions.py: a stackful thread is never cancellable, so the cancellation stays pending. An async
+    // cancel answers BLOCKED, and a second one traps; a synchronous one waits for a resolution that never
+    // comes: the event loop deadlocks.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    CHECK(u32Result(callRootCallingG("(call $cancel-async (i32.shr_u (call $s) (i32.const 4)))", engine))
+          == 0xFFFF'FFFFU);
+    CHECK(trapCodeOf(callRootCallingG(R"(
+      (local.set $h (i32.shr_u (call $s) (i32.const 4)))
+      (drop (call $cancel-async (local.get $h)))
+      (call $cancel-async (local.get $h)))",
+                                      engine))
+          == TrapCode::CancelRequested);
+    CHECK(trapCodeOf(callRootCallingG("(call $cancel (i32.shr_u (call $s) (i32.const 4)))", engine))
+          == TrapCode::Deadlock);
 }

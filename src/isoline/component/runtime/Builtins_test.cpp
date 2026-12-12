@@ -49,7 +49,14 @@ TEST_CASE("Builtins.tableCoversEveryCanonRow")
                                                                   CanonBuiltin::BackpressureDec,
                                                                   CanonBuiltin::TaskCancel,
                                                                   CanonBuiltin::ContextGet,
-                                                                  CanonBuiltin::ContextSet });
+                                                                  CanonBuiltin::ContextSet,
+                                                                  CanonBuiltin::SubtaskCancel,
+                                                                  CanonBuiltin::SubtaskDrop,
+                                                                  CanonBuiltin::WaitableSetNew,
+                                                                  CanonBuiltin::WaitableSetWait,
+                                                                  CanonBuiltin::WaitableSetPoll,
+                                                                  CanonBuiltin::WaitableSetDrop,
+                                                                  CanonBuiltin::WaitableJoin });
     auto covered = std::size_t { 0 };
     for (auto const& canon: CanonBuiltinTable)
     {

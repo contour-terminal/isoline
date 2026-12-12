@@ -191,6 +191,20 @@ struct BuiltinHandlerRow
 [[nodiscard]] BuiltinFunction makeContextGet(BuiltinBinding const& binding);
 /// @copydoc makeBackpressureInc
 [[nodiscard]] BuiltinFunction makeContextSet(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc A store.
+[[nodiscard]] BuiltinFunction makeSubtaskCancel(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc A store.
+[[nodiscard]] BuiltinFunction makeSubtaskDrop(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc A store.
+[[nodiscard]] BuiltinFunction makeWaitableSetNew(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc A store.
+[[nodiscard]] BuiltinFunction makeWaitableSetWait(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc A store.
+[[nodiscard]] BuiltinFunction makeWaitableSetPoll(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc A store.
+[[nodiscard]] BuiltinFunction makeWaitableSetDrop(BuiltinBinding const& binding);
+/// @copydoc makeBackpressureInc
+[[nodiscard]] BuiltinFunction makeWaitableJoin(BuiltinBinding const& binding);
 
 /// A row of BuiltinHandlerTable for a built-in that needs no operand.
 /// @param builtin The built-in.
@@ -243,8 +257,8 @@ inline constexpr auto BuiltinHandlerTable = std::to_array<BuiltinHandlerRow>({
     implemented(binary::CanonBuiltin::TaskCancel, &makeTaskCancel),
     implemented(binary::CanonBuiltin::ContextGet, &makeContextGet),
     implemented(binary::CanonBuiltin::ContextSet, &makeContextSet),
-    unimplemented(binary::CanonBuiltin::SubtaskCancel),
-    unimplemented(binary::CanonBuiltin::SubtaskDrop),
+    implemented(binary::CanonBuiltin::SubtaskCancel, &makeSubtaskCancel),
+    implemented(binary::CanonBuiltin::SubtaskDrop, &makeSubtaskDrop),
     unimplemented(binary::CanonBuiltin::StreamNew),
     unimplemented(binary::CanonBuiltin::StreamRead),
     unimplemented(binary::CanonBuiltin::StreamWrite),
@@ -264,11 +278,11 @@ inline constexpr auto BuiltinHandlerTable = std::to_array<BuiltinHandlerRow>({
     unimplemented(binary::CanonBuiltin::ErrorContextNew),
     unimplemented(binary::CanonBuiltin::ErrorContextDebugMessage),
     unimplemented(binary::CanonBuiltin::ErrorContextDrop),
-    unimplemented(binary::CanonBuiltin::WaitableSetNew),
-    unimplemented(binary::CanonBuiltin::WaitableSetWait),
-    unimplemented(binary::CanonBuiltin::WaitableSetPoll),
-    unimplemented(binary::CanonBuiltin::WaitableSetDrop),
-    unimplemented(binary::CanonBuiltin::WaitableJoin),
+    implemented(binary::CanonBuiltin::WaitableSetNew, &makeWaitableSetNew),
+    implemented(binary::CanonBuiltin::WaitableSetWait, &makeWaitableSetWait),
+    implemented(binary::CanonBuiltin::WaitableSetPoll, &makeWaitableSetPoll),
+    implemented(binary::CanonBuiltin::WaitableSetDrop, &makeWaitableSetDrop),
+    implemented(binary::CanonBuiltin::WaitableJoin, &makeWaitableJoin),
     unimplemented(binary::CanonBuiltin::ThreadIndex),
     unimplemented(binary::CanonBuiltin::ThreadNewIndirect),
     unimplemented(binary::CanonBuiltin::ThreadResumeLater),

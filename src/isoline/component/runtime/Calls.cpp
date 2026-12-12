@@ -337,7 +337,8 @@ namespace
         [[nodiscard]] std::expected<void, CallError> resolve(
             std::optional<canonical::Values> results) override
         {
-            // Only Task 5's cancellation resolves without results, and nothing cancels a waited-for call yet.
+            // Only `subtask.cancel` resolves a call without results, and a waited-for call has no subtask
+            // handle to cancel it through.
             Require(results.has_value());
             return _onResolve(std::move(*results));
         }
@@ -828,6 +829,25 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<CancelHandle, CallError> liftCall(Compon
             !ran)
             return std::unexpected { std::move(ran.error()) };
     return handle;
+}
+
+// A switch site (scripts/check-thread-local.py): it resumes the callee's implicit thread.
+ISOLINE_FIBER_SWITCH_SITE std::expected<void, CallError> requestCancellation(ComponentStore& store,
+                                                                             CancelHandle handle) noexcept
+{
+    auto* const task = store.resources().tasks().find(handle.task);
+    if (task == nullptr || (task->state() != Task::State::Initial && task->state() != Task::State::Started))
+        return {};
+    auto const initial = task->state() == Task::State::Initial;
+    task->markPendingCancel();
+    auto* const thread = task->implicitThread();
+    // Not started, its implicit thread waits to enter: resumed, it delivers the cancellation and resolves
+    // (awaitEntry(), CallbackLoop's Entering stop). Started, only a cancellable wait that is ready is ended.
+    if (thread == nullptr || thread->state() != ThreadState::Waiting)
+        return {};
+    if (!initial && (thread->cancellable() != Cancellable::Yes || !thread->ready()))
+        return {};
+    return store.scheduler().resume(*thread);
 }
 
 std::expected<void, CallError> canonLift(ComponentStore& store,
@@ -1355,8 +1375,15 @@ class AsyncLowerSubtask final: public Subtask, public ITaskCaller
     [[nodiscard]] std::expected<void, CallError> resolve(std::optional<canonical::Values> results) override
     {
         progress();
-        // Only Task 5's cancellation resolves without results.
-        Require(results.has_value());
+        if (!results)
+        {
+            // definitions.py's on_resolve(None): a cancellation this subtask requested resolved the call.
+            Require(cancellationRequested());
+            Subtask::resolve(state() == State::Starting ? State::CancelledBeforeStarted
+                                                        : State::CancelledBeforeReturned,
+                             {});
+            return {};
+        }
         auto& store = *_lower->_store;
         auto const& side = _lower->_caller;
         auto const& type = (*side.arena)[_lower->_type];
