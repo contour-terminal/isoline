@@ -55,9 +55,14 @@ lowers to and every `PollSite`, that each kind of branch reaches a loop, that th
 and the bound on the output.
 
 Two generator modes and a NaN policy serve the compiled engine. `GeneratorMode::Compiled` keeps a module within
-`CompiledGeneratorFeatures`, `GeneratorFeatures` without every feature the compiler does not yet offer (no
-vector, tag, exception, tail call, typed reference or wide arithmetic), so that the compiled participant runs it
-rather than refusing it. `NanPolicy::Canonicalize` canonicalizes a float only where it reaches a sink, and only when its bits
+`GeneratorLimits::compiledFeatures`. For the live fuzzer that is `CompiledGeneratorFeatures`, `GeneratorFeatures`
+without every feature the compiler does not yet offer (`compiler::CompilerFeatureTable`), so that the compiled
+participant runs it rather than refusing it. That set follows the table, so a row's flip changes what an entropy
+generates. A pinned input therefore names its own set: a digest test generates within a constant of its own
+(`ModuleGenerator.rareEdgesGenerateAsBefore` within `RareEdgesFeatures`, P5's compiled features), and a committed
+input within the set `tests/fuzz/regressions/pinned-features.txt` names for it (docs/fuzzing.md, "Pinned feature
+sets"). `ModuleGenerator.pinnedFeaturesIgnoreTableFlips` flips each of P5b's gate rows in a test-local copy of the
+table: the live set would change the pinned digest, the pinned set does not. `NanPolicy::Canonicalize` canonicalizes a float only where it reaches a sink, and only when its bits
 may be an engine's (a NaN-producing operation's result, or a block's): a store, a `global.set` or `local.set`
 (so every local holds exact bits), a call's argument, a return or a branch out of the function, a
 reinterpretation, and copysign's sign. Seven instructions leave the value unless it is a NaN, and the positive

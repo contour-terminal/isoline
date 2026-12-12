@@ -10,6 +10,8 @@
 #include <initializer_list>
 #include <iterator>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -364,7 +366,11 @@ namespace
         std::span<HostImport const> imports;
         std::span<ValueType const> params;  ///< Those of them its features have.
         std::span<ValueType const> results; ///< Those of them its features have.
-        FeatureSet features;
+        FeatureSet features;                ///< Its features, unless its limits name them.
+        /// The member of GeneratorLimits that names its features in place of @c features, for a mode whose
+        /// live set follows the compiler's feature table, so that a pinned input keeps its own; none for a
+        /// mode whose set follows no table.
+        FeatureSet GeneratorLimits::* limitsFeatures = nullptr;
     };
 
     /// Every GeneratorMode, in enumerator order.
@@ -373,17 +379,20 @@ namespace
           .imports = HostImports,
           .params = ValueTypes,
           .results = ValueTypes,
-          .features = GeneratorFeatures },
+          .features = GeneratorFeatures,
+          .limitsFeatures = nullptr },
         { .mode = GeneratorMode::Oracle,
           .imports = {},
           .params = NumberTypes,
           .results = SelectableTypes,
-          .features = GeneratorFeatures },
+          .features = GeneratorFeatures,
+          .limitsFeatures = nullptr },
         { .mode = GeneratorMode::Compiled,
           .imports = HostImports,
           .params = ValueTypes,
           .results = ValueTypes,
-          .features = CompiledGeneratorFeatures },
+          .features = CompiledGeneratorFeatures,
+          .limitsFeatures = &GeneratorLimits::compiledFeatures },
     });
     static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, ModeRows.size()),
                                       [](std::size_t index) {
@@ -1178,6 +1187,7 @@ namespace
     struct Profile
     {
         ModeRow const* mode = nullptr;                                ///< The mode's row.
+        FeatureSet features;                                          ///< The features it draws from.
         std::array<std::vector<Candidate>, GroupCount> candidates {}; ///< candidatesWithin() its features.
         std::vector<binary::FuncType> fixedTypes;                     ///< fixedTypes() of its features.
         std::vector<ValueType> valueTypes;      ///< ValueTypes: its locals, its globals, its blocks'.
@@ -1188,29 +1198,50 @@ namespace
         std::vector<uint32_t> tags;             ///< Tags, or none without TagFeature.
     };
 
-    /// The profile of @p mode, made once.
-    [[nodiscard]] Profile const& profileOf(GeneratorMode mode)
+    /// The profile of @p row within @p features.
+    [[nodiscard]] Profile makeProfile(ModeRow const& row, FeatureSet features)
     {
-        static auto const profiles = [] {
-            auto made = std::array<Profile, ModeRows.size()> {};
-            for (auto const& row: ModeRows)
-            {
-                auto const features = row.features;
-                auto& profile = made[std::to_underlying(row.mode)];
-                profile.mode = &row;
-                profile.candidates = candidatesWithin(features);
-                profile.fixedTypes = fixedTypes(features);
-                profile.valueTypes = typesWithin(ValueTypes, features);
-                profile.selectableTypes = typesWithin(SelectableTypes, features);
-                profile.referenceTypes = typesWithin(ReferenceTypes, features);
-                profile.params = typesWithin(row.params, features);
-                profile.results = typesWithin(row.results, features);
-                if (features.has(TagFeature))
-                    profile.tags.assign(Tags.begin(), Tags.end());
-            }
-            return made;
-        }();
-        return profiles[std::to_underlying(mode)];
+        auto profile = Profile {};
+        profile.mode = &row;
+        profile.features = features;
+        profile.candidates = candidatesWithin(features);
+        profile.fixedTypes = fixedTypes(features);
+        profile.valueTypes = typesWithin(ValueTypes, features);
+        profile.selectableTypes = typesWithin(SelectableTypes, features);
+        profile.referenceTypes = typesWithin(ReferenceTypes, features);
+        profile.params = typesWithin(row.params, features);
+        profile.results = typesWithin(row.results, features);
+        if (features.has(TagFeature))
+            profile.tags.assign(Tags.begin(), Tags.end());
+        return profile;
+    }
+
+    /// The features @p row's modules draw from under @p limits: its own, or those its limits name.
+    [[nodiscard]] FeatureSet featuresOf(ModeRow const& row, GeneratorLimits const& limits)
+    {
+        if (row.limitsFeatures == nullptr)
+            return row.features;
+        auto const features = limits.*row.limitsFeatures;
+        Require(GeneratorFeatures.includes(features));
+        return features;
+    }
+
+    /// The profile of @p mode under @p limits, made once per mode and feature set: the live fuzzer's set and
+    /// the few that pinned inputs name.
+    [[nodiscard]] Profile const& profileOf(GeneratorMode mode, GeneratorLimits const& limits)
+    {
+        static auto mutex = std::mutex {};
+        static auto profiles = std::vector<std::unique_ptr<Profile const>> {};
+        auto const& row = ModeRows[std::to_underlying(mode)];
+        auto const features = featuresOf(row, limits);
+        auto const lock = std::scoped_lock { mutex };
+        auto const made = std::ranges::find_if(profiles, [&](auto const& profile) {
+            return profile->mode == &row && profile->features == features;
+        });
+        if (made != profiles.end())
+            return **made;
+        profiles.push_back(std::make_unique<Profile const>(makeProfile(row, features)));
+        return *profiles.back();
     }
 
     /// The group a step picks from: by GroupWeights.
@@ -2770,7 +2801,7 @@ std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes,
                                       GeneratorLimits const& limits,
                                       GeneratorMode modeName)
 {
-    auto const& profile = profileOf(modeName);
+    auto const& profile = profileOf(modeName, limits);
     auto const& mode = *profile.mode;
     auto entropy = Entropy { entropyBytes };
     auto layout = Layout { .types = profile.fixedTypes, .functionTypes = {} };
@@ -2779,7 +2810,7 @@ std::vector<std::byte> generateModule(std::span<std::byte const> entropyBytes,
         layout.types.push_back(randomType(entropy, profile.params, profile.results));
     auto shapes = std::vector<ProgramShape const*> {};
     for (auto const& shape: programShapes())
-        if (mode.features.has(shape.feature))
+        if (profile.features.has(shape.feature))
             shapes.push_back(&shape);
     for (auto const index: std::views::iota(std::size_t { 0 }, mode.imports.size()))
         layout.functionTypes.push_back(HostImportTypes[index]);

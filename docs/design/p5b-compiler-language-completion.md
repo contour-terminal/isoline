@@ -567,6 +567,10 @@ that tasks running in parallel never edit the same list. The README there gives 
 - **2026-12-09, Task 4.** The fuzzer's Compiled-mode `RareEdgesDigest` follows the compiler's feature table and
   was re-pinned. Follow-up: committed regression inputs pin the generator's feature set, so that later flips do
   not drift them. Test names `Lowering.carryChainUnbroken` (x86-64) and `Arm64Lowering.carryChainUnbroken`.
+- **2026-12-11, #68 (Task 4's follow-up).** Pinned generated inputs name their feature set
+  (`GeneratorLimits::compiledFeatures`): `RareEdgesDigest` is generated within `RareEdgesFeatures`, P5's compiled
+  features, and each committed input of `tests/fuzz/regressions/{differential,compile}` within the set
+  `tests/fuzz/regressions/pinned-features.txt` names. The gate flips of Tasks 9, 17 and 28 re-pin none of them.
 
 - **2026-12-09, Tasks 2–5 land together, every row `Staged`.** Ruling: Tasks 2–4 and Task 5 (tail calls, shared
   parts, in progress on the same branch) land on `master` in one PR, and `WideArithmetic` goes back to `Staged` in
