@@ -29,6 +29,7 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/HostArchitecture.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/binary/BodyUnits.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
@@ -52,6 +53,7 @@
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/ThreadCpuTime.hpp>
 #include <isoline/text/TextError.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -2683,4 +2685,305 @@ TEST_CASE("Hostile.fiftyThousandExnrefLocalsAcrossCalls", "[.hostile]")
             .lower = [](isoline::compiler::CompileLimits& /*limits*/) {},
             .limit = [](isoline::compiler::CompileLimits const& limits) { return limits.maxStackMapSlots; },
             .perSafepoint = 50'001 });
+}
+
+namespace
+{
+
+/// The architectures whose compiler lowers SIMD (CompilerFeatureTable's lowered column): the SIMD shapes
+/// compile for each, on every host, and for a target as soon as its row lowers it (x86-64 with P5b Tasks 21
+/// to 23d).
+[[nodiscard]] std::vector<Architecture> simdArchitectures()
+{
+    auto architectures = std::vector<Architecture> {};
+    for (auto const& row: isoline::compiler::machine::ArchitectureTable)
+        if (isoline::compiler::moduleFeatures(row.architecture).has(isoline::Feature::Simd))
+            architectures.push_back(row.architecture);
+    return architectures;
+}
+
+/// Whether this host runs compiled SIMD code: it runs compiled code, and its target lowers SIMD.
+[[nodiscard]] bool hostRunsSimd()
+{
+    return isoline::execution::testing::hostRunsCompiledCode() && isoline::HostArchitecture.has_value()
+           && isoline::compiler::moduleFeatures(*isoline::HostArchitecture).has(isoline::Feature::Simd);
+}
+
+/// Compiles @p module for each SIMD architecture in each mode, on every host, under the default
+/// LoadLimits::maxCompileBytes and CompileLimits: it compiles, and each function allocates no more than it
+/// reserved.
+void requireSimdCompilesUnderTheDefaultBudget(ValidatedModule const& module)
+{
+    auto const architectures = simdArchitectures();
+    REQUIRE_FALSE(architectures.empty());
+    auto const budget = isoline::api::LoadLimits {}.maxCompileBytes;
+    for (auto const architecture: architectures)
+        for (auto const& [suffix, mode]: ShapeModes)
+        {
+            auto arena = MeasuringArena { budget };
+            auto const compiled =
+                compileOn(module, hostileConfigFor(architecture, mode, {}), arena, CompileCancellation {});
+            INFO(nameOf(architecture) << " (" << suffix << "): "
+                                      << (compiled ? std::format("{} bytes of code", compiled->code.size())
+                                                   : isoline::compiler::describe(compiled.error())));
+            std::println("{} ({}): {}; arena peak {} bytes",
+                         nameOf(architecture),
+                         suffix,
+                         compiled ? std::format("{} bytes of code", compiled->code.size())
+                                  : isoline::compiler::describe(compiled.error()),
+                         arena.peak());
+            REQUIRE(compiled.has_value());
+            CHECK(arena.peak() <= budget);
+            for (auto const& window: arena.windows())
+                CHECK(window.peak - window.baseline <= window.reservation);
+            CHECK(arena.charged() == 0);
+        }
+}
+
+/// The SIMD opcode @p opcode (the 0xFD prefix and its LEB128 number).
+[[nodiscard]] Bytes simd(uint32_t opcode)
+{
+    return isoline::binary::testing::code({ { 0xFD }, isoline::binary::testing::encodeU32(opcode) });
+}
+
+constexpr auto V128Const = uint32_t { 12 };
+constexpr auto I32x4Splat = uint32_t { 17 };
+constexpr auto I32x4ExtractLane = uint32_t { 27 };
+constexpr auto I32x4Add = uint32_t { 174 };
+constexpr auto I8x16Shuffle = uint32_t { 13 };
+
+/// How many v128 locals fiftyThousandVectorLocals() declares: the most a function declares
+/// (DecodeLimits::maxLocals).
+constexpr auto VectorLocals = uint32_t { 50'000 };
+
+/// 50'000 v128 locals, each set from the vector parameter, all live across a loop that calls an empty
+/// function and swaps two of them n times, then lane k mod 4 of local k summed: as
+/// fiftyThousandReferenceLocals(), four body units a local, which the default budget holds. Function 0 is the
+/// callee, 1 the hostile one (v128, countdown n > 0) -> i32, 2 exported "run": countdown -> function 1 of (n,
+/// n + 1, n + 2, n + 3).
+[[nodiscard]] std::shared_ptr<ValidatedModule const> fiftyThousandVectorLocals()
+{
+    constexpr auto First = uint32_t { 2 }; // past the parameters
+    using isoline::binary::testing::code;
+    using isoline::binary::testing::encodeU32;
+    using isoline::binary::testing::i32Const;
+    using isoline::binary::testing::localGet;
+    using isoline::binary::testing::localSet;
+    auto const localTee = [](uint32_t index) {
+        return code({ { 0x22 }, encodeU32(index) });
+    };
+    auto body = localGet(0);
+    for (auto const local: std::views::iota(First, First + VectorLocals))
+        append(body, localTee(local));
+    append(body, { 0x1A, 0x03, 0x40, 0x10, 0x00 }); // drop, loop, call 0
+    append(body, code({ localGet(First), localGet(First + 1), localSet(First), localSet(First + 1) }));
+    append(body, code({ localGet(1), i32Const(1), { 0x6B }, localTee(1), { 0x0D, 0x00, 0x0B } }));
+    append(body, i32Const(0));
+    for (auto const local: std::views::iota(First, First + VectorLocals))
+        append(body,
+               code({ localGet(local), simd(I32x4ExtractLane), { static_cast<uint8_t>(local % 4), 0x6A } }));
+    // v128.const i32x4 0 1 2 3, i32x4.splat n, i32x4.add, n, call 1
+    auto run = simd(V128Const);
+    for (auto const lane: { 0U, 1U, 2U, 3U })
+        append(run, { static_cast<uint8_t>(lane), 0x00, 0x00, 0x00 });
+    append(run, code({ localGet(0), simd(I32x4Splat), simd(I32x4Add), localGet(0), { 0x10, 0x01 } }));
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .type(FuncType { .params = { isoline::binary::V128, I32 }, .results = { I32 } })
+        .type(FuncType { .params = { I32 }, .results = { I32 } })
+        .function(0, {}, {})
+        .function(1, std::vector(VectorLocals, isoline::binary::V128), std::move(body))
+        .function(2, {}, std::move(run))
+        .exportFunction("run", 2);
+    return validated(builder);
+}
+
+/// What fiftyThousandVectorLocals()' "run" returns for @p countdown: lane k mod 4 of local k, n + k mod 4,
+/// summed over its locals; the swap of two locals of one value changes nothing.
+[[nodiscard]] constexpr uint32_t vectorLocalsSum(uint32_t countdown) noexcept
+{
+    auto sum = uint32_t { 0 };
+    for (auto const local: std::views::iota(uint32_t { 2 }, 2 + VectorLocals))
+        sum += countdown + (local % 4);
+    return sum;
+}
+
+/// How many distinct i8x16.shuffle immediates manyDistinctShuffles() chains in one function.
+constexpr auto DistinctShuffles = uint32_t { 32'768 };
+
+/// The @p index-th distinct shuffle immediate: its first four lanes are @p index's base-32 digits, so no two
+/// are alike, and the rest a pseudo-random choice of the 32 lanes, each from one source or the other.
+[[nodiscard]] constexpr std::array<uint8_t, 16> shuffleImmediate(uint32_t index) noexcept
+{
+    auto lanes = std::array<uint8_t, 16> {};
+    auto state = (uint64_t { index } * 0x9E37'79B9'7F4A'7C15U) | 1U;
+    for (auto const lane: std::views::iota(std::size_t { 0 }, lanes.size()))
+    {
+        state = (state * 6'364'136'223'846'793'005U) + 1'442'695'040'888'963'407U;
+        lanes[lane] = lane < 4 ? static_cast<uint8_t>((index >> (5 * lane)) & 31U)
+                               : static_cast<uint8_t>((state >> 59U) & 31U);
+    }
+    return lanes;
+}
+
+/// One function (param v128 v128) (result v128) of DistinctShuffles distinct shuffles: each of the
+/// accumulator, the first parameter, and the second, exported "shuffle".
+[[nodiscard]] std::shared_ptr<ValidatedModule const> manyDistinctShuffles()
+{
+    using isoline::binary::testing::localGet;
+    auto body = localGet(0);
+    for (auto const index: std::views::iota(uint32_t { 0 }, DistinctShuffles))
+    {
+        append(body, localGet(1));
+        append(body, simd(I8x16Shuffle));
+        auto const lanes = shuffleImmediate(index);
+        body.insert(body.end(), lanes.begin(), lanes.end());
+    }
+    auto builder = ModuleBuilder {};
+    builder
+        .type(FuncType { .params = { isoline::binary::V128, isoline::binary::V128 },
+                         .results = { isoline::binary::V128 } })
+        .function(0, {}, std::move(body))
+        .exportFunction("shuffle", 0);
+    return validated(builder);
+}
+
+/// What manyDistinctShuffles()' "shuffle" returns for @p first and @p second, computed lane by lane.
+[[nodiscard]] isoline::runtime::V128 distinctShufflesOf(isoline::runtime::V128 first,
+                                                        isoline::runtime::V128 second) noexcept
+{
+    auto const bytesOf = [](isoline::runtime::V128 value) {
+        auto bytes = std::array<uint8_t, 16> {};
+        for (auto const lane: std::views::iota(std::size_t { 0 }, bytes.size()))
+            bytes[lane] = static_cast<uint8_t>(value.lanes[lane / 8] >> (8 * (lane % 8)));
+        return bytes;
+    };
+    auto accumulator = bytesOf(first);
+    auto const other = bytesOf(second);
+    for (auto const index: std::views::iota(uint32_t { 0 }, DistinctShuffles))
+    {
+        auto const lanes = shuffleImmediate(index);
+        auto next = std::array<uint8_t, 16> {};
+        for (auto const lane: std::views::iota(std::size_t { 0 }, next.size()))
+            next[lane] = lanes[lane] < 16 ? accumulator[lanes[lane]] : other[lanes[lane] - 16U];
+        accumulator = next;
+    }
+    auto result = isoline::runtime::V128 {};
+    for (auto const lane: std::views::iota(std::size_t { 0 }, accumulator.size()))
+        result.lanes[lane / 8] |= uint64_t { accumulator[lane] } << (8 * (lane % 8));
+    return result;
+}
+
+} // namespace
+
+TEST_CASE("Hostile.fiftyThousandVectorsLiveAcrossALoop", "[.hostile]")
+{
+    // The most v128 locals a function declares, each a value of its own, all live across a loop that calls
+    // a function (every one spilled, two slots' worth of the frame each, and reloaded): compiled for every
+    // target that lowers SIMD in both modes under the default budget, never FrameTooLarge; and run where the
+    // host runs compiled SIMD code, every lane read back.
+    using isoline::runtime::I32;
+    using isoline::runtime::Value;
+    auto const module = fiftyThousandVectorLocals();
+    requireSimdCompilesUnderTheDefaultBudget(*module);
+    if (!hostRunsSimd())
+        SKIP("this host runs no compiled SIMD code");
+    for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+    {
+        // A store whose stack values hold the function's 50'002 locals, its operands besides.
+        auto limits = isoline::execution::testing::HarnessLimits;
+        limits.maxStackValues = uint64_t { 2 } * (VectorLocals + 100);
+        auto instance = isoline::execution::testing::CompiledInstance::create(
+            module,
+            isoline::execution::testing::hostConfig(mode, {}),
+            isoline::execution::testing::InstanceOptions { .limits = limits });
+        REQUIRE(instance.has_value());
+        for (auto const countdown: { 1U, 2U, 7U, 1'000U })
+        {
+            CAPTURE(mode, countdown);
+            CHECK((*instance)->invoke(exportedFunction(**instance, "run"),
+                                      std::vector<Value> { I32 { countdown } })
+                  == std::vector<Value> { I32 { vectorLocalsSum(countdown) } });
+        }
+    }
+}
+
+TEST_CASE("Hostile.manyDistinctShufflesWithinTheArtifactCap", "[.hostile]")
+{
+    // 32'768 distinct i8x16.shuffle immediates in one function, each a constant of its own wherever a
+    // lowering keeps its mask in a pool: compiled for every target that lowers SIMD in both modes under the
+    // default caps and budget, never ArtifactTooLarge (the function's code and its constants within the cap
+    // its body units derive); and run where the host runs compiled SIMD code, lane by lane as computed here.
+    auto const module = manyDistinctShuffles();
+    requireSimdCompilesUnderTheDefaultBudget(*module);
+    if (!hostRunsSimd())
+        SKIP("this host runs no compiled SIMD code");
+    using isoline::runtime::V128;
+    using isoline::runtime::Value;
+    for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+    {
+        auto instance = isoline::execution::testing::CompiledInstance::create(
+            module, isoline::execution::testing::hostConfig(mode, {}));
+        REQUIRE(instance.has_value());
+        for (auto const& [first, second]:
+             { std::pair { V128 { .lanes = { 0x0706'0504'0302'0100U, 0x0F0E'0D0C'0B0A'0908U } },
+                           V128 { .lanes = { 0x1716'1514'1312'1110U, 0x1F1E'1D1C'1B1A'1918U } } },
+               std::pair { V128 { .lanes = { 0xDEAD'BEEF'0123'4567U, 0x89AB'CDEF'FEDC'BA98U } },
+                           V128 { .lanes = { 0x0U, ~uint64_t { 0 } } } } })
+        {
+            CAPTURE(mode);
+            CHECK((*instance)->invoke(exportedFunction(**instance, "shuffle"),
+                                      std::vector<Value> { first, second })
+                  == std::vector<Value> { distinctShufflesOf(first, second) });
+        }
+    }
+}
+
+TEST_CASE("Hostile.compileTimeOfSimdSmithModule", "[.perf]")
+{
+    // Spec §10 with SIMD (P5b Task 27): the pinned 16 MiB smith module of SIMD and relaxed SIMD
+    // (scripts/make-compile-time-module.py --variant simd) compiles in under 10 s on a release build, for
+    // every target that lowers SIMD. docs/compiler.md records the time and the arena's peak this prints.
+    auto const path = std::filesystem::path { ISOLINE_SOURCE_DIR } / "out" / "corpus" / "compile-time"
+                      / "smith-simd-16mib.wasm";
+    // Never skipped: a perf run that cannot measure fails (ctest's compile-time-module-simd fixture makes
+    // it).
+    if (!std::filesystem::is_regular_file(path))
+        FAIL(std::format("no module at {}: run scripts/make-compile-time-module.py --variant simd",
+                         path.string()));
+    auto const bytes = core::platform::NativeFileSystem::instance().readFile(path);
+    REQUIRE(bytes.has_value());
+    REQUIRE(bytes->size() >= std::size_t { 16 } << 20);
+    auto const loaded = ValidatedModule::load(
+        std::as_bytes(std::span { *bytes }), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+    REQUIRE(loaded.has_value());
+    auto const architectures = simdArchitectures();
+    REQUIRE_FALSE(architectures.empty());
+    auto const budget = isoline::api::LoadLimits {}.maxCompileBytes;
+    for (auto const architecture: architectures)
+    {
+        auto arena = MeasuringArena { budget };
+        auto const started = std::chrono::steady_clock::now();
+        auto const compiled = compileOn(**loaded,
+                                        hostileConfigFor(architecture, ExecutionMode::Production, {}),
+                                        arena,
+                                        CompileCancellation {});
+        auto const elapsed =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+        INFO(nameOf(architecture) << ": "
+                                  << (compiled ? std::string {}
+                                               : isoline::compiler::describe(compiled.error())));
+        REQUIRE(compiled.has_value());
+        std::println(
+            "{}: {} bytes, {} functions: compiled in {} ms to {} bytes of code; arena peak {} bytes, "
+            "allocation peak {} bytes",
+            nameOf(architecture),
+            bytes->size(),
+            (*loaded)->module().code.size(),
+            elapsed.count(),
+            compiled->code.size(),
+            arena.peak(),
+            arena.allocationPeak());
+        CHECK(elapsed < std::chrono::seconds { 10 });
+    }
 }

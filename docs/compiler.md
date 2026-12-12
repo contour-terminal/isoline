@@ -963,8 +963,8 @@ under the default budget it is refused `BudgetExceeded` in its liveness.
 Spec §10 asks a 16 MiB module to compile in under 10 s. `scripts/make-compile-time-module.py` generates the pinned
 one with `wasm-tools smith` 1.263.0 (seed 1, only the features the compiled engine compiles, its SHA-256 checked),
 and the release-only `Hostile.compileTimeOf16MiBModule` compiles it under the default limits: `ctest -L perf`
-(the clang-release-perf test preset), whose `compile-time-module` fixture makes the module first, so the case
-measures it or fails, never skips.
+(the clang-release-perf test preset), whose `compile-time-module-scalar` fixture makes the module first, so the
+case measures it or fails, never skips.
 
 | Module | Functions | Code | Compile time | Arena peak | Allocation peak |
 |---|---:|---:|---:|---:|---:|
@@ -972,6 +972,17 @@ measures it or fails, never skips.
 
 Measured on a loaded 32-core x86-64 host (clang-release, Production, Spectre guard on). A function's reservation
 is now below what is allocated at once (most of it the code buffer), so the arena's peak is the allocations'.
+
+The same bar holds with SIMD (P5b Task 27): `make-compile-time-module.py --variant simd` pins a second smith module
+(seed 2, SIMD and relaxed SIMD on besides, its SHA-256 checked), which the release-only
+`Hostile.compileTimeOfSimdSmithModule` compiles for every target that lowers SIMD (arm64 while x86-64's lowering
+is open), its `compile-time-module-simd` fixture making it first.
+
+| Module | Target | Functions | Code | Compile time | Arena peak |
+|---|---|---:|---:|---:|---:|
+| 18'123'808 bytes | arm64 | 13'000 | 10'570'980 bytes | 2.14 s | 38'132'281 bytes |
+
+Measured on an Apple M1 Max (Apple Clang, Release, Production), where the scalar module compiles for x86-64 in 1.6 s.
 
 A cancellation (`CompileCancellation`) is polled by every phase of a function's compile, each counting its units
 of work on one `CancellationPoll` (an instruction, its operands and immediates, a `br_table` label, a block, an
