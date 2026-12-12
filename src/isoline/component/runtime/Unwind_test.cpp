@@ -50,6 +50,7 @@ using isoline::component::runtime::testing::call;
 using isoline::component::runtime::testing::componentOfText;
 using isoline::component::runtime::testing::embedderFailure;
 using isoline::component::runtime::testing::Engines;
+using isoline::component::runtime::testing::enginesWithCompiled;
 using isoline::component::runtime::testing::Harness;
 using isoline::component::runtime::testing::HarnessOptions;
 using isoline::component::runtime::testing::hostFunction;
@@ -196,6 +197,56 @@ constexpr auto MarksAroundAYield = std::string_view { R"((component
     (export "task.return" (func $task.return))))))
   (func (export "f") async (canon lift (core func $i "f") async)))
 )" };
+
+/// The guest frames below which DeepWaiter's `deep` blocks.
+constexpr auto DeepFrames = uint32_t { 500 };
+
+/// A component importing `mark`, whose sync export `f` calls the async-typed `deep` of a nested component
+/// through an `async` lower and returns: `deep` recurses DeepFrames deep, then waits on an empty set forever,
+/// each frame calling `mark` after the one below it returned. Its export `stop` calls `mark` and returns.
+[[nodiscard]] std::string deepWaiter()
+{
+    return std::string { R"((component
+  (import "mark" (func $mark))
+  (component $G
+    (import "mark" (func $mark))
+    (core module $libc (memory (export "mem") 1))
+    (core instance $libc (instantiate $libc))
+    (alias core export $libc "mem" (core memory $mem))
+    (core func $mark (canon lower (func $mark)))
+    (core func $set-new (canon waitable-set.new))
+    (core func $wait (canon waitable-set.wait (memory $mem)))
+    (core module $m
+      (import "" "mark" (func $mark))
+      (import "" "set-new" (func $set-new (result i32)))
+      (import "" "wait" (func $wait (param i32 i32) (result i32)))
+      (func $down (param $left i32)
+        (if (local.get $left)
+          (then (call $down (i32.sub (local.get $left) (i32.const 1))))
+          (else (drop (call $wait (call $set-new) (i32.const 0)))))
+        (call $mark))
+      (func (export "deep") (call $down (i32.const )" }
+           + std::to_string(DeepFrames) + R"())))
+    (core instance $i (instantiate $m (with "" (instance
+      (export "mark" (func $mark))
+      (export "set-new" (func $set-new))
+      (export "wait" (func $wait))))))
+    (func (export "deep") async (canon lift (core func $i "deep") async)))
+  (instance $g (instantiate $G (with "mark" (func $mark))))
+  (core func $mark (canon lower (func $mark)))
+  (core func $deep (canon lower (func $g "deep") async))
+  (core module $m
+    (import "" "mark" (func $mark))
+    (import "" "deep" (func $deep (result i32)))
+    (func (export "f") (drop (call $deep)))
+    (func (export "stop") (call $mark)))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "mark" (func $mark))
+    (export "deep" (func $deep))))))
+  (func (export "f") (canon lift (core func $i "f")))
+  (func (export "stop") (canon lift (core func $i "stop"))))
+)";
+}
 
 /// A component whose export `make` returns an own of its resource `r`, whose destructor calls the import
 /// `host`. Its export `trap` is a nested component's, which traps.
@@ -425,6 +476,45 @@ TEST_CASE("Unwind.lockdownGivesEverythingBack")
     CHECK(trapCodeOf(call(store, rig.instance, "f")) == TrapCode::CannotEnter);
     rig.harness.store.reset();
     CHECK(rig.destructor->destroyed.size() == 1);
+}
+
+TEST_CASE("Unwind.deepCompiledFramesUnwind")
+{
+    // A call returns with a thread blocked DeepFrames guest frames deep; the interrupter then stops another
+    // call. The lockdown ends every frame of the fiber as a trap does, compiled ones included, running no
+    // guest code after the wait, and leaves no invocation or frame charged.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(enginesWithCompiled()));
+    auto const mode =
+        GENERATE(isoline::api::ExecutionMode::Production, isoline::api::ExecutionMode::Deterministic);
+    auto options = unwindOptions(engine);
+    options.mode = mode;
+    // Room for the recursion, and a native stack a fiber affords where a Deterministic one must cover it.
+    options.storeLimits = isoline::api::StoreLimits { .maxCallDepth = 2 * DeepFrames,
+                                                      .maxStackValues = uint64_t { 1 } << 16,
+                                                      .maxNestedInvocations = 8 };
+    auto harness = Harness { componentOfText(deepWaiter()), options };
+    auto marks = uint32_t { 0 };
+    auto const instance =
+        harness.instance(importsOf({ hostFunction([&](ComponentStore& store, Values const&, ValueBuilder&)
+                                                      -> std::expected<void, isoline::api::HostFailure> {
+            ++marks;
+            store.coreStore().interrupter()->interrupt();
+            return {};
+        }) }));
+    auto& store = *harness.store;
+    REQUIRE(call(store, instance, "f").result.has_value());
+    REQUIRE(store.scheduler().liveThreads() == 1);
+    CHECK(marks == 0);
+
+    auto const outcome = call(store, instance, "stop");
+    CHECK(trapCodeOf(outcome) == TrapCode::Interrupted);
+    CHECK(marks == 1); // stop's own
+    CHECK(store.state() == StoreState::LockedDown);
+    CHECK(store.scheduler().liveThreads() == 0);
+    CHECK(store.coreStore().used(isoline::api::Limit::NestedInvocations) == 0);
+    CHECK(store.coreStore().used(isoline::api::Limit::StackValues) == 0);
+    CHECK_FALSE(store.pendingTrap().isPending());
 }
 
 TEST_CASE("Unwind.pendingTrapIsTheLockdowns")
