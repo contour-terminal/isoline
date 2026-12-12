@@ -8,6 +8,10 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
 
 ### Changed
 
+- **A component store's lockdown destroys the host resources it holds, and a store's end destroys the guests' owns
+  before the host's.** A host type's destructor (`HostResourceType`) now runs when the store locks down, as it
+  did at the store's end, and `drop` of a host type's own that an unwinding thread runs destroys it too. At the
+  end of a store that never locked down, the owns the guests hold are destroyed first, then the host's.
 - **`api::GrowthRecord` is a class, no longer a struct of public fields (source-incompatible).** It is also
   `runtime::GrowthRecord`, and module `isoline` exports it. It is now one trivially copyable 32-bit word, so
   that every checked call copies it with one load and one store (issue #44, PR #148).

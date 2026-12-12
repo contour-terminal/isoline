@@ -49,7 +49,7 @@ class HostResourceType
     /// A fresh resource type.
     /// @param name Its name, for messages; Linker::defineResource() refuses one that is not UTF-8.
     /// @param destructor What destroys one, once per own dropped or left in a guest table at the store's
-    ///                   end; null for a type with nothing to destroy.
+    ///                   end or lockdown; null for a type with nothing to destroy.
     /// @throws std::bad_alloc When the identity cannot be stored.
     HostResourceType(std::string name, std::shared_ptr<IHostResourceDestructor> destructor);
 
@@ -100,7 +100,8 @@ class HostComponentContext
     /// The store the call runs in: a host function may call back into its instances (synchronous
     /// re-entrance), but not instantiate in it, nor move it.
     /// @return It, where it is now; a store that tears down, which refuses everything, once its end unwinds
-    /// the host function.
+    /// the host function. The reference holds only until the next call into the store: a nested call may
+    /// block, and the embedder may move the store meanwhile, so a body that keeps it across one asks again.
     [[nodiscard]] ComponentStore& store() noexcept;
 
     /// An own of a host resource, to return to the guest: the guest's table takes it when it is lowered.

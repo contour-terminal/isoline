@@ -402,7 +402,7 @@ struct ComponentStoreConfig
     /// Observes every poll; none when null; outlives the store.
     isoline::api::IPollObserver* observer = nullptr;
     /// Takes back the owns the host passed that a lowering failed to deliver; when null, they are kept for
-    /// the store's end as a guest's are (undeliver()); outlives the store.
+    /// the store's end or lockdown as a guest's are (undeliver()); outlives the store.
     IHostOwnSink* hostOwns = nullptr;
     /// Where its threads' fiber stacks come from, behind its budget (maxFiberStackBytes) and its pool;
     /// systemFiberStacks() when null; outlives the store.
@@ -566,7 +566,7 @@ class ComponentStore final: public IBuiltinHost
     /// owns among the values it could not deliver were lifted out of their holder's table, and the failed
     /// lowering added none to the receiver's (ResourceOperations::rollBackLoweredOwns()). They go back to
     /// their holder: the host's to the sink, if any; a guest's, whose trap locks the store down, to the
-    /// store's end, which destroys each host resource among them once.
+    /// store's end or lockdown, which destroys each host resource among them once.
     /// @param owns The owns.
     /// @param holder Who passed them.
     void undeliver(std::span<canonical::ResourceValue const> owns, OwnHolder holder) noexcept;

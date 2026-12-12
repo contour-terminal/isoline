@@ -198,8 +198,9 @@ namespace
             canonical::Values const& args,
             canonical::ValueBuilder& results) noexcept override
         {
-            // The store's ComponentStore cannot move while a call runs (checked there). The owns lifted
-            // into the arguments left the guest's table: the host holds them (R12).
+            // The store's ComponentStore cannot move while a call runs on a thread (checked there); it can
+            // while a call is blocked on a fiber, so context.store() names where the store is now. The owns
+            // lifted into the arguments left the guest's table: the host holds them (R12).
             auto const owns = runtime::ownsOf(args);
             if (auto held = hold(*_state, owns); !held)
             {
