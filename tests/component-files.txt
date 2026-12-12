@@ -8,7 +8,7 @@
 # any of the three differs, and so does the file's CTest test when it skips another count; a change is a
 # deliberate edit here, never a silent one. A row `<source> <path> exclude <reason…>` names a file that is
 # deliberately not imported, and why. docs/conformance.md lists every exclusion and every skip.
-component-model      async/async-calls-sync                                    3 all cm-map,cm-implements,cm-fixed-length-lists
+component-model      async/async-calls-sync                                    0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists
 component-model      async/big-interleaving-test                              57 all cm-map,cm-implements,cm-fixed-length-lists
 component-model      async/builtin-trap-poisons-instance                       8 all cm-map,cm-implements,cm-fixed-length-lists
 component-model      async/cancel-and-exclusive-lock                           2 all cm-map,cm-implements,cm-fixed-length-lists
@@ -21,16 +21,16 @@ component-model      async/cancel-targeted-resume                             10
 component-model      async/closed-stream                                       3 all cm-map,cm-implements,cm-fixed-length-lists
 component-model      async/cross-abi-calls                                     0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists
 component-model      async/cross-task-future                                   2 all cm-map,cm-implements,cm-fixed-length-lists
-component-model      async/deadlock                                            2 all cm-map,cm-implements,cm-fixed-length-lists
-component-model      async/dont-block-start                                    2 all cm-map,cm-implements,cm-fixed-length-lists
+component-model      async/deadlock                                            0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists
+component-model      async/dont-block-start                                    0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists
 component-model      async/drop-cross-task-borrow                              7 all cm-map,cm-implements,cm-fixed-length-lists
 component-model      async/drop-stream                                         5 all cm-map,cm-implements,cm-fixed-length-lists
-component-model      async/drop-subtask                                        3 all cm-map,cm-implements,cm-fixed-length-lists
-component-model      async/drop-waitable-set                                   2 all cm-map,cm-implements,cm-fixed-length-lists
-component-model      async/during-sync-call-exclusive-resume                   6 all cm-map,cm-implements,cm-fixed-length-lists
-component-model      async/during-sync-call-may-block-if-other-ready-threads   9 all cm-map,cm-implements,cm-fixed-length-lists
-component-model      async/during-sync-call-no-sibling-resume                  6 all cm-map,cm-implements,cm-fixed-length-lists
-component-model      async/during-sync-scheduling-candidates                  31 all cm-map,cm-implements,cm-fixed-length-lists
+component-model      async/drop-subtask                                        0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists
+component-model      async/drop-waitable-set                                   0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists
+component-model      async/during-sync-call-exclusive-resume                   0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists
+component-model      async/during-sync-call-may-block-if-other-ready-threads   0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists
+component-model      async/during-sync-call-no-sibling-resume                  0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists
+component-model      async/during-sync-scheduling-candidates                   0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists
 component-model      async/empty-wait                                          2 all cm-map,cm-implements,cm-fixed-length-lists
 component-model      async/forward                                            95 all cm-map,cm-implements,cm-fixed-length-lists
 component-model      async/future-completion-order                             5 all cm-map,cm-implements,cm-fixed-length-lists
@@ -38,9 +38,9 @@ component-model      async/futures-must-write                                 14
 component-model      async/idle-drop                                          38 all cm-map,cm-implements,cm-fixed-length-lists
 component-model      async/partial-stream-copies                               9 all cm-map,cm-implements,cm-fixed-length-lists
 component-model      async/passing-resources                                   3 all cm-map,cm-implements,cm-fixed-length-lists
-component-model      async/reentrance                                         25 all cm-map,cm-implements,cm-fixed-length-lists
+component-model      async/reentrance                                          0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists
 component-model      async/same-component-stream-future                        9 all cm-map,cm-implements,cm-fixed-length-lists
-component-model      async/self-switch-traps                                   9 all cm-map,cm-implements,cm-fixed-length-lists
+component-model      async/self-switch-traps                                   0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists
 component-model      async/switch-to-ready-callback                           17 all cm-map,cm-implements,cm-fixed-length-lists
 component-model      async/sync-barges-in                                      3 all cm-map,cm-implements,cm-fixed-length-lists
 component-model      async/sync-streams                                        2 all cm-map,cm-implements,cm-fixed-length-lists
@@ -92,11 +92,11 @@ component-wasm-tools async/futures                                            24
 component-wasm-tools async/lift                                                0 all cm-async,cm-map,cm-implements
 component-wasm-tools async/lower                                               0 all cm-async,cm-map,cm-implements
 component-wasm-tools async/names                                               0 all cm-async,cm-map,cm-implements
-component-wasm-tools async/stackful                                            8 all cm-map,cm-implements,cm-fixed-length-lists
+component-wasm-tools async/stackful                                            0 all cm-async,cm-map,cm-implements,cm-async-stackful,cm-fixed-length-lists
 component-wasm-tools async/streams                                            23 all cm-map,cm-implements
 component-wasm-tools async/task-builtins                                      49 all cm-map,cm-implements
-component-wasm-tools async/threading                                          29 all cm-map,cm-implements
-component-wasm-tools async/threading-and-memory64                              7 all cm-map,cm-implements,cm64
+component-wasm-tools async/threading                                           0 all cm-async,cm-map,cm-implements,cm-threading
+component-wasm-tools async/threading-and-memory64                              0 all cm-async,cm-map,cm-implements,cm-threading,cm64
 component-wasm-tools attribute-order                                           5 all cm-map,cm-implements
 component-wasm-tools big                                                       0 all cm-map,cm-implements
 component-wasm-tools canon-names                                              21 all cm-map,cm-implements
