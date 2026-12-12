@@ -476,6 +476,15 @@ class Writer
     /// @copydoc emit(Mnemonic, std::initializer_list<machine::MachineOperand>) const
     void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) const;
 
+    /// Appends an instruction of @p mnemonic that asks @p options of EVEX (a write mask, {z}, a broadcast of
+    /// its memory operand), which the encoder honours (encode()); EvexOptions {} asks nothing.
+    /// @param mnemonic The form; a row whose EVEX form admits @p options (admitsEvexOptions()).
+    /// @param operands Its explicit operands, then its implicit ones.
+    /// @param options What the instance asks of EVEX.
+    void emit(Mnemonic mnemonic,
+              std::span<machine::MachineOperand const> operands,
+              EvexOptions const& options) const;
+
     /// Appends a pseudo-instruction with @p operands.
     void emit(Pseudo pseudo, std::span<machine::MachineOperand const> operands) const;
 
@@ -1140,7 +1149,7 @@ class Assembler
     /// Emits @p mnemonic with its explicit @p operands; a ConstantOperand names its constant's label.
     void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands);
 
-    /// Emits @p legacy (its VEX form of the same operands under VectorEncoding::Vex) with its explicit
+    /// Emits @p legacy (its VEX form of the same operands under VEX and EVEX encodings) with its explicit
     /// @p operands; a ConstantOperand names @p constants' labels in place of the function's (a jump table's
     /// own label).
     /// A memory operand that may fault (FaultMode::MayFault) records a fault site at the instruction's first
@@ -1148,6 +1157,11 @@ class Assembler
     void emit(Mnemonic legacy,
               std::span<machine::MachineOperand const> operands,
               std::span<machine::CodeLabel const> constants);
+
+    /// Emits @p legacy (its VEX form of the same operands under VEX and EVEX encodings) with its explicit
+    /// @p operands and what the instance asks of EVEX, @p options (a write mask, {z}, a broadcast): an
+    /// allocated instruction's MachineInstruction::options.
+    void emit(Mnemonic legacy, std::span<machine::MachineOperand const> operands, EvexOptions const& options);
 
     /// @copydoc emit(Mnemonic, std::span<machine::MachineOperand const>)
     void emit(Mnemonic mnemonic, std::initializer_list<machine::MachineOperand> operands);
@@ -1174,6 +1188,13 @@ class Assembler
     [[nodiscard]] std::optional<EncodeError> failure() const noexcept { return _failure; }
 
   private:
+    /// Emits @p legacy (as the public emit() does) with its explicit @p operands, @p constants' labels for
+    /// its ConstantOperands and @p options asked of EVEX.
+    void emit(Mnemonic legacy,
+              std::span<machine::MachineOperand const> operands,
+              std::span<machine::CodeLabel const> constants,
+              EvexOptions const& options);
+
     void record(Mnemonic mnemonic,
                 std::expected<void, EncodeError> const& encoded,
                 uint64_t offset,

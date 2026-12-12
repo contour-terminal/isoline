@@ -20,6 +20,7 @@
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <utility>
 
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -982,6 +983,39 @@ struct EvexOptions
     /// Whether both ask the same.
     [[nodiscard]] constexpr bool operator==(EvexOptions const&) const noexcept = default;
 };
+
+/// @p options as a machine instruction's options byte (machine::MachineInstruction::options): the write
+/// mask's number in bits 0 to 2, {z} in bit 3, a broadcast in bit 4; 0 asks nothing.
+[[nodiscard]] constexpr uint8_t packedOf(EvexOptions const& options) noexcept
+{
+    return static_cast<uint8_t>(unsigned { std::to_underlying(options.mask) }
+                                | (options.zeroing == Zeroing::Zero ? 0b0'1000U : 0U)
+                                | (options.broadcast == EmbeddedBroadcast::Element ? 0b1'0000U : 0U));
+}
+
+/// The EVEX options a machine instruction's options byte @p packed asks: packedOf()'s inverse.
+[[nodiscard]] constexpr EvexOptions evexOptionsOf(uint8_t packed) noexcept
+{
+    auto const bits = unsigned { packed };
+    return EvexOptions {
+        .mask = static_cast<Opmask>(bits & 0b0'0111U),
+        .zeroing = (bits & 0b0'1000U) != 0 ? Zeroing::Zero : Zeroing::Merge,
+        .broadcast = (bits & 0b1'0000U) != 0 ? EmbeddedBroadcast::Element : EmbeddedBroadcast::None,
+    };
+}
+
+static_assert(packedOf(EvexOptions {}) == 0
+                  && evexOptionsOf(packedOf(EvexOptions {
+                         .mask = Opmask::K7,
+                         .zeroing = Zeroing::Zero,
+                         .broadcast = EmbeddedBroadcast::Element,
+                     }))
+                         == EvexOptions {
+                             .mask = Opmask::K7,
+                             .zeroing = Zeroing::Zero,
+                             .broadcast = EmbeddedBroadcast::Element,
+                         },
+              "an options byte must carry every EVEX option, and none as 0");
 
 /// What an instance's ModRM.rm holds.
 enum class RmOperand : uint8_t

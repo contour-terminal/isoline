@@ -450,7 +450,9 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
             if (isSelfCopy(*mnemonic, operands))
                 continue;
             copies.observe(*mnemonic, operands);
-            assembler.emit(*mnemonic, operands.first(formRow(encodingRow(*mnemonic).form).count));
+            assembler.emit(*mnemonic,
+                           operands.first(formRow(encodingRow(*mnemonic).form).count),
+                           evexOptionsOf(function.instruction(index).options));
             zeroFlagOf = std::ranges::contains(ZeroFlagWriters, *mnemonic)
                              ? std::optional { registerNameOf(operands[0]) }
                              : std::nullopt;

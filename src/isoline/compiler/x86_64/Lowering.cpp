@@ -408,6 +408,15 @@ void Writer::emit(Mnemonic mnemonic, std::span<MachineOperand const> operands) c
     noteWrites(written, encodingRow(mnemonic).slots);
 }
 
+void Writer::emit(Mnemonic mnemonic,
+                  std::span<MachineOperand const> operands,
+                  EvexOptions const& options) const
+{
+    Require(operands.size() == constraintsOf(mnemonic).size());
+    std::ignore = _function->append(_block, opcodeOf(mnemonic), operands, packedOf(options));
+    noteWrites(operands, encodingRow(mnemonic).slots);
+}
+
 uint32_t Writer::append(Pseudo pseudo, std::span<MachineOperand const> operands) const
 {
     auto const index = _function->append(_block, opcodeOf(pseudo), operands);
@@ -1869,9 +1878,22 @@ void Assembler::emit(Mnemonic legacy,
                      std::span<MachineOperand const> operands,
                      std::span<CodeLabel const> constants)
 {
+    emit(legacy, operands, constants, EvexOptions {});
+}
+
+void Assembler::emit(Mnemonic legacy, std::span<MachineOperand const> operands, EvexOptions const& options)
+{
+    emit(legacy, operands, _constants, options);
+}
+
+void Assembler::emit(Mnemonic legacy,
+                     std::span<MachineOperand const> operands,
+                     std::span<CodeLabel const> constants,
+                     EvexOptions const& options)
+{
     // Under VEX, a legacy SSE form of the same operands as its VEX form is that form (D10).
     auto const mnemonic =
-        _encoding == VectorEncoding::Vex ? sameShapeVexFormOf(legacy).value_or(legacy) : legacy;
+        _encoding != VectorEncoding::Legacy ? sameShapeVexFormOf(legacy).value_or(legacy) : legacy;
     auto const labels = EncodeLabels { .blocks = _blockLabels, .constants = constants };
     // A form whose first field is a condition names it in its first operand.
     auto condition = std::optional<ConditionCode> {};
@@ -1892,7 +1914,7 @@ void Assembler::emit(Mnemonic legacy,
                     : std::nullopt);
             _buffer->recordFaultSite(address->memory, fault.trap, fault.stepCountdown);
         }
-    record(mnemonic, encode(mnemonic, operands, labels, *_buffer), start, condition);
+    record(mnemonic, encode(mnemonic, operands, options, labels, *_buffer), start, condition);
 }
 
 void Assembler::emit(Mnemonic mnemonic, std::initializer_list<MachineOperand> operands)

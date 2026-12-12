@@ -166,16 +166,17 @@ TEST_CASE("CpuFeatures.readByLoweringIsWhatSelectionRequires")
         CHECK(isoline::compiler::machine::readByLowering(every).contains(row.feature)
               == required.contains(row.feature));
     }
-    // The four the issue names, and the SIMD tiers' features no row requires yet, are unread; SSE4.1 and LSE
-    // are read.
-    for (auto const feature:
-         { CpuFeature::Avx512F, CpuFeature::Avx512Bw, CpuFeature::Avx512Vl, CpuFeature::AvxVnni })
+    // The SIMD tiers' features no row requires yet are unread; SSE4.1, LSE and those of the AVX-512 rows (F,
+    // VL, DQ, BITALG: P5b Task 23b) are read.
+    for (auto const feature: { CpuFeature::Avx512Bw, CpuFeature::AvxVnni })
     {
         CAPTURE(std::to_underlying(feature));
         CHECK_FALSE(required.contains(feature));
     }
     CHECK(required.contains(CpuFeature::Sse41));
     CHECK(required.contains(CpuFeature::Lse));
+    CHECK(required.contains(CpuFeature::Avx512F));
+    CHECK(required.contains(CpuFeature::Avx512Vl));
 }
 
 TEST_CASE("CpuFeatures.implicationsAreClosed")
