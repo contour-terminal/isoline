@@ -11,6 +11,7 @@
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/ObserverPolls.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
+#include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
 #include <isoline/runtime/ExecutionEngine.hpp>
@@ -72,6 +73,9 @@ struct EngineIdentity
     /// which a store with a poll observer needs (InstantiateError's ObserverPollsMissing); Omitted for the
     /// interpreters, which lower both bodies whatever it says.
     compiler::ObserverPolls observerPolls = compiler::ObserverPolls::Omitted;
+    /// Whether the compiled engine's Spectre clamps are followed by a speculation barrier
+    /// (EngineConfig::speculationBarrier), which changes arm64's code; None for the interpreters.
+    compiler::SpeculationBarrier speculationBarrier = compiler::SpeculationBarrier::None;
 
     /// Two identities are equal when every field is.
     bool operator==(EngineIdentity const&) const = default;

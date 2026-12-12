@@ -21,6 +21,7 @@
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/ObserverPolls.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
+#include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
 #include <isoline/meta/EnumRows.hpp>
@@ -331,10 +332,11 @@ namespace
         MaxExceptionEdges,
         MaxRootCells,
         MaxStackMapSlots,
+        SpeculationBarrier,
     };
 
     /// The last FieldId enumerator; it must name whichever enumerator is listed last above.
-    constexpr auto LastFieldId = FieldId::MaxStackMapSlots;
+    constexpr auto LastFieldId = FieldId::SpeculationBarrier;
 
     /// One field of the encoding.
     struct IdentityField
@@ -442,6 +444,8 @@ namespace
         unsignedRow<[](auto& identity) -> auto& {
             return identity.compileLimits.maxStackMapSlots;
         }>(FieldId::MaxStackMapSlots, "compileLimits.maxStackMapSlots"),
+        enumeratorRow<[](auto& identity) -> auto& { return identity.speculationBarrier; },
+                      compiler::LastSpeculationBarrier>(FieldId::SpeculationBarrier, "speculationBarrier"),
     });
     static_assert(meta::firstMisplacedRow<LastFieldId>(IdentityFields, &IdentityField::id)
                       == meta::NoMisplacedRow,
@@ -461,7 +465,8 @@ namespace
                      target,
                      guardLayout,
                      dispatch,
-                     observerPolls] = identity;
+                     observerPolls,
+                     speculationBarrier] = identity;
         return api::IdentityInputs {
             .engine = engine,
             .mode = mode,
@@ -472,6 +477,7 @@ namespace
             .guardLayout = guardLayout,
             .dispatch = dispatch.value_or(interpreter::Dispatch::Switch),
             .observerPolls = observerPolls,
+            .speculationBarrier = speculationBarrier,
         };
     }
 
@@ -504,7 +510,8 @@ std::vector<std::byte> encodeIdentity(EngineIdentity const& identity)
                                   target,
                                   guardLayout,
                                   dispatch,
-                                  observerPolls] = identity;
+                                  observerPolls,
+                                  speculationBarrier] = identity;
     [[maybe_unused]] auto const& [maxFunctionBodyUnits,
                                   maxFunctionInstructions,
                                   maxBlockParameters,
@@ -520,8 +527,8 @@ std::vector<std::byte> encodeIdentity(EngineIdentity const& identity)
                                   maxStackMapSlots] = compileLimits;
     [[maybe_unused]] auto const& [architecture, abi, cpuFeatures] = target;
     [[maybe_unused]] auto const [reservationBytes, guardBytes] = runtime::MemoryLayout {};
-    // The rows: the nine members, less the two structures, plus their thirteen and three members.
-    static_assert(IdentityFields.size() == 9 - 2 + 13 + 3, "IdentityFields has one row per bound member");
+    // The rows: the ten members, less the two structures, plus their thirteen and three members.
+    static_assert(IdentityFields.size() == 10 - 2 + 13 + 3, "IdentityFields has one row per bound member");
 
     auto bytes = std::vector<std::byte> {};
     auto out = IdentityWriter { bytes };

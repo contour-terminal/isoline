@@ -56,7 +56,8 @@ auto const called = instance->call(*instance->function("run"), args, results);
    compiles within `LoadLimits::maxCompileBytes` and the caps of `EngineConfig::compile`
    (`CompileRefused` past one), and seals the code once through `EngineConfig::codeMemory` (mapped pages
    by default; `CodeMemoryRefused` when the system refuses them). `spectre` clamps checked addresses
-   (on by default), and `nativeStackBytes` is the native stack an outermost invocation may take (under
+   (on by default), `speculationBarrier` follows each clamp with arm64's `csdb` (off by default:
+   [the ruling](design/rulings/p5b/2026-12-12-arm64-clamp-without-csdb.md)), and `nativeStackBytes` is the native stack an outermost invocation may take (under
    *Deterministic mode*).
 2. **`Module`** is what `Engine::load()` makes of a module's bytes: decoded, validated, described
    (`imports()`, `exports()`) and, by the interpreter, lowered once, or by the compiled engine compiled and

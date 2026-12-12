@@ -123,6 +123,11 @@ struct EngineConfig
     /// default, as Wasmtime's dynamic heaps are. The interpreters ignore it.
     compiler::SpectreGuard spectre = compiler::SpectreGuard::Enabled;
 
+    /// Whether each of those clamps is followed by a speculation barrier (arm64's csdb): None by default, the
+    /// select alone, as Cranelift emits it. Part of the engine's identity. x86-64 and the interpreters ignore
+    /// it, and so does SpectreGuard::Disabled.
+    compiler::SpeculationBarrier speculationBarrier = compiler::SpeculationBarrier::None;
+
     /// Whether the compiled engine's code has the poll sites a store polls only when it has a poll observer
     /// (P21 D10: the Atomic poll before every threads instruction but a wait). Omitted by default, which
     /// production code pays nothing for; a store with a poll observer then refuses a module that has such a

@@ -723,8 +723,8 @@ std::pmr::vector<machine::BlockId> jumpTableTargetsOf(machine::MachineFunction c
                                                       std::pmr::memory_resource& memory)
 {
     // Marked per block first, so that a table naming a block thousands of times lists it once: the list is
-    // bounded by the blocks, never by the labels. A switch's operands: the index, the count, the guard, then
-    // the fallback's and each target's label.
+    // bounded by the blocks, never by the labels. A switch's operands: the index, the count, the barrier,
+    // then the fallback's and each target's label.
     auto named = std::pmr::vector<TableNaming>(function.blockCount(), TableNaming::Unnamed, &memory);
     for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
         if (function.instruction(index).opcode == opcodeOf(Pseudo::Switch))
@@ -1238,11 +1238,12 @@ void FunctionLowering::trapSite(IAssembler& assembler,
 void FunctionLowering::switchTable(IAssembler& assembler, std::span<MachineOperand const> operands)
 {
     // The index clamped to the fallback's entry, the last of count + 1, before the table is read, so that no
-    // bounds branch is left to mispredict (P6 Decision "br_table"); csdb under SpectreGuard::Enabled. x17
-    // holds the count, then the table; x16 the clamped index, then the entry.
+    // bounds branch is left to mispredict (P6 Decision "br_table"); csdb where the switch's barrier is
+    // SpeculationBarrier::AfterClamp (the selector's: None under SpectreGuard::Disabled). x17 holds the
+    // count, then the table; x16 the clamped index, then the entry.
     auto const index = operands[0];
     auto const count = static_cast<uint64_t>(immediateOf(operands[1]));
-    auto const spectre = static_cast<SpectreGuard>(immediateOf(operands[2]));
+    auto const barrier = static_cast<SpeculationBarrier>(immediateOf(operands[2]));
     auto const targets = operands.subspan(3);
     auto const wide = [](GeneralRegister general) {
         return reg(general);
@@ -1252,7 +1253,7 @@ void FunctionLowering::switchTable(IAssembler& assembler, std::span<MachineOpera
     emit(assembler,
          Mnemonic::CselW,
          { reg(Scratch), index, wide(SecondValue), condition(ConditionCode::CarryClear) });
-    if (spectre == SpectreGuard::Enabled)
+    if (barrier == SpeculationBarrier::AfterClamp)
         emit(assembler, Mnemonic::Csdb, {});
     // adr, ldrsw, add, br: the table starts four words past the adr.
     constexpr auto TableDisplacement = int64_t { 16 };

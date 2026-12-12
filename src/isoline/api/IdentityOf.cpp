@@ -38,7 +38,8 @@ EngineIdentity identityOf(IdentityInputs const& inputs) noexcept
                  target,
                  guardLayout,
                  dispatch,
-                 observerPolls] = inputs;
+                 observerPolls,
+                 speculationBarrier] = inputs;
     auto const use = engines::engineUseOf(engine);
     auto const isCompiled = use.compile == engines::CompileUse::Compiled;
     auto const canonical = EngineIdentity {};
@@ -58,6 +59,7 @@ EngineIdentity identityOf(IdentityInputs const& inputs) noexcept
         .dispatch =
             use.dispatch == engines::DispatchUse::Lowered ? std::optional { dispatch } : canonical.dispatch,
         .observerPolls = isCompiled ? observerPolls : canonical.observerPolls,
+        .speculationBarrier = isCompiled ? speculationBarrier : canonical.speculationBarrier,
     };
 }
 

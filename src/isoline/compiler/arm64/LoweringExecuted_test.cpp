@@ -92,6 +92,8 @@ struct CompileChoices
     CpuFeatures features {}; ///< The CPU features the code may use (the running CPU must have them).
     IrRewrite rewrite {};    ///< Applied to each function before selection; none for none.
     isoline::compiler::SpectreGuard spectre = isoline::compiler::SpectreGuard::Enabled; ///< The clamp.
+    /// Whether each clamp is followed by csdb.
+    isoline::compiler::SpeculationBarrier speculationBarrier = isoline::compiler::SpeculationBarrier::None;
 };
 
 /// @p module compiled for arm64 as @p choices say and instantiated with @p options. On a host that runs no
@@ -104,6 +106,7 @@ struct CompileChoices
 {
     auto config = configFor(Architecture::Arm64, Deterministic, choices.features);
     config.spectre = choices.spectre;
+    config.speculationBarrier = choices.speculationBarrier;
     if (!hostRuns(Architecture::Arm64))
     {
         auto const code = compileModule(*module, config, nullptr, nullptr, std::move(choices.rewrite));
@@ -1399,17 +1402,22 @@ TEST_CASE("Arm64Memory.wrappedIndexUsesTheLowWord")
     auto const arguments = std::vector<Value> { I64 { 0x1'0000'0010 } };
     for (auto const spectre: SpectreModes)
         for (auto const& rewrite: { IrRewrite {}, IrRewrite { wrapKeepsTheHighWord } })
-        {
-            CAPTURE(static_cast<int>(spectre), static_cast<bool>(rewrite));
-            auto instance = compiled(module, {}, CompileChoices { .rewrite = rewrite, .spectre = spectre });
-            for (auto const codeIndex: { 0U, 1U, 2U })
+            for (auto const barrier: { isoline::compiler::SpeculationBarrier::None,
+                                       isoline::compiler::SpeculationBarrier::AfterClamp })
             {
-                INFO(codeIndex);
-                CHECK(instance->call(codeIndex, arguments)
-                      == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { 42 } } });
-                matchesTheReference(*instance, module, codeIndex, arguments);
+                CAPTURE(static_cast<int>(spectre), static_cast<bool>(rewrite), static_cast<int>(barrier));
+                auto instance = compiled(
+                    module,
+                    {},
+                    CompileChoices { .rewrite = rewrite, .spectre = spectre, .speculationBarrier = barrier });
+                for (auto const codeIndex: { 0U, 1U, 2U })
+                {
+                    INFO(codeIndex);
+                    CHECK(instance->call(codeIndex, arguments)
+                          == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { 42 } } });
+                    matchesTheReference(*instance, module, codeIndex, arguments);
+                }
             }
-        }
 }
 
 TEST_CASE("Arm64Memory.straddlingAccessTraps")
