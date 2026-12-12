@@ -607,6 +607,51 @@ constexpr auto DestructorMakesThread = std::string_view { R"((component
   (func (export "read") (result u32) (canon lift (core func $d "read"))))
 )" };
 
+/// DestructorMakesThread, whose thread calls G's async-typed `y` through a synchronous lower instead and
+/// stores its result in `$b` (`read`); `y` yields once before it returns 7, so the thread waits in the lower.
+constexpr auto DestructorThreadWaitsInSyncLower = std::string_view { R"((component
+  (component $G
+    (core func $yield (canon thread.yield))
+    (core func $task.return (canon task.return (result u32)))
+    (core module $m
+      (import "" "yield" (func $yield (result i32)))
+      (import "" "task.return" (func $task.return (param i32)))
+      (func (export "y") (drop (call $yield)) (call $task.return (i32.const 7))))
+    (core instance $i (instantiate $m (with "" (instance
+      (export "yield" (func $yield)) (export "task.return" (func $task.return))))))
+    (func (export "y") async (result u32) (canon lift (core func $i "y") async)))
+  (instance $g (instantiate $G))
+  (core func $y (canon lower (func $g "y")))
+  (core type $start (func (param i32)))
+  (core module $libc (table (export "t") 1 funcref))
+  (core instance $libc (instantiate $libc))
+  (alias core export $libc "t" (core table $t))
+  (core func $new (canon thread.new-indirect $start (core table $libc "t")))
+  (core func $resume-later (canon thread.resume-later))
+  (core module $d
+    (import "" "t" (table 1 funcref))
+    (import "" "y" (func $y (result i32)))
+    (import "" "new" (func $new (param i32 i32) (result i32)))
+    (import "" "resume-later" (func $resume-later (param i32)))
+    (global $b (mut i32) (i32.const 0))
+    (elem (i32.const 0) func $start)
+    (func $start (param $c i32) (global.set $b (call $y)))
+    (func (export "dtor") (param i32) (call $resume-later (call $new (i32.const 0) (i32.const 0))))
+    (func (export "read") (result i32) (global.get $b)))
+  (core instance $d (instantiate $d (with "" (instance (export "t" (table $t)) (export "y" (func $y))
+    (export "new" (func $new)) (export "resume-later" (func $resume-later))))))
+  (type $r (resource (rep i32) (dtor (core func $d "dtor"))))
+  (core func $new-r (canon resource.new $r))
+  (core func $drop (canon resource.drop $r))
+  (core module $m
+    (import "" "new" (func $new (param i32) (result i32)))
+    (import "" "drop" (func $drop (param i32)))
+    (func (export "f") (result i32) (call $drop (call $new (i32.const 1))) (i32.const 0)))
+  (core instance $i (instantiate $m (with "" (instance (export "new" (func $new-r)) (export "drop" (func $drop))))))
+  (func (export "f") (result u32) (canon lift (core func $i "f")))
+  (func (export "read") (result u32) (canon lift (core func $d "read"))))
+)" };
+
 /// A component whose `f` (sync-typed) makes a thread T2 with its own index as the closure and lets a later
 /// tick run it (resume-later), then calls G's async-typed `y` through a synchronous lower; `y` yields once
 /// before it returns, so f's thread T1 waits in the lower while T2 runs and switches to T1
@@ -1037,6 +1082,25 @@ TEST_CASE("AsyncBuiltins.newIndirectInDestructor")
     CHECK(harness.store->scheduler().liveThreads() == 0);
     CHECK(harness.store->resources().tasks().size() == 0);
     CHECK(u32Result(call(*harness.store, instance, "read")) == 5);
+}
+
+TEST_CASE("AsyncBuiltins.destructorThreadWaitsInSyncLower")
+{
+    // #262 item 4: a thread a destructor's thread.new-indirect made runs on a fiber of its own, and its sync
+    // lower of an async-typed callee that yields waits for it there, as any thread does (definitions.py's
+    // canon_lower: wait_until has no destructor clause); it does not trap BlockSync, as the destructor's own
+    // seatless thread would.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness = Harness { componentOfText(DestructorThreadWaitsInSyncLower), threadingOptions(engine) };
+    auto const instance = harness.instance();
+    auto const outcome = call(*harness.store, instance, "f");
+    CAPTURE(outcome.result.has_value() ? 0U : static_cast<unsigned>(trapCodeOf(outcome)));
+    CHECK(u32Result(outcome) == 0);
+    tickUntilIdle(harness);
+    CHECK(harness.store->state() != StoreState::LockedDown);
+    CHECK(harness.store->scheduler().liveThreads() == 0);
+    CHECK(u32Result(call(*harness.store, instance, "read")) == 7);
 }
 
 TEST_CASE("AsyncBuiltins.backpressureBounds")
