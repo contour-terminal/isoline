@@ -616,6 +616,9 @@ ComponentCallError ComponentInstance::directFailure(runtime::CallError error) co
 {
     auto* const state = live();
     ISOLINE_INVARIANT(state != nullptr); // the call ran in it
+    // The call locked the store down and is no longer counted: the outermost entry unwinds the threads left
+    // blocked (D13). Here, on the cold side of the caller's one test of the outcome (D19).
+    state->runtime.unwindIfLockedDown();
     return pendingOr(*state, fromRuntime(std::move(error)));
 }
 
