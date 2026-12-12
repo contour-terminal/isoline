@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <exception>
 #include <expected>
 #include <functional>
 #include <memory>
@@ -114,9 +115,19 @@ std::expected<void, Trap> Scheduler::seat(Thread& thread, fiber::FiberStack stac
     {
         // It holds only the thread's address, which every standard library keeps in place.
         main = [self = &thread](fiber::Fiber& /*fiber*/) {
-            self->_outcome = self->run();
-            if (!self->_outcome || !*self->_outcome)
+            // Nothing may leave a fiber's entry (Fiber::run() is noexcept): what its body throws crosses the
+            // switch in an exception_ptr, which resumeWith() rethrows on the resuming side (#240 item 4).
+            try
+            {
+                self->_outcome = self->run();
+                if (!self->_outcome || !*self->_outcome)
+                    self->_state = ThreadState::Exited;
+            }
+            catch (...)
+            {
+                self->_escaped = std::current_exception();
                 self->_state = ThreadState::Exited;
+            }
         };
     }
     catch (...)
@@ -197,6 +208,14 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<void, CallError> Scheduler::resumeWith(T
         next = std::exchange(current._switchTo, nullptr);
         if (state == fiber::FiberState::Finished)
         {
+            if (auto escaped = std::exchange(current._escaped, nullptr))
+            {
+                release(current);
+                // At teardown it is dropped, as an outcome is: unwindAll() is noexcept.
+                if (_unwinding == Unwinding::No)
+                    std::rethrow_exception(escaped);
+                continue;
+            }
             auto outcome = std::move(current._outcome);
             if (outcome && *outcome)
             {
@@ -311,7 +330,8 @@ void Scheduler::unwindAll() noexcept
             release(thread);
             continue;
         }
-        // Its outcome is the Unwound trap or what its entry made of it: nobody is left to report it to.
+        // Its outcome is the Unwound trap or what its entry made of it, or what its entry threw: nobody is
+        // left to report either to.
         std::ignore = resumeWith(thread, fiber::ResumeSignal::Unwind);
     }
     _unwinding = Unwinding::No;

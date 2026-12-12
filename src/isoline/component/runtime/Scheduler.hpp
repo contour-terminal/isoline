@@ -219,6 +219,7 @@ class Scheduler
     /// released; a worker-fiber thread gets its worker fiber first, and gives it back when its step parks.
     /// @param thread A thread neither running nor exited (checked).
     /// @return Nothing; or the outcome of the first thread of the chain that exited with an error.
+    /// @throws Whatever a thread of the chain threw out of its body, once that thread is released.
     [[nodiscard]] std::expected<void, CallError> resume(Thread& thread);
 
     /// definitions.py's Store.tick: resumes a waiting thread that is ready, the one its SchedulingOrder

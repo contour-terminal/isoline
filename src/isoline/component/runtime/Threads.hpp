@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <expected>
 #include <functional>
 #include <list>
@@ -586,6 +587,8 @@ class Thread
     Thread* _waitNext = nullptr;     ///< The thread after it in the waiting list.
     /// Its body's last outcome: an entry's once Exited, a step's once its core call ended.
     std::expected<std::optional<Park>, CallError> _outcome {};
+    /// What its body threw out of its fiber's entry, until the loop that resumed it rethrows it.
+    std::exception_ptr _escaped {};
     std::optional<uint32_t> _index {};          ///< Its index in its instance's thread table.
     std::array<uint64_t, 2> _storage {};        ///< Its context slots.
     Cancellable _cancellable = Cancellable::No; ///< Whether a cancellation may wake it, while it blocks.

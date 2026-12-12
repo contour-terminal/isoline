@@ -14,6 +14,8 @@
 #include <iostream>
 #include <optional>
 #include <ranges>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -329,6 +331,73 @@ TEST_CASE("Scheduler.errorOfAnExitedThreadIsTheResumesOutcome")
     REQUIRE_FALSE(outcome.has_value());
     CHECK(std::get<Trap>(outcome.error()).code == TrapCode::TaskResolved);
     CHECK(harness.scheduler().liveThreads() == 0);
+}
+
+namespace
+{
+/// What @p run throws.
+/// @param run What to run.
+/// @return The message of the std::runtime_error it throws; empty when it throws none.
+[[nodiscard]] std::string thrownBy(std::function<void()> const& run)
+{
+    try
+    {
+        run();
+    }
+    catch (std::runtime_error const& error)
+    {
+        return error.what();
+    }
+    return {};
+}
+} // namespace
+
+TEST_CASE("Scheduler.exceptionEscapingAThreadIsRethrownOnItsResumer")
+{
+    // #240 item 4: what a thread's entry throws is caught on its fiber, carried across the switch and
+    // rethrown by the resume or tick that ran it, never std::terminate; the thread is released.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto& atOnce = harness.thread(
+        [](Thread&) -> std::expected<void, CallError> { throw std::runtime_error { "at once" }; });
+    CHECK(thrownBy([&] { std::ignore = harness.scheduler().resume(atOnce); }) == "at once");
+    CHECK(harness.scheduler().liveThreads() == 0);
+    auto& later = harness.thread([](Thread& self) -> std::expected<void, CallError> {
+        if (auto yielded = self.yield(Cancellable::No); !yielded)
+            return outcomeOf(std::move(yielded));
+        throw std::runtime_error { "later" };
+    });
+    REQUIRE(harness.scheduler().resume(later).has_value());
+    CHECK(thrownBy([&] { std::ignore = harness.scheduler().tick(); }) == "later");
+    CHECK(harness.scheduler().liveThreads() == 0);
+    CHECK(harness.scheduler().tick() == TickOutcome::Idle);
+    // At teardown nobody is left to rethrow it to: unwindAll() drops it.
+    auto& atTeardown = harness.thread([](Thread& self) -> std::expected<void, CallError> {
+        std::ignore = self.yield(Cancellable::No);
+        throw std::runtime_error { "at teardown" };
+    });
+    REQUIRE(harness.scheduler().resume(atTeardown).has_value());
+    harness.scheduler().unwindAll();
+    CHECK(harness.scheduler().liveThreads() == 0);
+}
+
+TEST_CASE("Scheduler.exceptionEscapingAThreadIsRethrownOnAFiberResumer")
+{
+    // The resumer may be a thread on its own fiber (a sync callee's loop runs there): what the thread it
+    // resumed throws is rethrown on that fiber, where its own entry may catch it.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto& thrower = harness.thread(
+        [](Thread&) -> std::expected<void, CallError> { throw std::runtime_error { "on a fiber" }; });
+    auto caught = std::string {};
+    auto& resumer = harness.thread([&](Thread&) -> std::expected<void, CallError> {
+        caught = thrownBy([&] { std::ignore = harness.scheduler().resume(thrower); });
+        return {};
+    });
+    REQUIRE(harness.scheduler().resume(resumer).has_value());
+    CHECK(caught == "on a fiber");
+    CHECK(harness.scheduler().liveThreads() == 0);
+    CHECK(harness.scheduler().currentThread() == nullptr);
 }
 
 TEST_CASE("Threads.indexTableReusesTheLastFreed")

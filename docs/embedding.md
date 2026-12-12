@@ -555,7 +555,11 @@ read-only (`store()`); a host writes only through its checked members: `invoke()
 `defineMemory()`, `defineTable()` and `defineGlobal()` wholly, as each adds its entity in one step that
 leaves the store unchanged when it fails), the call is refused with `HostMemoryExhausted`. Once the store is being changed (an instantiation
 committing, a host function being added, a call running) the calls are `noexcept`, and running out of
-memory terminates the process: the store is not exception-safe midway through a change.
+memory terminates the process: the store is not exception-safe midway through a change. That holds on
+a component thread's fiber too (P12): the scheduler catches what escapes a thread's entry on its fiber and
+rethrows it on the thread's resumer, never across the switch, but every resumer in production (`liftCall()`
+and `canonLift()`) is `noexcept`, so the process terminates one frame later there. The rethrow keeps a fiber
+switch free of an unwinding exception; it makes no call exception-safe.
 
 MSVC's debug STL (Debug builds with MSVC or clang-cl) allocates a container proxy inside container
 constructors that are `noexcept`, so there even a refusal before the store changes is an allocation
