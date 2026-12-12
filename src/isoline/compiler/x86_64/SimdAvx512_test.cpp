@@ -35,6 +35,7 @@
 #include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/VectorSequences.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
+#include <isoline/compiler/x86_64/testing/SimdLowering.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SimdCases.hpp>
@@ -56,9 +57,11 @@ using isoline::compiler::x86_64::SelectionTable;
 using isoline::compiler::x86_64::SimdTierRow;
 using isoline::compiler::x86_64::SimdTierTable;
 using isoline::compiler::x86_64::VectorSequence;
+using isoline::compiler::x86_64::testing::compileSimd;
+using isoline::compiler::x86_64::testing::instantiateSimd;
 using isoline::compiler::x86_64::testing::namesOf;
-using isoline::compiler::x86_64::testing::SelectionOptions;
 using isoline::compiler::x86_64::testing::selectOf;
+using isoline::compiler::x86_64::testing::simdSelection;
 using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::configFor;
 using isoline::execution::testing::hostRuns;
@@ -150,7 +153,7 @@ constexpr auto Avx512Rows = std::to_array<Avx512Row>({
 /// The selection of @p bytes' function 0 at @p features in Production mode.
 [[nodiscard]] auto selectionAt(std::vector<std::byte> const& bytes, CpuFeatures features)
 {
-    auto options = SelectionOptions { .features = features };
+    auto options = simdSelection(features);
     options.translation.mode = ExecutionMode::Production;
     return selectOf(bytes, options);
 }
@@ -191,7 +194,7 @@ void atEveryAvx512Tier(std::string_view wat, Run const& run)
             auto const config = configFor(Architecture::X64, mode, tier.features);
             if (!hostRuns(Architecture::X64))
             {
-                auto const code = isoline::execution::testing::compileModule(*module, config);
+                auto const code = compileSimd(*module, config);
                 if (!code)
                     UNSCOPED_INFO("refused: " << isoline::compiler::describe(code.error()));
                 REQUIRE(code.has_value());
@@ -202,7 +205,7 @@ void atEveryAvx512Tier(std::string_view wat, Run const& run)
                 skipped.push_back(std::format("{} (no {})", tier.name, missing));
                 continue;
             }
-            auto instance = CompiledInstance::create(module, config);
+            auto instance = instantiateSimd(module, config);
             if (!instance)
                 UNSCOPED_INFO("refused: " << isoline::compiler::describe(instance.error()));
             REQUIRE(instance.has_value());
@@ -320,8 +323,7 @@ TEST_CASE("X86_64Simd.avx512RowsAreSelected")
                                    != isoline::compiler::x86_64::EmitterKind::Unlowered;
             if (!isLowered)
             {
-                auto const code = isoline::execution::testing::compileModule(
-                    *moduleOf(moduleTextOf(row.text, row.arity)), config);
+                auto const code = compileSimd(*moduleOf(moduleTextOf(row.text, row.arity)), config);
                 REQUIRE_FALSE(code.has_value());
                 CHECK(code.error().code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
                 continue;
@@ -386,10 +388,10 @@ TEST_CASE("X86_64Simd.avx512IntegerRowsMatchTheKernels")
         auto const config = configFor(Architecture::X64, mode, full.features);
         if (!hostRuns(Architecture::X64) || !missingFeaturesOf(full).empty())
         {
-            CHECK(isoline::execution::testing::compileModule(*module, config).has_value());
+            CHECK(compileSimd(*module, config).has_value());
             continue;
         }
-        auto instance = CompiledInstance::create(module, config);
+        auto instance = instantiateSimd(module, config);
         REQUIRE(instance.has_value());
         CHECK(runCasesOn(**instance, popcount, mode) > 16);
     }
