@@ -81,9 +81,10 @@ static_assert(meta::firstMisplacedRow<LastWaitOutcome>(WaitOutcomeTable, &WaitOu
 /// Where a wait's record stands (WaitRecord::state).
 enum class WaitState : uint8_t
 {
-    Queued,   ///< In its stripe's list: a notify may wake it.
-    Waking,   ///< A notify dequeued it and is waking its waiter, under the stripe's lock: it still reads it.
-    Notified, ///< A notify dequeued it and woke it, and no longer reads it: the wait may return.
+    Queued, ///< In its stripe's list (or attached to a completion queue): a notify (or a post) may wake it.
+    Waking, ///< A notify (or post) is waking its waiter, under the stripe's (or queue's) lock: it still reads
+            ///< it.
+    Notified, ///< A notify (or post) woke it, and no longer reads it: the wait may return.
     Removed,  ///< The wait dequeued it itself, timed out or interrupted.
 };
 
@@ -165,8 +166,9 @@ struct WaitRecord
 
 /// Parks a waiting thread and wakes it: a store's half of a wait (D7).
 ///
-/// The lock order is the stripe's, then the waiter's own: unpark() is called under a stripe's lock and never
-/// takes one, and park() is called with none held and holds no lock of its own when it returns.
+/// The lock order is the waker's, then the waiter's own: unpark() is called under the lock of what wakes the
+/// record (a stripe's for a notify, a component store's completion queue's for a post) and never takes one,
+/// and park() is called with none held and holds no lock of its own when it returns.
 class IAtomicWaiter
 {
   public:
@@ -184,9 +186,9 @@ class IAtomicWaiter
                       ParkDeadline const& deadline,
                       Interrupter const& interrupter) noexcept = 0;
 
-    /// Wakes the thread parked on @p record. Called by a notify under the stripe's lock, after it set the
-    /// record's state to Waking, and returns before the notify sets it to Notified and the lock drops, so the
-    /// record is alive throughout.
+    /// Wakes the thread parked on @p record. Called by a notify under the stripe's lock, or by a completion's
+    /// post under its queue's, after it set the record's state to Waking, and returns before the waker sets
+    /// it to Notified and the lock drops, so the record is alive throughout.
     /// @param record The record notified.
     virtual void unpark(WaitRecord& record) noexcept = 0;
 };
