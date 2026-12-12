@@ -522,6 +522,13 @@ struct SelectedFunction
 [[nodiscard]] std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const& input,
                                                                            std::pmr::memory_resource& memory);
 
+/// Whether @p features is a set some CPU has: each of its features with every feature it implies
+/// (machine::CpuFeatureImplicationTable, P5b Decision D25). A tier masked to a set without them could select
+/// a row its CPU cannot run, so the compiler refuses such a target before it compiles anything.
+/// @param features The target's CPU features.
+/// @return Nothing; or InconsistentCpuFeatures.
+[[nodiscard]] std::expected<void, CompileError> checkConsistent(machine::CpuFeatures features) noexcept;
+
 /// Compiles validated modules into CompiledCode for one target and configuration.
 ///
 /// A compile runs on the calling thread, inside a runtime::FloatEnvironmentScope (constant folding uses host

@@ -20,8 +20,12 @@
 
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
+#include <isoline/compiler/machine/MachineVerifier.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/EncodingSamples.hpp>
+#include <isoline/compiler/x86_64/Instructions.hpp>
+#include <isoline/compiler/x86_64/Target.hpp>
+#include <isoline/compiler/x86_64/testing/Selection.hpp>
 
 using isoline::compiler::machine::CodeBuffer;
 using isoline::compiler::machine::ConstantOperand;
@@ -105,6 +109,12 @@ MachineOperand mem(Gpr base, Gpr index, uint8_t scale, int64_t displacement = 0)
                            .displacement = displacement };
 }
 
+/// An operand naming the opmask register @p reg: an Immediate of its number.
+MachineOperand operandOf(isoline::compiler::x86_64::Opmask reg)
+{
+    return isoline::compiler::machine::Immediate { .value = static_cast<int64_t>(reg) };
+}
+
 /// What encode() makes of @p operands: their bytes as hex, every label bound at the instruction's end.
 template <typename... Operands>
 std::expected<std::string, EncodeError> encoded(Mnemonic mnemonic, Operands... operands)
@@ -114,6 +124,25 @@ std::expected<std::string, EncodeError> encoded(Mnemonic mnemonic, Operands... o
     auto const label = std::to_array({ buffer.createLabel() });
     auto const list = std::to_array<MachineOperand>({ operandOf(operands)... });
     auto const result = encode(mnemonic, list, EncodeLabels { .blocks = label, .constants = label }, buffer);
+    if (!result)
+        return std::unexpected { result.error() };
+    buffer.bind(label[0]);
+    REQUIRE(buffer.resolve().has_value());
+    return hexOf(buffer.bytes());
+}
+
+/// What encode() makes of @p operands under @p options: their bytes as hex.
+template <typename... Operands>
+std::expected<std::string, EncodeError> encodedWith(isoline::compiler::x86_64::EvexOptions const& options,
+                                                    Mnemonic mnemonic,
+                                                    Operands... operands)
+{
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto buffer = CodeBuffer { memory };
+    auto const label = std::to_array({ buffer.createLabel() });
+    auto const list = std::to_array<MachineOperand>({ operandOf(operands)... });
+    auto const result =
+        encode(mnemonic, list, options, EncodeLabels { .blocks = label, .constants = label }, buffer);
     if (!result)
         return std::unexpected { result.error() };
     buffer.bind(label[0]);
@@ -369,13 +398,21 @@ TEST_CASE("EncodingSamples.coverEverySlotValue")
                 auto seen = std::set<uint32_t> {};
                 for (auto const& sample: samples)
                     seen.insert(std::get<RegisterOperand>(sample.operands[slot]).name.number);
+                // A row with an EVEX form takes SampleEvexVectorRegisters there too (its EVEX samples).
+                auto const vectorRegisters = isoline::compiler::x86_64::hasEvexForm(row)
+                                                 ? isoline::compiler::x86_64::SampleEvexVectorRegisters.size()
+                                                 : isoline::compiler::x86_64::SampleVectorRegisters.size();
                 CHECK(seen.size()
                       == (kind == isoline::compiler::x86_64::OperandKind::Vector
                                   && sampleBreadthOf(row.mnemonic) == SampleBreadth::Vector
-                              ? isoline::compiler::x86_64::SampleVectorRegisters.size()
+                              ? vectorRegisters
                               : RegistersPerFile));
             }
-            if (isMemoryKind(kind))
+            // An EVEX row's memory slot takes evexAddresses() alone: its addressing is the VEX rows' (one
+            // encodeAddress()), and evexRowsMatchLlvmMc checks its disp8·N edges and EVEX's X and B.
+            if (isMemoryKind(kind)
+                && isoline::compiler::x86_64::prefixRow(row.prefix).kind
+                       != isoline::compiler::x86_64::PrefixKind::Evex)
             {
                 auto bases = std::set<uint32_t> {};
                 auto indexes = std::set<uint32_t> {};
@@ -758,7 +795,9 @@ TEST_CASE("X86_64Encoder.everyVectorRowExercised")
     auto legacyRows = std::size_t { 0 };
     for (auto const& row: EncodingTable)
     {
-        if (!isVectorRow(row) || isVexRow(row))
+        if (!isVectorRow(row) || isVexRow(row)
+            || isoline::compiler::x86_64::prefixRow(row.prefix).kind
+                   == isoline::compiler::x86_64::PrefixKind::Evex)
             continue;
         ++legacyRows;
         checkSampledAndAgreed(row, goldenSet());
@@ -787,7 +826,7 @@ TEST_CASE("X86_64Encoder.alignedMemoryIsTheSdmsRule")
     constexpr auto UnalignedLegacy = std::to_array<std::string_view>(
         { "movups", "movupd", "movdqu", "lddqu", "pcmpestri", "pcmpestrm", "pcmpistri", "pcmpistrm" });
     constexpr auto AlignedVex = std::to_array<std::string_view>(
-        { "vmovaps", "vmovapd", "vmovdqa", "vmovntps", "vmovntpd", "vmovntdq", "vmovntdqa" });
+        { "vmovaps", "vmovapd", "vmovdqa", "vmovdqa64", "vmovntps", "vmovntpd", "vmovntdq", "vmovntdqa" });
     auto aligned = std::size_t { 0 };
     auto unalignedLegacy = std::size_t { 0 };
     for (auto const& row: EncodingTable)
@@ -798,14 +837,369 @@ TEST_CASE("X86_64Encoder.alignedMemoryIsTheSdmsRule")
         if (wide == explicitSlots(row).end())
             continue;
         auto const word = instructionWordOf(row.intelTemplate);
-        auto const mustAlign = isVexRow(row) ? std::ranges::contains(AlignedVex, word)
-                                             : !std::ranges::contains(UnalignedLegacy, word);
+        // An EVEX row's memory operand is a VEX one's: any address, but for the aligned moves.
+        auto const vex = isVexRow(row)
+                         || isoline::compiler::x86_64::prefixRow(row.prefix).kind
+                                == isoline::compiler::x86_64::PrefixKind::Evex;
+        auto const mustAlign =
+            vex ? std::ranges::contains(AlignedVex, word) : !std::ranges::contains(UnalignedLegacy, word);
         INFO(row.name);
         CHECK((wide->kind == OperandKind::Memory128Aligned) == mustAlign);
         aligned += mustAlign ? 1 : 0;
-        unalignedLegacy += !isVexRow(row) && !mustAlign ? 1 : 0;
+        unalignedLegacy += !vex && !mustAlign ? 1 : 0;
     }
-    // movaps, movdqa and the packed rows, legacy and VEX's aligned moves; movups and movdqu, both ways.
-    CHECK(aligned == 122);
+    // movaps, movdqa and the packed rows, legacy and VEX's aligned moves (EVEX's vmovdqa64 among them);
+    // movups and movdqu, both ways.
+    CHECK(aligned == 124);
     CHECK(unalignedLegacy == 4);
+}
+
+namespace
+{
+
+using isoline::compiler::x86_64::EmbeddedBroadcast;
+using isoline::compiler::x86_64::EvexForm;
+using isoline::compiler::x86_64::EvexMasking;
+using isoline::compiler::x86_64::EvexOptions;
+using isoline::compiler::x86_64::Opmask;
+using isoline::compiler::x86_64::PrefixKind;
+using isoline::compiler::x86_64::Zeroing;
+
+/// Whether @p row is encoded with an EVEX prefix, having no VEX form.
+bool isEvexRow(isoline::compiler::x86_64::EncodingRow const& row)
+{
+    return isoline::compiler::x86_64::prefixRow(row.prefix).kind == PrefixKind::Evex;
+}
+
+/// The EVEX samples of @p row: those encoded with an EVEX prefix (62).
+std::vector<EncodingSample> evexSamplesOf(isoline::compiler::x86_64::EncodingRow const& row)
+{
+    auto samples = std::vector<EncodingSample> {};
+    for (auto const& sample: samplesFor(row.mnemonic))
+    {
+        auto const bytes = encodeSample(sample);
+        REQUIRE(bytes.has_value());
+        if (bytes->front() == isoline::compiler::x86_64::EvexEscape)
+            samples.push_back(sample);
+    }
+    return samples;
+}
+
+/// The XMM registers D24 names for every vector role of an EVEX row: both ends of each half of both halves
+/// of the file, and xmm10 and xmm26, whose low three bits a swapped field would change.
+constexpr auto EvexRoleRegisters = std::to_array<uint32_t>({ 0, 7, 8, 10, 15, 16, 23, 24, 26, 31 });
+
+} // namespace
+
+TEST_CASE("X86_64Encoder.evexRowsMatchLlvmMc")
+{
+    // Hand-checked anchors (llvm-mc 22.1.8 --show-encoding, D24's -mattr): xmm16 and above in ModRM.reg
+    // (EVEX.R', inverted), in vvvv (V', inverted) and in ModRM.rm (EVEX.X); k1 to k7 in aaa and {z}; a
+    // broadcast and the disp8·N it scales by; an opmask register as an operand; and the VEX opmask rows.
+    auto const anchored = [](EvexOptions const& options, std::string_view name, auto... operands) {
+        auto const mnemonic = mnemonicNamed(name);
+        INFO(name);
+        REQUIRE(mnemonic.has_value());
+        auto const result = encodedWith(options, *mnemonic, operands...);
+        if (!result)
+            UNSCOPED_INFO("refused: " << isoline::compiler::x86_64::describe(result.error()));
+        REQUIRE(result.has_value());
+        return *result;
+    };
+    auto const none = EvexOptions {};
+    CHECK(anchored(EvexOptions { .mask = Opmask::K1, .zeroing = Zeroing::Zero },
+                   "VpadddRRR",
+                   Xmm::Xmm16,
+                   Xmm::Xmm1,
+                   Xmm::Xmm31)
+          == "62 81 75 89 fe c7");
+    CHECK(anchored(none, "VpadddRRR", Xmm::Xmm1, Xmm::Xmm24, Xmm::Xmm10) == "62 d1 3d 00 fe ca");
+    CHECK(anchored(none, "VpadddRRR", Xmm::Xmm10, Xmm::Xmm26, Xmm::Xmm23) == "62 31 2d 00 fe d7");
+    CHECK(anchored(EvexOptions { .broadcast = EmbeddedBroadcast::Element },
+                   "VpadddRRM",
+                   Xmm::Xmm0,
+                   Xmm::Xmm1,
+                   mem(Gpr::Rax, 64))
+          == "62 f1 75 18 fe 40 10");
+    CHECK(anchored(EvexOptions { .mask = Opmask::K7, .broadcast = EmbeddedBroadcast::Element },
+                   "VpaddqRRM",
+                   Xmm::Xmm0,
+                   Xmm::Xmm17,
+                   mem(Gpr::Rax, 1016))
+          == "62 f1 f5 17 d4 40 7f");
+    // disp8·N at Full's N = 16: 127·N and −128·N are disp8s, 128·N and N + 1 disp32s.
+    CHECK(anchored(none, "VaddpsRRM", Xmm::Xmm16, Xmm::Xmm1, mem(Gpr::Rax, 2032)) == "62 e1 74 08 58 40 7f");
+    CHECK(anchored(none, "VaddpsRRM", Xmm::Xmm16, Xmm::Xmm1, mem(Gpr::Rax, -2048)) == "62 e1 74 08 58 40 80");
+    CHECK(anchored(none, "VaddpsRRM", Xmm::Xmm16, Xmm::Xmm1, mem(Gpr::Rax, 2048))
+          == "62 e1 74 08 58 80 00 08 00 00");
+    CHECK(anchored(none, "VaddpsRRM", Xmm::Xmm16, Xmm::Xmm1, mem(Gpr::Rax, 17))
+          == "62 e1 74 08 58 80 11 00 00 00");
+    // Tuple1Scalar's N is the operand's size: 4 for vaddss, 1 for vpinsrb.
+    CHECK(anchored(none, "VaddssRRM", Xmm::Xmm16, Xmm::Xmm1, mem(Gpr::Rax, 508)) == "62 e1 76 08 58 40 7f");
+    CHECK(anchored(none, "VpinsrbRRMI", Xmm::Xmm16, Xmm::Xmm1, mem(Gpr::Rax, 127), int64_t { 1 })
+          == "62 e3 75 08 20 40 7f 01");
+    CHECK(anchored(EvexOptions { .mask = Opmask::K7 }, "Vmovdqu64MR", mem(Gpr::R12, Gpr::R10, 8), Xmm::Xmm26)
+          == "62 01 fe 0f 7f 14 d4");
+    CHECK(anchored(none, "Vpmovw2mKR", Opmask::K1, Xmm::Xmm17) == "62 b2 fe 08 29 c9");
+    CHECK(anchored(EvexOptions { .mask = Opmask::K2 }, "VptestnmbKRR", Opmask::K1, Xmm::Xmm3, Xmm::Xmm20)
+          == "62 b2 66 0a 26 cc");
+    CHECK(anchored(none, "VpternlogqRRRI", Xmm::Xmm1, Xmm::Xmm2, Xmm::Xmm3, int64_t { 0xca })
+          == "62 f3 ed 08 25 cb ca");
+    CHECK(anchored(none, "VpbroadcastbXR", Xmm::Xmm17, Gpr::Rax) == "62 e2 7d 08 7a c8");
+    CHECK(anchored(none, "VpsraqRRI", Xmm::Xmm17, Xmm::Xmm2, int64_t { 5 }) == "62 f1 f5 00 72 e2 05");
+    CHECK(anchored(none, "VpsraqRRM", Xmm::Xmm1, Xmm::Xmm2, mem(Gpr::Rax, 16)) == "62 f1 ed 08 e2 48 01");
+    CHECK(anchored(none, "VpmovzxbwRM", Xmm::Xmm17, mem(Gpr::Rax, 8)) == "62 e2 7d 08 30 48 01");
+    CHECK(anchored(none, "KmovwKR", Opmask::K1, Gpr::Rax) == "c5 f8 92 c8");
+    CHECK(anchored(none, "KortestwKK", Opmask::K1, Opmask::K7) == "c5 f8 98 cf");
+
+    // Every row with an EVEX form: D24's registers in every vector role, k1 and k7 where it masks, {z} where
+    // it zeroes, a broadcast where it takes one, and the disp8·N edges of its tuple, each sample in llvm-mc's
+    // agreement (the cached one here; `ctest -L oracle` asks llvm-mc itself, under D24's -mattr).
+    auto rows = std::size_t { 0 };
+    for (auto const& row: EncodingTable)
+    {
+        if (!isoline::compiler::x86_64::hasEvexForm(row))
+            continue;
+        ++rows;
+        INFO(row.name);
+        auto const samples = evexSamplesOf(row);
+        REQUIRE_FALSE(samples.empty());
+        auto const slots = explicitSlots(row);
+        for (auto const slot: std::views::iota(std::size_t { 0 }, slots.size()))
+        {
+            if (slots[slot].kind != isoline::compiler::x86_64::OperandKind::Vector)
+                continue;
+            INFO("slot " << slot);
+            auto seen = std::set<uint32_t> {};
+            for (auto const& sample: samples)
+                seen.insert(std::get<RegisterOperand>(sample.operands[slot]).name.number);
+            for (auto const reg: EvexRoleRegisters)
+                if (reg >= RegistersPerFile || isEvexRow(row))
+                    CHECK(seen.contains(reg));
+        }
+        auto const masks = std::ranges::count_if(
+            samples, [](EncodingSample const& sample) { return sample.evex.mask == Opmask::K7; });
+        auto const zeroed = std::ranges::count_if(
+            samples, [](EncodingSample const& sample) { return sample.evex.zeroing == Zeroing::Zero; });
+        auto const broadcast = std::ranges::count_if(samples, [](EncodingSample const& sample) {
+            return sample.evex.broadcast == EmbeddedBroadcast::Element;
+        });
+        CHECK((masks > 0) == (row.evex.masking != EvexMasking::None));
+        CHECK((zeroed > 0) == (row.evex.masking == EvexMasking::MergeOrZero));
+        CHECK((broadcast > 0) == (row.evex.broadcast != isoline::compiler::x86_64::EvexBroadcast::None));
+        for (auto const via: { EmbeddedBroadcast::None, EmbeddedBroadcast::Element })
+        {
+            if (!isoline::compiler::x86_64::memoryKindOf(row)
+                || (via == EmbeddedBroadcast::Element && broadcast == 0))
+                continue;
+            auto const n = int64_t { isoline::compiler::x86_64::evexDisplacementScale(row, via) };
+            auto displacements = std::set<int64_t> {};
+            for (auto const& sample: samples)
+                if (sample.evex.broadcast == via)
+                    for (auto const& operand: sample.explicitOperands())
+                        if (auto const* address = std::get_if<MemoryOperand>(&operand))
+                            displacements.insert(address->displacement);
+            for (auto const edge: { 127 * n, 128 * n, -128 * n, n + 1 })
+                CHECK(displacements.contains(edge));
+        }
+        for (auto const& sample: samples)
+        {
+            auto const line = sampleLine(sample);
+            REQUIRE(line.has_value());
+            if (!goldenSet().contains(*line))
+            {
+                INFO(*line);
+                CHECK(goldenSet().contains(*line));
+            }
+        }
+    }
+    CHECK(rows > 0);
+}
+
+TEST_CASE("X86_64Encoder.vexChosenWhenEverythingIsLow")
+{
+    // D24's prefix is chosen per instance: a row with both forms takes VEX (one byte shorter) where its
+    // registers are below xmm16 and it asks no mask, {z} or broadcast, and EVEX otherwise.
+    CHECK(bytesOf(Mnemonic::VpadddRRR, Xmm::Xmm1, Xmm::Xmm2, Xmm::Xmm3) == "c5 e9 fe cb");
+    CHECK(bytesOf(Mnemonic::VpadddRRR, Xmm::Xmm15, Xmm::Xmm8, Xmm::Xmm9) == "c4 41 39 fe f9");
+    CHECK(bytesOf(Mnemonic::VpadddRRR, Xmm::Xmm16, Xmm::Xmm2, Xmm::Xmm3).starts_with("62 "));
+    CHECK(
+        encodedWith(EvexOptions { .mask = Opmask::K1 }, Mnemonic::VpadddRRR, Xmm::Xmm1, Xmm::Xmm2, Xmm::Xmm3)
+            ->starts_with("62 "));
+    // Every VEX sample of every row with both forms is VEX: the oracle's VEX samples stay VEX bytes.
+    for (auto const& row: EncodingTable)
+    {
+        if (!isVexRow(row) || !isoline::compiler::x86_64::hasEvexForm(row))
+            continue;
+        INFO(row.name);
+        for (auto const& sample: samplesFor(row.mnemonic))
+        {
+            if (sample.evex != EvexOptions {})
+                continue;
+            auto const low =
+                std::ranges::none_of(sample.explicitOperands(), [](MachineOperand const& operand) {
+                    auto const* reg = std::get_if<RegisterOperand>(&operand);
+                    return reg != nullptr && reg->name.registerClass == RegisterClass::Float
+                           && reg->name.number >= RegistersPerFile;
+                });
+            auto const bytes = encodeSample(sample);
+            REQUIRE(bytes.has_value());
+            CHECK((bytes->front() != isoline::compiler::x86_64::EvexEscape) == low);
+        }
+    }
+}
+
+TEST_CASE("X86_64Encoder.evexOnlyRowsRefuseVex")
+{
+    // An EVEX row is EVEX whatever its operands: xmm0 to xmm15 and no option still take a 62 prefix.
+    CHECK(
+        bytesOf(Mnemonic::VpternlogdRRRI, Xmm::Xmm1, Xmm::Xmm2, Xmm::Xmm3, int64_t { 0 }).starts_with("62 "));
+    for (auto const& row: EncodingTable)
+        if (isEvexRow(row))
+            for (auto const& sample: samplesFor(row.mnemonic))
+            {
+                INFO(row.name);
+                auto const bytes = encodeSample(sample);
+                REQUIRE(bytes.has_value());
+                CHECK(bytes->front() == isoline::compiler::x86_64::EvexEscape);
+            }
+    // A row without an EVEX form refuses what only EVEX encodes: xmm16 to xmm31, a mask, {z}, a broadcast.
+    CHECK(refusalOf(Mnemonic::VpblendvbRRRR, Xmm::Xmm16, Xmm::Xmm1, Xmm::Xmm2, Xmm::Xmm3)
+          == EncodeError::NoEvexForm);
+    CHECK(refusalOf(Mnemonic::PadddRR, Xmm::Xmm1, Xmm::Xmm17) == EncodeError::NoEvexForm);
+    CHECK(encodedWith(EvexOptions { .mask = Opmask::K1 }, Mnemonic::VpandRRR, Xmm::Xmm1, Xmm::Xmm2, Xmm::Xmm3)
+          == std::unexpected { EncodeError::NoEvexForm });
+    // An option the row does not take: a mask of an unmasked row, {z} without a mask or of a store, a
+    // broadcast of a register or of a row without a broadcast element.
+    CHECK(encodedWith(EvexOptions { .mask = Opmask::K1 }, Mnemonic::VmovdXR, Xmm::Xmm16, Gpr::Rax)
+          == std::unexpected { EncodeError::EvexOptionRefused });
+    CHECK(encodedWith(
+              EvexOptions { .zeroing = Zeroing::Zero }, Mnemonic::VpadddRRR, Xmm::Xmm16, Xmm::Xmm1, Xmm::Xmm2)
+          == std::unexpected { EncodeError::EvexOptionRefused });
+    CHECK(encodedWith(EvexOptions { .mask = Opmask::K1, .zeroing = Zeroing::Zero },
+                      Mnemonic::VmovupsMR,
+                      mem(Gpr::Rax),
+                      Xmm::Xmm16)
+          == std::unexpected { EncodeError::EvexOptionRefused });
+    CHECK(encodedWith(EvexOptions { .broadcast = EmbeddedBroadcast::Element },
+                      Mnemonic::VpadddRRR,
+                      Xmm::Xmm16,
+                      Xmm::Xmm1,
+                      Xmm::Xmm2)
+          == std::unexpected { EncodeError::EvexOptionRefused });
+    CHECK(encodedWith(EvexOptions { .broadcast = EmbeddedBroadcast::Element },
+                      Mnemonic::VpaddbRRM,
+                      Xmm::Xmm16,
+                      Xmm::Xmm1,
+                      mem(Gpr::Rax))
+          == std::unexpected { EncodeError::EvexOptionRefused });
+}
+
+TEST_CASE("X86_64MachineVerifier.vexOnlyRowRefusesHighRegister")
+{
+    // D24, D26: a row without an EVEX form names xmm0 to xmm15 alone, so its XMM operands are Low16: the
+    // verifier refuses xmm16 to xmm31 there, before the encoder could. A row with an EVEX form takes them.
+    using isoline::compiler::machine::OperandRole;
+    using isoline::compiler::machine::RegisterSubset;
+    auto const target =
+        isoline::compiler::x86_64::X64Target::create(isoline::compiler::x86_64::testing::descriptionOf(
+            isoline::compiler::x86_64::testing::SelectionOptions {
+                .features = isoline::compiler::x86_64::testing::AllFeatures }));
+    REQUIRE(target.has_value());
+    auto const verifies = [&](Mnemonic mnemonic, uint8_t first) {
+        auto arena = std::pmr::monotonic_buffer_resource {};
+        auto function = isoline::compiler::machine::MachineFunction { arena };
+        auto const entry = function.createBlock(isoline::compiler::machine::Hotness::Normal);
+        auto operands = std::vector<MachineOperand> {};
+        auto number = first;
+        for (auto const& constraint: isoline::compiler::x86_64::constraintsOf(mnemonic))
+            operands.emplace_back(
+                RegisterOperand { .name = RegisterName::of(isoline::compiler::machine::PhysicalRegister {
+                                      .registerClass = constraint.registerClass, .number = number++ }),
+                                  .role = constraint.role });
+        std::ignore = function.append(entry, isoline::compiler::x86_64::opcodeOf(mnemonic), operands);
+        return isoline::compiler::machine::verifyAllocatedMachineFunction(function, *target).has_value();
+    };
+    CHECK(verifies(Mnemonic::VpblendvbRRRR, 1));
+    CHECK_FALSE(verifies(Mnemonic::VpblendvbRRRR, 16));
+    CHECK_FALSE(verifies(Mnemonic::VpandRRR, 20));
+    CHECK_FALSE(verifies(Mnemonic::PadddRR, 16));
+    CHECK(verifies(Mnemonic::VpadddRRR, 16));
+    CHECK(verifies(Mnemonic::VpmullqRRR, 16));
+    // The constraint follows from the EVEX column, row by row: data, not a list (D26).
+    for (auto const& row: EncodingTable)
+        for (auto const& constraint: isoline::compiler::x86_64::constraintsOf(row.mnemonic))
+            if (constraint.registerClass == RegisterClass::Float && constraint.role != OperandRole::Clobber
+                && !constraint.fixed)
+            {
+                INFO(row.name);
+                CHECK((constraint.subset == RegisterSubset::Low16)
+                      == !isoline::compiler::x86_64::hasEvexForm(row));
+            }
+}
+
+TEST_CASE("X86_64Encoder.everyEvexRowExercised")
+{
+    // Every VEX row of the XMM file states its EVEX column (a VEX row added later fills it in the same
+    // change), and every row with an EVEX form has EVEX samples in llvm-mc's agreement. The rows without one
+    // are D26's list: the blends by a register and by an immediate, vptest, the movemasks, the compares into
+    // an XMM register, the rounds, and the bitwise and aligned-move rows whose EVEX forms have mnemonics of
+    // their own.
+    constexpr auto WithoutEvex = std::to_array<std::string_view>(
+        { "vpblendvb", "vblendvps", "vblendvpd", "vpblendd", "vpblendw", "vblendps", "vblendpd", "vptest",
+          "vpmovmskb", "vmovmskps", "vmovmskpd", "vcmpps",   "vcmppd",   "vpcmpeqb", "vpcmpeqw", "vpcmpeqd",
+          "vpcmpeqq",  "vpcmpgtb",  "vpcmpgtw",  "vpcmpgtd", "vpcmpgtq", "vroundss", "vroundsd", "vroundps",
+          "vroundpd",  "vpand",     "vpandn",    "vpor",     "vpxor",    "vmovdqa",  "vmovdqu" });
+    auto evexRows = std::size_t { 0 };
+    for (auto const& row: EncodingTable)
+    {
+        INFO(row.name);
+        if (isVexRow(row) && isVectorRow(row))
+        {
+            CHECK(row.evex.form != EvexForm::Unstated);
+            CHECK((row.evex.form == EvexForm::None)
+                  == std::ranges::contains(WithoutEvex, instructionWordOf(row.intelTemplate)));
+        }
+        if (!isoline::compiler::x86_64::hasEvexForm(row))
+            continue;
+        ++evexRows;
+        CHECK_FALSE(evexSamplesOf(row).empty());
+    }
+    // The ISA rows D23 names, each an EVEX row.
+    for (auto const name:
+         { "VpternlogdRRRI",  "VpternlogqRRMI", "VpbroadcastbXR", "VpbroadcastqXR", "Vpmovw2mKR",
+           "VptestnmbKRR",    "VptestnmqKRM",   "Vpermi2bRRR",    "VpopcntbRR",     "VrangepsRRRI",
+           "VfixupimmpdRRMI", "Vcvtudq2psRR",   "Vcvtudq2pdRM",   "Vcvttps2udqRR",  "Vcvttpd2udqRM",
+           "VpmullqRRR",      "VpabsqRR",       "VpsraqRRI",      "VpsraqRRM",      "VproldRRI",
+           "VprolqRRI",       "VpdpbusdRRR",    "VpdpwssdRRM" })
+    {
+        INFO(name);
+        auto const mnemonic = mnemonicNamed(name);
+        REQUIRE(mnemonic.has_value());
+        CHECK(isEvexRow(isoline::compiler::x86_64::encodingRow(*mnemonic)));
+    }
+    CHECK(evexRows > 300);
+}
+
+TEST_CASE("X86_64Encoder.evexIsAlways128Bit")
+{
+    // D23: no EVEX instruction is wider than 128 bits. No row has an L'L to set (PrefixTable's EVEX rows
+    // carry none), and no sample's P2 sets it: every EVEX byte sequence the encoder makes has L'L = 00.
+    for (auto const& prefix: isoline::compiler::x86_64::PrefixTable)
+        if (prefix.kind == PrefixKind::Evex)
+            CHECK(prefix.vexLength == 0);
+    auto evexSamples = std::size_t { 0 };
+    for (auto const& row: EncodingTable)
+        for (auto const& sample: samplesFor(row.mnemonic))
+        {
+            auto const bytes = encodeSample(sample);
+            REQUIRE(bytes.has_value());
+            if (bytes->front() != isoline::compiler::x86_64::EvexEscape)
+                continue;
+            ++evexSamples;
+            INFO(row.name << " " << hexOf(*bytes));
+            REQUIRE(bytes->size() > 4);
+            CHECK(((*bytes)[3] & 0x60U) == 0);
+        }
+    CHECK(evexSamples > 1000);
 }

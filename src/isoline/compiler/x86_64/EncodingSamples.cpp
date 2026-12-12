@@ -40,6 +40,9 @@ namespace
     {
         MachineOperand operand {};
         uint32_t labelDistance = 0;
+        EmbeddedBroadcast broadcast = EmbeddedBroadcast::None; ///< A memory value's broadcast.
+        Opmask mask = Opmask::K0;                              ///< The mask slot's write mask.
+        Zeroing zeroing = Zeroing::Merge;                      ///< The mask slot's {z}.
     };
 
     /// The immediates every immediate slot is sampled with, where its kind takes them.
@@ -204,6 +207,8 @@ namespace
     {
         if (isRegisterKind(kind))
             return registerValues(kind, breadth);
+        if (kind == OperandKind::Opmask)
+            return enumeratedValues(OpmaskCount);
         if (isMemoryKind(kind))
             return breadth == SampleBreadth::Vector ? compactAddresses() : memoryValues();
         if (kind == OperandKind::Rounding)
@@ -226,20 +231,192 @@ namespace
         return values;
     }
 
-    /// The sample of @p mnemonic taking value @p picks[i] of each slot's @p values[i].
+    /// The sample of @p mnemonic taking value @p picks[i] of each slot's @p values[i]: its explicit operands
+    /// first, then, where @p values has one more, the mask slot of an EVEX sample.
     EncodingSample sampleOf(Mnemonic mnemonic,
                             std::span<std::vector<SlotValue> const> values,
                             std::span<std::size_t const> picks)
     {
-        auto sample =
-            EncodingSample { .mnemonic = mnemonic, .operandCount = static_cast<uint8_t>(values.size()) };
+        auto const operands = explicitSlots(encodingRow(mnemonic)).size();
+        auto sample = EncodingSample { .mnemonic = mnemonic, .operandCount = static_cast<uint8_t>(operands) };
         for (auto const slot: std::views::iota(std::size_t { 0 }, values.size()))
         {
             auto const& value = values[slot][picks[slot]];
+            if (slot == operands)
+            {
+                sample.evex.mask = value.mask;
+                sample.evex.zeroing = value.zeroing;
+                continue;
+            }
             sample.operands[slot] = value.operand;
             sample.labelDistance = std::max(sample.labelDistance, value.labelDistance);
+            if (value.broadcast == EmbeddedBroadcast::Element)
+                sample.evex.broadcast = EmbeddedBroadcast::Element;
         }
         return sample;
+    }
+
+    /// Every value of each slot of @p values at least once, side by side, then a stride through all their
+    /// combinations for the rest, at most @p maximum samples of @p mnemonic; all of them where there are no
+    /// more. A combination is a number, the last slot's value varying fastest; each is sampled at most once.
+    std::vector<EncodingSample> combine(Mnemonic mnemonic,
+                                        std::span<std::vector<SlotValue> const> values,
+                                        std::size_t maximum)
+    {
+        auto total = std::size_t { 1 };
+        auto widest = std::size_t { 1 };
+        for (auto const& slotValues: values)
+        {
+            total *= slotValues.size();
+            widest = std::max(widest, slotValues.size());
+        }
+        auto picks = std::vector<std::size_t>(values.size());
+        auto samples = std::vector<EncodingSample> {};
+        auto taken = std::set<std::size_t> {};
+        auto const take = [&](std::size_t number) {
+            taken.insert(number);
+            for (auto const slot: std::views::iota(std::size_t { 0 }, values.size()) | std::views::reverse)
+            {
+                picks[slot] = number % values[slot].size();
+                number /= values[slot].size();
+            }
+            samples.push_back(sampleOf(mnemonic, values, picks));
+        };
+        if (total <= maximum)
+        {
+            for (auto const number: std::views::iota(std::size_t { 0 }, total))
+                take(number);
+            return samples;
+        }
+        // Every value of every slot once, side by side; then a stride through the other combinations for the
+        // rest, each taken one past the last when the stride lands on one already sampled.
+        for (auto const step: std::views::iota(std::size_t { 0 }, widest))
+        {
+            auto number = std::size_t { 0 };
+            for (auto const& slotValues: values)
+                number = (number * slotValues.size()) + (step % slotValues.size());
+            if (!taken.contains(number))
+                take(number);
+        }
+        auto const rest = maximum - samples.size();
+        for (auto const step: std::views::iota(std::size_t { 0 }, rest))
+        {
+            auto number = step * total / rest;
+            while (taken.contains(number))
+                number = (number + 1) % total;
+            take(number);
+        }
+        return samples;
+    }
+
+    /// The addresses an EVEX row's memory slot is sampled with (P5b D24): no displacement on rax, r13 (a
+    /// disp8 of 0), rsp (a SIB) and r12 indexed by r10 (EVEX's X and B); rip; and on rcx the disp8·N edges of
+    /// the row's tuple, 127·N and −128·N (the widest disp8s), 128·N and N + 1 (a disp32 each), and N; then
+    /// the same edges broadcast, by the broadcast's N, where the row takes one.
+    std::vector<SlotValue> evexAddresses(EncodingRow const& row)
+    {
+        auto values = std::vector<SlotValue> {};
+        for (auto const base: { Gpr::Rax, Gpr::R13, Gpr::Rsp })
+            values.push_back(
+                { .operand = MemoryOperand { .base = generalName(static_cast<std::size_t>(base)) } });
+        values.push_back(
+            { .operand = MemoryOperand { .base = generalName(static_cast<std::size_t>(Gpr::R12)),
+                                         .index = generalName(static_cast<std::size_t>(Gpr::R10)),
+                                         .scale = 8 } });
+        values.push_back({ .operand = ConstantOperand { .slot = 0 }, .labelDistance = 8 });
+        auto const edges = [&](EmbeddedBroadcast broadcast) {
+            auto const scale = int64_t { evexDisplacementScale(row, broadcast) };
+            for (auto const displacement: { 127 * scale, -128 * scale, 128 * scale, scale + 1, scale })
+                values.push_back(
+                    { .operand = MemoryOperand { .base = generalName(static_cast<std::size_t>(Gpr::Rcx)),
+                                                 .displacement = displacement },
+                      .broadcast = broadcast });
+        };
+        edges(EmbeddedBroadcast::None);
+        if (row.evex.broadcast != EvexBroadcast::None)
+            edges(EmbeddedBroadcast::Element);
+        return values;
+    }
+
+    /// The write masks an EVEX sample of @p row takes (its mask slot): none; k1 and k7 where it masks; each
+    /// with {z} too where it zeroes.
+    std::vector<SlotValue> maskValues(EncodingRow const& row)
+    {
+        auto values = std::vector<SlotValue> { SlotValue {} };
+        if (row.evex.masking == EvexMasking::None)
+            return values;
+        for (auto const mask: { Opmask::K1, Opmask::K7 })
+            values.push_back({ .mask = mask });
+        if (row.evex.masking == EvexMasking::MergeOrZero)
+            for (auto const mask: { Opmask::K1, Opmask::K7 })
+                values.push_back({ .mask = mask, .zeroing = Zeroing::Zero });
+        return values;
+    }
+
+    /// Whether a VEX form takes @p sample as it is: no option, and every XMM register below xmm16.
+    bool vexTakes(EncodingSample const& sample)
+    {
+        return sample.evex == EvexOptions {}
+               && std::ranges::none_of(sample.explicitOperands(), [](MachineOperand const& operand) {
+                      auto const* reg = std::get_if<RegisterOperand>(&operand);
+                      return reg != nullptr && reg->name.registerClass == RegisterClass::Float
+                             && reg->name.number >= RegistersPerFile;
+                  });
+    }
+
+    /// What tells two samples apart: the instruction they are meant to be, and the label distance it is
+    /// encoded at.
+    std::string sampleKeyOf(EncodingSample const& sample)
+    {
+        return std::format("{}@{}", intendedText(sample), sample.labelDistance);
+    }
+
+    /// The EVEX samples of @p row (P5b D24), each one EVEX needs: SampleEvexVectorRegisters in its vector
+    /// slots, evexAddresses() in its memory slot and maskValues() besides; one a VEX form would take has k1
+    /// for a mask where the row masks, else its first XMM register sixteen up.
+    std::vector<EncodingSample> evexSamplesOf(EncodingRow const& row)
+    {
+        auto values = std::vector<std::vector<SlotValue>> {};
+        for (auto const& slot: explicitSlots(row))
+        {
+            if (slot.kind == OperandKind::Vector)
+            {
+                auto& registers = values.emplace_back();
+                for (auto const number: SampleEvexVectorRegisters)
+                    registers.push_back(
+                        { .operand = RegisterOperand {
+                              .name = RegisterName::of(machine::PhysicalRegister {
+                                  .registerClass = RegisterClass::Float, .number = number }) } });
+            }
+            else if (isMemoryKind(slot.kind))
+                values.push_back(evexAddresses(row));
+            else
+                values.push_back(valuesOf(slot.kind, SampleBreadth::Vector));
+        }
+        values.push_back(maskValues(row));
+        auto samples = combine(row.mnemonic, values, MaximumEvexSamplesPerRow);
+        if (prefixRow(row.prefix).kind == PrefixKind::Evex)
+            return samples;
+        for (auto& sample: samples)
+        {
+            if (!vexTakes(sample))
+                continue;
+            if (row.evex.masking != EvexMasking::None)
+            {
+                sample.evex.mask = Opmask::K1;
+                continue;
+            }
+            for (auto& operand: std::span { sample.operands }.first(sample.operandCount))
+                if (auto* reg = std::get_if<RegisterOperand>(&operand);
+                    reg != nullptr && reg->name.registerClass == RegisterClass::Float)
+                {
+                    reg->name = RegisterName::of(machine::PhysicalRegister {
+                        .registerClass = RegisterClass::Float,
+                        .number = static_cast<uint8_t>(reg->name.number + RegistersPerFile) });
+                    break;
+                }
+        }
+        return samples;
     }
 
 } // namespace
@@ -256,62 +433,29 @@ SampleBreadth sampleBreadthOf(Mnemonic mnemonic) noexcept
 std::vector<EncodingSample> samplesFor(Mnemonic mnemonic)
 {
     auto const& row = encodingRow(mnemonic);
+    if (prefixRow(row.prefix).kind == PrefixKind::Evex)
+        return evexSamplesOf(row);
     auto const breadth = sampleBreadthOf(mnemonic);
     auto const maximum = breadth == SampleBreadth::Vector ? MaximumVectorSamplesPerRow : MaximumSamplesPerRow;
     auto values = std::vector<std::vector<SlotValue>> {};
     for (auto const& slot: explicitSlots(row))
         values.push_back(valuesOf(slot.kind, breadth));
-
-    auto total = std::size_t { 1 };
-    auto widest = std::size_t { 1 };
-    for (auto const& slotValues: values)
-    {
-        total *= slotValues.size();
-        widest = std::max(widest, slotValues.size());
-    }
-    // A combination is a number, the last slot's value varying fastest; each is sampled at most once.
-    auto picks = std::vector<std::size_t>(values.size());
-    auto samples = std::vector<EncodingSample> {};
-    auto taken = std::set<std::size_t> {};
-    auto const take = [&](std::size_t number) {
-        taken.insert(number);
-        for (auto const slot: std::views::iota(std::size_t { 0 }, values.size()) | std::views::reverse)
-        {
-            picks[slot] = number % values[slot].size();
-            number /= values[slot].size();
-        }
-        samples.push_back(sampleOf(mnemonic, values, picks));
-    };
-    if (total <= maximum)
-    {
-        for (auto const number: std::views::iota(std::size_t { 0 }, total))
-            take(number);
+    auto samples = combine(mnemonic, values, maximum);
+    if (!hasEvexForm(row))
         return samples;
-    }
-    // Every value of every slot once, side by side; then a stride through the other combinations for the
-    // rest, each taken one past the last when the stride lands on one already sampled.
-    for (auto const step: std::views::iota(std::size_t { 0 }, widest))
-    {
-        auto number = std::size_t { 0 };
-        for (auto const& slotValues: values)
-            number = (number * slotValues.size()) + (step % slotValues.size());
-        if (!taken.contains(number))
-            take(number);
-    }
-    auto const rest = maximum - samples.size();
-    for (auto const step: std::views::iota(std::size_t { 0 }, rest))
-    {
-        auto number = step * total / rest;
-        while (taken.contains(number))
-            number = (number + 1) % total;
-        take(number);
-    }
+    // An EVEX sample moved up to need EVEX may be one the row has already: each is kept once, in order.
+    auto seen = std::set<std::string> {};
+    for (auto const& sample: samples)
+        seen.insert(sampleKeyOf(sample));
+    for (auto const& sample: evexSamplesOf(row))
+        if (seen.insert(sampleKeyOf(sample)).second)
+            samples.push_back(sample);
     return samples;
 }
 
 std::string intendedText(EncodingSample const& sample)
 {
-    return instructionText(sample.mnemonic, sample.explicitOperands(), sample.labelDistance);
+    return instructionText(sample.mnemonic, sample.explicitOperands(), sample.labelDistance, sample.evex);
 }
 
 std::expected<std::vector<uint8_t>, EncodeError> encodeSample(EncodingSample const& sample)
@@ -320,7 +464,8 @@ std::expected<std::vector<uint8_t>, EncodeError> encodeSample(EncodingSample con
     auto buffer = machine::CodeBuffer { memory };
     auto const label = std::to_array({ buffer.createLabel() });
     auto const labels = EncodeLabels { .blocks = label, .constants = label };
-    if (auto const encoded = encode(sample.mnemonic, sample.explicitOperands(), labels, buffer); !encoded)
+    if (auto const encoded = encode(sample.mnemonic, sample.explicitOperands(), sample.evex, labels, buffer);
+        !encoded)
         return std::unexpected { encoded.error() };
     auto const length = buffer.offset();
     auto const padding = std::vector<uint8_t>(sample.labelDistance, uint8_t { 0 });

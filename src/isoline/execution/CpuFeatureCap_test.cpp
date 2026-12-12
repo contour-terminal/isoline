@@ -53,12 +53,19 @@ constexpr auto Everything = [] {
     return features;
 }();
 
+/// AVX-512 F, VL, BW and DQ: the AVX-512 tier beyond the AVX2 one.
+constexpr auto Avx512Base = CpuFeatures {}
+                                .with(CpuFeature::Avx512F)
+                                .with(CpuFeature::Avx512Bw)
+                                .with(CpuFeature::Avx512Vl)
+                                .with(CpuFeature::Avx512Dq);
+
+/// VBMI, BITALG and VNNI: the AVX-512 full tier beyond the AVX-512 one.
+constexpr auto Avx512Extensions =
+    CpuFeatures {}.with(CpuFeature::Avx512Vbmi).with(CpuFeature::Avx512Bitalg).with(CpuFeature::Avx512Vnni);
+
 /// AVX-512 and AVX-VNNI: what a Zen 5 has beyond GitHub's hosted x64 runners.
-constexpr auto BeyondHosted = CpuFeatures {}
-                                  .with(CpuFeature::Avx512F)
-                                  .with(CpuFeature::Avx512Bw)
-                                  .with(CpuFeature::Avx512Vl)
-                                  .with(CpuFeature::AvxVnni);
+constexpr auto BeyondHosted = Avx512Base.with(Avx512Extensions).with(CpuFeature::AvxVnni);
 
 /// What cpuFeatureCapNamed() answers for a name it knows, or for no name: @p cap.
 [[nodiscard]] std::expected<std::optional<CpuFeatureCap>, CpuFeatureCapError> named(
@@ -81,6 +88,8 @@ TEST_CASE("CpuFeatureCap.rowsAreTheHostedTiers")
         { CpuFeatureCap::Sse41, CpuFeatures {}.with(Ssse3).with(Sse41) },
         { CpuFeatureCap::Sse42, CpuFeatures {}.with(Ssse3).with(Sse41).with(Sse42).with(Popcnt) },
         { CpuFeatureCap::Avx2, x64.without(BeyondHosted) },
+        { CpuFeatureCap::Avx512, x64.without(BeyondHosted).with(Avx512Base) },
+        { CpuFeatureCap::Avx512Full, x64.without(BeyondHosted).with(Avx512Base).with(Avx512Extensions) },
     });
     REQUIRE(expected.size() == CpuFeatureCapTable.size());
     for (auto const& [cap, x64Part]: expected)
@@ -141,20 +150,20 @@ TEST_CASE("CpuFeatureCap.namedByTheEnvironment")
             CHECK(cpuFeatureCapNamed(row.name) == named(row.cap));
         }
         CHECK(cpuFeatureCapNamed("avx2") == named(CpuFeatureCap::Avx2));
+        CHECK(cpuFeatureCapNamed("avx512-full") == named(CpuFeatureCap::Avx512Full));
         CHECK(cpuFeatureCapNamed("sse4.2") == named(CpuFeatureCap::Sse42));
         CHECK(cpuFeatureCapNamed("baseline") == named(CpuFeatureCap::Baseline));
     }
     SECTION("an unknown name is refused, naming every cap")
     {
-        for (auto const name: { "avx512", "AVX2", "sse4", " avx2", "avx2 " })
+        for (auto const name: { "avx512f", "AVX2", "sse4", " avx2", "avx2 " })
         {
             CAPTURE(name);
             CHECK(cpuFeatureCapNamed(name) == std::unexpected { CpuFeatureCapError::UnknownName });
         }
-        CHECK(cpuFeatureCapRefusal("avx512")
-              == "ISOLINE_CPU_FEATURE_CAP=avx512 names no CPU feature cap; the caps are baseline, ssse3, "
-                 "sse4.1, "
-                 "sse4.2, avx2 (src/isoline/execution/CpuFeatureCap.hpp)");
+        CHECK(cpuFeatureCapRefusal("avx512f")
+              == "ISOLINE_CPU_FEATURE_CAP=avx512f names no CPU feature cap; the caps are baseline, ssse3, "
+                 "sse4.1, sse4.2, avx2, avx512, avx512-full (src/isoline/execution/CpuFeatureCap.hpp)");
     }
 }
 

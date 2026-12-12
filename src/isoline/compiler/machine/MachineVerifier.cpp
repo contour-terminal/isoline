@@ -66,6 +66,9 @@ namespace
         {
             if (reg->role != row.role || reg->name.registerClass != row.registerClass)
                 return false;
+            // A physical register its encoding cannot name (P5b D26: xmm16-31 in a VEX-only row).
+            if (reg->name.kind == RegisterKind::Physical && !holds(row.subset, reg->name.number))
+                return false;
             return !row.fixed || reg->name.kind != RegisterKind::Physical || reg->name.number == *row.fixed;
         }
         // A memory operand, or a constant's rip-relative one, where the row allows memory at an alignment

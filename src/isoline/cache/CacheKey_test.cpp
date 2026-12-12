@@ -8,9 +8,11 @@
 #include <cstdint>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <isoline/Features.hpp>
@@ -304,6 +306,42 @@ TEST_CASE("CacheKey.unreadCpuFeaturesOutOfKey")
     CHECK(keyFor(plain.with(CpuFeature::Bmi2)) != keyFor(plain));
     // AVX selects the VEX rows of x86-64's vector code (P5b Task 22), so it keys the artifact.
     CHECK(keyFor(plain.with(CpuFeature::Avx)) != keyFor(plain));
+}
+
+TEST_CASE("CacheKey.avx512FeaturesChangeTheKey")
+{
+    // D25: an identity's target features are hashed whole, so P5b's AVX-512 rows take part in the key with no
+    // format change. Code that names any of them (as an identity does once a selection row reads it) is
+    // another entry than code without it, and than code naming another; so are the two AVX-512 tiers.
+    using isoline::compiler::machine::CpuFeature;
+    using isoline::compiler::machine::CpuFeatures;
+    auto const base = baseIdentity();
+    auto keys = std::set<CacheKey> { keyOf(base) };
+    for (auto const feature: { CpuFeature::Avx512F,
+                               CpuFeature::Avx512Bw,
+                               CpuFeature::Avx512Vl,
+                               CpuFeature::Avx512Dq,
+                               CpuFeature::Avx512Vbmi,
+                               CpuFeature::Avx512Bitalg,
+                               CpuFeature::Avx512Vnni })
+    {
+        CAPTURE(std::to_underlying(feature));
+        auto identity = base;
+        identity.target.features = identity.target.features.with(feature);
+        CHECK(keys.insert(keyOf(identity)).second);
+    }
+    auto const avx512 = CpuFeatures {}
+                            .with(CpuFeature::Avx512F)
+                            .with(CpuFeature::Avx512Vl)
+                            .with(CpuFeature::Avx512Bw)
+                            .with(CpuFeature::Avx512Dq);
+    auto tier = base;
+    tier.target.features = avx512;
+    auto full = base;
+    full.target.features =
+        avx512.with(CpuFeature::Avx512Vbmi).with(CpuFeature::Avx512Bitalg).with(CpuFeature::Avx512Vnni);
+    CHECK(keys.insert(keyOf(tier)).second);
+    CHECK(keys.insert(keyOf(full)).second);
 }
 
 TEST_CASE("CacheKey.sourceBuildKindAndKeyIdChangeTheKey")

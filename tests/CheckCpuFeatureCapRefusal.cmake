@@ -7,13 +7,13 @@
 #   cmake -DTEST_BINARY=<isoline_test> [-DTEST_EMULATOR=<a|b|c>] -P CheckCpuFeatureCapRefusal.cmake
 
 string(REPLACE "|" ";" emulator "${TEST_EMULATOR}")
-set(ENV{ISOLINE_CPU_FEATURE_CAP} "avx512")
+set(ENV{ISOLINE_CPU_FEATURE_CAP} "avx512f")
 execute_process(COMMAND ${emulator} "${TEST_BINARY}" "CpuFeatureCap.sse41FromThisProcessEnvironment"
                 OUTPUT_VARIABLE output ERROR_VARIABLE output RESULT_VARIABLE result)
 if(result EQUAL 0)
-    message(FATAL_ERROR "ISOLINE_CPU_FEATURE_CAP=avx512 was not refused: the case exited 0\n${output}")
+    message(FATAL_ERROR "ISOLINE_CPU_FEATURE_CAP=avx512f was not refused: the case exited 0\n${output}")
 endif()
-if(NOT output MATCHES "ISOLINE_CPU_FEATURE_CAP=avx512 names no CPU feature cap; the caps are baseline, ssse3, sse4\\.1, sse4\\.2, avx2")
+if(NOT output MATCHES "ISOLINE_CPU_FEATURE_CAP=avx512f names no CPU feature cap; the caps are baseline, ssse3, sse4\\.1, sse4\\.2, avx2, avx512, avx512-full")
     message(FATAL_ERROR "the refusal did not name the caps (exit ${result}):\n${output}")
 endif()
-message(STATUS "ISOLINE_CPU_FEATURE_CAP=avx512 refused by name (exit ${result})")
+message(STATUS "ISOLINE_CPU_FEATURE_CAP=avx512f refused by name (exit ${result})")

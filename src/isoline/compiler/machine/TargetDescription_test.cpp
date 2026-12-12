@@ -11,6 +11,7 @@
 #include <isoline/compiler/arm64/Selector.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
+#include <isoline/compiler/x86_64/SimdTierTable.hpp>
 
 using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::CpuFeature;
@@ -112,22 +113,16 @@ TEST_CASE("CpuFeatures.tableIsComplete")
     // feature inserted before another would move its bit. P5b appends SSSE3 and FMA after P5's and P21b's
     // rows (D10).
     constexpr auto Expected = std::to_array<std::pair<std::string_view, Architecture>>({
-        { "SSE4.1", Architecture::X64 },
-        { "SSE4.2", Architecture::X64 },
-        { "POPCNT", Architecture::X64 },
-        { "LZCNT", Architecture::X64 },
-        { "BMI1", Architecture::X64 },
-        { "BMI2", Architecture::X64 },
-        { "AVX", Architecture::X64 },
-        { "AVX2", Architecture::X64 },
-        { "CSSC", Architecture::Arm64 },
-        { "LSE", Architecture::Arm64 },
-        { "AVX512F", Architecture::X64 },
-        { "AVX512BW", Architecture::X64 },
-        { "AVX512VL", Architecture::X64 },
-        { "AVX-VNNI", Architecture::X64 },
-        { "SSSE3", Architecture::X64 },
-        { "FMA", Architecture::X64 },
+        { "SSE4.1", Architecture::X64 },       { "SSE4.2", Architecture::X64 },
+        { "POPCNT", Architecture::X64 },       { "LZCNT", Architecture::X64 },
+        { "BMI1", Architecture::X64 },         { "BMI2", Architecture::X64 },
+        { "AVX", Architecture::X64 },          { "AVX2", Architecture::X64 },
+        { "CSSC", Architecture::Arm64 },       { "LSE", Architecture::Arm64 },
+        { "AVX512F", Architecture::X64 },      { "AVX512BW", Architecture::X64 },
+        { "AVX512VL", Architecture::X64 },     { "AVX-VNNI", Architecture::X64 },
+        { "SSSE3", Architecture::X64 },        { "FMA", Architecture::X64 },
+        { "AVX512DQ", Architecture::X64 },     { "AVX512VBMI", Architecture::X64 },
+        { "AVX512BITALG", Architecture::X64 }, { "AVX512VNNI", Architecture::X64 },
     });
     CHECK(CpuFeatureTable.size() == CpuFeatureCount);
     REQUIRE(CpuFeatureTable.size() == Expected.size());
@@ -181,4 +176,44 @@ TEST_CASE("CpuFeatures.readByLoweringIsWhatSelectionRequires")
     }
     CHECK(required.contains(CpuFeature::Sse41));
     CHECK(required.contains(CpuFeature::Lse));
+}
+
+TEST_CASE("CpuFeatures.implicationsAreClosed")
+{
+    // D25: CpuFeatureImplicationTable is closed. Whatever a feature implies, it implies what that implies in
+    // turn (so one look at a feature's row is enough), each AVX-512 extension implies AVX-512 Foundation, and
+    // every SIMD tier, masked to by the tests, the fuzz campaign and the benchmarks, is consistent: a masked
+    // tier never holds a feature without what it implies.
+    using isoline::compiler::machine::CpuFeatureImplicationTable;
+    using isoline::compiler::machine::impliedBy;
+    using isoline::compiler::machine::missingImplications;
+    for (auto const& row: CpuFeatureImplicationTable)
+        for (auto const& feature: isoline::compiler::machine::CpuFeatureTable)
+            if (row.implies.contains(feature.feature))
+            {
+                CAPTURE(feature.name);
+                CHECK(row.implies.containsAll(impliedBy(feature.feature)));
+            }
+    for (auto const feature: { CpuFeature::Avx512Bw,
+                               CpuFeature::Avx512Vl,
+                               CpuFeature::Avx512Dq,
+                               CpuFeature::Avx512Vbmi,
+                               CpuFeature::Avx512Bitalg,
+                               CpuFeature::Avx512Vnni })
+    {
+        CAPTURE(std::to_underlying(feature));
+        CHECK(impliedBy(feature) == CpuFeatures {}.with(CpuFeature::Avx512F));
+    }
+    CHECK(impliedBy(CpuFeature::Avx2) == CpuFeatures {}.with(CpuFeature::Avx));
+    CHECK(impliedBy(CpuFeature::Avx512F) == CpuFeatures {});
+    for (auto const& tier: isoline::compiler::x86_64::SimdTierTable)
+    {
+        CAPTURE(tier.name);
+        CHECK(missingImplications(tier.features) == CpuFeatures {});
+    }
+    // A set without what its features imply is missing exactly that.
+    CHECK(missingImplications(CpuFeatures {}.with(CpuFeature::Avx512Vl))
+          == CpuFeatures {}.with(CpuFeature::Avx512F));
+    CHECK(missingImplications(CpuFeatures {}.with(CpuFeature::Avx512Vl).with(CpuFeature::Avx512F))
+          == CpuFeatures {});
 }

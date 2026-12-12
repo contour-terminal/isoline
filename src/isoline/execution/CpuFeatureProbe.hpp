@@ -132,6 +132,10 @@ struct CpuidFeatureRow
 /// The prerequisites of AVX2 and FMA: AVX, whose VEX encoding theirs is.
 inline constexpr auto BesideAvx = compiler::machine::CpuFeatures {}.with(compiler::machine::CpuFeature::Avx);
 
+/// The prerequisites of every AVX-512 extension: AVX-512 Foundation, whose EVEX encoding theirs is (P5b D25).
+inline constexpr auto BesideAvx512F =
+    compiler::machine::CpuFeatures {}.with(compiler::machine::CpuFeature::Avx512F);
+
 /// Every feature HostCpuFeatureProbe reports on x86-64, from the Intel SDM's CPUID tables (Vol. 2A, CPUID;
 /// and AMD's for LZCNT, its ABM bit): one row per x86-64 CpuFeature. A feature with registers beyond SSE's
 /// is reported only where the operating system also saves them (Intel SDM Vol. 1, 13.3 and 15.2: OSXSAVE,
@@ -148,11 +152,21 @@ inline constexpr auto CpuidFeatureTable = std::to_array<CpuidFeatureRow>({
     { compiler::machine::CpuFeature::Avx, 1, 0, CpuidRegister::Ecx, 28, OsState::Ymm, {} },
     { compiler::machine::CpuFeature::Avx2, 7, 0, CpuidRegister::Ebx, 5, OsState::Ymm, BesideAvx },
     { compiler::machine::CpuFeature::Avx512F, 7, 0, CpuidRegister::Ebx, 16, OsState::Zmm, {} },
-    { compiler::machine::CpuFeature::Avx512Bw, 7, 0, CpuidRegister::Ebx, 30, OsState::Zmm, {} },
-    { compiler::machine::CpuFeature::Avx512Vl, 7, 0, CpuidRegister::Ebx, 31, OsState::Zmm, {} },
+    { compiler::machine::CpuFeature::Avx512Bw, 7, 0, CpuidRegister::Ebx, 30, OsState::Zmm, BesideAvx512F },
+    { compiler::machine::CpuFeature::Avx512Vl, 7, 0, CpuidRegister::Ebx, 31, OsState::Zmm, BesideAvx512F },
     { compiler::machine::CpuFeature::AvxVnni, 7, 1, CpuidRegister::Eax, 4, OsState::Ymm, {} },
     { compiler::machine::CpuFeature::Ssse3, 1, 0, CpuidRegister::Ecx, 9, OsState::None, {} },
     { compiler::machine::CpuFeature::Fma, 1, 0, CpuidRegister::Ecx, 12, OsState::Ymm, BesideAvx },
+    { compiler::machine::CpuFeature::Avx512Dq, 7, 0, CpuidRegister::Ebx, 17, OsState::Zmm, BesideAvx512F },
+    { compiler::machine::CpuFeature::Avx512Vbmi, 7, 0, CpuidRegister::Ecx, 1, OsState::Zmm, BesideAvx512F },
+    { compiler::machine::CpuFeature::Avx512Bitalg,
+      7,
+      0,
+      CpuidRegister::Ecx,
+      12,
+      OsState::Zmm,
+      BesideAvx512F },
+    { compiler::machine::CpuFeature::Avx512Vnni, 7, 0, CpuidRegister::Ecx, 11, OsState::Zmm, BesideAvx512F },
 });
 
 static_assert(
@@ -170,10 +184,15 @@ static_assert(
                 if (row.prerequisites.contains(prerequisite.feature)
                     && prerequisite.prerequisites != compiler::machine::CpuFeatures {})
                     return false;
+        // A row's prerequisites are what its feature implies (CpuFeatureImplicationTable), so that a probed
+        // set is one the compiler takes (compiler::checkConsistent()).
+        for (auto const& row: CpuidFeatureTable)
+            if (row.prerequisites != compiler::machine::impliedBy(row.feature))
+                return false;
         return features == compiler::machine::featuresOf(compiler::machine::Architecture::X64);
     }(),
     "CpuidFeatureTable must hold one row per x86-64 CpuFeature, in enumerator order, each prerequisite one "
-    "that needs none");
+    "that needs none and the feature's implications");
 
 /// Where CPUID reports that the operating system enabled XGETBV (and XSAVE): leaf 1, ECX bit 27, OSXSAVE.
 /// XGETBV is an invalid opcode without it, so XCR0 is read only where it is set.

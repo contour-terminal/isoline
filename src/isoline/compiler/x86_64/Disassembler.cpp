@@ -168,8 +168,61 @@ namespace
         Prefix prefix = Prefix::None;
         std::optional<uint8_t> rex {};
         std::size_t opcodeStart = 0;
-        uint8_t vexRegister = 0; ///< A VEX's vvvv, uninverted: 0 where unused (1111) or none.
+        uint8_t vexRegister = 0; ///< A VEX's vvvv, uninverted: 0 where unused (1111) or none; an EVEX's with
+                                 ///< V' as its fifth bit.
+        uint8_t regHigh = 0;     ///< An EVEX's R', uninverted: ModRM.reg's fifth bit.
+        uint8_t rmHigh = 0;      ///< An EVEX's X, uninverted: a register's fifth bit in ModRM.rm.
+        EvexOptions evex {};     ///< An EVEX's write mask, {z} and broadcast.
     };
+
+    /// Whether @p prefixes are an EVEX's.
+    [[nodiscard]] bool isEvex(Prefixes const& prefixes) noexcept
+    {
+        return prefixRow(prefixes.prefix).kind == PrefixKind::Evex;
+    }
+
+    /// An EVEX at the start of @p bytes (P5b D24) as the PrefixTable row of its pp and map, with the REX of
+    /// its R, X, B and W, its vvvv and V', R', and its options: 62 and three payload bytes. One that ends
+    /// inside them is nothing but them (Truncated); none where a reserved bit is wrong, L'L is not 00 (D23:
+    /// no row is wider than 128 bits) or no row has its pp and map.
+    [[nodiscard]] std::optional<Prefixes> evexPrefixOf(std::span<uint8_t const> bytes) noexcept
+    {
+        if (bytes.empty() || bytes[0] != EvexEscape)
+            return std::nullopt;
+        constexpr auto EvexBytes = std::size_t { 4 };
+        if (bytes.size() < EvexBytes)
+            return Prefixes { .prefix = Prefix::None, .rex = std::nullopt, .opcodeStart = bytes.size() };
+        auto const p0 = bytes[1];
+        auto const p1 = bytes[2];
+        auto const p2 = bytes[3];
+        // P0's bits 3 and 2 are zero, P1's bit 2 is one, and P2's L'L (bits 6 and 5) is 00.
+        if ((p0 & 0x0cU) != 0 || (p1 & 0x04U) == 0 || (p2 & 0x60U) != 0)
+            return std::nullopt;
+        auto const map = static_cast<uint8_t>(p0 & 0x03U);
+        auto const pp = static_cast<uint8_t>(p1 & 0x03U);
+        auto const row = std::ranges::find_if(PrefixTable, [&](PrefixRow const& candidate) {
+            return candidate.kind == PrefixKind::Evex && candidate.vexMap == map && candidate.vexPp == pp;
+        });
+        if (row == PrefixTable.end())
+            return std::nullopt;
+        auto const rex = static_cast<uint8_t>(
+            0x40U | ((p1 & 0x80U) != 0 ? RexBitW : 0U) | ((p0 & 0x80U) == 0 ? RexBitR : 0U)
+            | ((p0 & 0x40U) == 0 ? RexBitX : 0U) | ((p0 & 0x20U) == 0 ? RexBitB : 0U));
+        auto const vvvv = static_cast<uint8_t>(~(uint32_t { p1 } >> 3U) & 0x0fU);
+        auto const vHigh = static_cast<uint8_t>((p2 & 0x08U) == 0 ? 0x10U : 0U);
+        return Prefixes {
+            .prefix = row->prefix,
+            .rex = rex,
+            .opcodeStart = EvexBytes,
+            .vexRegister = static_cast<uint8_t>(vvvv | vHigh),
+            .regHigh = static_cast<uint8_t>((p0 & 0x10U) == 0 ? 1U : 0U),
+            .rmHigh = static_cast<uint8_t>((p0 & 0x40U) == 0 ? 1U : 0U),
+            .evex = EvexOptions { .mask = static_cast<Opmask>(p2 & 0x07U),
+                                  .zeroing = (p2 & 0x80U) != 0 ? Zeroing::Zero : Zeroing::Merge,
+                                  .broadcast = (p2 & 0x10U) != 0 ? EmbeddedBroadcast::Element
+                                                                 : EmbeddedBroadcast::None },
+        };
+    }
 
     /// A VEX at the start of @p bytes as the PrefixTable row of its pp, map and L, with the REX of its R, X,
     /// B and W and its vvvv: three bytes after C4, two after C5 (whose map is 0F, W 0, and X and B clear).
@@ -207,6 +260,8 @@ namespace
 
     [[nodiscard]] Prefixes prefixesOf(std::span<uint8_t const> bytes) noexcept
     {
+        if (auto const evex = evexPrefixOf(bytes))
+            return *evex;
         if (auto const vex = vexPrefixOf(bytes))
             return *vex;
         auto prefixes = Prefixes {};
@@ -271,15 +326,28 @@ namespace
         return match;
     }
 
+    /// Whether @p row is encoded under @p prefixes' prefix and W: its own prefix and REX.W, or, under an
+    /// EVEX, a VEX row's EVEX form of its VEX prefix's pp and map and its EVEX column's W.
+    [[nodiscard]] bool prefixAdmits(EncodingRow const& row, Prefixes const& prefixes) noexcept
+    {
+        auto const wide = prefixes.rex.has_value() && (*prefixes.rex & RexBitW) != 0;
+        if (!isEvex(prefixes))
+            return row.prefix == prefixes.prefix && (row.rexW == RexW::W1) == wide;
+        auto const& own = prefixRow(row.prefix);
+        auto const& evex = prefixRow(prefixes.prefix);
+        return hasEvexForm(row) && (row.evex.w == RexW::W1) == wide
+               && (row.prefix == prefixes.prefix
+                   || (own.kind == PrefixKind::Vex && own.vexPp == evex.vexPp && own.vexMap == evex.vexMap));
+    }
+
     /// The row whose encoding @p bytes start with: the one whose prefix, REX.W, opcode, ModRM extension and
     /// ModRM.rm kind (register or memory) agree.
     [[nodiscard]] std::optional<std::pair<EncodingRow const*, OpcodeMatch>> rowOf(
         std::span<uint8_t const> bytes, Prefixes const& prefixes) noexcept
     {
-        auto const wide = prefixes.rex.has_value() && (*prefixes.rex & RexBitW) != 0;
         for (auto const& row: EncodingTable)
         {
-            if (row.prefix != prefixes.prefix || (row.rexW == RexW::W1) != wide)
+            if (!prefixAdmits(row, prefixes))
                 continue;
             // A vvvv other than 1111 names a register only a VexRegister field reads.
             if (prefixes.vexRegister != 0 && !hasVexRegister(row.form))
@@ -296,7 +364,7 @@ namespace
                 if (auto const digit = digitOf(row.modRm); digit && ((modRm >> 3U) & 0x07U) != *digit)
                     continue;
                 auto const isRegister = (modRm >> 6U) == ModRegister;
-                if (isRegisterKind(rmSlotOf(row).kind) != isRegister)
+                if (namesRegister(rmSlotOf(row).kind) != isRegister)
                     continue;
             }
             return std::pair { &row, *match };
@@ -308,11 +376,9 @@ namespace
     /// the rest is missing. Bytes that no row can complete are NoRow; these are Truncated.
     [[nodiscard]] bool endsInsideAnOpcode(std::span<uint8_t const> bytes, Prefixes const& prefixes) noexcept
     {
-        auto const wide = prefixes.rex.has_value() && (*prefixes.rex & RexBitW) != 0;
         auto const held = bytes.subspan(std::min(prefixes.opcodeStart, bytes.size()));
         return std::ranges::any_of(EncodingTable, [&](EncodingRow const& row) {
-            return row.prefix == prefixes.prefix && (row.rexW == RexW::W1) == wide
-                   && held.size() < row.opcode.count
+            return prefixAdmits(row, prefixes) && held.size() < row.opcode.count
                    && std::ranges::equal(held, std::span { row.opcode.bytes }.first(held.size()));
         });
     }
@@ -324,6 +390,16 @@ namespace
                                                            Prefixes const& prefixes) noexcept
     {
         if (kind == OperandKind::General8 && !prefixes.rex && number >= 4 && number <= 7)
+            return std::nullopt;
+        // An opmask register is an Immediate; a register field's extension bits name none.
+        if (kind == OperandKind::Opmask)
+        {
+            if (number >= OpmaskCount)
+                return std::nullopt;
+            return MachineOperand { machine::Immediate { .value = number } };
+        }
+        // Only an XMM register has a fifth bit, and only under EVEX: a General one's is reserved.
+        if (number >= RegistersPerFile && kind != OperandKind::Vector)
             return std::nullopt;
         auto const registerClass =
             kind == OperandKind::Vector ? RegisterClass::Float : RegisterClass::General;
@@ -338,15 +414,25 @@ namespace
     }
 
     /// ModRM.rm's operand, of @p kind, with its SIB and displacement; @p relative set for a rip-relative one.
-    [[nodiscard]] std::expected<MachineOperand, DecodeFailure> rmOperandOf(
-        OperandKind kind, uint8_t modRm, Reader& reader, Prefixes const& prefixes, int64_t& relative)
+    [[nodiscard]] std::expected<MachineOperand, DecodeFailure> rmOperandOf(OperandKind kind,
+                                                                           uint8_t modRm,
+                                                                           Reader& reader,
+                                                                           Prefixes const& prefixes,
+                                                                           uint8_t displacementScale,
+                                                                           int64_t& relative)
     {
         auto const rex = prefixes.rex.value_or(0);
         auto const mod = static_cast<uint8_t>(modRm >> 6U);
         auto const rm = static_cast<uint8_t>(modRm & 0x07U);
         if (mod == ModRegister)
         {
-            auto const number = static_cast<uint8_t>(rm | ((rex & RexBitB) != 0 ? 8U : 0U));
+            // Under EVEX, X is a register's fifth bit (an XMM one's; any other's is reserved).
+            auto const high =
+                isEvex(prefixes) && kind == OperandKind::Vector ? prefixes.rmHigh : uint8_t { 0 };
+            if (isEvex(prefixes) && kind != OperandKind::Vector && prefixes.rmHigh != 0)
+                return std::unexpected { DecodeFailure::UnencodableOperand };
+            auto const number = static_cast<uint8_t>(rm | ((rex & RexBitB) != 0 ? 8U : 0U)
+                                                     | static_cast<uint8_t>(high << 4U));
             if (auto operand = registerOf(kind, number, prefixes))
                 return *operand;
             return std::unexpected { DecodeFailure::UnencodableOperand };
@@ -386,6 +472,9 @@ namespace
         if (!displacement)
             return std::unexpected { DecodeFailure::Truncated };
         address.displacement = signExtended(*displacement, displacementBytes == 0 ? 8 : displacementBytes);
+        // An EVEX's disp8 is scaled by its N (P5b D24).
+        if (displacementBytes == 1)
+            address.displacement *= displacementScale;
         return MachineOperand { address };
     }
 
@@ -441,17 +530,30 @@ std::expected<DecodedInstruction, DecodeFailure> decodeInstruction(std::span<uin
                                         .relative = 0 };
     auto modRm = uint8_t { 0 };
     auto rmOperand = std::optional<MachineOperand> {};
+    if (isEvex(prefixes))
+        decoded.evex = prefixes.evex;
     if (row->modRm != ModRm::None)
     {
         auto const byte = reader.take(1);
         if (!byte)
             return std::unexpected { DecodeFailure::Truncated };
         modRm = static_cast<uint8_t>(*byte);
-        auto operand = rmOperandOf(rmSlotOf(*row).kind, modRm, reader, prefixes, decoded.relative);
+        auto const scale =
+            isEvex(prefixes) ? evexDisplacementScale(*row, decoded.evex.broadcast) : uint8_t { 1 };
+        auto operand = rmOperandOf(rmSlotOf(*row).kind, modRm, reader, prefixes, scale, decoded.relative);
         if (!operand)
             return std::unexpected { operand.error() };
         rmOperand = *operand;
     }
+    // A mask, {z} or a broadcast the row does not take (a broadcast of a register is EVEX's rounding control,
+    // which no row encodes).
+    auto const rm = rmOperand
+                            && (std::holds_alternative<MemoryOperand>(*rmOperand)
+                                || std::holds_alternative<ConstantOperand>(*rmOperand))
+                        ? RmOperand::Memory
+                        : RmOperand::Register;
+    if (isEvex(prefixes) && !admitsEvexOptions(*row, decoded.evex, rm))
+        return std::unexpected { DecodeFailure::UnencodableOperand };
     auto const fieldBytes = immediateBytes(row->immediate);
     auto const field = reader.take(fieldBytes);
     if (!field)
@@ -464,8 +566,9 @@ std::expected<DecodedInstruction, DecodeFailure> decodeInstruction(std::span<uin
         switch (form.fields[index])
         {
             case Field::ModRmReg: {
-                auto const number =
-                    static_cast<uint8_t>(((modRm >> 3U) & 0x07U) | ((rex & RexBitR) != 0 ? 8U : 0U));
+                auto const number = static_cast<uint8_t>(((uint32_t { modRm } >> 3U) & 0x07U)
+                                                         | ((rex & RexBitR) != 0 ? 8U : 0U)
+                                                         | static_cast<uint8_t>(prefixes.regHigh << 4U));
                 auto const reg = registerOf(kind, number, prefixes);
                 if (!reg)
                     return std::unexpected { DecodeFailure::UnencodableOperand };
@@ -519,7 +622,8 @@ std::expected<DecodedInstruction, DecodeFailure> decodeInstruction(std::span<uin
 
 std::string textOf(DecodedInstruction const& instruction)
 {
-    return instructionText(instruction.mnemonic, instruction.explicitOperands(), instruction.relative);
+    return instructionText(
+        instruction.mnemonic, instruction.explicitOperands(), instruction.relative, instruction.evex);
 }
 
 std::optional<machine::DisassembledInstruction> disassembleAt(std::span<std::byte const> code,

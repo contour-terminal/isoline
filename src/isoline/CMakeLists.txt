@@ -907,6 +907,7 @@ if(ISOLINE_TESTING)
         "Arm64TailCall|300"
         "Arm64Target|300"
         "Arm64Trampoline|300"
+        "Artifact"
         "AtomicAccess"
         "AtomicTrapOrder"
         "BodyUnits"
@@ -1119,6 +1120,7 @@ if(ISOLINE_TESTING)
         "X86Atomics"
         "X86_64Encoder|300"
         "X86_64Exceptions|300"
+        "X86_64MachineVerifier"
         "X86_64Selector"
         "X86_64Simd|900"
         "X86_64TailCall|300")

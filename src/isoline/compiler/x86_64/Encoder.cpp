@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/compiler/x86_64/Encoder.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -10,6 +11,7 @@
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <variant>
 
 namespace isoline::compiler::x86_64
@@ -96,20 +98,33 @@ namespace
         uint8_t opcodeAddend = 0; ///< The opcode register's low bits, or the condition code.
         std::optional<int64_t> immediate {};
         std::optional<CodeLabel> relativeTarget {};
-        uint8_t vexRegister = 0; ///< VEX.vvvv's register, uninverted: 0 also encodes an unused vvvv (1111).
+        uint8_t vexRegister = 0; ///< VEX.vvvv's register, uninverted: 0 also encodes an unused vvvv (1111);
+                                 ///< an EVEX one's fifth bit is V'.
+        uint8_t regHigh = 0;     ///< The fifth bit of ModRM.reg's register: EVEX.R'.
+        uint8_t rmHigh = 0; ///< The fifth bit of a register in ModRM.rm: EVEX.X, which no index then uses.
     };
 
-    /// The register an operand names, checked against its slot's kind.
+    /// The register an operand names, checked against its slot's kind: an XMM register below
+    /// EvexVectorRegisters (encode() refuses one past RegistersPerFile without EVEX), a General one below
+    /// RegistersPerFile, or an opmask register's number, which its Immediate holds.
     std::expected<uint8_t, EncodeError> registerOf(MachineOperand const& operand, OperandKind kind)
     {
+        if (kind == OperandKind::Opmask)
+        {
+            auto const* opmask = std::get_if<machine::Immediate>(&operand);
+            if (opmask == nullptr || opmask->value < 0 || std::cmp_greater_equal(opmask->value, OpmaskCount))
+                return std::unexpected { EncodeError::OperandMismatch };
+            return static_cast<uint8_t>(opmask->value);
+        }
         auto const* reg = std::get_if<RegisterOperand>(&operand);
         if (reg == nullptr)
             return std::unexpected { EncodeError::OperandMismatch };
         if (reg->name.kind == RegisterKind::Virtual)
             return std::unexpected { EncodeError::UnallocatedRegister };
         auto const wanted = kind == OperandKind::Vector ? RegisterClass::Float : RegisterClass::General;
+        auto const count = kind == OperandKind::Vector ? EvexVectorRegisters : RegistersPerFile;
         if (reg->name.kind != RegisterKind::Physical || reg->name.registerClass != wanted
-            || reg->name.number >= RegistersPerFile)
+            || reg->name.number >= count)
             return std::unexpected { EncodeError::OperandMismatch };
         return static_cast<uint8_t>(reg->name.number);
     }
@@ -146,8 +161,19 @@ namespace
         }
     }
 
-    /// The ModRM, SIB and displacement of a base + index × scale + displacement address.
-    std::expected<MemoryEncoding, EncodeError> encodeAddress(MemoryOperand const& address, Rex& rex)
+    /// Whether @p displacement is a disp8 under the disp8 scale @p scale (EVEX's N; 1 otherwise): a multiple
+    /// of it whose quotient fits a signed byte.
+    bool isDisplacement8(int32_t displacement, uint8_t scale) noexcept
+    {
+        return displacement % scale == 0 && displacement / scale >= std::numeric_limits<int8_t>::min()
+               && displacement / scale <= std::numeric_limits<int8_t>::max();
+    }
+
+    /// The ModRM, SIB and displacement of a base + index × scale + displacement address, a disp8 scaled by
+    /// @p displacementScale (EVEX's N, P5b D24; 1 under any other prefix).
+    std::expected<MemoryEncoding, EncodeError> encodeAddress(MemoryOperand const& address,
+                                                             Rex& rex,
+                                                             uint8_t displacementScale)
     {
         if (address.extension != IndexExtension::None)
             return std::unexpected { EncodeError::IndexExtensionUnsupported };
@@ -171,7 +197,7 @@ namespace
             if (!bits)
                 return std::unexpected { EncodeError::InvalidScale };
             scaleBits = *bits;
-            rex.x = static_cast<uint8_t>(**index >> 3U);
+            rex.x = static_cast<uint8_t>((uint32_t { **index } >> 3U) & 1U);
         }
 
         auto encoding = MemoryEncoding { .displacement = static_cast<int32_t>(address.displacement) };
@@ -188,15 +214,15 @@ namespace
             return encoding;
         }
         auto const baseLow = static_cast<uint8_t>(**base & 7U);
-        rex.b = static_cast<uint8_t>(**base >> 3U);
+        rex.b = static_cast<uint8_t>((uint32_t { **base } >> 3U) & 1U);
         // rbp and r13 as a base take a displacement: mod 00 with rm or SIB base 101 means none, or rip.
         if (encoding.displacement == 0 && baseLow != NoBaseOrRbp)
             encoding.mod = 0b00;
-        else if (encoding.displacement >= std::numeric_limits<int8_t>::min()
-                 && encoding.displacement <= std::numeric_limits<int8_t>::max())
+        else if (isDisplacement8(encoding.displacement, displacementScale))
         {
             encoding.mod = 0b01;
             encoding.displacementBytes = 1;
+            encoding.displacement /= displacementScale;
         }
         else
         {
@@ -227,10 +253,11 @@ namespace
     /// A memory operand in ModRM.rm: an address, or rip + a constant's label.
     std::expected<MemoryEncoding, EncodeError> encodeMemory(MachineOperand const& operand,
                                                             EncodeLabels const& labels,
-                                                            Rex& rex)
+                                                            Rex& rex,
+                                                            uint8_t displacementScale)
     {
         if (auto const* address = std::get_if<MemoryOperand>(&operand))
-            return encodeAddress(*address, rex);
+            return encodeAddress(*address, rex, displacementScale);
         if (auto const* constant = std::get_if<ConstantOperand>(&operand))
         {
             auto const label = labelOf(labels.constants, constant->slot);
@@ -302,11 +329,13 @@ namespace
         return ImmediateFieldBytes[static_cast<std::size_t>(immediate)];
     }
 
-    /// Places @p operand, of @p kind, in @p field of @p into.
+    /// Places @p operand, of @p kind, in @p field of @p into; a memory operand's disp8 scaled by
+    /// @p displacementScale.
     std::expected<void, EncodeError> place(Field field,
                                            OperandKind kind,
                                            MachineOperand const& operand,
                                            EncodeLabels const& labels,
+                                           uint8_t displacementScale,
                                            Assembly& into)
     {
         switch (field)
@@ -315,25 +344,27 @@ namespace
                 auto const reg = registerOf(operand, kind);
                 if (!reg)
                     return std::unexpected { reg.error() };
-                into.rex.r = static_cast<uint8_t>(*reg >> 3U);
+                into.rex.r = static_cast<uint8_t>((uint32_t { *reg } >> 3U) & 1U);
+                into.regHigh = static_cast<uint8_t>(*reg >> 4U);
                 if (needsRexForByte(kind, *reg))
                     into.rex.byteRex = ByteRex::Required;
                 into.regField = static_cast<uint8_t>(*reg & 7U);
                 return {};
             }
             case Field::ModRmRm: {
-                if (isRegisterKind(kind))
+                if (namesRegister(kind))
                 {
                     auto const reg = registerOf(operand, kind);
                     if (!reg)
                         return std::unexpected { reg.error() };
-                    into.rex.b = static_cast<uint8_t>(*reg >> 3U);
+                    into.rex.b = static_cast<uint8_t>((uint32_t { *reg } >> 3U) & 1U);
+                    into.rmHigh = static_cast<uint8_t>(*reg >> 4U);
                     if (needsRexForByte(kind, *reg))
                         into.rex.byteRex = ByteRex::Required;
                     into.registerRm = static_cast<uint8_t>(*reg & 7U);
                     return {};
                 }
-                auto memory = encodeMemory(operand, labels, into.rex);
+                auto memory = encodeMemory(operand, labels, into.rex, displacementScale);
                 if (!memory)
                     return std::unexpected { memory.error() };
                 into.memory = *memory;
@@ -394,7 +425,8 @@ namespace
     /// Reads @p operands into an Assembly, field by field of @p row's form.
     std::expected<Assembly, EncodeError> assemble(EncodingRow const& row,
                                                   std::span<MachineOperand const> operands,
-                                                  EncodeLabels const& labels)
+                                                  EncodeLabels const& labels,
+                                                  uint8_t displacementScale)
     {
         auto const& form = formRow(row.form);
         auto const slots = explicitSlots(row);
@@ -406,7 +438,12 @@ namespace
             assembly.regField =
                 static_cast<uint8_t>(static_cast<uint8_t>(row.modRm) - static_cast<uint8_t>(ModRm::Digit0));
         for (auto const index: std::views::iota(std::size_t { 0 }, slots.size()))
-            if (auto placed = place(form.fields[index], slots[index].kind, operands[index], labels, assembly);
+            if (auto placed = place(form.fields[index],
+                                    slots[index].kind,
+                                    operands[index],
+                                    labels,
+                                    displacementScale,
+                                    assembly);
                 !placed)
                 return std::unexpected { placed.error() };
         return assembly;
@@ -434,6 +471,51 @@ namespace
         buffer.emitLittleEndian(static_cast<uint8_t>((rex.w << 7U) | tail), 1);
     }
 
+    /// Emits the EVEX of @p prefix's pp and map and of EVEX.W @p w for @p assembly (P5b D24): 62, then P0
+    /// (~R ~X ~B ~R' 0 mmm), P1 (W ~vvvv 1 pp) and P2 (z L'L b ~V' aaa). R' and V' are the fifth bits of
+    /// ModRM.reg's and vvvv's registers, X a register's in ModRM.rm or an index's fourth; L'L is 00 (D23).
+    void emitEvex(CodeBuffer& buffer,
+                  PrefixRow const& prefix,
+                  RexW w,
+                  Assembly const& assembly,
+                  EvexOptions const& options)
+    {
+        auto const& rex = assembly.rex;
+        auto const inverted = [](uint32_t bit) {
+            return ~bit & 1U;
+        };
+        auto const x = uint32_t { rex.x } | uint32_t { assembly.rmHigh };
+        auto const p0 =
+            static_cast<uint8_t>((inverted(rex.r) << 7U) | (inverted(x) << 6U) | (inverted(rex.b) << 5U)
+                                 | (inverted(assembly.regHigh) << 4U) | uint32_t { prefix.vexMap });
+        auto const notVvvv = ~uint32_t { assembly.vexRegister } & 0b1111U;
+        constexpr auto P1Fixed = 0b100U;
+        auto const p1 = static_cast<uint8_t>(((w == RexW::W1 ? 1U : 0U) << 7U) | (notVvvv << 3U) | P1Fixed
+                                             | uint32_t { prefix.vexPp });
+        auto const z = options.zeroing == Zeroing::Zero ? 1U : 0U;
+        auto const b = options.broadcast == EmbeddedBroadcast::Element ? 1U : 0U;
+        auto const p2 = static_cast<uint8_t>((z << 7U) | (b << 4U)
+                                             | (inverted(uint32_t { assembly.vexRegister } >> 4U) << 3U)
+                                             | uint32_t { std::to_underlying(options.mask) });
+        buffer.emitLittleEndian(EvexEscape, 1);
+        buffer.emitLittleEndian(p0, 1);
+        buffer.emitLittleEndian(p1, 1);
+        buffer.emitLittleEndian(p2, 1);
+    }
+
+    /// Whether one of @p operands names an XMM register past RegistersPerFile in a vector slot of @p row:
+    /// one only EVEX encodes.
+    bool namesUpperVector(EncodingRow const& row, std::span<MachineOperand const> operands) noexcept
+    {
+        auto const slots = explicitSlots(row);
+        for (auto const index: std::views::iota(std::size_t { 0 }, std::min(slots.size(), operands.size())))
+            if (auto const* reg = std::get_if<RegisterOperand>(&operands[index]);
+                reg != nullptr && slots[index].kind == OperandKind::Vector
+                && reg->name.kind == RegisterKind::Physical && reg->name.number >= RegistersPerFile)
+                return true;
+        return false;
+    }
+
     /// Emits the 32-bit field of a fixup to @p target, whose displacement counts from the instruction's
     /// end: @p trailing bytes after the field.
     void emitRelative(CodeBuffer& buffer, CodeLabel target, uint32_t trailing)
@@ -457,8 +539,10 @@ std::string_view describe(EncodeError error) noexcept
                                                              "absolute address",
                                                              "index extension unsupported",
                                                              "rounding uses MXCSR",
-                                                             "unknown label" });
-    static_assert(Names.size() == static_cast<std::size_t>(EncodeError::UnknownLabel) + 1);
+                                                             "unknown label",
+                                                             "no EVEX form",
+                                                             "EVEX option refused" });
+    static_assert(Names.size() == static_cast<std::size_t>(EncodeError::EvexOptionRefused) + 1);
     return Names[static_cast<std::size_t>(error)];
 }
 
@@ -467,22 +551,46 @@ std::expected<void, EncodeError> encode(Mnemonic mnemonic,
                                         EncodeLabels const& labels,
                                         CodeBuffer& buffer)
 {
+    return encode(mnemonic, operands, EvexOptions {}, labels, buffer);
+}
+
+std::expected<void, EncodeError> encode(Mnemonic mnemonic,
+                                        std::span<MachineOperand const> operands,
+                                        EvexOptions const& options,
+                                        EncodeLabels const& labels,
+                                        CodeBuffer& buffer)
+{
     auto const& row = encodingRow(mnemonic);
-    auto const assembly = assemble(row, operands, labels);
+    // The prefix is chosen per instance (P5b D24): EVEX for an EVEX row, and for a VEX row with an EVEX form
+    // whose instance needs it; any other row that needs it has no EVEX form.
+    auto const needsEvex = options != EvexOptions {} || namesUpperVector(row, operands);
+    auto const evex = prefixRow(row.prefix).kind == PrefixKind::Evex || (needsEvex && hasEvexForm(row));
+    if (needsEvex && !evex)
+        return std::unexpected { EncodeError::NoEvexForm };
+    auto const displacementScale = evex ? evexDisplacementScale(row, options.broadcast) : uint8_t { 1 };
+    auto const assembly = assemble(row, operands, labels, displacementScale);
     if (!assembly)
         return std::unexpected { assembly.error() };
+    if (evex
+        && !admitsEvexOptions(
+            row, options, assembly->memory.has_value() ? RmOperand::Memory : RmOperand::Register))
+        return std::unexpected { EncodeError::EvexOptionRefused };
 
     auto const& prefix = prefixRow(row.prefix);
-    switch (prefix.kind)
-    {
-        case PrefixKind::None: break;
-        case PrefixKind::Legacy:
-            for (auto const byte: std::span { prefix.legacy }.first(prefix.legacyBytes))
-                buffer.emitLittleEndian(byte, 1);
-            break;
-        case PrefixKind::Vex: emitVex(buffer, prefix, *assembly); break;
-    }
-    if (prefix.kind != PrefixKind::Vex && assembly->rex.needed())
+    if (evex)
+        emitEvex(buffer, prefix, row.evex.w, *assembly, options);
+    else
+        switch (prefix.kind)
+        {
+            case PrefixKind::None: break;
+            case PrefixKind::Legacy:
+                for (auto const byte: std::span { prefix.legacy }.first(prefix.legacyBytes))
+                    buffer.emitLittleEndian(byte, 1);
+                break;
+            case PrefixKind::Vex: emitVex(buffer, prefix, *assembly); break;
+            case PrefixKind::Evex: break; // uncovered(evex-is-chosen-above)
+        }
+    if (prefix.kind != PrefixKind::Vex && !evex && assembly->rex.needed())
         buffer.emitLittleEndian(assembly->rex.byte(), 1);
     auto const opcode = std::span { row.opcode.bytes }.first(row.opcode.count);
     buffer.emit(opcode.first(opcode.size() - 1));

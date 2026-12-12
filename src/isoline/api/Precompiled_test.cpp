@@ -43,6 +43,7 @@
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/RequireGuardPages.hpp>
 #include <isoline/object/Payload.hpp>
@@ -1068,6 +1069,49 @@ TEST_CASE("Precompiled.describeNamesTheMissingAvx512Features")
     auto const text = isoline::api::describe(LoadError {
         PrecompiledRefused { .reason = PrecompiledRefusal::MissingCpuFeatures, .missing = missing } });
     CHECK(text.contains("AVX512F, AVX512BW"));
+}
+
+TEST_CASE("Artifact.avx512CodeRefusedOnAnAvx2Host")
+{
+    // D25: code compiled for the AVX-512 tier, once a selection row reads its features (Task 23b), names them
+    // in its identity; a host whose probe reports the AVX2 tier (a fake one here) refuses it, naming what it
+    // lacks, and a host of the AVX-512 tier runs it.
+    using isoline::compiler::machine::Architecture;
+    using isoline::compiler::machine::OperatingSystemAbi;
+    using isoline::compiler::machine::TargetDescription;
+    auto const tierNamed = [](std::string_view name) {
+        return std::ranges::find(isoline::compiler::x86_64::SimdTierTable,
+                                 name,
+                                 &isoline::compiler::x86_64::SimdTierRow::name)
+            ->features;
+    };
+    auto const avx2 = tierNamed("AVX2");
+    auto const avx512 = tierNamed("AVX-512");
+    auto identity = isoline::api::identityOf(isoline::api::IdentityInputs {
+        .engine = ExecutionEngine::Compiled,
+        .features = isoline::api::compiledFeatures(),
+        .target = TargetDescription { .architecture = Architecture::X64, .abi = OperatingSystemAbi::SystemV },
+        .guardLayout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 32U,
+                                                        .guardBytes = uint64_t { 32 } << 20U },
+    });
+    identity.target.features = avx512;
+    auto const hostOf = [](CpuFeatures probed) {
+        return isoline::api::HostFacts {
+            .host = TargetDescription { .architecture = Architecture::X64,
+                                        .abi = OperatingSystemAbi::SystemV,
+                                        .features = probed },
+            .pageSize = uint64_t { 16 } << 10U,
+            .compiledFeatures = isoline::api::compiledFeatures(),
+        };
+    };
+    auto const refused = isoline::api::checkIdentityRunnableHere(identity, hostOf(avx2));
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error()
+          == PrecompiledRefused { .reason = PrecompiledRefusal::MissingCpuFeatures,
+                                  .missing = avx512.without(avx2) });
+    CHECK(isoline::api::describe(LoadError { refused.error() }).contains("AVX512F, AVX512BW, AVX512VL"));
+    CHECK(isoline::api::describe(LoadError { refused.error() }).contains("AVX512DQ"));
+    CHECK(isoline::api::checkIdentityRunnableHere(identity, hostOf(avx512)).has_value());
 }
 
 TEST_CASE("RunnableHere.rows")

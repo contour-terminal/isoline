@@ -194,7 +194,17 @@ struct MnemonicConstraints
                                                  : machine::AllowsMemory::Yes;
 }
 
-/// The constraints of @p row's machine instruction: each explicit register its role and class, a memory
+/// The registers an explicit register operand of @p kind in @p row may take (P5b D26): an XMM one of a row
+/// without an EVEX form only xmm0 to xmm15, which is all its encoding names; any other, its whole class.
+[[nodiscard]] constexpr machine::RegisterSubset registerSubsetOf(EncodingRow const& row,
+                                                                 OperandKind kind) noexcept
+{
+    return kind == OperandKind::Vector && !hasEvexForm(row) ? machine::RegisterSubset::Low16
+                                                            : machine::RegisterSubset::All;
+}
+
+/// The constraints of @p row's machine instruction: each explicit register its role and class (an XMM one
+/// within the registers its encoding names, registerSubsetOf()), a memory
 /// operand a memory-capable Use (one proven aligned where the slot is M128A), an immediate, condition or
 /// label a row that is not read; then each implicit register but the stack pointer, fixed to it.
 [[nodiscard]] constexpr MnemonicConstraints constraintsOf(EncodingRow const& row) noexcept
@@ -210,8 +220,9 @@ struct MnemonicConstraints
                                                       .registerClass = slot.fixed->registerClass,
                                                       .fixed = slot.fixed->number };
         else if (isRegisterKind(slot.kind))
-            constraint =
-                machine::OperandConstraint { .role = slot.role, .registerClass = registerClassOf(slot.kind) };
+            constraint = machine::OperandConstraint { .role = slot.role,
+                                                      .registerClass = registerClassOf(slot.kind),
+                                                      .subset = registerSubsetOf(row, slot.kind) };
         else if (isMemoryKind(slot.kind))
             constraint = machine::OperandConstraint { .role = machine::OperandRole::Use,
                                                       .registerClass = machine::RegisterClass::General,

@@ -71,10 +71,73 @@ enum class Xmm : uint8_t
     Xmm13,
     Xmm14,
     Xmm15,
+    Xmm16, ///< xmm16 to xmm31: EVEX's alone (AVX-512 VL), encodable but not yet allocatable (P5b D24, D26).
+    Xmm17,
+    Xmm18,
+    Xmm19,
+    Xmm20,
+    Xmm21,
+    Xmm22,
+    Xmm23,
+    Xmm24,
+    Xmm25,
+    Xmm26,
+    Xmm27,
+    Xmm28,
+    Xmm29,
+    Xmm30,
+    Xmm31,
 };
 
 /// How many registers each of x86-64's files has (without APX).
 inline constexpr auto RegistersPerFile = std::size_t { 16 };
+
+/// How many XMM registers EVEX names: xmm0 to xmm31 (P5b D24). VEX and legacy SSE name the first
+/// RegistersPerFile of them.
+inline constexpr auto EvexVectorRegisters = std::size_t { 32 };
+
+/// The names of xmm16 to xmm31, which RegisterTable does not hold: the encoder names them under EVEX, and no
+/// allocation assigns them yet (D26).
+inline constexpr auto UpperVectorRegisterNames = std::to_array<std::string_view>({ "xmm16",
+                                                                                   "xmm17",
+                                                                                   "xmm18",
+                                                                                   "xmm19",
+                                                                                   "xmm20",
+                                                                                   "xmm21",
+                                                                                   "xmm22",
+                                                                                   "xmm23",
+                                                                                   "xmm24",
+                                                                                   "xmm25",
+                                                                                   "xmm26",
+                                                                                   "xmm27",
+                                                                                   "xmm28",
+                                                                                   "xmm29",
+                                                                                   "xmm30",
+                                                                                   "xmm31" });
+
+/// An AVX-512 opmask register, by its hardware number. None is allocatable (D26): a row that needs one names
+/// it, and an operand of one is an Immediate holding its number, as a condition code's is. As an
+/// instruction's write mask, k0 means none (D24).
+enum class Opmask : uint8_t
+{
+    K0,
+    K1,
+    K2,
+    K3,
+    K4,
+    K5,
+    K6,
+    K7,
+};
+
+/// How many opmask registers there are.
+inline constexpr auto OpmaskCount = std::size_t { 8 };
+
+/// The opmask registers' names, by number.
+inline constexpr auto OpmaskNames =
+    std::to_array<std::string_view>({ "k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7" });
+static_assert(OpmaskNames.size() == OpmaskCount
+              && UpperVectorRegisterNames.size() == EvexVectorRegisters - RegistersPerFile);
 
 /// @p reg as the machine layer's register: General, its hardware number.
 [[nodiscard]] constexpr machine::PhysicalRegister physical(Gpr reg) noexcept

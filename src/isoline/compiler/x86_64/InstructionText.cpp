@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 
 #include <isoline/compiler/x86_64/Registers.hpp>
@@ -97,8 +98,24 @@ namespace
             case OperandKind::General8: return General8Names[number];
             case OperandKind::General16: return General16Names[number];
             case OperandKind::General32: return General32Names[number];
+            case OperandKind::Vector:
+                if (name.number >= RegistersPerFile)
+                    return UpperVectorRegisterNames[name.number - RegistersPerFile];
+                return registerRow(name.physicalRegister()).name;
             default: return registerRow(name.physicalRegister()).name;
         }
+    }
+
+    /// The size keyword llvm-mc spells an element broadcast of @p element with, and its bytes.
+    std::pair<std::string_view, uint8_t> broadcastElementOf(EvexBroadcast element)
+    {
+        switch (element)
+        {
+            case EvexBroadcast::Bits32: return { "dword ptr ", 4 };
+            case EvexBroadcast::Bits64: return { "qword ptr ", 8 };
+            case EvexBroadcast::None: break;
+        }
+        return { "", 1 }; // uncovered(no-broadcast-is-never-spelled)
     }
 
     std::string_view sizePrefixOf(OperandKind kind)
@@ -153,11 +170,22 @@ namespace
         return text + "]";
     }
 
-    /// The text of one explicit operand of @p kind.
-    std::string operandText(OperandKind kind, MachineOperand const& operand, int64_t relative)
+    /// The text of one explicit operand of @p kind; a memory one broadcasting @p broadcast's element where it
+    /// is not None.
+    std::string operandText(OperandKind kind,
+                            MachineOperand const& operand,
+                            int64_t relative,
+                            EvexBroadcast broadcast)
     {
         if (isRegisterKind(kind))
             return std::string { registerNameOf(kind, std::get<RegisterOperand>(operand).name) };
+        if (isMemoryKind(kind) && broadcast != EvexBroadcast::None)
+        {
+            // The element, then the lanes it fills of the operand it stands for: {1to4}, {1to2}.
+            auto const [size, bytes] = broadcastElementOf(broadcast);
+            return std::format(
+                "{}{}{{1to{}}}", size, addressText(operand, relative), memoryBytesOf(kind) / bytes);
+        }
         if (isMemoryKind(kind))
             return std::string { sizePrefixOf(kind) } + addressText(operand, relative);
         if (kind == OperandKind::Label)
@@ -165,6 +193,7 @@ namespace
         auto const value = std::get<machine::Immediate>(operand).value;
         switch (kind)
         {
+            case OperandKind::Opmask: return std::string { OpmaskNames[static_cast<std::size_t>(value)] };
             case OperandKind::Condition:
                 return std::string { ConditionSuffixes[static_cast<std::size_t>(value)] };
             case OperandKind::Predicate:
@@ -182,7 +211,17 @@ namespace
 
 std::string instructionText(Mnemonic mnemonic, std::span<MachineOperand const> operands, int64_t relative)
 {
+    return instructionText(mnemonic, operands, relative, EvexOptions {});
+}
+
+std::string instructionText(Mnemonic mnemonic,
+                            std::span<MachineOperand const> operands,
+                            int64_t relative,
+                            EvexOptions const& options)
+{
     auto const& row = encodingRow(mnemonic);
+    auto const broadcast =
+        options.broadcast == EmbeddedBroadcast::Element ? row.evex.broadcast : EvexBroadcast::None;
     auto const slots = explicitSlots(row);
     Require(operands.size() == slots.size());
     auto const& text = row.intelTemplate;
@@ -193,7 +232,12 @@ std::string instructionText(Mnemonic mnemonic, std::span<MachineOperand const> o
         if (text[position] == '{')
         {
             auto const operand = static_cast<std::size_t>(text[position + 1] - '0');
-            rendered += operandText(slots[operand].kind, operands[operand], relative);
+            rendered += operandText(slots[operand].kind, operands[operand], relative, broadcast);
+            // The write mask and {z} follow the destination, as llvm-mc prints them (D24).
+            if (operand == 0 && options.mask != Opmask::K0)
+                rendered += std::format(" {{{}}}", OpmaskNames[static_cast<std::size_t>(options.mask)]);
+            if (operand == 0 && options.zeroing == Zeroing::Zero)
+                rendered += " {z}";
             position += 3;
             continue;
         }
