@@ -502,7 +502,7 @@ TEST_CASE("Arm64Target.compilesEveryGuestUnderEveryAbiAndMode")
                 ++compiled;
                 if (!code)
                 {
-                    INFO(std::format("refused {}", std::to_underlying(code.error().code)));
+                    INFO(describe(code.error()));
                     CHECK(code.error().code == CompileErrorCode::UnsupportedFeature);
                 }
             }

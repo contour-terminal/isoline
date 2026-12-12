@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -26,9 +27,11 @@
 #include <isoline/compiler/machine/HostBoundary.hpp>
 #include <isoline/compiler/translation/Atomics.hpp>
 #include <isoline/compiler/translation/MemoryTranslation.hpp>
+#include <isoline/execution/CompiledCodeIndex.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/SyntheticFrames.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -404,6 +407,124 @@ TEST_CASE("RuntimeStubs.throwStubsLeaveTheExceptionPending")
         CHECK(call(RuntimeStub::ThrowReference, null, nothing).status == Pending);
         CHECK(pendingTrapOf(*instance) == TrapCode::NullExceptionReference);
         CHECK(store.liveExceptions() == 1);
+    }
+}
+
+TEST_CASE("RuntimeStubs.resumeDeliversTheCaughtValues")
+{
+    // Throw, ThrowReference and a CallHost whose host threw each unwind from the exit frame generated code
+    // recorded (P5b D15): a frame that catches with a catch_ref resumes there (Resume), and before it does
+    // the scratch holds what its landing pad reads, the payload one value per cell, then the exnref. One
+    // synthetic frame, stopped at its site inside a try_table of that clause, the code indexed in place of
+    // the executor's own for the stub's call.
+    using isoline::binary::CatchKind;
+    using isoline::compiler::SiteKind;
+    using isoline::execution::testing::FrameChain;
+    using isoline::execution::testing::SyntheticClause;
+    using isoline::execution::testing::SyntheticFrame;
+    using isoline::execution::testing::syntheticPadOffset;
+    using isoline::execution::testing::syntheticSiteOffset;
+    using isoline::runtime::Ref;
+    using isoline::runtime::RefKind;
+    constexpr auto Base = std::uintptr_t { 0x1000'0000 };
+    auto const payload =
+        std::vector<Value> { isoline::runtime::I32 { .bits = 7 }, isoline::runtime::I64 { .bits = 9 } };
+    auto tags = std::array<isoline::runtime::TagAddr, 1> {};
+    auto hostThrows = std::optional<isoline::runtime::ExnAddr> {};
+    auto options = InstanceOptions {};
+    options.imports = [&](isoline::runtime::Store& store) {
+        tags[0] = store
+                      .addTag(store.internType(isoline::binary::FuncType {
+                          .params = { isoline::binary::I32, isoline::binary::I64 }, .results = {} }))
+                      .value();
+        auto const address = store.addHostFunction(
+            isoline::binary::FuncType {},
+            isoline::runtime::makeHostFunction([&](isoline::runtime::HostContext& /*context*/,
+                                                   std::span<Value const> /*arguments*/,
+                                                   std::span<Value> /*results*/) noexcept
+                                                   -> std::expected<void, Abrupt> {
+                return std::unexpected { Abrupt { isoline::runtime::Thrown { .exception = *hostThrows } } };
+            }));
+        REQUIRE(address.has_value());
+        return std::vector { isoline::runtime::ExternValue { .kind = isoline::binary::ExternKind::Func,
+                                                             .address = *address } };
+    };
+    auto instance = instanceOf(R"((module (import "host" "throws" (func))))", std::move(options));
+    auto& store = instance->store();
+    auto const host = store.moduleInstance(instance->context().moduleInstance).functions[0];
+    // The tag of index 0 is tags[0], as the instance's tag index space would hold it.
+    auto const frameContext = InstanceContext { .tags = tags.data() };
+    auto const frames = std::vector<SyntheticFrame> {
+        { .kind = SiteKind::Throw,
+          .labelDepth = 1,
+          .tries = { { .labelDepth = 1,
+                       .clauses = { SyntheticClause { .kind = CatchKind::CatchRef, .tag = 0 } } } } },
+    };
+    auto const code =
+        isoline::execution::testing::syntheticCode(isoline::compiler::machine::Architecture::X64, frames);
+    auto chain = FrameChain { isoline::compiler::machine::Architecture::X64, 1 };
+    chain.link(0, 0x10, Base + isoline::execution::testing::syntheticAdapterReturnOffset(code));
+    chain.setContext(0, &frameContext);
+    auto index = isoline::execution::CompiledCodeIndex {};
+    index.add(code, Base);
+    // Runs @p stub with @p word from the synthetic frame, @p prepare having written the scratch.
+    auto const resumed = [&](RuntimeStub stub, uint64_t word, auto const& prepare) {
+        REQUIRE(instance->state().hostScratchCapacity >= payload.size() + 1);
+        auto result = isoline::compiler::StubResult {};
+        auto* const executorIndex = instance->record().codeIndex;
+        instance->record().codeIndex = &index;
+        instance->lent([&](ExecutionState& state, InstanceContext const& context) {
+            auto withTags = context;
+            withTags.tags = tags.data();
+            for (auto& cell: std::span { state.hostScratch, state.hostScratchCapacity })
+                cell = isoline::runtime::RawValue {};
+            prepare(state);
+            state.exitFramePointer = chain.framePointer(0);
+            state.exitReturnAddress = Base + syntheticSiteOffset(0);
+            result = callStub(rowOf(stub).entry, state, withTags, std::array { word });
+            state.exitFramePointer = 0;
+            state.exitReturnAddress = 0;
+        });
+        instance->record().codeIndex = executorIndex;
+        CHECK(result.status == std::to_underlying(StubStatus::Resume));
+        CHECK(instance->state().resume.landingPad == Base + syntheticPadOffset(0, 0));
+        CHECK(instance->state().resume.framePointer == chain.framePointer(0));
+        // The landing pad's caught values: the payload's cells, then the exnref's.
+        auto const scratch = std::span { instance->state().hostScratch, payload.size() + 1 };
+        auto caught = std::vector<Value> {};
+        caught.push_back(isoline::runtime::decodeValue(scratch[0], isoline::binary::I32));
+        caught.push_back(isoline::runtime::decodeValue(scratch[1], isoline::binary::I64));
+        CHECK(caught == payload);
+        auto const exnref = isoline::runtime::decodeValue(scratch[2], isoline::binary::ExnRef);
+        REQUIRE(std::holds_alternative<Ref>(exnref));
+        auto const reference = std::get<Ref>(exnref);
+        CHECK(reference.kind == RefKind::Exn);
+        CHECK(store.exception(reference.address).tag == tags[0]);
+        CHECK(store.exception(reference.address).payload == payload);
+        return reference.address;
+    };
+    auto const nothing = [](ExecutionState& /*state*/) {
+    };
+    SECTION("Throw: its own payload back, and the exnref of the exception it made")
+    {
+        std::ignore = resumed(RuntimeStub::Throw, 0, [&](ExecutionState& state) {
+            state.hostScratch[0] = isoline::runtime::encodeValue(payload[0]);
+            state.hostScratch[1] = isoline::runtime::encodeValue(payload[1]);
+        });
+    }
+    SECTION("ThrowReference: the payload and the exnref of the exception it names")
+    {
+        auto const exception = store.addException(tags[0], payload).value();
+        auto const word = isoline::execution::encodeReferenceWord(
+            Ref { .kind = RefKind::Exn,
+                  .heap = { .kind = isoline::binary::AbstractHeapType::Exn },
+                  .address = exception });
+        CHECK(resumed(RuntimeStub::ThrowReference, word, nothing) == exception);
+    }
+    SECTION("CallHost: the payload and the exnref of the exception the host threw")
+    {
+        hostThrows = store.addException(tags[0], payload).value();
+        CHECK(resumed(RuntimeStub::CallHost, host, nothing) == *hostThrows);
     }
 }
 

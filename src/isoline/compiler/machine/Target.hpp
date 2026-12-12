@@ -63,6 +63,9 @@ struct SelectionContext
     /// call (translation::contextReloadOf(), computed once per module; P5b Decision D7): the machine function
     /// is made with it, so that its frame has the slot. None, P5's frame, where the caller does not say.
     ContextReload contextReload = ContextReload::None;
+    /// Whether the module's code records an exception site at every call (computed once per module, as the
+    /// translation decides it): where it does, a host tail call's out-of-line call is a Discarded site.
+    SiteTables siteTables = SiteTables::None;
 };
 
 /// What a function's code reaches beyond itself in the module's code buffer: every function of the module,

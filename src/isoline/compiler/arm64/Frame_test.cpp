@@ -749,9 +749,14 @@ namespace
     return int64_t { -preIndex } * 8;
 }
 
-/// The largest save area: the frame record and every callee-saved register the allocator may use, x19–x26
-/// and d8–d15, one word each.
-constexpr auto MaximalSaveArea = int64_t { 16 + (16 * 8) };
+/// The largest save area of a function without a context slot: the frame record and every callee-saved
+/// register the allocator may use, x19–x26 and d8–d15, one word each.
+constexpr auto MaximalSlotlessSaveArea = int64_t { 16 + (16 * 8) };
+
+/// The largest save area: MaximalSlotlessSaveArea and the context slot (P5b Decision D7), the area rounded to
+/// 16 as a whole; what a function with a call with exception edges (which saves every callee-saved register)
+/// in a module with a try_table (which keeps the slot) reaches.
+constexpr auto MaximalSaveArea = int64_t { 16 + (((16 * 8) + 8 + 15) / 16 * 16) };
 
 } // namespace
 
@@ -759,7 +764,8 @@ TEST_CASE("Arm64Frame.overheadWithinTheRule")
 {
     // The frame rule's overhead holds the largest real prologue: the frame record, every callee-saved
     // register the allocator may use (x19–x26, d8–d15), the alignment; sp stays 16-aligned (frameShapeOf()
-    // Requires both). The pressure function reaches the maximal 144 bytes; every function of the committed
+    // Requires both). The pressure function reaches the maximal 144 bytes without a context slot, 160 with
+    // one (a function of exception handling's spec binaries); every function of the committed
     // spec binaries that compiles for arm64 stays within it. And the entry's path before its frame fits the
     // stub reserve beside a stub's budget.
     static_assert(MaximalSaveArea
@@ -791,7 +797,7 @@ TEST_CASE("Arm64Frame.overheadWithinTheRule")
 )" };
         auto const function = functionOf(compiled(Pressure), 1);
         INFO(function.text());
-        CHECK(saveAreaOf(function) == MaximalSaveArea);
+        CHECK(saveAreaOf(function) == MaximalSlotlessSaveArea);
         // Every save is a pair between the push and the body's allocation: eight of them.
         CHECK(function.positionsOf(Mnemonic::StpX).size() + function.positionsOf(Mnemonic::StpD).size() >= 8);
     }

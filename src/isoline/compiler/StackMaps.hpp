@@ -84,6 +84,9 @@ struct ExceptionSite
     /// The landing pad of the first clause the site tries, as an index into CompiledCode::landingPads: the
     /// clauses of its try_tables, the innermost's first, each try_table's in order, take consecutive pads.
     uint32_t firstLandingPad = 0;
+    /// How many landing pads the site has from firstLandingPad on: one per clause of every try_table on its
+    /// handler chain (innermostHandler, then each parent); 0 for a site without handlers, a Discarded one's.
+    uint32_t landingPadCount = 0;
     uint32_t stackMap = 0;          ///< Its exception roots, as an index into CompiledCode::stackMaps.
     SiteKind kind = SiteKind::Call; ///< What its frame is to the unwinder.
 

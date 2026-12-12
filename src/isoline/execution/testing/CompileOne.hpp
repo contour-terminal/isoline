@@ -221,6 +221,20 @@ class CompiledInstance
         std::shared_ptr<validate::ValidatedModule const> const& module,
         std::vector<runtime::ExternValue> imports);
 
+    /// instantiateBeside() of @p module compiled with @p config instead of this instance's: a module of other
+    /// features (one compiled without exception handling, whose calls are no sites) in the same store.
+    /// @return The new instance's functions' addresses, its imports' first; or the compile error.
+    [[nodiscard]] std::expected<std::vector<runtime::FuncAddr>, compiler::CompileError> instantiateBeside(
+        std::shared_ptr<validate::ValidatedModule const> const& module,
+        compiler::CompileConfig const& config,
+        std::vector<runtime::ExternValue> imports);
+
+    /// The code of every instance instantiateBeside() added, in the order it added them.
+    [[nodiscard]] std::span<std::shared_ptr<CompiledModuleCode const> const> besideCode() const noexcept
+    {
+        return _besideCode;
+    }
+
   private:
     CompiledInstance(std::shared_ptr<validate::ValidatedModule const> module,
                      std::shared_ptr<CompiledModuleCode const> code,

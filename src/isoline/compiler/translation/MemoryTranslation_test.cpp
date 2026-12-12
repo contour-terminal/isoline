@@ -466,8 +466,9 @@ TEST_CASE("MemoryTranslation.everyCompiledOpcodeTranslates")
     }
     // Every row of a compiled feature: 172 of the MVP, 5 + 8 + 9 + 7 of four proposals, 4 of wide arithmetic
     // and the 67 of threads (63 atomic accesses, notify, two waits and the fence); 4 of a staged one, typed
-    // function references, and the 3 tail calls, staged on arm64 (P5b Task 7).
-    CHECK(translatedCount == 279);
+    // function references, the 3 tail calls, staged on arm64 (P5b Task 7), and exception handling's throw,
+    // throw_ref and try_table, staged on arm64 (P5b Task 15).
+    CHECK(translatedCount == 282);
 }
 
 TEST_CASE("MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap", "[.hostile]")
@@ -567,8 +568,9 @@ TEST_CASE("MemoryTranslation.tablesOfExceptionReferencesTranslate")
 {
     // A table of exception references, met by each instruction that names one, in either of its table
     // positions: translated, as exception handling is (P5b Task 11), while checkModule() refuses the module
-    // until a target lowers it. (A table of typed function references is staged now, P5b Decision D2, and
-    // translated; call_indirect cannot name a table of exnref.)
+    // on x86-64 until its lowering (Task 14) and admits it on arm64, which stages it (Task 15). (A table of
+    // typed function references is staged now, P5b Decision D2, and translated; call_indirect cannot name a
+    // table of exnref.)
     auto const exceptionReference = isoline::binary::ExnRef;
     auto const bodies = std::to_array<Bytes>({
         code({ i32Const(0), withIndices(Opcode::TableGet, { 1 }), drop() }),
@@ -587,14 +589,14 @@ TEST_CASE("MemoryTranslation.tablesOfExceptionReferencesTranslate")
         builder.element({ 0x05, 0x69, 0x00 }); // passive, of exnref, empty
         auto const translated = translateOf(builder);
         CHECK(translated->function.has_value());
-        for (auto const target: { isoline::compiler::machine::Architecture::X64,
-                                  isoline::compiler::machine::Architecture::Arm64 })
-        {
-            auto const checked = isoline::compiler::checkModule(*translated->module, target);
-            REQUIRE_FALSE(checked.has_value());
-            CHECK(checked.error().code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
-            CHECK(checked.error().feature == isoline::Feature::ExceptionHandling);
-        }
+        auto const checked = isoline::compiler::checkModule(*translated->module,
+                                                            isoline::compiler::machine::Architecture::X64);
+        REQUIRE_FALSE(checked.has_value());
+        CHECK(checked.error().code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
+        CHECK(checked.error().feature == isoline::Feature::ExceptionHandling);
+        CHECK(isoline::compiler::checkModule(*translated->module,
+                                             isoline::compiler::machine::Architecture::Arm64)
+                  .has_value());
     }
 }
 

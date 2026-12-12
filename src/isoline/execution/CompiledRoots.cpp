@@ -21,14 +21,18 @@ CompiledRoots::CompiledRoots(CompiledCodeIndex const& index,
 
 namespace
 {
-    /// The stack map of @p frame's site.
-    [[nodiscard]] compiler::StackMapEntry const& stackMapOf(WalkedFrame const& frame) noexcept
+    /// The stack map of @p frame's site; an empty one where its code has no site table (exceptionSiteOf()):
+    /// code compiled without exception handling holds no exnref, which validation refuses without the
+    /// feature, so it has no root and no opaque item (P5b D15, D16).
+    [[nodiscard]] compiler::StackMapEntry stackMapOf(WalkedFrame const& frame) noexcept
     {
         auto const& code = *frame.code.code;
-        auto const& site = exceptionSiteAt(code, frame.code.offsetOf(frame.returnAddress));
-        ISOLINE_INVARIANT(site.stackMap < code.stackMaps.size());
-        auto const& map = code.stackMaps[site.stackMap];
-        ISOLINE_INVARIANT(map.codeOffset == site.returnOffset);
+        auto const* site = exceptionSiteOf(frame);
+        if (site == nullptr)
+            return compiler::StackMapEntry {};
+        ISOLINE_INVARIANT(site->stackMap < code.stackMaps.size());
+        auto const& map = code.stackMaps[site->stackMap];
+        ISOLINE_INVARIANT(map.codeOffset == site->returnOffset);
         return map;
     }
 } // namespace
@@ -52,7 +56,7 @@ void CompiledRoots::appendExceptionRoots(runtime::ExceptionRoots& roots) const
     while (auto const frame = walker.next())
     {
         auto const& code = *frame->code.code;
-        auto const& map = stackMapOf(*frame);
+        auto const map = stackMapOf(*frame);
         // Each cell a one-word RefWord at its frame-pointer-relative spill slot, decoded afresh.
         for (auto const slot: std::span { code.stackMapSlots }.subspan(map.firstSlot, map.slotCount))
         {

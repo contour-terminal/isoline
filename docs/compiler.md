@@ -421,9 +421,8 @@ the first stages its row for its own target, with `tests/spec/compiled-skips.txt
 for the spec commands still skipped there, and the second completes the column.
 
 Tail calls are `Staged` on both targets (P5b Tasks 5, 6 and 7): their modules compile for x86-64 and arm64, and
-`compiledFeatures()` leaves them out until the gate task, Task 9, flips the row. Exception handling is
-`Intermediate` (P5b Task 11), its `lowered` column empty: its modules translate on every target and `checkModule()`
-refuses them on each until Tasks 14 and 15 lower it, when its row turns `Staged` for the target that lowered it.
+`compiledFeatures()` leaves them out until the gate task, Task 9, flips the row. Exception handling is `Staged` on
+arm64 alone (P5b Task 15) until x86-64 lowers it (Task 14).
 Every call instruction is a row of `translation::CallFormTable`: a tail call makes its call's checks, then
 `leave_frame` and its terminator, `return_call`, `return_call_indirect` or `return_call_reference` (Decision D7),
 and the verifier refuses a tail call that does not come right after `leave_frame`.
@@ -447,8 +446,9 @@ reserves compile memory as its call does (`CompileWeightOpcodes`: `return_call` 
 `return_call_ref` a `call_indirect`); no weight probe of its own measures it yet (`Hostile_test.cpp`'s
 `weightProbes()`).
 
-A module with a cross-instance tail call (`return_call_indirect`, `return_call_ref`, a `return_call` of an import) is
-`ContextReload::AfterEveryCall` (`CompiledCode::contextReload`, an object section of its own): each of its functions
+A module with a cross-instance tail call (`return_call_indirect`, `return_call_ref`, a `return_call` of an import),
+or with a `try_table`, whose frames the unwinder reads the instance of from their context slot
+(`translation::ContextSlotReaders`, P5b D6), is `ContextReload::AfterEveryCall` (`CompiledCode::contextReload`, an object section of its own): each of its functions
 pushes `r14` into its frame's context slot (`contextSlot()`: x86-64 `[rbp − 8]`, the first push below the saved
 `rbp`, which the epilogue pops; arm64 `[x29 + 16]`), reloads it from there after every call, and calls and saves
 under the context-reload `WasmInternal` row (`ITarget::internalConventionRow()`), which does not preserve

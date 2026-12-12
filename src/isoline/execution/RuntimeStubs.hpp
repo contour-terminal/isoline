@@ -48,13 +48,15 @@ enum class StubStatus : uint8_t
     Pending,  ///< ExecutionState::pending holds PendingKind::StubAbrupt; the Abrupt is in the ExecutorRecord.
     /// A compiled frame catches the stub's exception: generated code is to go on where
     /// ExecutionState::resume says (compiler::ResumeTarget), never past the stub's call. Returned only by the
-    /// stubs that unwind, where a frame's try_table catches: no lowering tests for it yet (P5b Tasks 14 and
-    /// 15), and none needs to, as no compiled code has a try_table before ExceptionHandling compiles.
+    /// stubs that unwind, where a frame's try_table catches: arm64's lowering takes it (P5b Task 15), and
+    /// x86-64 compiles no try_table until its own (Task 14).
     Resume,
 };
 
 static_assert(std::to_underlying(StubStatus::Continue) == compiler::StubSucceeded,
               "generated code takes StubSucceeded for a stub that did its work");
+static_assert(std::to_underlying(StubStatus::Resume) == compiler::StubResumed,
+              "generated code takes StubResumed for a stub whose exception a compiled frame catches");
 
 /// The Ref a word of generated code holds: kind | heap.kind << 8 | address << 32 (P5 Decision "Types"), as a
 /// table element, a stub's operand or a root cell (CompiledRoots) holds it.
@@ -108,8 +110,8 @@ struct ExecutorRecord
     runtime::Lease lent {};                   ///< The lease outstanding: what the gate last lent.
     std::optional<runtime::Abrupt> abrupt {}; ///< The Abrupt of the stub that returned Pending last.
     /// What ExecutionState::hostScratch points at: max(params, results) cells of the widest host function of
-    /// the store seen so far, and the params of its widest tag, which a throw's payload crosses in
-    /// (coverHostScratch()).
+    /// the store seen so far, and the params of its widest tag plus one, which a throw's payload crosses in
+    /// and a landing pad's payload and exnref (coverHostScratch(), compiler::caughtScratchCellsOf()).
     std::vector<runtime::RawValue> hostScratch {};
     /// How many of the store's functions coverHostScratch() has looked at: the store only adds functions,
     /// so each is looked at once.

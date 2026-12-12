@@ -86,7 +86,7 @@ static_assert(
 enum class HardeningSite : uint8_t
 {
     CallTarget,   ///< The first instruction of every function, entry adapter and the trampoline.
-    JumpTarget,   ///< The first instruction of every br_table target block.
+    JumpTarget,   ///< The first instruction of every br_table target block and every exception landing pad.
     BeforeReturn, ///< Immediately before every ret.
 };
 
@@ -162,6 +162,7 @@ enum class IndirectTarget : uint8_t
     EntryAdapter,    ///< An entry adapter: the trampoline's blr.
     Trampoline,      ///< The trampoline: the host's call through a function pointer.
     JumpTableTarget, ///< A br_table target: br x17 (BTYPE 01).
+    LandingPad, ///< An exception's landing pad (P5b Decision D15): the resume sequence's br x17 (BTYPE 01).
 };
 
 /// Why code fails the hardening check.

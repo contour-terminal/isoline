@@ -169,6 +169,7 @@ namespace detail
             hashWord(metadataHasher, site.labelDepth);
             hashWord(metadataHasher, site.innermostHandler);
             hashWord(metadataHasher, site.firstLandingPad);
+            hashWord(metadataHasher, site.landingPadCount);
             hashWord(metadataHasher, site.stackMap);
             hashWord(metadataHasher, std::to_underlying(site.kind));
         }

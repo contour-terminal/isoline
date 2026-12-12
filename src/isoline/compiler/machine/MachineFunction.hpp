@@ -237,11 +237,24 @@ struct MachineInstruction
     PoolRange operands {}; ///< Its operands, in the operand pool.
 };
 
+/// How control takes an edge (P5b Decision D15).
+enum class EdgeKind : uint8_t
+{
+    /// Through its block's terminator: the edge's moves run at the block's end or the target's entry.
+    Normal,
+    /// An exception edge: from the call or throw right before its block's terminator, whose ClobberScope is
+    /// Everything, to a landing pad, the edge's only predecessor, which the unwinder resumes at once the call
+    /// returned elsewhere. Its moves read each value where it was when that call was made, never where the
+    /// moves between the call and the terminator left it, and run at the pad's entry.
+    Exceptional,
+};
+
 /// An edge out of a block: its target, and the arguments it passes to the target's parameters.
 struct MachineEdge
 {
     BlockId target {};      ///< The block it enters.
     PoolRange arguments {}; ///< Its arguments, in the register pool; one per parameter of the target.
+    EdgeKind kind = EdgeKind::Normal; ///< How control takes it.
 };
 
 /// What MachineFunction::setEdges() takes for an edge: the target and the values it passes.
@@ -249,6 +262,7 @@ struct EdgeTo
 {
     BlockId target {};                             ///< The block it enters.
     std::span<VirtualRegister const> arguments {}; ///< Its arguments.
+    EdgeKind kind = EdgeKind::Normal;              ///< How control takes it.
 };
 
 /// One block: its parameters, its instructions in order (the last its terminator), and its edges out.
@@ -341,6 +355,15 @@ struct CallSite
 
     /// Whether both are the same call site.
     [[nodiscard]] constexpr bool operator==(CallSite const&) const noexcept = default;
+};
+
+/// Whether a module's code records an exception site at every call (P5b Decision D16): its translation's
+/// decision (translation::ExceptionSites), which its targets lower by (exit frames, unwinding stub calls,
+/// host tail calls' Discarded sites).
+enum class SiteTables : uint8_t
+{
+    None,    ///< None: P5's code.
+    Present, ///< Every call and throw is a site.
 };
 
 /// One safepoint of a machine function (P5b Decision D16): a call or a throw whose return address the stack
@@ -589,6 +612,13 @@ class MachineFunction
 /// The control-flow graph of @p function: each block's successors are its edges' targets, in order.
 /// @param function The function.
 /// @param memory What the graph allocates from.
+/// Where @p block's exception edges leave from (EdgeKind::Exceptional, P5b Decision D15): the position among
+/// its instructions of its call or throw's stub call, the one whose ClobberScope is Everything; none for a
+/// block without one.
+/// @param function The function.
+/// @param block One of its blocks.
+[[nodiscard]] std::optional<std::size_t> exceptionSourceOf(MachineFunction const& function, BlockId block);
+
 [[nodiscard]] intermediate::ControlFlowGraph controlFlowGraphOf(MachineFunction const& function,
                                                                 std::pmr::memory_resource& memory);
 

@@ -1922,6 +1922,14 @@ namespace
         /// where it was defined, in the split, before any other value takes that place.
         [[nodiscard]] std::expected<void, CompileError> rootStores()
         {
+            // Each block parameter's block: where a parameter is defined, which need not be its first live
+            // range in the layout (a cold landing pad's parameter lives on in the label block laid out before
+            // it, P5b Decision D15).
+            auto parameterBlocks =
+                std::pmr::vector<uint32_t>(_function.virtualRegisterCount(), None, &_memory);
+            for (auto const block: std::views::iota(uint32_t { 0 }, _function.blockCount()))
+                for (auto const parameter: _function.parameters(BlockId { block }))
+                    parameterBlocks[std::to_underlying(parameter)] = block;
             for (auto const reg: std::views::iota(uint32_t { 0 }, _function.virtualRegisterCount()))
             {
                 auto const cell = _placements.cellOf(reg);
@@ -1929,13 +1937,26 @@ namespace
                     continue;
                 if (auto polled = _poll.step(1); !polled)
                     return polled;
-                auto const ranges = _facts.ranges.of(reg);
-                if (ranges.empty())
+                if (_facts.ranges.of(reg).empty())
                     return refused();
-                // A definition at an instruction p starts at p, an early one at the gap before it; a block's
-                // parameter at the block's entry. Either way the store runs in the gap after.
-                auto const start = ranges.front().start;
-                auto const gap = start + ((start % 2 == 0) ? 1U : 2U);
+                // A definition at an instruction p (its one write; an early one's range starts at the gap
+                // before it), or a block's parameter at the block's entry: the store runs in the gap after.
+                // Found by the definition itself, never by the first live range, which the layout may put
+                // before it.
+                auto const uses = _facts.uses.of(reg);
+                auto const write =
+                    std::ranges::find(uses, UseKind::Write, [](UseSite const& use) { return use.kind; });
+                auto const fixedOut = std::ranges::equal_range(_facts.copiesOut, reg, {}, &FixedCopy::reg);
+                auto start = uint32_t { 0 };
+                if (write != uses.end())
+                    start = write->position;
+                else if (!fixedOut.empty())
+                    start = fixedOut.front().gap - 1; // a definition fixed to a register, copied out after
+                else if (auto const block = parameterBlocks[reg]; block != None)
+                    start = _layout.start(*_order.position(BlockId { block }));
+                else
+                    return refused(); // uncovered(allocator-invariant)
+                auto const gap = start + 1U;
                 if (!_layout.isGap(gap))
                     return refused();
                 auto const to = Location::slot(_facts.classes[reg], *cell);
@@ -2073,6 +2094,15 @@ namespace
         {
             auto const block = _layout.block(slot);
             auto const instructions = _function.instructions(block);
+            // An exception edge's moves run where the unwinder resumes: its landing pad's entry, the pad's
+            // only way in (P5b Decision D15).
+            if (edge.kind == machine::EdgeKind::Exceptional)
+            {
+                if (predecessors[std::to_underlying(edge.target)] != 1
+                    || !machine::exceptionSourceOf(_function, block))
+                    return std::nullopt; // uncovered(allocator-invariant)
+                return std::pair { _layout.start(*_order.position(edge.target)) + 1, Phase::EdgeIn };
+            }
             if (_function.edges(block).size() == 1 && !instructions.empty()
                 && !namesARegister(_function, instructions.back()))
                 return std::pair { _layout.terminator(slot) - 1, Phase::EdgeOut };
@@ -2111,14 +2141,28 @@ namespace
                                      Runs<uint32_t> const& live,
                                      std::pair<uint32_t, Phase> gap)
         {
-            auto const end = _layout.terminator(slot);
+            // An exception edge leaves from its block's call or throw (machine::exceptionSourceOf()): what
+            // each value held where that instruction was made, which its every-register clobber left in a
+            // slot (P5b Decision D15); the instructions and moves between it and the terminator never ran on
+            // the way to the pad. An instruction's position is its block's start, then two per instruction
+            // before it.
+            auto const source = edge.kind == machine::EdgeKind::Exceptional
+                                    ? machine::exceptionSourceOf(_function, _layout.block(slot))
+                                    : std::nullopt;
+            auto const end = source ? _layout.start(slot) + (2 * (static_cast<uint32_t>(*source) + 1))
+                                    : _layout.terminator(slot);
             auto const target = *_order.position(edge.target);
             auto const entry = _layout.start(target);
+            // No register survives the clobber of an exception edge's call: a value it reads from one is
+            // lost.
+            auto const lost = [&](Location const& from) {
+                return edge.kind == machine::EdgeKind::Exceptional && from.kind == LocationKind::Register;
+            };
             for (auto const reg: live.of(target))
             {
                 auto const from = _placements.at(reg, end);
                 auto const to = _placements.at(reg, entry);
-                if (from.kind == LocationKind::None || to.kind == LocationKind::None)
+                if (from.kind == LocationKind::None || to.kind == LocationKind::None || lost(from))
                     return false; // uncovered(allocator-invariant)
                 add(gap.first, gap.second, from, to);
             }
@@ -2128,7 +2172,7 @@ namespace
             {
                 auto const to = _placements.at(std::to_underlying(parameters[index]), entry);
                 auto const from = _placements.at(std::to_underlying(arguments[index]), end);
-                if (from.kind == LocationKind::None || to.kind == LocationKind::None)
+                if (from.kind == LocationKind::None || to.kind == LocationKind::None || lost(from))
                     return false; // uncovered(allocator-invariant)
                 add(gap.first, gap.second, from, to);
             }
@@ -2273,6 +2317,7 @@ namespace
                     saved = saved.with(reg);
         // The frame pointer's save counts before the frame is aligned: a prologue's push of it keeps every
         // call aligned.
+        // The context slot rounds with the saves, as one area: arm64's prologue lays it out first among them.
         auto const above =
             stack.saveAreaBytes(saved, contextSlotBytes) + stack.framePointerBytes + stack.returnAddressBytes;
         auto const alignment = std::max<uint64_t>({ stack.alignment, host.stackAlignment, 1 });

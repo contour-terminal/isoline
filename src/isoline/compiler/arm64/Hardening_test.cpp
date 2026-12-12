@@ -954,3 +954,44 @@ TEST_CASE("Arm64TailCall.authenticatesBeforeBranching")
               == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { 40 + 7 + 8 } } });
     }
 }
+
+TEST_CASE("Arm64Exceptions.walkerStripsSignedReturnAddresses")
+{
+    // P5b Decision D18: under PAC (the SystemV row signs every frame's return address with paciasp; qemu
+    // -cpu max, Cobalt 100) each frame record the unwinder walks holds a signed return address, which it
+    // strips (xpaclri) before it looks it up in the code index: a throw from three frames down, caught at the
+    // top, then rethrown from there and caught again. Unstripped, the lookup finds no code and the walk's
+    // invariant ends the process. Where the lane promises PAC it is required; elsewhere (Apple's row signs
+    // nothing) the case runs unsigned, and FrameWalker.stripsAForgedSignedReturnAddress strips a forged code.
+    constexpr auto Wat = std::string_view { R"((module
+  (tag $e (param i32))
+  (func $bottom (param i32) (throw $e (local.get 0)))
+  (func $middle (param i32) (call $bottom (i32.add (local.get 0) (i32.const 1))))
+  (func $top (param i32) (call $middle (i32.add (local.get 0) (i32.const 1))))
+  (func (param i32) (result i32) (local $caught exnref)
+    (block $outer (result i32)
+      (try_table (catch $e $outer)
+        (block $h (result i32 exnref)
+          (try_table (catch_ref $e $h) (call $top (local.get 0)))
+          (unreachable))
+        (local.set $caught)
+        (drop)
+        (throw_ref (local.get $caught)))
+      (unreachable)))
+))" };
+    auto const module = moduleOf(Wat);
+    auto const config = configFor(Architecture::Arm64, isoline::runtime::ExecutionMode::Deterministic, {});
+    if (!hostRuns(Architecture::Arm64))
+    {
+        REQUIRE(compileModule(*module, config).has_value());
+        SKIP("the code is arm64's");
+    }
+    auto instance = CompiledInstance::create(module, config);
+    REQUIRE(instance.has_value());
+    requireLanePromise();
+    if (!runsPac())
+        SKIP("no frame signs its return address here: FrameWalker.stripsAForgedSignedReturnAddress strips "
+             "one");
+    CHECK((*instance)->call(3, std::vector<Value> { I32 { 40 } })
+          == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { 42 } } });
+}

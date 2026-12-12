@@ -7,6 +7,12 @@ wasm3 core/br_table 1
 wasm3 core/bulk-memory/table-sub 1
 wasm3 core/call_ref 4
 wasm3 core/elem 16
+wasm3 core/exceptions/tag 2 Arm64
+wasm3 core/exceptions/throw 1 Arm64
+wasm3 core/exceptions/throw_ref 1 Arm64
+wasm3 core/exceptions/try_table 5 Arm64
+wasm3 core/imports 6 Arm64
+wasm3 core/instance 6 Arm64
 wasm3 core/linking 28
 wasm3 core/local_init 2
 wasm3 core/ref 1
@@ -19,5 +25,6 @@ wasm3 core/table 6
 wasm3 core/type-equivalence 7
 wasm3 core/unreached-valid 2
 wide-arithmetic core/wide-arithmetic 2
+compact-imports core/compact-import-section/imports-compact 4 Arm64
 derived/wasm3 core/instance 3
 derived/wasm3 core/table 4

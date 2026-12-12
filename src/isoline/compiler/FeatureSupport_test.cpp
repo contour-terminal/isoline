@@ -73,11 +73,9 @@ constexpr auto P21bFeatures = FeatureSet::none().with(Feature::Threads);
 constexpr auto DeferredFeatures = FeatureSet::none();
 
 /// The features P5b translates but no target lowers yet (Task 5's ruling, CompilerSupport::Intermediate):
-/// SIMD and relaxed SIMD, translated since P5b Task 18, until their x86-64 and arm64 tasks lower them;
-/// exception handling, until Tasks 14 and 15 lower it and the gate task, Task 17, flips it (tail calls left
-/// this set when P5b Task 7 staged them on arm64).
-constexpr auto IntermediateFeatures =
-    FeatureSet::none().with(Feature::Simd).with(Feature::RelaxedSimd).with(Feature::ExceptionHandling);
+/// SIMD and relaxed SIMD, translated since P5b Task 18, until their x86-64 and arm64 tasks lower them
+/// (exception handling left the set when P5b Task 15 staged it on arm64, tail calls with Task 7).
+constexpr auto IntermediateFeatures = FeatureSet::none().with(Feature::Simd).with(Feature::RelaxedSimd);
 
 /// The features P5b compiles on both targets but does not yet offer (Decision D2): typed function references,
 /// wide arithmetic and tail calls (P5b Tasks 6 and 7), whose rows flip together in the gate task, Task 9
@@ -86,6 +84,10 @@ constexpr auto StagedFeatures = FeatureSet::none()
                                     .with(Feature::TypedFunctionReferences)
                                     .with(Feature::WideArithmetic)
                                     .with(Feature::TailCall);
+
+/// The features staged on one target alone (#175): exception handling, lowered on arm64 (P5b Task 15) before
+/// x86-64 (Task 14).
+constexpr auto StagedOnArm64Alone = FeatureSet::none().with(Feature::ExceptionHandling);
 
 /// (ref null 0): a nullable reference to the module's first type.
 constexpr auto RefNullType0 = concreteRef(0, Nullable::Yes);
@@ -131,13 +133,21 @@ std::vector<uint8_t> concat(std::vector<uint8_t> bytes, std::vector<uint8_t> con
     return bytes;
 }
 
-/// checkModule() of @p module for every target, which today's table answers alike: no row is staged for one
-/// target alone. Fails the test when two targets answer differently.
+/// checkModule() of @p module for x86-64, which every target answers alike but where a feature staged on
+/// arm64 alone (StagedOnArm64Alone) is x86-64's refusal: arm64 admits the module then. Fails the test when
+/// the targets answer otherwise.
 std::expected<void, CompileError> checkOnEveryTarget(ValidatedModule const& module)
 {
-    auto const first = checkModule(module, ArchitectureTable.front().architecture);
+    auto const first = checkModule(module, Architecture::X64);
+    auto const stagedOnArm64 =
+        !first && first.error().feature && StagedOnArm64Alone.has(*first.error().feature);
     for (auto const& row: ArchitectureTable)
-        REQUIRE(checkModule(module, row.architecture) == first);
+    {
+        if (row.architecture == Architecture::Arm64 && stagedOnArm64)
+            REQUIRE(checkModule(module, row.architecture).has_value());
+        else
+            REQUIRE(checkModule(module, row.architecture) == first);
+    }
     return first;
 }
 
@@ -180,9 +190,12 @@ TEST_CASE("FeatureSupport.tableIsComplete")
             case CompilerSupport::Staged:
                 staged = staged.with(row.feature);
                 CHECK(row.plan == "P5b");
-                // No row is staged for one target alone: tail calls, the first, are lowered by both since P5b
-                // Task 6 (stagedOnOneTargetIsRefusedOnTheOther drives a table that stages one).
-                CHECK(row.lowered == EveryTarget);
+                // Only exception handling is staged for one target alone (StagedOnArm64Alone); every other
+                // staged row is lowered by both (stagedOnOneTargetIsRefusedOnTheOther drives a table that
+                // stages one).
+                CHECK(row.lowered
+                      == (StagedOnArm64Alone.has(row.feature) ? ArchitectureSet {}.with(Architecture::Arm64)
+                                                              : EveryTarget));
                 break;
             case CompilerSupport::Compiled:
                 compiled = compiled.with(row.feature);
@@ -193,24 +206,31 @@ TEST_CASE("FeatureSupport.tableIsComplete")
     }
     CHECK(deferred == DeferredFeatures);
     CHECK(intermediate == IntermediateFeatures);
-    CHECK(staged == StagedFeatures);
-    // checkModule() refuses what no target lowers yet, Intermediate as Deferred, on every target alike.
+    CHECK(staged == StagedFeatures.with(Feature::ExceptionHandling));
+    // checkModule() refuses what no target lowers yet, Intermediate as Deferred, on every target alike, and
+    // a feature staged on one target alone on the other.
     for (auto const& target: ArchitectureTable)
     {
+        auto const oneTarget =
+            target.architecture == Architecture::Arm64 ? FeatureSet::none() : StagedOnArm64Alone;
         for (auto const& row: CompilerFeatureTable)
             CHECK(isoline::compiler::refusesModules(row.feature, target.architecture)
-                  == (deferred.has(row.feature) || intermediate.has(row.feature)));
+                  == (deferred.has(row.feature) || intermediate.has(row.feature)
+                      || oneTarget.has(row.feature)));
         CHECK(moduleFeatures(target.architecture)
               == compiled.with(Feature::TypedFunctionReferences)
                      .with(Feature::WideArithmetic)
-                     .with(Feature::TailCall));
+                     .with(Feature::TailCall)
+                     .with(target.architecture == Architecture::Arm64 ? Feature::ExceptionHandling
+                                                                      : Feature::TypedFunctionReferences));
     }
     // Every plan's feature, and the ones another plan already compiles (P21b's threads): every Feature today.
     CHECK(isoline::compiler::plannedFeatures() == FeatureSet::all());
     CHECK(moduleFeatures()
           == compiled.with(Feature::TypedFunctionReferences)
                  .with(Feature::WideArithmetic)
-                 .with(Feature::TailCall));
+                 .with(Feature::TailCall)
+                 .with(Feature::ExceptionHandling));
     CHECK(compiledFeatures() == compiled);
     static_assert(!compiledFeatures().has(Feature::Simd) && compiledFeatures().has(Feature::Memory64));
 }
@@ -278,14 +298,17 @@ TEST_CASE("FeatureSupport.refusesByUseNotBySet")
 
 TEST_CASE("FeatureSupport.refusesAnExceptionHeapInAnImportedGlobal")
 {
-    // (import "m" "g" (global exnref)): no body refers to it, yet the compiler defers exception handling.
+    // (import "m" "g" (global exnref)): no body refers to it, yet x86-64 defers exception handling, which
+    // arm64 stages (P5b Task 15).
     auto builder = ModuleBuilder {};
     builder.type(FuncType {})
         .importGlobal(
             "m", "g", GlobalType { .type = isoline::binary::ExnRef, .mutability = Mutability::Const });
-    auto const checked = checkOnEveryTarget(*validated(builder));
+    auto const module = validated(builder);
+    auto const checked = checkModule(*module, Architecture::X64);
     REQUIRE_FALSE(checked.has_value());
     CHECK(checked.error() == unsupported(Feature::ExceptionHandling, std::nullopt));
+    CHECK(checkModule(*module, Architecture::Arm64).has_value());
 }
 
 TEST_CASE("FeatureSupport.checksEveryTypePosition")

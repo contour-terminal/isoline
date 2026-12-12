@@ -282,9 +282,22 @@ namespace detail
         requires std::same_as<std::remove_const_t<Site>, compiler::ExceptionSite>
     [[nodiscard]] constexpr auto fieldsOf(Site& site) noexcept
     {
-        auto& [returnOffset, codeIndex, labelDepth, innermostHandler, firstLandingPad, stackMap, kind] = site;
-        return std::tie(
-            returnOffset, codeIndex, labelDepth, innermostHandler, firstLandingPad, stackMap, kind);
+        auto& [returnOffset,
+               codeIndex,
+               labelDepth,
+               innermostHandler,
+               firstLandingPad,
+               landingPadCount,
+               stackMap,
+               kind] = site;
+        return std::tie(returnOffset,
+                        codeIndex,
+                        labelDepth,
+                        innermostHandler,
+                        firstLandingPad,
+                        landingPadCount,
+                        stackMap,
+                        kind);
     }
 
     template <typename Handler>

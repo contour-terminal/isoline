@@ -193,6 +193,41 @@ TEST_CASE("CompiledRoots.walksOnlyTheCurrentInvocation")
     CHECK(valuesOf(rootsOf(roots)) == std::vector<Value> { exnref(outerException) });
 }
 
+TEST_CASE("CompiledRoots.frameWithoutSitesHoldsNoRoot")
+{
+    // A frame of code compiled without exception handling has no site table, hence no stack map (P5b D15,
+    // D16): it holds no exnref, since validation refuses the type without the feature, so it adds no root
+    // and no opaque item, and the walk goes on to its caller. Here a frame with a root, called by such a
+    // frame of another module.
+    auto const architecture = GENERATE(Architecture::X64, Architecture::Arm64);
+    constexpr auto InnerBase = std::uintptr_t { 0x1000'0000 };
+    constexpr auto OuterBase = std::uintptr_t { 0x2000'0000 };
+    auto fixture = Fixture { 1 };
+    auto const held = fixture.exception();
+    auto const inner = std::vector<SyntheticFrame> {
+        { .kind = SiteKind::Call, .rootSlots = { RootSlot }, .opaqueCount = 2 },
+    };
+    auto const outer = std::vector<SyntheticFrame> { { .kind = SiteKind::Call, .opaqueCount = 7 } };
+    auto const innerCode = syntheticCode(architecture, inner);
+    auto const outerCode =
+        isoline::execution::testing::withoutExceptionHandling(syntheticCode(architecture, outer));
+    auto index = CompiledCodeIndex {};
+    index.add(innerCode, InnerBase);
+    index.add(outerCode, OuterBase);
+    auto chain = FrameChain { architecture, 2 };
+    chain.link(0, chain.framePointer(1), OuterBase + syntheticSiteOffset(0));
+    chain.link(1, 0x10, OuterBase + syntheticAdapterReturnOffset(outerCode));
+    chain.setCell(0, RootSlot, encodeReferenceWord(exnref(held)));
+    auto state = ExecutionState {};
+    state.exitFramePointer = chain.framePointer(0);
+    state.exitReturnAddress = InnerBase + syntheticSiteOffset(0);
+    auto const invocations = uint32_t { 1 };
+    auto const roots = CompiledRoots { index, state, invocations };
+    auto const appended = rootsOf(roots);
+    CHECK(valuesOf(appended) == std::vector<Value> { exnref(held) });
+    CHECK(appended.opaqueItems == 2);
+}
+
 TEST_CASE("Contract.CompiledRoots.appendedOnlyWhileInnermost", "[.contract]")
 {
     // An outer invocation's roots appended while a nested one is in progress would walk the nested one's

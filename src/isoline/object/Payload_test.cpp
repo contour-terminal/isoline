@@ -104,6 +104,7 @@ namespace
                               .labelDepth = 300,
                               .innermostHandler = 0,
                               .firstLandingPad = 0,
+                              .landingPadCount = 0,
                               .stackMap = 0,
                               .kind = isoline::compiler::SiteKind::Discarded } },
         .handlers = { { .labelDepth = 2,
@@ -292,6 +293,7 @@ constexpr auto RowSections = std::to_array<RowSection>({
                               .labelDepth = U32,
                               .innermostHandler = U32,
                               .firstLandingPad = U32,
+                              .landingPadCount = U32,
                               .stackMap = U32,
                               .kind = isoline::compiler::SiteKind::Call } };
     code.handlers = { { .labelDepth = U32, .parent = U32, .clausesBegin = U32, .clausesCount = U32 } };
@@ -481,10 +483,11 @@ TEST_CASE("Payload.refusesBadEnumerators")
     CHECK(refusalOf(sampleWith(SectionId::Frames, oneRow({ 16, 48, 4, 0, 1, SigningPast, 0, 0 })))
           == PayloadError::BadEnumerator);
 
-    // An exception site: return offset, code index, label depth, handler, landing pad, stack map, kind.
-    CHECK(decoded(sampleWith(SectionId::ExceptionSites, oneRow({ 24, 0, 0, 0, 0, 0, SiteKindLast })))
+    // An exception site: return offset, code index, label depth, handler, landing pad, its pad count, stack
+    // map, kind.
+    CHECK(decoded(sampleWith(SectionId::ExceptionSites, oneRow({ 24, 0, 0, 0, 0, 0, 0, SiteKindLast })))
               .has_value());
-    CHECK(refusalOf(sampleWith(SectionId::ExceptionSites, oneRow({ 24, 0, 0, 0, 0, 0, SiteKindPast })))
+    CHECK(refusalOf(sampleWith(SectionId::ExceptionSites, oneRow({ 24, 0, 0, 0, 0, 0, 0, SiteKindPast })))
           == PayloadError::BadEnumerator);
 
     // A catch clause: kind, tag.

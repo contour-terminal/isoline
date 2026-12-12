@@ -1298,9 +1298,10 @@ TEST_CASE("Contract.hostCallsReachAWiderHostFunction")
 
 TEST_CASE("CompiledExecutor.hostScratchCoversTheLargestTag")
 {
-    // A throw hands its payload over through the host-call scratch (P5b D15), so the scratch covers the
-    // store's widest tag, not only its widest host function: a tag of 40 params beside host functions of 2
-    // makes it 40 cells; a tag of 41 a host adds mid-call makes it 41 before generated code goes on.
+    // A throw hands its payload over through the host-call scratch (P5b D15), and the unwinder hands a
+    // landing pad its payload then its exnref there, so the scratch covers the store's widest tag and one
+    // cell more, not only its widest host function: a tag of 40 params beside host functions of 2 makes it
+    // 41 cells; a tag of 41 a host adds mid-call makes it 42 before generated code goes on.
     if (!hostRunsCompiledCode())
         SKIP("the compiled engine runs no code on this host");
     constexpr auto TagParams = std::size_t { 40 };
@@ -1328,10 +1329,10 @@ TEST_CASE("CompiledExecutor.hostScratchCoversTheLargestTag")
                                  return addsAWiderTag(store);
                              } });
     self = instance.get();
-    CHECK(instance->state().hostScratchCapacity == TagParams);
-    CHECK(instance->record().hostScratch.size() == TagParams);
-    REQUIRE(instance->call(0, {}).has_value());
     CHECK(instance->state().hostScratchCapacity == TagParams + 1);
+    CHECK(instance->record().hostScratch.size() == TagParams + 1);
+    REQUIRE(instance->call(0, {}).has_value());
+    CHECK(instance->state().hostScratchCapacity == TagParams + 2);
 }
 
 TEST_CASE("CompiledExecutor.hostScratchCoversWhatTheStoreGainsBetweenCalls")
@@ -1353,15 +1354,15 @@ TEST_CASE("CompiledExecutor.hostScratchCoversWhatTheStoreGainsBetweenCalls")
                                  return std::vector<ExternValue> {};
                              } });
     REQUIRE(instance->call(0, {}).has_value());
-    CHECK(instance->state().hostScratchCapacity == 4);
+    CHECK(instance->state().hostScratchCapacity == 5);
     // Unchanged store: the entry leaves the scratch as it is.
     REQUIRE(instance->call(0, {}).has_value());
-    CHECK(instance->state().hostScratchCapacity == 4);
+    CHECK(instance->state().hostScratchCapacity == 5);
     // A wider tag, then a wider host function, each added between calls.
     auto& store = instance->store();
     REQUIRE(store.addTag(store.internType(paramsOf(7))).has_value());
     REQUIRE(instance->call(0, {}).has_value());
-    CHECK(instance->state().hostScratchCapacity == 7);
+    CHECK(instance->state().hostScratchCapacity == 8);
     REQUIRE(hostImport(paramsOf(9), ignored)(store).size() == 1);
     REQUIRE(instance->call(0, {}).has_value());
     CHECK(instance->state().hostScratchCapacity == 9);

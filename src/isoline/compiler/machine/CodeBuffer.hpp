@@ -273,6 +273,16 @@ struct ReturnAddress
     [[nodiscard]] constexpr bool operator==(ReturnAddress const&) const noexcept = default;
 };
 
+/// A landing pad as its encoder placed it (CodeBuffer::recordLandingPad()).
+struct LandingPadOffset
+{
+    uint32_t instruction = 0; ///< The safepoint whose exception edge leads to it: its call, in its function.
+    uint64_t offset = 0;      ///< The pad's offset into the buffer: its block's first byte.
+
+    /// Whether both are the same pad.
+    [[nodiscard]] constexpr bool operator==(LandingPadOffset const&) const noexcept = default;
+};
+
 /// A run of a CodeBuffer's bytes that is data, not instructions (CodeBuffer::dataRanges()).
 struct DataRange
 {
@@ -374,6 +384,14 @@ class CodeBuffer
     /// The return addresses recorded, in the order they were.
     [[nodiscard]] std::span<ReturnAddress const> returnAddresses() const noexcept { return _returnAddresses; }
 
+    /// Records that the landing pad of an exception edge of the safepoint at machine instruction
+    /// @p instruction (its call or throw's stub call) starts at @p offset (P5b Decision D15): the encoder
+    /// records each safepoint's pads in its edges' order, which is its clauses' unwind order.
+    void recordLandingPad(uint32_t instruction, uint64_t offset);
+
+    /// The landing pads recorded, in the order they were.
+    [[nodiscard]] std::span<LandingPadOffset const> landingPads() const noexcept { return _landingPads; }
+
     /// The frames recorded, in code order; the last one may still be open (its functionBytes 0).
     [[nodiscard]] std::span<FrameDescription const> frames() const noexcept { return _frames; }
 
@@ -411,6 +429,7 @@ class CodeBuffer
     std::pmr::vector<FrameDescription> _frames;
     std::pmr::vector<UnwindRecord> _unwindRecords;
     std::pmr::vector<ReturnAddress> _returnAddresses;
+    std::pmr::vector<LandingPadOffset> _landingPads;
     std::optional<uint32_t> _openFrame {}; ///< The index of the open frame; none while none is.
 };
 

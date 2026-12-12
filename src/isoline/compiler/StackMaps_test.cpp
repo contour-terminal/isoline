@@ -108,7 +108,8 @@ struct Synthetic
                      .labelDepth = 1,
                      .handler = 0,
                      .opaqueCount = 1,
-                     .slots = std::span { slotsA }.first(1) },
+                     .slots = std::span { slotsA }.first(1),
+                     .landingPads = std::span { padsA }.last(1) },
     };
     std::vector<SiteRecord> sitesB = {
         SiteRecord { .returnOffset = 600, .opaqueCount = 1, .slots = slotsB },
@@ -375,7 +376,15 @@ TEST_CASE("StackMaps.noTablesWithoutExceptionHandling")
 
         auto const with = compile(isoline::compiler::plannedFeatures());
         REQUIRE(isoline::compiler::plannedFeatures().has(isoline::Feature::ExceptionHandling));
-        CHECK(with.code == without.code);
+        // Where a target lowers exception handling (arm64 since P5b Task 15), the import's host path records
+        // its exit and takes Resume (D17): its code grows there, out of line. Where none does yet, not a
+        // byte.
+        auto const lowers =
+            !isoline::compiler::refusesModules(isoline::Feature::ExceptionHandling, architecture);
+        if (!lowers)
+            CHECK(with.code == without.code);
+        else
+            CHECK(with.code.size() > without.code.size());
         // Two calls of compiled code (the import's, through its row, and call_indirect's): two sites.
         REQUIRE(with.exceptionSites.size() == 2);
         CHECK(with.stackMaps.size() == 2);
@@ -401,7 +410,8 @@ TEST_CASE("StackMaps.noTablesWithoutExceptionHandling")
             frame.spillOffset = 0;
             frame.spillBytes = 0;
         }
-        CHECK(stripped == without);
+        if (!lowers)
+            CHECK(stripped == without);
     }
 }
 

@@ -227,6 +227,13 @@ inline constexpr auto CompileWeightOpcodes = std::to_array<CompileWeightOpcode>(
     { .opcode = binary::Opcode::RefAsNonNull, .weightClass = CompileWeightClass::ReferenceCheck },
     { .opcode = binary::Opcode::BrOnNull, .weightClass = CompileWeightClass::ReferenceCheck },
     { .opcode = binary::Opcode::BrOnNonNull, .weightClass = CompileWeightClass::ReferenceCheck },
+    // A throw reserves as a stub call does: its payload stored to the host scratch, then the Throw or
+    // ThrowReference stub (P5b Decision D15). A try_table's own code is a block's: the landing pads its
+    // clauses give each call inside it are reserved by the translation as it makes them (the edge cap,
+    // CompileLimits::maxExceptionEdges, bounding them), and measured with the weights in P5b Task 16.
+    { .opcode = binary::Opcode::Throw, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::ThrowRef, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::TryTable, .weightClass = CompileWeightClass::Plain },
     { .opcode = binary::Opcode::I32Popcnt, .weightClass = CompileWeightClass::BitCount },
     { .opcode = binary::Opcode::I64Popcnt, .weightClass = CompileWeightClass::BitCount },
     { .opcode = binary::Opcode::I32Clz, .weightClass = CompileWeightClass::BitCount },

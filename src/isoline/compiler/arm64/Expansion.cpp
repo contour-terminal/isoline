@@ -241,6 +241,7 @@ namespace
             case Pseudo::TailCallDispatched:
             case Pseudo::CallStub:
             case Pseudo::RestoreInstanceContext:
+            case Pseudo::ThrowExit:
                 Require(lowering
                         != nullptr); // a function of the frame's pseudo-instructions has its lowering
                 lowering->expand(assembler, instruction, pseudo, operands);

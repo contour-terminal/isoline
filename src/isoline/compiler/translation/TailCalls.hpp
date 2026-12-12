@@ -133,10 +133,15 @@ static_assert(
     return *found;
 }
 
+/// The instructions besides the calls that make their module keep its InstanceContext in its frames' context
+/// slot (P5b Decision D6): try_table, whose frames the unwinder matches catch clauses in through the instance
+/// it reads from that slot (execution::unwind()).
+inline constexpr auto ContextSlotReaders = std::to_array({ binary::Opcode::TryTable });
+
 /// Whether @p module's functions reload the InstanceContext register after every call (P5b Decisions D6 and
 /// D7): AfterEveryCall when any body holds a call whose row's ReloadCause says so (return_call_indirect,
-/// return_call_ref, or a return_call of an import), dead code included; None otherwise, which keeps P5's
-/// code. One pass over the bodies, linear.
+/// return_call_ref, or a return_call of an import), or an instruction of ContextSlotReaders, dead code
+/// included; None otherwise, which keeps P5's code. One pass over the bodies, linear.
 /// @param module The validated module.
 /// @return Its ContextReload.
 [[nodiscard]] machine::ContextReload contextReloadOf(validate::ValidatedModule const& module);

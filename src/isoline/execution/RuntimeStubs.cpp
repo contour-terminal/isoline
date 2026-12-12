@@ -400,11 +400,13 @@ void coverHostScratch(ExecutionState& state, ExecutorRecord& record)
             continue;
         values = std::max<std::size_t>(values, compiler::hostScratchCellsOf(store.type(function.typeId)));
     }
-    // A throw hands its payload to the Throw stub through the scratch too, by the same rule (a tag's type has
-    // no results): every tag's, whichever instance's code may throw it.
+    // A throw hands its payload to the Throw stub through the scratch too, and the unwinder hands the landing
+    // pad that catches it its payload and then its exnref (P5b D15): every tag's, whichever instance's code
+    // may throw or catch it. The exnref's cell is counted for every tag, not only for those a _ref clause
+    // catches: a clause of any module may catch a tag of any other, so no one module's code tells.
     for (auto const address: std::views::iota(record.tagsCovered, store.tagCount()))
         values = std::max<std::size_t>(values,
-                                       compiler::hostScratchCellsOf(store.type(
+                                       compiler::caughtScratchCellsOf(store.type(
                                            store.tag(static_cast<runtime::TagAddr>(address)).typeId)));
     if (values > record.hostScratch.size())
         record.hostScratch.resize(values);
@@ -688,10 +690,34 @@ namespace
         return StubResult { .status = std::to_underlying(StubStatus::Resume), .value = 0 };
         // uncovered-end(resume-before-exception-handling)
     }
+
+    /// The exit frame of one call of a stub that may unwind (P5b D17), spent once it returns: valid while the
+    /// stub works (its unwinding and the sweeps under it walk from it), zeroed however the stub ends. So no
+    /// later stub call finds this one's pair: code that records no exit (a module compiled without exception
+    /// sites) finds 0, from which a walk has no frame and a host's exception leaves as Thrown, never a pair
+    /// naming a frame that has returned since.
+    class SpentExitFrame
+    {
+      public:
+        explicit SpentExitFrame(ExecutionState& state) noexcept: _state { &state } {}
+        ~SpentExitFrame()
+        {
+            _state->exitFramePointer = 0;
+            _state->exitReturnAddress = 0;
+        }
+        SpentExitFrame(SpentExitFrame const&) = delete;
+        SpentExitFrame(SpentExitFrame&&) = delete;
+        SpentExitFrame& operator=(SpentExitFrame const&) = delete;
+        SpentExitFrame& operator=(SpentExitFrame&&) = delete;
+
+      private:
+        ExecutionState* _state;
+    };
 } // namespace
 
 StubResult callHost(ExecutionState* state, InstanceContext const* context, uint64_t function) noexcept
 {
+    auto const exit = SpentExitFrame { *state };
     auto const call = StubCall { *state, RuntimeStub::CallHost };
     auto& store = call.store();
     // The callee's entry in the reference's order: the FunctionEntry poll, then the host frame
@@ -937,6 +963,7 @@ StubResult sharedMemoryInit(ExecutionState* state,
 
 StubResult throwException(ExecutionState* state, InstanceContext const* context, uint64_t tag) noexcept
 {
+    auto const exit = SpentExitFrame { *state };
     auto const call = StubCall { *state, RuntimeStub::Throw };
     auto& store = call.store();
     auto const address = context->tags[tag];
@@ -965,6 +992,7 @@ StubResult throwReference(ExecutionState* state,
                           InstanceContext const* /*context*/,
                           uint64_t reference) noexcept
 {
+    auto const exit = SpentExitFrame { *state };
     auto const call = StubCall { *state, RuntimeStub::ThrowReference };
     auto const ref = decodeReferenceWord(reference);
     if (ref.kind == runtime::RefKind::Null)
