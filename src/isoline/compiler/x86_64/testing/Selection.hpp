@@ -94,6 +94,9 @@ struct SelectionOptions
     translation::testing::Options translation {};                           ///< How the function translates.
     /// Applied to the translated function before selection: what builds IR no translation emits.
     std::function<void(intermediate::Function&)> rewrite {};
+    /// The features selection lowers (machine::SelectionContext::lowered); none for x86-64's own,
+    /// moduleFeatures() of it. A SIMD test names simdLowered() (SimdLowering.hpp's simdSelection()).
+    std::optional<FeatureSet> lowered {};
 };
 
 /// The features whose opcode samples (translation::testing::everyCompiledOpcode()) every x86-64 test selects:
@@ -161,7 +164,8 @@ inline std::unique_ptr<Selected> selectOf(std::vector<std::byte> const& bytes,
                                     .memory = selected->translated->memory,
                                     .memoryMinimumBytes = options.minimums == MemoryMinimums::Declared
                                                               ? std::span<uint64_t const> { minimums }
-                                                              : std::span<uint64_t const> {} };
+                                                              : std::span<uint64_t const> {},
+                                    .lowered = options.lowered };
     if (options.optimization == Optimization::Passes)
     {
         auto const pageSizes = optimization::memoryPageSizeLog2sOf(module, selected->translated->memory);

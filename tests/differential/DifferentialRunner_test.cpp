@@ -2388,14 +2388,10 @@ TEST_CASE("Differential.simdCorpusAgrees")
     // corpus tells the choices apart, so a row whose recorded choice is wrong is found.
     if (!hasCompiledEngine() || !HostArchitecture.has_value())
         SKIP("this host runs no compiled code");
-    // The corpus needs every SIMD operation and relaxed SIMD's: x86-64 lowers SIMD in part from P5b Task 22
-    // on (its float rows) and the rest with relaxed SIMD's rows.
-    if (!compiler::moduleFeatures(*HostArchitecture).has(Feature::Simd)
-        || !compiler::moduleFeatures(*HostArchitecture).has(Feature::RelaxedSimd))
-        SKIP(std::format(
-            "{}'s compiler does not lower every SIMD operation yet (x86-64: P5b Tasks 21 to 23d); "
-            "its SimdTierTable rows join SimdCorpusTiers when it does",
-            compiler::CompileArchitectureNames[std::to_underlying(*HostArchitecture)]));
+    if (!compiler::moduleFeatures(*HostArchitecture).has(Feature::Simd))
+        SKIP(std::format("{}'s compiler does not lower SIMD yet (x86-64: P5b Tasks 21 to 23d); its "
+                         "SimdTierTable rows join SimdCorpusTiers when it does",
+                         compiler::CompileArchitectureNames[std::to_underlying(*HostArchitecture)]));
     constexpr auto Seeds = uint64_t { 8 };
     auto const corpus = simdCorpus();
     REQUIRE(corpus.size() >= 5);
@@ -2710,17 +2706,12 @@ TEST_CASE("Differential.refusesOnlyDeferredFeaturesAsInconclusive")
     for (auto const target: { Architecture::X64, Architecture::Arm64 })
     {
         CAPTURE(static_cast<int>(target));
-        // Relaxed SIMD is staged on arm64 alone (P5b Task 26): deferred on x86-64 only. SIMD is staged on
-        // both (x86-64's float rows since P5b Task 22): a refusal of it is a finding on either.
-        CHECK(
-            refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature, .feature = Feature::Simd },
-                      target)
-            == LoweringRefusal::Refused);
-        CHECK(
-            refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature,
-                                     .feature = Feature::RelaxedSimd },
-                      target)
-            == (target == Architecture::Arm64 ? LoweringRefusal::Refused : LoweringRefusal::DeferredFeature));
+        // SIMD and relaxed SIMD are staged on arm64 alone (P5b Tasks 25 and 26): deferred on x86-64 only.
+        for (auto const feature: { Feature::Simd, Feature::RelaxedSimd })
+            CHECK(refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature, .feature = feature },
+                            target)
+                  == (target == Architecture::Arm64 ? LoweringRefusal::Refused
+                                                    : LoweringRefusal::DeferredFeature));
         CHECK(refusalOf(CompileError { .code = CompileErrorCode::UnsupportedFeature,
                                        .feature = Feature::MultiValue },
                         target)

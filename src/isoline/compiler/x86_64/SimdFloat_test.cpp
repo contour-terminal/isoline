@@ -25,6 +25,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
@@ -34,6 +35,7 @@
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
+#include <isoline/compiler/x86_64/testing/SimdLowering.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SimdCases.hpp>
@@ -52,9 +54,12 @@ using isoline::compiler::x86_64::SelectionRowCount;
 using isoline::compiler::x86_64::SelectionTable;
 using isoline::compiler::x86_64::SimdTierRow;
 using isoline::compiler::x86_64::SimdTierTable;
+using isoline::compiler::x86_64::testing::compileSimd;
+using isoline::compiler::x86_64::testing::instantiateSimd;
 using isoline::compiler::x86_64::testing::namesOf;
 using isoline::compiler::x86_64::testing::SelectionOptions;
 using isoline::compiler::x86_64::testing::selectOf;
+using isoline::compiler::x86_64::testing::simdSelection;
 using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::configFor;
 using isoline::execution::testing::hostRuns;
@@ -101,7 +106,7 @@ void atEveryTier(std::string_view wat, Run const& run)
             auto const config = configFor(Architecture::X64, mode, tier.features);
             if (!hostRuns(Architecture::X64))
             {
-                auto const code = isoline::execution::testing::compileModule(*module, config);
+                auto const code = compileSimd(*module, config);
                 if (!code)
                     UNSCOPED_INFO("refused: " << isoline::compiler::describe(code.error()));
                 REQUIRE(code.has_value());
@@ -112,7 +117,7 @@ void atEveryTier(std::string_view wat, Run const& run)
                 skipped.push_back(std::format("{} (no {})", tier.name, missing));
                 continue;
             }
-            auto instance = CompiledInstance::create(module, config);
+            auto instance = instantiateSimd(module, config);
             if (!instance)
                 UNSCOPED_INFO("refused: " << isoline::compiler::describe(instance.error()));
             REQUIRE(instance.has_value());
@@ -213,6 +218,23 @@ void checkLanes(V128 actual, V128 expected, Type lanes, ExecutionMode mode, NanL
 
 } // namespace
 
+TEST_CASE("X86_64Simd.compiledOnlyThroughATargetThatLowersSimd")
+{
+    // x86-64 lowers SIMD in part, so CompilerFeatureTable's row does not name it: its backend refuses a SIMD
+    // module in checkModule(), and these tests compile through a target that says it lowers SIMD.
+    auto const module = moduleOf("(module (func (param v128 v128) (result v128) "
+                                 "(f32x4.add (local.get 0) (local.get 1))))");
+    auto const config = configFor(Architecture::X64, ExecutionMode::Production, {});
+    auto const refused = isoline::execution::testing::compileModule(*module, config);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
+    CHECK(refused.error().feature == isoline::Feature::Simd);
+    auto const compiled = compileSimd(*module, config);
+    if (!compiled)
+        UNSCOPED_INFO("refused: " << isoline::compiler::describe(compiled.error()));
+    CHECK(compiled.has_value());
+}
+
 TEST_CASE("X86_64Simd.floatRowsMatchTheKernels")
 {
     // #71's Review focus 6 on every lane, in both modes, at every tier: each float row against its kernel on
@@ -302,7 +324,7 @@ void selectEvery(std::vector<std::byte> const& bytes,
 {
     for (auto const codeIndex: std::views::iota(std::size_t { 0 }, functions))
     {
-        auto options = SelectionOptions { .features = features };
+        auto options = simdSelection(features);
         options.translation.mode = mode;
         options.translation.codeIndex = static_cast<uint32_t>(codeIndex);
         auto const selected = selectOf(bytes, options);
@@ -410,7 +432,7 @@ TEST_CASE("X86_64Simd.noLegacySseMovesUnderAvx")
     auto const bytes = isoline::text::compileText(spillingModuleText(), isoline::text::TextLimits {});
     REQUIRE(bytes.has_value());
     auto const& tier = *std::ranges::find(SimdTierTable, std::string_view { "AVX2" }, &SimdTierRow::name);
-    auto options = SelectionOptions { .features = tier.features };
+    auto options = simdSelection(tier.features);
     options.translation.codeIndex = 1;
     auto selected = selectOf(*bytes, options);
     auto names = std::vector<std::string_view> {};

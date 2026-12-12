@@ -10,7 +10,10 @@
 // A compile here may rewrite each function's IR between the passes and selection (IrRewrite), through a
 // target that wraps the real one: IR no translation emits, such as a function stripped of translation's own
 // numeric checks (withoutNumericChecks()), so that what a backend's lowering checks by itself decides a run.
-// The seam is this harness's alone; the Compiler has none.
+// The seam is this harness's alone; the Compiler has none. So is the other one the target gives: a compile
+// may name the features its target lowers (ITarget::loweredFeatures()), where a backend's executed tests run
+// the rows of a feature it lowers in part, before CompilerFeatureTable's lowered column names it (P5b's
+// staged SIMD on x86-64).
 
 #include <core/Assert.hpp>
 
@@ -27,6 +30,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
@@ -110,13 +114,16 @@ void withoutNumericChecks(compiler::intermediate::Function& function);
 /// @param handler The process's fault handler for guard-page code; null for explicit code.
 /// @param memory What seals it; the system's (systemCodeMemory()) when null.
 /// @param rewrite Applied to each function before selection; none for none.
+/// @param lowered The features the target lowers; none for its backend's (compiler::moduleFeatures() of the
+///                architecture).
 /// @return The module's code; or the compile error.
 [[nodiscard]] std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError> compileModule(
     validate::ValidatedModule const& module,
     compiler::CompileConfig const& config,
     std::shared_ptr<FaultHandler> const& handler = nullptr,
     ICodeMemory* memory = nullptr,
-    IrRewrite rewrite = {});
+    IrRewrite rewrite = {},
+    std::optional<FeatureSet> lowered = {});
 
 /// Whether a store is interrupted before its first call.
 enum class Interruption : uint8_t
@@ -147,6 +154,8 @@ struct InstanceOptions
     /// What seals the code; the system's (systemCodeMemory()) when null. Referenced, so it must outlive the
     /// instance.
     ICodeMemory* codeMemory = nullptr;
+    /// The features the code's target lowers (compileModule()); none for its backend's.
+    std::optional<FeatureSet> lowered {};
 };
 
 /// A compiled module instantiated in a store of its own, run by a CompiledExecutor of its config's mode.

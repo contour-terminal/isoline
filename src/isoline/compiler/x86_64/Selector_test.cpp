@@ -38,6 +38,7 @@
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
+#include <isoline/compiler/x86_64/testing/SimdLowering.hpp>
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -153,7 +154,7 @@ std::vector<Example> vectorExamples()
             for (auto const mode: { isoline::runtime::ExecutionMode::Deterministic,
                                     isoline::runtime::ExecutionMode::Production })
             {
-                auto options = SelectionOptions { .features = tier.features };
+                auto options = isoline::compiler::x86_64::testing::simdSelection(tier.features);
                 options.translation.mode = mode;
                 result.push_back(Example {
                     .name = std::format("{} at {}", info.text, tier.name),
@@ -165,7 +166,7 @@ std::vector<Example> vectorExamples()
     result.push_back(Example {
         .name = "a select of two vectors",
         .module = moduleOf(v128, v128, code({ localGet(0), localGet(1), localGet(2), { 0x1B, 0x1A } })),
-        .options = {} });
+        .options = isoline::compiler::x86_64::testing::simdSelection({}) });
     return result;
 }
 

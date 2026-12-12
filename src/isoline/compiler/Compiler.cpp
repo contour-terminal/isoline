@@ -185,7 +185,7 @@ namespace
         /// Compiles every function, then the trampoline and the adapters.
         [[nodiscard]] std::expected<CompiledCode, CompileError> run()
         {
-            if (auto const checked = checkModule(_module, _config.target.architecture); !checked)
+            if (auto const checked = checkModuleWithin(_module, _target.loweredFeatures()); !checked)
                 return std::unexpected { checked.error() };
             try
             {
@@ -877,7 +877,8 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
                                                        .memory = memory,
                                                        .memoryMinimumBytes = input.memoryMinimumBytes,
                                                        .contextReload = input.contextReload,
-                                                       .siteTables = siteTablesOf(input) };
+                                                       .siteTables = siteTablesOf(input),
+                                                       .lowered = input.target.loweredFeatures() };
     return translated.and_then([&](intermediate::Function& function) {
         auto const memoryAccesses = translation::memoryAccessesOf(function);
         auto const* const row = machine::targetRowOf(input.targetRows, input.config.target.architecture);

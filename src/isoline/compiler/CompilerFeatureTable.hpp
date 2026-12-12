@@ -77,9 +77,15 @@ inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
       .support = CompilerSupport::Compiled,
       .lowered = EveryTarget,
       .plan = "P5" },
-    // Staged on arm64 (P5b Tasks 25 and 26) and x86-64 (P5b Task 22 on, its float rows; the operations no row
-    // of it lowers yet refuse UnsupportedFeature in selection): the flip to Compiled is Task 28's.
-    { .feature = Feature::Simd, .support = CompilerSupport::Staged, .lowered = EveryTarget, .plan = "P5b" },
+    // Staged on arm64 (P5b Tasks 25 and 26): the flip to Compiled is Task 28's, once x86-64 lowers it too.
+    // x86-64 lowers it in part (its float rows since Task 22, its other operations refused in selection until
+    // Tasks 21 and 23 lower them), so its column names x86-64 only once every operation lowers; until then
+    // x86-64's own executed tests compile through a target that says it lowers SIMD
+    // (ITarget::loweredFeatures()).
+    { .feature = Feature::Simd,
+      .support = CompilerSupport::Staged,
+      .lowered = NoTarget.with(machine::Architecture::Arm64),
+      .plan = "P5b" },
     { .feature = Feature::RelaxedSimd,
       .support = CompilerSupport::Staged,
       .lowered = NoTarget.with(machine::Architecture::Arm64),

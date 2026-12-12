@@ -2714,34 +2714,23 @@ TEST_CASE("Hostile.fiftyThousandExnrefLocalsAcrossCalls", "[.hostile]")
 namespace
 {
 
-/// Whether @p architecture's compiler lowers every SIMD operation: SIMD and relaxed SIMD both lowered by its
-/// rows (CompilerFeatureTable's lowered column). SIMD alone is staged on x86-64 while its lowering is
-/// partial (its float rows since P5b Task 22, its other operations refused in selection): x86-64 lowers the
-/// last of them, the shuffles, the memory and the constants, with relaxed SIMD's rows (Task 23).
-[[nodiscard]] bool lowersEverySimdOperation(Architecture architecture)
-{
-    auto const features = isoline::compiler::moduleFeatures(architecture);
-    return features.has(isoline::Feature::Simd) && features.has(isoline::Feature::RelaxedSimd);
-}
-
-/// The architectures whose compiler lowers every SIMD operation (lowersEverySimdOperation()): the SIMD shapes
-/// compile for each, on every host, and for a target as soon as its rows lower them (x86-64 with P5b Tasks 21
+/// The architectures whose compiler lowers SIMD (CompilerFeatureTable's lowered column): the SIMD shapes
+/// compile for each, on every host, and for a target as soon as its row lowers it (x86-64 with P5b Tasks 21
 /// to 23d).
 [[nodiscard]] std::vector<Architecture> simdArchitectures()
 {
     auto architectures = std::vector<Architecture> {};
     for (auto const& row: isoline::compiler::machine::ArchitectureTable)
-        if (lowersEverySimdOperation(row.architecture))
+        if (isoline::compiler::moduleFeatures(row.architecture).has(isoline::Feature::Simd))
             architectures.push_back(row.architecture);
     return architectures;
 }
 
-/// Whether this host runs compiled SIMD code: it runs compiled code, and its target lowers every SIMD
-/// operation.
+/// Whether this host runs compiled SIMD code: it runs compiled code, and its target lowers SIMD.
 [[nodiscard]] bool hostRunsSimd()
 {
     return isoline::execution::testing::hostRunsCompiledCode() && isoline::HostArchitecture.has_value()
-           && lowersEverySimdOperation(*isoline::HostArchitecture);
+           && isoline::compiler::moduleFeatures(*isoline::HostArchitecture).has(isoline::Feature::Simd);
 }
 
 /// Compiles @p module for each SIMD architecture in each mode, on every host, under the default

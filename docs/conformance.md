@@ -474,8 +474,8 @@ them):
 
 | Targets | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed |
 |---|---|---|---|---|---|
-| x86-64 | Production | 57'142 | 36 | 7'502 | 0 |
-| x86-64 | Deterministic | 57'142 | 36 | 7'502 | 0 |
+| x86-64 | Production | 39'878 | 36 | 24'766 | 0 |
+| x86-64 | Deterministic | 39'878 | 36 | 24'766 | 0 |
 | arm64 | Production | 64'644 | 36 | 0 | 0 |
 | arm64 | Deterministic | 64'644 | 36 | 0 | 0 |
 
@@ -493,12 +493,12 @@ the same steps; the totals are the explicit run's, command for command, with no 
 
 | Layout | Targets | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed | Derived commands |
 |---|---|---|---|---|---|---|---|
-| `parity` | x86-64 | Production | 57'142 | 36 | 7'502 | 0 | 0 |
-| `parity` | x86-64 | Deterministic | 57'142 | 36 | 7'502 | 0 | 0 |
+| `parity` | x86-64 | Production | 39'878 | 36 | 24'766 | 0 | 0 |
+| `parity` | x86-64 | Deterministic | 39'878 | 36 | 24'766 | 0 | 0 |
 | `parity` | arm64 | Production | 64'644 | 36 | 0 | 0 | 0 |
 | `parity` | arm64 | Deterministic | 64'644 | 36 | 0 | 0 | 0 |
-| `capped` | x86-64 | Production | 57'142 | 36 | 7'502 | 0 | 0 |
-| `capped` | x86-64 | Deterministic | 57'142 | 36 | 7'502 | 0 | 0 |
+| `capped` | x86-64 | Production | 39'878 | 36 | 24'766 | 0 | 0 |
+| `capped` | x86-64 | Deterministic | 39'878 | 36 | 24'766 | 0 | 0 |
 | `capped` | arm64 | Production | 64'644 | 36 | 0 | 0 | 0 |
 | `capped` | arm64 | Deterministic | 64'644 | 36 | 0 | 0 | 0 |
 
@@ -570,10 +570,8 @@ another version is a miss, and nothing is migrated. A module of a `Staged` featu
 the engine does not offer the feature, so it precompiles no such module, and the runner falls back to its own
 compile, as many times per file as `tests/spec/object-outside.txt` pins, and no object carries a staged feature's
 code (`StagedFeatures.*`). P5b's gates flipped typed function references, tail calls and wide arithmetic (Task 9)
-and exception handling (Task 17); the one staged row left is SIMD with relaxed SIMD, compiled on arm64 (P5b
-Tasks 25 and 26) and, SIMD's float rows alone, on x86-64 (Task 22, its other operations refused in selection
-until Tasks 21 and 23 lower them) until Task 28 flips it, so the file pins only arm64's SIMD and relaxed-SIMD
-modules.
+and exception handling (Task 17); the one staged row left is SIMD with relaxed SIMD, compiled on arm64 alone (P5b
+Tasks 25 and 26) until Task 28 flips it, so the file pins only arm64's SIMD and relaxed-SIMD modules.
 
 ## The GC cut
 

@@ -514,7 +514,14 @@ source) or, on an `Avx` row, every step's VEX form (`VexFormTable`, D10). `min` 
 (both `minps` orders, the unordered lanes' payload cleared), rounding is `roundps` with SSE4.1 and a `(|x| + 2^23)
 - 2^23` sequence without it, the unsigned conversions are Cranelift's, and a lane mask is synthesized through a
 General register (`splat32`, `splat64`) until the module's pool lands. Its other vector operations stay `Unlowered`
-until Tasks 21 and 23.
+until Tasks 21 and 23, and so SIMD's row in `CompilerFeatureTable` does not name x86-64 among the targets that
+lower it: x86-64 refuses a SIMD module in `checkModule()`, as before Task 22, until every operation lowers. Its
+executed tests (`X86_64Simd.*`) compile through a target that says it lowers SIMD: `ITarget::loweredFeatures()`,
+which the Compiler admits a module by and passes to selection (`SelectionContext::lowered`), is a backend's
+`moduleFeatures()` of its architecture, and the test harness's target (`execution::testing::compileModule()`,
+`InstanceOptions::lowered`) and the selection tests' (`SelectionOptions::lowered`) name SIMD besides, through
+`x86_64/testing/SimdLowering.hpp` (`compileSimd()`, `instantiateSimd()`, `simdSelection()`), the one seam every
+x86-64 SIMD test takes.
 
 ## Exception handling (P5b-b)
 
@@ -999,8 +1006,8 @@ is now below what is allocated at once (most of it the code buffer), so the aren
 
 The same bar holds with SIMD (P5b Task 27): `make-compile-time-module.py --variant simd` pins a second smith module
 (seed 2, SIMD and relaxed SIMD on besides, its SHA-256 checked), which the release-only
-`Hostile.compileTimeOfSimdSmithModule` compiles for every target that lowers every SIMD operation and relaxed
-SIMD (arm64 while x86-64's lowering is open), its `compile-time-module-simd` fixture making it first.
+`Hostile.compileTimeOfSimdSmithModule` compiles for every target that lowers SIMD (arm64 while x86-64's lowering
+is open), its `compile-time-module-simd` fixture making it first.
 
 | Module | Target | Functions | Code | Compile time | Arena peak |
 |---|---|---:|---:|---:|---:|

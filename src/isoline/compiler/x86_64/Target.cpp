@@ -16,6 +16,8 @@
 #include <utility>
 #include <variant>
 
+#include <isoline/Features.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
@@ -116,6 +118,11 @@ uint64_t X64Target::codeLimit() const noexcept
 BranchTargetEnforcement X64Target::branchTargets() const noexcept
 {
     return BranchTargetEnforcement::None;
+}
+
+FeatureSet X64Target::loweredFeatures() const noexcept
+{
+    return moduleFeatures(machine::Architecture::X64);
 }
 
 machine::ConventionRow const& X64Target::internalConventionRow(machine::ContextReload reload) const noexcept
