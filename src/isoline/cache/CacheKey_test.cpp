@@ -284,10 +284,10 @@ TEST_CASE("CacheKey.lseInKey")
 
 TEST_CASE("CacheKey.unreadCpuFeaturesOutOfKey")
 {
-    // A CPU feature no lowering reads -- AVX-512 BW, VBMI and VNNI, and AVX-VNNI -- changes no code, so
-    // identityOf() leaves it out and the key with it (isoline#108): hosts that differ only in them share an
-    // entry. A feature a lowering reads (BMI2; AVX-512 F, VL, DQ and BITALG since P5b Task 23b's rows; AVX2
-    // since Task 23's vpbroadcast loads) is other code, and another key.
+    // A CPU feature no lowering reads -- AVX-512 BW, VBMI and VNNI, AVX-VNNI, and GFNI until its byte-shift
+    // rows (D29) -- changes no code, so identityOf() leaves it out and the key with it (isoline#108): hosts that
+    // differ only in them share an entry. A feature a lowering reads (BMI2; AVX-512 F, VL, DQ and BITALG since
+    // P5b Task 23b's rows; AVX2 since Task 23's vpbroadcast loads) is other code, and another key.
     using isoline::compiler::machine::CpuFeature;
     auto const keyFor = [](isoline::compiler::machine::CpuFeatures features) {
         return keyOf(isoline::api::identityOf(isoline::api::IdentityInputs {
@@ -300,7 +300,8 @@ TEST_CASE("CacheKey.unreadCpuFeaturesOutOfKey")
     auto const wide = plain.with(CpuFeature::Avx512Bw)
                           .with(CpuFeature::Avx512Vbmi)
                           .with(CpuFeature::Avx512Vnni)
-                          .with(CpuFeature::AvxVnni);
+                          .with(CpuFeature::AvxVnni)
+                          .with(CpuFeature::Gfni);
     CHECK(keyFor(wide) == keyFor(plain));
     CHECK(keyFor(plain.with(CpuFeature::Bmi2)) != keyFor(plain));
     for (auto const feature: { CpuFeature::Avx512F,

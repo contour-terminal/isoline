@@ -152,10 +152,12 @@ enum class CpuFeature : uint8_t
     Avx512Vbmi,   ///< AVX-512 VBMI: vpermi2b, the two-source byte permute (P5b D25).
     Avx512Bitalg, ///< AVX-512 BITALG: vpopcntb and vpopcntw (P5b D25).
     Avx512Vnni,   ///< AVX-512 VNNI: EVEX-encoded vpdpbusd and vpdpwssd (P5b D25).
+    Gfni, ///< GFNI: gf2p8affineqb, the byte shifts as one affine transform (P5b D29). Its legacy form needs
+          ///< SSE only; a row that wants its VEX or EVEX form requires AVX or AVX-512 VL beside it.
 };
 
 /// The last CpuFeature enumerator.
-inline constexpr auto LastCpuFeature = CpuFeature::Avx512Vnni;
+inline constexpr auto LastCpuFeature = CpuFeature::Gfni;
 
 /// How many CpuFeature enumerators there are.
 inline constexpr auto CpuFeatureCount = static_cast<std::size_t>(LastCpuFeature) + 1;
@@ -323,6 +325,10 @@ inline constexpr auto CpuFeatureTable = std::to_array<CpuFeatureRow>({
       .architecture = Architecture::X64,
       .name = "AVX512VNNI",
       .use = LoweringUse::Unread },
+    { .feature = CpuFeature::Gfni,
+      .architecture = Architecture::X64,
+      .name = "GFNI",
+      .use = LoweringUse::Unread },
 });
 
 static_assert(
@@ -346,7 +352,9 @@ struct CpuFeatureImplication
 
 /// Every feature that implies another, in enumerator order: AVX2 and FMA are VEX encodings, AVX's; every
 /// AVX-512 extension is an extension of AVX-512 Foundation's EVEX encodings. The probe reports each only
-/// beside what it implies (execution::CpuidFeatureTable's prerequisites), so a probed set is consistent.
+/// beside what it implies (execution::CpuidFeatureTable's prerequisites), so a probed set is consistent. GFNI
+/// implies nothing: its legacy encoding is SSE's, and a row that wants its VEX or EVEX form requires AVX or
+/// AVX-512 VL in its own Requires set (D29).
 inline constexpr auto CpuFeatureImplicationTable = [] {
     using enum CpuFeature;
     constexpr auto BesideAvx = CpuFeatures {}.with(Avx);

@@ -385,10 +385,10 @@ TEST_CASE("Identity.aCompiledEnginesProposalsAreItsCompilersPart")
 
 TEST_CASE("Identity.unreadCpuFeaturesLeaveTheKeyAlone")
 {
-    // isoline#108: a CPU feature no lowering reads (AVX-512 BW, VBMI and VNNI, AVX-VNNI) changes no generated
-    // code, so it is left out of a compiled engine's identity. Two hosts that differ only in it share an
-    // artifact, and one compiled where it is runs where it is not. A feature a lowering reads (SSE4.1) still
-    // keys and gates.
+    // isoline#108: a CPU feature no lowering reads (AVX-512 BW, VBMI and VNNI, AVX-VNNI, GFNI) changes no
+    // generated code, so it is left out of a compiled engine's identity. Two hosts that differ only in it
+    // share an artifact, and one compiled where it is runs where it is not. A feature a lowering reads
+    // (SSE4.1) still keys and gates.
     using isoline::compiler::machine::CpuFeature;
     auto const targetWith = [](CpuFeatures features) {
         return TargetDescription { .architecture = Architecture::X64,
@@ -399,7 +399,8 @@ TEST_CASE("Identity.unreadCpuFeaturesLeaveTheKeyAlone")
     auto const wide = plain.with(CpuFeature::Avx512Bw)
                           .with(CpuFeature::Avx512Vbmi)
                           .with(CpuFeature::Avx512Vnni)
-                          .with(CpuFeature::AvxVnni);
+                          .with(CpuFeature::AvxVnni)
+                          .with(CpuFeature::Gfni);
     auto const identityFor = [&](CpuFeatures features) {
         return identityOf(
             IdentityInputs { .engine = ExecutionEngine::Compiled, .target = targetWith(features) });
