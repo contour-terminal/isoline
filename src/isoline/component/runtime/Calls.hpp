@@ -574,13 +574,13 @@ template <typename Lower, typename Lift>
     auto innermost = std::optional<TaskInProgress> {};
     if (store.scheduler().currentThread() != nullptr) [[unlikely]]
     {
-        auto admitted = TaskInProgress::admit(*plan.instance());
-        if (!admitted)
+        if (auto begun = TaskInProgress::beginIn(
+                innermost, store.resources().tasks(), store.scheduler(), *plan.instance());
+            !begun)
         {
             store.lockDown();
-            return std::unexpected { CallError { std::move(admitted.error()) } };
+            return std::unexpected { CallError { std::move(begun.error()) } };
         }
-        innermost.emplace(*admitted, store.resources().tasks(), store.scheduler(), *plan.instance());
     }
     auto call = DirectCall { store, plan };
     auto outcome = call.run(values, lower, lift);

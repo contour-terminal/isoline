@@ -385,18 +385,25 @@ std::expected<TaskInProgress, Trap> TaskInProgress::begin(TaskTable& tasks,
                                                           Scheduler& scheduler,
                                                           ComponentInstanceState& instance)
 {
-    auto admitted = admit(instance);
-    if (!admitted)
+    if (auto admitted = admit(instance); !admitted)
         return std::unexpected { std::move(admitted.error()) };
-    return std::expected<TaskInProgress, Trap> { std::in_place, *admitted, tasks, scheduler, instance };
+    return std::expected<TaskInProgress, Trap> { std::in_place, Admitted {}, tasks, scheduler, instance };
 }
 
-std::expected<TaskInProgress::Admitted, Trap> TaskInProgress::admit(ComponentInstanceState& instance)
+std::expected<void, Trap> TaskInProgress::beginIn(std::optional<TaskInProgress>& slot,
+                                                  TaskTable& tasks,
+                                                  Scheduler& scheduler,
+                                                  ComponentInstanceState& instance)
 {
-    // definitions.py's register_thread: the table's room first, so that nothing is left behind a refusal.
-    if (auto reserved = instance.threads.reserveOne(); !reserved)
-        return std::unexpected { std::move(reserved.error()) };
-    return Admitted {};
+    if (auto admitted = admit(instance); !admitted)
+        return std::unexpected { std::move(admitted.error()) };
+    slot.emplace(Admitted {}, tasks, scheduler, instance);
+    return {};
+}
+
+std::expected<void, Trap> TaskInProgress::admit(ComponentInstanceState& instance)
+{
+    return instance.threads.reserveOne();
 }
 
 TaskInProgress::TaskInProgress(Admitted /*admitted*/,

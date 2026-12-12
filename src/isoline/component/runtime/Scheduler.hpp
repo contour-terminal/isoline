@@ -339,10 +339,19 @@ class Scheduler
 /// outlives it, and the task ends with the last of them (TaskTable::endWhenThreadless()).
 class TaskInProgress
 {
-    /// The key of the constructor, which only begin() makes: it made room for the thread.
-    struct Admitted
+    /// The key of the constructor, which only begin() and beginIn() make, once they made room for the thread:
+    /// made by nobody else, and spent by the one construction it was made for.
+    class Admitted
     {
-        explicit Admitted() = default;
+        friend class TaskInProgress;
+        Admitted() = default;
+
+      public:
+        Admitted(Admitted const&) = delete;
+        Admitted(Admitted&&) = default;
+        Admitted& operator=(Admitted const&) = delete;
+        Admitted& operator=(Admitted&&) = delete;
+        ~Admitted() = default;
     };
 
   public:
@@ -356,13 +365,20 @@ class TaskInProgress
     [[nodiscard]] static std::expected<TaskInProgress, canonical::Trap> begin(
         TaskTable& tasks, Scheduler& scheduler, ComponentInstanceState& instance);
 
-    /// Makes room for the thread of a call of @p instance, for a caller that keeps the TaskInProgress in
-    /// place (std::optional::emplace()) rather than take begin()'s.
-    /// @param instance The callee's component instance.
-    /// @return The constructor's key; or Threads when the instance's thread table holds its limit.
-    [[nodiscard]] static std::expected<Admitted, canonical::Trap> admit(ComponentInstanceState& instance);
+    /// Begins what begin() does in @p slot, for a caller that keeps the TaskInProgress in place.
+    /// @param slot Where it lives; empty.
+    /// @param tasks The table the task lives in; outlives it.
+    /// @param scheduler The scheduler whose current stack the call runs on; outlives it.
+    /// @param instance The callee's component instance, whose thread table the thread joins; outlives it.
+    /// @return Nothing; or Threads when that table holds its limit, @p slot left empty.
+    /// @throws std::bad_alloc When the task or the thread cannot be stored; nothing is left behind.
+    [[nodiscard]] static std::expected<void, canonical::Trap> beginIn(std::optional<TaskInProgress>& slot,
+                                                                      TaskTable& tasks,
+                                                                      Scheduler& scheduler,
+                                                                      ComponentInstanceState& instance);
 
-    /// What begin() makes, once the instance's thread table has room for the thread.
+    /// What begin() and beginIn() make, once the instance's thread table has room for the thread; public for
+    /// std::optional::emplace() and std::expected's in-place construction only, as nobody else has a key.
     TaskInProgress(Admitted, TaskTable& tasks, Scheduler& scheduler, ComponentInstanceState& instance);
     TaskInProgress(TaskInProgress const&) = delete;
     TaskInProgress& operator=(TaskInProgress const&) = delete;
@@ -374,6 +390,11 @@ class TaskInProgress
     [[nodiscard]] TaskId id() const noexcept { return _task->id(); }
 
   private:
+    /// Makes room for the thread of a call of @p instance (definitions.py's register_thread: the table's room
+    /// first, so that nothing is left behind a refusal).
+    /// @return Nothing; or Threads when the instance's thread table holds its limit.
+    [[nodiscard]] static std::expected<void, canonical::Trap> admit(ComponentInstanceState& instance);
+
     TaskTable* _tasks;
     Scheduler* _scheduler;
     ComponentInstanceState* _instance;
