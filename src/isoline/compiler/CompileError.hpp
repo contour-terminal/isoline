@@ -44,10 +44,13 @@ enum class CompileErrorCode : uint8_t
     TooManyRootCells,
     /// A function's stack maps list more slots than CompileLimits::maxStackMapSlots (P5b Decision D22).
     TooManyStackMapSlots,
+    /// The target's CPU features hold one without a feature it implies (machine::CpuFeatureImplicationTable,
+    /// P5b Decision D25): no CPU's set, which a masked tier could select a row it cannot run under.
+    InconsistentCpuFeatures,
 };
 
 /// The last CompileErrorCode enumerator.
-inline constexpr auto LastCompileErrorCode = CompileErrorCode::TooManyStackMapSlots;
+inline constexpr auto LastCompileErrorCode = CompileErrorCode::InconsistentCpuFeatures;
 
 /// How many CompileErrorCode enumerators there are.
 inline constexpr auto CompileErrorCodeCount = static_cast<std::size_t>(LastCompileErrorCode) + 1;
@@ -121,6 +124,9 @@ inline constexpr auto CompileErrorTable = std::to_array<CompileErrorRow>({
     { .code = CompileErrorCode::TooManyStackMapSlots,
       .text = "too many stack map slots",
       .limit = ImplementationLimit::Yes },
+    { .code = CompileErrorCode::InconsistentCpuFeatures,
+      .text = "inconsistent CPU features",
+      .limit = ImplementationLimit::No },
 });
 
 static_assert(

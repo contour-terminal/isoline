@@ -42,10 +42,12 @@ enum class CpuFeatureCap : uint8_t
     Sse42,    ///< x86-64: SimdTierTable's SSE4.2 tier and POPCNT (psABI x86-64-v2).
     Avx2, ///< x86-64: SimdTierTable's AVX2 tier, LZCNT, BMI1 and BMI2 (psABI x86-64-v3): GitHub's hosted x64
           ///< runners, without AVX-512 and AVX-VNNI.
+    Avx512,     ///< x86-64: SimdTierTable's AVX-512 tier and the AVX2 cap's scalar features (P5b D25).
+    Avx512Full, ///< x86-64: SimdTierTable's AVX-512 full tier and the AVX2 cap's scalar features (P5b D25).
 };
 
 /// The last CpuFeatureCap enumerator.
-inline constexpr auto LastCpuFeatureCap = CpuFeatureCap::Avx2;
+inline constexpr auto LastCpuFeatureCap = CpuFeatureCap::Avx512Full;
 
 /// The environment variable a test build reads its cap from.
 inline constexpr auto CpuFeatureCapVariable = std::string_view { "ISOLINE_CPU_FEATURE_CAP" };
@@ -92,6 +94,14 @@ inline constexpr auto CpuFeatureCapTable = [] {
         { CpuFeatureCap::Avx2,
           "avx2",
           detail::onX64Only(detail::simdTierNamed("AVX2").with(Popcnt).with(Lzcnt).with(Bmi1).with(Bmi2)) },
+        { CpuFeatureCap::Avx512,
+          "avx512",
+          detail::onX64Only(
+              detail::simdTierNamed("AVX-512").with(Popcnt).with(Lzcnt).with(Bmi1).with(Bmi2)) },
+        { CpuFeatureCap::Avx512Full,
+          "avx512-full",
+          detail::onX64Only(
+              detail::simdTierNamed("AVX-512 full").with(Popcnt).with(Lzcnt).with(Bmi1).with(Bmi2)) },
     });
 }();
 

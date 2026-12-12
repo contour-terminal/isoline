@@ -123,6 +123,7 @@ TEST_CASE("CompileError.everyCodeHasItsExactText")
         { .code = CompileErrorCode::TooManyExceptionEdges, .text = "too many exception edges" },
         { .code = CompileErrorCode::TooManyRootCells, .text = "too many exception root cells" },
         { .code = CompileErrorCode::TooManyStackMapSlots, .text = "too many stack map slots" },
+        { .code = CompileErrorCode::InconsistentCpuFeatures, .text = "inconsistent CPU features" },
     });
     REQUIRE(expected.size() == CompileErrorCodeCount);
     for (auto const index: std::views::iota(std::size_t { 0 }, CompileErrorCodeCount))

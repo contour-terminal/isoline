@@ -185,6 +185,8 @@ namespace
         /// Compiles every function, then the trampoline and the adapters.
         [[nodiscard]] std::expected<CompiledCode, CompileError> run()
         {
+            if (auto const consistent = checkConsistent(_config.target.features); !consistent)
+                return std::unexpected { consistent.error() };
             if (auto const checked = checkModuleWithin(_module, _target.loweredFeatures()); !checked)
                 return std::unexpected { checked.error() };
             try
@@ -925,6 +927,13 @@ Compiler::Compiler(CompileConfig config,
     // A feature no plan of the compiler compiles is refused before any compile; one it does not compile yet
     // is refused module by module, by use (checkModule()).
     Require(plannedFeatures().includes(_config.features));
+}
+
+std::expected<void, CompileError> checkConsistent(machine::CpuFeatures features) noexcept
+{
+    if (machine::missingImplications(features) != machine::CpuFeatures {})
+        return std::unexpected { CompileError { .code = CompileErrorCode::InconsistentCpuFeatures } };
+    return {};
 }
 
 std::expected<CompiledCode, CompileError> Compiler::compile(validate::ValidatedModule const& module) const
