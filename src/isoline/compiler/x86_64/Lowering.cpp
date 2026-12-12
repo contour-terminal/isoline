@@ -1425,9 +1425,7 @@ namespace
     void storeOutgoing(Writer const& writer, VirtualRegister reg, uint32_t offset)
     {
         auto const& function = writer.function();
-        auto const form = function.width(reg) == machine::ValueWidth::Vector    ? Mnemonic::MovupsMR
-                          : function.registerClass(reg) == RegisterClass::Float ? Mnemonic::MovsdMR
-                                                                                : Mnemonic::Mov64MR;
+        auto const form = slotMoveOf(slotClassOf(function.width(reg), function.registerClass(reg))).store;
         writer.emit(form, { at(Gpr::Rsp, offset), writer.use(reg) });
     }
 
@@ -3687,9 +3685,7 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         case Pseudo::LoadIncomingFloat:
         case Pseudo::LoadIncomingVector: {
             auto const offset = static_cast<int64_t>(_frame->totalBytes) + immediateOf(operands[1]);
-            auto const form = *pseudo == Pseudo::LoadIncomingGeneral ? Mnemonic::Mov64RM
-                              : *pseudo == Pseudo::LoadIncomingFloat ? Mnemonic::MovsdRM
-                                                                     : Mnemonic::MovupsRM;
+            auto const form = slotMoveOf(slotClassOf(*pseudo)).load;
             assembler.emit(form, { operands[0], at(Gpr::Rsp, offset) });
         }
             return;

@@ -213,7 +213,7 @@ namespace
         // A V128 moves its 16 bytes (P5b D4): movaps between registers, movups to and from its slot, and two
         // words' push and pop between slots.
         Require(move.from.width == move.to.width);
-        auto const isVector = move.from.width == machine::ValueWidth::Vector;
+        auto const& slotMove = slotMoveOf(slotClassOf(move.from.width, move.from.registerClass));
         auto const isFloat = move.from.registerClass == machine::RegisterClass::Float;
         auto const registerOperand = [](machine::Location const& location) {
             return machine::MachineOperand { machine::RegisterOperand {
@@ -232,15 +232,9 @@ namespace
                            { registerOperand(move.to), registerOperand(move.from) });
         }
         else if (toRegister)
-            assembler.emit(isVector  ? Mnemonic::MovupsRM
-                           : isFloat ? Mnemonic::MovsdRM
-                                     : Mnemonic::Mov64RM,
-                           { registerOperand(move.to), slotOperand(move.from) });
+            assembler.emit(slotMove.load, { registerOperand(move.to), slotOperand(move.from) });
         else if (fromRegister)
-            assembler.emit(isVector  ? Mnemonic::MovupsMR
-                           : isFloat ? Mnemonic::MovsdMR
-                                     : Mnemonic::Mov64MR,
-                           { slotOperand(move.to), registerOperand(move.from) });
+            assembler.emit(slotMove.store, { slotOperand(move.to), registerOperand(move.from) });
         else
         {
             // Without a register of the function's: push reads its operand before rsp moves, pop writes its

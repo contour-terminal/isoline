@@ -1192,9 +1192,10 @@ namespace
                                                      .role = OperandRole::Use } });
                 else
                     _writer.emit(
-                        type == Type::V128                      ? Pseudo::LoadIncomingVector
-                        : registerClass == RegisterClass::Float ? Pseudo::LoadIncomingFloat
-                                                                : Pseudo::LoadIncomingGeneral,
+                        slotMoveOf(slotClassOf(type == Type::V128 ? machine::ValueWidth::Vector
+                                                                  : machine::ValueWidth::Word,
+                                               registerClass))
+                            .loadIncoming,
                         { _writer.def(reg), immediate(std::get<machine::StackOffset>(location).bytes) });
                 return reg;
             };
@@ -2811,9 +2812,8 @@ namespace
             Require(_resultArea.has_value()); // the caller passed its area
             auto const offset = static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes);
             // A stack result takes its slot whole: a word, or a V128's 16 bytes.
-            auto const form = _machine.width(value) == machine::ValueWidth::Vector    ? Mnemonic::MovupsMR
-                              : _machine.registerClass(value) == RegisterClass::Float ? Mnemonic::MovsdMR
-                                                                                      : Mnemonic::Mov64MR;
+            auto const form =
+                slotMoveOf(slotClassOf(_machine.width(value), _machine.registerClass(value))).store;
             _writer.emit(form, { _writer.at(*_resultArea, offset), _writer.use(value) });
         }
         // The internal convention splits its results (SplitAcrossRegisters): no pointer to them comes back.
