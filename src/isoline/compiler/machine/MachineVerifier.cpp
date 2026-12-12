@@ -249,6 +249,8 @@ namespace
         uint32_t count = 0;           ///< How many definitions it has.
         DefinitionSite site = DefinitionSite::Instruction; ///< By an instruction, or as a parameter.
         uint32_t block = 0;                                ///< A parameter's block.
+        /// A parameter's position among its block's: the argument of each edge into the block that it takes.
+        uint32_t position = 0;
     };
 
     /// Every virtual register's definition in @p function.
@@ -260,12 +262,13 @@ namespace
         {
             auto const id = BlockId { block };
             auto const instructions = function.instructions(id);
-            for (auto const parameter: function.parameters(id))
+            for (auto const [position, parameter]: core::views::enumerate(function.parameters(id)))
             {
                 auto& definition = definitions[std::to_underlying(parameter)];
                 ++definition.count;
                 definition.site = DefinitionSite::Parameter;
                 definition.block = block;
+                definition.position = static_cast<uint32_t>(position);
                 definition.next = instructions.empty() ? NoDefinition : instructions.front();
             }
             for (auto const [position, index]: core::views::enumerate(instructions))
@@ -284,19 +287,27 @@ namespace
         return definitions;
     }
 
-    /// Per block of @p function, its predecessors' terminators: where the moves of an edge out of a block
-    /// with one successor run.
-    [[nodiscard]] std::pmr::vector<std::pmr::vector<uint32_t>> incomingTerminatorsOf(
+    /// An edge into a block, as verifyRootCells() asks it whether it delivers a parameter to its cell.
+    struct IncomingEdge
+    {
+        uint32_t terminator = 0; ///< Its block's terminator: where the moves of an edge out of a block with
+                                 ///< one successor run.
+        std::span<VirtualRegister const> arguments; ///< What it passes, one per parameter of its target.
+    };
+
+    /// Per block of @p function, the edges into it.
+    [[nodiscard]] std::pmr::vector<std::pmr::vector<IncomingEdge>> incomingEdgesOf(
         MachineFunction const& function)
     {
-        auto incoming = std::pmr::vector<std::pmr::vector<uint32_t>>(
-            function.blockCount(), std::pmr::vector<uint32_t> { &function.memory() }, &function.memory());
+        auto incoming = std::pmr::vector<std::pmr::vector<IncomingEdge>>(
+            function.blockCount(), std::pmr::vector<IncomingEdge> { &function.memory() }, &function.memory());
         for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
         {
             auto const instructions = function.instructions(BlockId { block });
             for (auto const& edge: function.edges(BlockId { block }))
                 if (!instructions.empty())
-                    incoming[std::to_underlying(edge.target)].push_back(instructions.back());
+                    incoming[std::to_underlying(edge.target)].push_back(IncomingEdge {
+                        .terminator = instructions.back(), .arguments = function.arguments(edge) });
         }
         return incoming;
     }
@@ -312,15 +323,19 @@ std::expected<void, CompileError> verifyRootCells(MachineFunction const& functio
             return move.to.kind == LocationKind::Slot && move.to.index == cell;
         });
     };
-    auto const incoming = incomingTerminatorsOf(function);
+    auto const incoming = incomingEdgesOf(function);
     // A parameter's cell is written by the store at its block's first gap, or by every edge that delivers it
-    // there (an edge's moves into the parameter's place, which is its cell).
-    auto const delivered = [&](RootDefinition const& definition, uint32_t cell) {
+    // there (an edge's moves into the parameter's place, which is its cell). An edge that passes the
+    // parameter on to itself, as a loop's back edge does a local the loop leaves alone, finds it in its cell
+    // already: the cell is the root's own, so nothing else wrote it since.
+    auto const delivered = [&](VirtualRegister root, RootDefinition const& definition, uint32_t cell) {
         if (definition.next != NoDefinition && writes(definition.next, cell))
             return true;
         auto const& predecessors = incoming[definition.block];
-        return !predecessors.empty() && std::ranges::all_of(predecessors, [&](uint32_t terminator) {
-            return writes(terminator, cell);
+        return !predecessors.empty() && std::ranges::all_of(predecessors, [&](IncomingEdge const& edge) {
+            return writes(edge.terminator, cell)
+                   || (definition.position < edge.arguments.size()
+                       && edge.arguments[definition.position] == root);
         });
     };
     for (auto const& safepoint: function.safepoints())
@@ -335,7 +350,7 @@ std::expected<void, CompileError> verifyRootCells(MachineFunction const& functio
             if (definition.site == DefinitionSite::Instruction
                 && (definition.next == NoDefinition || !writes(definition.next, cell)))
                 return broken();
-            if (definition.site == DefinitionSite::Parameter && !delivered(definition, cell))
+            if (definition.site == DefinitionSite::Parameter && !delivered(root, definition, cell))
                 return broken();
             // And no safepoint stores it: right before one, only a definition's own store writes a cell.
             if (definition.next != safepoint.instruction && writes(safepoint.instruction, cell))
