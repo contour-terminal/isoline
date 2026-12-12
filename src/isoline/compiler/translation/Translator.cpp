@@ -487,8 +487,10 @@ namespace
         [[nodiscard]] uint64_t widthOf(Frame const& frame, uint32_t values) const noexcept;
         [[nodiscard]] std::span<ValueId const> loopArguments(Frame const& frame);
         [[nodiscard]] BlockId labelOf(Frame& frame);
-        [[nodiscard]] Outcome reserve(uint64_t operands, uint64_t immediates) const;
+        [[nodiscard]] Outcome reserve(uint64_t operands, uint64_t immediates);
         [[nodiscard]] Outcome checkPools() const;
+        [[nodiscard]] PoolEntries pools() const noexcept;
+        void holdToCeiling() const noexcept;
         [[nodiscard]] Outcome checkBlockParameters(uint64_t count) const;
         [[nodiscard]] std::expected<void, CompileError> pushTypes(std::span<binary::ValueType const> types);
         [[nodiscard]] std::optional<binary::BranchLikelihood> hintAt(uint32_t index) noexcept;
@@ -592,6 +594,8 @@ namespace
         uint64_t _unitsRead = 0;       ///< The WebAssembly instructions and br_table labels read so far.
         uint64_t _nextCancellationPoll =
             0; ///< The units of work (IR instructions and units read) of the next poll.
+        /// The latest reservation's ceiling, held where the build enforces it (TranslationCeilingCheck).
+        ReservationCeiling _ceiling { PoolEntries {}, PoolEntries {} };
     };
 
     Translation::Translation(TranslationInput const& input,
@@ -696,6 +700,7 @@ namespace
         }
         Require(_frames.empty());
         // The last instruction's emission, which no next instruction's reservation checks.
+        holdToCeiling();
         if (auto checked = checkPools(); !checked)
             return std::unexpected { checked.error() }; // uncovered(pool-backstop-never-fires)
         return std::move(_function);
@@ -2725,18 +2730,37 @@ namespace
         // uncovered-end(pool-backstop-never-fires)
     }
 
-    Translation::Outcome Translation::reserve(uint64_t operands, uint64_t immediates) const
+    Translation::Outcome Translation::reserve(uint64_t operands, uint64_t immediates)
     {
+        holdToCeiling();
         if (auto checked = checkPools(); !checked)
             return checked; // uncovered(pool-backstop-never-fires)
         auto const limit = translationPoolCap(_input.limits);
-        auto const operandDemand = _function.operandPoolSize() + operands + FixedEmission;
-        auto const immediateDemand = _function.immediatePoolSize() + immediates + FixedEmission;
-        auto const demand = std::max(operandDemand, immediateDemand);
+        auto const reserved =
+            PoolEntries { .operands = operands + FixedEmission, .immediates = immediates + FixedEmission };
+        auto const pooled = pools();
+        auto const demand =
+            std::max(pooled.operands + reserved.operands, pooled.immediates + reserved.immediates);
         if (demand > limit)
             return refusal(
                 CompileErrorCode::PoolTooLarge, _input.codeIndex, demand, limit, PoolCheck::Reservation);
+        if constexpr (TranslationCeilingCheck == CeilingCheck::Enforced)
+            _ceiling = ReservationCeiling { pooled, reserved };
         return {};
+    }
+
+    PoolEntries Translation::pools() const noexcept
+    {
+        return PoolEntries { .operands = _function.operandPoolSize(),
+                             .immediates = _function.immediatePoolSize() };
+    }
+
+    void Translation::holdToCeiling() const noexcept
+    {
+        // Every append since the latest reservation within what it reserved, whatever the pools' fill: a
+        // construct that outran its reservation ends the process here, in the first test that drives it.
+        if constexpr (TranslationCeilingCheck == CeilingCheck::Enforced)
+            _ceiling.check(pools());
     }
 
     Translation::Outcome Translation::checkBlockParameters(uint64_t count) const
@@ -2895,6 +2919,11 @@ namespace
         return block;
     }
 } // namespace
+
+void ReservationCeiling::check(PoolEntries pools) const noexcept
+{
+    ISOLINE_INVARIANT(covers(pools));
+}
 
 std::expected<intermediate::Function, CompileError> translate(TranslationInput const& input,
                                                               std::pmr::memory_resource& memory)

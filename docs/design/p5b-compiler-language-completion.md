@@ -571,6 +571,13 @@ that tasks running in parallel never edit the same list. The README there gives 
   (`GeneratorLimits::compiledFeatures`): `RareEdgesDigest` is generated within `RareEdgesFeatures`, P5's compiled
   features, and each committed input of `tests/fuzz/regressions/{differential,compile}` within the set
   `tests/fuzz/regressions/pinned-features.txt` names. The gate flips of Tasks 9, 17 and 28 re-pin none of them.
+- **2026-12-12, #69 (Task 3's follow-up).** `reserve()` records a ceiling (`ReservationCeiling`: the pools, the
+  demand, `FixedEmission`). Each later reservation, and the function's end, checks the pools against it. Ruling:
+  the check is debug and test only (`TranslationCeilingCheck`, enforced without `NDEBUG`), so release compile
+  paths are unchanged and keep the backstop's `PoolTooLarge` refusal. A construct that appends more than it
+  reserved, and more than one instruction's fixed part, now ends the first test that drives it, whatever the
+  pools' fill. The reservation sweep gains a `br_table` row whose loop edges each settle a stale memory bound
+  (`EdgeSettle`).
 
 - **2026-12-09, Tasks 2–5 land together, every row `Staged`.** Ruling: Tasks 2–4 and Task 5 (tail calls, shared
   parts, in progress on the same branch) land on `master` in one PR, and `WideArithmetic` goes back to `Staged` in

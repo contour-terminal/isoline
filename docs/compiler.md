@@ -809,6 +809,15 @@ the artifact cap grows by per stack-map record (P5b Decision D22; checked agains
 - `StackMapSlotBytes`: 4 bytes per stack-map slot, what the artifact cap grows by per root a safepoint lists.
 <!-- compiler-caps:end -->
 
+Translation holds both IR pools to `maxPoolEntries` (at most half of what a pool index addresses,
+`translationPoolCap()`) by reserving before it appends: every instruction room for its fixed part, and a wide
+construct (a call's arguments and results, a branch's or a `br_table`'s edges, a block's parameters) its width
+on top. A construct that appends more than it reserved is a translator defect. In release builds the backstop
+refuses it, `PoolTooLarge` at the next instruction, but only once the pools pass the cap. Debug builds, which
+the tests run, also hold the pools to the latest reservation's ceiling (`ReservationCeiling`: the pools when it
+was made, plus what it reserved), checked at the next reservation and at the function's end. So any test that
+drives a construct wider than an instruction's fixed part ends on its shortfall, whatever the pools' fill.
+
 ### How the weights were measured
 
 `Hostile.eachWeightClassStaysWithinItsWeight` (`src/isoline/compiler/Hostile_test.cpp`, `[.hostile]`) compiles one
