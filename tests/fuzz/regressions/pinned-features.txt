@@ -10,6 +10,10 @@
 # P5's compiled features (P5CompiledGeneratorFeatures): what every input found before P5b's first flip drew from.
 set p5 sign-extension nontrapping-float-to-int multi-value reference-types bulk-memory extended-const multi-memory memory64 branch-hinting annotations custom-page-sizes
 
+# P5b-a's compiled features: P5's with its gate's flips (tail calls, typed function references, exceptions and
+# wide arithmetic), vectors still staged. The live CompiledGeneratorFeatures from P5b-a's gate on.
+set p5b-a sign-extension nontrapping-float-to-int multi-value reference-types bulk-memory tail-call extended-const function-references multi-memory exception-handling memory64 branch-hinting annotations wide-arithmetic custom-page-sizes
+
 input compile/generated-artifact-cap-13685f68e5bf.bin p5
 input compile/generated-artifact-cap-141545285132.bin p5
 input compile/generated-artifact-cap-198a91a1482e.bin p5
@@ -31,6 +35,7 @@ input compile/generated-artifact-cap-fc08a83309dd.bin p5
 input compile/generated-artifact-cap-ff4a167fae4b.bin p5
 input compile/generated-empty.bin p5
 input compile/raw-empty-module.bin p5
+input differential/lowering-loop-carried-root-production.bin p5b-a
 input differential/seed-0-empty.bin p5
 input differential/seed-1-ff.bin p5
 input differential/timeout-global-get-tail-call-loop.bin p5

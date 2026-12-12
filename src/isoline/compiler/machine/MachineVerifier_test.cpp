@@ -375,3 +375,56 @@ TEST_CASE("MachineVerifier.parameterRootCellIsWritten")
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code == CompileErrorCode::InternalVerificationFailed);
 }
+
+TEST_CASE("MachineVerifier.parameterRootPassedToItselfKeepsItsCell")
+{
+    // A loop header's parameter that a back edge passes on unchanged (a local the loop body does not set) is
+    // already in its cell there: the cell is its own, written by the edge that entered the loop, so the back
+    // edge moves nothing into it. Another value passed on that edge with no move into the cell is refused.
+    // (The differential fuzzer's finding of issue #89: a loop-carried exnref local, refused in lowering.)
+    using isoline::compiler::machine::Location;
+    using isoline::compiler::machine::MachineSafepoint;
+    using isoline::compiler::machine::Move;
+    using isoline::compiler::machine::verifyRootCells;
+    enum class BackEdge : uint8_t
+    {
+        PassesTheParameter, ///< The back edge passes p to p.
+        PassesAnother,      ///< It passes y to p, and moves nothing into p's cell.
+    };
+    auto const verified = [](BackEdge backEdge) {
+        std::pmr::monotonic_buffer_resource memory;
+        auto function = MachineFunction { memory };
+        auto const entry = function.createBlock(Hotness::Normal);
+        auto const header = function.createBlock(Hotness::Normal);
+        auto const latch = function.createBlock(Hotness::Normal);
+        auto const x = function.createVirtualRegister(RegisterClass::General);
+        auto const p = function.createVirtualRegister(RegisterClass::General);
+        auto const y = function.createVirtualRegister(RegisterClass::General);
+        std::ignore = function.append(entry,
+                                      opcodeOf(FakeOpcode::Constant),
+                                      std::to_array<MachineOperand>({ def(function, x), Immediate { 1 } }));
+        auto const entered = std::array { x };
+        terminate(function, entry, std::array { EdgeTo { .target = header, .arguments = entered } });
+        function.setParameters(header, std::array { p });
+        auto const call = function.append(
+            header, opcodeOf(FakeOpcode::Call), std::to_array<MachineOperand>({ ClobberOperand {} }));
+        terminate(function, header, std::array { EdgeTo { .target = latch } });
+        std::ignore = function.append(latch,
+                                      opcodeOf(FakeOpcode::Constant),
+                                      std::to_array<MachineOperand>({ def(function, y), Immediate { 2 } }));
+        auto const carried = std::array { backEdge == BackEdge::PassesTheParameter ? p : y };
+        terminate(function, latch, std::array { EdgeTo { .target = header, .arguments = carried } });
+        function.addSafepoint(MachineSafepoint { .instruction = call }, std::array { p });
+        constexpr auto Offset = uint32_t { 16 };
+        function.setRootCell(p, Offset);
+        auto const g0 = PhysicalRegister { .registerClass = RegisterClass::General, .number = 0 };
+        auto const moves = std::array { Move { .from = Location::of(g0),
+                                               .to = Location::slot(RegisterClass::General, Offset) } };
+        function.setMovesBefore(function.instructions(entry).back(), moves);
+        return verifyRootCells(function);
+    };
+    CHECK(verified(BackEdge::PassesTheParameter).has_value());
+    auto const refused = verified(BackEdge::PassesAnother);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == CompileErrorCode::InternalVerificationFailed);
+}
