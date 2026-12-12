@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 // Component threads and tasks (P12 D1, D9; definitions.py's Thread, Task and Table): a thread runs on a fiber
-// of its own and blocks by suspending it; the Scheduler resumes it. A task is a component call in progress,
-// as its borrows and its threads name it.
+// of its own and blocks by suspending it; the Scheduler resumes it. A call on its caller's stack runs under a
+// seatless thread, a record with no fiber of its own. A task is a component call in progress, as its borrows
+// and its threads name it.
 
 #include <array>
 #include <cstddef>
@@ -165,9 +166,17 @@ struct Park
 /// error the resume that saw it returns. A std::function, as ThreadEntry is.
 using ThreadStep = std::function<std::expected<std::optional<Park>, CallError>(Thread&)>;
 
-/// What a thread runs: a stackful thread's entry, on the fiber it keeps for life, or a worker-fiber thread's
-/// step, on a worker fiber per core call (D1).
-using ThreadBody = std::variant<ThreadEntry, ThreadStep>;
+/// What a seatless thread runs: nothing of its own. It is the thread of a call on its caller's stack (an
+/// inline call, a guest destructor, a `realloc`), which runs there, never on a fiber of its own: its context
+/// slots, its index, and the thread the built-ins asking for the current one find (Wasmtime 51's
+/// GuestThread, which every task has, with or without a fiber). It never blocks: it has no fiber to suspend.
+struct Seatless
+{
+};
+
+/// What a thread runs: a stackful thread's entry, on the fiber it keeps for life, a worker-fiber thread's
+/// step, on a worker fiber per core call (D1), or nothing, on its caller's stack (Seatless).
+using ThreadBody = std::variant<ThreadEntry, ThreadStep, Seatless>;
 
 /// What a caller cancels a call through (definitions.py's OnCancel, as data): the task it names.
 struct CancelHandle
@@ -408,6 +417,12 @@ class TaskTable
     /// @param id A task in progress with no live thread (checked: it outlives its threads).
     void end(TaskId id) noexcept;
 
+    /// Ends a task whose call on its caller's stack ended (TaskInProgress): at once, or, while threads it
+    /// made live on (a guest destructor's `thread.new-indirect`), with the last of them, as a task on threads
+    /// of its own ends.
+    /// @param id A task in progress whose seatless thread was released (checked).
+    void endWhenThreadless(TaskId id) noexcept;
+
     /// Ends every task still in progress: what a store's teardown does once it unwound their threads (D13),
     /// which left them unresolved. Precondition (checked): none has a live thread.
     void endAll() noexcept;
@@ -434,16 +449,18 @@ class TaskTable
 /// A component thread (definitions.py's Thread): what it runs, the fiber it runs on while it has one, with
 /// that fiber's execution context, and where it stands. Made and released by a Scheduler, which resumes it
 /// and gives it its fiber; it blocks itself, on its fiber, through the members below, each of which checks
-/// that it runs before it changes anything. Neither copied nor moved: its fiber and its scheduler hold its
-/// address.
+/// that it runs before it changes anything. A seatless thread (Seatless) is made by the call on its caller's
+/// stack it belongs to (TaskInProgress), runs while that call does, and never blocks. Neither copied nor
+/// moved: its fiber and its scheduler hold its address.
 class Thread
 {
   public:
-    /// A thread of @p task, not started (Suspended), with no fiber yet; @p task counts it until it is
-    /// released.
+    /// A thread of @p task, not started (Suspended), with no fiber yet; or, Seatless, running on its
+    /// caller's stack. @p task counts it until it is released.
     /// @param scheduler The scheduler that runs it; outlives it.
     /// @param task Its task; outlives it.
-    /// @param body What it runs: an entry on a fiber of its own, or a step on a worker fiber per core call.
+    /// @param body What it runs: an entry on a fiber of its own, a step on a worker fiber per core call, or
+    ///        nothing (Seatless).
     Thread(Scheduler& scheduler, Task& task, ThreadBody body) noexcept;
 
     Thread(Thread const&) = delete;
@@ -471,12 +488,13 @@ class Thread
     [[nodiscard]] bool ready() const noexcept;
 
     /// Suspends it until an explicit resume (definitions.py's suspend). Each blocking member below checks
-    /// that it runs (it is the scheduler's current thread) before it changes anything; one that blocks
-    /// @p cancellable returns Cancelled at once when its task has a cancellation pending, and on its resume
-    /// when one came meanwhile, delivering it either way.
+    /// that it runs (it is the scheduler's current thread, with no call on its stack besides its own) before
+    /// it changes anything; one that blocks @p cancellable returns Cancelled on its resume when its task has
+    /// a cancellation pending then, delivering it. A seatless thread blocks never: BlockSync, as Wasmtime 51
+    /// traps a synchronous task's (CannotBlockSyncTask).
     /// @param cancellable Whether a cancellation may wake it.
     /// @return Resumed or Cancelled; or Unwound when the resume unwinds it (or the scheduler unwinds
-    ///         already).
+    ///         already), or BlockSync for a seatless thread, nothing changed.
     [[nodiscard]] std::expected<WaitOutcome, canonical::Trap> suspend(Cancellable cancellable);
 
     /// Waits until @p ready holds (definitions.py's wait_until). It always suspends, even when @p ready holds
@@ -554,13 +572,13 @@ class Thread
     /// @return Where it left the thread: parked, or exited (nullopt); or its error.
     [[nodiscard]] std::expected<std::optional<Park>, CallError> run();
 
-    /// The innermost task of its stack (Scheduler::currentTask()).
-    /// @return The innermost call's on its stack; its own task when none is in progress there.
-    [[nodiscard]] Task* innermostTask() const noexcept { return _innermost != nullptr ? _innermost : _task; }
+    /// The innermost thread of its stack (Scheduler::innermostThread()).
+    /// @return The seatless thread of the innermost call on its stack; itself when none is in progress there.
+    [[nodiscard]] Thread* innermostThread() noexcept { return _innermost != nullptr ? _innermost : this; }
 
     /// Switches out of its fiber, to the loop that resumed it, which resumes @p switchTo next if given.
-    /// Checks that it runs before it changes anything; then, unless the scheduler unwinds or a pending
-    /// cancellation is delivered, waits on @p ready (Waiting) or, without one, suspends (Suspended).
+    /// Refuses a seatless thread (BlockSync) and checks that it runs before it changes anything; then,
+    /// unless the scheduler unwinds, waits on @p ready (Waiting) or, without one, suspends (Suspended).
     /// @param ready What it waits for; nullopt to suspend until an explicit resume.
     /// @param switchTo The thread to run next; null for none.
     /// @param cancellable Whether a cancellation may wake it.
@@ -577,8 +595,8 @@ class Thread
     ThreadBody _body;                  ///< What it runs.
     std::optional<FiberSeat> _seat {}; ///< Its fiber while it has one: a worker thread's only in a core call.
     std::list<Thread>::iterator _place {}; ///< Where its scheduler keeps it.
-    Task* _innermost =
-        nullptr; ///< The innermost call's task on its stack, if one runs there besides its own.
+    /// The seatless thread of the innermost call on its stack, if one runs there besides its own.
+    Thread* _innermost = nullptr;
     ThreadState _state = ThreadState::Suspended;
     ReadyPredicate _ready {};        ///< What it waits for, while Waiting.
     Thread* _resumer = nullptr;      ///< The thread whose loop resumed it; null for the host.
@@ -603,6 +621,11 @@ class ThreadIndexTable
     /// An empty table of at most @p limit threads.
     /// @param limit Its cap (ComponentLimits::maxThreads).
     explicit ThreadIndexTable(uint32_t limit) noexcept: _limit { limit } {}
+
+    /// Makes room for one more thread: once it succeeded, the next add() succeeds without allocating.
+    /// @return Nothing; or Threads when the table holds its limit.
+    /// @throws std::bad_alloc When the table cannot grow; nothing changed.
+    [[nodiscard]] std::expected<void, canonical::Trap> reserveOne();
 
     /// Registers @p thread, setting its index.
     /// @param thread A thread with no index (checked).

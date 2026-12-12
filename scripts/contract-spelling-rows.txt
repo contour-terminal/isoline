@@ -109,6 +109,7 @@ component/canonical/Values.cpp | ValueBuilder::finish | 1 | a throwing interface
 component/canonical/Values.cpp | ValueBuilder::slotFor | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/Values.cpp | toText | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/AsyncBuiltins.cpp | deliverTaskReturn | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/AsyncBuiltins.cpp | backpressureInc | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Builtins.cpp | resourceDrop | 2 | a throwing interface
 component/runtime/Calls.cpp | lowerArguments | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Calls.cpp | directPlanOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -126,7 +127,7 @@ component/runtime/ComponentPlan.cpp | PlanBuilder::valueTypeOf | 2 | a throwing 
 component/runtime/ComponentStore.cpp | ComponentStore::bind | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/ComponentStore.cpp | ComponentStore::resolve | 2 | a throwing interface
 component/runtime/ComponentStore.cpp | ComponentStore::run | 9 | a throwing interface
-component/runtime/ComponentStore.cpp | ComponentStore::callGuestDestructor | 1 | a throwing interface
+component/runtime/ComponentStore.cpp | ComponentStore::callGuestDestructor | 2 | a throwing interface
 component/runtime/ComponentStore.cpp | checkedLimits | 1 | calls a function that may throw
 component/runtime/HandleTable.cpp | HandleTable::add | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Resources.cpp | ResourceOperations::liftOwn | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -149,9 +150,11 @@ component/runtime/Streams.cpp | StreamEnd::notify | 3 | a throwing interface
 component/runtime/Streams.cpp | FutureEnd::notify | 4 | a throwing interface
 component/runtime/Streams.cpp | makeEnd | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Streams.cpp | EndTable::newPair | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Scheduler.cpp | TaskInProgress::TaskInProgress | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Threads.cpp | Task::start | 1 | calls a function that may throw
 component/runtime/Threads.cpp | detachedTrap | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Threads.cpp | TaskTable::resolve | 1 | a throwing interface
+component/runtime/Threads.cpp | Thread::run | 1 | calls a function that may throw
 component/runtime/Threads.cpp | Thread::block | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Threads.cpp | Thread::suspendThenResume | 1 | calls a function that may throw
 component/runtime/Threads.cpp | Thread::yieldThenResume | 1 | calls a function that may throw
