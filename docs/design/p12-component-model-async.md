@@ -275,8 +275,12 @@ swaps the stack limit, the async guard range and its TLS call state (`runtime/fi
 them on the calling stack's frame and restores them when the host call returns (`RuntimeStubs.cpp`'s `StackState`),
 and each `CompiledExecutor::enter()` restores its own at its exit. The same values reach the resumed frames, since
 compiled code reads them only after that return; while a fiber waits, though, `ExecutionState` holds the stack that
-ran last's, which `CompiledRoots`' exit-frame walk must not take for the waiting fiber's once P5b Task 14 writes exit
-frames (#238).
+ran last's, which `CompiledRoots`' exit-frame walk must not take for the waiting fiber's. *As built (#238):* the same
+`StackState` parks the calling invocation's exit frame on its stack for as long as the host call runs: a record on
+its own frame (`runtime::ParkedExit`: the exit frame and the invocation's depth on the stack), linked into
+`NativeStackState::parked`, innermost first. A waiting invocation's `CompiledRoots` finds its record there by its
+depth, whether another stack ran since or an invocation nested on its own, and only a running one walks from
+`ExecutionState`'s. `enter()` pays nothing for it: only host calls that may yield do.
 
 **Invocation scopes across a suspension.** A fiber's invocations are not "made in" the host entry's
 `InvocationScope`: each fiber's first core invocation opens its own outermost scope on its own context, joined to the
@@ -305,9 +309,9 @@ saved exit frame — and every `ExceptionRootsRegistration` (already a doubly li
 unregistration is fine).
 
 The compiled half of that walk rests on P5b's per-site stack maps and exit-frame recording (P5b D16, D17; Tasks 13
-and 14), which have not landed: `ContextLayout.hpp:140` says of the exit frame "Nothing writes it yet". Until they
-land, **a sweep is skipped while a compiled fiber is suspended** (the interpreters' frames are walkable today), so
-the rule is sound before and complete after. Async guests then reclaim exceptions as synchronous ones do, and P20's
+and 14). Until they landed, **a sweep was skipped while a compiled fiber was suspended**, or a compiled invocation
+nested on one stack, so the rule was sound before and complete after; since #238 each waiting invocation's roots walk
+from its parked exit frame (above), and neither holds a sweep off. Async guests then reclaim exceptions as synchronous ones do, and P20's
 GC roots get the walk they need. *Rejected:* keeping the store-wide count of every host call (sweeps would stop
 whenever any fiber is suspended, so exception-heavy async guests would hit `ExceptionLimitExceeded` early: a
 behaviour difference between sync and async, and P20 would have to redo it).

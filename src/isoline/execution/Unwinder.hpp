@@ -17,7 +17,9 @@
 //
 // CompiledRoots is the IExceptionRoots of one invocation of compiled code: each of its frames' stack map, the
 // root cells of every exnref in the reference's root set (dead ones included), each a one-word RefWord at a
-// frame-pointer-relative spill slot, and the count of the rest.
+// frame-pointer-relative spill slot, and the count of the rest. It walks from the exit frame the invocation
+// parked while it waits in a host call that may yield (runtime::ParkedExit), on any stack, under nested
+// invocations or not; from the execution state's only while it runs (P12 D6, #238).
 
 #include <expected>
 #include <vector>
@@ -74,36 +76,36 @@ namespace isoline::execution
 
 /// The exception roots of one invocation of compiled code, registered with the store for its run
 /// (runtime::ExceptionRootsRegistration): every Wasm frame of the invocation from its exit frame to its entry
-/// adapter, each at its site's stack map. No frame of an outer invocation is read: a sweep runs only where
-/// its stack's innermost invocation is its only compiled one, and no other stack's waits
-/// (Store::addException()), and the walk ends at the invocation's own adapter.
+/// adapter, each at its site's stack map. The exit frame is the one the invocation parked, while it waits in
+/// a host call that may yield (runtime::ParkedExit): whatever ran since, nested on its stack or on another
+/// stack, left its own in the execution state. Otherwise it is the execution state's, the invocation then the
+/// one running. No frame of another invocation is read: the walk ends at the invocation's own adapter.
 class CompiledRoots final: public runtime::IExceptionRoots
 {
   public:
-    /// The roots of the invocation running on @p state, the innermost of @p invocations in progress on its
-    /// stack.
+    /// The roots of the invocation running on @p state, the innermost of those in progress on @p stack.
     /// @param index Every module's code the executor runs; must outlive the roots.
     /// @param state The execution state; must outlive the roots.
-    /// @param invocations The count of invocations in progress on the invocation's stack, this one included
-    ///                    (runtime::NativeStackState::entries); must outlive the roots. Its value now is this
-    ///                    invocation's depth on the stack, which it must still be whenever the roots are
-    ///                    appended: other stacks' invocations, which begin and end out of LIFO order with it,
-    ///                    are not counted.
+    /// @param stack What the executor keeps of the invocation's stack; must outlive the roots. Its entries,
+    ///              this invocation included, are now this invocation's depth on the stack, by which it finds
+    ///              the exit frame it parked (runtime::NativeStackState::parked), and which they must still
+    ///              be whenever the roots are appended with none parked: other stacks' invocations, which
+    ///              begin and end out of LIFO order with it, are not counted.
     CompiledRoots(CompiledCodeIndex const& index,
                   compiler::ExecutionState const& state,
-                  uint32_t const& invocations) noexcept;
+                  runtime::NativeStackState const& stack) noexcept;
 
     /// Appends one range: the exnref every root cell of every frame holds, decoded afresh; and adds every
-    /// frame's opaque count (runtime::ExceptionRoots::opaqueItems). Invariant: the invocation is still the
-    /// innermost on its stack, as a sweep always finds it.
+    /// frame's opaque count (runtime::ExceptionRoots::opaqueItems). Invariant: with no exit frame parked, the
+    /// invocation is the innermost on its stack, as a sweep always finds a running one.
     /// @param roots Receives them.
     void appendExceptionRoots(runtime::ExceptionRoots& roots) const override;
 
   private:
     CompiledCodeIndex const* _index;
     compiler::ExecutionState const* _state;
-    uint32_t const* _invocations; ///< The invocations in progress on its stack, read at every append.
-    uint32_t _depth;              ///< This invocation's: the count of them when it was made.
+    runtime::NativeStackState const* _stack; ///< Its stack's entries and parked exits, read at every append.
+    uint32_t _depth;                         ///< This invocation's: the stack's entries when it was made.
     /// The values the last sweep read: a range of the sweep's points into it while the sweep runs.
     mutable std::vector<runtime::Value> _values;
 };

@@ -36,10 +36,36 @@ struct StackRange
     }
 };
 
+/// The exit frame of compiled code (P5b D17): the frame pointer and the return address of the stub call a
+/// walk of its frame-pointer chain starts from (compiler::ExecutionState::exitFramePointer,
+/// exitReturnAddress).
+struct ExitFrame
+{
+    std::uintptr_t framePointer = 0;  ///< The calling frame's frame pointer; 0 for none recorded.
+    std::uintptr_t returnAddress = 0; ///< The return address of the call's site.
+
+    [[nodiscard]] constexpr bool operator==(ExitFrame const&) const noexcept = default;
+};
+
+/// One compiled invocation's exit frame, parked while it waits in a host call that may yield, on that call's
+/// own frame (NativeStackState::parked).
+struct ParkedExit
+{
+    ExitFrame exit;                    ///< The invocation's exit frame.
+    uint32_t depth = 0;                ///< The invocation's depth on its stack (NativeStackState::entries).
+    ParkedExit const* outer = nullptr; ///< The stack's record parked before it; null for none.
+};
+
 /// What the compiled executor keeps per stack (CompiledExecutor::enter(), the StackSwitch::MayYield stubs).
 struct NativeStackState
 {
     uint32_t entries = 0; ///< Compiled invocations in progress on this stack: their roots' depth on it.
+    /// The exit frames this stack's compiled invocations parked while they wait in host calls that may yield
+    /// (the CallHost stub's StackSwitch::MayYield), the innermost first: what each one's exception roots walk
+    /// from meanwhile, since the shared execution state's is then the exit frame of whichever invocation, of
+    /// this stack or another, ran last (P12 D6, #238). Each record lives on the waiting call's own frame;
+    /// null for none.
+    ParkedExit const* parked = nullptr;
     /// The native stack limit this stack's outermost compiled entry set, which every entry nested on the
     /// stack runs under: never the one another stack's entry left in the shared execution state while this
     /// one waited in a host call (Wasmtime swaps its stack limit at every fiber resume and suspend). Read

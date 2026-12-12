@@ -556,11 +556,10 @@ std::expected<ExnAddr, Trap> Store::addException(TagAddr tag, std::vector<Value>
     normalizeNulls(payload);
     if (!exceptionFits(payload.size()))
     {
-        // A host function's locals are no roots: under one, the caps hold as they are. Nor are the frames of
-        // compiled code walkable yet whose exit frame is in no execution state (P12 D6, until P5b's exit
-        // frames land): those waiting on another stack, and an outer invocation's under one nested on this
-        // stack through a host function that holds no sweep off (HostOrigin::Component).
-        if (_hostCalls == 0 && _compiledStacksAway == 0 && _context->_native.entries <= 1)
+        // A host function's locals are no roots: under one, the caps hold as they are. Compiled frames are
+        // walked on every stack, from each waiting invocation's parked exit frame (execution::CompiledRoots;
+        // P12 D6, #238).
+        if (_hostCalls == 0)
         {
             if (auto const swept = sweepExceptions(payload); !swept)
                 return std::unexpected { swept.error() };
@@ -856,10 +855,6 @@ ExecutionContext& Store::switchExecutionContext(ExecutionContext& next) noexcept
     // invocations does (InvocationScope::enter()): never a finished entry's, nor none.
     ISOLINE_PRECONDITION(&next == &_threadContext || next._invocationDepth == 0 || isStepBudgetRunning());
     auto& previous = *_context;
-    if (previous._native.entries > 0)
-        ++_compiledStacksAway;
-    if (next._native.entries > 0)
-        --_compiledStacksAway;
     if (previous.hasInvocations())
         ++_contextsAway;
     if (next.hasInvocations())

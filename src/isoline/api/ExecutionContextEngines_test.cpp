@@ -549,13 +549,11 @@ TEST_CASE("ExecutionContext.guardPageTrapOnAFiberResumedOnAnotherThread")
 TEST_CASE("ExecutionContext.sweepSeesSuspendedRoots")
 {
     // An exception a guest suspended on a fiber holds in a local survives the sweeps that calls on the thread
-    // run meanwhile: the sweep walks every stack's frames, suspended ones included (P12 item 13). The yield
-    // is the component runtime's own, which holds no sweep off. The interpreters only: the compiled engine
-    // refuses exnref (P5b).
+    // run meanwhile: the sweep walks every stack's frames, suspended ones included (P12 item 13), a compiled
+    // one's from the exit frame its stack parked as it waited, never from the one the thread's invocations
+    // left in the execution state (#238). The yield is the component runtime's own, which holds no sweep off.
     isoline::fiber::testing::requireFiberBackends();
     auto const row = GENERATE(from_range(engineRows()));
-    if (row.engine == ExecutionEngine::Compiled)
-        SKIP("the compiled engine compiles no exnref");
     // Room for two: the held one, and one churn makes; every further churn sweeps the last away.
     auto cases =
         Interleaving { row,
@@ -636,12 +634,12 @@ TEST_CASE("ExecutionContext.sweepAfterAResumedFiberReturnedWalksTheThreadsInvoca
     CHECK(resumed == FiberState::Finished);
 }
 
-TEST_CASE("ExecutionContext.sweepWaitsForCompiledInvocationsNestedOnOneStack")
+TEST_CASE("ExecutionContext.sweepWalksCompiledInvocationsNestedOnOneStack")
 {
     // A compiled invocation nested on one stack under the component runtime's own host function: the outer
-    // invocation's exit frame is in no execution state, so no sweep walks its frames (P12 D6, until P5b's
-    // exit frames land), and an allocation past the full arena is refused. The interpreters walk every
-    // invocation of theirs, and sweep.
+    // invocation's frames are walked from the exit frame it parked in its host call, the execution state's
+    // then the nested one's (P12 D6, #238), so an allocation past the full arena sweeps on every engine, as
+    // one not nested does.
     isoline::fiber::testing::requireFiberBackends();
     auto const row = GENERATE(from_range(engineRows()));
     auto cases =
@@ -652,12 +650,7 @@ TEST_CASE("ExecutionContext.sweepWaitsForCompiledInvocationsNestedOnOneStack")
                                    .exports = AllocGuestExports,
                                    .hostOrigin = isoline::runtime::HostOrigin::Component } };
     auto const held = cases.store().openInvocation();
-    auto const nested = cases.call("nest", 1, 0);
-    if (row.engine == ExecutionEngine::Compiled)
-        CHECK(trapOf(nested) == TrapCode::ExceptionLimitExceeded);
-    else
-        CHECK(nested.has_value());
-    // Not nested, the compiled engine's invocation is walked, and sweeps.
+    CHECK(cases.call("nest", 1, 0).has_value());
     CHECK(cases.call("nest", 0, 0).has_value());
 }
 

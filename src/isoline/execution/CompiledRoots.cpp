@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <span>
 
 #include <isoline/execution/FrameWalker.hpp>
@@ -14,8 +15,8 @@ namespace isoline::execution
 
 CompiledRoots::CompiledRoots(CompiledCodeIndex const& index,
                              compiler::ExecutionState const& state,
-                             uint32_t const& invocations) noexcept:
-    _index { &index }, _state { &state }, _invocations { &invocations }, _depth { invocations }
+                             runtime::NativeStackState const& stack) noexcept:
+    _index { &index }, _state { &state }, _stack { &stack }, _depth { stack.entries }
 {
 }
 
@@ -35,24 +36,42 @@ namespace
         ISOLINE_INVARIANT(map.codeOffset == site->returnOffset);
         return map;
     }
+
+    /// The exit frame the invocation at @p depth on @p stack parked; none while it is not waiting.
+    [[nodiscard]] std::optional<runtime::ExitFrame> parkedExitOf(runtime::NativeStackState const& stack,
+                                                                 uint32_t depth) noexcept
+    {
+        // The innermost first, each at a lower or equal depth than the one before it: an invocation parks at
+        // most once at a time, and only the innermost on its stack runs to park.
+        auto const* parked = stack.parked;
+        while (parked != nullptr && parked->depth > depth)
+            parked = parked->outer;
+        if (parked != nullptr && parked->depth == depth)
+            return parked->exit;
+        return std::nullopt;
+    }
 } // namespace
 
 void CompiledRoots::appendExceptionRoots(runtime::ExceptionRoots& roots) const
 {
-    // The walk starts at the exit frame of the innermost invocation, whichever it is: run for an outer one
-    // while a nested one is in progress, it would read the nested one's frames for its own, counting them
-    // twice and the outer's never. A sweep runs only while its stack's compiled invocations do not nest
-    // (Store::addException()), so only the innermost's ever runs.
-    Require(*_invocations == _depth);
+    // A waiting invocation walks from the exit frame it parked (P12 D6, #238): the execution state's is then
+    // that of whichever invocation ran last, nested on this stack or on another. One not waiting is the one
+    // running, the innermost on the current stack, whose exit frame the state's is: run for an outer one
+    // while a nested one is in progress, the walk would read the nested one's frames for its own, counting
+    // them twice and the outer's never.
+    auto const parked = parkedExitOf(*_stack, _depth);
+    Require(parked.has_value() || _stack->entries == _depth);
+    auto const exit = parked.value_or(runtime::ExitFrame { .framePointer = _state->exitFramePointer,
+                                                           .returnAddress = _state->exitReturnAddress });
     // The cells counted first, so that the values are reserved once, as the interpreter's roots are.
     auto cells = std::size_t { 0 };
-    auto counter = FrameWalker { *_index, *_state };
+    auto counter = FrameWalker { *_index, exit };
     while (auto const frame = counter.next())
         cells += stackMapOf(*frame).slotCount;
     _values.clear();
     _values.reserve(cells);
     auto opaque = uint64_t { 0 };
-    auto walker = FrameWalker { *_index, *_state };
+    auto walker = FrameWalker { *_index, exit };
     while (auto const frame = walker.next())
     {
         auto const& code = *frame->code.code;

@@ -305,10 +305,11 @@ TEST_CASE("ExecutionContext.stackValuesAreStoreWide")
     store.releaseFrame(7);
 }
 
-TEST_CASE("ExecutionContext.sweepWaitsForCompiledFramesOnAnotherStack")
+TEST_CASE("ExecutionContext.sweepRunsWithCompiledFramesOnAnotherStack")
 {
-    // One exception of room: the second allocation sweeps the first, unreachable, away; but not while
-    // compiled frames wait on another stack, whose exit frame no walk can start from yet (P12 D6).
+    // One exception of room: the second allocation sweeps the first, unreachable, away; compiled frames
+    // waiting on another stack hold no sweep off, since their roots walk from the exit frame their stack
+    // parked (execution::CompiledRoots; P12 D6, #238). Here they register none: nothing holds the first.
     auto fixture = ContextFixture { StoreLimits { .maxExceptions = 1 } };
     auto& store = fixture.store;
     auto const tag = store.addTag(store.internType(FuncType {})).value();
@@ -318,12 +319,11 @@ TEST_CASE("ExecutionContext.sweepWaitsForCompiledFramesOnAnotherStack")
         auto const on = ExecutionContextSwitch { store, fixture.fiberContext };
         fixture.fiberContext.nativeStack().entries = 1; // As CompiledExecutor::enter() counts one.
     }
-    CHECK(store.addException(tag, {}) == std::unexpected { Trap { TrapCode::ExceptionLimitExceeded } });
+    CHECK(store.addException(tag, {}).has_value());
     {
         auto const on = ExecutionContextSwitch { store, fixture.fiberContext };
         fixture.fiberContext.nativeStack().entries = 0;
     }
-    CHECK(store.addException(tag, {}).has_value());
 }
 
 // The contract checks: each ends the process on purpose, so the unit run skips them and CTest runs each alone

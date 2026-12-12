@@ -22,9 +22,16 @@ namespace
 } // namespace
 
 FrameWalker::FrameWalker(CompiledCodeIndex const& index, compiler::ExecutionState const& state) noexcept:
+    FrameWalker { index,
+                  runtime::ExitFrame { .framePointer = state.exitFramePointer,
+                                       .returnAddress = state.exitReturnAddress } }
+{
+}
+
+FrameWalker::FrameWalker(CompiledCodeIndex const& index, runtime::ExitFrame exit) noexcept:
     _index { &index },
-    _framePointer { state.exitFramePointer },
-    _returnAddress { strippedReturnAddress(state.exitReturnAddress) }
+    _framePointer { exit.framePointer },
+    _returnAddress { strippedReturnAddress(exit.returnAddress) }
 {
 }
 
