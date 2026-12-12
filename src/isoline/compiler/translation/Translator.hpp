@@ -135,6 +135,60 @@ struct TranslationInput
     return std::min(limits.maxPoolEntries, intermediate::MaxPoolEntries / 2);
 }
 
+/// Entries of a function's two pools: its operand pool's and its immediate pool's.
+struct PoolEntries
+{
+    uint64_t operands = 0;   ///< In the operand pool.
+    uint64_t immediates = 0; ///< In the immediate pool.
+};
+
+/// What translation's latest reservation lets the pools reach: the pools as they stood, the demand it
+/// reserved and the instruction's fixed part (P5b Task 3's review; #69). A construct that appends more
+/// than it reserved passes it whatever the pools' fill, where the cap (translationPoolCap()) shows only
+/// the overrun that lands on it.
+class ReservationCeiling
+{
+  public:
+    /// The ceiling of a reservation of @p demand entries beyond @p pools.
+    /// @param pools The pools when the reservation was made.
+    /// @param demand What it reserved, the fixed part included.
+    constexpr ReservationCeiling(PoolEntries pools, PoolEntries demand) noexcept:
+        _limit { .operands = pools.operands + demand.operands,
+                 .immediates = pools.immediates + demand.immediates }
+    {
+    }
+
+    /// Whether @p pools lie within the ceiling: every append since the reservation was reserved.
+    [[nodiscard]] constexpr bool covers(PoolEntries pools) const noexcept
+    {
+        return pools.operands <= _limit.operands && pools.immediates <= _limit.immediates;
+    }
+
+    /// Ends the process unless @p pools lie within the ceiling: a construct outran its reservation, which
+    /// is a defect of the translator, never of the module.
+    /// @param pools The pools as they stand.
+    void check(PoolEntries pools) const noexcept;
+
+  private:
+    PoolEntries _limit; ///< The most entries each pool may hold.
+};
+
+/// Whether translation holds the pools to each reservation's ceiling (ReservationCeiling::check()).
+enum class CeilingCheck : uint8_t
+{
+    Skipped,  ///< The pool cap's backstop alone refuses an overrun, at the next instruction.
+    Enforced, ///< Every reservation, and the function's end, checks the latest reservation's ceiling.
+};
+
+/// Debug builds, which the tests run, enforce the ceiling, so that every test driving a construct checks
+/// its reservation. Release builds skip it: their compile path stays as it was, and a construct's overrun
+/// is refused there as before, by the backstop once it passes the cap (#69's ruling).
+#ifdef NDEBUG
+inline constexpr auto TranslationCeilingCheck = CeilingCheck::Skipped;
+#else
+inline constexpr auto TranslationCeilingCheck = CeilingCheck::Enforced;
+#endif
+
 /// Translates one function into SSA.
 ///
 /// The entry block's parameters are the WebAssembly parameters. It first polls at FunctionEntry

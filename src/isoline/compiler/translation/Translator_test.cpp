@@ -47,17 +47,21 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 using isoline::FeatureSet;
+using isoline::binary::AddressType;
 using isoline::binary::ExternRef;
 using isoline::binary::F32;
 using isoline::binary::FuncType;
 using isoline::binary::I32;
 using isoline::binary::I64;
 using isoline::binary::Limits;
+using isoline::binary::MemoryType;
+using isoline::binary::Sharing;
 using isoline::binary::ValueType;
 using isoline::binary::testing::br;
 using isoline::binary::testing::brIf;
@@ -86,6 +90,8 @@ using isoline::compiler::intermediate::print;
 using isoline::compiler::intermediate::TruncationBoundTable;
 using isoline::compiler::translation::ModuleIndex;
 using isoline::compiler::translation::NumericRunTable;
+using isoline::compiler::translation::PoolEntries;
+using isoline::compiler::translation::ReservationCeiling;
 using isoline::compiler::translation::translate;
 using isoline::compiler::translation::TranslationInput;
 using isoline::compiler::translation::translationPoolCap;
@@ -1307,6 +1313,43 @@ TEST_CASE("Translator.poolCapLeavesHeadroom")
     CHECK(capOf(std::numeric_limits<uint64_t>::max()) == MaxPoolEntries / 2);
 }
 
+TEST_CASE("Translator.reservationCeilingHoldsAtAnyFill")
+{
+    // A reservation's ceiling is the pools as they stood plus what it reserved, each pool its own: whatever
+    // the pools' fill, an append within it passes and one entry past it, in either pool, does not. So a
+    // construct that outruns its reservation is caught where it runs, not only where it meets the cap.
+    constexpr auto Demand = PoolEntries { .operands = 1'000 + 1'024, .immediates = 2 + 1'024 };
+    for (auto const fill: { uint64_t { 0 }, uint64_t { 37 }, uint64_t { 50'000 }, uint64_t { 1 } << 30U })
+    {
+        INFO("fill " << fill);
+        auto const pools = PoolEntries { .operands = fill, .immediates = fill / 2 };
+        auto const ceiling = ReservationCeiling { pools, Demand };
+        CHECK(ceiling.covers(pools));
+        CHECK(ceiling.covers(PoolEntries { .operands = pools.operands + Demand.operands,
+                                           .immediates = pools.immediates + Demand.immediates }));
+        CHECK_FALSE(ceiling.covers(PoolEntries { .operands = pools.operands + Demand.operands + 1,
+                                                 .immediates = pools.immediates }));
+        CHECK_FALSE(ceiling.covers(PoolEntries { .operands = pools.operands,
+                                                 .immediates = pools.immediates + Demand.immediates + 1 }));
+    }
+    // Before the first reservation nothing is reserved: no append is covered.
+    CHECK(ReservationCeiling { PoolEntries {}, PoolEntries {} }.covers(PoolEntries {}));
+    CHECK_FALSE(ReservationCeiling { PoolEntries {}, PoolEntries {} }.covers(PoolEntries { .operands = 1 }));
+}
+
+// A construct that reserves its width but one and appends its width, far from any cap: the ceiling check
+// ends the process (isoline::runtime::testing::endAtContractViolation()).
+TEST_CASE("Contract.Translator.constructOutrunsItsReservation", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    constexpr auto Width = uint64_t { 1'000 };
+    constexpr auto Fill = uint64_t { 12'345 };
+    auto const ceiling = ReservationCeiling { PoolEntries { .operands = Fill, .immediates = Fill },
+                                              PoolEntries { .operands = Width - 1, .immediates = 0 } };
+    ceiling.check(PoolEntries { .operands = Fill + Width, .immediates = Fill });
+    FAIL("SURVIVED: a construct appended more than it reserved");
+}
+
 TEST_CASE("Translator.wideConstructsReserveBeforeTheyEmit")
 {
     // Constructs whose emission is wide where nothing before them emits much: the end of an if without an
@@ -1321,7 +1364,9 @@ TEST_CASE("Translator.wideConstructsReserveBeforeTheyEmit")
     // blocks' parameter runs, grown by doubling from 4, would take up to twice the count reserved for them,
     // past that room; each run is sized once instead (Builder::reserveParameters). So do the entry's 1'000
     // parameters (enter()), and a br_table to each of 2'048 nested loops, whose edge blocks each poll before
-    // their jump: four operand pool entries per loop beyond its arguments, 8'192 in all.
+    // their jump: four operand pool entries per loop beyond its arguments, 8'192 in all. The same table
+    // after an atomic.fence on a shared memory 0 settles each edge too, its stale bound loaded on the edge
+    // (EdgeSettle): one operand pool entry more per loop.
     //
     // A cap an emitter passes by outrunning its reservation is refused too, by the translation's backstop
     // (PoolCheck::Backstop), never ended on; the sweep requires every refusal to be the reservation's.
@@ -1376,13 +1421,17 @@ TEST_CASE("Translator.wideConstructsReserveBeforeTheyEmit")
     constexpr auto TableLoops = uint32_t { 2'048 };
     constexpr auto TableStep = uint64_t { 61 };
     constexpr auto TableLead = (uint64_t { 5 } * TableLoops) + 1'024 + TableStep;
-    auto const loopTable = [&](uint32_t loops) {
+    // The settling table's edge blocks append 2 immediates more each, its bound's load.
+    constexpr auto SettlingTableLead = (uint64_t { 7 } * TableLoops) + 1'024 + TableStep;
+    // Before the table, in the innermost loop: an atomic.fence, which makes memory 0's bound stale.
+    auto const fence = Bytes { 0xFE, 0x03, 0x00 };
+    auto const loopTable = [&](uint32_t loops, Bytes const& beforeTable = {}) {
         auto body = Bytes {};
         for ([[maybe_unused]] auto const repetition: std::views::iota(0, 10))
             body = code({ body, pushEvery, call(1), dropEvery });
         for ([[maybe_unused]] auto const level: std::views::iota(uint32_t { 0 }, loops))
             body.insert(body.end(), { 0x03, 0x40 });
-        body = code({ body, i32Const(0), { 0x0E }, encodeU32(loops - 1) });
+        body = code({ body, beforeTable, i32Const(0), { 0x0E }, encodeU32(loops - 1) });
         for (auto const label: std::views::iota(uint32_t { 0 }, loops))
             body = code({ body, encodeU32(label) });
         body = code({ body, Bytes(loops, 0x0B) });
@@ -1393,6 +1442,10 @@ TEST_CASE("Translator.wideConstructsReserveBeforeTheyEmit")
         builder.function(1, {}, pushEvery);
         return builder;
     };
+    auto settlingTable = loopTable(TableLoops, fence);
+    settlingTable.memory(
+        MemoryType { .limits = Limits { .min = 1, .max = 1, .addressType = AddressType::I32 },
+                     .sharing = Sharing::Shared });
     // The entry's parameters, as many as a function type may take (DecodeLimits::maxParams), and no body.
     auto parameters = ModuleBuilder {};
     parameters.type(FuncType { .params = std::vector(Width, I32), .results = {} });
@@ -1409,6 +1462,7 @@ TEST_CASE("Translator.wideConstructsReserveBeforeTheyEmit")
         ModuleBuilder builder;
         uint64_t step;
         uint64_t minimumLead = 0; ///< The operand pool's lead it needs; 0 for none.
+        FeatureSet features = isoline::compiler::translatedFeatures(); ///< What it is translated with.
     };
     auto const rows = std::to_array<Row>({
         { .builder = wide(code({ pushEvery, localGet(0), { 0x04, 0x01 }, setSome, { 0x0B }, dropEvery })),
@@ -1420,14 +1474,18 @@ TEST_CASE("Translator.wideConstructsReserveBeforeTheyEmit")
         { .builder = settingLocals(2'049, { 0x03, 0x40 }), .step = 61 },
         { .builder = settingLocals(1'025, code({ localGet(0), { 0x04, 0x40 } })), .step = 61 },
         { .builder = loopTable(TableLoops), .step = TableStep, .minimumLead = TableLead },
+        { .builder = settlingTable,
+          .step = TableStep,
+          .minimumLead = SettlingTableLead,
+          .features = isoline::compiler::translatedFeatures().with(isoline::Feature::Threads) },
         { .builder = parameters, .step = 1 },
     });
-    for (auto const& [builder, step, minimumLead]: rows)
+    for (auto const& [builder, step, minimumLead, features]: rows)
     {
-        auto const translatesAt = [&builder](uint64_t cap) {
+        auto const translatesAt = [&builder, &features](uint64_t cap) {
             auto limits = CompileLimits {};
             limits.maxPoolEntries = cap;
-            auto const result = translateOf(builder, Options { .limits = limits });
+            auto const result = translateOf(builder, Options { .limits = limits, .features = features });
             if (!result->function)
             {
                 INFO("cap " << cap);
@@ -1450,7 +1508,7 @@ TEST_CASE("Translator.wideConstructsReserveBeforeTheyEmit")
         {
             auto limits = CompileLimits {};
             limits.maxPoolEntries = high;
-            auto const result = translateOf(builder, Options { .limits = limits });
+            auto const result = translateOf(builder, Options { .limits = limits, .features = features });
             REQUIRE(result->function);
             auto const operands = result->function->operandPoolSize();
             auto const immediates = result->function->immediatePoolSize();

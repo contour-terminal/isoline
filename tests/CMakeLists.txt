@@ -1338,6 +1338,7 @@ set(isolineContractRows
     "Contract.ValueWords.decodeRefusesATypedNull|isStoredForm\\(reference\\)"
     "Contract.Code.everyContainerUsesTheArena|allocateFrom\\(_arena\\.get\\(\\), _bodies\\)"
     "Contract.CountingArena.releaseOnlyWhatIsReserved|bytes <= _reserved"
+    "Contract.Translator.constructOutrunsItsReservation|covers\\(pools\\)"
     "Contract.HostCall.onlyHostFunctions|function\\.host != nullptr"
     "Contract.Wait.oneParkerPerSeam|!anotherParks"
     "Contract.AtomicExecution.accessOfATableRow|std::less<> \\{\\}\\(&row, table\\) !="
