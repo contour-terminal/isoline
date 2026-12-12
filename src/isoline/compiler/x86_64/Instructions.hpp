@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string_view>
 
@@ -55,6 +56,7 @@ enum class Pseudo : uint8_t
     TrapIfPending,       ///< On a condition, leaves through the trap exit: a stub left its Abrupt pending.
     LoadIncomingGeneral, ///< Defines a General register from an incoming stack argument (its offset).
     LoadIncomingFloat,   ///< Defines a Float register from an incoming stack argument (its offset).
+    LoadIncomingVector,  ///< Defines a Float register from an incoming V128 stack argument's 16 bytes.
     Poll,                ///< The poll fast path on its countdown (a UseDef), the slow path out of line.
     PollStored,          ///< The poll fast path on the stored countdown, the slow path out of line.
     CallDirect,          ///< A call of a function of the module, by its code index and the bytes of stack
@@ -231,6 +233,77 @@ inline constexpr auto MnemonicConstraintTable = [] {
 {
     auto const& constraints = MnemonicConstraintTable[static_cast<std::size_t>(mnemonic)];
     return std::span { constraints.rows }.first(constraints.count);
+}
+
+/// The kind of spill or stack slot a value occupies: what decides its load and store (P5b Decision D4).
+enum class SlotClass : uint8_t
+{
+    General, ///< An integer, pointer or Ref word: an 8-byte slot.
+    Float,   ///< An F32 or F64 in an 8-byte slot.
+    Vector,  ///< A V128 in a 16-byte slot.
+};
+
+/// The last SlotClass enumerator.
+inline constexpr auto LastSlotClass = SlotClass::Vector;
+
+/// What a SlotClass loads and stores with.
+struct SlotMoveRow
+{
+    SlotClass slot;      ///< The slot class this row describes.
+    Mnemonic load;       ///< Loads a register from a slot of this class.
+    Mnemonic store;      ///< Stores a register to a slot of this class.
+    Pseudo loadIncoming; ///< Loads a register from an incoming stack argument of this class.
+};
+
+/// One row per SlotClass, indexed by it.
+inline constexpr auto SlotMoveTable = std::to_array<SlotMoveRow>({
+    { SlotClass::General, Mnemonic::Mov64RM, Mnemonic::Mov64MR, Pseudo::LoadIncomingGeneral },
+    { SlotClass::Float, Mnemonic::MovsdRM, Mnemonic::MovsdMR, Pseudo::LoadIncomingFloat },
+    { SlotClass::Vector, Mnemonic::MovupsRM, Mnemonic::MovupsMR, Pseudo::LoadIncomingVector },
+});
+
+static_assert(
+    [] {
+        for (auto const index: std::views::iota(std::size_t { 0 }, SlotMoveTable.size()))
+            if (static_cast<std::size_t>(SlotMoveTable[index].slot) != index)
+                return false;
+        return SlotMoveTable.size() == static_cast<std::size_t>(LastSlotClass) + 1;
+    }(),
+    "SlotMoveTable must hold one row per SlotClass, in enumerator order");
+
+/// The slot class of a value of @p width in a register of @p registerClass.
+/// @param width The value's width.
+/// @param registerClass The value's register class.
+/// @return Vector for a vector, else Float for the Float class, else General.
+[[nodiscard]] constexpr SlotClass slotClassOf(machine::ValueWidth width,
+                                              machine::RegisterClass registerClass) noexcept
+{
+    if (width == machine::ValueWidth::Vector)
+        return SlotClass::Vector;
+    if (registerClass == machine::RegisterClass::Float)
+        return SlotClass::Float;
+    return SlotClass::General;
+}
+
+/// The slot class a LoadIncoming pseudo loads.
+/// @param pseudo A LoadIncoming pseudo.
+/// @return The slot class it loads; General for any other pseudo.
+[[nodiscard]] constexpr SlotClass slotClassOf(Pseudo pseudo) noexcept
+{
+    switch (pseudo)
+    {
+        case Pseudo::LoadIncomingVector: return SlotClass::Vector;
+        case Pseudo::LoadIncomingFloat: return SlotClass::Float;
+        default: return SlotClass::General;
+    }
+}
+
+/// The row of @p slot in SlotMoveTable.
+/// @param slot The slot class.
+/// @return Its row.
+[[nodiscard]] constexpr SlotMoveRow const& slotMoveOf(SlotClass slot) noexcept
+{
+    return SlotMoveTable[static_cast<std::size_t>(slot)];
 }
 
 namespace detail
@@ -428,6 +501,7 @@ struct PseudoConstraints
         std::to_array({ machine::OperandConstraint { .role = machine::OperandRole::Def,
                                                      .registerClass = machine::RegisterClass::Float },
                         detail::NotRead });
+    static constexpr auto LoadIncomingVector = LoadIncomingFloat;
     static constexpr auto Poll =
         detail::callRows<PollLayout.size()>(std::array { detail::general(machine::OperandRole::UseDef),
                                                          detail::general(machine::OperandRole::Use),
@@ -531,6 +605,7 @@ struct PseudoConstraints
         TrapIfPending,
         LoadIncomingGeneral,
         LoadIncomingFloat,
+        LoadIncomingVector,
         Poll,
         PollStored,
         CallDirect,

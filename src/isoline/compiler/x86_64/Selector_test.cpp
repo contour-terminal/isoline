@@ -5,6 +5,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <ranges>
@@ -12,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -26,13 +29,16 @@
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/intermediate/SimdOperations.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
+#include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
+#include <isoline/compiler/x86_64/testing/SimdLowering.hpp>
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -120,15 +126,58 @@ struct Example
     SelectionOptions options; ///< How.
 };
 
+/// Every SIMD operation x86-64 lowers (P5b Task 22: the float ones), of its parameters, its result dropped,
+/// at every SimdTierTable row (each tier's rows: SSE2's, SSE4.1's, AVX's) and in both modes (Deterministic's
+/// canonicalizeNanVector); and a select of two vectors.
+std::vector<Example> vectorExamples()
+{
+    auto result = std::vector<Example> {};
+    auto const first = std::to_underlying(isoline::compiler::intermediate::FirstGeneratedVectorOperation);
+    auto const last = std::to_underlying(isoline::compiler::intermediate::LastOperation);
+    for (auto const index:
+         std::views::iota(first, static_cast<std::remove_cvref_t<decltype(first)>>(last + 1)))
+    {
+        auto const& range = RowsByOperation[index];
+        if (SelectionTable[range.end - 1].emitter.kind == isoline::compiler::x86_64::EmitterKind::Unlowered)
+            continue;
+        auto const opcode = isoline::compiler::intermediate::generatedFromOf(static_cast<Operation>(index));
+        REQUIRE(opcode.has_value());
+        auto const& info = isoline::binary::opcodeInfo(*opcode);
+        auto const params = isoline::binary::signatureInfo(info.signature).paramKinds();
+        auto const typeOf = [&](std::size_t position) {
+            return ValueType { .kind = params[std::min(position, params.size() - 1)] };
+        };
+        auto body = Bytes {};
+        for (auto const position: std::views::iota(std::size_t { 0 }, params.size()))
+            body = code({ body, localGet(static_cast<uint32_t>(position)) });
+        for (auto const& tier: isoline::compiler::x86_64::SimdTierTable)
+            for (auto const mode: { isoline::runtime::ExecutionMode::Deterministic,
+                                    isoline::runtime::ExecutionMode::Production })
+            {
+                auto options = isoline::compiler::x86_64::testing::simdSelection(tier.features);
+                options.translation.mode = mode;
+                result.push_back(Example {
+                    .name = std::format("{} at {}", info.text, tier.name),
+                    .module = moduleOf(typeOf(0), typeOf(1), code({ body, opcodeBytes(*opcode), { 0x1A } })),
+                    .options = options });
+            }
+    }
+    auto const v128 = isoline::binary::V128;
+    result.push_back(Example {
+        .name = "a select of two vectors",
+        .module = moduleOf(v128, v128, code({ localGet(0), localGet(1), localGet(2), { 0x1B, 0x1A } })),
+        .options = isoline::compiler::x86_64::testing::simdSelection({}) });
+    return result;
+}
+
 /// Every opcode sample of the translation suite at @p features, and every numeric operation of two operands
 /// with its right operand a local, a constant and a load, with its comparisons into a branch and a select.
 std::vector<Example> examples()
 {
     auto result = std::vector<Example> {};
     for (auto const features: { MachineCpuFeatures {}, AllFeatures })
-        for (auto& sample: everyCompiledOpcode(
-                 isoline::compiler::translation::testing::Placement::Body,
-                 isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64)))
+        for (auto& sample: everyCompiledOpcode(isoline::compiler::translation::testing::Placement::Body,
+                                               isoline::compiler::x86_64::testing::sampledFeatures()))
             result.push_back(Example { .name = std::string { sample.info->text },
                                        .module = std::move(sample.module),
                                        .options = SelectionOptions { .features = features } });
@@ -535,6 +584,7 @@ std::vector<Example> examples()
         result.push_back(Example { .name = std::string { name },
                                    .module = withMemory(body, isoline::binary::Sharing::Unshared),
                                    .options = threads });
+    std::ranges::move(vectorExamples(), std::back_inserter(result));
     return result;
 }
 
@@ -1771,6 +1821,8 @@ std::vector<Emission> emissionsAtRunTime()
     using enum isoline::compiler::x86_64::RotateDirection;
     using enum isoline::compiler::x86_64::RoundingMode;
     using enum isoline::compiler::FloatRoundOperation;
+    using enum isoline::compiler::x86_64::VectorEncoding;
+    using enum isoline::compiler::x86_64::VectorSequence;
     auto emissions = std::vector<Emission> {};
 #define ISOLINE_SELECTION(rowName, rowRoot, rowPattern, rowRequires, rowCost, rowEmitter) \
     emissions.push_back(rowEmitter);

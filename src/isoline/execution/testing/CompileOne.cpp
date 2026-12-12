@@ -47,21 +47,24 @@ namespace
         runtime::TrapCode::InvalidConversionToInteger,
     });
 
-    /// A target that rewrites each function's IR before the target it wraps selects it; every other part of
-    /// code generation is the wrapped target's.
-    class RewritingTarget final: public compiler::machine::ITarget
+    /// A target that rewrites each function's IR before the target it wraps selects it, when given a
+    /// rewrite, and lowers the features it is given, when given some; every other part of code generation is
+    /// the wrapped target's.
+    class HarnessTarget final: public compiler::machine::ITarget
     {
       public:
-        RewritingTarget(std::unique_ptr<compiler::machine::ITarget const> inner, IrRewrite rewrite):
-            _inner { std::move(inner) }, _rewrite { std::move(rewrite) }
+        HarnessTarget(std::unique_ptr<compiler::machine::ITarget const> inner,
+                      IrRewrite rewrite,
+                      std::optional<FeatureSet> lowered):
+            _inner { std::move(inner) }, _rewrite { std::move(rewrite) }, _lowered { lowered }
         {
         }
 
-        RewritingTarget(RewritingTarget const&) = delete;
-        RewritingTarget(RewritingTarget&&) = delete;
-        RewritingTarget& operator=(RewritingTarget const&) = delete;
-        RewritingTarget& operator=(RewritingTarget&&) = delete;
-        ~RewritingTarget() override = default;
+        HarnessTarget(HarnessTarget const&) = delete;
+        HarnessTarget(HarnessTarget&&) = delete;
+        HarnessTarget& operator=(HarnessTarget const&) = delete;
+        HarnessTarget& operator=(HarnessTarget&&) = delete;
+        ~HarnessTarget() override = default;
 
         [[nodiscard]] compiler::machine::TargetDescription const& description() const noexcept override
         {
@@ -79,6 +82,10 @@ namespace
         [[nodiscard]] compiler::BranchTargetEnforcement branchTargets() const noexcept override
         {
             return _inner->branchTargets();
+        }
+        [[nodiscard]] FeatureSet loweredFeatures() const noexcept override
+        {
+            return _lowered.value_or(_inner->loweredFeatures());
         }
         [[nodiscard]] compiler::machine::ConventionRow const& conventionRow(
             compiler::machine::Convention convention) const override
@@ -118,7 +125,8 @@ namespace
         {
             // The Compiler hands its own function over, which it holds mutable (selectFunction()); select()
             // sees it const by the interface alone.
-            _rewrite(const_cast<compiler::intermediate::Function&>(function));
+            if (_rewrite)
+                _rewrite(const_cast<compiler::intermediate::Function&>(function));
             return _inner->select(function, context);
         }
         [[nodiscard]] std::expected<void, compiler::CompileError> encode(
@@ -148,6 +156,7 @@ namespace
       private:
         std::unique_ptr<compiler::machine::ITarget const> _inner;
         IrRewrite _rewrite;
+        std::optional<FeatureSet> _lowered;
     };
 
     /// The rounding mode a store set up by @p options switches through: its own, else the C library's.
@@ -253,14 +262,15 @@ std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError>
     compiler::CompileConfig const& config,
     std::shared_ptr<FaultHandler> const& handler,
     ICodeMemory* memory,
-    IrRewrite rewrite)
+    IrRewrite rewrite,
+    std::optional<FeatureSet> lowered)
 {
     auto created = compiler::machine::createTarget(config.target);
     if (!created)
         return std::unexpected { created.error() };
     auto target = std::move(*created);
-    if (rewrite)
-        target = std::make_unique<RewritingTarget const>(std::move(target), std::move(rewrite));
+    if (rewrite || lowered)
+        target = std::make_unique<HarnessTarget const>(std::move(target), std::move(rewrite), lowered);
     auto arena = runtime::CountingArena { uint64_t { 4 } << 30, *std::pmr::new_delete_resource() };
     auto const cancellation = compiler::CompileCancellation {};
     auto const compiler = compiler::Compiler { config, *target, arena, cancellation };
@@ -282,7 +292,8 @@ std::expected<std::unique_ptr<CompiledInstance>, compiler::CompileError> Compile
     InstanceOptions options,
     IrRewrite rewrite)
 {
-    auto code = compileModule(*module, config, options.faultHandler, options.codeMemory, std::move(rewrite));
+    auto code = compileModule(
+        *module, config, options.faultHandler, options.codeMemory, std::move(rewrite), options.lowered);
     if (!code)
         return std::unexpected { code.error() };
     return std::unique_ptr<CompiledInstance> { new CompiledInstance {
@@ -365,7 +376,8 @@ std::expected<std::vector<runtime::FuncAddr>, compiler::CompileError> CompiledIn
     compiler::CompileConfig const& config,
     std::vector<runtime::ExternValue> imports)
 {
-    auto code = compileModule(*module, config, _options.faultHandler, _options.codeMemory);
+    auto code =
+        compileModule(*module, config, _options.faultHandler, _options.codeMemory, {}, _options.lowered);
     if (!code)
         return std::unexpected { code.error() };
     _besideCode.push_back(*code);

@@ -257,6 +257,16 @@ VirtualRegister Writer::vector() const
     return _function->createVirtualRegister(RegisterClass::Float);
 }
 
+VirtualRegister Writer::wide() const
+{
+    return _function->createVirtualRegister(RegisterClass::Float, machine::ValueWidth::Vector);
+}
+
+VirtualRegister Writer::create(Type type) const
+{
+    return _function->createVirtualRegister(machine::registerClassOf(type), machine::valueWidthOf(type));
+}
+
 VirtualRegister Writer::create(RegisterClass registerClass) const
 {
     return _function->createVirtualRegister(registerClass);
@@ -378,8 +388,13 @@ namespace
 
 void Writer::emit(Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) const
 {
+    emit(mnemonic, std::span { operands.begin(), operands.size() });
+}
+
+void Writer::emit(Mnemonic mnemonic, std::span<MachineOperand const> operands) const
+{
     Require(operands.size() == constraintsOf(mnemonic).size());
-    auto const written = std::span { operands.begin(), operands.size() };
+    auto const written = operands;
     // A zero-extending copy of a register whose high half is Zero copies it whole, and keeps it Zero.
     auto const whole = wholeCopyOf(mnemonic);
     auto const source = whole ? virtualUseOf(written[1]) : std::nullopt;
@@ -1406,18 +1421,18 @@ namespace
         return 0;                 // uncovered(argument-register-of-another-row)
     }
 
-    /// The store of @p reg to the outgoing area at @p offset: its 8-byte slot.
+    /// The store of @p reg to the outgoing area at @p offset: its 8-byte slot, or a V128's 16 bytes.
     void storeOutgoing(Writer const& writer, VirtualRegister reg, uint32_t offset)
     {
-        auto const isFloat = writer.function().registerClass(reg) == RegisterClass::Float;
-        writer.emit(isFloat ? Mnemonic::MovsdMR : Mnemonic::Mov64MR,
-                    { at(Gpr::Rsp, offset), writer.use(reg) });
+        auto const& function = writer.function();
+        auto const form = slotMoveOf(slotClassOf(function.width(reg), function.registerClass(reg))).store;
+        writer.emit(form, { at(Gpr::Rsp, offset), writer.use(reg) });
     }
 
     /// The load of a @p type value from [rsp + @p offset].
     VirtualRegister loadFromStack(Writer const& writer, Type type, uint32_t offset)
     {
-        auto const reg = writer.create(machine::registerClassOf(type));
+        auto const reg = writer.create(type);
         auto const mnemonic = valueFormOf(type).load;
         writer.emit(mnemonic, { writer.def(reg), at(Gpr::Rsp, offset) });
         return reg;
@@ -1476,7 +1491,7 @@ std::pmr::vector<VirtualRegister> emitCall(Writer const& writer, CallShape const
     {
         if (auto const* physicalRegister = std::get_if<PhysicalRegister>(&location))
         {
-            auto const reg = writer.create(physicalRegister->registerClass);
+            auto const reg = writer.create(shape.results[static_cast<std::size_t>(index)]);
             auto const position = resultIndexOf(shape.convention, *physicalRegister);
             Require(position.value_or(shape.layout.results)
                     < shape.layout.results); // one of the row's positions
@@ -1850,10 +1865,13 @@ void Assembler::emit(Mnemonic mnemonic, std::span<MachineOperand const> operands
     emit(mnemonic, operands, _constants);
 }
 
-void Assembler::emit(Mnemonic mnemonic,
+void Assembler::emit(Mnemonic legacy,
                      std::span<MachineOperand const> operands,
                      std::span<CodeLabel const> constants)
 {
+    // Under VEX, a legacy SSE form of the same operands as its VEX form is that form (D10).
+    auto const mnemonic =
+        _encoding == VectorEncoding::Vex ? sameShapeVexFormOf(legacy).value_or(legacy) : legacy;
     auto const labels = EncodeLabels { .blocks = _blockLabels, .constants = constants };
     // A form whose first field is a condition names it in its first operand.
     auto condition = std::optional<ConditionCode> {};
@@ -3664,10 +3682,11 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
                              static_cast<ConditionCode>(immediateOf(operands[0])));
             return;
         case Pseudo::LoadIncomingGeneral:
-        case Pseudo::LoadIncomingFloat: {
+        case Pseudo::LoadIncomingFloat:
+        case Pseudo::LoadIncomingVector: {
             auto const offset = static_cast<int64_t>(_frame->totalBytes) + immediateOf(operands[1]);
-            assembler.emit(*pseudo == Pseudo::LoadIncomingGeneral ? Mnemonic::Mov64RM : Mnemonic::MovsdRM,
-                           { operands[0], at(Gpr::Rsp, offset) });
+            auto const form = slotMoveOf(slotClassOf(*pseudo)).load;
+            assembler.emit(form, { operands[0], at(Gpr::Rsp, offset) });
         }
             return;
         case Pseudo::Poll:

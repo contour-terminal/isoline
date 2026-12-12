@@ -21,6 +21,8 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/Features.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -436,6 +438,12 @@ class BasicFakeTarget final: public ITarget
     [[nodiscard]] BranchTargetEnforcement branchTargets() const noexcept override
     {
         return BranchTargetEnforcement::None;
+    }
+
+    /// The fake compiles what its description's backend does.
+    [[nodiscard]] FeatureSet loweredFeatures() const noexcept override
+    {
+        return moduleFeatures(description().architecture);
     }
 
     [[nodiscard]] ConventionRow const& conventionRow(Convention convention) const override

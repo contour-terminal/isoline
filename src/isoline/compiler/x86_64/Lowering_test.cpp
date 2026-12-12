@@ -1723,6 +1723,7 @@ TEST_CASE("Lowering.encodeRefusesWhatTheEncoderRefuses")
     auto const encoded = x64::encodeFunction(harness.function,
                                              harness.frame,
                                              systemV(),
+                                             x64::VectorEncoding::Legacy,
                                              harness.labels,
                                              harness.buffer,
                                              running,
@@ -1768,6 +1769,7 @@ Names allocatorMoveRows()
         auto const result = x64::encodeFunction(harness.function,
                                                 FrameLayout { .totalBytes = 48, .spillBytes = 24 },
                                                 systemV(),
+                                                x64::VectorEncoding::Legacy,
                                                 harness.labels,
                                                 harness.buffer,
                                                 running,
@@ -1839,6 +1841,7 @@ TEST_CASE("Lowering.selfCopiesOfAWholeRegisterAreNotEncoded")
         auto const encoded = x64::encodeFunction(harness.function,
                                                  harness.frame,
                                                  systemV(),
+                                                 x64::VectorEncoding::Legacy,
                                                  harness.labels,
                                                  harness.buffer,
                                                  running,
@@ -2056,7 +2059,7 @@ TEST_CASE("Lowering.dispatchedCallsReserveTheHostCallsArea")
     {
         auto const samples = isoline::compiler::translation::testing::everyCompiledOpcode(
             isoline::compiler::translation::testing::Placement::Body,
-            isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64));
+            isoline::compiler::x86_64::testing::sampledFeatures());
         auto const sample = std::ranges::find_if(samples, [](auto const& candidate) {
             return candidate.info->opcode == isoline::binary::Opcode::CallIndirect;
         });

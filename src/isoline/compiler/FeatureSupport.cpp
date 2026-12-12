@@ -370,10 +370,10 @@ std::expected<void, CompileError> checkValueType(binary::ValueType const& type,
 }
 
 std::expected<void, CompileError> checkValuesLowered(intermediate::Function const& function,
-                                                     machine::Architecture target,
+                                                     FeatureSet lowered,
                                                      uint32_t codeIndex) noexcept
 {
-    if (!refusesModules(Feature::Simd, target))
+    if (lowered.has(Feature::Simd))
         return {};
     auto const values = std::views::iota(uint32_t { 0 }, function.valueCount());
     if (std::ranges::none_of(values, [&](uint32_t value) {

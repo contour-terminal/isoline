@@ -131,9 +131,8 @@ TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")
         isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
     for (auto const& run: runs)
         for (auto const placement: { Placement::Body, Placement::InLoop })
-            for (auto const& sample: everyCompiledOpcode(
-                     placement,
-                     isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64)))
+            for (auto const& sample:
+                 everyCompiledOpcode(placement, isoline::compiler::x86_64::testing::sampledFeatures()))
             {
                 INFO(run.name << ": " << sample.info->text);
                 auto const before = selectOf(sample.module, run.options);

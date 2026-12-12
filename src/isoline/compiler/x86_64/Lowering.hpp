@@ -49,6 +49,7 @@
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
+#include <isoline/compiler/x86_64/VectorSequences.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
 
@@ -438,8 +439,14 @@ class Writer
     /// A new Float virtual register.
     [[nodiscard]] machine::VirtualRegister vector() const;
 
+    /// A new Float virtual register of a V128's width: its 16 bytes kept whole wherever it moves (P5b D4).
+    [[nodiscard]] machine::VirtualRegister wide() const;
+
     /// A new virtual register of @p registerClass.
     [[nodiscard]] machine::VirtualRegister create(machine::RegisterClass registerClass) const;
+
+    /// A new virtual register for a value of @p type: its class and its width (a V128's 16 bytes).
+    [[nodiscard]] machine::VirtualRegister create(intermediate::Type type) const;
 
     /// @p reg, read.
     [[nodiscard]] machine::MachineOperand use(machine::VirtualRegister reg) const;
@@ -465,6 +472,9 @@ class Writer
     /// Appends an instruction of @p mnemonic: its explicit operands, then its implicit ones
     /// (Instructions.hpp).
     void emit(Mnemonic mnemonic, std::initializer_list<machine::MachineOperand> operands) const;
+
+    /// @copydoc emit(Mnemonic, std::initializer_list<machine::MachineOperand>) const
+    void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) const;
 
     /// Appends a pseudo-instruction with @p operands.
     void emit(Pseudo pseudo, std::span<machine::MachineOperand const> operands) const;
@@ -1111,22 +1121,31 @@ class Assembler
     /// @param constants Per constant of the function (MachineFunction::addConstant()), its label; none
     /// outside
     ///        a function.
+    /// @param encoding How it encodes an XMM instruction: Vex emits every legacy SSE form with a VEX form of
+    ///        the same operands as that form (sameShapeVexFormOf(): the moves, spills and reloads among
+    ///        them), so that code for AVX holds no legacy SSE (P5b D10).
     Assembler(machine::CodeBuffer& buffer,
               std::span<machine::CodeLabel const> blockLabels,
               std::pmr::vector<TraceEntry>* trace,
-              std::span<machine::CodeLabel const> constants = {}) noexcept:
-        _buffer { &buffer }, _blockLabels { blockLabels }, _constants { constants }, _trace { trace }
+              std::span<machine::CodeLabel const> constants = {},
+              VectorEncoding encoding = VectorEncoding::Legacy) noexcept:
+        _buffer { &buffer },
+        _blockLabels { blockLabels },
+        _constants { constants },
+        _trace { trace },
+        _encoding { encoding }
     {
     }
 
     /// Emits @p mnemonic with its explicit @p operands; a ConstantOperand names its constant's label.
     void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands);
 
-    /// Emits @p mnemonic with its explicit @p operands; a ConstantOperand names @p constants' labels in place
-    /// of the function's (a jump table's own label).
+    /// Emits @p legacy (its VEX form of the same operands under VectorEncoding::Vex) with its explicit
+    /// @p operands; a ConstantOperand names @p constants' labels in place of the function's (a jump table's
+    /// own label).
     /// A memory operand that may fault (FaultMode::MayFault) records a fault site at the instruction's first
     /// byte, the step countdown in the execution state (translation stores it before every such access).
-    void emit(Mnemonic mnemonic,
+    void emit(Mnemonic legacy,
               std::span<machine::MachineOperand const> operands,
               std::span<machine::CodeLabel const> constants);
 
@@ -1164,6 +1183,7 @@ class Assembler
     std::span<machine::CodeLabel const> _blockLabels;
     std::span<machine::CodeLabel const> _constants; ///< Per constant of the function, its label.
     std::pmr::vector<TraceEntry>* _trace;
+    VectorEncoding _encoding; ///< How it encodes an XMM instruction (D10).
     std::optional<EncodeError> _failure {};
 };
 
@@ -1784,12 +1804,15 @@ void tailHostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 /// in linearize()'s layout, a jump to the next block left out; before each instruction the moves the
 /// allocator inserted (a slot-to-slot one as push and pop of the memory operands); each pseudo-instruction
 /// expanded; the out-of-line paths after the body.
+/// @param encoding How its XMM instructions are encoded: VEX for a target with AVX (vectorEncodingFor()),
+///        the allocator's moves, spills and reloads among them (D10).
 /// @param trace Where each emitted row is recorded, for the shape tests; null for none.
 /// @return Nothing; or InternalVerificationFailed (pass "encoder") for an instruction no row encodes.
 [[nodiscard]] std::expected<void, CompileError> encodeFunction(
     machine::MachineFunction const& function,
     machine::FrameLayout const& frame,
     CallConventions const& conventions,
+    VectorEncoding encoding,
     machine::ModuleLabels const& labels,
     machine::CodeBuffer& buffer,
     intermediate::IInterruption const& interruption,

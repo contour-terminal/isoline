@@ -16,6 +16,8 @@
 #include <utility>
 #include <variant>
 
+#include <isoline/Features.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
@@ -47,6 +49,7 @@ namespace
         { Pseudo::TrapIfPending, "trap-if-pending" },
         { Pseudo::LoadIncomingGeneral, "load-incoming-general" },
         { Pseudo::LoadIncomingFloat, "load-incoming-float" },
+        { Pseudo::LoadIncomingVector, "load-incoming-vector" },
         { Pseudo::Poll, "poll" },
         { Pseudo::PollStored, "poll-stored" },
         { Pseudo::CallDirect, "call-direct" },
@@ -115,6 +118,11 @@ uint64_t X64Target::codeLimit() const noexcept
 BranchTargetEnforcement X64Target::branchTargets() const noexcept
 {
     return BranchTargetEnforcement::None;
+}
+
+FeatureSet X64Target::loweredFeatures() const noexcept
+{
+    return moduleFeatures(machine::Architecture::X64);
 }
 
 machine::ConventionRow const& X64Target::internalConventionRow(machine::ContextReload reload) const noexcept
@@ -193,7 +201,15 @@ std::expected<void, CompileError> X64Target::encode(machine::MachineFunction con
                                                     intermediate::IInterruption const& interruption) const
 {
     auto memory = std::pmr::unsynchronized_pool_resource { &function.memory() };
-    return encodeFunction(function, frame, conventions(), labels, buffer, interruption, nullptr, memory);
+    return encodeFunction(function,
+                          frame,
+                          conventions(),
+                          vectorEncodingFor(_description.features),
+                          labels,
+                          buffer,
+                          interruption,
+                          nullptr,
+                          memory);
 }
 
 namespace
@@ -201,9 +217,10 @@ namespace
     /// Emits @p move: between registers, between a register and a slot, or between slots by push and pop.
     void emitMove(Assembler& assembler, machine::Move const& move)
     {
-        // A vector's move is the SIMD lowering's (P5b Task 20): no function of one is selected before it
-        // (checkValuesLowered()).
-        Require(move.from.width == machine::ValueWidth::Word && move.to.width == machine::ValueWidth::Word);
+        // A V128 moves its 16 bytes (P5b D4): movaps between registers, movups to and from its slot, and two
+        // words' push and pop between slots.
+        Require(move.from.width == move.to.width);
+        auto const& slotMove = slotMoveOf(slotClassOf(move.from.width, move.from.registerClass));
         auto const isFloat = move.from.registerClass == machine::RegisterClass::Float;
         auto const registerOperand = [](machine::Location const& location) {
             return machine::MachineOperand { machine::RegisterOperand {
@@ -222,17 +239,21 @@ namespace
                            { registerOperand(move.to), registerOperand(move.from) });
         }
         else if (toRegister)
-            assembler.emit(isFloat ? Mnemonic::MovsdRM : Mnemonic::Mov64RM,
-                           { registerOperand(move.to), slotOperand(move.from) });
+            assembler.emit(slotMove.load, { registerOperand(move.to), slotOperand(move.from) });
         else if (fromRegister)
-            assembler.emit(isFloat ? Mnemonic::MovsdMR : Mnemonic::Mov64MR,
-                           { slotOperand(move.to), registerOperand(move.from) });
+            assembler.emit(slotMove.store, { slotOperand(move.to), registerOperand(move.from) });
         else
         {
             // Without a register of the function's: push reads its operand before rsp moves, pop writes its
-            // operand after rsp moved back, so both name their slots as they are.
-            assembler.emit(Mnemonic::Push64M, { slotOperand(move.from) });
-            assembler.emit(Mnemonic::Pop64M, { slotOperand(move.to) });
+            // operand after rsp moved back, so both name their slots as they are; a word at a time.
+            for (auto const word: std::views::iota(uint32_t { 0 }, machine::bytesOf(move.from.width) / 8))
+            {
+                auto const offset = static_cast<int64_t>(word) * 8;
+                assembler.emit(Mnemonic::Push64M,
+                               { at(Gpr::Rsp, static_cast<int64_t>(move.from.index) + offset) });
+                assembler.emit(Mnemonic::Pop64M,
+                               { at(Gpr::Rsp, static_cast<int64_t>(move.to.index) + offset) });
+            }
         }
     }
 
@@ -344,6 +365,7 @@ namespace
 std::expected<void, CompileError> encodeFunction(machine::MachineFunction const& function,
                                                  machine::FrameLayout const& frame,
                                                  CallConventions const& conventions,
+                                                 VectorEncoding encoding,
                                                  machine::ModuleLabels const& labels,
                                                  machine::CodeBuffer& buffer,
                                                  intermediate::IInterruption const& interruption,
@@ -372,7 +394,7 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
     constantLabels.reserve(function.constants().size());
     for ([[maybe_unused]] auto const constant: function.constants())
         constantLabels.push_back(buffer.createLabel());
-    auto assembler = Assembler { buffer, blockLabels, trace, constantLabels };
+    auto assembler = Assembler { buffer, blockLabels, trace, constantLabels, encoding };
     auto emitter = FunctionEmitter { assembler, function, frame, conventions, labels, memory };
     emitter.prologue();
     auto const rotated = machine::latchesBeforeHeaders(function, graph, *order, opcodeOf(Mnemonic::Jmp));

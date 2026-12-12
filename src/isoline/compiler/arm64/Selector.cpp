@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/arm64/Immediates.hpp>
@@ -588,8 +589,10 @@ namespace
         std::expected<machine::MachineFunction, CompileError> run()
         {
             // A value no row of this target lowers is refused before anything reads its type.
-            if (auto lowered =
-                    checkValuesLowered(_function, machine::Architecture::Arm64, _context.codeIndex);
+            if (auto lowered = checkValuesLowered(
+                    _function,
+                    _context.lowered.value_or(moduleFeatures(machine::Architecture::Arm64)),
+                    _context.codeIndex);
                 !lowered)
                 return std::unexpected { lowered.error() };
             readSignature();
