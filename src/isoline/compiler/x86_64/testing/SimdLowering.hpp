@@ -26,12 +26,12 @@
 namespace isoline::compiler::x86_64::testing
 {
 
-/// The features x86-64's SIMD tests compile and select with: moduleFeatures() of x86-64, and SIMD, which
-/// x86-64 lowers in part before CompilerFeatureTable's lowered column names it.
+/// The features x86-64's SIMD tests compile and select with: moduleFeatures() of x86-64, and SIMD and relaxed
+/// SIMD, which x86-64 lowers in part before CompilerFeatureTable's lowered column names them.
 /// @return The set.
 [[nodiscard]] constexpr FeatureSet simdLowered() noexcept
 {
-    return moduleFeatures(machine::Architecture::X64).with(Feature::Simd);
+    return moduleFeatures(machine::Architecture::X64).with(Feature::Simd).with(Feature::RelaxedSimd);
 }
 
 /// How a SIMD test selects at @p features: SelectionOptions of them, selecting what simdLowered() admits.

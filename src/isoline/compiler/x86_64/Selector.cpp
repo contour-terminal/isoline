@@ -25,6 +25,8 @@
 #include <isoline/compiler/intermediate/KnownBits.hpp>
 #include <isoline/compiler/machine/FoldRules.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
+#include <isoline/compiler/x86_64/LoweringVector.hpp>
+#include <isoline/compiler/x86_64/ShufflePatterns.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
@@ -47,6 +49,14 @@ namespace
     /// and each of its operands and immediates (a switch's targets among them) one more.
     constexpr auto CancellationInterval = uint64_t { 65'536 };
 
+    /// What a vector sequence's steps reach beyond the instruction's operands: the access Mem names, and the
+    /// lane its lane() immediates are made of.
+    struct SequenceContext
+    {
+        std::optional<MachineOperand> access {}; ///< The access's memory operand; none for no access.
+        uint8_t lane = 0;                        ///< The instruction's lane.
+    };
+
     /// An operand that an operation reads only as an access's address: a guard's address may fold into it,
     /// [base + index + displacement], without a register of its own (GuardedAddress).
     struct AddressOperand
@@ -65,6 +75,9 @@ namespace
         { .operation = Operation::AtomicStore, .operand = 0 },
         { .operation = Operation::AtomicReadModifyWrite, .operand = 0 },
         { .operation = Operation::AtomicCompareExchange, .operand = 0 },
+        { .operation = Operation::LoadVector, .operand = 0 },
+        { .operation = Operation::LoadLane, .operand = 0 },
+        { .operation = Operation::StoreLane, .operand = 0 },
         { .operation = Operation::GuardAddress, .operand = 0 },
         { .operation = Operation::ClampAddress, .operand = intermediate::DominatingGuardOperand },
     });
@@ -162,7 +175,7 @@ namespace
     };
 
     /// Every store the IR has, by value type and width. A 2-byte store has no immediate form (the encoder
-    /// has no 16-bit immediate field), nor has a float.
+    /// has no 16-bit immediate field), nor has a float or a vector (v128.store, movdqu: any address).
     constexpr auto StoreFormTable = std::to_array<StoreForm>({
         { Type::I32, 1, Mnemonic::Mov8MR, Mnemonic::Mov8MI, StoredImmediate::LowBits },
         { Type::I32, 2, Mnemonic::Mov16MR, Mnemonic::Mov16MR },
@@ -173,6 +186,7 @@ namespace
         { Type::I64, 8, Mnemonic::Mov64MR, Mnemonic::Mov64MI32, StoredImmediate::Signed32 },
         { Type::F32, 4, Mnemonic::MovssMR, Mnemonic::MovssMR },
         { Type::F64, 8, Mnemonic::MovsdMR, Mnemonic::MovsdMR },
+        { Type::V128, 16, Mnemonic::MovdquMR, Mnemonic::MovdquMR },
     });
 
     /// The StoreFormTable row of a store of @p type and @p size.
@@ -797,10 +811,6 @@ namespace
                     if (isAtFunctionEntry(index))
                         return Match {};
                     return std::nullopt;
-                case Pattern::StoredVector:
-                    if (operands.size() < 2 || _function.typeOf(operands[1]) != Type::V128)
-                        return std::nullopt;
-                    return Match {};
             }
             return std::nullopt; // uncovered(pattern-without-case)
         }
@@ -1805,7 +1815,22 @@ namespace
         void emitState(SelectionRow const& row, uint32_t index);
         void emitControl(SelectionRow const& row, uint32_t index);
         void emitSequence(Sequence sequence, uint32_t index);
-        void emitVectorSequence(VectorSequence sequence, VectorEncoding encoding, uint32_t index);
+        void emitVectorSequence(VectorSequence sequence,
+                                VectorEncoding encoding,
+                                uint32_t index,
+                                SequenceContext const& context = {})
+        {
+            emitVectorSequence(vectorSequenceRow(sequence), encoding, index, context);
+        }
+
+        void emitVectorSequence(VectorSequenceRow const& row,
+                                VectorEncoding encoding,
+                                uint32_t index,
+                                SequenceContext const& context);
+        void emitConstantStep(SequenceStep const& step, VectorEncoding encoding, VirtualRegister destination);
+        void emitVectorChoice(SelectionRow const& row, uint32_t index);
+        void emitShuffle(uint32_t index);
+        void emitVectorStub(SelectionRow const& row, uint32_t index);
         void emitReturn(uint32_t index);
 
         intermediate::Function const& _function;
@@ -2154,6 +2179,20 @@ namespace
                     define(index, result);
             }
                 return;
+            case EmitterKind::VectorConstant: {
+                // Zero, all ones or a pool entry, by the pseudo-instruction's expansion (P5b Decision D11).
+                auto const result = _writer.wide();
+                _writer.emit(Pseudo::LoadVectorConstant,
+                             { _writer.def(result),
+                               immediate(static_cast<int64_t>(immediates[0])),
+                               immediate(static_cast<int64_t>(immediates[1])) });
+                define(index, result);
+            }
+                return;
+            case EmitterKind::VectorChoice: emitVectorChoice(row, index); return;
+            case EmitterKind::Shuffle: emitShuffle(index); return;
+            case EmitterKind::SwizzleStub:
+            case EmitterKind::FusedMultiplyAddStub: emitVectorStub(row, index); return;
             case EmitterKind::CheckMemory: {
                 auto const check = MemoryCheck {
                     .index = registerOf(operands[0]),
@@ -2830,22 +2869,25 @@ namespace
         _writer.emit(Pseudo::Return, operands);
     }
 
-    /// The vector sequence @p sequence of the instruction at @p index, in @p encoding (VectorSequences.hpp):
-    /// each step's form of its operands, the result (of the instruction's type: a V128, or an i32's General
-    /// register) and each temporary a register of its own, created as a step first names it. A two-address
-    /// form (a legacy one, or a VEX or EVEX row's whose destination is read) copies its first source into its
-    /// destination first (movaps, or mov of a General register); a VEX one names all three; a step of General
-    /// registers alone has no VEX form and is emitted as it is in every encoding. A splat moves its constant
-    /// through a General register into lane 0 and shuffles it into every lane. In Evex (D23), k1 is the
-    /// Immediate 1, a broadcast constant a slot of the function's pool, and a step's instance asks its write
-    /// mask and the broadcast of EVEX.
-    void FunctionSelection::emitVectorSequence(VectorSequence sequence,
+    /// The vector sequence @p row of the instruction at @p index, in @p encoding (VectorSequences.hpp):
+    /// each step's form of its operands, the result and each temporary a register of its own, created as a
+    /// step first names it: a temporary vector V128-wide, a General temporary a word, the result of the
+    /// instruction's type. A two-address form (a legacy one, a General one, or a VEX or EVEX row's whose
+    /// destination is read) copies its first source into its destination first (movaps, or mov of a General
+    /// register); a VEX one names all three. A splat moves its constant through a General register into lane
+    /// 0 and shuffles it into every lane; a pool constant is Pseudo::LoadVectorConstant's. The access (Mem)
+    /// is @p context's, and a lane() immediate is made of its lane; a store step names the access first and
+    /// defines nothing; a step of General registers alone is emitted as it is in every encoding. In Evex
+    /// (D23), k1 is the Immediate 1, a broadcast constant a slot of the function's pool, and a step's
+    /// instance asks its write mask and the broadcast of EVEX.
+    void FunctionSelection::emitVectorSequence(VectorSequenceRow const& row,
                                                VectorEncoding encoding,
-                                               uint32_t index)
+                                               uint32_t index,
+                                               SequenceContext const& context)
     {
-        auto const& row = vectorSequenceRow(sequence);
         auto const operands = operandsOf(index);
         auto created = std::array<std::optional<VirtualRegister>, SequenceRegisterSlots> {};
+        // The register of a slot read: an operand's own, or the one its definition created.
         auto const registerFor = [&](SequenceSlot slot) {
             switch (slot)
             {
@@ -2854,15 +2896,24 @@ namespace
                 case SequenceSlot::Operand2: return registerOf(operands[2]);
                 default: break;
             }
+            auto const& reg = created[std::to_underlying(slot)];
+            Require(reg.has_value()); // isWellFormed(): a slot is defined before it is read
+            return *reg;
+        };
+        // The register a step defining @p slot writes, of the kind @p kind its form writes.
+        auto const defined = [&](SequenceSlot slot, OperandKind kind) {
             auto& reg = created[std::to_underlying(slot)];
-            if (reg)
-                return *reg;
+            Require(!reg.has_value()); // isWellFormed(): each slot is defined once
             if (slot == SequenceSlot::Result)
-                reg = _writer.create(_function.instruction(index).type);
-            else if (slot >= SequenceSlot::General0 && slot <= SequenceSlot::General2)
-                reg = _writer.general();
+            {
+                auto const type = _function.instruction(index).type;
+                // The result's class is its instruction's type's, which the form's written kind must be.
+                Require((kind == OperandKind::Vector)
+                        == (machine::registerClassOf(type) == RegisterClass::Float));
+                reg = type == Type::V128 ? _writer.wide() : _writer.create(type);
+            }
             else
-                reg = _writer.wide();
+                reg = isGeneralKind(kind) ? _writer.general() : _writer.wide();
             return *reg;
         };
         auto const formOf = [&](Mnemonic form) {
@@ -2877,18 +2928,7 @@ namespace
         {
             if (step.kind != SequenceStepKind::Instruction)
             {
-                // mov, movd or movq, pshufd: the constant in lane 0, then in every lane.
-                auto const isWide = step.kind == SequenceStepKind::Splat64;
-                auto const bits = _writer.general();
-                _writer.emit(isWide ? Mnemonic::Mov64RI : Mnemonic::Mov32RI,
-                             { _writer.def(bits), immediate(static_cast<int64_t>(step.constant)) });
-                auto const lane = _writer.wide();
-                _writer.emit(formOf(isWide ? Mnemonic::MovqXR : Mnemonic::MovdXR),
-                             { _writer.def(lane), _writer.use(bits) });
-                _writer.emit(formOf(Mnemonic::PshufdRRI),
-                             { _writer.def(registerFor(step.operands[0].slot)),
-                               _writer.use(lane),
-                               immediate(isWide ? 0x44 : 0x00) });
+                emitConstantStep(step, encoding, defined(step.operands[0].slot, OperandKind::Vector));
                 continue;
             }
             auto options = EvexOptions { .mask = step.mask };
@@ -2896,31 +2936,41 @@ namespace
                 switch (operand.slot)
                 {
                     case SequenceSlot::Immediate: return immediate(operand.value);
+                    case SequenceSlot::Lane:
+                        return immediate(LaneImmediate::unpacked(operand.value).of(context.lane));
                     case SequenceSlot::Mask1: return immediate(std::to_underlying(Opmask::K1));
                     case SequenceSlot::Constant:
                         options.broadcast = EmbeddedBroadcast::Element;
                         return _machine.addConstant(static_cast<uint64_t>(operand.value));
+                    case SequenceSlot::Memory:
+                        Require(context.access.has_value()); // a sequence of Mem is an access's
+                        return *context.access;
                     default: return _writer.use(registerFor(operand.slot));
                 }
             };
             auto const form = formOf(step.form);
+            auto const& encoded = encodingRow(form);
             auto stepOperands = std::array<MachineOperand, MaximumSequenceOperands> {};
             auto count = std::size_t { 0 };
             auto const sources = std::span { step.operands.data(), step.count }.subspan(1);
-            if (step.operands[0].slot == SequenceSlot::Mask1)
+            if (step.operands[0].slot == SequenceSlot::Mask1 || isStoreStep(step))
             {
-                // k1 written (vcmpps k1): an Immediate, as every opmask operand is.
-                stepOperands[count++] = immediate(std::to_underlying(Opmask::K1));
+                // k1 written (vcmpps k1): an Immediate, as every opmask operand is; or the access a store
+                // writes, a memory operand the form reads.
+                stepOperands[count++] = operandOf(step.operands[0]);
                 for (auto const& source: sources)
                     stepOperands[count++] = operandOf(source);
             }
-            else if (isTwoAddress(encodingRow(form)))
+            else if (isTwoAddress(encoded))
             {
                 // The destination is the first source, read and written: a copy of it first.
-                auto const destination = registerFor(step.operands[0].slot);
-                auto copy = Mnemonic::Mov64RR;
-                if (_machine.registerClass(destination) == RegisterClass::Float)
-                    copy = encoding == VectorEncoding::Legacy ? Mnemonic::MovapsRR : Mnemonic::VmovapsRR;
+                auto const kind = encoded.slots.front().kind;
+                auto const destination = defined(step.operands[0].slot, kind);
+                auto const copy = [&] {
+                    if (isGeneralKind(kind))
+                        return Mnemonic::Mov64RR;
+                    return encoding == VectorEncoding::Legacy ? Mnemonic::MovapsRR : Mnemonic::VmovapsRR;
+                }();
                 _writer.emit(copy, { _writer.def(destination), operandOf(sources[0]) });
                 stepOperands[count++] = _writer.useDef(destination);
                 for (auto const& source: sources.subspan(1))
@@ -2928,7 +2978,8 @@ namespace
             }
             else
             {
-                stepOperands[count++] = _writer.def(registerFor(step.operands[0].slot));
+                stepOperands[count++] =
+                    _writer.def(defined(step.operands[0].slot, encoded.slots.front().kind));
                 for (auto const& source: sources)
                     stepOperands[count++] = operandOf(source);
             }
@@ -2938,7 +2989,103 @@ namespace
             else
                 _writer.emit(form, written, options);
         }
-        define(index, registerFor(SequenceSlot::Result));
+        if (created[std::to_underlying(SequenceSlot::Result)])
+            define(index, *created[std::to_underlying(SequenceSlot::Result)]);
+    }
+
+    /// The constant step @p step of a vector sequence into @p destination, in @p encoding: a pool constant
+    /// (Pseudo::LoadVectorConstant), or a splat's mov, movd or movq, then pshufd: the constant in lane 0,
+    /// then in every lane.
+    void FunctionSelection::emitConstantStep(SequenceStep const& step,
+                                             VectorEncoding encoding,
+                                             VirtualRegister destination)
+    {
+        if (step.kind == SequenceStepKind::Pool)
+        {
+            _writer.emit(Pseudo::LoadVectorConstant,
+                         { _writer.def(destination),
+                           immediate(static_cast<int64_t>(step.constant)),
+                           immediate(static_cast<int64_t>(step.high)) });
+            return;
+        }
+        auto const formOf = [&](Mnemonic form) {
+            auto const encoded = encodedFormOf(form, encoding);
+            Require(encoded.has_value()); // the splat's forms have VEX forms (VexFormTable)
+            return *encoded;
+        };
+        auto const isWide = step.kind == SequenceStepKind::Splat64;
+        auto const bits = _writer.general();
+        _writer.emit(isWide ? Mnemonic::Mov64RI : Mnemonic::Mov32RI,
+                     { _writer.def(bits), immediate(static_cast<int64_t>(step.constant)) });
+        auto const lane = _writer.wide();
+        _writer.emit(formOf(isWide ? Mnemonic::MovqXR : Mnemonic::MovdXR),
+                     { _writer.def(lane), _writer.use(bits) });
+        _writer.emit(formOf(Mnemonic::PshufdRRI),
+                     { _writer.def(destination), _writer.use(lane), immediate(isWide ? 0x44 : 0x00) });
+    }
+
+    /// The instruction at @p index of a VectorChoices.def operation at @p row's tier: VectorChoiceTable's row
+    /// of its shape and lane at that tier or below, its sequence in the function's encoding, the access its
+    /// address and memory make (accessAt(): a fault site where its guard relies on the guard pages) for a
+    /// load's or a lane's load and store.
+    void FunctionSelection::emitVectorChoice(SelectionRow const& row, uint32_t index)
+    {
+        auto const& instruction = _function.instruction(index);
+        auto const operands = operandsOf(index);
+        auto const immediates = immediatesOf(index);
+        auto const scalar = operands.size() > 1 ? _function.typeOf(operands[1]) : Type::V128;
+        auto const shape = vectorShapeOf(instruction.operation, immediates, scalar);
+        auto const lane = vectorLaneOf(instruction.operation, immediates);
+        auto const* choice = vectorChoiceOf(
+            instruction.operation, shape, lane, static_cast<VectorTier>(row.emitter.parameter));
+        Require(choice != nullptr); // isVectorChoiceTableComplete(): every shape has an SSE2 row
+        auto context = SequenceContext { .lane = lane };
+        if (instruction.operation != Operation::ExtractLane
+            && instruction.operation != Operation::ReplaceLane)
+            context.access = accessAt(operands[0], immediates[0]);
+        emitVectorSequence(choice->sequence, vectorEncodingFor(_features), index, context);
+    }
+    /// i8x16.shuffle at @p index (EmitterKind::Shuffle): ShufflePatternTable's cheapest row the target's
+    /// features run, in the function's encoding: its sequence (shuffleSequenceOf()), or SSE2's fallback
+    /// (shuffleWords()).
+    void FunctionSelection::emitShuffle(uint32_t index)
+    {
+        auto lanes = ShuffleLanes {};
+        for (auto const [position, lane]: core::views::enumerate(immediatesOf(index)))
+            lanes[static_cast<std::size_t>(position)] = static_cast<uint8_t>(lane);
+        auto const encoding = vectorEncodingFor(_features);
+        auto const match = selectShuffle(lanes, _features);
+        if (auto const sequence = shuffleSequenceOf(lanes, match))
+        {
+            Require(isWellFormed(*sequence));
+            emitVectorSequence(*sequence, encoding, index, {});
+            return;
+        }
+        auto const operands = operandsOf(index);
+        define(index,
+               shuffleWords(_writer, encoding, lanes, { registerOf(operands[0]), registerOf(operands[1]) }));
+    }
+
+    /// A vector operation through a stub per 64-bit half (EmitterKind::FusedMultiplyAddStub, SwizzleStub):
+    /// fusedMultiplyAddStub() of the row's operation, or swizzleStub().
+    void FunctionSelection::emitVectorStub(SelectionRow const& row, uint32_t index)
+    {
+        auto const operands = operandsOf(index);
+        auto const encoding = vectorEncodingFor(_features);
+        if (row.emitter.kind == EmitterKind::FusedMultiplyAddStub)
+        {
+            define(index,
+                   fusedMultiplyAddStub(
+                       _writer,
+                       _conventions,
+                       encoding,
+                       static_cast<FusedMultiplyAddOperation>(row.emitter.parameter),
+                       { registerOf(operands[0]), registerOf(operands[1]), registerOf(operands[2]) }));
+            return;
+        }
+        define(
+            index,
+            swizzleStub(_writer, _conventions, encoding, registerOf(operands[0]), registerOf(operands[1])));
     }
 } // namespace
 

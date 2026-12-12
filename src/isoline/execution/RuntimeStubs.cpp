@@ -29,6 +29,8 @@
 #include <isoline/execution/Unwinder.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/numerics/Float.hpp>
+#include <isoline/numerics/RelaxedResults.hpp>
+#include <isoline/numerics/SimdKernels.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/HostCall.hpp>
@@ -793,6 +795,73 @@ StubResult floatRound(ExecutionState* state,
             numerics::roundToIntegral(runtime::F32 { .bits = static_cast<uint32_t>(bits) }, row.rounding)
                 .bits);
     return StubCall::done(numerics::roundToIntegral(runtime::F64 { .bits = bits }, row.rounding).bits);
+}
+
+namespace
+{
+    /// One fused multiply-add VectorFusedMultiplyAdd computes: the relaxed instruction whose fused choice it
+    /// is.
+    struct FusedMultiplyAddRow
+    {
+        compiler::FusedMultiplyAddOperation operation; ///< The operation; equal to the row's index.
+        binary::Opcode opcode;                         ///< Its relaxed instruction.
+    };
+
+    /// Every VectorFusedMultiplyAdd operation, in compiler::FusedMultiplyAddOperation's order.
+    constexpr auto FusedMultiplyAddTable = std::to_array<FusedMultiplyAddRow>({
+        { compiler::FusedMultiplyAddOperation::F32x4Madd, binary::Opcode::F32x4RelaxedMadd },
+        { compiler::FusedMultiplyAddOperation::F32x4Nmadd, binary::Opcode::F32x4RelaxedNmadd },
+        { compiler::FusedMultiplyAddOperation::F64x2Madd, binary::Opcode::F64x2RelaxedMadd },
+        { compiler::FusedMultiplyAddOperation::F64x2Nmadd, binary::Opcode::F64x2RelaxedNmadd },
+    });
+
+    /// The choice of RelaxedChoiceTable that is fused (R_fmadd = 1): choice 0 of every madd and nmadd.
+    constexpr auto FusedChoice = uint8_t { 0 };
+
+    static_assert(
+        [] {
+            auto index = std::size_t { 0 };
+            for (auto const& row: FusedMultiplyAddTable)
+                if (static_cast<std::size_t>(row.operation) != index++
+                    || numerics::relaxedChoiceRow(row.opcode, FusedChoice).parameter
+                           != numerics::RelaxedParameter::Fmadd
+                    || numerics::relaxedChoiceRow(row.opcode, FusedChoice).parameterValue != 1)
+                    return false;
+            return index == static_cast<std::size_t>(compiler::LastFusedMultiplyAddOperation) + 1;
+        }(),
+        "FusedMultiplyAddTable must hold one row per FusedMultiplyAddOperation, at the index of its "
+        "enumerator, each of a fused choice");
+} // namespace
+
+StubResult vectorFusedMultiplyAdd(ExecutionState* state,
+                                  InstanceContext const* /*context*/,
+                                  uint64_t operation,
+                                  uint64_t a,
+                                  uint64_t b,
+                                  uint64_t c) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::VectorFusedMultiplyAdd };
+    ISOLINE_INVARIANT(operation < FusedMultiplyAddTable.size());
+    auto const& row = FusedMultiplyAddTable[static_cast<std::size_t>(operation)];
+    // The half in a vector's low lanes: each lane of a multiply-add is its own, so the zeros above it change
+    // nothing of it.
+    auto const operands = std::to_array<runtime::V128>({ runtime::V128 { .lanes = { a, 0 } },
+                                                         runtime::V128 { .lanes = { b, 0 } },
+                                                         runtime::V128 { .lanes = { c, 0 } } });
+    return StubCall::done(numerics::evaluateRelaxed(row.opcode, FusedChoice, operands).lanes[0]);
+}
+
+StubResult vectorSwizzle(ExecutionState* state,
+                         InstanceContext const* /*context*/,
+                         uint64_t low,
+                         uint64_t high,
+                         uint64_t indices) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::VectorSwizzle };
+    // The indices in the low lanes: each result byte is its own index's, so the zeros above change nothing.
+    auto const swizzled = numerics::simdBinaryKernel(binary::Opcode::I8x16Swizzle)(
+        runtime::V128 { .lanes = { low, high } }, runtime::V128 { .lanes = { indices, 0 } });
+    return StubCall::done(swizzled.lanes[0]);
 }
 
 namespace

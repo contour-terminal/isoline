@@ -65,6 +65,7 @@ namespace
         { Pseudo::TailCallDispatched, "tail-call-dispatched" },
         { Pseudo::Entry, "entry" },
         { Pseudo::ThrowExit, "throw-exit" },
+        { Pseudo::LoadVectorConstant, "load-vector-constant" },
     });
 
     static_assert(

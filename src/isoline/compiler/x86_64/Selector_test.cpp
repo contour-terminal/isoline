@@ -139,6 +139,10 @@ struct Example
 std::vector<Example> vectorExamples()
 {
     auto result = std::vector<Example> {};
+    // Every SimdTierTable row, by name and features.
+    auto tiers = std::vector<std::pair<std::string_view, MachineCpuFeatures>> {};
+    for (auto const& tier: isoline::compiler::x86_64::SimdTierTable)
+        tiers.emplace_back(tier.name, tier.features);
     auto const first = std::to_underlying(isoline::compiler::intermediate::FirstGeneratedVectorOperation);
     auto const last = std::to_underlying(isoline::compiler::intermediate::LastOperation);
     for (auto const index:
@@ -171,16 +175,15 @@ std::vector<Example> vectorExamples()
             auto const isThirdVector = position == 2 && params[position] != isoline::binary::ValueKind::I32;
             body = code({ body, localGet(isThirdVector ? 0U : static_cast<uint32_t>(position)) });
         }
-        for (auto const& tier:
-             isoline::compiler::x86_64::SimdTierTable
-                 | std::views::filter([&](auto const& tier) { return lowersAt(tier.features); }))
+        for (auto const& [tierName, tierFeatures]:
+             tiers | std::views::filter([&](auto const& tier) { return lowersAt(tier.second); }))
             for (auto const mode: { isoline::runtime::ExecutionMode::Deterministic,
                                     isoline::runtime::ExecutionMode::Production })
             {
-                auto options = isoline::compiler::x86_64::testing::simdSelection(tier.features);
+                auto options = isoline::compiler::x86_64::testing::simdSelection(tierFeatures);
                 options.translation.mode = mode;
                 result.push_back(Example {
-                    .name = std::format("{} at {}", info.text, tier.name),
+                    .name = std::format("{} at {}", info.text, tierName),
                     .module = moduleOf(typeOf(0),
                                        typeOf(1),
                                        params.size() > 2 ? typeOf(2)
@@ -188,6 +191,23 @@ std::vector<Example> vectorExamples()
                                        code({ body, opcodeBytes(*opcode), { 0x1A } })),
                     .options = options });
             }
+    }
+    // The vector operations no SimdOperations.def row generated (P5b Task 23's constants, shuffles, lanes,
+    // loads and stores): each SIMD instruction's sample of one, at every tier.
+    for (auto const& sample: everyCompiledOpcode(isoline::compiler::translation::testing::Placement::Body,
+                                                 isoline::compiler::x86_64::testing::simdLowered()))
+    {
+        auto const operation = isoline::compiler::intermediate::vectorOperationOf(sample.info->opcode);
+        if (sample.info->proposal != isoline::Feature::Simd || !operation
+            || isoline::compiler::intermediate::generatedFromOf(*operation))
+            continue;
+        for (auto const& [tierName, tierFeatures]: tiers)
+        {
+            auto const options = isoline::compiler::x86_64::testing::simdSelection(tierFeatures);
+            result.push_back(Example { .name = std::format("{} at {}", sample.info->text, tierName),
+                                       .module = sample.module,
+                                       .options = options });
+        }
     }
     auto const v128 = isoline::binary::V128;
     result.push_back(Example {
@@ -1850,6 +1870,8 @@ std::vector<Emission> emissionsAtRunTime()
     using enum isoline::compiler::FloatRoundOperation;
     using enum isoline::compiler::x86_64::VectorEncoding;
     using enum isoline::compiler::x86_64::VectorSequence;
+    using enum isoline::compiler::x86_64::VectorTier;
+    using enum isoline::compiler::FusedMultiplyAddOperation;
     auto emissions = std::vector<Emission> {};
 #define ISOLINE_SELECTION(rowName, rowRoot, rowPattern, rowRequires, rowCost, rowEmitter) \
     emissions.push_back(rowEmitter);

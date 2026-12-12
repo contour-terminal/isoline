@@ -6,15 +6,18 @@
 // features it misses named, and the skips counted; where the host runs no x86-64 code, every tier is compiled
 // and none run. And every function of a module selected at a tier, for the selection's scans, which need no
 // host, and what D10's scan of encoded code under AVX refuses. Shared by the integer and the float SIMD tests
-// (P5b Tasks 21 and 22). Test support, linked into no shipped binary.
+// (P5b Tasks 21, 22 and 23). Test support, linked into no shipped binary.
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <memory>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,6 +31,7 @@
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::compiler::x86_64::testing
 {
@@ -43,20 +47,33 @@ namespace isoline::compiler::x86_64::testing
     return missing;
 }
 
-/// What a test does at one tier, which @p run is given the compiled instance and the mode for: the module of
-/// @p wat compiled in both modes at every tier, run where the host runs the tier. A tier the host lacks is
-/// skipped with what it misses named; a host that runs no x86-64 code compiles every tier and runs none, and
-/// the test is skipped.
-template <typename Run>
-void atEveryTier(std::string_view wat, Run const& run)
+/// What one tier run was given: the tier, the mode, and its instance.
+struct TierRun
 {
-    using execution::testing::CompiledInstance;
-    auto const module = execution::testing::moduleOf(wat);
+    SimdTierRow const& tier;                        ///< The tier.
+    runtime::ExecutionMode mode;                    ///< The mode.
+    execution::testing::CompiledInstance& instance; ///< The module, instantiated.
+};
+
+/// Both execution modes, Deterministic first.
+inline constexpr auto BothModes =
+    std::to_array({ runtime::ExecutionMode::Deterministic, runtime::ExecutionMode::Production });
+
+/// @p module compiled at every tier of @p tiers in every mode of @p modes, and @p run on each the host runs,
+/// its instance set up by @p options. A tier the host lacks is skipped with what it misses named, and the
+/// skips counted; a host that runs no x86-64 code compiles every tier and runs none, and the test is skipped.
+template <typename Run>
+void atTiers(std::shared_ptr<validate::ValidatedModule const> const& module,
+             std::span<runtime::ExecutionMode const> modes,
+             Run const& run,
+             execution::testing::InstanceOptions const& options = {},
+             std::span<SimdTierRow const> tiers = SimdTierTable)
+{
     auto skipped = std::vector<std::string> {};
     auto executed = 0U;
     auto const runsX64 = execution::testing::hostRuns(machine::Architecture::X64);
-    for (auto const& tier: SimdTierTable)
-        for (auto const mode: { runtime::ExecutionMode::Deterministic, runtime::ExecutionMode::Production })
+    for (auto const& tier: tiers)
+        for (auto const mode: modes)
         {
             INFO("tier " << tier.name << ", mode " << static_cast<int>(mode));
             auto const config =
@@ -74,20 +91,30 @@ void atEveryTier(std::string_view wat, Run const& run)
                 skipped.push_back(std::format("{} (no {})", tier.name, missing));
                 continue;
             }
-            auto instance = instantiateSimd(module, config);
+            auto instance = instantiateSimd(module, config, options);
             if (!instance)
                 UNSCOPED_INFO("refused: " << describe(instance.error()));
             REQUIRE(instance.has_value());
-            run(**instance, mode);
+            run(TierRun { .tier = tier, .mode = mode, .instance = **instance });
             ++executed;
         }
     if (!runsX64)
         SKIP("the code is x86-64's: every tier compiled, none run");
-    // Each skipped tier is named twice, once per mode.
+    // Each skipped tier is named once per mode.
     for (auto const& tier: skipped)
         WARN("tier skipped: " << tier);
-    WARN(std::format("{} tier runs skipped of {}", skipped.size(), SimdTierTable.size() * 2));
+    WARN(std::format("{} tier runs skipped of {}", skipped.size(), tiers.size() * modes.size()));
     REQUIRE(executed > 0);
+}
+
+/// What a test does at one tier, which @p run is given the compiled instance and the mode for: the module of
+/// @p wat compiled in both modes at every tier, run where the host runs the tier (atTiers()).
+template <typename Run>
+void atEveryTier(std::string_view wat, Run const& run)
+{
+    atTiers(execution::testing::moduleOf(wat), BothModes, [&](TierRun const& tierRun) {
+        run(tierRun.instance, tierRun.mode);
+    });
 }
 
 /// Every one of the first @p functions functions of @p bytes, selected for @p features in @p mode (and

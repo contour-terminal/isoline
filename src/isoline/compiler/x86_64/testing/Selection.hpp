@@ -33,6 +33,7 @@
 #include <isoline/compiler/machine/MachineVerifier.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/VectorConstantPool.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
@@ -236,7 +237,8 @@ struct Encoding
     std::vector<machine::ReturnAddress> returnAddresses; ///< The safepoints' calls' (P5b Decision D16).
 };
 
-/// @p selected's function allocated, encoded and resolved, two functions and the trap exit bound as labels.
+/// @p selected's function allocated, encoded and resolved, two functions and the trap exit bound as labels,
+/// its vector constants' pool after it.
 /// @return The rows it encoded to, in order, and its fault sites.
 [[nodiscard]] inline Encoding encodingOf(Selected& selected)
 {
@@ -252,7 +254,11 @@ struct Encoding
     REQUIRE(frame.has_value());
     auto buffer = machine::CodeBuffer { memory };
     auto const functions = std::vector<machine::CodeLabel> { buffer.createLabel(), buffer.createLabel() };
-    auto const labels = machine::ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
+    // The module's vector constants (P5b Decision D11), emitted after the function as the Compiler does.
+    auto constants = machine::VectorConstantPool { buffer, memory };
+    auto const labels = machine::ModuleLabels { .functions = functions,
+                                                .trapExit = buffer.createLabel(),
+                                                .vectorConstants = &constants };
     auto trace = std::pmr::vector<TraceEntry> { &memory };
     auto const encoded = encodeFunction(function,
                                         *frame,
@@ -264,6 +270,7 @@ struct Encoding
                                         &trace,
                                         memory);
     REQUIRE(encoded.has_value());
+    constants.emit();
     for (auto const label: functions)
         buffer.bind(label);
     buffer.bind(labels.trapExit);

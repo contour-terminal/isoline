@@ -519,15 +519,42 @@ the SSSE3, SSE4.1 and SSE4.2 instructions an operation has (`pabsb`, `pshufb`, `
 then its SSE2 fallback, such as `i64x2.gt_s` from `pcmpgtd` and `pcmpeqd` of operands whose low doublewords' sign
 bits are flipped, byte shifts from word shifts and a lane mask, and `popcnt` from bit sums. A count masked or a lane
 mask's bits counted takes steps of General registers (`G0` … `G2`), which have no VEX form and are emitted as they
-are. Its other vector operations (the lanes, the shuffles, `i8x16.swizzle`, the memory accesses, relaxed SIMD) stay
-`Unlowered` until Task 23, and so SIMD's row in `CompilerFeatureTable` does not name x86-64 among the targets that
-lower it: x86-64 refuses a SIMD module in `checkModule()`, as before Task 22, until every operation lowers. Its
-executed tests (`X86_64Simd.*`) compile through a target that says it lowers SIMD: `ITarget::loweredFeatures()`,
-which the Compiler admits a module by and passes to selection (`SelectionContext::lowered`), is a backend's
-`moduleFeatures()` of its architecture, and the test harness's target (`execution::testing::compileModule()`,
-`InstanceOptions::lowered`) and the selection tests' (`SelectionOptions::lowered`) name SIMD besides, through
-`x86_64/testing/SimdLowering.hpp` (`compileSimd()`, `instantiateSimd()`, `simdSelection()`), the one seam every
-x86-64 SIMD test takes.
+are. x86-64 refuses a SIMD module in `checkModule()`, as before Task 22, until every operation lowers, and so SIMD's
+and relaxed SIMD's rows in `CompilerFeatureTable` do not name x86-64 among the targets that lower them until its
+`lowered` column flips. Its executed tests (`X86_64Simd.*`, `X86_64Relaxed.*`) compile through a target that says
+it lowers SIMD: `ITarget::loweredFeatures()`, which the Compiler admits a module by and passes to selection
+(`SelectionContext::lowered`), is a backend's `moduleFeatures()` of its architecture, and the test harness's target
+(`execution::testing::compileModule()`, `InstanceOptions::lowered`) and the selection tests'
+(`SelectionOptions::lowered`) name SIMD and relaxed SIMD besides, through `x86_64/testing/SimdLowering.hpp`
+(`compileSimd()`, `instantiateSimd()`, `simdSelection()`), the one seam every x86-64 SIMD test takes.
+
+x86-64's vector memory, lanes, shuffles, constants and relaxed rows (P5b Task 23) are data too. A sequence may also
+name General operands (a replace's scalar, an extract's result) and the access's memory operand (`Mem`: what a load
+reads, or a lane store writes, the access's fault site under guard pages), an immediate of the instruction's lane
+(`lane()`, `LaneImmediate`) and a constant of the module's pool (`pool()`); a VEX row's form as it is needs the Vex
+encoding (`minimumEncodingOf()`). The thirteen vector loads, a lane's load and store of every width, and the
+extracts and replaces are `x86_64/VectorChoices.def`'s rows, a sequence per shape, tier and, where it differs, lane
+(`movdqu`; SSE4.1's `pmovsx`/`pmovzx`, `pinsr*`, `pextr*`, `insertps`; SSSE3's `pshufb` and `movddup` splats; AVX2's
+`vpbroadcast*`; SSE2's unpacks, `pinsrw` and `pextrw`, and a byte shifted into its lane and blended in by a mask),
+which a `vectorChoice()` row of the highest tier its features run selects. Every access goes through its
+`check_memory`, whose clamp covers the whole address under Spectre (the access's memory operand the clamped pointer,
+or the base and the clamped index + offset, no displacement past the clamp). `v128.const` is
+`Pseudo::LoadVectorConstant`: `pxor` for zero and `pcmpeqd` for all ones (`VectorIdiomTable`), any other constant
+`movdqu` RIP-relative from the module's pool (`VectorConstantPool`, after every function, in
+`CompiledCode::dataRanges`, first-use order, D11); `pshufb`'s indices are pool constants too. `i8x16.shuffle` takes
+`x86_64/ShufflePatterns.def`'s cheapest row the features run (D12): `pshufd`, `pshuflw`/`pshufhw`, the unpacks,
+`movss`/`movsd`, `shufps`, SSSE3's `palignr` and `pshufb` of one operand or of both and `por`, SSE4.1's `pblendw`,
+and SSE2's fallback, each word made in a General register (`pextrw`, the bytes shifted and or'd) and inserted
+(`pinsrw`). `i8x16.swizzle` is `paddusb` of 0x70 and `pshufb` with SSSE3, and without it the `VectorSwizzle` stub
+per half (D10's SSE2 fallback by a stub). The relaxed production rows compute the choices
+`x86_64/RelaxedChoices.hpp` records per row (`X64RelaxedChoiceTable`; each tier's policy normative): `madd` and
+`nmadd` fused, `vfmadd213ps` with FMA and the `VectorFusedMultiplyAdd` stub per half below it (ruled 2026-12-11);
+laneselect by each lane's top bit under AVX (`vpblendvb`, `vblendvps`), bit by bit in legacy SSE; `pshufb`,
+`pmulhrsw` and `pmaddubsw` with SSSE3, choice 0 and the signed saturating dot products without; and `cvttps2dq`,
+`cvttpd2dq`, `minps` and `maxps` of the operands exchanged on every tier. Their deterministic rows compute the
+text's profile on every tier, FMA or not (`madd` unfused, `mulps` then `addps`). With Task 21's integer rows, x86-64
+runs the spec suite's `simd` and `relaxed-simd` files with the probe masked to {SSE2} and {SSE4.1}
+(`Spec.simdUnderAMaskedProbe`).
 
 ## Exception handling (P5b-b)
 

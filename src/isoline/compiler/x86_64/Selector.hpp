@@ -36,6 +36,7 @@
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
+#include <isoline/compiler/x86_64/VectorChoices.hpp>
 #include <isoline/compiler/x86_64/VectorSequences.hpp>
 
 namespace isoline::compiler::x86_64
@@ -83,14 +84,11 @@ enum class Pattern : uint8_t
     StoredReadModifyWrite,
     /// The function's entry: the FunctionEntry poll first in the entry block, or the frame's charge first or
     /// right after it. Both run in the prologue, before the frame is allocated (enterFrame()).
-    FunctionEntry, /// A store of a V128 (v128.store): StoreFormTable has no form of one, the vector memory
-                   /// accesses being P5b
-    /// Task 23's, so that its row refuses it (Unlowered) rather than the Store row's.
-    StoredVector,
+    FunctionEntry,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::StoredVector;
+inline constexpr auto LastPattern = Pattern::FunctionEntry;
 
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
@@ -128,6 +126,22 @@ enum class EmitterKind : uint8_t
     /// canonicalizeNanVector: the CanonicalizeNanSingles or CanonicalizeNanDoubles sequence, by the lanes
     /// its immediate names, in the row's VectorEncoding (P5b Decision D13).
     CanonicalizeNanVector,
+    /// v128.const (P5b Decision D11): pxor for zero, pcmpeqd for all ones, else a load of the module's pool,
+    /// in the function's encoding (vectorEncodingFor()).
+    VectorConstant,
+    /// The vector sequence VectorChoiceTable chooses for the instruction's shape and lane at the row's
+    /// VectorTier (its parameter), in the function's encoding: a vector load, a lane's load, store, extract
+    /// or replace (P5b Task 23).
+    VectorChoice,
+    /// i8x16.shuffle by ShufflePatternTable's cheapest row the target's features run (P5b Decision D12), in
+    /// the function's encoding.
+    Shuffle,
+    /// i8x16.swizzle without SSSE3, which has no byte permutation: the VectorSwizzle stub per 64-bit half of
+    /// the indices (D10: an SSE2 fallback may be a stub).
+    SwizzleStub,
+    /// A relaxed fused multiply-add below the FMA tier (P5b D14, ruled 2026-12-11): the
+    /// VectorFusedMultiplyAdd stub per 64-bit half, its FusedMultiplyAddOperation the parameter.
+    FusedMultiplyAddStub,
     Select,                      ///< test, cmovne.
     CompareSelect,               ///< The folded comparison's cmp, cmovcc.
     CheckMemory,                 ///< checkMemory32() or checkMemory64(), by the index's type.
@@ -397,19 +411,36 @@ namespace emitters
     {
         return Emission { .kind = EmitterKind::CanonicalizeNanVector, .encoding = encoding };
     }
+
+    /// VectorChoice at @p tier.
+    constexpr Emission vectorChoice(VectorTier tier) noexcept
+    {
+        return Emission { .kind = EmitterKind::VectorChoice, .parameter = std::to_underlying(tier) };
+    }
+
+    /// FusedMultiplyAddStub of @p operation.
+    constexpr Emission fusedMultiplyAddStub(FusedMultiplyAddOperation operation) noexcept
+    {
+        return Emission { .kind = EmitterKind::FusedMultiplyAddStub,
+                          .parameter = std::to_underlying(operation) };
+    }
 } // namespace emitters
 
 /// The Requires column's spelling: the CPU features a row needs, Baseline for none.
 namespace requirements
 {
     inline constexpr auto Baseline = machine::CpuFeatures {};                               ///< Every x86-64.
-    inline constexpr auto Sse41 = machine::CpuFeatures {}.with(machine::CpuFeature::Sse41); ///< SSE4.1.
-    inline constexpr auto Avx = machine::CpuFeatures {}.with(machine::CpuFeature::Avx);     ///< AVX: VEX.
     inline constexpr auto Ssse3 = machine::CpuFeatures {}.with(machine::CpuFeature::Ssse3); ///< SSSE3.
+    inline constexpr auto Sse41 = machine::CpuFeatures {}.with(machine::CpuFeature::Sse41); ///< SSE4.1.
+    /// SSE4.1 and SSSE3, which every CPU of SSE4.1 has: a VectorTier::Sse41 row's (its tier's rows below it).
+    inline constexpr auto Sse41Tier = Ssse3.with(machine::CpuFeature::Sse41);
+    inline constexpr auto Avx = machine::CpuFeatures {}.with(machine::CpuFeature::Avx);     ///< AVX: VEX.
     inline constexpr auto Sse42 = machine::CpuFeatures {}.with(machine::CpuFeature::Sse42); ///< SSE4.2.
     inline constexpr auto AvxSsse3 = Avx.with(machine::CpuFeature::Ssse3); ///< VEX of an SSSE3 row.
     inline constexpr auto AvxSse41 = Avx.with(machine::CpuFeature::Sse41); ///< VEX of an SSE4.1 row.
     inline constexpr auto AvxSse42 = Avx.with(machine::CpuFeature::Sse42); ///< VEX of an SSE4.2 row.
+    inline constexpr auto Avx2 = Avx.with(machine::CpuFeature::Avx2);      ///< AVX2, and AVX it implies.
+    inline constexpr auto Fma = Avx.with(machine::CpuFeature::Fma);        ///< FMA3, VEX's: and AVX.
     inline constexpr auto Popcnt = machine::CpuFeatures {}.with(machine::CpuFeature::Popcnt); ///< POPCNT.
     inline constexpr auto Lzcnt = machine::CpuFeatures {}.with(machine::CpuFeature::Lzcnt);   ///< LZCNT.
     inline constexpr auto Bmi1 = machine::CpuFeatures {}.with(machine::CpuFeature::Bmi1);     ///< BMI1.
@@ -460,6 +491,8 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                        using enum RoundingMode;                                           \
                        using enum FloatRoundOperation;                                    \
                        using enum VectorEncoding;                                         \
+                       using enum VectorTier;                                             \
+                       using enum FusedMultiplyAddOperation;                              \
                        return rowEmitter;                                                 \
                    }() },
 #include <isoline/compiler/x86_64/Selection.def>
@@ -526,20 +559,29 @@ static_assert(
     "SelectionTable must hold its rows in Operation order, every operation's last row its baseline");
 
 /// Whether every vector sequence row of @p table is emitted in an encoding its sequence allows and its
-/// features run: a sequence that names what only Evex emits (needsEvexEncoding()) in Evex, and an Evex row
-/// requiring AVX-512 F and VL (D23); a VEX one requiring AVX (D10).
+/// features run: a sequence in at least its minimumEncodingOf(), and an Evex row requiring AVX-512 F and VL
+/// (D23); a VEX one requiring AVX (D10). A VectorChoice row's sequences (VectorChoiceTable's of its operation
+/// at its tier or below) are emitted in the function's encoding, which its features make at least
+/// vectorEncodingFor() of its requirement.
 [[nodiscard]] constexpr bool areVectorEncodingsRequired(
     std::span<SelectionRow const> table = SelectionTable) noexcept
 {
     return std::ranges::all_of(table, [](SelectionRow const& row) {
+        if (row.emitter.kind == EmitterKind::VectorChoice)
+            return std::ranges::all_of(VectorChoiceTable, [&](VectorChoiceRow const& choice) {
+                return choice.operation != row.root || std::to_underlying(choice.tier) > row.emitter.parameter
+                       || isEmittableIn(vectorSequenceRow(choice.sequence),
+                                        vectorEncodingFor(row.requirement));
+            });
         if (row.emitter.kind != EmitterKind::VectorSequence)
             return true;
         auto const& sequence = vectorSequenceRow(static_cast<VectorSequence>(row.emitter.parameter));
+        if (!isEmittableIn(sequence, row.emitter.encoding))
+            return false;
         switch (row.emitter.encoding)
         {
-            case VectorEncoding::Legacy: return !needsEvexEncoding(sequence);
-            case VectorEncoding::Vex:
-                return !needsEvexEncoding(sequence) && row.requirement.containsAll(requirements::Avx);
+            case VectorEncoding::Legacy: return true;
+            case VectorEncoding::Vex: return row.requirement.containsAll(requirements::Avx);
             case VectorEncoding::Evex: return row.requirement.containsAll(requirements::Avx512);
         }
         return false;

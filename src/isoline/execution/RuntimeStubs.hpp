@@ -328,6 +328,24 @@ compiler::StubResult floatRound(compiler::ExecutionState* state,
                                 uint64_t operation,
                                 uint64_t bits) noexcept;
 
+/// VectorFusedMultiplyAdd: the fused multiply-add @p operation (a compiler::FusedMultiplyAddOperation) of one
+/// 64-bit half @p a, @p b and @p c of its three vectors, by numerics:: (relaxed madd's choice 0, fused); its
+/// value is that half of the result.
+compiler::StubResult vectorFusedMultiplyAdd(compiler::ExecutionState* state,
+                                            compiler::InstanceContext const* context,
+                                            uint64_t operation,
+                                            uint64_t a,
+                                            uint64_t b,
+                                            uint64_t c) noexcept;
+
+/// VectorSwizzle: i8x16.swizzle of the vector of low and high halves @p low and @p high by the eight indices
+/// of @p indices, by numerics::; its value is the eight bytes those indices select (0 for one of 16 or more).
+compiler::StubResult vectorSwizzle(compiler::ExecutionState* state,
+                                   compiler::InstanceContext const* context,
+                                   uint64_t low,
+                                   uint64_t high,
+                                   uint64_t indices) noexcept;
+
 /// AtomicWait32: memory.atomic.wait32 at @p address + @p offset of memory @p memory: its checks in
 /// runtime::AtomicTrapOrderTable's order (an unshared memory traps ExpectedSharedMemory), its AtomicWait
 /// poll, then the store's wait for @p expected's low 32 bits (Store::atomicWait()); its value is the result
@@ -469,6 +487,16 @@ inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
       Settles::Yes,
       StackSwitch::Never,
       &throwReference },
+    { compiler::RuntimeStub::VectorFusedMultiplyAdd,
+      "VectorFusedMultiplyAdd",
+      Settles::No,
+      StackSwitch::Never,
+      &vectorFusedMultiplyAdd },
+    { compiler::RuntimeStub::VectorSwizzle,
+      "VectorSwizzle",
+      Settles::No,
+      StackSwitch::Never,
+      &vectorSwizzle },
 });
 
 static_assert(
