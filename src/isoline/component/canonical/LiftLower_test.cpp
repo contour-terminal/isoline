@@ -41,6 +41,7 @@ using isoline::component::canonical::equal;
 using isoline::component::canonical::LiftContext;
 using isoline::component::canonical::liftFlat;
 using isoline::component::canonical::load;
+using isoline::component::canonical::loadElements;
 using isoline::component::canonical::lowerFlat;
 using isoline::component::canonical::MaxFlatParams;
 using isoline::component::canonical::MaxFlatResults;
@@ -51,6 +52,7 @@ using isoline::component::canonical::ResourceTypeIndex;
 using isoline::component::canonical::ResourceValue;
 using isoline::component::canonical::ScratchPool;
 using isoline::component::canonical::store;
+using isoline::component::canonical::storeElements;
 using isoline::component::canonical::StringEncoding;
 using isoline::component::canonical::Trap;
 using isoline::component::canonical::TrapCode;
@@ -324,6 +326,30 @@ TEST_CASE("LiftLower.recordRoundTripMemory")
     CHECK(trapIn(store(context, record, values.root(0), end - 16)) == outOfBounds(end - 16, 24, end));
     // Nothing was written by the refused stores.
     CHECK(side.memory().writes().size() == 4);
+}
+
+TEST_CASE("LiftLower.elementsOfAPaddedRecord")
+{
+    // load_list_from_valid_range and store_list_into_valid_range over records of a u8 and a u32: 8 bytes an
+    // element, the u32 at 4 past three bytes of padding, which neither reads nor writes.
+    auto side = Side {};
+    auto const record =
+        side.record({ "a", "b" }, { side.primitive(ValueKind::U8), side.primitive(ValueKind::U32) });
+    auto context = side.context();
+    side.memory().put(16, littleEndian(0x0102'0304'eeee'ee07, 8));
+    side.memory().put(24, littleEndian(0x0506'0708'dddd'dd09, 8));
+    auto const loaded = loadElements(context, record, 16, 2);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->rootCount() == 2);
+    CHECK(loaded->root(0).child(0).scalar<uint8_t>() == 7);
+    CHECK(loaded->root(0).child(1).scalar<uint32_t>() == 0x0102'0304);
+    CHECK(loaded->root(1).child(0).scalar<uint8_t>() == 9);
+    CHECK(loaded->root(1).child(1).scalar<uint32_t>() == 0x0506'0708);
+
+    REQUIRE(storeElements(context, record, *loaded, 64).has_value());
+    auto const bytes = side.memory().bytes();
+    CHECK(std::ranges::equal(bytes.subspan(64, 16),
+                             bytesOf({ 7, 0, 0, 0, 4, 3, 2, 1, 9, 0, 0, 0, 8, 7, 6, 5 })));
 }
 
 TEST_CASE("LiftLower.lowerAcrossArenas")

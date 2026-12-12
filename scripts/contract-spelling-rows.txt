@@ -82,6 +82,8 @@ component/canonical/LiftLower.cpp | listTrap | 1 | allocates (std::bad_alloc rea
 component/canonical/LiftLower.cpp | BlockWriter::put | 1 | a throwing interface
 component/canonical/LiftLower.cpp | liftFlat | 3 | a throwing interface
 component/canonical/LiftLower.cpp | load | 1 | a throwing interface
+component/canonical/LiftLower.cpp | loadElements | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+component/canonical/LiftLower.cpp | storeElements | 1 | calls a function that may throw
 component/canonical/LiftLower.cpp | lowerFlat | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/LiftLower.cpp | store | 1 | a throwing interface
 component/canonical/Strings.cpp | StringStore::run | 1 | a throwing interface
@@ -126,6 +128,20 @@ component/runtime/Resources.cpp | ResourceOperations::liftBorrow | 1 | a throwin
 component/runtime/Resources.cpp | ResourceOperations::lowerBorrow | 2 | a throwing interface
 component/runtime/Scheduler.cpp | Scheduler::resumeWith | 1 | a throwing interface
 component/runtime/Scheduler.cpp | Scheduler::tick | 1 | a throwing interface
+component/runtime/Streams.cpp | noValues | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Streams.cpp | ReadableGuestBuffer::read | 1 | a throwing interface
+component/runtime/Streams.cpp | WritableGuestBuffer::write | 2 | a throwing interface
+component/runtime/Streams.cpp | copyBytes | 1 | calls a function that may throw
+component/runtime/Streams.cpp | makeGuestBuffer | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Streams.cpp | copyElements | 1 | calls a function that may throw
+component/runtime/Streams.cpp | End::admitCopy | 1 | calls a function that may throw
+component/runtime/Streams.cpp | End::copyAdmitted | 1 | calls a function that may throw
+component/runtime/Streams.cpp | End::copyLinked | 3 | calls a function that may throw
+component/runtime/Streams.cpp | End::forward | 2 | calls a function that may throw
+component/runtime/Streams.cpp | StreamEnd::notify | 3 | a throwing interface
+component/runtime/Streams.cpp | FutureEnd::notify | 4 | a throwing interface
+component/runtime/Streams.cpp | makeEnd | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Streams.cpp | EndTable::newPair | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Threads.cpp | Task::cancel | 1 | calls a function that may throw
 component/runtime/Threads.cpp | Task::returnResult | 1 | calls a function that may throw
 component/runtime/Threads.cpp | Task::start | 1 | calls a function that may throw

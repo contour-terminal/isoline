@@ -66,7 +66,28 @@ enum class TrapCode : uint8_t
     WaitableSyncAndAsync, ///< A waitable used synchronously while it is in a waitable set.
     DropSetWithWaiters,   ///< A waitable set dropped while a thread waits on it.
     TaskNotCancelled,     ///< `task.cancel` called by a task whose cancellation was not delivered.
-    Core,                 ///< A core trap (Trap::core), its message the core's.
+    StreamOpTooBig,       ///< A stream copy's count past Buffer.MAX_LENGTH.
+    /// A copy on a stream or future end that is copying already, or a cancel while a thread waits on it.
+    ConcurrentFutureStreamOp,
+    ReadFromDroppedStream,    ///< A read from a stream end that was told its writable end dropped.
+    WriteToDroppedStream,     ///< A write to a stream end that was told its readable end dropped.
+    WriteToDroppedFuture,     ///< A write to a future end that wrote, or was told its readable end dropped.
+    ReadFromDoneFuture,       ///< A read from a future end that read its value.
+    IntraComponentNonNumeric, ///< A copy within one instance of a payload that is not a number.
+    DropBusyStream,           ///< A stream end dropped while it copies.
+    DropBusyFuture,           ///< A future end dropped while it copies.
+    RemoveBusyStream,         ///< A stream end removed from its table while it copies.
+    RemoveBusyFuture,         ///< A future end removed from its table while it copies.
+    DropUnwrittenFuture,      ///< A writable future end dropped before it wrote its value.
+    LiftDroppedStream,        ///< A stream end lifted after it was told its writable end dropped.
+    LiftDoneFuture,           ///< A future end lifted after it read its value.
+    LiftInWaitableSet,        ///< A stream or future end lifted while it is in a waitable set.
+    ForwardBusy,              ///< A stream or future end forwarded while it copies.
+    ForwardInWaitableSet,     ///< A stream or future end forwarded while it is in a waitable set.
+    ForwardAfterWritableDropped, ///< A stream forwarded after it was told its writable end dropped.
+    ForwardAfterReadableDropped, ///< A stream forwarded after it was told its readable end dropped.
+    CancelWithoutCopy,           ///< A copy cancelled on an end that has none in progress.
+    Core,                        ///< A core trap (Trap::core), its message the core's.
 };
 
 /// The last TrapCode enumerator; it must name whichever enumerator is listed last above.
@@ -138,6 +159,38 @@ inline constexpr auto TrapCodeTable = std::to_array<TrapCodeRow>({
     { .code = TrapCode::DropSetWithWaiters, .format = "cannot drop waitable set with waiters" },
     { .code = TrapCode::TaskNotCancelled,
       .format = "`task.cancel` called by task which has not been cancelled" },
+    // The streams' and futures' (Task 6): Wasmtime 51's trap_encoding.rs, vm/component/handle_table.rs and
+    // concurrent/futures_and_streams.rs.
+    { .code = TrapCode::StreamOpTooBig, .format = "stream read/write count too large" },
+    { .code = TrapCode::ConcurrentFutureStreamOp,
+      .format = "cannot have concurrent operations active on a future/stream" },
+    { .code = TrapCode::ReadFromDroppedStream,
+      .format = "cannot read from stream after being notified that the writable end dropped" },
+    { .code = TrapCode::WriteToDroppedStream,
+      .format = "cannot write to stream after being notified that the readable end dropped" },
+    { .code = TrapCode::WriteToDroppedFuture,
+      .format = "cannot write to future after previous write succeeded or readable end dropped" },
+    { .code = TrapCode::ReadFromDoneFuture,
+      .format = "cannot read from future after previous read succeeded" },
+    { .code = TrapCode::IntraComponentNonNumeric,
+      .format = "cannot read from and write to intra-component future/stream with non-numeric payload" },
+    { .code = TrapCode::DropBusyStream, .format = "cannot drop busy stream" },
+    { .code = TrapCode::DropBusyFuture, .format = "cannot drop busy future" },
+    { .code = TrapCode::RemoveBusyStream, .format = "cannot remove busy stream" },
+    { .code = TrapCode::RemoveBusyFuture, .format = "cannot remove busy future" },
+    { .code = TrapCode::DropUnwrittenFuture,
+      .format = "cannot drop future write end without first writing a value" },
+    { .code = TrapCode::LiftDroppedStream,
+      .format = "cannot lift stream after being notified that the writable end dropped" },
+    { .code = TrapCode::LiftDoneFuture, .format = "cannot lift future after previous read succeeded" },
+    { .code = TrapCode::LiftInWaitableSet, .format = "cannot lift {} while it's in a waitable set" },
+    { .code = TrapCode::ForwardBusy, .format = "cannot forward busy {}" },
+    { .code = TrapCode::ForwardInWaitableSet, .format = "cannot forward {} while it's in a waitable set" },
+    { .code = TrapCode::ForwardAfterWritableDropped,
+      .format = "cannot forward stream after being notified that the writable end dropped" },
+    { .code = TrapCode::ForwardAfterReadableDropped,
+      .format = "cannot forward stream after being notified that the readable end dropped" },
+    { .code = TrapCode::CancelWithoutCopy, .format = "stream or future {} cancelled when no {} is pending" },
     { .code = TrapCode::Core, .format = "{}" },
 });
 

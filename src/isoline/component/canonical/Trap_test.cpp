@@ -112,6 +112,42 @@ TEST_CASE("Trap.asyncRows")
     CHECK(trapOf(TrapCode::TaskNotCancelled).message()
           == "`task.cancel` called by task which has not been cancelled");
 
+    // The streams' and futures' rows (P12 Task 6): Wasmtime 51's trap_encoding.rs, handle_table.rs and
+    // futures_and_streams.rs texts.
+    CHECK(trapOf(TrapCode::StreamOpTooBig).message() == "stream read/write count too large");
+    CHECK(trapOf(TrapCode::ConcurrentFutureStreamOp).message()
+          == "cannot have concurrent operations active on a future/stream");
+    CHECK(trapOf(TrapCode::ReadFromDroppedStream).message()
+          == "cannot read from stream after being notified that the writable end dropped");
+    CHECK(trapOf(TrapCode::WriteToDroppedStream).message()
+          == "cannot write to stream after being notified that the readable end dropped");
+    CHECK(trapOf(TrapCode::WriteToDroppedFuture).message()
+          == "cannot write to future after previous write succeeded or readable end dropped");
+    CHECK(trapOf(TrapCode::ReadFromDoneFuture).message()
+          == "cannot read from future after previous read succeeded");
+    CHECK(trapOf(TrapCode::IntraComponentNonNumeric).message()
+          == "cannot read from and write to intra-component future/stream with non-numeric payload");
+    CHECK(trapOf(TrapCode::DropBusyStream).message() == "cannot drop busy stream");
+    CHECK(trapOf(TrapCode::DropBusyFuture).message() == "cannot drop busy future");
+    CHECK(trapOf(TrapCode::RemoveBusyStream).message() == "cannot remove busy stream");
+    CHECK(trapOf(TrapCode::RemoveBusyFuture).message() == "cannot remove busy future");
+    CHECK(trapOf(TrapCode::DropUnwrittenFuture).message()
+          == "cannot drop future write end without first writing a value");
+    CHECK(trapOf(TrapCode::LiftDroppedStream).message()
+          == "cannot lift stream after being notified that the writable end dropped");
+    CHECK(trapOf(TrapCode::LiftDoneFuture).message() == "cannot lift future after previous read succeeded");
+    CHECK(trapOf(TrapCode::LiftInWaitableSet, "stream").message()
+          == "cannot lift stream while it's in a waitable set");
+    CHECK(trapOf(TrapCode::ForwardBusy, "future").message() == "cannot forward busy future");
+    CHECK(trapOf(TrapCode::ForwardInWaitableSet, "stream").message()
+          == "cannot forward stream while it's in a waitable set");
+    CHECK(trapOf(TrapCode::ForwardAfterWritableDropped).message()
+          == "cannot forward stream after being notified that the writable end dropped");
+    CHECK(trapOf(TrapCode::ForwardAfterReadableDropped).message()
+          == "cannot forward stream after being notified that the readable end dropped");
+    CHECK(trapOf(TrapCode::CancelWithoutCopy, "read", "read").message()
+          == "stream or future read cancelled when no read is pending");
+
     // The caps read as their LimitTable rows do.
     CHECK(trapOf(TrapCode::Threads, 3).message() == "threads count exceeds limit of 3");
     CHECK(trapOf(TrapCode::FiberStackBytes, 7).message()

@@ -23,6 +23,7 @@ runtime/Instantiate.cpp | 1 | an active data segment: a shared memory takes copy
 component/api/TypedAbi.hpp | 1 | a canonical ABI lease's private buffer, not a memory's bytes
 component/api/Typed.hpp | 2 | a canonical ABI lease's private buffer, not a memory's bytes
 component/canonical/LiftLower.cpp | 2 | a canonical ABI lease's private buffer, not a memory's bytes; a canon option's memory is never shared (CanonicalABI.md: a subtype of an unshared memory)
+component/runtime/Streams.cpp | 1 | a canonical ABI lease's private buffer (copyElements()' byte path), not a memory's bytes; a canon option's memory is never shared
 cache/Cache.cpp | 3 | a sealed object's bytes, not a memory's
 cache/Envelope.cpp | 1 | a sealed object's bytes, not a memory's
 cache/KeyCustody.cpp | 12 | a key's secret buffer (detail::SecretBytes) and a file handle's read buffer, not a memory's bytes
