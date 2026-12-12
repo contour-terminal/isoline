@@ -737,7 +737,7 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
                    _limits.maxFiberStackBytes,
                    _limits.fiberHostReserveBytes },
     _fiberPool { _fiberBudget, fiber::FiberPoolConfig {} },
-    _switcher { *_store, isoline::api::ComponentRuntimeAccess::executionContextKey() },
+    _switcher { *_store, isoline::api::ComponentRuntimeAccess::executionContextKey(), _pendingTrap },
     _scheduler { schedulerConfigOf(engine, _limits, config.concurrency),
                  _switcher,
                  fiber::backendOf(fiber::hostFiberBackend()),
@@ -771,11 +771,14 @@ void ComponentStore::unwindIfLockedDown() noexcept
         return;
     // An entry of its own until everything is released: a host destructor it runs finds the store busy.
     auto const active = ActiveCall { *this };
+    // The entry that saw the trap took it: the unwind runs no guest code, so nothing may raise another.
+    ISOLINE_PRECONDITION(!_pendingTrap.isPending());
     {
         // As the store's end does: the unwound threads' invocations charge a running step budget (P12 D6).
         auto const scope = _store->openInvocation();
         _scheduler.unwindIfLockedDown(_state);
     }
+    ISOLINE_INVARIANT(!_pendingTrap.isPending());
     // The calls of the unwound threads end with them, unresolved; then go the records they named, as at the
     // store's end (reconciliation item 9's order), which then finds nothing more to release.
     _resources.tasks().endAll();

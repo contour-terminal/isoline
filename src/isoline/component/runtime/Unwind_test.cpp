@@ -375,6 +375,26 @@ TEST_CASE("Unwind.lockdownGivesEverythingBack")
     CHECK(rig.destructor->destroyed.size() == 1);
 }
 
+TEST_CASE("Unwind.pendingTrapIsTheLockdowns")
+{
+    // The trap that locks the store down is raised by a built-in (waitable-set.new in a `realloc`, which
+    // may not leave) and crosses core frames as the carrier, while a thread is blocked: the caller gets it,
+    // and the unwind after it leaves the carrier free.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto rig = UnwindRig { R"(
+      (drop (call $s))
+      (call $str (i32.const 0)))",
+                           engine };
+    auto& store = *rig.harness.store;
+
+    auto const outcome = call(store, rig.instance, "f");
+    CHECK(trapCodeOf(outcome) == TrapCode::CannotLeave);
+    CHECK(store.state() == StoreState::LockedDown);
+    CHECK(store.scheduler().liveThreads() == 0);
+    CHECK_FALSE(store.pendingTrap().isPending());
+}
+
 TEST_CASE("Unwind.lockdownEndsTheLends")
 {
     // A blocked callee was lent a borrow<r>: the lockdown gives back the lend's charge to the handle budget
