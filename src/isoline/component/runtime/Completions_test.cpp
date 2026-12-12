@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <expected>
 #include <latch>
 #include <memory>
 #include <mutex>
@@ -14,6 +16,7 @@
 #include <thread>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
@@ -27,7 +30,10 @@
 #include <isoline/runtime/testing/ReportedContractChecks.hpp>
 
 using isoline::component::canonical::LiveBytesBudget;
+using isoline::component::canonical::Trap;
 using isoline::component::canonical::TrapCode;
+using isoline::component::canonical::trapOf;
+using isoline::component::runtime::CallError;
 using isoline::component::runtime::CompletionHandle;
 using isoline::component::runtime::CompletionQueue;
 using isoline::component::runtime::ComponentStore;
@@ -52,7 +58,11 @@ constexpr auto WakeDeadline = std::chrono::seconds { 10 };
 class CountingWork final: public ICompletionWork
 {
   public:
-    void complete(ComponentStore& /*store*/) noexcept override { ++calls; }
+    [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& /*store*/) noexcept override
+    {
+        ++calls;
+        return {};
+    }
 
     uint32_t calls = 0; ///< How often it ran.
 };
@@ -124,7 +134,11 @@ class OrderedWork final: public ICompletionWork
     {
     }
 
-    void complete(ComponentStore& /*store*/) noexcept override { _order->push_back(_id); }
+    [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& /*store*/) noexcept override
+    {
+        _order->push_back(_id);
+        return {};
+    }
 
   private:
     uint32_t _id;
@@ -239,10 +253,11 @@ TEST_CASE("Completions.workPostingItselfRunsInTheNextDrain")
     class RepostingWork final: public ICompletionWork
     {
       public:
-        void complete(ComponentStore& /*store*/) noexcept override
+        [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& /*store*/) noexcept override
         {
             ++calls;
             handle->post();
+            return {};
         }
 
         std::optional<CompletionHandle> handle {};
@@ -380,11 +395,12 @@ TEST_CASE("Completions.drainStopsAtTheTailItBeganWith")
     class SwappingWork final: public ICompletionWork
     {
       public:
-        void complete(ComponentStore& /*store*/) noexcept override
+        [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& /*store*/) noexcept override
         {
             ++calls;
             releasing->release();
             posting->post();
+            return {};
         }
 
         std::optional<CompletionHandle> releasing {};
@@ -512,7 +528,10 @@ TEST_CASE("Completions.releaseRacingStoreDestruction", "[threading]")
             ++(std::this_thread::get_id() == _ends->storeThread ? _ends->byClose : _ends->byRelease);
         }
 
-        void complete(ComponentStore& /*store*/) noexcept override {}
+        [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& /*store*/) noexcept override
+        {
+            return {};
+        }
 
       private:
         Ends* _ends;
@@ -582,7 +601,10 @@ TEST_CASE("Completions.workEndingAfterCloseMayReleaseASibling")
             if (sibling)
                 sibling->release();
         }
-        void complete(ComponentStore& /*store*/) noexcept override {}
+        [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& /*store*/) noexcept override
+        {
+            return {};
+        }
 
         std::optional<CompletionHandle> sibling {}; ///< The record it releases at its end.
     };
@@ -598,31 +620,143 @@ TEST_CASE("Completions.workEndingAfterCloseMayReleaseASibling")
     CHECK(budget->live() == before);
 }
 
-TEST_CASE("Completions.drainFromTheOnlyWorkIsAContractViolation", "[.contract]")
+TEST_CASE("Completions.drainUnderAWorkRunsTheRest")
 {
-    // A drain from a work is checked whichever record the work runs for: here the drain's only one, which the
-    // drain has already popped when the work runs. Hidden: CTest runs it alone and expects the report
-    // (isoline_component_contract_completions_nested_drain).
-    ReportedContractChecks const checks;
+    // A work may call into the store, whose loops drain in turn: the inner drain runs what is posted by then,
+    // in post order, what a work posted meanwhile included, and leaves the outer one nothing of its own. A
+    // record released under it is not run by either.
     auto fixture = StoreFixture {};
     auto& queue = fixture.store->completions();
+    auto const order = std::make_shared<std::vector<uint32_t>>();
 
-    /// Drains its own queue.
+    /// Notes itself, posts and releases what it is told to, and drains.
     class DrainingWork final: public ICompletionWork
     {
       public:
-        void complete(ComponentStore& store) noexcept override
+        explicit DrainingWork(std::shared_ptr<std::vector<uint32_t>> order) noexcept:
+            _order { std::move(order) }
         {
-            std::ignore = store.completions().drain(store);
+        }
+
+        [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& store) noexcept override
+        {
+            _order->push_back(1);
+            posting->post();
+            releasing->release();
+            inner = store.completions().drain(store);
+            return {};
+        }
+
+        std::optional<CompletionHandle> posting {};
+        std::optional<CompletionHandle> releasing {};
+        std::expected<std::size_t, CallError> inner { 0 }; ///< What its drain returned.
+
+      private:
+        std::shared_ptr<std::vector<uint32_t>> _order;
+    };
+
+    auto const draining = std::make_shared<DrainingWork>(order);
+    auto const first = openRecord(queue, draining);
+    auto const second = openRecord(queue, std::make_shared<OrderedWork>(2, order));
+    auto const last = openRecord(queue, std::make_shared<OrderedWork>(3, order));
+    draining->posting = openRecord(queue, std::make_shared<OrderedWork>(4, order));
+    draining->releasing = last;
+    first.post();
+    second.post();
+    last.post();
+
+    CHECK(queue.drain(*fixture.store) == 1);
+    CHECK(draining->inner == 2);
+    CHECK(*order == std::vector<uint32_t> { 1, 2, 4 });
+    CHECK(queue.drain(*fixture.store) == 0);
+}
+
+TEST_CASE("Completions.drainEndsAtAFailureOrALockdown")
+{
+    // The first work that fails is the drain's failure, and one that leaves the store locked down, its
+    // failure swallowed, ends it as well: the rest stays posted and unrun, until the store's end releases it.
+    auto fixture = StoreFixture {};
+    auto& queue = fixture.store->completions();
+
+    /// How a work ends the drain.
+    enum class Ending : uint8_t
+    {
+        Fails,    ///< It returns a trap.
+        Swallows, ///< It leaves the store locked down, and says nothing.
+    };
+
+    class EndingWork final: public ICompletionWork
+    {
+      public:
+        explicit EndingWork(Ending ending) noexcept: _ending { ending } {}
+
+        [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& store) noexcept override
+        {
+            if (_ending == Ending::Fails)
+                return std::unexpected { CallError { trapOf(TrapCode::CannotLeave) } };
+            store.lockDown();
+            return {};
+        }
+
+      private:
+        Ending _ending;
+    };
+
+    auto const how = GENERATE(Ending::Fails, Ending::Swallows);
+    auto const rest = std::make_shared<CountingWork>();
+    auto const ending = openRecord(queue, std::make_shared<EndingWork>(how));
+    auto const after = openRecord(queue, rest);
+    ending.post();
+    after.post();
+
+    auto const drained = queue.drain(*fixture.store);
+    if (how == Ending::Swallows)
+        CHECK(drained == 1);
+    else
+    {
+        REQUIRE_FALSE(drained.has_value());
+        CHECK(std::get<Trap>(drained.error()).code == TrapCode::CannotLeave);
+    }
+    CHECK(rest->calls == 0);
+    CHECK(queue.outstanding() == 2);
+    fixture.store->lockDown();
+    CHECK(queue.drain(*fixture.store) == 0);
+    CHECK(rest->calls == 0);
+    fixture.store.reset();
+    CHECK(rest.use_count() == 1);
+}
+
+TEST_CASE("Completions.interruptEndsADrainBetweenTwoWorks")
+{
+    // No guest code polls between two works, so the drain does: a work that runs when the interrupt comes is
+    // the last, and the rest stays posted.
+    auto fixture = StoreFixture {};
+    auto& queue = fixture.store->completions();
+
+    class InterruptingWork final: public ICompletionWork
+    {
+      public:
+        [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& store) noexcept override
+        {
+            store.coreStore().interrupter()->interrupt();
+            return {};
         }
     };
 
-    auto const handle = openRecord(queue, std::make_shared<DrainingWork>());
-    handle.post();
-    std::ignore = queue.drain(*fixture.store);
-    // The sentinel isoline_add_contract_test() fails the run on, where the call went through.
-    std::puts("contract-test: the check let the call through");
-    FAIL("a drain from a work ran without a contract violation");
+    auto const rest = std::make_shared<CountingWork>();
+    auto const interrupting = openRecord(queue, std::make_shared<InterruptingWork>());
+    auto const after = openRecord(queue, rest);
+    interrupting.post();
+    after.post();
+    auto const drained = queue.drain(*fixture.store);
+    REQUIRE_FALSE(drained.has_value());
+    CHECK(std::get<Trap>(drained.error()).code == TrapCode::Interrupted);
+    CHECK(rest->calls == 0);
+    CHECK(queue.hasPosted());
+    // A drain with nothing to run has nothing to interrupt.
+    after.release();
+    CHECK_FALSE(queue.hasPosted());
+    CHECK(queue.drain(*fixture.store) == 0);
 }
 
 TEST_CASE("Completions.attachmentDetachesOnEveryExit")
@@ -701,10 +835,11 @@ TEST_CASE("Completions.releasingTheDrainsLastMovesItsStopBack")
     class ReleasingWork final: public ICompletionWork
     {
       public:
-        void complete(ComponentStore& /*store*/) noexcept override
+        [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& /*store*/) noexcept override
         {
             ++calls;
             releasing->release();
+            return {};
         }
 
         std::optional<CompletionHandle> releasing {};
@@ -769,6 +904,21 @@ TEST_CASE("Completions.releasingTwiceDoesNothing")
         handle->release();
     CHECK(queue->outstanding() == 0);
     CHECK(budget->live() == 0);
+}
+
+TEST_CASE("Completions.drainWithNoStepBudgetIsAContractViolation", "[.contract]")
+{
+    // A loop's drain runs host code that may call the guest, as one more invocation charging the running
+    // step budget (api::Store::enterHostWork()): run outside every entry, with none running or held, it
+    // would start a fresh one. Hidden: CTest runs it alone and expects the report
+    // (isoline_component_contract_drain_without_step_budget).
+    ReportedContractChecks const checks;
+    auto fixture = StoreFixture {};
+    auto const record = openRecord(fixture.store->completions(), std::make_shared<CountingWork>());
+    record.post();
+    std::ignore = fixture.store->scheduler().tick();
+    std::puts("contract-test: the check let a drain run with no step budget");
+    FAIL("a drain ran host work with no step budget without a contract violation");
 }
 
 TEST_CASE("Completions.attachingAWaitNotQueuedIsAContractViolation", "[.contract]")
@@ -847,9 +997,10 @@ TEST_CASE("Completions.postersRaceTheDrain", "[threading]")
     class SequenceWork final: public ICompletionWork
     {
       public:
-        void complete(ComponentStore& /*store*/) noexcept override
+        [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& /*store*/) noexcept override
         {
             seen = posted.load(std::memory_order_acquire);
+            return {};
         }
 
         std::atomic<uint32_t> posted { 0 }; ///< Bumped by its poster before each post.
@@ -883,7 +1034,7 @@ TEST_CASE("Completions.postersRaceTheDrain", "[threading]")
         }
         auto drained = std::size_t { 0 };
         CHECK(waitUntil([&] {
-            drained += queue.drain(*fixture.store);
+            drained += queue.drain(*fixture.store).value_or(0);
             return done.load(std::memory_order_acquire) == Posters;
         }));
         CHECK(drained > 0);
@@ -1023,7 +1174,7 @@ TEST_CASE("Completions.postRacesAttachAndDetach", "[threading]")
                 ++gatedRounds;
                 auto const seen = idle.load(std::memory_order_acquire);
                 REQUIRE(waitUntil([&idle, seen] { return idle.load(std::memory_order_acquire) != seen; }));
-                drained += queue.drain(*fixture.store);
+                drained += queue.drain(*fixture.store).value_or(0);
             }
             auto record = WaitRecord { .waiter = &waiter };
             {
@@ -1040,7 +1191,7 @@ TEST_CASE("Completions.postRacesAttachAndDetach", "[threading]")
             else if (state != WaitState::Notified)
                 ++unwoken;
             go.store(0, std::memory_order_release);
-            drained += queue.drain(*fixture.store);
+            drained += queue.drain(*fixture.store).value_or(0);
         }
         posting.store(Posting::Stopped, std::memory_order_release);
     }
@@ -1067,12 +1218,13 @@ TEST_CASE("Completions.postWhileItsWorkRuns", "[threading]")
     class BlockingWork final: public ICompletionWork
     {
       public:
-        void complete(ComponentStore& /*store*/) noexcept override
+        [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& /*store*/) noexcept override
         {
             ++calls;
             running.release();
             if (!posted.try_acquire_for(WakeDeadline))
                 ++missed;
+            return {};
         }
 
         std::binary_semaphore running { 0 }; ///< Released when it runs.
@@ -1527,14 +1679,15 @@ TEST_CASE("Completions.releaseFromAnotherThreadRacesDrain", "[threading]")
         {
         }
 
-        void complete(ComponentStore& /*store*/) noexcept override
+        [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& /*store*/) noexcept override
         {
             _order->push_back(0);
             if (_round.meeting == Meeting::Ahead)
-                return;
+                return {};
             _round.go.store(_round.number, std::memory_order_release);
             if (_round.meeting == Meeting::Within)
                 _round.awaitRelease();
+            return {};
         }
 
       private:
@@ -1638,12 +1791,13 @@ TEST_CASE("Completions.releaseDoesNotWaitOutItsRunningWork", "[threading]")
         RunningWork& operator=(RunningWork&&) = delete;
         ~RunningWork() override { ++_noted.ends; }
 
-        void complete(ComponentStore& /*store*/) noexcept override
+        [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& /*store*/) noexcept override
         {
             _noted.running.release();
             if (!_noted.released.try_acquire_for(WakeDeadline))
                 ++_noted.missed;
             _noted.endsWhileRunning = _noted.ends;
+            return {};
         }
 
       private:
@@ -1698,7 +1852,10 @@ TEST_CASE("Completions.workMayEndOnAHostThreadAfterItsStore", "[threading]")
             _budget->release(ResultBytes);
         }
 
-        void complete(ComponentStore& /*store*/) noexcept override {}
+        [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& /*store*/) noexcept override
+        {
+            return {};
+        }
 
       private:
         std::shared_ptr<LiveBytesBudget> _budget;

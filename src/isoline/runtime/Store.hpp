@@ -876,6 +876,10 @@ class Store
     /// @return The policy.
     [[nodiscard]] WaitPolicy waitPolicy() const noexcept { return _waitPolicy; }
 
+    /// What every wait of the store parks through, and the clock it measures on.
+    /// @return The environment; it outlives the store.
+    [[nodiscard]] IWaitEnvironment& waitEnvironment() const noexcept { return *_waitEnvironment; }
+
     /// The store's interrupt, created with it. Shared, so that a watchdog on another thread may keep
     /// it past the store's lifetime.
     /// @return The interrupter; never null.

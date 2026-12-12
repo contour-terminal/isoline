@@ -381,6 +381,31 @@ class StoreStackSwitcher final: public IStackSwitcher
     canonical::PendingTrap const* _pendingTrap; ///< The store's carrier, free after each unwound thread.
 };
 
+/// A store's completion queue as its scheduler's loops see it, and the wait for it through the waiter of the
+/// store's wait environment (reconciliation item 16), which its interrupter ends.
+class StoreCompletions final: public IHostCompletions
+{
+  public:
+    /// @param store The store whose queue it is; outlives this.
+    /// @param key The component runtime's key to the store's wait environment.
+    StoreCompletions(ComponentStore& store, isoline::api::ExecutionContextKey key) noexcept:
+        _store { &store }, _key { key }
+    {
+    }
+
+    /// Runs what was posted, as one more invocation on the current stack (api::Store::enterHostWork()).
+    /// @copydoc IHostCompletions::drain
+    [[nodiscard]] std::expected<void, CallError> drain() override;
+    /// @copydoc IHostCompletions::outstanding
+    [[nodiscard]] uint32_t outstanding() const noexcept override;
+    /// @copydoc IHostCompletions::wait
+    [[nodiscard]] std::expected<void, CallError> wait() override;
+
+  private:
+    ComponentStore* _store;
+    isoline::api::ExecutionContextKey _key;
+};
+
 /// The system's fiber stacks, with a shadow stack wherever the process runs on one: where a store's fiber
 /// stacks come from when the embedder injects none. Made once per process, on first use, with its one
 /// shadow-stack probe, and shared by every store from then on; safe from any thread, as it keeps no state
@@ -633,8 +658,9 @@ class ComponentStore final: public IBuiltinHost
     fiber::BudgetedFiberStackAllocator _fiberBudget; ///< maxFiberStackBytes, before the system.
     fiber::PooledFiberStackAllocator _fiberPool;     ///< Reuses stacks, still charged, before the budget.
     StoreStackSwitcher _switcher;                    ///< Runs a thread's fiber on its context.
-    Scheduler _scheduler;                            ///< Its threads; unwound first at its end.
     std::shared_ptr<CompletionQueue> _completions;   ///< Host calls' completions; closed at its end.
+    StoreCompletions _hostCompletions;               ///< What the scheduler drains and waits for.
+    Scheduler _scheduler;                            ///< Its threads; unwound first at its end.
     FiberPolicy _fiberPolicy;                        ///< When its calls run on a fiber.
     canonical::ScratchPool _scratch {}; ///< The buffers lifts and lowers lease, reused across calls.
     canonical::PendingTrap _pendingTrap {};

@@ -72,6 +72,33 @@ class FakeSwitcher final: public IStackSwitcher
     int _maxDepth = 0;
 };
 
+/// A host whose completions a test scripts: what a drain runs, how many are outstanding, and what happens
+/// while a loop waits, with no thread parked.
+class FakeCompletions final: public IHostCompletions
+{
+  public:
+    [[nodiscard]] std::expected<void, CallError> drain() override
+    {
+        for (auto const& work: std::exchange(posted, {}))
+            if (auto ran = work(); !ran)
+                return ran;
+        return {};
+    }
+
+    [[nodiscard]] uint32_t outstanding() const noexcept override { return open; }
+
+    [[nodiscard]] std::expected<void, CallError> wait() override
+    {
+        ++waits;
+        return onWait ? onWait() : std::expected<void, CallError> {};
+    }
+
+    std::vector<std::function<std::expected<void, CallError>()>> posted {}; ///< What the next drain runs.
+    uint32_t open = 0;                                                      ///< What is outstanding.
+    uint32_t waits = 0;                                                     ///< How often a loop waited.
+    std::function<std::expected<void, CallError>()> onWait {}; ///< What a wait does; null: nothing.
+};
+
 /// The usable stack of the test fibers.
 inline constexpr auto TestStackBytes = uint64_t { 256 } * 1024;
 
@@ -104,7 +131,8 @@ class SchedulerHarness
                                        .concurrency = concurrencyOf(options.order, options.seed) },
                      _switcher,
                      fiber::backendOf(fiber::hostFiberBackend()),
-                     _pool }
+                     _pool,
+                     _completions }
     {
     }
 
@@ -128,6 +156,9 @@ class SchedulerHarness
     [[nodiscard]] Scheduler& scheduler() noexcept { return _scheduler; }
     /// @return The tasks its threads belong to.
     [[nodiscard]] TaskTable& tasks() noexcept { return _tasks; }
+    /// @return The host's completions: none outstanding until a test says so.
+    [[nodiscard]] FakeCompletions& completions() noexcept { return _completions; }
+
     /// @return The switcher.
     [[nodiscard]] FakeSwitcher const& switcher() const noexcept { return _switcher; }
     /// @return The stacks' budget.
@@ -141,6 +172,7 @@ class SchedulerHarness
     fiber::PooledFiberStackAllocator _pool;
     FakeSwitcher _switcher {};
     TaskTable _tasks {};
+    FakeCompletions _completions {};
     Scheduler _scheduler;
 };
 

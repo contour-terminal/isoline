@@ -1103,6 +1103,22 @@ runtime::ExecutionContext Store::fiberContext([[maybe_unused]] ExecutionContextK
     return runtime::ExecutionContext::ofFiberStack(_runtime, stack, nestingCap);
 }
 
+runtime::IWaitEnvironment& Store::waitEnvironment([[maybe_unused]] ExecutionContextKey key) const noexcept
+{
+    return _runtime.waitEnvironment();
+}
+
+std::expected<runtime::InvocationScope, runtime::Trap> Store::enterHostWork(
+    [[maybe_unused]] ExecutionContextKey key) noexcept
+{
+    // On every stack: at depth 0 of the thread's own, an invocation would start a fresh budget, and the host
+    // code a loop runs would charge nobody's.
+    ISOLINE_PRECONDITION(_runtime.isStepBudgetRunning());
+    if (auto admitted = _runtime.checkInvocationNesting(); !admitted)
+        return std::unexpected { admitted.error() };
+    return std::expected<runtime::InvocationScope, runtime::Trap> { std::in_place, _runtime };
+}
+
 runtime::ForwarderBinding Store::bindForwarder([[maybe_unused]] ForwarderKey key,
                                                Instance const& importer,
                                                uint32_t function)
