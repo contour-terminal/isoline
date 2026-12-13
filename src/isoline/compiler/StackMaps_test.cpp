@@ -7,6 +7,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <memory_resource>
 #include <ranges>
@@ -514,6 +517,43 @@ TEST_CASE("StackMaps.deadCallResultIsStoredToItsRootCell")
             // The throw's map holds the dead result, one slot.
             CHECK(std::ranges::any_of(compiled->stackMaps,
                                       [](StackMapEntry const& map) { return map.slotCount == 1; }));
+        }
+    }
+}
+
+TEST_CASE("StackMaps.rootLiveIntoACallBlockIsStoredAtItsDefinitionAlone")
+{
+    // Exnref parameters live across a loop whose body calls with them: the allocator keeps a root in a
+    // register up to an edge and in its root cell past it, where the target block starts with a call, a
+    // safepoint. The edge moves nothing into the cell, which holds the root from its definition's store on
+    // (P5b Decision D16): a store there would be one before the safepoint, which the root-cell check refuses
+    // as ill-formed. The live fuzzer's finding (run 49141987994,
+    // tests/differential/regressions/773094113281.wasm), refused on every x86-64 tier; on both targets.
+    auto file = std::ifstream { std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "differential"
+                                / "exceptions" / "root-live-into-a-call-block.wat" };
+    REQUIRE(file.good());
+    auto const wat =
+        std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+    auto const module = isoline::execution::testing::moduleOf(wat);
+    for (auto const architecture:
+         { isoline::compiler::machine::Architecture::X64, isoline::compiler::machine::Architecture::Arm64 })
+    {
+        if (isoline::compiler::refusesModules(isoline::Feature::ExceptionHandling, architecture))
+            continue;
+        INFO(static_cast<int>(architecture));
+        for (auto const mode:
+             { isoline::runtime::ExecutionMode::Production, isoline::runtime::ExecutionMode::Deterministic })
+        {
+            auto const config = isoline::execution::testing::configFor(architecture, mode, {});
+            auto const target = isoline::compiler::machine::createTarget(config.target);
+            REQUIRE(target.has_value());
+            auto arena =
+                isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
+            auto const cancellation = isoline::compiler::CompileCancellation {};
+            auto const compiled =
+                isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module);
+            INFO((compiled ? std::string { "compiled" } : isoline::compiler::describe(compiled.error())));
+            CHECK(compiled.has_value());
         }
     }
 }
