@@ -371,7 +371,10 @@ allowed today).
 ### D9: Scheduling is deterministic
 
 Where `definitions.py` consults `DETERMINISTIC_PROFILE`, Isoline behaves as if it were `True`: `wait_until` never
-returns early, and `End.cancel` against a **guest** peer notifies at once (988-989). Against a **host** peer the
+returns early, with one exception: `waitable-set.wait` takes an event its set holds already without suspending, as
+Wasmtime 51 does (`concurrent.rs`, `waitable_check`) and the reference may (`definitions.py:347`), which the
+reference suite's `async/big-interleaving-test` asserts (a stackful callee whose wait finds its event returns
+`RETURNED` to an async lower). And `End.cancel` against a **guest** peer notifies at once (988-989). Against a **host** peer the
 notification comes when the host answers: at once if its producer or consumer answers `Cancelled` or a final result
 to `Finish::Yes`, later if it answers `Pending` (D11), which the reference allows for host ends. The remaining random choices
 are fixed: `tick` and the sync-callee loop (`definitions.py:2124`, `random.choice`) take the **first thread, in the

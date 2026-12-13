@@ -193,6 +193,10 @@ SetWaitScope WaitableSet::beginWaiting() noexcept
 
 std::expected<Event, Trap> WaitableSet::wait(Thread& current)
 {
+    // An event pending already is taken at once, as Wasmtime 51's waitable_check does (concurrent.rs,
+    // 4508-4530) and definitions.py's wait_until may (347), the one wait D9 lets return early.
+    if (hasPendingEvent())
+        return takePendingEvent();
     auto const scope = beginWaiting();
     if (auto waited = current.waitUntil(SetHasEvent { .set = this }, Cancellable::No); !waited)
         return std::unexpected { std::move(waited.error()) };

@@ -37,6 +37,7 @@ using isoline::component::runtime::Cancellable;
 using isoline::component::runtime::Event;
 using isoline::component::runtime::EventCode;
 using isoline::component::runtime::ITaskCaller;
+using isoline::component::runtime::Seatless;
 using isoline::component::runtime::Subtask;
 using isoline::component::runtime::SyncWaiter;
 using isoline::component::runtime::Task;
@@ -44,6 +45,7 @@ using isoline::component::runtime::TaskExclusivity;
 using isoline::component::runtime::TaskId;
 using isoline::component::runtime::TaskTable;
 using isoline::component::runtime::Thread;
+using isoline::component::runtime::ThreadBody;
 using isoline::component::runtime::ThreadState;
 using isoline::component::runtime::TickOutcome;
 using isoline::component::runtime::Waitable;
@@ -207,13 +209,12 @@ TEST_CASE("Waitables.setWaitNeverDeliversTheCancellation")
 {
     // `waitable-set.wait` is a built-in: it blocks not cancellable (definitions.py's WaitableSet.wait;
     // Wasmtime's waitable-set.wait filters Cancelled out). A cancellation pending before the wait neither
-    // ends it nor is delivered: the wait suspends (D9) and takes the member's event.
+    // ends it nor is delivered: the wait suspends and takes the member's event when it comes.
     isoline::fiber::testing::requireFiberBackends();
     auto harness = SchedulerHarness {};
     auto set = WaitableSet {};
     auto member = TestWaitable {};
     member.join(&set);
-    member.setPendingEvent([] { return Event { .code = EventCode::Subtask, .p1 = 1, .p2 = 2 }; });
     auto outcome = WaitOutcome {};
     auto& thread = harness.thread(waiting(outcome, [&](Thread& self) { return set.wait(self); }));
     auto& task = thread.task();
@@ -223,11 +224,87 @@ TEST_CASE("Waitables.setWaitNeverDeliversTheCancellation")
     CHECK_FALSE(outcome.has_value());
     CHECK(thread.cancellable() == Cancellable::No);
     CHECK(set.waiting() == 1);
+    CHECK(harness.scheduler().tick() == TickOutcome::Idle);
+    member.setPendingEvent([] { return Event { .code = EventCode::Subtask, .p1 = 1, .p2 = 2 }; });
     CHECK(harness.scheduler().tick() == TickOutcome::Ran);
     REQUIRE(outcome.has_value());
     CHECK(*outcome == Event { .code = EventCode::Subtask, .p1 = 1, .p2 = 2 });
     CHECK(task.state() == Task::State::PendingCancel);
     CHECK(set.waiting() == 0);
+}
+
+TEST_CASE("Waitables.setWaitTakesAPendingEventAtOnce")
+{
+    // D9's one early return: with an event pending already, `waitable-set.wait` takes it without suspending,
+    // as Wasmtime 51's waitable_check does (the reference suite's async/big-interleaving-test asserts it:
+    // a stackful callee whose wait finds its event returns RETURNED to an async lower).
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto set = WaitableSet {};
+    auto member = TestWaitable {};
+    member.join(&set);
+    member.setPendingEvent([] { return Event { .code = EventCode::StreamWrite, .p1 = 4, .p2 = 0x40 }; });
+    auto outcome = WaitOutcome {};
+    auto& thread = harness.thread(waiting(outcome, [&](Thread& self) { return set.wait(self); }));
+    REQUIRE(harness.scheduler().resume(thread));
+    REQUIRE(outcome.has_value());
+    CHECK(*outcome == Event { .code = EventCode::StreamWrite, .p1 = 4, .p2 = 0x40 });
+    CHECK(set.waiting() == 0);
+    CHECK(harness.scheduler().liveThreads() == 0);
+    member.join(nullptr);
+}
+
+TEST_CASE("Waitables.setWaitTakesAPendingEventBeforeTheCancellation")
+{
+    // The early return comes before anything else: with an event and a cancellation both pending when the
+    // wait starts, the wait returns the event, and the cancellation stays pending (Wasmtime 51's
+    // waitable_check breaks on a ready event before it looks at the task's cancellation).
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto set = WaitableSet {};
+    auto member = TestWaitable {};
+    member.join(&set);
+    member.setPendingEvent([] { return Event { .code = EventCode::Subtask, .p1 = 5, .p2 = 1 }; });
+    auto outcome = WaitOutcome {};
+    auto& thread = harness.thread(waiting(outcome, [&](Thread& self) { return set.wait(self); }));
+    auto& task = thread.task();
+    task.markStarted();
+    task.markPendingCancel();
+    REQUIRE(harness.scheduler().resume(thread));
+    REQUIRE(outcome.has_value());
+    CHECK(*outcome == Event { .code = EventCode::Subtask, .p1 = 5, .p2 = 1 });
+    CHECK(task.state() == Task::State::PendingCancel);
+    CHECK(task.hasPendingCancel());
+    CHECK(set.waiting() == 0);
+    CHECK(harness.scheduler().liveThreads() == 0);
+    member.join(nullptr);
+}
+
+TEST_CASE("Waitables.setWaitOnAThreadThatCannotBlockTakesAPendingEvent")
+{
+    // A seatless thread (a call on its caller's stack) may not block, but a wait that finds its event
+    // pending does not block: it returns the event, as Wasmtime 51's waitable_check does before it asks
+    // whether the task may suspend. Without an event the same wait traps BlockSync.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto& borrowed = harness.tasks().begin(0, TaskExclusivity::Exclusive);
+    auto seatless = std::optional<Thread> {};
+    seatless.emplace(harness.scheduler(), borrowed, ThreadBody { std::in_place_type<Seatless> });
+    auto set = WaitableSet {};
+    auto member = TestWaitable {};
+    member.join(&set);
+    auto const empty = set.wait(*seatless);
+    REQUIRE_FALSE(empty.has_value());
+    CHECK(empty.error().code == TrapCode::BlockSync);
+    CHECK(set.waiting() == 0);
+    member.setPendingEvent([] { return Event { .code = EventCode::StreamRead, .p1 = 2, .p2 = 0x10 }; });
+    auto const taken = set.wait(*seatless);
+    REQUIRE(taken.has_value());
+    CHECK(*taken == Event { .code = EventCode::StreamRead, .p1 = 2, .p2 = 0x10 });
+    CHECK(set.waiting() == 0);
+    member.join(nullptr);
+    seatless.reset();
+    harness.tasks().end(borrowed.id());
 }
 
 TEST_CASE("Waitables.unwoundWaitsEndTheirScopes")
