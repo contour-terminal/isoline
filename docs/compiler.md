@@ -1420,6 +1420,14 @@ explicit bounds checks, each checked access now costs Isoline one instruction mo
 `csel`, and two under `AfterClamp`. With `SpectreGuard::Disabled`, both emit a branch only, and the barrier
 policy is moot. x86-64 ignores the policy: its clamp is a `cmov`, and it never emitted a barrier after one.
 
+The same policy decides how a call or tail call through a dispatch row enters the row's context
+(`RowContextEntryTable`, `compiler/arm64/Lowering.hpp`). By default the row's context is loaded into x17
+and moved into x27 only where it differs (`ldr x17, [x9, #8]; cmp x17, x27; b.eq 1f; mov x27, x17`): a
+same-instance call leaves x27 untouched, so nothing the callee derives from it waits on the row's load.
+Under `AfterClamp` x27 is loaded from the row unconditionally, so that no mispredicted `b.eq` runs a
+cross-instance callee with the caller's context
+([ruling 2026-12-13](design/rulings/p5b/2026-12-13-same-instance-calls-keep-the-context.md)).
+
 ## arm64: guard-page mode
 
 Guard-page mode on arm64 takes the strategies of [Guard-page mode (P7)](#guard-page-mode-p7), in arm64's

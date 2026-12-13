@@ -430,6 +430,37 @@ namespace
         return alignSixteen(alignSixteen(words) + floats);
     }
 
+    /// x27 the context of the dispatch row in x9, for a call or tail call through it, as @p entry says
+    /// (RowContextEntryTable): SameInstanceKept loads it into x17 and moves it into x27 only where it
+    /// differs. A call into the caller's own instance, the common case, then leaves x27 as it was, and
+    /// nothing the callee derives from it (its memory's base, its tables) waits on the row's load: a chain of
+    /// tail calls through rows (a threaded interpreter) would otherwise carry every step's context loads on
+    /// the one before. AlwaysLoaded, the strict policy's, loads it into x27.
+    void enterRowContext(IAssembler& assembler, RowContextEntry entry)
+    {
+        if (entry == RowContextEntry::AlwaysLoaded)
+        {
+            emit(assembler,
+                 Mnemonic::LdrX,
+                 { reg(InstanceContextRegister),
+                   at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Context).offset) });
+            return;
+        }
+        auto const same = assembler.label();
+        emit(assembler,
+             Mnemonic::LdrX,
+             { reg(SecondValue),
+               at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Context).offset) });
+        emit(assembler,
+             Mnemonic::SubsX,
+             { reg(GeneralRegister::Zero), reg(SecondValue), reg(InstanceContextRegister) });
+        branch(assembler, Mnemonic::BCond, { condition(ConditionCode::Equal), label() }, same);
+        emit(assembler,
+             Mnemonic::OrrX,
+             { reg(InstanceContextRegister), reg(GeneralRegister::Zero), reg(SecondValue) });
+        assembler.bind(same);
+    }
+
 } // namespace
 
 // The callee pops its stack arguments (P5b Decision D7), which five sites lower without reading the row:
@@ -1311,9 +1342,7 @@ void FunctionLowering::callDispatched(IAssembler& assembler, uint32_t instructio
     auto const row = generalOf(DispatchRowRegister);
     emit(assembler, Mnemonic::LdrX, { reg(Scratch), at(row, layoutOf(FunctionDispatchField::Code).offset) });
     branch(assembler, Mnemonic::CbzX, { reg(Scratch), label() }, host);
-    emit(assembler,
-         Mnemonic::LdrX,
-         { reg(InstanceContextRegister), at(row, layoutOf(FunctionDispatchField::Context).offset) });
+    enterRowContext(assembler, rowContextEntryOf(_function->speculationBarrier()));
     emit(assembler, Mnemonic::Blr, { reg(Scratch) });
     // The compiled callee's return address is the safepoint's; the host path's inner CallHost has none, and
     // records this one as its exit instead (P5b Decision D15).
@@ -1558,10 +1587,7 @@ void FunctionLowering::tailCall(IAssembler& assembler, uint32_t instruction, Pse
                   SaveTransfer::Restore,
                   UnwindRecording::Omitted);
     if (dispatched)
-        emit(assembler,
-             Mnemonic::LdrX,
-             { reg(InstanceContextRegister),
-               at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Context).offset) });
+        enterRowContext(assembler, rowContextEntryOf(_function->speculationBarrier()));
     if (outgoing == 0)
     {
         // The canonical epilogue's: nothing moves into the frame. sp is the entry's after the ldp, where

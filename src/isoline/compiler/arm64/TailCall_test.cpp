@@ -91,11 +91,16 @@ using Called = std::expected<std::vector<Value>, Abrupt>;
     return std::move(*instance);
 }
 
-/// The code of @p wat compiled for arm64 under @p abi's row, on any host.
-[[nodiscard]] CompiledCode codeFor(std::string_view wat, OperatingSystemAbi abi)
+/// The code of @p wat compiled for arm64 under @p abi's row, on any host, under @p barrier's speculation
+/// policy.
+[[nodiscard]] CompiledCode codeFor(
+    std::string_view wat,
+    OperatingSystemAbi abi,
+    isoline::compiler::SpeculationBarrier barrier = isoline::compiler::SpeculationBarrier::None)
 {
     auto config = configFor(Architecture::Arm64, Deterministic, {});
     config.target.abi = abi;
+    config.speculationBarrier = barrier;
     auto const code = compileModule(*moduleOf(wat), config);
     if (!code)
         UNSCOPED_INFO("refused: " << describe(code.error()));
@@ -399,6 +404,53 @@ TEST_CASE("Arm64TailCall.branchesThroughX16")
           == std::expected<void, HardeningFailure> {
               std::unexpected { HardeningFailure { .error = HardeningError::BranchOutsideTheScratchPair,
                                                    .offset = static_cast<uint32_t>(4 * *first) } } });
+}
+
+TEST_CASE("Arm64TailCall.rowContextMovesOnlyWhereItDiffers")
+{
+    // A call or tail call through a dispatch row (x9) enters the row's context as the speculation policy says
+    // (RowContextEntryTable). By default it loads it into x17 and moves it into x27 only where it differs:
+    // ldr x17, [x9, #8]; cmp x17, x27; b.eq past the mov; mov x27, x17. A same-instance call leaves x27 as it
+    // was, so nothing the callee derives from it waits on the row's load, and x27 is never loaded from the
+    // row directly. The strict policy (SpeculationBarrier::AfterClamp) loads x27 from the row
+    // unconditionally: no speculation window across instances, and no x17 load.
+    constexpr auto LoadContext = uint32_t { 0xF940'0531U };    // ldr x17, [x9, #8]
+    constexpr auto CompareContext = uint32_t { 0xEB1B'023FU }; // cmp x17, x27
+    constexpr auto MoveContext = uint32_t { 0xAA11'03FBU };    // mov x27, x17
+    constexpr auto LoadIntoX27 = uint32_t { 0xF940'053BU };    // ldr x27, [x9, #8]
+    constexpr auto Calls = std::string_view { R"((module
+  (type $step (func (param i64) (result i64)))
+  (table $t 1 funcref)
+  (elem (table $t) (i32.const 0) func $callee)
+  (func $callee (type $step) (local.get 0))
+  (func (export "caller") (param i64) (result i64)
+    (i64.add (call_indirect $t (type $step) (local.get 0) (i32.const 0)) (local.get 0))))
+)" };
+    using isoline::compiler::SpeculationBarrier;
+    for (auto const wat: { Loops, Calls })
+    {
+        auto const entries =
+            wat == Loops ? 2U : 1U; // return_call_indirect's and return_call_ref's; the call's
+        auto const strict =
+            wordsOf(codeFor(wat, OperatingSystemAbi::SystemV, SpeculationBarrier::AfterClamp));
+        CHECK(std::ranges::count(strict, LoadIntoX27) == entries);
+        CHECK(std::ranges::count(strict, LoadContext) == 0);
+        CHECK(std::ranges::count(strict, MoveContext) == 0);
+        auto const words = wordsOf(codeFor(wat, OperatingSystemAbi::SystemV));
+        auto switches = std::size_t { 0 };
+        for (auto const index: std::views::iota(std::size_t { 0 }, words.size()))
+        {
+            CHECK(words[index] != LoadIntoX27);
+            if (words[index] != LoadContext)
+                continue;
+            ++switches;
+            REQUIRE(index + 3 < words.size());
+            CHECK(words[index + 1] == CompareContext);
+            CHECK(words[index + 2] == 0x5400'0040U); // b.eq +8
+            CHECK(words[index + 3] == MoveContext);
+        }
+        CHECK(switches == entries);
+    }
 }
 
 TEST_CASE("MachineVerifier.noScratchWriteBeforeTheTailBranch")
