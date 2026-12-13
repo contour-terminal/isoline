@@ -24,6 +24,8 @@
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/EncodingSamples.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
+#include <isoline/compiler/x86_64/Registers.hpp>
+#include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
 
@@ -1100,14 +1102,26 @@ TEST_CASE("X86_64Encoder.evexOnlyRowsRefuseVex")
 TEST_CASE("X86_64MachineVerifier.vexOnlyRowRefusesHighRegister")
 {
     // D24, D26: a row without an EVEX form names xmm0 to xmm15 alone, so its XMM operands are Low16: the
-    // verifier refuses xmm16 to xmm31 there, before the encoder could. A row with an EVEX form takes them.
+    // verifier refuses xmm16 to xmm31 there, before the encoder could. A row with an EVEX form takes them, on
+    // a target that allocates them: one of UpperVectorFeatures (D26 as amended by Task 23d), the AVX-512
+    // tier's. On any other the verifier refuses them in every row: its code names none (D27).
     using isoline::compiler::machine::OperandRole;
     using isoline::compiler::machine::RegisterSubset;
-    auto const target =
-        isoline::compiler::x86_64::X64Target::create(isoline::compiler::x86_64::testing::descriptionOf(
-            isoline::compiler::x86_64::testing::SelectionOptions {
-                .features = isoline::compiler::x86_64::testing::AllFeatures }));
-    REQUIRE(target.has_value());
+    auto const targetOf = [](isoline::compiler::machine::CpuFeatures features) {
+        auto created =
+            isoline::compiler::x86_64::X64Target::create(isoline::compiler::x86_64::testing::descriptionOf(
+                isoline::compiler::x86_64::testing::SelectionOptions { .features = features }));
+        REQUIRE(created.has_value());
+        return *created;
+    };
+    auto const avx512 = std::ranges::find(isoline::compiler::x86_64::SimdTierTable,
+                                          std::string_view { "AVX-512" },
+                                          &isoline::compiler::x86_64::SimdTierRow::name);
+    REQUIRE(avx512 != isoline::compiler::x86_64::SimdTierTable.end());
+    REQUIRE(avx512->features.containsAll(isoline::compiler::x86_64::UpperVectorFeatures));
+    auto const wide = targetOf(avx512->features);
+    auto const narrow = targetOf(isoline::compiler::x86_64::testing::AllFeatures);
+    auto const* target = &wide;
     auto const verifies = [&](Mnemonic mnemonic, uint8_t first) {
         auto arena = std::pmr::monotonic_buffer_resource {};
         auto function = isoline::compiler::machine::MachineFunction { arena };
@@ -1128,6 +1142,11 @@ TEST_CASE("X86_64MachineVerifier.vexOnlyRowRefusesHighRegister")
     CHECK_FALSE(verifies(Mnemonic::PadddRR, 16));
     CHECK(verifies(Mnemonic::VpadddRRR, 16));
     CHECK(verifies(Mnemonic::VpmullqRRR, 16));
+    // Without UpperVectorFeatures, xmm16 to xmm31 lie outside the target's Float file: refused in any row.
+    target = &narrow;
+    CHECK(verifies(Mnemonic::VpadddRRR, 1));
+    CHECK_FALSE(verifies(Mnemonic::VpadddRRR, 16));
+    CHECK_FALSE(verifies(Mnemonic::VpmullqRRR, 16));
     // The constraint follows from the EVEX column, row by row: data, not a list (D26).
     for (auto const& row: EncodingTable)
         for (auto const& constraint: isoline::compiler::x86_64::constraintsOf(row.mnemonic))
