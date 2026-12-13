@@ -522,9 +522,11 @@ by the instruction's signature), and constant folding evaluates it through the i
 `numerics::add128`, `sub128`, `mulWideS` and `mulWideU` (`WideFoldingTable`): a folded instruction becomes the
 constant of its low half, and a constant of its high half is listed right after it. `i64.add128` and `i64.sub128`
 are one flags chain on each target, with nothing that writes the flags between its two instructions: on x86-64 both
-halves of the left value copied, then `add` and `adc` (`sub`, `sbb`); on arm64 `adds` and `adc` (`subs`, `sbc`). The
-multiplications are x86-64's one-operand `mul` and `imul`, the product in `rdx:rax`, and arm64's `mul` (a `madd` of
-the zero register) for the low half and `umulh` or `smulh` for the high one.
+halves of the left value copied, then `add` and `adc` (`sub`, `sbb`), the `adc` (`sbb`) of an imm8 where the right
+high half is a constant that fits one (most often zero: a word added to a 128-bit value); on arm64 `adds` and `adc`
+(`subs`, `sbc`). The multiplications are x86-64's one-operand `mul` and `imul`, the product in `rdx:rax`, or with BMI2
+`mulx` for `i64.mul_wide_u`, the multiplicand in `rdx` and the halves in registers of their own; and arm64's `mul` (a
+`madd` of the zero register) for the low half and `umulh` or `smulh` for the high one.
 
 SIMD and relaxed SIMD were `Intermediate` from P5b Task 18 (`translate()` admitting them, every target refusing their
 modules until its lowering landed), `Staged` once both targets lowered them (Tasks 21–26), and are `Compiled` since the

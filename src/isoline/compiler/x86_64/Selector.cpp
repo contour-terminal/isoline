@@ -534,6 +534,13 @@ namespace
                    && signedValue <= std::numeric_limits<int32_t>::max();
         }
 
+        /// Whether @p value is a constant that fits a sign-extended 8-bit immediate of a 64-bit form.
+        [[nodiscard]] bool fitsByteImmediate(ValueId value) const noexcept
+        {
+            auto const constant = constantOf(value);
+            return constant.has_value() && fitsByte(static_cast<int64_t>(*constant));
+        }
+
         /// The load defining @p value, when it may fold into @p user: of one use, earlier in the block, a
         /// full-width read of @p type, and with nothing between them that a load may not pass.
         [[nodiscard]] std::optional<uint32_t> foldableLoad(uint32_t user,
@@ -979,6 +986,10 @@ namespace
                 case Pattern::RhsNonZeroConst:
                     if (operands.size() >= 2 && isNonZeroConstant(operands[1]))
                         return Match { .immediate = operands[1] };
+                    return std::nullopt;
+                case Pattern::HighRhsConst8:
+                    if (operands.size() == 4 && fitsByteImmediate(operands[3]))
+                        return Match { .immediate = operands[3] };
                     return std::nullopt;
                 case Pattern::ScaledIndexAdd:
                     if (auto const scaled = scaledIndexOf(index))
@@ -2531,19 +2542,27 @@ namespace
                                        static_cast<FloatRoundOperation>(emitter.parameter),
                                        registerOf(operands[0])));
                 return;
-            case EmitterKind::CarryChain: {
-                auto const halves = carryChain(
-                    _writer,
-                    emitter.form,
-                    emitter.alternate,
-                    RegisterPair { .low = registerOf(operands[0]), .high = registerOf(operands[1]) },
-                    RegisterPair { .low = registerOf(operands[2]), .high = registerOf(operands[3]) });
+            case EmitterKind::CarryChain:
+            case EmitterKind::CarryChainImmediate: {
+                auto const lhs =
+                    RegisterPair { .low = registerOf(operands[0]), .high = registerOf(operands[1]) };
+                auto const rhsLow = registerOf(operands[2]);
+                // HighRhsConst8 matched the right high half a constant of an imm8: read as one, in no
+                // register.
+                auto const rhsHigh = emitter.kind == EmitterKind::CarryChainImmediate
+                                         ? immediate(immediateOperand(operands[3], Type::I64))
+                                         : _writer.use(registerOf(operands[3]));
+                auto const halves =
+                    carryChain(_writer, emitter.form, emitter.alternate, lhs, rhsLow, rhsHigh);
                 defineAll(index, std::array { halves.low, halves.high });
             }
                 return;
-            case EmitterKind::WideProduct: {
+            case EmitterKind::WideProduct:
+            case EmitterKind::WideProductInRegisters: {
+                auto const lower =
+                    emitter.kind == EmitterKind::WideProduct ? &wideProduct : &wideProductInRegisters;
                 auto const halves =
-                    wideProduct(_writer, emitter.form, registerOf(operands[0]), registerOf(operands[1]));
+                    lower(_writer, emitter.form, registerOf(operands[0]), registerOf(operands[1]));
                 defineAll(index, std::array { halves.low, halves.high });
             }
                 return;

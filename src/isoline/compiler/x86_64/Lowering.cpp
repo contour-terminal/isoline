@@ -901,15 +901,19 @@ VirtualRegister divideUnsigned(
     return result == DivisionResult::Quotient ? quotient : remainder;
 }
 
-RegisterPair carryChain(
-    Writer const& writer, Mnemonic low, Mnemonic high, RegisterPair const& lhs, RegisterPair const& rhs)
+RegisterPair carryChain(Writer const& writer,
+                        Mnemonic low,
+                        Mnemonic high,
+                        RegisterPair const& lhs,
+                        VirtualRegister rhsLow,
+                        MachineOperand const& rhsHigh)
 {
     // The copies first, so that low and high are adjacent: a mov writes no flags, but nothing need lie
     // between them at all.
     auto const result = RegisterPair { .low = copyInteger(writer, IntegerWidth::Bits64, lhs.low),
                                        .high = copyInteger(writer, IntegerWidth::Bits64, lhs.high) };
-    writer.emit(low, { writer.useDef(result.low), writer.use(rhs.low) });
-    writer.emit(high, { writer.useDef(result.high), writer.use(rhs.high) });
+    writer.emit(low, { writer.useDef(result.low), writer.use(rhsLow) });
+    writer.emit(high, { writer.useDef(result.high), rhsHigh });
     return result;
 }
 
@@ -918,6 +922,15 @@ RegisterPair wideProduct(Writer const& writer, Mnemonic form, VirtualRegister a,
     auto const result =
         RegisterPair { .low = copyInteger(writer, IntegerWidth::Bits64, a), .high = writer.general() };
     writer.emit(form, { writer.use(b), writer.useDef(result.low), writer.def(result.high) });
+    return result;
+}
+
+RegisterPair wideProductInRegisters(Writer const& writer, Mnemonic form, VirtualRegister a, VirtualRegister b)
+{
+    // mulx high, low, b: two definitions of one instruction never share a register (liveness gives an unused
+    // one [p, p + 1)), which mulx needs, as it writes only the high half where the two are one.
+    auto const result = RegisterPair { .low = writer.general(), .high = writer.general() };
+    writer.emit(form, { writer.def(result.high), writer.def(result.low), writer.use(b), writer.use(a) });
     return result;
 }
 
