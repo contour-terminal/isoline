@@ -435,7 +435,16 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
     constantLabels.reserve(function.constants().size());
     for ([[maybe_unused]] auto const constant: function.constants())
         constantLabels.push_back(buffer.createLabel());
-    auto assembler = Assembler { buffer, blockLabels, trace, constantLabels, encoding };
+    // The function's V128 constants (MachineFunction::addVectorConstant()), each its entry's label in the
+    // module's pool (P5b D11), which emits them once per module.
+    auto vectorConstantLabels = std::pmr::vector<machine::CodeLabel> { &memory };
+    vectorConstantLabels.reserve(function.vectorConstants().size());
+    for (auto const& constant: function.vectorConstants())
+    {
+        Require(labels.vectorConstants != nullptr);
+        vectorConstantLabels.push_back(labels.vectorConstants->labelOf(constant.low, constant.high));
+    }
+    auto assembler = Assembler { buffer, blockLabels, trace, constantLabels, encoding, vectorConstantLabels };
     auto emitter = FunctionEmitter { assembler, function, frame, conventions, labels, memory };
     emitter.prologue();
     auto const rotated = machine::latchesBeforeHeaders(function, graph, *order, opcodeOf(Mnemonic::Jmp));

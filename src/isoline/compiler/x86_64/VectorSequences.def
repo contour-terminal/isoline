@@ -423,9 +423,8 @@ ISOLINE_X86_64_VECTOR_SEQUENCE(NegDoublewords, step(PxorRR, { V0, Op0, Op0 }), s
 // then nibbles, then bytes (SSE2). Word shifts move bits across bytes only where the masks clear them.
 ISOLINE_X86_64_VECTOR_SEQUENCE(PopcountSsse3,
     splat32(V0, 0x0F0F'0F0F), step(PandRR, { V1, Op0, V0 }), step(PsrlwRI, { V2, Op0, imm(4) }),
-    step(PandRR, { V3, V2, V0 }), splat64(V4, 0x0302'0201'0201'0100), splat64(V5, 0x0403'0302'0302'0201),
-    step(PunpcklqdqRR, { V6, V4, V5 }), step(PshufbRR, { V7, V6, V1 }), step(PshufbRR, { V8, V6, V3 }),
-    step(PaddbRR, { Res, V7, V8 }))
+    step(PandRR, { V3, V2, V0 }), pool(V4, 0x0302'0201'0201'0100, 0x0403'0302'0302'0201),
+    step(PshufbRR, { V5, V4, V1 }), step(PshufbRR, { V6, V4, V3 }), step(PaddbRR, { Res, V5, V6 }))
 ISOLINE_X86_64_VECTOR_SEQUENCE(Popcount,
     step(PsrlwRI, { V0, Op0, imm(1) }), splat32(V1, 0x5555'5555), step(PandRR, { V2, V0, V1 }),
     step(PsubbRR, { V3, Op0, V2 }), splat32(V4, 0x3333'3333), step(PandRR, { V5, V3, V4 }),

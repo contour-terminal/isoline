@@ -1138,14 +1138,18 @@ class Assembler
     /// @param encoding How it encodes an XMM instruction: Vex emits every legacy SSE form with a VEX form of
     ///        the same operands as that form (sameShapeVexFormOf(): the moves, spills and reloads among
     ///        them), so that code for AVX holds no legacy SSE (P5b D10).
+    /// @param vectorConstants Per V128 constant of the function (MachineFunction::addVectorConstant()), its
+    ///        entry's label in the module's VectorConstantPool; none outside a function.
     Assembler(machine::CodeBuffer& buffer,
               std::span<machine::CodeLabel const> blockLabels,
               std::pmr::vector<TraceEntry>* trace,
               std::span<machine::CodeLabel const> constants = {},
-              VectorEncoding encoding = VectorEncoding::Legacy) noexcept:
+              VectorEncoding encoding = VectorEncoding::Legacy,
+              std::span<machine::CodeLabel const> vectorConstants = {}) noexcept:
         _buffer { &buffer },
         _blockLabels { blockLabels },
         _constants { constants },
+        _vectorConstants { vectorConstants },
         _trace { trace },
         _encoding { encoding }
     {
@@ -1210,7 +1214,8 @@ class Assembler
 
     machine::CodeBuffer* _buffer;
     std::span<machine::CodeLabel const> _blockLabels;
-    std::span<machine::CodeLabel const> _constants; ///< Per constant of the function, its label.
+    std::span<machine::CodeLabel const> _constants;       ///< Per constant of the function, its label.
+    std::span<machine::CodeLabel const> _vectorConstants; ///< Per V128 constant of the function, its label.
     std::pmr::vector<TraceEntry>* _trace;
     VectorEncoding _encoding; ///< How it encodes an XMM instruction (D10).
     std::optional<EncodeError> _failure {};

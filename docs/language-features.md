@@ -772,6 +772,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/x86_64/Selector.cpp`: `StoreFormTable`, keyed by the IR Type of a stored value, with its width; its rows name the instruction only the selector emits
 - `compiler/x86_64/Selector.cpp`: `StoredOperationTable`, keyed by Operation, the add, sub, and, or and xor a store folds with the load of its first operand; read by the selector's storedReadModifyWriteOf() alone
 - `compiler/x86_64/Selector.cpp`: `created`, not a table: emitVectorSequence()'s registers of one sequence, per SequenceSlot, created as its steps first name them
+- `compiler/x86_64/Selector.cpp`: `constants`, not a table: emitVectorSequence()'s and operandConstantsOf()'s V128 constants of one sequence, per SequenceSlot, the module pool's memory operands of its steps
 - `compiler/x86_64/LoweringAtomics.cpp`: `Columns`, indexed by Locking, then InMemoryOperand; member pointers to AtomicReadModifyWriteRow's in-memory columns, read by the file's inMemoryFormOf() alone
 - `compiler/x86_64/Target.cpp`: `PseudoNameTable`, indexed by Pseudo; its rows hold the names only the file's nameOf() reports
 - `compiler/x86_64/Target.cpp`: `EvexMnemonicConstraintTable`, indexed by Mnemonic: MnemonicConstraintTable with each legacy form's XMM operands those of its same-shape VEX form, which only the file's X64Target::constraints() reads under VectorEncoding::Evex

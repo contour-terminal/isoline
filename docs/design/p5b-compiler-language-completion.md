@@ -189,6 +189,7 @@ One IR row per opcode with `Multiple` results, folded through `numerics::add128`
 - arm64 encodable values come from a generated, checked-in `VectorModifiedImmediates.def`.
 - Everything else goes to one per-module pool in `dataRanges`. x86-64 reaches it RIP-relative; arm64 reaches it with `adrp` + `ldr q, [xN, #:lo12:]` (±4 GiB). There are no literal islands, so no function-size limit and no island placement.
 - Constants are deduplicated in first-use order. P6's "no literal pools" stays for scalars and is amended for V128, because synthesizing one costs 4–6 instructions.
+- *Amended 2026-12-13:* on x86-64 a pool constant, a sequence's or a `v128.const` operand's, is the rip-relative memory operand of each instruction whose form has a memory form reading it from ModRM.rm (the pool's 16-byte alignment admits legacy SSE's aligned operands), and is loaded into a register only for an instruction that reads it elsewhere: Wasmtime's code, one load or none where a splat was three instructions and a constant read in a loop a load per use.
 
 ### D12: A `ShufflePatternTable` per target
 

@@ -40,6 +40,7 @@
 #include <initializer_list>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <type_traits>
 #include <utility>
 
@@ -92,6 +93,10 @@ enum class SequenceSlot : uint8_t
     /// rotate's count. A fusion row's Op0–Op2 are the pattern's operands too, not its root's.
     Fused,
 };
+
+/// The slots of an operation's operands, in their order.
+inline constexpr auto SequenceOperandSlots =
+    std::to_array({ SequenceSlot::Operand0, SequenceSlot::Operand1, SequenceSlot::Operand2 });
 
 /// How many register slots a sequence has: every SequenceSlot before Immediate.
 inline constexpr auto SequenceRegisterSlots = static_cast<std::size_t>(SequenceSlot::Immediate);
@@ -148,14 +153,9 @@ struct SequenceOperand
 enum class SequenceStepKind : uint8_t
 {
     Instruction, ///< Its form, of its operands.
-    /// Its constant, 32 bits wide, in every doubleword lane of its one operand, a temporary: mov of a General
-    /// register, movd, pshufd (P5b Decision D11 leaves V128 constants to the module's pool, which is Task
-    /// 23's: until then, a lane mask is synthesized).
-    Splat32,
-    /// Its constant, 64 bits wide, in both quadword lanes: movabs, movq, pshufd.
-    Splat64,
-    /// Its constant, 128 bits wide (constant the low half, high the high one), loaded from the module's pool
-    /// (P5b Decision D11) into its one operand, a temporary.
+    /// Its constant, 128 bits wide (constant the low half, high the high one), of the module's pool (P5b
+    /// Decision D11), in its one operand, a temporary: the memory operand of every step that reads it where
+    /// its form has a memory form (memoryFormOf()), and loaded into a register only for the others.
     Pool,
     /// The GF(2) matrix that shifts every byte as its constant (a ByteShift) names, by the operation's second
     /// operand, a constant its row's RhsConst32 pattern folds, modulo 8: byteShiftMatrixOf() in both
@@ -236,7 +236,7 @@ struct SequenceStep
     Mnemonic form = Mnemonic::Ud2;                                    ///< Its legacy SSE form.
     std::array<SequenceOperand, MaximumSequenceOperands> operands {}; ///< The first count used.
     uint8_t count = 0;                                                ///< How many operands.
-    uint64_t constant = 0;                                            ///< A splat's value.
+    uint64_t constant = 0;    ///< A pool constant's low half; a ShiftMatrix step's ByteShift.
     uint64_t high = 0;        ///< A pool constant's high half; constant is its low one.
     Opmask mask = Opmask::K0; ///< Its instance's write mask (an Evex sequence's); k0 for none.
 };
@@ -376,22 +376,6 @@ namespace sequences
         return result;
     }
 
-    /// A Splat32 step: @p value in every doubleword lane of the temporary @p destination.
-    constexpr SequenceStep splat32(SequenceOperand destination, uint32_t value) noexcept
-    {
-        return SequenceStep {
-            .kind = SequenceStepKind::Splat32, .operands = { destination }, .count = 1, .constant = value
-        };
-    }
-
-    /// A Splat64 step: @p value in both quadword lanes of the temporary @p destination.
-    constexpr SequenceStep splat64(SequenceOperand destination, uint64_t value) noexcept
-    {
-        return SequenceStep {
-            .kind = SequenceStepKind::Splat64, .operands = { destination }, .count = 1, .constant = value
-        };
-    }
-
     /// A Pool step: the 128-bit constant of halves @p low and @p high, from the module's pool, in the
     /// temporary @p destination.
     constexpr SequenceStep pool(SequenceOperand destination, uint64_t low, uint64_t high) noexcept
@@ -401,6 +385,19 @@ namespace sequences
                               .count = 1,
                               .constant = low,
                               .high = high };
+    }
+
+    /// pool() of @p value in both quadword lanes.
+    constexpr SequenceStep splat64(SequenceOperand destination, uint64_t value) noexcept
+    {
+        return pool(destination, value, value);
+    }
+
+    /// pool() of @p value in every doubleword lane.
+    constexpr SequenceStep splat32(SequenceOperand destination, uint32_t value) noexcept
+    {
+        constexpr auto EveryDoubleword = uint64_t { 0x0000'0001'0000'0001 };
+        return splat64(destination, EveryDoubleword * value);
     }
 
     /// pool() of @p value in every byte.
@@ -963,10 +960,10 @@ class SequenceDefinitions
     uint32_t _general = 0; ///< The defined slots that hold a General value.
 };
 
-/// Whether the splat or pool @p step is well formed after @p definitions, which it extends: its one operand
-/// a temporary vector no step defined before, and no write mask.
-[[nodiscard]] constexpr bool isWellFormedSplat(SequenceStep const& step,
-                                               SequenceDefinitions& definitions) noexcept
+/// Whether the pool or shift-matrix @p step is well formed after @p definitions, which it extends: its one
+/// operand a temporary vector no step defined before, and no write mask.
+[[nodiscard]] constexpr bool isWellFormedConstantStep(SequenceStep const& step,
+                                                      SequenceDefinitions& definitions) noexcept
 {
     return step.count == 1 && step.operands[0].slot != SequenceSlot::Result && step.mask == Opmask::K0
            && definitions.define(step.operands[0], OperandKind::Vector);
@@ -1042,6 +1039,56 @@ class SequenceDefinitions
            && step.operands[0].slot == SequenceSlot::Memory;
 }
 
+/// The form @p step is emitted as in @p encoding: a form of General registers alone, or of no VEX form, as it
+/// is; any other its encodedFormOf(). None where it has none.
+[[nodiscard]] constexpr std::optional<Mnemonic> stepFormOf(SequenceStep const& step,
+                                                           VectorEncoding encoding) noexcept
+{
+    if (!vexFormOf(step.form) && !isVexOrEvexForm(step.form))
+        return step.form;
+    return encodedFormOf(step.form, encoding);
+}
+
+/// The memory form of the instruction step @p step in @p encoding (memoryFormOf() of its stepFormOf()), its
+/// position the step operand it reads as memory: a register slot, past the source a two-address form's
+/// destination starts as; what a pool constant (P5b D11) in that operand is emitted as, the constant its
+/// rip-relative memory operand. None for a step of no memory form, or of none past its destination.
+[[nodiscard]] constexpr std::optional<MemoryForm> memoryStepFormOf(SequenceStep const& step,
+                                                                   VectorEncoding encoding) noexcept
+{
+    if (step.kind != SequenceStepKind::Instruction)
+        return std::nullopt;
+    auto const form = stepFormOf(step, encoding);
+    if (!form)
+        return std::nullopt;
+    auto const memory = memoryFormOf(*form);
+    if (!memory || memory->position == 0)
+        return std::nullopt;
+    // A two-address form's operands follow the source its destination starts as; k1's or a store's do not.
+    auto const isWritten = step.operands[0].slot == SequenceSlot::Mask1 || isStoreStep(step);
+    auto const index = memory->position + (!isWritten && isTwoAddress(encodingRow(*form)) ? 1U : 0U);
+    if (index >= step.count || std::to_underlying(step.operands[index].slot) >= SequenceRegisterSlots)
+        return std::nullopt;
+    return MemoryForm { .form = memory->form, .position = index };
+}
+
+/// Whether every step of @p steps that reads @p slot reads it as its memory operand in @p encoding
+/// (memoryStepFormOf()), so that a pool constant there needs no register.
+[[nodiscard]] constexpr bool isOnlyMemoryRead(std::span<SequenceStep const> steps,
+                                              SequenceSlot slot,
+                                              VectorEncoding encoding) noexcept
+{
+    return std::ranges::all_of(steps, [&](SequenceStep const& step) {
+        if (step.kind != SequenceStepKind::Instruction)
+            return true; // a constant's, which defines its one operand
+        auto const memory = memoryStepFormOf(step, encoding);
+        for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
+            if (step.operands[index].slot == slot && (!memory || memory->position != index))
+                return false;
+        return true;
+    });
+}
+
 /// Whether the step @p step of a legacy form is well formed after @p definitions, which it extends: a form
 /// with a VEX form (VexFormTable) of as many operands as the step, the legacy one fewer where it is
 /// two-address, no implicit one, no write mask; each source a register, the access or an immediate (a lane's
@@ -1108,7 +1155,7 @@ class SequenceDefinitions
     if (step.count == 0 || step.count > MaximumSequenceOperands)
         return false;
     if (step.kind != SequenceStepKind::Instruction)
-        return isWellFormedSplat(step, definitions);
+        return isWellFormedConstantStep(step, definitions);
     if (isVexOrEvexForm(step.form))
         return isWellFormedVexOrEvexStep(step, definitions);
     if (isGeneralForm(step.form))
@@ -1127,12 +1174,13 @@ class SequenceDefinitions
 /// many operands as its VEX form (VexFormTable) and its legacy form one fewer where that is two-address,
 /// each a register slot of its kind, the access or an immediate (a lane's) where the VEX form takes one; its
 /// destination a temporary or the result no step defined before, the VEX form's operand written (a Def),
-/// its sources defined, or the access a store writes; a General form alike, of its own operands; each splat's
-/// and pool constant's one operand a temporary vector no step defined before; and the result defined, unless
-/// the row stores and defines none. A step of a VEX or EVEX row's form (a Vex or Evex sequence's) takes its
-/// own row's operands, a two-address one after the source its destination starts as: an XMM register, k1
-/// where the row names an opmask register (written before it is read), a broadcast constant where its memory
-/// operand broadcasts, an immediate; and k1 as its write mask only where it is two-address and its row masks.
+/// its sources defined, or the access a store writes; a General form alike, of its own operands; each pool
+/// constant's and shift matrix's one operand a temporary vector no step defined before; and the result
+/// defined, unless the row stores and defines none. A step of a VEX or EVEX row's form (a Vex or Evex
+/// sequence's) takes its own row's operands, a two-address one after the source its destination starts as: an
+/// XMM register, k1 where the row names an opmask register (written before it is read), a broadcast constant
+/// where its memory operand broadcasts, an immediate; and k1 as its write mask only where it is two-address
+/// and its row masks.
 /// @param row The row.
 /// @return Whether it is.
 [[nodiscard]] constexpr bool isWellFormed(VectorSequenceRow const& row) noexcept

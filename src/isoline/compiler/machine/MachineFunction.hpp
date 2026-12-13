@@ -173,10 +173,35 @@ struct StubOperand
 /// where a 16-byte-aligned operand must (AllowsMemory).
 inline constexpr auto ConstantSlotBytes = uint32_t { 8 };
 
-/// A slot of the function's constant pool (MachineFunction::addConstant()).
+/// The bytes and the alignment of a V128 constant of the module's VectorConstantPool (P5b D11): what a
+/// ConstantOperand of ConstantPool::Module is proven to have, so that it may stand where a 16-byte-aligned
+/// operand must (a legacy SSE form's memory operand).
+inline constexpr auto VectorConstantBytes = uint32_t { 16 };
+
+/// Which pool a ConstantOperand's slot is one of.
+enum class ConstantPool : uint8_t
+{
+    Function, ///< The function's scalars (MachineFunction::addConstant()), ConstantSlotBytes each.
+    /// The function's V128 constants (MachineFunction::addVectorConstant()), each an entry of the module's
+    /// VectorConstantPool, VectorConstantBytes aligned: a vector instruction's memory operand.
+    Module,
+};
+
+/// A V128 constant, by its halves.
+struct VectorConstant
+{
+    uint64_t low = 0;  ///< Its low 64 bits.
+    uint64_t high = 0; ///< Its high 64 bits.
+
+    /// Whether both are the same constant.
+    [[nodiscard]] constexpr bool operator==(VectorConstant const&) const noexcept = default;
+};
+
+/// A slot of one of the function's constant pools (MachineFunction::addConstant(), addVectorConstant()).
 struct ConstantOperand
 {
-    uint32_t slot = 0; ///< The slot's index.
+    uint32_t slot = 0;                          ///< The slot's index in its pool.
+    ConstantPool pool = ConstantPool::Function; ///< Its pool.
 
     /// Whether both are the same operand.
     [[nodiscard]] constexpr bool operator==(ConstantOperand const&) const noexcept = default;
@@ -553,6 +578,17 @@ class MachineFunction
     /// The constant pool, by slot.
     [[nodiscard]] std::span<uint64_t const> constants() const noexcept { return _constants; }
 
+    /// Adds @p constant to the function's V128 constants, once: a constant added before keeps its slot.
+    /// @return The operand that names its slot, of ConstantPool::Module: a rip-relative memory operand of the
+    ///         constant's entry in the module's VectorConstantPool.
+    [[nodiscard]] ConstantOperand addVectorConstant(VectorConstant constant);
+
+    /// The V128 constants, by slot (ConstantPool::Module).
+    [[nodiscard]] std::span<VectorConstant const> vectorConstants() const noexcept
+    {
+        return _vectorConstants;
+    }
+
     /// Records that the instruction at @p instruction is a call needing @p outgoingBytes of outgoing area
     /// (Require: one of the function's instructions).
     void addCallSite(uint32_t instruction, uint32_t outgoingBytes);
@@ -619,6 +655,7 @@ class MachineFunction
     std::pmr::vector<VirtualRegister> _registers; ///< Block parameters and edge arguments.
     std::pmr::vector<MachineEdge> _edges;
     std::pmr::vector<uint64_t> _constants;
+    std::pmr::vector<VectorConstant> _vectorConstants;
     std::pmr::vector<CallSite> _callSites;
     std::pmr::vector<PoolRange> _movesBefore; ///< Per instruction, its moves; empty until the allocator ran.
     std::pmr::vector<Move> _moves;

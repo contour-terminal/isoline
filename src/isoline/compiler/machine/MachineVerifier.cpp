@@ -49,11 +49,14 @@ namespace
         return memory == AllowsMemory::Aligned16 ? 16 : 1;
     }
 
-    /// The alignment in bytes @p operand is proven to have: a constant-pool slot's for a constant; none for a
-    /// memory operand, whose address is computed at run time and carries no proof of one.
+    /// The alignment in bytes @p operand is proven to have: its pool's slot's for a constant (a V128 one of
+    /// the module's pool 16); none for a memory operand, whose address is computed at run time and carries no
+    /// proof of one.
     [[nodiscard]] constexpr uint32_t provenAlignmentOf(MachineOperand const& operand) noexcept
     {
-        return std::holds_alternative<ConstantOperand>(operand) ? ConstantSlotBytes : 1;
+        if (auto const* constant = std::get_if<ConstantOperand>(&operand))
+            return constant->pool == ConstantPool::Module ? VectorConstantBytes : ConstantSlotBytes;
+        return 1;
     }
 
     /// Whether @p operand keeps @p row.
