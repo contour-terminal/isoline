@@ -26,8 +26,9 @@
 namespace isoline::component::canonical
 {
 
-/// The handle operations lifting and lowering an `own` or a `borrow` takes (definitions.py's
-/// lift_own, lift_borrow, lower_own and lower_borrow), on the handle table of the instance whose side
+/// The handle operations lifting and lowering an `own`, a `borrow`, a `stream` or a `future` takes
+/// (definitions.py's lift_own, lift_borrow, lower_own, lower_borrow, lift_async_value and
+/// lower_async_value), on the handle table of the instance whose side
 /// of the call is lifted or lowered. runtime::ResourceOperations implements them; tests use a fake.
 ///
 /// @p type is always a resource of the LiftContext's arena, the side's own view of it: the
@@ -67,6 +68,30 @@ class HandleOps
     /// @return The core value to pass; or Handles when the store's handles are exhausted.
     [[nodiscard]] virtual std::expected<uint32_t, Trap> lowerBorrow(types::ResourceTypeId type,
                                                                     ResourceValue value) = 0;
+
+    /// lift_async_value: removes the readable end at @p index, which no instance holds then. Not pure: the
+    /// handle operations of a side whose types hold no end need no body, and asking them for one is a
+    /// contract violation (checked).
+    /// @param arena The side's types.
+    /// @param type The stream or future type of @p arena the value is lifted as.
+    /// @param index The handle index the guest passed.
+    /// @return The end; or UnknownHandle, WrongHandleType for another kind of handle or an end of other
+    ///         elements, RemoveBusyStream or RemoveBusyFuture while it copies, LiftDroppedStream or
+    ///         LiftDoneFuture once it is done, or LiftInWaitableSet.
+    [[nodiscard]] virtual std::expected<EndValue, Trap> liftEnd(types::TypeArena const& arena,
+                                                                types::TypeId type,
+                                                                uint32_t index);
+
+    /// lower_async_value: adds a handle of the readable end @p value to the table. Not pure, as liftEnd().
+    /// @param arena The side's types.
+    /// @param type The stream or future type of @p arena the value is lowered as.
+    /// @param value The end.
+    /// @return Its new handle index; or LowerWrongEnd when @p value is no idle end of @p type that no
+    ///         instance holds, which only a host can pass, or Handles when the store's handles are
+    ///         exhausted.
+    [[nodiscard]] virtual std::expected<uint32_t, Trap> lowerEnd(types::TypeArena const& arena,
+                                                                 types::TypeId type,
+                                                                 EndValue value);
 };
 
 /// Counts the bytes one canonical call copies, transcodes or reads back through guest memory, and polls

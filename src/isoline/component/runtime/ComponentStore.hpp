@@ -33,6 +33,7 @@
 #include <isoline/component/runtime/CallSides.hpp>
 #include <isoline/component/runtime/Completions.hpp>
 #include <isoline/component/runtime/ComponentPlan.hpp>
+#include <isoline/component/runtime/ElementTypes.hpp>
 #include <isoline/component/runtime/Forwarding.hpp>
 #include <isoline/component/runtime/Resources.hpp>
 #include <isoline/component/runtime/Scheduler.hpp>
@@ -635,6 +636,7 @@ class ComponentStore final: public IBuiltinHost
     ResourceStore _resources;
     std::shared_ptr<canonical::LiveBytesBudget> _liveBytes;
     WaitableStore _waitables;                        ///< Its waitables, charged to _liveBytes.
+    ElementTypeTable _elementTypes;                  ///< What its ends carry, charged to _liveBytes.
     fiber::BudgetedFiberStackAllocator _fiberBudget; ///< maxFiberStackBytes, before the system.
     fiber::PooledFiberStackAllocator _fiberPool;     ///< Reuses stacks, still charged, before the budget.
     StoreStackSwitcher _switcher;                    ///< Runs a thread's fiber on its context.

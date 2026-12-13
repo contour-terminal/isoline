@@ -264,6 +264,16 @@ namespace
     }
 } // namespace
 
+ElementType elementsOf(types::TypeArena const& arena,
+                       types::TypeId type,
+                       ResourceBindings const& bindings) noexcept
+{
+    auto const element = types::payloadOf(arena[type]);
+    return ElementType { .arena = &arena,
+                         .element = element,
+                         .identity = element ? bindings.elementTypeOf(*element) : NoElement };
+}
+
 bool isNoneOrNumber(ElementType const& type) noexcept
 {
     auto const kind = elementKind(type);
@@ -556,6 +566,19 @@ std::expected<void, canonical::Trap> End::forward(End& source, End& destination)
     return smaller->copyLinked(std::move(buffer));
 }
 
+std::expected<void, canonical::Trap> End::admitLift() const
+{
+    auto const& row = endKindRow(_kind);
+    Require(row.liftBusy && row.liftDone); // a readable end
+    if (copyingOrCancelling())
+        return std::unexpected { trapOf(*row.liftBusy) };
+    if (_state == EndState::Done)
+        return std::unexpected { trapOf(*row.liftDone) };
+    if (waitableSet() != nullptr)
+        return std::unexpected { trapOf(TrapCode::LiftInWaitableSet, row.familyWord) };
+    return {};
+}
+
 void End::rekey(uint32_t owner, uint32_t index, ElementType type) noexcept
 {
     _owner = owner;
@@ -717,7 +740,7 @@ uint32_t EndTable::takeSlot()
     }
     reserveOneMore(_slots);
     _free.reserve(_slots.capacity());
-    _slots.push_back(Slot { .end = nullptr, .generation = 1 });
+    _slots.push_back(Slot { .end = nullptr, .generation = _firstGeneration });
     return static_cast<uint32_t>(_slots.size() - 1);
 }
 

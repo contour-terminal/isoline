@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -26,6 +27,8 @@
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/runtime/Builtins.hpp>
+#include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/ElementTypes.hpp>
 #include <isoline/component/runtime/Resources.hpp>
 
 namespace isoline::component::runtime::testing
@@ -98,6 +101,31 @@ class TaskScope
 
     TaskTable* _tasks;
     std::optional<TaskId> _id; ///< The task in progress; empty once ended.
+};
+
+/// A meter that counts the steps, and refuses them past a limit.
+class CountingMeter final: public IIdentificationMeter
+{
+  public:
+    explicit CountingMeter(uint64_t limit = std::numeric_limits<uint64_t>::max()) noexcept: _limit { limit }
+    {
+    }
+
+    [[nodiscard]] std::expected<void, InstantiationFailure> charge(uint64_t steps) override
+    {
+        if (steps > _limit - _steps)
+            return std::unexpected { InstantiationFailure { .kind = InstantiationFailureKind::LimitExceeded,
+                                                            .detail = ComponentLimit::InstantiationSteps } };
+        _steps += steps;
+        return {};
+    }
+
+    /// The steps charged so far.
+    [[nodiscard]] uint64_t steps() const noexcept { return _steps; }
+
+  private:
+    uint64_t _limit;
+    uint64_t _steps = 0;
 };
 
 /// A host destructor that records every representation it destroys.

@@ -24,6 +24,7 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
+#include <isoline/component/runtime/ElementTypes.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
 #include <isoline/component/runtime/Streams.hpp>
 #include <isoline/component/runtime/Waitables.hpp>
@@ -49,19 +50,23 @@ using isoline::component::binary::TypeIndex;
 using isoline::component::binary::ValueTypeRef;
 using isoline::component::binary::testing::ComponentBuilder;
 using isoline::component::canonical::LiveBytesBudget;
+using isoline::component::canonical::ResourceTypeIndex;
 using isoline::component::canonical::ResourceValue;
 using isoline::component::canonical::Trap;
 using isoline::component::canonical::TrapCode;
 using isoline::component::canonical::trapOf;
 using isoline::component::canonical::ValueBuilder;
 using isoline::component::canonical::Values;
+using isoline::component::runtime::BorrowScope;
 using isoline::component::runtime::BufferMaxLength;
 using isoline::component::runtime::ComponentStore;
 using isoline::component::runtime::CopyChunkElements;
 using isoline::component::runtime::CopyDirection;
 using isoline::component::runtime::copyElements;
 using isoline::component::runtime::CopyResult;
+using isoline::component::runtime::elementsOf;
 using isoline::component::runtime::ElementType;
+using isoline::component::runtime::ElementTypeTable;
 using isoline::component::runtime::End;
 using isoline::component::runtime::EndBytes;
 using isoline::component::runtime::EndRef;
@@ -71,6 +76,8 @@ using isoline::component::runtime::Event;
 using isoline::component::runtime::EventCode;
 using isoline::component::runtime::GuestBuffer;
 using isoline::component::runtime::GuestBufferSite;
+using isoline::component::runtime::GuestImplementor;
+using isoline::component::runtime::HandleTable;
 using isoline::component::runtime::HostResourceIdentity;
 using isoline::component::runtime::HostResourceImport;
 using isoline::component::runtime::IElementBuffer;
@@ -78,18 +85,26 @@ using isoline::component::runtime::IReadableBuffer;
 using isoline::component::runtime::IWritableBuffer;
 using isoline::component::runtime::LiftedFunction;
 using isoline::component::runtime::makeGuestBuffer;
+using isoline::component::runtime::NoElement;
 using isoline::component::runtime::ReadableFutureEnd;
 using isoline::component::runtime::ReadableGuestBuffer;
 using isoline::component::runtime::ReadableStreamEnd;
 using isoline::component::runtime::ResolvedImports;
+using isoline::component::runtime::ResourceBindings;
+using isoline::component::runtime::ResourceHandle;
+using isoline::component::runtime::ResourceOperations;
+using isoline::component::runtime::ResourceStore;
 using isoline::component::runtime::SyncWaiter;
+using isoline::component::runtime::WaitableEntry;
 using isoline::component::runtime::WaitableKind;
 using isoline::component::runtime::WaitableSet;
+using isoline::component::runtime::WaitableSetEntry;
 using isoline::component::runtime::WritableFutureEnd;
 using isoline::component::runtime::WritableGuestBuffer;
 using isoline::component::runtime::WritableStreamEnd;
 using isoline::component::runtime::testing::call;
 using isoline::component::runtime::testing::coreModule;
+using isoline::component::runtime::testing::CountingMeter;
 using isoline::component::runtime::testing::embedderFailure;
 using isoline::component::runtime::testing::functionType;
 using isoline::component::runtime::testing::Harness;
@@ -98,6 +113,7 @@ using isoline::component::runtime::testing::hostFunction;
 using isoline::component::runtime::testing::liftedExport;
 using isoline::component::runtime::testing::option;
 using isoline::component::runtime::testing::RecordingDestructor;
+using isoline::component::types::ResourceTypeId;
 using isoline::component::types::TypeArena;
 using isoline::component::types::TypeId;
 using isoline::component::types::ValueKind;
@@ -1618,4 +1634,349 @@ TEST_CASE("Streams.ownsOfAFailedSecondChunkGoBack")
     for (auto const rep: std::views::iota(uint32_t { 5 }, 5 + resources))
         expected.push_back(rep);
     CHECK(destroyed == expected);
+}
+
+namespace
+{
+
+/// An end table, two instances, and the types stream<u32> and future<u32> of one arena: what lifting and
+/// lowering an end takes.
+struct TransferFixture
+{
+    EndsFixture ends {};
+    ResourceStore resources;
+    uint32_t from = resources.instances().add();
+    uint32_t to = resources.instances().add();
+    ElementTypeTable identities { *ends.budget };
+    ResourceBindings bindings {};
+    TypeId streamOfU32 = wrap(ValueKind::Stream, ends.arena.primitive(ValueKind::U32));
+    TypeId futureOfU32 = wrap(ValueKind::Future, ends.arena.primitive(ValueKind::U32));
+
+    explicit TransferFixture(ComponentLimits const& limits = {}): resources { limits } {}
+
+    /// @p kind of @p element.
+    [[nodiscard]] TypeId wrap(ValueKind kind, std::optional<TypeId> element)
+    {
+        auto children = std::vector<std::optional<TypeId>> {};
+        if (element)
+            children.emplace_back(element);
+        auto const id = ends.arena.intern({ .kind = kind, .children = std::move(children) });
+        REQUIRE(id.has_value());
+        auto meter = CountingMeter {};
+        REQUIRE(identities.identify(ends.arena, *id, bindings, meter).has_value());
+        return *id;
+    }
+
+    /// What the ends of @ref streamOfU32 and @ref futureOfU32 carry.
+    [[nodiscard]] ElementType u32() const { return elementsOf(ends.arena, streamOfU32, bindings); }
+
+    /// The handle operations of @p instance's side.
+    [[nodiscard]] ResourceOperations side(uint32_t instance)
+    {
+        return ResourceOperations { resources, instance, bindings, BorrowScope {}, &ends.table };
+    }
+
+    /// @p instance's table.
+    [[nodiscard]] HandleTable& table(uint32_t instance) { return resources.instances()[instance].handles; }
+
+    /// Gives @p end to @p instance, as one of @p type.
+    /// @return Its handle index.
+    uint32_t give(End& end, uint32_t instance, ElementType const& type)
+    {
+        auto const index = table(instance).add(WaitableEntry { .kind = end.kind(), .waitable = &end });
+        REQUIRE(index.has_value());
+        end.rekey(instance, *index, type);
+        return *index;
+    }
+
+    /// Gives @p end, of u32s, to @p instance.
+    /// @return Its handle index.
+    uint32_t give(End& end, uint32_t instance) { return give(end, instance, u32()); }
+
+    /// The trap lifting @p index of @ref from as @p type ends in, after which the handle is still there when
+    /// it was.
+    [[nodiscard]] TrapCode refusedLift(TypeId type, uint32_t index)
+    {
+        auto const held = table(from).get(index).has_value();
+        auto lifting = side(from);
+        auto const code = trapCodeIn(lifting.liftEnd(ends.arena, type, index));
+        CHECK(table(from).get(index).has_value() == held);
+        return code;
+    }
+
+    /// The trap lowering @p value into @ref to as @p type ends in, which adds no handle.
+    [[nodiscard]] TrapCode refusedLowering(TypeId type, EndRef value)
+    {
+        auto const held = resources.budget().used();
+        auto lowering = side(to);
+        auto const code = trapCodeIn(lowering.lowerEnd(ends.arena, type, value));
+        CHECK(resources.budget().used() == held);
+        return code;
+    }
+};
+
+} // namespace
+
+TEST_CASE("Streams.endMovesBetweenInstances")
+{
+    // lift_async_value then lower_async_value: the handle leaves one table, the end has no holder while it
+    // passes, and the other instance holds it at an index of its own, which its events report.
+    auto fixture = TransferFixture {};
+    auto& ends = fixture.ends;
+    auto pair = newPair(ends.table, WaitableKind::ReadableStream, fixture.u32());
+    auto const index = fixture.give(pair.reader, fixture.from);
+    auto lifting = fixture.side(fixture.from);
+    auto const value = lifting.liftEnd(ends.arena, fixture.streamOfU32, index);
+    REQUIRE(value.has_value());
+    CHECK(*value == pair.readerRef);
+    CHECK(trapCodeIn(fixture.table(fixture.from).get(index)) == TrapCode::UnknownHandle);
+    CHECK_FALSE(pair.reader.owner().has_value());
+
+    // A writer that drops while the end passes tells it; the end is Idle until that event is taken.
+    REQUIRE(pair.writer.dropEnd().has_value());
+    std::ignore = fixture.table(fixture.to).add(WaitableEntry {}); // another index than it had
+    auto lowering = fixture.side(fixture.to);
+    auto const lowered = lowering.lowerEnd(ends.arena, fixture.streamOfU32, *value);
+    REQUIRE(lowered.has_value());
+    CHECK(*lowered != index);
+    CHECK(pair.reader.owner() == fixture.to);
+    CHECK(pair.reader.index() == *lowered);
+    auto const entry = fixture.table(fixture.to).get(*lowered);
+    REQUIRE(entry.has_value());
+    CHECK(std::get<WaitableEntry>(entry->get())
+          == WaitableEntry { .kind = WaitableKind::ReadableStream, .waitable = &pair.reader });
+    CHECK(pair.reader.takePendingEvent()
+          == Event { EventCode::StreamRead, *lowered, packed(CopyResult::Dropped, 0) });
+}
+
+TEST_CASE("Streams.liftChecksTheHandleThenTheEnd")
+{
+    // lift_async_value's traps, in its order: the handle, its kind, the elements, the state, the set.
+    auto fixture = TransferFixture {};
+    auto& ends = fixture.ends;
+    auto const stream = fixture.streamOfU32;
+    auto pair = newPair(ends.table, WaitableKind::ReadableStream, fixture.u32());
+    auto const reader = fixture.give(pair.reader, fixture.from);
+    auto const writer = fixture.give(pair.writer, fixture.from);
+
+    for (auto const index: { 0U, writer + 1, 0xffff'ffffU })
+        CHECK(fixture.refusedLift(stream, index) == TrapCode::UnknownHandle);
+    // The wrong direction, the wrong family, and handles that are no end.
+    CHECK(fixture.refusedLift(stream, writer) == TrapCode::WrongHandleType);
+    CHECK(fixture.refusedLift(fixture.futureOfU32, reader) == TrapCode::WrongHandleType);
+    auto set = WaitableSet {};
+    auto const setIndex = fixture.table(fixture.from).add(WaitableSetEntry { .set = &set });
+    auto const type = fixture.resources.types().create(GuestImplementor { .componentInstance = fixture.to });
+    REQUIRE(setIndex.has_value());
+    REQUIRE(type.has_value());
+    auto const resource = fixture.table(fixture.from).add(ResourceHandle { .type = *type });
+    REQUIRE(resource.has_value());
+    CHECK(fixture.refusedLift(stream, *setIndex) == TrapCode::WrongHandleType);
+    CHECK(fixture.refusedLift(stream, *resource) == TrapCode::WrongHandleType);
+
+    // The elements are checked before the state, the state before the set.
+    auto const ofU8 = fixture.wrap(ValueKind::Stream, ends.arena.primitive(ValueKind::U8));
+    auto const ofNone = fixture.wrap(ValueKind::Stream, std::nullopt);
+    auto out = std::vector<uint32_t> {};
+    REQUIRE(copyOf(pair.reader, EndsFixture::receiving(1, out), CopyDirection::Read).has_value());
+    pair.reader.join(&set);
+    CHECK(fixture.refusedLift(ofU8, reader) == TrapCode::WrongHandleType);
+    CHECK(fixture.refusedLift(ofNone, reader) == TrapCode::WrongHandleType);
+    CHECK(fixture.refusedLift(stream, reader) == TrapCode::RemoveBusyStream);
+    REQUIRE(pair.reader.cancel(Asyncness::Async).has_value());
+    CHECK(pair.reader.state() == EndState::CancellingCopy);
+    CHECK(fixture.refusedLift(stream, reader) == TrapCode::RemoveBusyStream);
+    std::ignore = pair.reader.takePendingEvent();
+    CHECK(fixture.refusedLift(stream, reader) == TrapCode::LiftInWaitableSet);
+
+    // Told that the writer dropped, it is Done.
+    REQUIRE(pair.writer.dropEnd().has_value());
+    CHECK(fixture.refusedLift(stream, reader) == TrapCode::LiftInWaitableSet);
+    std::ignore = pair.reader.takePendingEvent();
+    CHECK(fixture.refusedLift(stream, reader) == TrapCode::LiftDroppedStream);
+    pair.reader.join(nullptr);
+    CHECK(fixture.refusedLift(stream, reader) == TrapCode::LiftDroppedStream);
+    CHECK(pair.reader.owner() == fixture.from);
+}
+
+TEST_CASE("Futures.liftChecksTheEnd")
+{
+    // The future's rows of the same checks: busy, already read, in a set.
+    auto fixture = TransferFixture {};
+    auto& ends = fixture.ends;
+    auto const future = fixture.futureOfU32;
+    auto pair = newPair(ends.table, WaitableKind::ReadableFuture, fixture.u32());
+    auto const reader = fixture.give(pair.reader, fixture.from);
+    auto const writer = fixture.give(pair.writer, fixture.from);
+    CHECK(fixture.refusedLift(future, writer) == TrapCode::WrongHandleType);
+    CHECK(fixture.refusedLift(fixture.streamOfU32, reader) == TrapCode::WrongHandleType);
+    auto set = WaitableSet {};
+    pair.reader.join(&set);
+    CHECK(fixture.refusedLift(future, reader) == TrapCode::LiftInWaitableSet);
+    pair.reader.join(nullptr);
+
+    auto out = std::vector<uint32_t> {};
+    REQUIRE(copyOf(pair.reader, EndsFixture::receiving(1, out), CopyDirection::Read).has_value());
+    CHECK(fixture.refusedLift(future, reader) == TrapCode::RemoveBusyFuture);
+    pair.writer.rekey(fixture.to, writer, fixture.u32());
+    REQUIRE(copyOf(pair.writer, ends.offering({ 9 }), CopyDirection::Write).has_value());
+    std::ignore = pair.reader.takePendingEvent();
+    CHECK(out == std::vector<uint32_t> { 9 });
+    CHECK(fixture.refusedLift(future, reader) == TrapCode::LiftDoneFuture);
+}
+
+TEST_CASE("Streams.lowerRefusesAnEndThatIsNotPassing")
+{
+    // What lower_async_value asserts of a value, which a host can hand in wrong: no end there any more or
+    // ever, a writable end, another family, other elements, an end an instance holds, or one that copies.
+    auto fixture = TransferFixture {};
+    auto& ends = fixture.ends;
+    auto const stream = fixture.streamOfU32;
+    auto pair = newPair(ends.table, WaitableKind::ReadableStream, fixture.u32());
+    CHECK(fixture.refusedLowering(stream, pair.readerRef) == TrapCode::LowerWrongEnd); // held
+    pair.reader.release();
+    pair.writer.release();
+    CHECK(fixture.refusedLowering(stream, EndRef {}) == TrapCode::LowerWrongEnd);
+    CHECK(fixture.refusedLowering(stream, { .slot = 99, .generation = 1 }) == TrapCode::LowerWrongEnd);
+    auto stale = pair.readerRef;
+    ++stale.generation;
+    CHECK(fixture.refusedLowering(stream, stale) == TrapCode::LowerWrongEnd);
+    CHECK(fixture.refusedLowering(stream, pair.writerRef) == TrapCode::LowerWrongEnd);
+    CHECK(fixture.refusedLowering(fixture.futureOfU32, pair.readerRef) == TrapCode::LowerWrongEnd);
+    auto const ofU8 = fixture.wrap(ValueKind::Stream, ends.arena.primitive(ValueKind::U8));
+    CHECK(fixture.refusedLowering(ofU8, pair.readerRef) == TrapCode::LowerWrongEnd);
+
+    auto out = std::vector<uint32_t> {};
+    REQUIRE(copyOf(pair.reader, EndsFixture::receiving(1, out), CopyDirection::Read).has_value());
+    CHECK(fixture.refusedLowering(stream, pair.readerRef) == TrapCode::LowerWrongEnd);
+    REQUIRE(pair.reader.cancel(Asyncness::Async).has_value());
+    std::ignore = pair.reader.takePendingEvent();
+
+    // A store that makes no end knows none.
+    auto without =
+        ResourceOperations { fixture.resources, fixture.to, fixture.bindings, BorrowScope {}, nullptr };
+    CHECK(trapCodeIn(without.lowerEnd(ends.arena, stream, pair.readerRef)) == TrapCode::LowerWrongEnd);
+
+    // One value passed twice: the first lowering takes the end.
+    auto lowering = fixture.side(fixture.to);
+    REQUIRE(lowering.lowerEnd(ends.arena, stream, pair.readerRef).has_value());
+    CHECK(fixture.refusedLowering(stream, pair.readerRef) == TrapCode::LowerWrongEnd);
+}
+
+TEST_CASE("Streams.failedLoweringGivesEndsBack")
+{
+    // The second end finds no room: the first one's handle goes again, and no instance holds either.
+    auto limits = ComponentLimits {};
+    limits.maxHandles = 1;
+    auto fixture = TransferFixture { limits };
+    auto& ends = fixture.ends;
+    auto first = newPair(ends.table, WaitableKind::ReadableStream, fixture.u32());
+    auto second = newPair(ends.table, WaitableKind::ReadableStream, fixture.u32());
+    first.reader.release();
+    second.reader.release();
+    auto lowering = fixture.side(fixture.to);
+    auto const index = lowering.lowerEnd(ends.arena, fixture.streamOfU32, first.readerRef);
+    REQUIRE(index.has_value());
+    CHECK(trapCodeIn(lowering.lowerEnd(ends.arena, fixture.streamOfU32, second.readerRef))
+          == TrapCode::Handles);
+    CHECK_FALSE(second.reader.owner().has_value());
+    lowering.rollBackLoweredOwns();
+    CHECK_FALSE(fixture.table(fixture.to).get(*index).has_value());
+    CHECK_FALSE(first.reader.owner().has_value());
+    // It can pass again, into the slot it gave back.
+    CHECK(lowering.lowerEnd(ends.arena, fixture.streamOfU32, first.readerRef) == *index);
+}
+
+TEST_CASE("Streams.ownElementsCrossArenas")
+{
+    // stream<own r> from one component to another, whose own arena names the resource otherwise: the runtime
+    // type each instance binds it to decides. Lowered, the end is of its new holder's type, which its next
+    // lift reads its elements by.
+    auto fixture = TransferFixture {};
+    auto& ends = fixture.ends;
+    auto other = TypeArena { ComponentLimits {} };
+    auto const resourceOf = [](TypeArena& arena, ResourceBindings& bindings, uint32_t bound) {
+        auto const resource = arena.newResource({});
+        REQUIRE(resource.has_value());
+        bindings.bind(*resource, ResourceTypeIndex { bound });
+        return *resource;
+    };
+    auto const streamOf = [&](TypeArena& arena, ResourceBindings& bindings, ResourceTypeId resource) {
+        auto const own = arena.intern({ .kind = ValueKind::Own, .resource = resource });
+        REQUIRE(own.has_value());
+        auto const stream = arena.intern({ .kind = ValueKind::Stream, .children = { *own } });
+        REQUIRE(stream.has_value());
+        auto meter = CountingMeter {};
+        REQUIRE(fixture.identities.identify(arena, *stream, bindings, meter).has_value());
+        return *stream;
+    };
+    constexpr auto Ours = uint32_t { 1 };
+    constexpr auto Theirs = uint32_t { 2 };
+    auto const streamOfR =
+        streamOf(ends.arena, fixture.bindings, resourceOf(ends.arena, fixture.bindings, Ours));
+    auto otherBindings = ResourceBindings {};
+    std::ignore = resourceOf(other, otherBindings, Theirs);
+    auto const bound = GENERATE(1U, 2U); // ours, theirs
+    auto const streamOfT = streamOf(other, otherBindings, resourceOf(other, otherBindings, bound));
+    auto const ofR = elementsOf(ends.arena, streamOfR, fixture.bindings);
+    auto const ofT = elementsOf(other, streamOfT, otherBindings);
+    REQUIRE(ofR.element.has_value());
+    REQUIRE(ofT.element.has_value());
+    REQUIRE((ends.arena)[*ofR.element].resource != other[*ofT.element].resource);
+    auto const isOf = [](End const& end, ElementType const& type) {
+        auto const& held = end.elementType();
+        return held.arena == type.arena && held.element == type.element && held.identity == type.identity;
+    };
+    auto receiving = [&] {
+        return ResourceOperations {
+            fixture.resources, ends.table, fixture.to, otherBindings, BorrowScope {}
+        };
+    };
+
+    auto pair = newPair(ends.table, WaitableKind::ReadableStream, ofR);
+    auto const index = fixture.give(pair.reader, fixture.from, ofR);
+    auto lifting = fixture.side(fixture.from);
+    auto const value = lifting.liftEnd(ends.arena, streamOfR, index);
+    REQUIRE(value.has_value());
+    auto lowering = receiving();
+    auto const lowered = lowering.lowerEnd(other, streamOfT, *value);
+    REQUIRE(lowered.has_value() == (bound == Ours));
+    if (!lowered)
+    {
+        CHECK(lowered.error().code == TrapCode::LowerWrongEnd);
+        CHECK(isOf(pair.reader, ofR));
+        CHECK_FALSE(pair.reader.owner().has_value());
+        // Nor does it lift, held by the instance but of the other's type.
+        auto foreign = newPair(ends.table, WaitableKind::ReadableStream, ofT);
+        CHECK(fixture.refusedLift(streamOfR, fixture.give(foreign.reader, fixture.from, ofT))
+              == TrapCode::WrongHandleType);
+        return;
+    }
+    CHECK(isOf(pair.reader, ofT));
+    CHECK(pair.reader.owner() == fixture.to);
+
+    // And back.
+    auto returning = receiving();
+    auto const again = returning.liftEnd(other, streamOfT, *lowered);
+    REQUIRE(again.has_value());
+    auto back = fixture.side(fixture.from);
+    REQUIRE(back.lowerEnd(ends.arena, streamOfR, *again).has_value());
+    CHECK(isOf(pair.reader, ofR));
+}
+
+TEST_CASE("Streams.unidentifiedElementsNeverCross")
+{
+    // An element type no store identified equals none, the absent payload's included.
+    auto fixture = TransferFixture {};
+    auto& ends = fixture.ends;
+    auto const ofNone = fixture.wrap(ValueKind::Stream, std::nullopt);
+    auto const none = elementsOf(ends.arena, ofNone, fixture.bindings);
+    CHECK_FALSE(none.element.has_value());
+    CHECK(none.identity == NoElement);
+    auto pair = newPair(ends.table, WaitableKind::ReadableStream, ElementType { .arena = &ends.arena });
+    auto const index = fixture.give(pair.reader, fixture.from, ElementType { .arena = &ends.arena });
+    CHECK(fixture.refusedLift(ofNone, index) == TrapCode::WrongHandleType);
+    pair.reader.rekey(fixture.from, index, none);
+    auto lifting = fixture.side(fixture.from);
+    CHECK(lifting.liftEnd(ends.arena, ofNone, index).has_value());
 }

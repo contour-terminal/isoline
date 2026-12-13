@@ -162,6 +162,33 @@ TEST_CASE("TypeArena.handlesPropagate")
     CHECK_FALSE(holds(arena[arena.primitive(ValueKind::String)].handles, HandleContent::Own));
 }
 
+TEST_CASE("TypeArena.streamsAndFuturesAreHandles")
+{
+    // A type holding a stream or a future takes no direct route, though it names no resource of its own; one
+    // whose payload holds an own holds both.
+    auto arena = TypeArena { ComponentLimits {} };
+    auto const intern = [&](DefinedType type) {
+        auto const id = arena.intern(std::move(type));
+        REQUIRE(id.has_value());
+        return *id;
+    };
+    auto const u8 = arena.primitive(ValueKind::U8);
+    auto const resource = arena.newResource({});
+    REQUIRE(resource.has_value());
+    auto const own = intern({ .kind = ValueKind::Own, .resource = *resource });
+    auto const stream = intern({ .kind = ValueKind::Stream, .children = { u8 } });
+    auto const future = intern({ .kind = ValueKind::Future });
+    auto const nested = intern({ .kind = ValueKind::List, .children = { stream } });
+    auto const ofOwns = intern({ .kind = ValueKind::Stream, .children = { own } });
+    for (auto const type: { stream, future, nested })
+    {
+        CHECK(arena[type].handles == HandleContent::End);
+        CHECK_FALSE(arena.namesResource(type));
+    }
+    CHECK(arena[ofOwns].handles == (HandleContent::Own | HandleContent::End));
+    CHECK(arena.namesResource(ofOwns));
+}
+
 TEST_CASE("TypeArena.resourceFlags")
 {
     // Whether a type names a resource is a flag computed when it is added, which substitution and the

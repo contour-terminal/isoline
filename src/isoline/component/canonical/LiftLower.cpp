@@ -728,6 +728,17 @@ namespace
                     _builder->resource(*resource);
                     break;
                 }
+                case ValueShape::End: {
+                    auto const index = readBits(placement, address, bytes, CoreValueKind::I32);
+                    if (!index)
+                        return std::unexpected { index.error() };
+                    auto const end =
+                        context().handles.liftEnd(context().arena, id, static_cast<uint32_t>(*index));
+                    if (!end)
+                        return std::unexpected { end.error() };
+                    _builder->endValue(*end);
+                    break;
+                }
                 case ValueShape::Fields:
                 case ValueShape::FixedList: {
                     auto const count = row.shape == ValueShape::Fields
@@ -769,8 +780,8 @@ namespace
                 case ValueShape::List:
                 case ValueShape::Map: return enterList(id, type, address, placement);
                 case ValueShape::Unsupported: {
-                    // Validation refuses streams, futures and error contexts until P12, so no table holds
-                    // one: any index a guest passes names none (definitions.py's handles.get traps).
+                    // Validation refuses error contexts until P12 implements them, so no table holds one: any
+                    // index a guest passes names none (definitions.py's handles.get traps).
                     auto const index = readBits(placement, address, bytes, CoreValueKind::I32);
                     if (!index)
                         return std::unexpected { index.error() };
@@ -1009,6 +1020,12 @@ namespace
                         return std::unexpected { index.error() };
                     return write(placement, address, bytes, CoreValueKind::I32, *index);
                 }
+                case ValueShape::End: {
+                    auto const index = context().handles.lowerEnd(context().arena, id, value.endValue());
+                    if (!index)
+                        return std::unexpected { index.error() };
+                    return write(placement, address, bytes, CoreValueKind::I32, *index);
+                }
                 case ValueShape::Fields:
                 case ValueShape::FixedList: {
                     auto const count = row.shape == ValueShape::Fields
@@ -1051,8 +1068,8 @@ namespace
                 }
                 case ValueShape::List:
                 case ValueShape::Map: return enterList(id, type, value, address, placement);
-                // No Values holds a stream, a future or an error context (ValueBuilder refuses them), so
-                // the kind check above refused this value already.
+                // No Values holds an error context (ValueBuilder refuses them), so the kind check above
+                // refused this value already.
                 case ValueShape::Unsupported: // uncovered(unsupported-value)
                     break;                    // uncovered(unsupported-value)
             }
@@ -1181,6 +1198,18 @@ namespace
 
 // -------------------------------------------------------------------------------------------------
 // BulkPolls, BlockWriter, builderTrap
+
+std::expected<EndValue, Trap> HandleOps::liftEnd(types::TypeArena const&, types::TypeId, uint32_t)
+{
+    Require(false); // no type of the side holds an end
+    return std::unexpected { trapOf(TrapCode::CannotEnter) };
+}
+
+std::expected<uint32_t, Trap> HandleOps::lowerEnd(types::TypeArena const&, types::TypeId, EndValue)
+{
+    Require(false); // no type of the side holds an end
+    return std::unexpected { trapOf(TrapCode::CannotEnter) };
+}
 
 std::expected<void, Trap> BulkPolls::pollGranules(IGuestMemoryAccess& memory, uint64_t bytes)
 {

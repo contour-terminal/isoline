@@ -24,6 +24,7 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/CallSides.hpp>
+#include <isoline/component/runtime/ElementTypes.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
 #include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/component/types/TypeArena.hpp>
@@ -77,15 +78,9 @@ enum class EndFamily : uint8_t
 };
 
 /// An end's place in its EndTable: a slot, and the generation of the end the slot held, so that a reference
-/// to an end gone finds nothing once the slot holds another.
-struct EndRef
-{
-    uint32_t slot = 0;       ///< The slot.
-    uint32_t generation = 0; ///< The slot's generation when the end was made; never 0.
-
-    /// References compare by slot, then generation.
-    auto operator<=>(EndRef const&) const = default;
-};
+/// to an end gone finds nothing once the slot holds another. It is what a stream's or a future's value holds
+/// while the end passes between instances.
+using EndRef = canonical::EndValue;
 
 /// What a stream's or a future's elements are: a type of the arena of the instance that holds the end, or
 /// none for a `stream` or `future` of no payload.
@@ -93,7 +88,20 @@ struct ElementType
 {
     types::TypeArena const* arena = nullptr; ///< The holder's types; never null.
     std::optional<types::TypeId> element {}; ///< The elements' type of @ref arena, or none.
+    /// What the elements are in the store, whoever holds the end: two ends carry one type exactly when
+    /// their identities are equal (definitions.py's `end.t != t`). UnidentifiedElement until a stream's or a
+    /// future's type gives it (elementsOf()), as which no end is lifted or lowered.
+    ElementTypeId identity = UnidentifiedElement;
 };
+
+/// The elements of the stream or future type @p type.
+/// @param arena The holder's types.
+/// @param type A stream or a future type of @p arena (checked).
+/// @param bindings The holder's, which identify the payload (ElementTypeTable::identify(), checked).
+/// @return What its ends carry.
+[[nodiscard]] ElementType elementsOf(types::TypeArena const& arena,
+                                     types::TypeId type,
+                                     ResourceBindings const& bindings) noexcept;
 
 /// Whether @p type is none or a number (definitions.py's none_or_number_type): what a copy within one
 /// instance may move.
@@ -113,6 +121,11 @@ struct EndKindRow
     canonical::TrapCode done;     ///< A copy on it once it is Done.
     canonical::TrapCode dropBusy; ///< A drop of it while it copies.
     std::string_view operation;   ///< Its copy as CancelWithoutCopy names it.
+    std::string_view familyWord;  ///< Its family as LiftInWaitableSet names it.
+    /// A lift of it while it copies: a readable end's, as no writable end is lifted.
+    std::optional<canonical::TrapCode> liftBusy;
+    /// A lift of it once it is Done: a readable end's.
+    std::optional<canonical::TrapCode> liftDone;
     /// A drop of it before it is Done, for the one kind that must finish its copy first.
     std::optional<canonical::TrapCode> dropBeforeDone;
 };
@@ -127,6 +140,9 @@ inline constexpr auto EndKindTable = std::to_array<EndKindRow>({
       .done = canonical::TrapCode::ReadFromDroppedStream,
       .dropBusy = canonical::TrapCode::DropBusyStream,
       .operation = "read",
+      .familyWord = "stream",
+      .liftBusy = canonical::TrapCode::RemoveBusyStream,
+      .liftDone = canonical::TrapCode::LiftDroppedStream,
       .dropBeforeDone = std::nullopt },
     { .kind = WaitableKind::WritableStream,
       .family = EndFamily::Stream,
@@ -136,6 +152,9 @@ inline constexpr auto EndKindTable = std::to_array<EndKindRow>({
       .done = canonical::TrapCode::WriteToDroppedStream,
       .dropBusy = canonical::TrapCode::DropBusyStream,
       .operation = "write",
+      .familyWord = "stream",
+      .liftBusy = std::nullopt,
+      .liftDone = std::nullopt,
       .dropBeforeDone = std::nullopt },
     { .kind = WaitableKind::ReadableFuture,
       .family = EndFamily::Future,
@@ -145,6 +164,9 @@ inline constexpr auto EndKindTable = std::to_array<EndKindRow>({
       .done = canonical::TrapCode::ReadFromDoneFuture,
       .dropBusy = canonical::TrapCode::DropBusyFuture,
       .operation = "read",
+      .familyWord = "future",
+      .liftBusy = canonical::TrapCode::RemoveBusyFuture,
+      .liftDone = canonical::TrapCode::LiftDoneFuture,
       .dropBeforeDone = std::nullopt },
     { .kind = WaitableKind::WritableFuture,
       .family = EndFamily::Future,
@@ -154,6 +176,9 @@ inline constexpr auto EndKindTable = std::to_array<EndKindRow>({
       .done = canonical::TrapCode::WriteToDroppedFuture,
       .dropBusy = canonical::TrapCode::DropBusyFuture,
       .operation = "write",
+      .familyWord = "future",
+      .liftBusy = std::nullopt,
+      .liftDone = std::nullopt,
       .dropBeforeDone = canonical::TrapCode::DropUnwrittenFuture },
 });
 
@@ -405,6 +430,9 @@ class End: public Waitable
     /// @return Where it is.
     [[nodiscard]] EndState state() const noexcept { return _state; }
 
+    /// @return Its place in its table.
+    [[nodiscard]] EndRef ref() const noexcept { return _ref; }
+
     /// The instance that holds it (definitions.py's owner).
     /// @return It; none while it is lifted, between instances.
     [[nodiscard]] std::optional<uint32_t> owner() const noexcept { return _owner; }
@@ -478,7 +506,14 @@ class End: public Waitable
     /// @param type Its elements' type in @p owner's types.
     void rekey(uint32_t owner, uint32_t index, ElementType type) noexcept;
 
-    /// definitions.py's lift_async_value: the end has no holder now, while it passes between instances.
+    /// The checks lift_async_value makes of a readable end's state, in its order: its copy, then its set.
+    /// @return Nothing; or its kind's EndKindRow::liftBusy trap while it copies, EndKindRow::liftDone once
+    ///         it is Done, or LiftInWaitableSet.
+    /// @throws std::bad_alloc When a trap's message cannot be stored.
+    [[nodiscard]] std::expected<void, canonical::Trap> admitLift() const;
+
+    /// definitions.py's lift_async_value: the end has no holder now, while it passes between instances. It
+    /// keeps its last holder's element type, which what it is lowered as is checked against.
     void release() noexcept;
 
   protected:
@@ -647,6 +682,13 @@ class EndTable
     /// @return The ends it holds.
     [[nodiscard]] std::size_t live() const noexcept { return _live; }
 
+    /// The host bytes its slots take, free ones and those reserved included.
+    /// @return Them: none once destroyAll() ran.
+    [[nodiscard]] std::size_t storageBytes() const noexcept
+    {
+        return (_slots.capacity() * sizeof(Slot)) + (_free.capacity() * sizeof(uint32_t));
+    }
+
   private:
     friend class End;
 
@@ -668,6 +710,7 @@ class EndTable
     std::vector<Slot> _slots {};
     std::vector<uint32_t> _free {}; ///< The free slots; capacity for every slot, so freeing never allocates.
     std::size_t _live = 0;
+    uint32_t _firstGeneration = 1; ///< A new slot's: past those of every slot destroyAll() gave back.
 
   public:
     /// The bytes each end charges to the budget while it lives: the largest end, its slot and its free-list

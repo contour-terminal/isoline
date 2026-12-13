@@ -319,7 +319,56 @@ class FakeHandleOps final: public HandleOps
         return add(type, value, Ownership::Borrow);
     }
 
-    /// Makes every later lowerOwn() fail with @p trap, as a table with no room left does.
+    /// An end operation asked for: the type it names, and the handle index it lifts or made.
+    struct EndOperation
+    {
+        types::TypeId type;                                   ///< The stream or future type.
+        uint32_t index = 0;                                   ///< The handle index.
+        bool operator==(EndOperation const&) const = default; ///< Equal when every member is.
+    };
+
+    [[nodiscard]] std::expected<EndValue, Trap> liftEnd(types::TypeArena const&,
+                                                        types::TypeId type,
+                                                        uint32_t index) override
+    {
+        if (index >= _ends.size() || !_ends[index])
+            return std::unexpected { trapOf(TrapCode::UnknownHandle, index) };
+        _endLifts.push_back(EndOperation { .type = type, .index = index });
+        return *std::exchange(_ends[index], std::nullopt);
+    }
+
+    [[nodiscard]] std::expected<uint32_t, Trap> lowerEnd(types::TypeArena const&,
+                                                         types::TypeId type,
+                                                         EndValue value) override
+    {
+        if (_lowerTrap)
+            return std::unexpected { *_lowerTrap };
+        auto const index = putEnd(value);
+        _endLowers.push_back(EndOperation { .type = type, .index = index });
+        return index;
+    }
+
+    /// Adds a stream's or a future's end, in a table of their own: a test's setup.
+    /// @return Its index.
+    uint32_t putEnd(EndValue value)
+    {
+        _ends.emplace_back(value);
+        return static_cast<uint32_t>(_ends.size() - 1);
+    }
+
+    /// The end at @p index, if any.
+    [[nodiscard]] std::optional<EndValue> endAt(uint32_t index) const
+    {
+        return index < _ends.size() ? _ends[index] : std::nullopt;
+    }
+
+    /// The lifts liftEnd() made, in order.
+    [[nodiscard]] std::vector<EndOperation> const& endLifts() const noexcept { return _endLifts; }
+
+    /// The lowerings lowerEnd() made, in order.
+    [[nodiscard]] std::vector<EndOperation> const& endLowers() const noexcept { return _endLowers; }
+
+    /// Makes every later lowerOwn() and lowerEnd() fail with @p trap, as a table with no room left does.
     void refuseLowering(Trap trap) { _lowerTrap = std::move(trap); }
 
     /// Adds a handle: a test's setup.
@@ -358,6 +407,10 @@ class FakeHandleOps final: public HandleOps
 
     /// The handles by index; slot 0 is never one.
     std::vector<std::optional<ResourceValue>> _handles = std::vector<std::optional<ResourceValue>>(1);
+    /// The ends by index; slot 0 is never one.
+    std::vector<std::optional<EndValue>> _ends = std::vector<std::optional<EndValue>>(1);
+    std::vector<EndOperation> _endLifts {};
+    std::vector<EndOperation> _endLowers {};
     std::optional<Trap> _lowerTrap {};
 };
 
