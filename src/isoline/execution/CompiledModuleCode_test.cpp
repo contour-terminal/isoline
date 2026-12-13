@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <tuple>
@@ -266,6 +270,33 @@ TEST_CASE("CompiledModuleCode.sealsTheLandingPadsItCarries")
     }
 }
 
+TEST_CASE("CompiledModuleCode.trampolineFollowsZeros")
+{
+    // UBSan's function check reads the 8 bytes before the trampoline as its signature (0xc105cafe, at -8) and
+    // type hash: a guest constant ending the code before it would make a sanitized executor report a type
+    // mismatch on its call (EntryPrefixBytes). The constants each target keeps out of its instructions: the
+    // module's vector pool, and x86-64's scalar literals after a function.
+    auto const module = GENERATE(as<std::string> {},
+                                 "(module (func))",
+                                 "(module (func (result v128) (v128.const i32x4 1 2 0xc105cafe 0x897b58be)))",
+                                 "(module (func (result f64) (f64.const 0x1.12345c105cafep-3)))",
+                                 "(module (func (result v128) (v128.const i32x4 0 0 0xc105cafe 0)) (func))");
+    INFO(module);
+    auto const code = isoline::execution::testing::compileModule(
+        *isoline::execution::testing::moduleOf(module),
+        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {}));
+    REQUIRE(code.has_value());
+    auto const& compiled = (*code)->compiled();
+    auto const* const prefix = static_cast<std::byte const*>(
+        (*code)->at(compiled.trampolineOffset - isoline::compiler::EntryPrefixBytes));
+    auto const bytes = std::span { prefix, isoline::compiler::EntryPrefixBytes };
+    INFO(std::format(
+        "trampoline at {:#x}, after {::02x}",
+        compiled.trampolineOffset,
+        bytes | std::views::transform([](std::byte byte) { return std::to_integer<unsigned>(byte); })));
+    CHECK(std::ranges::all_of(bytes, [](std::byte byte) { return byte == std::byte { 0 }; }));
+}
+
 TEST_CASE("Contract.CompiledModuleCode.guardCodeNeedsAHandler", "[.contract]")
 {
     // Guard-page code sealed without the handler its faults go to: they would chain, never trap.
@@ -311,6 +342,22 @@ TEST_CASE("Contract.CompiledModuleCode.callTargetsAreTheTrampoline", "[.contract
     // into it would fail, or another address would be callable.
     auto code = explicitCode();
     code.callTargets.push_back(code.functionOffsets.front());
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore =
+        CompiledModuleCode::create(std::make_shared<isoline::compiler::CompiledCode const>(std::move(code)),
+                                   isoline::execution::testing::systemCodeMemory(),
+                                   nullptr,
+                                   {});
+    FAIL("SURVIVED");
+}
+
+TEST_CASE("Contract.CompiledModuleCode.trampolineFollowsZeros", "[.contract]")
+{
+    // Code with UBSan's function signature before its trampoline (EntryPrefixBytes): a sanitized executor's
+    // call into it would report a type mismatch.
+    auto code = explicitCode();
+    auto const prefix = code.trampolineOffset - isoline::compiler::EntryPrefixBytes;
+    code.code[prefix] = std::byte { 0xfe };
     isoline::runtime::testing::endAtContractViolation();
     std::ignore =
         CompiledModuleCode::create(std::make_shared<isoline::compiler::CompiledCode const>(std::move(code)),

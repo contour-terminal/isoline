@@ -84,6 +84,15 @@ namespace
     /// What a check of the verifier comes to: kept, broken, or stopped by the poll.
     using Checked = std::expected<void, CompileError>;
 
+    /// Whether @p reg lies in @p target's register file for its features: a Float register one it allocates
+    /// (P5b D26: xmm16 to xmm31 only under the features that have them, so code for a target without AVX-512
+    /// names none), a General one any, whose pinned registers it does not allocate.
+    [[nodiscard]] bool inFile(PhysicalRegister reg, ITarget const& target) noexcept
+    {
+        return reg.registerClass != RegisterClass::Float
+               || std::ranges::contains(target.allocatable(RegisterClass::Float), reg);
+    }
+
     /// Whether every instruction's operands keep their constraint rows.
     [[nodiscard]] Checked operandsKeepTheirRows(MachineFunction const& function,
                                                 ITarget const& target,
@@ -97,8 +106,35 @@ namespace
             auto const rows = target.constraints(function.instruction(index).opcode);
             Require(!rows.empty() || operands.empty()); // a target's table gives every opcode its rows
             for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
+            {
                 if (!keeps(operands[position], rows[std::min(position, rows.size() - 1)]))
                     return broken();
+                // holds_alternative and get, not get_if: GCC 14 at -O2 reads get_if of a span's element as a
+                // possible null dereference (-Wnull-dereference).
+                if (std::holds_alternative<RegisterOperand>(operands[position]))
+                    if (auto const& name = std::get<RegisterOperand>(operands[position]).name;
+                        name.kind == RegisterKind::Physical && !inFile(name.physicalRegister(), target))
+                        return broken();
+            }
+        }
+        return {};
+    }
+
+    /// Whether every register the allocator's moves name lies in the target's file (inFile()).
+    [[nodiscard]] Checked movesStayInTheFile(MachineFunction const& function,
+                                             ITarget const& target,
+                                             CancellationPoll& poll)
+    {
+        for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        {
+            auto const moves = function.movesBefore(index);
+            if (auto polled = poll.step(1 + moves.size()); !polled)
+                return polled;
+            for (auto const& move: moves)
+                for (auto const& location: { move.from, move.to })
+                    if (location.kind == LocationKind::Register
+                        && !inFile(location.physicalRegister(), target))
+                        return broken();
         }
         return {};
     }
@@ -218,9 +254,9 @@ std::expected<void, CompileError> verifyAllocatedMachineFunction(MachineFunction
                                                                  ITarget const& target)
 {
     auto poll = CancellationPoll { neverInterrupted };
-    return operandsKeepTheirRows(function, target, poll).and_then([&] {
-        return edgesMatchTheirTargets(function, poll);
-    });
+    return operandsKeepTheirRows(function, target, poll)
+        .and_then([&] { return movesStayInTheFile(function, target, poll); })
+        .and_then([&] { return edgesMatchTheirTargets(function, poll); });
 }
 
 std::expected<void, CompileError> verifyMachineFunction(MachineFunction const& function,

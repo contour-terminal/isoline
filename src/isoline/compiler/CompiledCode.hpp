@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -22,6 +23,26 @@ namespace isoline::compiler
 /// mapping (P7's carry: code memory keeps call targets off a region's first 16 bytes). CompiledModuleCode
 /// checks every entry lies past it.
 inline constexpr auto LeadingPadBytes = std::size_t { 16 };
+
+/// The bytes before the trampoline, the one entry host code calls indirectly, that the compiler keeps zero:
+/// UBSan's function check reads them as a signature (0xc105cafe) and a type hash, so a constant of the
+/// guest's there (a function's literals, the vector constant pool) would make a sanitized caller check the
+/// trampoline as instrumented and report a type mismatch. Zeros are no signature. The leading pad's zeros are
+/// enough when no function precedes the trampoline.
+inline constexpr auto EntryPrefixBytes = std::size_t { 8 };
+
+static_assert(LeadingPadBytes >= EntryPrefixBytes, "the leading pad must cover an entry's prefix");
+
+/// Whether the EntryPrefixBytes before @p offset of @p code are zero.
+/// @param code The module's code.
+/// @param offset An entry's offset into it.
+/// @return Whether the prefix lies within the code, all zero.
+[[nodiscard]] inline bool hasZeroEntryPrefix(std::span<std::byte const> code, uint64_t offset) noexcept
+{
+    return offset >= EntryPrefixBytes && offset <= code.size()
+           && std::ranges::all_of(code.subspan(offset - EntryPrefixBytes, EntryPrefixBytes),
+                                  [](std::byte byte) { return byte == std::byte { 0 }; });
+}
 
 /// A run of a module's code, by offset.
 struct CodeRange

@@ -406,12 +406,14 @@ namespace
     }
 
     /// The call targets: the trampoline's entry alone, on CallTargetAlignment, as sealing the code requires
-    /// (execution::sealRequestOf(), PlatformCodeMemory::seal()).
+    /// (execution::sealRequestOf(), PlatformCodeMemory::seal()), after zeros, where UBSan's function check
+    /// reads a sanitized caller's signature (compiler::EntryPrefixBytes).
     [[nodiscard]] Checked checkCallTargets(StructureSubject const& subject)
     {
         auto const& code = subject.code;
         if (code.callTargets.size() != 1 || code.callTargets.front() != code.trampolineOffset
-            || code.trampolineOffset % compiler::CallTargetAlignment != 0)
+            || code.trampolineOffset % compiler::CallTargetAlignment != 0
+            || !compiler::hasZeroEntryPrefix(code.code, code.trampolineOffset))
             return std::unexpected { PayloadError::CallTargetNotAnEntry };
         return {};
     }

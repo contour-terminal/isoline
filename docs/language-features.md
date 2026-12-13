@@ -774,6 +774,9 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/x86_64/Selector.cpp`: `created`, not a table: emitVectorSequence()'s registers of one sequence, per SequenceSlot, created as its steps first name them
 - `compiler/x86_64/LoweringAtomics.cpp`: `Columns`, indexed by Locking, then InMemoryOperand; member pointers to AtomicReadModifyWriteRow's in-memory columns, read by the file's inMemoryFormOf() alone
 - `compiler/x86_64/Target.cpp`: `PseudoNameTable`, indexed by Pseudo; its rows hold the names only the file's nameOf() reports
+- `compiler/x86_64/Target.cpp`: `EvexMnemonicConstraintTable`, indexed by Mnemonic: MnemonicConstraintTable with each legacy form's XMM operands those of its same-shape VEX form, which only the file's X64Target::constraints() reads under VectorEncoding::Evex
+- `compiler/x86_64/Target.cpp`: `MnemonicConstraintTables`, indexed by VectorEncoding; its entries point at the constraint table only the file's X64Target::constraints() reads in code of each
+- `compiler/x86_64/Target.cpp`: `table`, the working copy of a constexpr spread that becomes EvexMnemonicConstraintTable
 - `execution/RuntimeStubs.cpp`: `FloatRoundTable`, indexed by FloatRoundOperation; its rows hold the kernel only the FloatRound stub calls
 - `execution/RuntimeStubs.cpp`: `FusedMultiplyAddTable`, indexed by FusedMultiplyAddOperation; its rows name the relaxed instruction whose fused choice only the VectorFusedMultiplyAdd stub computes
 - `api/ExecutionEngines.cpp`: `StoreErrorOfExecutorError`, indexed by ExecutorError; the StoreError only the file's executor factory reports

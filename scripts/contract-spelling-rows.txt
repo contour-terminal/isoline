@@ -439,7 +439,7 @@ execution/CompiledExecutor.cpp | CompiledExecutor::admitModule | 2 | a throwing 
 execution/CompiledExecutor.cpp | CompiledExecutor::bindingOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CompiledExecutor.cpp | CompiledExecutor::enter | 8 | calls a function that may throw
 execution/CompiledRoots.cpp | CompiledRoots::appendExceptionRoots | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-execution/CompiledModuleCode.cpp | CompiledModuleCode::create | 4 | allocates (std::bad_alloc reaches the P17 boundary)
+execution/CompiledModuleCode.cpp | CompiledModuleCode::create | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CompiledModuleCode.cpp | CompiledModuleCode::CompiledModuleCode | 2 | a throwing interface
 execution/CompiledModuleCode.cpp | CompiledModuleCode::function | 1 | a throwing interface
 execution/CompiledModuleCode.cpp | CompiledModuleCode::adapter | 1 | a throwing interface

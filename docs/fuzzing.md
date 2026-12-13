@@ -359,6 +359,22 @@ P21a's campaign asks for are no row of it. A push of a branch `fuzz/<anything>/<
 arm64, before the workflow reaches the default branch, where a dispatch needs it: `git push origin
 HEAD:fuzz/p6/differential-guard` is eight CPU-hours of that run.
 
+A dispatched campaign can force an x86-64 tier with `-f cap=<cap>`: every process of the job runs under
+`ISOLINE_CPU_FEATURE_CAP`, a row of `CpuFeatureCapTable` (`baseline`, `ssse3`, `sse4.1`, `sse4.2`, `avx2`, `avx512`,
+`avx512-full`; `src/isoline/execution/CpuFeatureCap.hpp`), and selects its code by the CPU within that cap; `none`,
+the default, runs the runner's own CPU. The fuzz presets build with `ISOLINE_TESTING`, so their trees read the cap.
+A cap only masks features, so on a CPU below it the probe would quietly report the CPU's own tier. Before it fuzzes,
+the job therefore runs `isoline-fuzz-cpu` (`tests/fuzz/CheckCpuCap.cpp`), which prints the CPU's features, the
+highest cap they reach, the cap and the features in force, and fails the job when the cap is above the CPU (`avx512`
+on a runner without AVX-512), is an x86-64 tier on arm64, or is not in force. What it prints goes into the log, the
+job's summary and the artifact (`cpu.txt`), whose name ends in `-cap-<cap>`: the campaign's record counts its hours
+by tier from them. P5b's D21 and D27 split lane 1's 100 CPU-hours into 40 at AVX-512, 30 at AVX2, 15 at SSE4.1 and
+15 at SSE2, and lane 2's into 50 at AVX-512 and 50 at AVX2. Lane 1's 15 hours at SSE4.1, for instance, are one run of
+`gh workflow run fuzz.yml -f runner=ubuntu-24.04 -f runs=differential -f seconds=13500 -f processes=4 -f cap=sse4.1`
+(4 × 13'500 s); `baseline` is SSE2, and `avx512-full` the AVX-512 tier. Hosted
+x86-64 runners mostly lack AVX-512, so a run capped there at `avx512` or `avx512-full` fails at the check on most of
+them rather than counting AVX2 hours as AVX-512 ones.
+
 - **`-fork=N`, not `-jobs`.** `-fork=N` fuzzes in N child processes, shares one corpus, and stops them all on
   Ctrl+C. `-jobs=J -workers=W` runs J separate runs, W at a time, each with its own log (`fuzz-<n>.log` in the
   working directory). Its parent ignores Ctrl+C while a job runs, so a job that Ctrl+C stops is replaced by the

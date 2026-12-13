@@ -91,6 +91,9 @@ std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> Compil
     Require(std::ranges::all_of(code->functionOffsets, pastThePad)
             && std::ranges::all_of(code->adapterOffsets, pastThePad)
             && (code->codeBytes == 0 || pastThePad(code->trampolineOffset)));
+    // The one entry C++ calls indirectly follows zeros, where UBSan's function check reads a signature
+    // (EntryPrefixBytes).
+    Require(code->codeBytes == 0 || compiler::hasZeroEntryPrefix(sealed->code(), code->trampolineOffset));
     auto registration = std::optional<CodeRegistration> {};
     if (needsRegistration(*code))
     {

@@ -508,7 +508,8 @@ constexpr auto Row = uint64_t { 0x9'0000 };
     auto const labels = ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
     auto assembler = x64::Assembler { buffer, blockLabels, nullptr };
     auto const conventions = x64::CallConventions { .internal = x64::internalConventionRow(tail.reload),
-                                                    .host = x64::SystemVConvention };
+                                                    .host = x64::SystemVConvention,
+                                                    .floats = x64::AllocatableFloat };
     auto emitter = x64::FunctionEmitter { assembler, function, frame, conventions, labels, memory };
     assembler.bind(blockLabels[0]);
     emitter.expand(instruction, std::nullopt, x64::ConditionFlags::Unknown);

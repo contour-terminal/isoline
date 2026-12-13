@@ -377,8 +377,8 @@ TEST_CASE("X86_64Simd.rotatesFuseOnlyWhenCountsSumToTheWidth")
     {
         auto const fused = selectionAt(rotate("i32x4", 7, 25), features);
         CHECK(fused->statistics.hitsOf(SelectionRowId::V128OrRotateWordsAvx512) == 1);
-        CHECK(fused->statistics.hitsOf(SelectionRowId::I32x4ShlAvx) == 0);
-        CHECK(fused->statistics.hitsOf(SelectionRowId::I32x4ShrUAvx) == 0);
+        CHECK(fused->statistics.hitsOf(SelectionRowId::I32x4ShlImmediateAvx) == 0);
+        CHECK(fused->statistics.hitsOf(SelectionRowId::I32x4ShrUImmediateAvx) == 0);
         CHECK(immediatesOf(*fused, Mnemonic::VproldRRI) == std::vector<int64_t> { 7 });
         auto const unfused = selectionAt(rotate("i32x4", 7, 24), features);
         CHECK(unfused->statistics.hitsOf(SelectionRowId::V128OrRotateWordsAvx512) == 0);

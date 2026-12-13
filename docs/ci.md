@@ -494,7 +494,10 @@ shard jobs pass it on to every step, the tests included. So a trusted run's requ
 AVX2 tiers again, before the merge. The Mac's rows carry no cap, since it is arm64 and the caps are x86 tiers; hosted
 rows stay uncapped, and the AVX-512 tiers have their own jobs under Intel SDE, `linux-avx512-sde` in the full lane
 and `x86-simd-tiers-sde` ([above](#the-simd-tiers-under-intel-sde)). `ci-plan_test.py`
-checks that every Linux row of ours carries the cap, and that no other row carries it and no other job sets it.
+checks that every Linux row of ours carries the cap, and that no other row carries it and no other job sets it, but
+one: a dispatched fuzz campaign (`fuzz.yml`) sets it from its `cap` input, whose choices are the table's rows, to
+fuzz a forced tier, and checks the cap against the runner's CPU before it fuzzes
+([fuzzing.md](fuzzing.md#a-campaign)).
 
 The runner, `actions/runner` 2.339.0, is pinned in the image. When GitHub's minimum runner version passes it, each job
 first updates the runner, or is no longer assigned. So bump `RUNNER_VERSION` and its SHA-256 with each runner

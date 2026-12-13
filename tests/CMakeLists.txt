@@ -1437,6 +1437,7 @@ set(isolineContractRows
     "Contract.PlatformCodeMemory.callTargetsLieWithinTheCode|std::ranges::all_of\\(request\\.callTargets, withinTheCode\\)"
     "Contract.PlatformCodeMemory.unwindTableLiesWithinTheCode|liesWithin\\(request\\.unwindTable, request\\.code\\)"
     "Contract.CompiledModuleCode.callTargetsAreTheTrampoline|code\\.empty\\(\\) \\|\\| std::ranges::equal\\(compiled\\.callTargets"
+    "Contract.CompiledModuleCode.trampolineFollowsZeros|code->codeBytes == 0 \\|\\| compiler::hasZeroEntryPrefix\\(sealed->code\\(\\), code->trampolineOffset\\)"
     "Contract.CompiledModuleCode.unwindTableLiesWithinTheCode|uint64_t \\{ compiled\\.unwindTableOffset \\} \\+ compiled\\.unwindTableBytes <= code\\.size\\(\\)"
     "Contract.WindowsUnwind.framePointerOffsetAtMost240|record\\.size <= MaximumFramePointerOffset"
     "Contract.WindowsUnwind.framePointerOffsetIsAMultipleOf16|record\\.size % 16 == 0"

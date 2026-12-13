@@ -306,7 +306,8 @@ namespace
             _features { features },
             // A module that reloads its context calls under the context-reload row (P5b Decision D7).
             _conventions { CallConventions { .internal = internalConventionRow(context.contextReload),
-                                             .host = conventions.host } },
+                                             .host = conventions.host,
+                                             .floats = conventions.floats } },
             _table { table },
             _statistics { statistics },
             _memory { context.memory },
@@ -3092,6 +3093,30 @@ namespace
         _writer.emit(Pseudo::Return, operands);
     }
 
+    /// The constant step @p step loads: a ShiftMatrix or ShiftMask step the pool constant of its quadword
+    /// (byteShiftMatrixOf(), shiftMaskOf()) of the operation's constant count, which @p countOf gives (masked
+    /// by its argument) and is asked of these alone; any other as it is.
+    template <typename CountOf>
+    [[nodiscard]] SequenceStep loadedStepOf(SequenceStep const& step, CountOf const& countOf)
+    {
+        auto const poolOf = [&](uint64_t quadword) {
+            return SequenceStep { .kind = SequenceStepKind::Pool,
+                                  .operands = step.operands,
+                                  .count = 1,
+                                  .constant = quadword,
+                                  .high = quadword };
+        };
+        switch (step.kind)
+        {
+            case SequenceStepKind::ShiftMatrix:
+                return poolOf(
+                    byteShiftMatrixOf(static_cast<ByteShift>(step.constant), countOf(~uint64_t { 0 })));
+            case SequenceStepKind::ShiftMask:
+                return poolOf(shiftMaskOf(static_cast<ShiftMask>(step.constant), countOf(~uint64_t { 0 })));
+            default: return step;
+        }
+    }
+
     /// The vector sequence @p row of the instruction at @p index, in @p encoding (VectorSequences.hpp):
     /// each step's form of its operands, the result and each temporary a register of its own, created as a
     /// step first names it: a temporary vector V128-wide, a General temporary a word, the result of the
@@ -3102,7 +3127,8 @@ namespace
     /// is @p context's, and a lane() immediate is made of its lane; a store step names the access first and
     /// defines nothing; a step of General registers alone is emitted as it is in every encoding. A Count
     /// operand is the immediate of the operation's constant second operand, which a RhsConst32 row folds,
-    /// masked; a ShiftMatrix step the pool constant of byteShiftMatrixOf() by that constant. In Evex
+    /// masked and offset (countImmediateOf()); a ShiftMatrix step the pool constant of byteShiftMatrixOf() by
+    /// that constant, a ShiftMask step that of shiftMaskOf(). In Evex
     /// (D23), k1 is the Immediate 1, a broadcast constant a slot of the function's pool, and a step's
     /// instance asks its write mask and the broadcast of EVEX.
     void FunctionSelection::emitVectorSequence(VectorSequenceRow const& row,
@@ -3154,7 +3180,7 @@ namespace
             return *encoded;
         };
         // The operation's second operand, a constant its row's RhsConst32 pattern folds: a Count operand's
-        // immediate, a ShiftMatrix step's count.
+        // immediate, a ShiftMatrix or ShiftMask step's count.
         auto const countOf = [&](uint64_t mask) {
             auto const constant = constantOf(operands[1]);
             Require(constant.has_value()); // a sequence of a count is a RhsConst32 row's
@@ -3162,21 +3188,11 @@ namespace
         };
         for (auto const& step: std::span { row.steps.data(), row.count })
         {
-            if (step.kind == SequenceStepKind::ShiftMatrix)
-            {
-                auto const matrix =
-                    byteShiftMatrixOf(static_cast<ByteShift>(step.constant), countOf(~uint64_t { 0 }));
-                auto const loaded = SequenceStep { .kind = SequenceStepKind::Pool,
-                                                   .operands = step.operands,
-                                                   .count = 1,
-                                                   .constant = matrix,
-                                                   .high = matrix };
-                emitConstantStep(loaded, encoding, defined(step.operands[0].slot, OperandKind::Vector));
-                continue;
-            }
             if (step.kind != SequenceStepKind::Instruction)
             {
-                emitConstantStep(step, encoding, defined(step.operands[0].slot, OperandKind::Vector));
+                emitConstantStep(loadedStepOf(step, countOf),
+                                 encoding,
+                                 defined(step.operands[0].slot, OperandKind::Vector));
                 continue;
             }
             auto options = EvexOptions { .mask = step.mask };
@@ -3187,7 +3203,8 @@ namespace
                     case SequenceSlot::Lane:
                         return immediate(LaneImmediate::unpacked(operand.value).of(context.lane));
                     case SequenceSlot::Count:
-                        return immediate(static_cast<int64_t>(countOf(static_cast<uint64_t>(operand.value))));
+                        return immediate(
+                            static_cast<int64_t>(countImmediateOf(operand.value, countOf(~uint64_t { 0 }))));
                     case SequenceSlot::Fused: return immediate(context.fused);
                     case SequenceSlot::Mask1: return immediate(std::to_underlying(Opmask::K1));
                     case SequenceSlot::Constant:

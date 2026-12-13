@@ -209,6 +209,19 @@ static_assert(
     return number < RegisterSubsetTable[static_cast<std::size_t>(subset)].count;
 }
 
+/// The narrower of @p a and @p b: the one of fewer registers. Each subset is the registers below its count,
+/// so the narrower is both's intersection, what a value read twice by one instruction must lie in.
+/// @param a A subset.
+/// @param b Another.
+/// @return The narrower; @p a when both hold as many.
+[[nodiscard]] constexpr RegisterSubset narrowerOf(RegisterSubset a, RegisterSubset b) noexcept
+{
+    return RegisterSubsetTable[static_cast<std::size_t>(b)].count
+                   < RegisterSubsetTable[static_cast<std::size_t>(a)].count
+               ? b
+               : a;
+}
+
 /// What an instruction asks of one operand: its role, its register class, a fixed register if the
 /// encoding demands one (x86-64's div in rdx:rax, a shift count in rcx), and whether a memory operand
 /// will do. A target's constraints() returns one row per operand position.

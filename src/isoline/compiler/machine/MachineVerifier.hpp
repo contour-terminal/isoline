@@ -36,8 +36,9 @@ namespace isoline::compiler::machine
                                                                       ITarget const& target,
                                                                       CancellationPoll& poll);
 
-/// Checks an allocated @p function against @p target's rows: its operands' roles, classes and fixed
-/// registers, and its edges. The rules about virtual and physical registers' blocks are not checked:
+/// Checks an allocated @p function against @p target's rows: its operands' roles, classes, fixed registers
+/// and register subsets, every register its operands and moves name within the target's file (a Float one
+/// it allocates), and its edges. The rules about virtual and physical registers' blocks are not checked:
 /// allocation rewrote every operand to a physical register, across blocks by design.
 /// @return Nothing; or InternalVerificationFailed (pass "machine-verifier").
 [[nodiscard]] std::expected<void, CompileError> verifyAllocatedMachineFunction(
