@@ -32,9 +32,10 @@ does and fails when one moved by more than the baseline's tolerance either way, 
 instructions on the typed path, or saves them unrecorded, is seen; and when a phase misses the baseline's bar,
 typed over hand-written at most its limit, the merge bar with a margin that leaves the cycles to measure, not
 to decide by noise. Both need an optimized build measured by callgrind: a tree not built Release, a cross
-build and a machine without valgrind skip the check (exit status 77). The pinned counts are one compiler's at
-one set of Release flags as well: a Release tree of another compiler, or of other flags (clang-cet's -O2 with
-assertions), skips only them, and still checks the bar.
+build and a machine without valgrind skip the check (exit status 77). The pinned counts are one processor's
+code, by one compiler at one set of Release flags, as well: a Release tree for another processor (the pins
+are CI's Linux arm64 lane's), of another compiler, or of other flags (clang-cet's -O2 with assertions), skips
+only them, and still checks the bar.
 
 Beside the steady state, `run` and `check` report load's first call, (I(1) - I(0)) / 1 with no warm-up: what
 a session's first load pays, the one-time set-up included, which the bar does not judge.
@@ -243,6 +244,16 @@ def crossCompiled(tree):
     return False
 
 
+def architectureOf(tree):
+    """The processor the tree builds for (CMakeFiles/*/CMakeSystem.cmake's CMAKE_SYSTEM_PROCESSOR), as the baseline
+    names it: `x86_64`, `aarch64`."""
+    for found in sorted((tree / "CMakeFiles").glob("*/CMakeSystem.cmake")):
+        named = re.search(r'set\(CMAKE_SYSTEM_PROCESSOR "([^"]*)"\)', found.read_text())
+        if named:
+            return named.group(1)
+    raise Refused(f"{tree} names no processor (CMakeFiles/*/CMakeSystem.cmake)")
+
+
 def buildTypeOf(tree):
     """The tree's CMAKE_BUILD_TYPE, empty for none."""
     cache = (tree / "CMakeCache.txt").read_text()
@@ -268,9 +279,25 @@ def releaseFlagsOf(tree):
     return " ".join(flags.group(1).split()) if flags else ""
 
 
-def pinsSkipReason(baseline, compiler, releaseFlags):
+# What a baseline file names: a --baseline file from before one of them is refused, not a KeyError.
+BASELINE_KEYS = ("architecture", "compiler", "releaseFlags", "tolerance", "bar", "instructions")
+
+
+def requireKeys(baseline):
+    """Refused unless the baseline names every BASELINE_KEYS key."""
+    for key in BASELINE_KEYS:
+        if key not in baseline:
+            raise Refused(f"the baseline names no {key}: add it, or regenerate the file")
+
+
+def pinsSkipReason(baseline, compiler, releaseFlags, architecture):
     """Why the pinned counts do not apply to a tree the check runs on, or None when they do: the bar still does.
-    The counts are one compiler's under one set of Release flags (clang-cet's -O2 with assertions is not it)."""
+    The counts are one compiler's under one set of Release flags (clang-cet's -O2 with assertions is not it), for
+    one processor: callgrind counts the instructions the compiler chose for it, which another processor's code
+    does not match (CI's Linux arm64 lane, the one with valgrind, measures them)."""
+    requireKeys(baseline)
+    if architecture != baseline["architecture"]:
+        return f"the tree is built for {architecture}, the counts are {baseline['architecture']}'s"
     if compiler != baseline["compiler"]:
         return f"the tree's compiler is {compiler}, the counts are {baseline['compiler']}'s"
     if releaseFlags != baseline["releaseFlags"]:
@@ -438,6 +465,7 @@ def commandRun(arguments):
     return 0
 
 
+
 def commandReport(arguments):
     result = json.loads(pathlib.Path(arguments.json).read_text())
     markdown = reportMarkdown(result)
@@ -465,6 +493,7 @@ def barFindings(baseline, measured):
 def commandCheck(arguments):
     tree = pathlib.Path(arguments.tree).resolve()
     baseline = json.loads(pathlib.Path(arguments.baseline).read_text())
+    requireKeys(baseline)
     reason = skipReason(buildTypeOf(tree), shutil.which("valgrind"), crossCompiled(tree))
     if reason:
         print(f"measure.py check: skipped: {reason}")
@@ -472,7 +501,7 @@ def commandCheck(arguments):
     scratch = tree / "component-benchmark-callgrind"
     scratch.mkdir(parents=True, exist_ok=True)
     measured = measureCells(tree, tablesOf(tree), baseline["instructions"], scratch)
-    pinsReason = pinsSkipReason(baseline, compilerOf(tree), releaseFlagsOf(tree))
+    pinsReason = pinsSkipReason(baseline, compilerOf(tree), releaseFlagsOf(tree), architectureOf(tree))
     if pinsReason:
         print(f"measure.py check: pinned counts skipped: {pinsReason}; the bar is checked")
     moved = [] if pinsReason else movedCells(baseline, measured)
