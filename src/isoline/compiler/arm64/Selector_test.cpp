@@ -1293,6 +1293,25 @@ TEST_CASE("Arm64Selector.extendOfALoadedI32ReusesItsRegister")
     }
 }
 
+TEST_CASE("Arm64Selector.trapsFoldTheirComparison")
+{
+    // A trap on a comparison of one use takes the comparison's flags (TrapIfCompare, TrapIfSubjectCompare):
+    // cmp and the trap's b.cond, no cset and cmp #0 between them. call_indirect's type check is an i32.ne,
+    // its null element's check a ref.is_null, whose flags are its kind byte's tst (eq when null).
+    constexpr auto Wat = std::string_view { R"((module
+  (type $t (func (param i32) (result i32)))
+  (table 2 funcref)
+  (func (param i32 i32) (result i32) (call_indirect (type $t) (local.get 0) (local.get 1)))))" };
+    auto const selected = selectOf(isoline::compiler::arm64::testing::bytesOf(Wat), SelectionOptions {});
+    auto const names = namesOf(*selected->function);
+    INFO(joined(names));
+    CHECK(selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::TrapIfCompare) == 1);
+    CHECK(selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::TrapIfSubjectCompare) == 1);
+    CHECK(selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::TrapIf) == 0);
+    CHECK(selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::TrapIfSubject) == 0);
+    CHECK_FALSE(contains(names, "CsincW"));
+}
+
 TEST_CASE("Arm64Selector.everyRowIsExercised")
 {
     auto hits = std::vector<uint64_t>(SelectionRowCount, 0);

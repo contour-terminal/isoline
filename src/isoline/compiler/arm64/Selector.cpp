@@ -1030,9 +1030,12 @@ namespace
             return *load;
         }
 
-        /// The comparison kinds an integer comparison's rows emit.
-        static constexpr auto IntegerComparisons =
-            std::to_array({ EmitterKind::CompareZero, EmitterKind::CompareImmediate, EmitterKind::Compare });
+        /// The comparison kinds an integer comparison's rows emit, and ref.is_null's, whose flags are its
+        /// kind byte's test (emitFlags()): what a branch or a trap folds.
+        static constexpr auto IntegerComparisons = std::to_array({ EmitterKind::CompareZero,
+                                                                   EmitterKind::CompareImmediate,
+                                                                   EmitterKind::Compare,
+                                                                   EmitterKind::RefIsNull });
 
         /// The comparison kind a float comparison's rows emit.
         static constexpr auto FloatComparisons = std::to_array({ EmitterKind::FloatCompare });
@@ -1533,6 +1536,10 @@ namespace
                 case EmitterKind::FloatCompare:
                     _writer.emit(emitter.form, { use(operands[0]), use(operands[1]) });
                     break;
+                case EmitterKind::RefIsNull:
+                    // A null's kind byte is 0 (the RefIsNull emitter's tst): eq when it is null.
+                    emitRefKindTest(operands[0]);
+                    return ConditionCode::Equal;
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
                 case EmitterKind::SameRegister:
@@ -1600,7 +1607,6 @@ namespace
                 case EmitterKind::TypeId:
                 case EmitterKind::RefNull:
                 case EmitterKind::RefFunc:
-                case EmitterKind::RefIsNull:
                 case EmitterKind::LoadGlobal:
                 case EmitterKind::StoreGlobal:
                 case EmitterKind::CallIndirect:
@@ -1797,19 +1803,33 @@ namespace
                 bind(value, registers[static_cast<std::size_t>(position)]);
         }
 
-        /// Nothing, or the flags of @p condition compared with #0 and the trap-if pseudo of the IR's trap.
+        /// The flags of a ref.is_null of @p reference: tst of its kind byte (ands into the zero register), eq
+        /// when it is null.
+        void emitRefKindTest(ValueId reference)
+        {
+            static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
+            _writer.emit(Mnemonic::AndsImmediateX,
+                         { zeroRegister(machine::OperandRole::Def), use(reference), immediate(0xFF) });
+        }
+
+        /// The trap-if pseudo of the IR's trap at @p index, on the flags of its condition: the comparison it
+        /// folds (a TrapIfCompare row's), or the condition compared with #0.
         void emitTrapIf(uint32_t index, Pseudo pseudo)
         {
             auto const operands = operandsOf(index);
-            emitCompareWithZero(Mnemonic::SubsImmediateW, operands[0]);
+            auto condition = ConditionCode::NotEqual;
+            if (_table[_rows[index]].pattern == Pattern::CompareIntoBranch)
+                condition = emitFlags(foldedAt(index, 0));
+            else
+                emitCompareWithZero(Mnemonic::SubsImmediateW, operands[0]);
             auto const code = immediate(static_cast<int64_t>(immediatesOf(index)[0]));
             if (pseudo == Pseudo::TrapIf)
-                _writer.emitTrap(Pseudo::TrapIf, { conditionOperand(ConditionCode::NotEqual), code });
+                _writer.emitTrap(Pseudo::TrapIf, { conditionOperand(condition), code });
             else
                 // Every I32 is zero-extended in its X register (each W write clears bits 32–63), so the
                 // subject's 64 bits are its value.
                 _writer.emitTrap(Pseudo::TrapIfSubject,
-                                 { conditionOperand(ConditionCode::NotEqual), code, use(operands[1]) });
+                                 { conditionOperand(condition), code, use(operands[1]) });
         }
 
         /// One count of FrameCountTable charged (@p sign Charge, trapping CallStackExhausted on a borrow),
@@ -3550,11 +3570,8 @@ namespace
             }
                 return;
             case EmitterKind::RefIsNull: {
-                static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
-                // tst of the kind byte (ands into the zero register), then cset eq: csinc of the zero
-                // register on ne.
-                _writer.emit(Mnemonic::AndsImmediateX,
-                             { zeroRegister(machine::OperandRole::Def), use(operands[0]), immediate(0xFF) });
+                // The kind byte's test, then cset eq: csinc of the zero register on ne.
+                emitRefKindTest(operands[0]);
                 _writer.emit(Mnemonic::CsincW,
                              { _writer.def(resultOf(index)),
                                zeroRegister(machine::OperandRole::Use),
