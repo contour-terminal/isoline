@@ -6,10 +6,12 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 
 #include <isoline/api/Extern.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/Completions.hpp>
+#include <isoline/component/types/TypeArena.hpp>
 
 namespace isoline::component::runtime
 {
@@ -54,6 +56,15 @@ class IHostEndpoint
     ///         Cancelled answered to HostFinish::No and Completed with nothing moved by the whole copy.
     [[nodiscard]] virtual std::expected<HostProgress, isoline::api::HostFailure> serve(
         IElementBuffer& buffer, HostFinish finish, CompletionHandle const& waker) noexcept = 0;
+
+    /// Whether a guest may take the end whose other end this endpoint serves as a stream or a future whose
+    /// elements are @p element of @p arena: an end the host made carries no element identity until a guest
+    /// takes it (ResourceOperations::lowerEnd()), which adopts the guest's.
+    /// @param arena The guest's types.
+    /// @param element The elements' type, or none for no payload.
+    /// @return Whether the host's elements are of that type.
+    [[nodiscard]] virtual bool accepts(types::TypeArena const& arena,
+                                       std::optional<types::TypeId> element) const noexcept = 0;
 
   protected:
     IHostEndpoint() = default;

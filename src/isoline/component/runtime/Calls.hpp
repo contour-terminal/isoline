@@ -473,6 +473,10 @@ class GuestMemory final: public canonical::IGuestMemoryAccess
             renewViewFromStore();
     }
 
+    /// The @p length bytes at @p address, when they lie in the memory and are not empty; else none. They stay
+    /// valid until guest code runs or the memory grows.
+    [[nodiscard]] std::span<std::byte> range(uint64_t address, std::size_t length);
+
   protected:
     [[nodiscard]] std::expected<void, canonical::Trap> readAccess(uint64_t address,
                                                                   std::span<std::byte> out) override;
@@ -509,9 +513,6 @@ class GuestMemory final: public canonical::IGuestMemoryAccess
     /// @return The block's address; or the trap the re-check failed with.
     [[nodiscard]] ISOLINE_ALWAYS_INLINE inline std::expected<uint64_t, canonical::Trap> reallocated(
         isoline::api::Value const& result);
-
-    /// The @p length bytes at @p address, when they lie in the memory and are not empty; else none.
-    [[nodiscard]] std::span<std::byte> range(uint64_t address, std::size_t length);
 
     ComponentStore* _store;
     isoline::api::Memory const* _memory; ///< Referred to, not copied: a copy counts its link.

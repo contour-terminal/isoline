@@ -93,6 +93,9 @@ class PendingCall
     /// starts, with the arguments the store keeps, and its results are discarded as it returns, the owns
     /// among them orphaned to the store, which destroys them at its end or lockdown; an asynchronous host
     /// function's call never builds its results, and still counts as outstanding until the host settles it.
+    /// The stream and future ends among results nobody takes (returned already, or once the call returns)
+    /// are dropped, their writers and readers told DROPPED, as the ends of a host function's arguments the
+    /// host never adopted are: none is held by nobody, beside ComponentLimits::maxHostOwns.
     ~PendingCall();
 
     /// Where the call stands. A handle moved from names no call: Failed.
@@ -100,9 +103,12 @@ class PendingCall
     [[nodiscard]] PendingState state() const noexcept;
 
     /// The call's results, handed over once: the owns among them are the host's
-    /// (ComponentStore::hostHolds()).
+    /// (ComponentStore::hostHolds()), and so are the stream and future ends among them, held by the store
+    /// for no handle until HostStream::adopt() or HostFuture::adopt() claims one. Both count against
+    /// ComponentLimits::maxHostOwns; past that cap the store locks down and the call fails ResourceExhausted.
     /// @return Them; or NotResolved while it runs and once they were taken, Cancelled when it was cancelled,
-    ///         LockedDown when its store locked down before it resolved, StoreDeleted once the store is gone.
+    ///         LockedDown when its store locked down before it resolved, StoreDeleted once the store is gone,
+    ///         ResourceExhausted past maxHostOwns.
     [[nodiscard]] std::expected<canonical::Values, ComponentCallError> takeResults() noexcept;
 
     /// Asks for the call's cancellation (definitions.py's Store.invoke on_cancel, D13): a callee that has not

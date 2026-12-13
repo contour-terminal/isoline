@@ -313,6 +313,8 @@ std::expected<canonical::EndValue, Trap> ResourceOperations::liftEnd(types::Type
         return std::unexpected { admitted.error() };
     auto const removed = table().remove(index);
     Require(removed.has_value());
+    // A guest hands the end on: a hold the host had before a guest took it is over, whoever holds it next.
+    end.endHostHold();
     end.release();
     return end.ref();
 }
@@ -323,9 +325,17 @@ std::expected<uint32_t, Trap> ResourceOperations::lowerEnd(types::TypeArena cons
 {
     auto const wanted = readableEndOf(arena, type, *_bindings);
     auto* const end = _ends->find(value);
+    // An end the host made carries no identity: its host side says whether it takes the guest's elements,
+    // which the end adopts (rekey()).
+    auto const* const host = end != nullptr ? end->otherHostPeer() : nullptr;
+    auto const identified =
+        end != nullptr
+        && (end->elementType().identity == UnidentifiedElement
+                ? host != nullptr && host->endpoint().accepts(arena, wanted.elements.element)
+                : end->elementType().identity == wanted.elements.identity);
     // definitions.py asserts all of it: between two guests validation and the lift made it so.
     if (end == nullptr || end->kind() != wanted.kind || end->owner().has_value()
-        || end->state() != EndState::Idle || end->elementType().identity != wanted.elements.identity)
+        || end->state() != EndState::Idle || !identified)
         return std::unexpected { trapOf(TrapCode::LowerWrongEnd, endKindRow(wanted.kind).familyWord) };
     // Recorded first, so that nothing can fail once the table holds it.
     _loweredEnds.push_back(LoweredEnd { .index = 0, .end = end });

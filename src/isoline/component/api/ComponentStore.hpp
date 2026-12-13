@@ -323,7 +323,10 @@ class ComponentInstance
     /// store down (D6). As canonical calls do, the host running out of memory ends the process. A host
     /// function the instance re-exports is called as a guest calls it (runtime::callComponentFunction()):
     /// the owns among @p args pass to the host function, which holds them as its arguments, and the owns
-    /// it returns pass back to the caller.
+    /// it returns pass back to the caller. The stream and future ends among the results are the host's too,
+    /// held by the store for no handle until HostStream::adopt() or HostFuture::adopt() claims one, and
+    /// counted against ComponentLimits::maxHostOwns with the owns; past that cap the call fails
+    /// ResourceExhausted and the store locks down.
     /// @param function A function of this instance's store.
     /// @param args One root per parameter, built in the function's arena (argumentsFor()).
     /// @return The results, one root per result, in the function's arena; or how the call failed.
@@ -531,6 +534,10 @@ struct StoreState final: runtime::IHostOwnSink
     /// what each keeps (its arguments until taken, its results until taken) ends with the store, after its
     /// threads unwound and before the owns the host holds are destroyed.
     std::unordered_map<uint64_t, std::shared_ptr<PendingRecord>> pendingCalls {};
+    /// The next hold of a handle on a stream or future end the host holds (P12 D11): each end carries its own
+    /// (runtime::End::hostHold()), and the store's end table counts them with hostOwnCount against
+    /// limits.maxHostOwns (runtime::EndTable::hostHeld()). Never reused, so a stale handle claims nothing.
+    uint64_t nextHostEndHold = 1;
     uint64_t nextPendingCall = 1; ///< The next call's id: never reused, so a stale handle finds nothing.
 };
 
@@ -681,6 +688,7 @@ class ComponentStore
   private:
     friend class ComponentInstance;
     friend class HostComponentContext;
+    friend class HostEndAccess;
     friend class Linker;
 
     /// The runtime's view of a host function of a linker, bound to @p state: it calls @p function with a

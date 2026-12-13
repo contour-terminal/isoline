@@ -10,8 +10,11 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <unordered_map>
+#include <utility>
 #include <variant>
+#include <vector>
 
 #include <isoline/api/Types.hpp>
 #include <isoline/component/canonical/Trap.hpp>
@@ -220,6 +223,15 @@ class HostCall final: public ICompletionWork
     /// Its caller goes, and is told nothing more: results that arrive later are never built.
     void detachCaller() noexcept { _caller = nullptr; }
 
+    /// Keeps the ends lifted into its arguments, before the host starts, for argumentEndsSettled().
+    /// @param ends The ends.
+    void keepArgumentEnds(std::vector<canonical::EndValue> ends) noexcept { _argumentEnds = std::move(ends); }
+
+    /// The call settled: hands its callee the ends of its arguments that the results delivered to its caller
+    /// do not return (IHostFunctionPolicy::argumentEndsSettled()), once; nothing after the first.
+    /// @param store The store.
+    void settleArgumentEnds(ComponentStore& store) noexcept;
+
     /// @copydoc ICompletionWork::complete
     [[nodiscard]] std::expected<void, CallError> complete(ComponentStore& store) noexcept override;
 
@@ -235,7 +247,8 @@ class HostCall final: public ICompletionWork
   private:
     friend class HostCallTable;
 
-    /// deliverSettlement() for @p outcome.
+    /// deliverSettlement() for @p outcome; the argument ends its results return are the caller's from then
+    /// on.
     [[nodiscard]] std::expected<void, CallError> deliver(ComponentStore& store, HostOutcome outcome);
 
     HostCallId _id;
@@ -247,6 +260,9 @@ class HostCall final: public ICompletionWork
     std::shared_ptr<HostSettlement> _settlement {};
     /// The host's end, set with the settlement until the host takes it: unsettled, it abandons the call.
     std::shared_ptr<HostCompletion> _hostEnd {};
+    /// The ends lifted into its arguments, but those its delivered results return, until its callee is handed
+    /// them once it settled.
+    std::vector<canonical::EndValue> _argumentEnds {};
 };
 
 static_assert(sizeof(CompletionRecord) + sizeof(HostCall) + sizeof(HostSettlement) + sizeof(HostCompletion)

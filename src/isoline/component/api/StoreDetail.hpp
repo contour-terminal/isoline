@@ -3,8 +3,10 @@
 // What the api's sources share about a store's state (the owns the host holds, how a runtime failure becomes
 // a call's error): their own, never installed, and no part of the API.
 
+#include <cstdint>
 #include <expected>
 #include <span>
+#include <vector>
 
 #include <isoline/api/Types.hpp>
 #include <isoline/component/api/CallError.hpp>
@@ -38,6 +40,17 @@ namespace isoline::component::api::detail
 [[nodiscard]] std::expected<void, canonical::Trap> hold(StoreState& state,
                                                         std::span<ResourceValue const> owns);
 
+/// The host holds what a guest export returned it (@p results, whose types hold @p handles): the owns among
+/// them in the store's table (R12), and the ends for no handle (P12 D11), to adopt as a host function's
+/// arguments; together within maxHostOwns, the owns within the live-bytes budget; else none of either.
+/// @param state The store's state.
+/// @param results The results.
+/// @param handles The handles their types hold.
+/// @return Nothing; or HostOwns or LiveValueBytes, nothing held.
+[[nodiscard]] std::expected<void, canonical::Trap> holdResults(StoreState& state,
+                                                               canonical::Values const& results,
+                                                               types::HandleContent handles);
+
 /// The host gives up @p owns: each must be held (as often as it occurs), else nothing is taken.
 /// @param state The store's state.
 /// @param owns The owns.
@@ -65,6 +78,18 @@ namespace isoline::component::api::detail
 /// @return Nothing; or the marker of the failure recorded (pendingMarker()).
 [[nodiscard]] std::expected<void, isoline::api::HostFailure> holdArguments(StoreState& state,
                                                                            canonical::Values const& args);
+
+/// Drops @p end, which no one holds: its peer is told it dropped (P12 Task 7b).
+/// @param state The store's state.
+/// @param end The end.
+void dropEnd(StoreState& state, canonical::EndValue end) noexcept;
+
+/// Drops those of @p unreturned, the ends one call of a host function was passed and its results do not
+/// return, that the host did not adopt (the store holds them for no handle): their peers are told they
+/// dropped (IHostFunctionPolicy::argumentEndsSettled()).
+/// @param state The store's state.
+/// @param unreturned The ends.
+void dropUnclaimed(StoreState& state, std::span<canonical::EndValue const> unreturned) noexcept;
 
 /// Checks the results a host function built: the owns among them go to the guest, so the host must hold each,
 /// and holds it no more (IHostFunctionPolicy::checkResults()).

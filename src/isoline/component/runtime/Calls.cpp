@@ -207,13 +207,23 @@ namespace
         auto started = onStart();
         if (!started)
             return std::unexpected { std::move(started.error()) };
+        // The ends among the arguments are this call's to settle once it does, whatever calls it makes or
+        // others make meanwhile; without room for their list, the owns go back undelivered.
+        auto ends = endsOf(started->values());
+        if (!ends)
+            return std::unexpected { CallError { std::move(ends.error()) } };
         // The owns among the arguments are the callee's from here on, however its call ends.
         started->delivered();
         auto run = [&](canonical::ValueBuilder& builder) {
             return callee.call(store, started->values(), builder);
         };
         // A lowering of the results that fails gives their owns back to the host (PassedValues).
-        return hostResults(store, callee, resultSide, resultType, run).and_then(onResolve);
+        auto results = hostResults(store, callee, resultSide, resultType, run);
+        if (results)
+            removeReturnedEnds(*ends, results->values());
+        if (!ends->empty())
+            callee.argumentEndsSettled(store, *ends);
+        return std::move(results).and_then(onResolve);
     }
 
     /// The codes a callback-lifted core function and its callback return, in the low four bits
@@ -787,6 +797,11 @@ std::expected<CancelHandle, CallError> startHostCall(ComponentStore& store,
         auto args = std::move(*started).keep(store.liveBytes());
         if (!args)
             return std::unexpected { CallError { std::move(args.error()) } };
+        // The ends among them are the callee's to settle once the call does (argumentEndsSettled()).
+        auto ends = endsOf(*args);
+        if (!ends)
+            return std::unexpected { CallError { std::move(ends.error()) } };
+        call->keepArgumentEnds(std::move(*ends));
         if (auto ran = callee->start(store, std::move(*args), call->takeHostEnd()); !ran)
             return std::unexpected { CallError { ran.error() } };
         // What the host settled meanwhile, on this thread or another, is delivered now.
@@ -795,6 +810,7 @@ std::expected<CancelHandle, CallError> startHostCall(ComponentStore& store,
     if (!outcome)
     {
         // The host may keep its end, and settle it later: nothing hears it.
+        call->settleArgumentEnds(store);
         store.hostCalls().end(call->id());
         return std::unexpected { std::move(outcome.error()) };
     }

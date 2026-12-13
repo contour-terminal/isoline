@@ -297,6 +297,14 @@ std::expected<canonical::Values, canonical::Trap> ReadableGuestBuffer::read(uint
     return values;
 }
 
+std::span<std::byte> GuestBuffer::directBytes() const
+{
+    if (!_type.element || remain() == 0)
+        return {};
+    auto memory = memoryOf(*this);
+    return memory.range(_pointer, std::size_t { remain() } * _elementBytes);
+}
+
 std::expected<canonical::Values, canonical::Trap> ReadableGuestBuffer::lift(uint32_t skip, uint32_t count)
 {
     Require(uint64_t { skip } + count <= remain());
@@ -736,6 +744,9 @@ std::expected<void, canonical::Trap> End::wakeHost()
 
 void End::rekey(uint32_t owner, uint32_t index, ElementType type) noexcept
 {
+    // A guest takes the end: the host's hold is suspended, not ended, as the lowering may yet roll back.
+    if (!_owner.has_value() && _hostHold.has_value())
+        --_table->_hostHeld;
     _owner = owner;
     _index = index;
     _type = type;
@@ -743,8 +754,25 @@ void End::rekey(uint32_t owner, uint32_t index, ElementType type) noexcept
 
 void End::release() noexcept
 {
+    if (_owner.has_value() && _hostHold.has_value())
+        ++_table->_hostHeld;
     _owner = std::nullopt;
     _index = 0;
+}
+
+void End::holdForHost(uint64_t hold) noexcept
+{
+    ISOLINE_PRECONDITION(!_owner.has_value());
+    if (!_hostHold.has_value())
+        ++_table->_hostHeld;
+    _hostHold = hold;
+}
+
+void End::endHostHold() noexcept
+{
+    if (!_owner.has_value() && _hostHold.has_value())
+        --_table->_hostHeld;
+    _hostHold.reset();
 }
 
 void StreamEnd::notify(uint32_t progress)
@@ -932,6 +960,8 @@ void EndTable::free(EndRef ref) noexcept
         setAwait(*end->_host, HostAwait::Idle);
         --_hostPeers;
     }
+    if (end->_hostHold.has_value() && !end->_owner.has_value())
+        --_hostHeld;
     _free.push_back(ref.slot);
     --_live;
     _budget->release(EndBytes);

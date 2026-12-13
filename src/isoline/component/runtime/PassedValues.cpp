@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/component/runtime/PassedValues.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <expected>
 #include <memory>
+#include <new>
 #include <ranges>
 #include <utility>
 #include <variant>
@@ -33,6 +35,34 @@ std::vector<canonical::ResourceValue> ownsOf(canonical::Values const& values)
                 pending.push_back(child);
     }
     return owns;
+}
+
+std::expected<std::vector<canonical::EndValue>, canonical::Trap> endsOf(
+    canonical::Values const& values) noexcept
+{
+    try
+    {
+        return std::ranges::to<std::vector>(values.ends());
+    }
+    // uncovered-begin(host-memory)
+    catch (std::bad_alloc const&)
+    {
+        return std::unexpected { canonical::trapOf(canonical::TrapCode::HostCallOutOfMemory) };
+    }
+    // uncovered-end(host-memory)
+}
+
+void removeReturnedEnds(std::vector<canonical::EndValue>& ends, canonical::Values const& results) noexcept
+{
+    if (ends.empty())
+        return;
+    for (auto const end: results.ends())
+    {
+        if (auto const found = std::ranges::find(ends, end); found != ends.end())
+            ends.erase(found);
+        if (ends.empty())
+            return;
+    }
 }
 
 PassedValues PassedValues::withoutOwns(canonical::Values values) noexcept

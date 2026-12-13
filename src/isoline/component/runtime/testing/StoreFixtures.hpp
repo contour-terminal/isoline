@@ -136,6 +136,9 @@ class HostFunction final: public IHostCallee
         return _body(store, args, results);
     }
 
+    /// Leaves the ends it was passed where they are, as the runtime alone does: the store ends them.
+    void argumentEndsSettled(ComponentStore&, std::span<canonical::EndValue const>) noexcept override {}
+
     uint32_t calls = 0; ///< How often it ran.
 
   private:

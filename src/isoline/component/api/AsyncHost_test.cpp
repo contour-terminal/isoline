@@ -14,7 +14,6 @@
 #include <memory>
 #include <optional>
 #include <ranges>
-#include <semaphore>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -32,6 +31,7 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/component/runtime/testing/Watchdog.hpp>
 #include <isoline/component/text/Forms.hpp>
 #include <isoline/fiber/testing/SystemFiberStacks.hpp>
 #include <isoline/runtime/testing/ReportedContractChecks.hpp>
@@ -66,6 +66,7 @@ using isoline::component::canonical::TrapCode;
 using isoline::component::canonical::ValueBuilder;
 using isoline::component::canonical::Values;
 using isoline::component::runtime::testing::stagedOptions;
+using isoline::component::runtime::testing::Watchdog;
 using isoline::runtime::testing::ReportedContractChecks;
 
 namespace
@@ -77,27 +78,6 @@ using CallResult = std::expected<Values, ComponentCallError>;
 
 /// The longest a test waits for another thread before it fails.
 constexpr auto Deadline = std::chrono::seconds { 10 };
-
-/// Interrupts a store whose loop still waits after Deadline, so that a lost wake fails the test instead of
-/// hanging it.
-class Watchdog
-{
-  public:
-    explicit Watchdog(ComponentStore const& store): _interrupter { store.interrupter() } {}
-    Watchdog(Watchdog const&) = delete;
-    Watchdog& operator=(Watchdog const&) = delete;
-    Watchdog(Watchdog&&) = delete;
-    Watchdog& operator=(Watchdog&&) = delete;
-    ~Watchdog() { _done.release(); }
-
-  private:
-    std::shared_ptr<isoline::api::Interrupter> _interrupter;
-    std::binary_semaphore _done { 0 };
-    std::jthread _thread { [this] {
-        if (!_done.try_acquire_for(Deadline))
-            _interrupter->interrupt();
-    } };
-};
 
 /// An embedder's failure with @p code.
 [[nodiscard]] isoline::api::HostFailure embedderFailure(uint32_t code = 0)
@@ -453,7 +433,7 @@ TEST_CASE("AsyncHost.syncLowerBlocksUntilResolve", "[threading]")
 {
     isoline::fiber::testing::requireFiberBackends();
     auto rig = Rig {};
-    auto const watchdog = Watchdog { *rig.store };
+    auto const watchdog = Watchdog { rig.store->interrupter(), Deadline };
     auto resolver = std::jthread {};
     rig.host = [&](HostComponentContext&, Values, Completion completion) -> HostResult {
         resolver = std::jthread { [completion = std::move(completion)] {
@@ -469,7 +449,7 @@ TEST_CASE("AsyncHost.resultsBuiltOnStoreThread", "[threading]")
 {
     isoline::fiber::testing::requireFiberBackends();
     auto rig = Rig {};
-    auto const watchdog = Watchdog { *rig.store };
+    auto const watchdog = Watchdog { rig.store->interrupter(), Deadline };
     auto resolver = std::jthread {};
     auto builtOn = std::optional<std::thread::id> {};
     rig.host = [&](HostComponentContext&, Values, Completion completion) -> HostResult {

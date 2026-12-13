@@ -8,8 +8,10 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/StoreDetail.hpp>
@@ -83,6 +85,8 @@ class PendingRecord final: public runtime::ITaskCaller
         if (state() == PendingState::Running && _callee
             && std::holds_alternative<runtime::TaskId>(_callee->callee))
             return;
+        if (_results)
+            dropResultEnds(*_results);
         leaveTable();
     }
 
@@ -103,8 +107,10 @@ class PendingRecord final: public runtime::ITaskCaller
         if (_taker == Taker::Nobody)
         {
             // A sink (abandon()): what the call resolved with ends here, each own among it back to who passed
-            // it, once (PassedValues), before the record leaves the table, which ends it. Nothing of it is
-            // read after that.
+            // it, once (PassedValues), each end among it dropped, before the record leaves the table, which
+            // ends it. Nothing of it is read after that.
+            if (results)
+                dropResultEnds(*results);
             results.reset();
             leaveTable();
             return {};
@@ -160,6 +166,20 @@ class PendingRecord final: public runtime::ITaskCaller
     [[nodiscard]] types::HandleContent handles() const noexcept { return _handles; }
 
   private:
+    /// Drops the ends among @p results, which nobody takes: their peers are told they dropped (DROPPED), as
+    /// the ends of a host function's arguments the host never adopted are (detail::dropUnclaimed()), so that
+    /// none lives on beside maxHostOwns, held by nobody. Nothing in a store locked down, whose release ends
+    /// them.
+    /// @param results What the call resolved with.
+    void dropResultEnds(runtime::PassedValues const& results) noexcept
+    {
+        if (!types::holds(_handles, types::HandleContent::End) || _state->owner == nullptr
+            || _state->owner->isLockedDown())
+            return;
+        for (auto const end: results.values().ends())
+            detail::dropEnd(*_state, end);
+    }
+
     /// Takes it out of the store's table, which ends it unless someone else holds it: nothing of it is read
     /// after this returns. Nothing when the table no longer holds it (the store ends).
     void leaveTable() noexcept
@@ -223,6 +243,14 @@ namespace
             runtime::ComponentStore&, canonical::Values const& results) noexcept override
         {
             return detail::releaseResults(*_state, results);
+        }
+
+        void argumentEndsSettled(runtime::ComponentStore&,
+                                 std::span<canonical::EndValue const> unreturned) noexcept override
+        {
+            // As a synchronous host function's, once the call settled: the host may adopt an argument's end
+            // until then, from its start or a later turn.
+            detail::dropUnclaimed(*_state, unreturned);
         }
 
       private:
@@ -380,11 +408,11 @@ std::expected<canonical::Values, ComponentCallError> PendingCall::takeResults() 
     auto results = record.takeResults();
     if (!results)
         return std::unexpected { callError(ComponentCallFailure::NotResolved) };
-    // The owns returned left the guest's table: the host holds them (R12), or, past its caps, the store locks
-    // down, as the row says, and destroys their host resources with the records it releases (D13), as a
-    // ComponentInstance::call()'s.
-    if (types::holds(record.handles(), types::HandleContent::Own))
-        if (auto held = detail::hold(*state, runtime::ownsOf(results->values())); !held)
+    // The owns and the ends returned left the guest's table: the host holds them (R12, P12 D11), or, past its
+    // caps, the store locks down, as the row says, and destroys their host resources with the records it
+    // releases (D13), as a ComponentInstance::call()'s.
+    if (types::holds(record.handles(), types::HandleContent::Own | types::HandleContent::End))
+        if (auto held = detail::holdResults(*state, results->values(), record.handles()); !held)
         {
             results.reset();
             store.lockDown();

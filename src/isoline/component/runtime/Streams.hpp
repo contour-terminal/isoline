@@ -288,6 +288,12 @@ class GuestBuffer: public virtual IElementBuffer
     /// The bytes of one element in its memory: 0 for a payload of none.
     [[nodiscard]] uint32_t elementBytes() const noexcept { return _elementBytes; }
 
+    /// The guest's bytes of its remaining elements, for a host to move them in place (P12 D11's direct
+    /// buffers): valid until guest code runs or the memory grows.
+    /// @return remain() elements' bytes; empty when none remain, the payload is none, or they do not lie in
+    ///         the memory.
+    [[nodiscard]] std::span<std::byte> directBytes() const;
+
     /// Moves past @p count elements, which a copy moved.
     /// @param count At most remain() (checked).
     void advance(uint32_t count) noexcept;
@@ -583,6 +589,33 @@ class End: public Waitable
     /// @return The host's side of it, when it is in the host's place (EndTable::attachHost()); else null.
     [[nodiscard]] HostPeer const* hostPeer() const noexcept { return _host.get(); }
 
+    /// @return The host's side of its other end, when that end is in the host's place; else null.
+    [[nodiscard]] HostPeer const* otherHostPeer() const noexcept
+    {
+        return _other != nullptr ? _other->_host.get() : nullptr;
+    }
+
+    /// Whether its other end is still there: none once that dropped, or forward() spliced it away.
+    [[nodiscard]] bool isLinked() const noexcept { return _other != nullptr; }
+
+    /// The hold the host keeps the end by (P12 D11): the hold number of the host's handle that claims it, or
+    /// 0 when the store holds it for no handle. The end itself carries it, so it is one fact with the end's
+    /// owner and cannot outlive what it describes: a guest's lowering suspends it (a lowering rolled back,
+    /// release(), resumes it), a guest's lift ends it (endHostHold()), and the end's drop ends it too.
+    /// @return It; none while the host does not hold the end.
+    [[nodiscard]] std::optional<uint64_t> hostHold() const noexcept
+    {
+        return _owner.has_value() ? std::nullopt : _hostHold;
+    }
+
+    /// The host holds the end by @p hold from now on, in place of any hold it had (EndTable::hostHeld()
+    /// counts it once). Precondition (checked): no instance holds it.
+    /// @param hold The hold: a handle's number, or 0 for none.
+    void holdForHost(uint64_t hold) noexcept;
+
+    /// The host holds the end no more, whether its hold is in force or suspended by a guest's lowering.
+    void endHostHold() noexcept;
+
     /// Serves its other end's pending copy again, after the host's wake (its record's drain): nothing when no
     /// copy is pending, its event is set already, or the end is no host's.
     /// @return Nothing; or the trap the served copy ended in (HostEndFailed for the host's failure).
@@ -648,6 +681,7 @@ class End: public Waitable
     End* _other = nullptr;                      ///< Its other end, until either drops.
     std::unique_ptr<IElementBuffer> _buffer {}; ///< Its pending copy's buffer.
     std::unique_ptr<HostPeer> _host {};         ///< The host's side, when it is in the host's place.
+    std::optional<uint64_t> _hostHold {};       ///< The host's hold (hostHold()), in force while no owner.
 };
 
 /// A stream's end (definitions.py's StreamEnd): its events carry the progress of its copy.
@@ -753,6 +787,10 @@ class EndTable
     /// @return The ends it holds.
     [[nodiscard]] std::size_t live() const noexcept { return _live; }
 
+    /// @return The ends the host holds (End::hostHold()): what counts beside the host's owns against
+    ///         ComponentLimits::maxHostOwns.
+    [[nodiscard]] std::size_t hostHeld() const noexcept { return _hostHeld; }
+
     /// Puts the host in the place of the end at @p ref (P12 D11): its copies are @p endpoint's to serve from
     /// then on, and a post of its new record serves its other end's pending copy again (End::wakeHost()). A
     /// copy already pending there is served at the next drain. The record is opened first.
@@ -807,6 +845,7 @@ class EndTable
     std::vector<Slot> _slots {};
     std::vector<uint32_t> _free {}; ///< The free slots; capacity for every slot, so freeing never allocates.
     std::size_t _live = 0;
+    std::size_t _hostHeld = 0;      ///< The ends whose host hold is in force (End::hostHold()).
     uint32_t _firstGeneration = 1;  ///< A new slot's: past those of every slot destroyAll() gave back.
     uint32_t _hostPeers = 0;        ///< The ends in the host's place.
     uint32_t _awaitedHostPeers = 0; ///< Those of them whose HostPeer::await() is Awaiting.

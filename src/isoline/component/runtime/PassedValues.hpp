@@ -35,6 +35,19 @@ enum class OwnHolder : uint8_t
 /// @throws std::bad_alloc When they cannot be stored.
 [[nodiscard]] std::vector<canonical::ResourceValue> ownsOf(canonical::Values const& values);
 
+/// The stream and future ends in @p values, in pre-order (P12 Task 7b): those of a host call's arguments,
+/// which its callee settles once the call does (IHostFunctionPolicy::argumentEndsSettled()).
+/// @param values The values.
+/// @return The ends; or HostCallOutOfMemory when the host has no memory for their list.
+[[nodiscard]] std::expected<std::vector<canonical::EndValue>, canonical::Trap> endsOf(
+    canonical::Values const& values) noexcept;
+
+/// Removes from @p ends those @p results return: the call's results hand them on, so the callee does not
+/// settle them. One scan of the results' nodes, however many ends there are.
+/// @param ends A call's argument ends (endsOf()), each once.
+/// @param results The call's results.
+void removeReturnedEnds(std::vector<canonical::EndValue>& ends, canonical::Values const& results) noexcept;
+
 /// The arguments or the results of one component call in flight: the one owner of the owns among them from
 /// the moment they left their holder (a guest's table, the host's) until the receiver has them. While it
 /// lives, those owns are in no table; so whoever drops it undelivered, whatever failed and wherever (a callee
