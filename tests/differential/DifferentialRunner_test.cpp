@@ -1090,7 +1090,8 @@ namespace
 
 /// Relaxed SIMD operators on operands where their choices differ (numerics/RelaxedResults.hpp): an index past
 /// 15 with its top bit clear, NaNs and out-of-range floats, a mask lane neither all ones nor all zeros,
-/// 0x8000², a second dot operand past i7, NaNs and zeros of both signs, and a fused multiply-add's tie.
+/// 0x8000², a second dot operand past i7, NaNs and zeros of both signs, a fused multiply-add's tie, and a
+/// negated product of subnormals that rounds to +0 unfused and stays below zero fused (-0 once added to +0).
 constexpr auto RelaxedChoicesModule = std::string_view { R"(
     (module
       (func (export "swizzle") (result v128)
@@ -1123,7 +1124,9 @@ constexpr auto RelaxedChoicesModule = std::string_view { R"(
       (func (export "madd") (result v128)
         (f32x4.relaxed_madd (v128.const i32x4 0x3F800800 0x3F800800 0x3F800800 0x3F800800)
                             (v128.const i32x4 0x3F800800 0x3F800800 0x3F800800 0x3F800800)
-                            (v128.const i32x4 0xBF801000 0xBF801000 0xBF801000 0xBF801000))))
+                            (v128.const i32x4 0xBF801000 0xBF801000 0xBF801000 0xBF801000)))
+      (func (export "nmadd") (result v128)
+        (f64x2.relaxed_nmadd (v128.const i64x2 6 6) (v128.const i64x2 14 14) (v128.const i64x2 0 0))))
 )" };
 
 /// The relaxed operators RelaxedChoicesModule holds.
@@ -1139,6 +1142,7 @@ constexpr auto RelaxedChoicesOperators = std::to_array<binary::Opcode>({
     binary::Opcode::I32x4RelaxedDotI8x16I7x16AddS,
     binary::Opcode::F32x4RelaxedMin,
     binary::Opcode::F32x4RelaxedMadd,
+    binary::Opcode::F64x2RelaxedNmadd,
 });
 
 /// Whether @p policy computes another choice than the deterministic profile for an operator of
@@ -1208,6 +1212,21 @@ TEST_CASE("Differential.compiledParticipantsComputeTheirTargetsRelaxedChoices")
     auto const arm64 = TargetDescription { .architecture = Architecture::Arm64 };
     CHECK(compiledRelaxedPolicyOf(arm64, runtime::ExecutionMode::Production)
           == compiler::arm64::arm64RelaxedPolicy());
+    // Fused madd and nmadd on every target (2026-12-11, #90), unfused in the profile: where they differ.
+    for (auto const opcode: { binary::Opcode::F32x4RelaxedMadd,
+                              binary::Opcode::F32x4RelaxedNmadd,
+                              binary::Opcode::F64x2RelaxedMadd,
+                              binary::Opcode::F64x2RelaxedNmadd })
+    {
+        INFO(binary::opcodeInfo(opcode).text);
+        auto const fused = [opcode](numerics::RelaxedChoicePolicy const& policy) {
+            return numerics::relaxedChoiceRow(opcode, policy.choiceOf(opcode)).parameterValue == 1;
+        };
+        CHECK(fused(compiler::arm64::arm64RelaxedPolicy()));
+        for (auto const& tier: compiler::x86_64::SimdTierTable)
+            CHECK(fused(compiler::x86_64::x64RelaxedPolicy(tier.features)));
+        CHECK_FALSE(fused(deterministic));
+    }
     CHECK(compiledRelaxedPolicyOf(arm64, runtime::ExecutionMode::Deterministic) == deterministic);
     for (auto const& tier: compiler::x86_64::SimdTierTable)
     {
@@ -1226,6 +1245,41 @@ TEST_CASE("Differential.compiledParticipantsComputeTheirTargetsRelaxedChoices")
     CHECK(compiledParticipant(runtime::ExecutionMode::Production, features).relaxed
           == compiledRelaxedPolicy());
     CHECK(compiledParticipant(runtime::ExecutionMode::Deterministic, features).relaxed == deterministic);
+}
+
+TEST_CASE("Differential.comparesAnArm64ParticipantAtArm64sChoices")
+{
+    // Regression 7 (tests/differential/regressions/7.wasm): arm64's Production code computes f64x2's
+    // relaxed_nmadd fused, -0 where the profile's unfused one gives +0, which the live fuzzer's lane 2 took
+    // for a divergence. arm64 code runs on an arm64 host alone, so here a participant computing arm64's
+    // choices stands in for it, the reference at them: compared at its own choices it agrees, and held to
+    // the profile's it differs, so the module tells the two apart.
+    auto const module = readModule(sourceDirectory() / "tests" / "differential" / "regressions" / "7.wasm");
+    REQUIRE(module.has_value());
+    auto const arm64 = compiledRelaxedPolicyOf(
+        compiler::machine::TargetDescription { .architecture = compiler::machine::Architecture::Arm64 },
+        runtime::ExecutionMode::Production);
+    auto const standIn = [&](numerics::RelaxedChoicePolicy const& claimed) {
+        auto participant = referenceParticipant(arm64);
+        participant.name = "arm64-stand-in";
+        participant.relaxed = claimed;
+        return participant;
+    };
+    auto const runAt = [&](numerics::RelaxedChoicePolicy const& claimed) {
+        return DifferentialRunner {
+            { referenceParticipant(), standIn(claimed) }, Lane::Production, FuzzLimits, InterruptionPlan {}
+        }.run(*module, seedBytes(7), ModuleNans::Canonical);
+    };
+    auto const atItsOwn = runAt(arm64);
+    if (!atItsOwn)
+        UNSCOPED_INFO(atItsOwn.error().participant << " in " << atItsOwn.error().field << "\n  expected "
+                                                   << atItsOwn.error().expected << "\n  actual   "
+                                                   << atItsOwn.error().actual);
+    REQUIRE(atItsOwn.has_value());
+    CHECK(*atItsOwn == Verdict::Agree);
+    auto const atTheProfiles = runAt(numerics::RelaxedChoicePolicy::deterministic());
+    REQUIRE_FALSE(atTheProfiles.has_value());
+    CHECK(atTheProfiles.error().participant.starts_with("arm64-stand-in"));
 }
 
 TEST_CASE("Differential.comparesEveryObservable")
