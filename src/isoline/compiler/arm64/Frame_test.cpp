@@ -1157,6 +1157,37 @@ TEST_CASE("Arm64Frame.allocatesPastTwentyFourBits")
     }
 }
 
+TEST_CASE("Arm64Frame.epilogueMovesSpOnlyOverABody")
+{
+    // A frame is left with sp at its body's bottom: mov sp, x29 (add sp, x29, #0) moves it back to the save
+    // area, once per exit, the return's and the self tail call's alike. A frame without a body has sp there
+    // already, and leaves without it: no write of sp on the way to its ret (#248's arm64 counterpart).
+    constexpr auto Wat = std::string_view {
+        "(module (func (param i32) (result i32)"
+        " (if (local.get 0) (then (return_call 0 (i32.sub (local.get 0) (i32.const 1))))) (local.get 0)))"
+    };
+    auto const movesFromFramePointer = [](Disassembly const& function) {
+        return std::ranges::count_if(function.positionsOf(Mnemonic::AddImmediateX), [&](std::size_t at) {
+            auto const word = function.words[at];
+            return registerAt(word, 0) == 31 && registerAt(word, 5) == 29 && ((word >> 10U) & 0xFFFU) == 0;
+        });
+    };
+    SECTION("a frame of the frame record alone")
+    {
+        auto const function = encodedWithFrame(1, 16, Wat);
+        INFO(function.text());
+        CHECK(function.positionsOf(Mnemonic::Ret).size() == 1);
+        CHECK(movesFromFramePointer(function) == 0);
+    }
+    SECTION("a frame with a body")
+    {
+        auto const function = encodedWithFrame(1, 16 + 64, Wat);
+        INFO(function.text());
+        CHECK(function.positionsOf(Mnemonic::Ret).size() == 1);
+        CHECK(movesFromFramePointer(function) == 2); // the return's and the tail call's
+    }
+}
+
 TEST_CASE("Arm64Lowering.entryWithoutAPollHasNoSlowPath")
 {
     // An entry that neither polls nor charges (withoutFrame(): IR no translation emits, which keeps the
