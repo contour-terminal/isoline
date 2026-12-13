@@ -83,10 +83,13 @@ enum class Pattern : uint8_t
     /// The operand an I32 a load or an atomic load defines: a W register's write, which zeroes the upper
     /// half. Not any I32: AAPCS64 leaves an I32 argument's upper half unspecified.
     LoadedI32Operand,
+    /// An i8x16.shuffle whose read lanes are all of one Shuffle's result, of no other use, earlier in the
+    /// block: the two composed into one shuffle of that Shuffle's operands.
+    ShuffleOfShuffle,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::LoadedI32Operand;
+inline constexpr auto LastPattern = Pattern::ShuffleOfShuffle;
 
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t

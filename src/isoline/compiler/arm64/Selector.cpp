@@ -732,6 +732,51 @@ namespace
             return definition;
         }
 
+        /// The lanes of the shuffle at @p index; composed with those of @p inner, a shuffle it reads every
+        /// lane of, each the inner lane it reads, of the inner shuffle's operands.
+        [[nodiscard]] ShuffleLanes shuffleLanesOf(uint32_t index,
+                                                  std::optional<uint32_t> inner = std::nullopt) const
+        {
+            auto const innerLanes = immediatesOf(inner.value_or(index));
+            auto lanes = ShuffleLanes {};
+            for (auto const [position, lane]: core::views::enumerate(immediatesOf(index)))
+                lanes[static_cast<std::size_t>(position)] =
+                    static_cast<uint8_t>(inner ? innerLanes[lane % 16] : lane);
+            return lanes;
+        }
+
+        /// The cost of the shuffle of @p lanes: its cheapest pattern's (selectShuffle()).
+        [[nodiscard]] static uint8_t shuffleCostOf(ShuffleLanes const& lanes) noexcept
+        {
+            return ShufflePatternTable[std::to_underlying(selectShuffle(lanes).pattern)].cost;
+        }
+
+        /// The Shuffle the shuffle at @p index reads every lane of, when it may fold into it: of no use but
+        /// this shuffle's (as one operand or both), earlier in the block, and the two composed cheaper than
+        /// the two apart.
+        [[nodiscard]] std::optional<uint32_t> innerShuffleOf(uint32_t index) const
+        {
+            auto const operands = operandsOf(index);
+            auto const lanes = immediatesOf(index);
+            auto const reads = [&](std::size_t operand) {
+                return std::ranges::any_of(lanes, [&](uint64_t lane) { return lane / 16 == operand; });
+            };
+            auto const value = reads(0) ? operands[0] : operands[1];
+            if ((reads(0) && operands[0] != value) || (reads(1) && operands[1] != value))
+                return std::nullopt;
+            auto const definition = definitionOf(value);
+            auto const occurrences = static_cast<uint32_t>(std::ranges::count(operands, value));
+            if (!definition || _function.instruction(*definition).operation != Operation::Shuffle
+                || _uses[std::to_underlying(value)] != occurrences || _blockOf[*definition] != _blockOf[index]
+                || _position[*definition] >= _position[index])
+                return std::nullopt;
+            auto const apart = uint32_t { shuffleCostOf(shuffleLanesOf(*definition)) }
+                               + uint32_t { shuffleCostOf(shuffleLanesOf(index)) };
+            if (shuffleCostOf(shuffleLanesOf(index, definition)) >= apart)
+                return std::nullopt;
+            return definition;
+        }
+
         /// The instruction defining @p value, when it may fold into @p user as a comparison of @p kind: an
         /// integer comparison, or a float one.
         [[nodiscard]] std::optional<uint32_t> foldableCompare(
@@ -926,6 +971,12 @@ namespace
                     if (!isLoadedI32(operands[0]))
                         return std::nullopt;
                     return Match {};
+                case Pattern::ShuffleOfShuffle: {
+                    auto const inner = innerShuffleOf(index);
+                    if (!inner)
+                        return std::nullopt;
+                    return Match { .folded = { inner } };
+                }
             }
             return std::nullopt; // uncovered(pattern-without-case)
         }
@@ -2686,12 +2737,14 @@ namespace
         /// i8x16.shuffle at @p index, by ShufflePatternTable's cheapest pattern (EmitterKind::Shuffle).
         void emitShuffle(uint32_t index)
         {
-            auto lanes = ShuffleLanes {};
-            for (auto const [position, lane]: core::views::enumerate(immediatesOf(index)))
-                lanes[static_cast<std::size_t>(position)] = static_cast<uint8_t>(lane);
+            // A folded inner shuffle (ShuffleOfShuffle) is composed into this one: each lane the inner lane
+            // it reads, of the inner shuffle's operands.
+            auto const inner = innerShuffleOf(index);
+            auto const isComposed = inner && _coverage[*inner] == Coverage::Folded;
+            auto const lanes = shuffleLanesOf(index, isComposed ? inner : std::nullopt);
             auto const match = selectShuffle(lanes);
             auto const& row = ShufflePatternTable[std::to_underlying(match.pattern)];
-            auto const operands = operandsOf(index);
+            auto const operands = operandsOf(isComposed ? *inner : index);
             auto const first = use(operands[match.first]);
             auto const second = use(operands[match.second]);
             auto const result = resultOf(index);

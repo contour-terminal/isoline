@@ -12,7 +12,8 @@
 //   RhsShiftImmediate, RhsNonZeroConstant, RhsShiftedRegister, MultiplyAccumulate, BitTestIntoBranch,
 //   ZeroTestIntoBranch, CompareIntoBranch, FloatCompareIntoBranch, CompareIntoSelect, FunctionEntry (the
 //   entry's poll or charge, which the prologue runs before the frame), RegisterOffsetAccess (an unclamped
-//   access at offset 0), GuardPageAccess (an access of a guard-page address).
+//   access at offset 0), GuardPageAccess (an access of a guard-page address), ShuffleOfShuffle (a shuffle of
+//   a single-use shuffle, composed into one).
 // - Requires: the CPU features the row needs (Cssc, Lse), or Baseline. Every operation's last row is its baseline:
 //   Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -308,6 +309,7 @@ ISOLINE_ARM64_SELECTION(Trap,               Trap,              Any,             
 // (ShufflePatternTable: D12), lanes, memory, canonicalizeNanVector, relaxed SIMD's production rows and fused
 // multiply-adds (D14), and below, SimdOperations.def's rows.
 ISOLINE_ARM64_SELECTION(V128Const, V128Const, Any, Baseline, 2, special(VectorConstant))
+ISOLINE_ARM64_SELECTION(ShuffleOfShuffle, Shuffle, ShuffleOfShuffle, Baseline, 2, special(Shuffle))
 ISOLINE_ARM64_SELECTION(Shuffle, Shuffle, Any, Baseline, 2, special(Shuffle))
 ISOLINE_ARM64_SELECTION(ExtractLane, ExtractLane, Any, Baseline, 1, special(ExtractLane))
 ISOLINE_ARM64_SELECTION(ReplaceLane, ReplaceLane, Any, Baseline, 2, special(ReplaceLane))

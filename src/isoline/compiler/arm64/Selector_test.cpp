@@ -967,6 +967,10 @@ std::vector<Example> vectorExamples()
         add(std::format("{} by a constant", shift),
             std::format("(module (func (param v128) ({} (local.get 0) (i32.const 3)) drop))", shift),
             isoline::runtime::ExecutionMode::Production);
+    add("a shuffle of a shuffle",
+        "(module (func (param v128) (result v128) (i8x16.shuffle 0 1 2 3 4 5 6 7 10 11 8 9 14 15 12 13 "
+        "(i8x16.shuffle 2 3 0 1 6 7 4 5 8 9 10 11 12 13 14 15 (local.get 0) (local.get 0)) (local.get 0))))",
+        isoline::runtime::ExecutionMode::Production);
     add("v128.const of a modified immediate",
         "(module (func (v128.const i32x4 0 0 0 0) drop))",
         isoline::runtime::ExecutionMode::Production);
@@ -1644,6 +1648,52 @@ TEST_CASE("Arm64Selector.vectorShiftByAConstant")
         INFO(joined(names));
         CHECK(contains(names, "UshlSixteenBytes"));
         CHECK_FALSE(contains(names, "UshrSixteenBytes"));
+    }
+}
+
+TEST_CASE("Arm64Selector.shuffleOfAShuffleComposes")
+{
+    // blake3's rotation by 16 as two shuffles, each of one doubleword's halfword pairs: composed, one rev32.
+    constexpr auto Rotation = std::string_view {
+        "(module (func (param v128) (result v128) (i8x16.shuffle 0 1 2 3 4 5 6 7 10 11 8 9 14 15 12 13 "
+        "(i8x16.shuffle 2 3 0 1 6 7 4 5 8 9 10 11 12 13 14 15 (local.get 0) (local.get 0)) (local.get 0))))"
+    };
+    SECTION("the composition matches a pattern of the inner shuffle's operands")
+    {
+        auto selected = selectOf(isoline::compiler::arm64::testing::bytesOf(Rotation), SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "Rev32EightHalfwords" }) == 1);
+        CHECK_FALSE(contains(names, "TblOneRegister"));
+        CHECK_FALSE(contains(names, "LoadVectorConstant"));
+    }
+    SECTION("a composition costlier than its two shuffles is not made")
+    {
+        // The inner interleaves words of a and b (zip1), the outer swaps its doublewords (ext): two
+        // instructions, cheaper than the one table of both their composition is, so they stay apart.
+        auto selected = selectOf(isoline::compiler::arm64::testing::bytesOf(
+                                     "(module (func (param v128 v128) (result v128) (i8x16.shuffle 8 9 10 11 "
+                                     "12 13 14 15 0 1 2 3 4 5 6 7 (i8x16.shuffle 0 1 2 3 16 17 18 19 4 5 6 7 "
+                                     "20 21 22 23 (local.get 0) (local.get 1)) (local.get 0))))"),
+                                 SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(contains(names, "Zip1FourWords"));
+        CHECK(contains(names, "ExtSixteenBytes"));
+        CHECK_FALSE(contains(names, "TblTwoRegisters"));
+    }
+    SECTION("an inner shuffle of another use stays")
+    {
+        auto selected = selectOf(
+            isoline::compiler::arm64::testing::bytesOf(
+                "(module (func (param v128) (result v128) (local v128) (local.set 1 (i8x16.shuffle 2 3 "
+                "0 1 6 7 4 5 8 9 10 11 12 13 14 15 (local.get 0) (local.get 0))) (v128.xor (local.get 1) "
+                "(i8x16.shuffle 0 1 2 3 4 5 6 7 10 11 8 9 14 15 12 13 (local.get 1) (local.get 1)))))"),
+            SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "TblOneRegister" }) == 2);
+        CHECK_FALSE(contains(names, "Rev32EightHalfwords"));
     }
 }
 
