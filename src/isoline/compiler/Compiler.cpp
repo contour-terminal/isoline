@@ -245,11 +245,14 @@ namespace
             _current = std::nullopt;
             // The vector constants the functions reach (P5b Decision D11), data after them.
             auto const pool = constants.emit();
-            // The trampoline is a call target (CallTargetAlignment); the pad, like the leading one, never
-            // runs.
-            static constexpr auto Pad = std::array<uint8_t, CallTargetAlignment> {};
+            // The trampoline is a call target (CallTargetAlignment) after zeros (EntryPrefixBytes), never the
+            // constants of the pool or a function's literals; the pad, like the leading one, never runs.
+            static constexpr auto Pad = std::array<uint8_t, EntryPrefixBytes + CallTargetAlignment> {};
+            auto const prefix = buffer.offset() == LeadingPadBytes ? 0 : EntryPrefixBytes;
             buffer.emit(std::span { Pad }.first(
-                (CallTargetAlignment - (buffer.offset() % CallTargetAlignment)) % CallTargetAlignment));
+                prefix
+                + ((CallTargetAlignment - ((buffer.offset() + prefix) % CallTargetAlignment))
+                   % CallTargetAlignment)));
             auto const trampoline = buffer.offset();
             _target.emitEntryTrampoline(buffer, labels.trapExit);
             if (auto const capped = checkCap(buffer, buffer.offset() - trampoline, std::nullopt); !capped)
@@ -798,7 +801,7 @@ std::expected<void, CompileError> checkArtifactCaps(CompiledCode const& code,
     auto const architecture = code.config.target.architecture;
     auto const functions = code.functionOffsets.size();
     ISOLINE_PRECONDITION(functions == module.code.size() && code.adapterOffsets.size() == functions);
-    auto const padding = uint64_t { 2 } * CallTargetAlignment;
+    auto const padding = ArtifactPaddingBytes;
     auto const tail = code.unwindTableBytes == 0 ? uint64_t { code.codeBytes } : code.unwindTableOffset;
     auto const over = [](std::optional<uint32_t> function, uint64_t bytes, uint64_t cap) {
         return std::unexpected { CompileError { .code = CompileErrorCode::ArtifactTooLarge,

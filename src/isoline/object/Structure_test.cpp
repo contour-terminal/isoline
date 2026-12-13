@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <iterator>
 #include <limits>
 #include <ranges>
 #include <set>
@@ -1619,6 +1620,18 @@ constexpr auto Defects = std::to_array<DefectRow>({
       [](CompiledCode& code, TargetDescription&) {
           code.trampolineOffset += 4;
           code.callTargets = { code.trampolineOffset };
+      },
+      "call-targets",
+      PayloadError::CallTargetNotAnEntry },
+    { "UBSan's function signature before the trampoline",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          // 0xc105cafe, little-endian, where a sanitized caller reads it (compiler::EntryPrefixBytes).
+          static constexpr auto Signature = std::to_array(
+              { std::byte { 0xfe }, std::byte { 0xca }, std::byte { 0x05 }, std::byte { 0xc1 } });
+          auto const prefix = code.trampolineOffset - isoline::compiler::EntryPrefixBytes;
+          std::ranges::copy(Signature, std::next(code.code.begin(), static_cast<std::ptrdiff_t>(prefix)));
       },
       "call-targets",
       PayloadError::CallTargetNotAnEntry },

@@ -40,6 +40,7 @@ input compile/generated-artifact-cap-ff4a167fae4b.bin p5
 input compile/generated-empty.bin p5
 input compile/raw-empty-module.bin p5
 input differential/divergence-vector-swap-deterministic.bin p5b-c
+input differential/ubsan-function-signature-before-trampoline-production.bin p5b-c
 input differential/lowering-loop-carried-root-production.bin p5b-a
 input differential/seed-0-empty.bin p5
 input differential/seed-1-ff.bin p5
