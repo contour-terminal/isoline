@@ -902,18 +902,39 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
     return !text.empty() && evexColumnAgrees(row);
 }
 
-static_assert(
-    [] {
-        auto index = std::size_t { 0 };
-        for (auto const& row: EncodingTable)
-        {
-            if (static_cast<std::size_t>(row.mnemonic) != index || !isWellFormed(row))
-                return false;
-            ++index;
-        }
-        return index == MnemonicCount;
-    }(),
-    "EncodingTable must hold one well-formed row per Mnemonic, at the index of its enumerator");
+/// How many rows one constant evaluation of a check over the whole table covers. The table's well-formedness
+/// (rowsAreWellFormed()) is checked in one evaluation per chunk of rows, each within the compilers' constexpr
+/// step limits (Clang's 2^20 steps, which the whole table exceeds under libstdc++'s assertions, and MSVC's).
+inline constexpr auto ChunkRows = std::size_t { 32 };
+
+/// How many chunks of ChunkRows rows the table is checked in.
+inline constexpr auto TableChunks = (MnemonicCount + ChunkRows - 1) / ChunkRows;
+
+/// Whether @p Check holds for the rows of chunk @p Chunk: one constant evaluation.
+template <auto Check, std::size_t Chunk>
+inline constexpr bool ChunkHolds = Check(Chunk * ChunkRows, std::min((Chunk + 1) * ChunkRows, MnemonicCount));
+
+/// Whether @p Check holds for every chunk of the table, each chunk its own constant evaluation.
+template <auto Check>
+[[nodiscard]] consteval bool everyChunkHolds() noexcept
+{
+    return []<std::size_t... Chunks>(std::index_sequence<Chunks...>) {
+        return (ChunkHolds<Check, Chunks> && ...);
+    }(std::make_index_sequence<TableChunks> {});
+}
+
+/// Whether the rows from @p first up to @p last (exclusive) are well-formed, each at the index of its
+/// enumerator.
+[[nodiscard]] constexpr bool rowsAreWellFormed(std::size_t first, std::size_t last) noexcept
+{
+    return std::ranges::all_of(std::views::iota(first, last), [](std::size_t index) {
+        return std::to_underlying(EncodingTable[index].mnemonic) == index
+               && isWellFormed(EncodingTable[index]);
+    });
+}
+
+static_assert(everyChunkHolds<rowsAreWellFormed>(),
+              "EncodingTable must hold one well-formed row per Mnemonic, at the index of its enumerator");
 
 /// x86-64's condition codes, by their encoding: what a Condition operand's Immediate holds.
 enum class ConditionCode : uint8_t
