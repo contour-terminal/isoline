@@ -22,6 +22,7 @@ using isoline::compiler::machine::LocationKind;
 using isoline::compiler::machine::Move;
 using isoline::compiler::machine::PhysicalRegister;
 using isoline::compiler::machine::RegisterClass;
+using isoline::compiler::machine::ValueWidth;
 using isoline::compiler::registerallocation::sequentializeParallelMoves;
 
 namespace
@@ -33,10 +34,10 @@ Location general(uint8_t number)
     return Location::of(PhysicalRegister { .registerClass = RegisterClass::General, .number = number });
 }
 
-/// Float register @p number.
-Location floating(uint8_t number)
+/// Float register @p number, holding a value of @p width.
+Location floating(uint8_t number, ValueWidth width = ValueWidth::Word)
 {
-    return Location::of(PhysicalRegister { .registerClass = RegisterClass::Float, .number = number });
+    return Location::of(PhysicalRegister { .registerClass = RegisterClass::Float, .number = number }, width);
 }
 
 /// The slot at @p offset.
@@ -153,6 +154,34 @@ TEST_CASE("ParallelMoves.breaksCycles")
             return move.from.kind == LocationKind::Slot && move.to.kind == LocationKind::Slot;
         }));
         CHECK(sequential.front() == Move { .from = general(2), .to = Scratch });
+    }
+
+    SECTION("a swap saves the value its place holds, at that value's width")
+    {
+        // The differential fuzzer's arm64 finding (tests/differential/regressions/6.wasm): a loop's back edge
+        // swaps a v128 in v0 with an f64 in v1. The save of v0, whose move writes an f64 there, must keep the
+        // v128 v0 still holds, all 16 bytes of it, which its reader restores: saved as the f64 its writer
+        // brings, it was a str d0, and the restore's ldr q1 read 8 bytes of stale stack into the high lanes.
+        for (auto const& moves: { std::to_array({ Move { .from = floating(0, ValueWidth::Vector),
+                                                         .to = floating(1, ValueWidth::Vector) },
+                                                  Move { .from = floating(1), .to = floating(0) } }),
+                                  std::to_array({ Move { .from = floating(1), .to = floating(0) },
+                                                  Move { .from = floating(0, ValueWidth::Vector),
+                                                         .to = floating(1, ValueWidth::Vector) } }) })
+        {
+            auto const sequential = sequentializeParallelMoves(moves, Scratch, memory);
+            REQUIRE(sequential.size() == 3);
+            CHECK(hasTheParallelEffect(moves, sequential));
+            auto const save =
+                std::ranges::find_if(sequential, [](Move const& move) { return move.to.samePlace(Scratch); });
+            auto const restore = std::ranges::find_if(
+                sequential, [](Move const& move) { return move.from.samePlace(Scratch); });
+            REQUIRE(save != sequential.end());
+            REQUIRE(restore != sequential.end());
+            CHECK(save->from.width == restore->from.width);
+            CHECK(save->to.width == restore->from.width);
+            CHECK(save->from.registerClass == restore->from.registerClass);
+        }
     }
 
     SECTION("a chain needs no scratch, and runs from its end")
