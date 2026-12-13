@@ -88,6 +88,9 @@ enum class SequenceSlot : uint8_t
     /// An immediate of the operation's second operand, a constant its row's RhsConst32 pattern folds (a
     /// shift's count), masked by the step operand's value (Wasm's count modulo the lane's width).
     Count,
+    /// An immediate the row's fusion pattern computes (P5b Decision D23): a bitwise tree's truth table, a
+    /// rotate's count. A fusion row's Op0–Op2 are the pattern's operands too, not its root's.
+    Fused,
 };
 
 /// How many register slots a sequence has: every SequenceSlot before Immediate.
@@ -288,6 +291,9 @@ namespace sequences
     {
         return SequenceOperand { .slot = SequenceSlot::Count, .value = mask };
     }
+
+    /// The immediate the row's fusion pattern computes (SequenceSlot::Fused).
+    inline constexpr auto Fused = SequenceOperand { .slot = SequenceSlot::Fused };
 
     /// A ShiftMatrix step: the matrix of @p shift by the operation's constant count in the temporary
     /// @p destination.
@@ -760,12 +766,12 @@ static_assert(
            || kind == OperandKind::General64;
 }
 
-/// Whether @p operand is one an immediate slot takes: an immediate, one of the instruction's lane, or one of
-/// its constant count.
+/// Whether @p operand is one an immediate slot takes: an immediate, one of the instruction's lane, one of
+/// its constant count, or one its fusion pattern computes.
 [[nodiscard]] constexpr bool isImmediateOperand(SequenceOperand const& operand) noexcept
 {
     return operand.slot == SequenceSlot::Immediate || operand.slot == SequenceSlot::Lane
-           || operand.slot == SequenceSlot::Count;
+           || operand.slot == SequenceSlot::Count || operand.slot == SequenceSlot::Fused;
 }
 
 /// The least encoding @p row may be emitted in: Evex where it names what only Evex emits (an EVEX row's form,
@@ -855,7 +861,8 @@ class SequenceDefinitions
         {
             case SequenceSlot::Immediate:
             case SequenceSlot::Lane:
-            case SequenceSlot::Count: return isImmediateKind(slot.kind);
+            case SequenceSlot::Count:
+            case SequenceSlot::Fused: return isImmediateKind(slot.kind);
             case SequenceSlot::Mask1:
                 return slot.kind == OperandKind::Opmask && definedAt(SequenceSlot::Mask1);
             case SequenceSlot::Constant:
