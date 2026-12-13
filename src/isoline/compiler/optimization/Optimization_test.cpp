@@ -1143,6 +1143,43 @@ TEST_CASE("Optimization.foldsConstantAlignmentChecks")
     }
 }
 
+TEST_CASE("Optimization.commutesConstantsSecond")
+{
+    // A commutative integer operation of a constant and a value takes the constant second, where every
+    // backend's immediate forms read it; a non-commutative one (sub) keeps its order, and two values stay.
+    struct Row
+    {
+        std::string_view name;
+        Operation operation;
+        Type type;
+        bool commutes;
+    };
+    for (auto const& row: std::to_array<Row>({
+             { "i32.add", Operation::I32Add, Type::I32, true },
+             { "i64.mul", Operation::I64Mul, Type::I64, true },
+             { "i32.and", Operation::I32And, Type::I32, true },
+             { "i64.eq", Operation::I64Eq, Type::I64, true },
+             { "i32.sub", Operation::I32Sub, Type::I32, false },
+         }))
+    {
+        INFO(row.name);
+        auto fixture = Fixture {};
+        auto& builder = fixture.builder;
+        auto const parameter = builder.addParameter(fixture.entry, row.type);
+        auto const constant = fixture.constant(row.type, 256);
+        auto const resultType = row.operation == Operation::I64Eq ? Type::I32 : row.type;
+        auto const result =
+            builder.emit(row.operation, std::array { resultType }, std::array { constant, parameter })[0];
+        builder.ret(std::array { result });
+        Passes {}.run(fixture.function, rowOf(Pass::FoldConstants));
+        auto const& function = fixture.function;
+        auto const operands =
+            function.operands(function.instruction(listed(function, row.operation)[0]).operands);
+        CHECK(operands[0] == (row.commutes ? parameter : constant));
+        CHECK(operands[1] == (row.commutes ? constant : parameter));
+    }
+}
+
 TEST_CASE("Optimization.foldsAlignmentChecksByKnownBits")
 {
     // A checkAlignment of an index whose bits below the span are known 0 (intermediate::knownBitsOf()) knows
