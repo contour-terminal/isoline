@@ -9,6 +9,7 @@
 // yet is still refused, by selection. Every x86-64 SIMD test takes them, rather than naming the feature set
 // itself. Test support, linked into no shipped binary.
 
+#include <array>
 #include <expected>
 #include <memory>
 #include <utility>
@@ -17,6 +18,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
@@ -33,6 +35,16 @@ namespace isoline::compiler::x86_64::testing
 {
     return moduleFeatures(machine::Architecture::X64).with(Feature::Simd).with(Feature::RelaxedSimd);
 }
+
+/// The operations whose every NaN lane x86-64's sequences make the canonical NaN (of either sign) in
+/// Production mode too, which the SIMD tests hold them to: min and max (VectorSequences.def), whose canonical
+/// operands' NaN Wasm's spec tests ask to be the canonical NaN (nan:canonical).
+inline constexpr auto CanonicalNanOperations = std::to_array<intermediate::Operation>({
+    intermediate::Operation::F32x4Min,
+    intermediate::Operation::F32x4Max,
+    intermediate::Operation::F64x2Min,
+    intermediate::Operation::F64x2Max,
+});
 
 /// How a SIMD test selects at @p features: SelectionOptions of them, selecting what simdLowered() admits.
 /// @param features The target's CPU features (a SimdTierTable row's, say).

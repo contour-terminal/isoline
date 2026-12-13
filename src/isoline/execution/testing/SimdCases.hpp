@@ -10,6 +10,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -202,10 +203,22 @@ struct VectorCase
     return vector;
 }
 
+/// The bits of lane @p index of @p lanes of @p vector.
+[[nodiscard]] inline uint64_t laneOf(V128 vector, std::size_t index, Type lanes)
+{
+    return lanes == Type::F32 ? static_cast<uint32_t>(vector.lanes[index / 2] >> (32 * (index % 2)))
+                              : vector.lanes[index];
+}
+
 /// Whether @p actual is what an operation whose kernel computed @p expected may give in @p mode: equal, but
 /// where the operation's NaN lanes (vectorNanLanesOf()) are concerned: a NaN lane of the kernel's is the
-/// canonical NaN in Deterministic mode (canonicalizeNanVector), and any NaN in Production mode.
-[[nodiscard]] inline bool matches(V128 actual, V128 expected, Operation operation, ExecutionMode mode)
+/// canonical NaN in Deterministic mode (canonicalizeNanVector); in Production mode the canonical NaN of
+/// either sign where @p canonicalInProduction names the operation, any NaN where it does not.
+[[nodiscard]] inline bool matches(V128 actual,
+                                  V128 expected,
+                                  Operation operation,
+                                  ExecutionMode mode,
+                                  std::span<Operation const> canonicalInProduction)
 {
     auto const lanes = isoline::compiler::translation::vectorNanLanesOf(operation);
     if (!lanes)
@@ -213,21 +226,27 @@ struct VectorCase
     auto const count = *lanes == Type::F32 ? std::size_t { 4 } : std::size_t { 2 };
     auto const canonical =
         *lanes == Type::F32 ? uint64_t { 0x7FC0'0000 } : uint64_t { 0x7FF8'0000'0000'0000 };
+    auto const sign = *lanes == Type::F32 ? uint64_t { 0x8000'0000 } : uint64_t { 0x8000'0000'0000'0000 };
+    auto const isCanonicalInProduction = std::ranges::contains(canonicalInProduction, operation);
     for (auto const index: std::views::iota(std::size_t { 0 }, count))
     {
         if (!isNanLane(expected, index, *lanes))
             continue;
+        auto const actualLane = laneOf(actual, index, *lanes);
         if (mode == ExecutionMode::Deterministic)
             expected = withLane(expected, index, *lanes, canonical);
-        else if (isNanLane(actual, index, *lanes))
-            expected = withLane(expected,
-                                index,
-                                *lanes,
-                                *lanes == Type::F32
-                                    ? static_cast<uint32_t>(actual.lanes[index / 2] >> (32 * (index % 2)))
-                                    : actual.lanes[index]);
+        else if (isCanonicalInProduction ? (actualLane & ~sign) == canonical
+                                         : isNanLane(actual, index, *lanes))
+            expected = withLane(expected, index, *lanes, actualLane);
     }
     return actual == expected;
+}
+
+/// Whether @p actual is what an operation whose kernel computed @p expected may give in @p mode: matches() of
+/// no operation held to the canonical NaN in Production mode.
+[[nodiscard]] inline bool matches(V128 actual, V128 expected, Operation operation, ExecutionMode mode)
+{
+    return matches(actual, expected, operation, mode, {});
 }
 
 /// A splat's argument for @p scalar, by the scalar type its instruction's text names.
@@ -270,8 +289,13 @@ struct VectorCase
 /// Every case of @p cases, compiled into @p instance in @p mode (function i the i-th case, as moduleTextOf()
 /// writes them), run on every vector of edges (and every pair, and a triple per pair, a shift count or a
 /// scalar of edges), each result compared with its kernel's.
+/// A Production-mode NaN lane of an operation @p canonicalInProduction names must be the canonical NaN of
+/// either sign (matches()).
 /// @return How many calls it checked.
-inline uint32_t runCasesOn(CompiledInstance& instance, std::span<VectorCase const> cases, ExecutionMode mode)
+inline uint32_t runCasesOn(CompiledInstance& instance,
+                           std::span<VectorCase const> cases,
+                           ExecutionMode mode,
+                           std::span<Operation const> canonicalInProduction)
 {
     auto const vectors = vectorsOfEdges();
     auto const scalars = std::to_array<uint64_t>({ 0,
@@ -309,7 +333,7 @@ inline uint32_t runCasesOn(CompiledInstance& instance, std::span<VectorCase cons
             auto const* vector = std::get_if<V128>(&actual);
             REQUIRE(vector != nullptr);
             INFO("operands " << operands << ": " << show(*vector) << ", the kernel " << show(expected));
-            CHECK(matches(*vector, expected, vectorCase.operation, mode));
+            CHECK(matches(*vector, expected, vectorCase.operation, mode, canonicalInProduction));
         };
         switch (isoline::numerics::simdShape(vectorCase.opcode))
         {
@@ -367,6 +391,13 @@ inline uint32_t runCasesOn(CompiledInstance& instance, std::span<VectorCase cons
         }
     }
     return checked;
+}
+
+/// runCasesOn() of no operation held to the canonical NaN in Production mode.
+/// @return How many calls it checked.
+inline uint32_t runCasesOn(CompiledInstance& instance, std::span<VectorCase const> cases, ExecutionMode mode)
+{
+    return runCasesOn(instance, cases, mode, {});
 }
 
 } // namespace isoline::execution::testing::simd

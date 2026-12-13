@@ -54,6 +54,7 @@ using isoline::compiler::x86_64::SelectionTable;
 using isoline::compiler::x86_64::SimdTierRow;
 using isoline::compiler::x86_64::SimdTierTable;
 using isoline::compiler::x86_64::testing::atEveryTier;
+using isoline::compiler::x86_64::testing::CanonicalNanOperations;
 using isoline::compiler::x86_64::testing::isLegacySse;
 using isoline::compiler::x86_64::testing::namesOf;
 using isoline::compiler::x86_64::testing::selectEvery;
@@ -179,11 +180,12 @@ TEST_CASE("X86_64Simd.floatRowsMatchTheKernels")
 {
     // #71's Review focus 6 on every lane, in both modes, at every tier: each float row against its kernel on
     // vectors of every float class (vectorsOfEdges(): ±0, ±inf, quiet and signalling NaNs with payloads, a
-    // subnormal, halves for nearest's ties, values past the conversions' ranges) and every pair of them.
+    // subnormal, halves for nearest's ties, values past the conversions' ranges) and every pair of them. A
+    // NaN lane of min and max is the canonical NaN in Production mode too (CanonicalNanOperations).
     auto const floats = FloatCases {};
     REQUIRE(!floats.cases.empty());
     atEveryTier(floats.wat, [&](CompiledInstance& instance, ExecutionMode mode) {
-        CHECK(runCasesOn(instance, floats.cases, mode) > floats.cases.size() * 16);
+        CHECK(runCasesOn(instance, floats.cases, mode, CanonicalNanOperations) > floats.cases.size() * 16);
     });
 }
 

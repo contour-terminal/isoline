@@ -232,20 +232,21 @@ ISOLINE_X86_64_VECTOR_SEQUENCE(ConvertLowUnsigned,
 //
 // min and max: vrangeps orders signed zeros as Wasm does (−0 below +0) by its immediate's comparison bits
 // (00 min, 01 max) with the sign of the result it selected (bits 3:2 = 01), but gives the other operand where
-// one is a quiet NaN (Intel SDM, VRANGEPS, Table 5-23); an unordered lane is made a NaN (all ones) by an or
-// with cmpunordps' mask. 3 instructions of the AVX2 rows' 7.
+// one is a quiet NaN (Intel SDM, VRANGEPS, Table 5-23); an unordered lane (cmpunordps' mask) is made the
+// canonical NaN, as the AVX2 rows' are, by vpternlogd 0xAC (the mask ? the broadcast canonical NaN : vrangeps',
+// bit by bit; its memory operand the third). 3 instructions of the AVX2 rows' 7.
 ISOLINE_X86_64_VECTOR_SEQUENCE(MinimumSinglesAvx512,
     step(VrangepsRRRI, { V0, Op0, Op1, imm(0b0100) }), step(CmppsRRI, { V1, Op0, Op1, imm(3) }),
-    step(OrpsRR, { Res, V0, V1 }))
+    step(VpternlogdRRMI, { Res, V1, V0, broadcast(0x7FC0'0000), imm(0xAC) }))
 ISOLINE_X86_64_VECTOR_SEQUENCE(MaximumSinglesAvx512,
     step(VrangepsRRRI, { V0, Op0, Op1, imm(0b0101) }), step(CmppsRRI, { V1, Op0, Op1, imm(3) }),
-    step(OrpsRR, { Res, V0, V1 }))
+    step(VpternlogdRRMI, { Res, V1, V0, broadcast(0x7FC0'0000), imm(0xAC) }))
 ISOLINE_X86_64_VECTOR_SEQUENCE(MinimumDoublesAvx512,
     step(VrangepdRRRI, { V0, Op0, Op1, imm(0b0100) }), step(CmppdRRI, { V1, Op0, Op1, imm(3) }),
-    step(OrpsRR, { Res, V0, V1 }))
+    step(VpternlogqRRMI, { Res, V1, V0, broadcast(0x7FF8'0000'0000'0000), imm(0xAC) }))
 ISOLINE_X86_64_VECTOR_SEQUENCE(MaximumDoublesAvx512,
     step(VrangepdRRRI, { V0, Op0, Op1, imm(0b0101) }), step(CmppdRRI, { V1, Op0, Op1, imm(3) }),
-    step(OrpsRR, { Res, V0, V1 }))
+    step(VpternlogqRRMI, { Res, V1, V0, broadcast(0x7FF8'0000'0000'0000), imm(0xAC) }))
 // trunc_sat_f32x4_u and trunc_sat_f64x2_u_zero: x clamped below at +0 (maxps gives its second operand, 0, for a
 // NaN), then the unsigned truncation, whose every result past 2^32 − 1 is 0xFFFFFFFF, the saturation; the
 // double's high half zero.
