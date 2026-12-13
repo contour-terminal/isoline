@@ -1374,9 +1374,14 @@ struct RelaxedRun
     auto run = RelaxedRun { .operators = relaxedOperatorsOf((*loaded)->module()), .verdict = std::nullopt };
     if (run.operators.empty())
         return run;
+    // The rotated reference is compared with the first at the first's choices (Participant::relaxed): whether
+    // they agree is the question, not a difference the runner expects.
+    auto rotated = differential::referenceParticipant(rotatedPolicy(index));
+    rotated.name = "reference.rotated";
+    rotated.relaxed = numerics::RelaxedChoicePolicy::wasmtimeDeterministic();
     auto participants = std::vector<differential::Participant> {
         differential::referenceParticipant(numerics::RelaxedChoicePolicy::wasmtimeDeterministic()),
-        differential::referenceParticipant(rotatedPolicy(index)),
+        std::move(rotated),
     };
     auto const budget =
         differential::laneLimitsFor(**loaded, participants.size(), differential::thisBuild().slowdown);

@@ -596,6 +596,7 @@ namespace
         Require(target != nullptr && target->description().architecture == HostArchitecture);
         auto const grant = compiledNativeStackBytes();
         auto const layout = bounds.layout;
+        auto const relaxed = compiledRelaxedPolicyOf(target->description(), mode);
         return Participant {
             .name = name,
             .makeExecutor = [mode, grant, layout](runtime::StoreLimits const& limits)
@@ -613,20 +614,59 @@ namespace
             .dispatchRows = runtime::DispatchRows::Kept,
             .threadStackBytes = compiledThreadStackBytes(),
             .guardPageLayout = layout,
+            .relaxed = relaxed,
         };
     }
+
+    /// Adds to @p participants the first one at each relaxed SIMD choices another one computes and it does
+    /// not (Participant::atRelaxedChoices), once per such choices. Precondition (checked): the first computes
+    /// any where there are such.
+    /// @param participants A runner's participants, the expected one first.
+    /// @return For each participant, the added ones too, the index of the one it is compared with: the first,
+    ///         or the one added at its choices; its own for those.
+    [[nodiscard]] std::vector<std::size_t> withFirstAtEachRelaxedChoices(
+        std::vector<Participant>& participants)
+    {
+        auto expectedOf = std::vector<std::size_t>(participants.size(), 0);
+        auto const given = participants.size();
+        for (auto const index: std::views::iota(std::size_t { 1 }, given))
+        {
+            auto const relaxed = participants[index].relaxed;
+            if (relaxed == participants.front().relaxed)
+                continue;
+            auto const addedOnes = std::views::iota(given, participants.size());
+            auto const added = std::ranges::find_if(
+                addedOnes, [&](std::size_t candidate) { return participants[candidate].relaxed == relaxed; });
+            if (added != addedOnes.end())
+            {
+                expectedOf[index] = *added;
+                continue;
+            }
+            // A harness fault: a participant of other choices beside a first one that computes only its own.
+            Require(participants.front().atRelaxedChoices != nullptr);
+            auto atChoices = participants.front().atRelaxedChoices(relaxed);
+            expectedOf[index] = participants.size();
+            expectedOf.push_back(participants.size());
+            participants.push_back(std::move(atChoices));
+        }
+        return expectedOf;
+    }
+
 } // namespace
 
 Participant referenceParticipant(numerics::RelaxedChoicePolicy const& relaxed)
 {
     return Participant {
-        .name = "reference",
+        .name = relaxed == numerics::RelaxedChoicePolicy::deterministic() ? "reference" : "reference.relaxed",
         .makeExecutor =
             [relaxed](runtime::StoreLimits const& /*limits*/) {
                 return std::make_unique<reference::ReferenceInterpreter>(relaxed);
             },
         .lowerModule = [](std::shared_ptr<validate::ValidatedModule const> const& /*module*/,
                           runtime::ExecutionMode /*mode*/) { return LoweredCode { nullptr }; },
+        .relaxed = relaxed,
+        .atRelaxedChoices =
+            [](numerics::RelaxedChoicePolicy const& other) { return referenceParticipant(other); },
     };
 }
 
@@ -659,11 +699,22 @@ numerics::RelaxedChoicePolicy compiledRelaxedPolicy() noexcept
 {
     if (!HostArchitecture)
         return numerics::RelaxedChoicePolicy::deterministic();
-    switch (*HostArchitecture)
+    return compiledRelaxedPolicyOf(
+        compiler::machine::TargetDescription { .architecture = *HostArchitecture,
+                                               .abi = HostOperatingSystemAbi,
+                                               .features = execution::HostCpuFeatureProbe {}.features() },
+        runtime::ExecutionMode::Production);
+}
+
+numerics::RelaxedChoicePolicy compiledRelaxedPolicyOf(compiler::machine::TargetDescription const& target,
+                                                      runtime::ExecutionMode mode) noexcept
+{
+    if (mode == runtime::ExecutionMode::Deterministic)
+        return numerics::RelaxedChoicePolicy::deterministic();
+    switch (target.architecture)
     {
         case compiler::machine::Architecture::Arm64: return compiler::arm64::arm64RelaxedPolicy();
-        case compiler::machine::Architecture::X64:
-            return compiler::x86_64::x64RelaxedPolicy(execution::HostCpuFeatureProbe {}.features());
+        case compiler::machine::Architecture::X64: return compiler::x86_64::x64RelaxedPolicy(target.features);
     }
     return numerics::RelaxedChoicePolicy::deterministic();
 }
@@ -885,6 +936,7 @@ DifferentialRunner::DifferentialRunner(std::vector<Participant> participants,
                                        ObserverPlan observers,
                                        ArgumentFloats floats):
     _participants { std::move(participants) },
+    _expectedOf { withFirstAtEachRelaxedChoices(_participants) },
     _lane { lane },
     _limits { limits },
     _interruptions { interruptions },
@@ -969,15 +1021,23 @@ std::expected<Verdict, Divergence> DifferentialRunner::compare(
     };
     // The module is loaded once, and only for a memory divergence: what the runs once more need.
     auto loaded = LoadedModule {};
-    auto const* expected = static_cast<ParticipantObservation const*>(nullptr);
-    for (auto const& actual: observations)
+    // observe() returns each mode's observations in the participants' order: one's expected observation is
+    // the one at its expected participant's place (_expectedOf).
+    auto modeBegins = std::size_t { 0 };
+    for (auto const [position, actual]: core::views::enumerate(observations))
     {
-        if (expected == nullptr || expected->mode != actual.mode)
-        {
-            expected = &actual;
+        auto const index = static_cast<std::size_t>(position);
+        if (index == 0 || observations[index - 1].mode != actual.mode)
+            modeBegins = index;
+        auto const place = index - modeBegins;
+        auto const expectedPlace = place < _expectedOf.size() ? _expectedOf[place] : 0;
+        if (expectedPlace == place)
             continue;
-        }
-        auto const compared = comparePair(loaded, module, argumentSeed, *expected, actual, rule);
+        // A harness fault: observations of another shape than observe()'s.
+        Require(modeBegins + expectedPlace < observations.size()
+                && observations[modeBegins + expectedPlace].mode == actual.mode);
+        auto const& expected = observations[modeBegins + expectedPlace];
+        auto const compared = comparePair(loaded, module, argumentSeed, expected, actual, rule);
         if (!compared)
             return std::unexpected { compared.error() };
         atLeast(*compared);

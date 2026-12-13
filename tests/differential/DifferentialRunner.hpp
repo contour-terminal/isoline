@@ -34,7 +34,8 @@ namespace isoline::differential
 /// @param relaxed The choice each relaxed SIMD operator computes (numerics/RelaxedResults.hpp): lane 2's, the
 ///                choices of the production lowering compared; the text's deterministic profile, which
 ///                numerics' kernels and so the interpreter compute, unless given.
-/// @return The participant.
+/// @return The participant, named "reference" at the deterministic profile and "reference.relaxed" at
+///         other choices, which computes any choices it is given (Participant::atRelaxedChoices).
 [[nodiscard]] Participant referenceParticipant(
     numerics::RelaxedChoicePolicy const& relaxed = numerics::RelaxedChoicePolicy::deterministic());
 
@@ -138,6 +139,16 @@ namespace isoline::differential
 /// compute in both modes.
 /// @return The policy.
 [[nodiscard]] numerics::RelaxedChoicePolicy compiledRelaxedPolicy() noexcept;
+
+/// The choice each relaxed SIMD operator computes in the code the compiled engine generates for @p target in
+/// @p mode (P5b Decision D14): the text's deterministic profile in Deterministic code; in Production code
+/// arm64's production rows' (compiler/arm64/RelaxedChoices.hpp), or x86-64's at the target's CPU features
+/// (compiler/x86_64/RelaxedChoices.hpp). A compiled participant's Participant::relaxed.
+/// @param target The target the code is generated for.
+/// @param mode The mode it is compiled for.
+/// @return The policy.
+[[nodiscard]] numerics::RelaxedChoicePolicy compiledRelaxedPolicyOf(
+    compiler::machine::TargetDescription const& target, runtime::ExecutionMode mode) noexcept;
 
 /// Whether this host runs compiled code: whether everyEngine() has a compiled participant.
 /// @return Whether a compiled backend runs on it (execution::hostFrameRule()).
@@ -286,7 +297,11 @@ struct ParticipantObservation
 [[nodiscard]] Verdict verdictOf(std::expected<Verdict, Divergence> const& outcome) noexcept;
 
 /// Runs a module on every participant and compares what each observed with the first participant's, field
-/// by field (Comparison.hpp's ObservationFields), by the lane's rule for the module (LaneRules).
+/// by field (Comparison.hpp's ObservationFields), by the lane's rule for the module (LaneRules). A
+/// participant whose relaxed SIMD choices (Participant::relaxed) are not the first one's is compared with the
+/// first one at its choices instead (Participant::atRelaxedChoices), which the runner adds as a participant
+/// of its own, once per such choices: in lane 2 the reference at the production choices of compiled code,
+/// beside the reference at the profile the interpreters compute.
 ///
 /// Each participant gets a fresh store of the limits, the same RecordingHost imports, and, in the observed
 /// mode, a poll observer that counts the polls of each call and interrupts the store as planned. The module
@@ -305,6 +320,8 @@ class DifferentialRunner
 
     /// A runner comparing @p participants in @p lane.
     /// @param participants The engines; the first one's observations are the expected ones. At least two.
+    ///                     Precondition (checked): where another computes other relaxed choices than the
+    ///                     first, the first computes any (Participant::atRelaxedChoices).
     /// @param lane The lane: what the participants lower their code for.
     /// @param limits The limits of every participant's store (FuzzLimits for generated modules).
     /// @param interruptions Data: for each call, the poll index k at which an observer interrupts the store
@@ -402,6 +419,9 @@ class DifferentialRunner
                                                                  NanRule rule) const;
 
     std::vector<Participant> _participants;
+    /// For each participant, the index of the one it is compared with: the first, or the first at its relaxed
+    /// choices; its own for those two.
+    std::vector<std::size_t> _expectedOf;
     Lane _lane;
     runtime::StoreLimits _limits;
     InterruptionPlan _interruptions;

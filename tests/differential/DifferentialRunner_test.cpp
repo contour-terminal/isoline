@@ -1085,6 +1085,149 @@ TEST_CASE("Differential.reportsAPlantedDivergence")
     CHECK(outcome.error().expected != outcome.error().actual);
 }
 
+namespace
+{
+
+/// Relaxed SIMD operators on operands where their choices differ (numerics/RelaxedResults.hpp): an index past
+/// 15 with its top bit clear, NaNs and out-of-range floats, a mask lane neither all ones nor all zeros,
+/// 0x8000², a second dot operand past i7, NaNs and zeros of both signs, and a fused multiply-add's tie.
+constexpr auto RelaxedChoicesModule = std::string_view { R"(
+    (module
+      (func (export "swizzle") (result v128)
+        (i8x16.relaxed_swizzle (v128.const i8x16 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16)
+                               (v128.const i8x16 16 17 31 64 127 0x8F 0 15 32 48 1 2 3 4 5 6)))
+      (func (export "truncS") (result v128)
+        (i32x4.relaxed_trunc_f32x4_s (v128.const f32x4 nan 3e9 -3e9 1.5)))
+      (func (export "truncU") (result v128)
+        (i32x4.relaxed_trunc_f32x4_u (v128.const f32x4 nan -1 5e9 1.5)))
+      (func (export "truncSZero") (result v128)
+        (i32x4.relaxed_trunc_f64x2_s_zero (v128.const f64x2 nan 3e9)))
+      (func (export "truncUZero") (result v128)
+        (i32x4.relaxed_trunc_f64x2_u_zero (v128.const f64x2 nan -1)))
+      (func (export "laneselect") (result v128)
+        (i32x4.relaxed_laneselect (v128.const i32x4 1 2 3 4) (v128.const i32x4 5 6 7 8)
+                                  (v128.const i32x4 0x80000000 0x7FFFFFFF 0x00FF00FF 0xFFFF0000)))
+      (func (export "q15mulr") (result v128)
+        (i16x8.relaxed_q15mulr_s (v128.const i16x8 0x8000 0x8000 1 2 3 4 5 6)
+                                 (v128.const i16x8 0x8000 0x8000 1 2 3 4 5 6)))
+      (func (export "dot") (result v128)
+        (i16x8.relaxed_dot_i8x16_i7x16_s (v128.const i8x16 127 127 -128 -128 1 2 3 4 5 6 7 8 9 10 11 12)
+                                         (v128.const i8x16 0xFF 0x80 0x80 0x80 1 2 3 4 5 6 7 8 9 10 11 12)))
+      (func (export "dotAdd") (result v128)
+        (i32x4.relaxed_dot_i8x16_i7x16_add_s
+          (v128.const i8x16 127 127 127 127 -128 -128 -128 -128 1 2 3 4 5 6 7 8)
+          (v128.const i8x16 0xFF 0xFF 0x80 0x80 0x80 0x80 0x80 0x80 1 2 3 4 5 6 7 8)
+          (v128.const i32x4 1 2 3 4)))
+      (func (export "min") (result v128)
+        (f32x4.relaxed_min (v128.const f32x4 nan 0 -0 1) (v128.const f32x4 1 -0 0 nan)))
+      (func (export "madd") (result v128)
+        (f32x4.relaxed_madd (v128.const i32x4 0x3F800800 0x3F800800 0x3F800800 0x3F800800)
+                            (v128.const i32x4 0x3F800800 0x3F800800 0x3F800800 0x3F800800)
+                            (v128.const i32x4 0xBF801000 0xBF801000 0xBF801000 0xBF801000))))
+)" };
+
+/// The relaxed operators RelaxedChoicesModule holds.
+constexpr auto RelaxedChoicesOperators = std::to_array<binary::Opcode>({
+    binary::Opcode::I8x16RelaxedSwizzle,
+    binary::Opcode::I32x4RelaxedTruncF32x4S,
+    binary::Opcode::I32x4RelaxedTruncF32x4U,
+    binary::Opcode::I32x4RelaxedTruncF64x2SZero,
+    binary::Opcode::I32x4RelaxedTruncF64x2UZero,
+    binary::Opcode::I32x4RelaxedLaneselect,
+    binary::Opcode::I16x8RelaxedQ15mulrS,
+    binary::Opcode::I16x8RelaxedDotI8x16I7x16S,
+    binary::Opcode::I32x4RelaxedDotI8x16I7x16AddS,
+    binary::Opcode::F32x4RelaxedMin,
+    binary::Opcode::F32x4RelaxedMadd,
+});
+
+/// Whether @p policy computes another choice than the deterministic profile for an operator of
+/// RelaxedChoicesModule: whether the module tells the two apart.
+[[nodiscard]] bool differsInRelaxedChoicesModule(numerics::RelaxedChoicePolicy const& policy)
+{
+    return std::ranges::any_of(RelaxedChoicesOperators, [&](binary::Opcode opcode) {
+        return policy.choiceOf(opcode) != numerics::RelaxedChoicePolicy::deterministic().choiceOf(opcode);
+    });
+}
+
+} // namespace
+
+TEST_CASE("Differential.everyEngineAgreesAtEachEnginesRelaxedChoices")
+{
+    // Lane 2 compares compiled Production code with the reference at that code's relaxed choices (P5b
+    // Decision D14), and the interpreters, which compute the deterministic profile in both modes, with it at
+    // that profile: one runner of every engine, which the live fuzzer runs, agrees on operands where the
+    // choices differ. Run at each ISOLINE_CPU_FEATURE_CAP, it holds every x86-64 tier's choices.
+    if (!hasCompiledEngine())
+        SKIP("this host runs no compiled code");
+    // Not vacuous: the module tells this host's production choices from the profile.
+    REQUIRE(differsInRelaxedChoicesModule(compiledRelaxedPolicy()));
+    auto const module = compiled(RelaxedChoicesModule);
+    for (auto const lane: EveryLane)
+    {
+        INFO(nameOf(lane) << " lane");
+        auto const outcome =
+            DifferentialRunner { everyEngine(lane), lane, FuzzLimits, InterruptionPlan {} }.run(module,
+                                                                                                seedBytes(1));
+        if (!outcome)
+            UNSCOPED_INFO(outcome.error().participant << " in " << outcome.error().field << "\n  expected "
+                                                      << outcome.error().expected << "\n  actual   "
+                                                      << outcome.error().actual);
+        REQUIRE(outcome.has_value());
+        CHECK(*outcome == Verdict::Agree);
+    }
+}
+
+TEST_CASE("Differential.findsARelaxedChoiceItsParticipantDoesNotCompute")
+{
+    // A participant that claims the compiled engine's production choices but computes the profile's: to the
+    // runner, what compiled code computing another result than its row's choice is, a finding.
+    if (!hasCompiledEngine())
+        SKIP("this host runs no compiled code");
+    auto const policy = compiledRelaxedPolicy();
+    REQUIRE(differsInRelaxedChoicesModule(policy));
+    auto liar = referenceParticipant();
+    liar.name = "liar";
+    liar.relaxed = policy;
+    auto const runner = DifferentialRunner {
+        { referenceParticipant(), std::move(liar) }, Lane::Production, FuzzLimits, InterruptionPlan {}
+    };
+    auto const outcome = runner.run(compiled(RelaxedChoicesModule), seedBytes(1));
+    REQUIRE_FALSE(outcome.has_value());
+    CHECK(outcome.error().participant.starts_with("liar"));
+}
+
+TEST_CASE("Differential.compiledParticipantsComputeTheirTargetsRelaxedChoices")
+{
+    // Each target's own production choices, whatever the host: arm64's rows on arm64, x86-64's at the
+    // target's features (every SimdTierTable row) on x86-64, and the deterministic profile in Deterministic
+    // code on both.
+    using compiler::machine::Architecture;
+    using compiler::machine::TargetDescription;
+    auto const deterministic = numerics::RelaxedChoicePolicy::deterministic();
+    auto const arm64 = TargetDescription { .architecture = Architecture::Arm64 };
+    CHECK(compiledRelaxedPolicyOf(arm64, runtime::ExecutionMode::Production)
+          == compiler::arm64::arm64RelaxedPolicy());
+    CHECK(compiledRelaxedPolicyOf(arm64, runtime::ExecutionMode::Deterministic) == deterministic);
+    for (auto const& tier: compiler::x86_64::SimdTierTable)
+    {
+        auto const x64 = TargetDescription { .architecture = Architecture::X64, .features = tier.features };
+        CHECK(compiledRelaxedPolicyOf(x64, runtime::ExecutionMode::Production)
+              == compiler::x86_64::x64RelaxedPolicy(tier.features));
+        CHECK(compiledRelaxedPolicyOf(x64, runtime::ExecutionMode::Deterministic) == deterministic);
+    }
+    // The participants carry them: the reference and the interpreters the profile, compiled code its own.
+    CHECK(referenceParticipant().relaxed == deterministic);
+    for (auto const dispatch: interpreter::availableDispatches())
+        CHECK(interpreterParticipant(dispatch).relaxed == deterministic);
+    if (!hasCompiledEngine())
+        return;
+    auto const features = execution::HostCpuFeatureProbe {}.features();
+    CHECK(compiledParticipant(runtime::ExecutionMode::Production, features).relaxed
+          == compiledRelaxedPolicy());
+    CHECK(compiledParticipant(runtime::ExecutionMode::Deterministic, features).relaxed == deterministic);
+}
+
 TEST_CASE("Differential.comparesEveryObservable")
 {
     auto const module = compiled(PerturbedModule);
@@ -2367,7 +2510,8 @@ static_assert(std::ranges::all_of(SimdCorpusTiers,
 }
 
 /// Runs @p module at @p seed with the reference computing @p choices and the compiled engine's code for
-/// @p features, in @p lane, on any argument floats (RelaxedOperands::Any's operands).
+/// @p features, held to them (Participant::relaxed) rather than to its target's recorded choices, in @p lane,
+/// on any argument floats (RelaxedOperands::Any's operands).
 [[nodiscard]] std::expected<Verdict, Divergence> runSimdTier(std::span<std::byte const> module,
                                                              uint64_t seed,
                                                              Lane lane,
@@ -2377,6 +2521,7 @@ static_assert(std::ranges::all_of(SimdCorpusTiers,
     auto const bytes = seedBytes(seed);
     auto participants = std::vector<Participant> { referenceParticipant(choices) };
     participants.push_back(compiledParticipant(modeOf(lane), features));
+    participants.back().relaxed = choices;
     auto const runner = DifferentialRunner {
         std::move(participants), lane, FuzzLimits, interruptionFor(bytes), EveryRunObserved,
         ArgumentFloats::Any

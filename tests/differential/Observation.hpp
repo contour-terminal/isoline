@@ -14,6 +14,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/numerics/RelaxedResults.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -90,6 +91,15 @@ struct Participant
     /// are its own bit for bit (the compiled engine checking explicitly, for one on guard pages); none
     /// otherwise.
     std::optional<std::string_view> exactPeer {};
+    /// The choice each relaxed SIMD operator computes in the code it runs (numerics/RelaxedResults.hpp, P5b
+    /// Decision D14): the text's deterministic profile for the interpreters and Deterministic code, its
+    /// target's production choices for compiled Production code (compiledRelaxedPolicyOf()), and the one it
+    /// is given for the reference. A runner compares it with a first participant at the same choices.
+    numerics::RelaxedChoicePolicy relaxed = numerics::RelaxedChoicePolicy::deterministic();
+    /// The same engine computing the choices it is given: what a runner whose first participant this is
+    /// compares a participant of other choices with (DifferentialRunner); none for an engine that computes
+    /// only its own.
+    Participant (*atRelaxedChoices)(numerics::RelaxedChoicePolicy const& relaxed) = nullptr;
 };
 
 /// The limits every participant's store gets, pinned so that a run is the same on every host and every
