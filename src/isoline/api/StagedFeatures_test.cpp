@@ -199,8 +199,7 @@ TEST_CASE("StagedFeatures.everyUnofferedFeatureHasASample")
 
 TEST_CASE("StagedFeatures.noCompiledEngineAdmitsThem")
 {
-    // Engine's constructor requires its engine row's admission
-    // (Contract.Engine.compiledRefusesDeferredFeatureSets ends the process there), and chooseEngine(), where
+    // Engine's constructor requires its engine row's admission (EngineRow::admits), and chooseEngine(), where
     // an embedder's knobs become a configuration, narrows the proposals asked for to what the compiled engine
     // admits.
     auto host = Host {};

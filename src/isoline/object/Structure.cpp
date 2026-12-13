@@ -33,6 +33,7 @@
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/compiler/machine/VectorConstantPool.hpp>
 #include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/meta/EnumRows.hpp>
@@ -727,6 +728,25 @@ namespace
         return {};
     }
 
+    /// The vector constants (P5b Decisions D11, D19): none, or 16-byte aligned, a whole number of 16-byte
+    /// constants, and inside one data range, so that no byte of the pool is decoded as an instruction.
+    [[nodiscard]] Checked checkConstantPool(StructureSubject const& subject)
+    {
+        auto const& code = subject.code;
+        constexpr auto EntryBytes = compiler::machine::VectorConstantPool::EntryBytes;
+        if (code.constantPoolBytes == 0)
+            return code.constantPoolOffset == 0 ? Checked {}
+                                                : std::unexpected { PayloadError::PoolOutsideDataRange };
+        auto const offset = uint64_t { code.constantPoolOffset };
+        auto const end = offset + code.constantPoolBytes;
+        auto const inside = std::ranges::any_of(code.dataRanges, [&](compiler::CodeRange const& range) {
+            return range.offset <= offset && end <= uint64_t { range.offset } + range.size;
+        });
+        if (offset % EntryBytes != 0 || code.constantPoolBytes % EntryBytes != 0 || !inside)
+            return std::unexpected { PayloadError::PoolOutsideDataRange };
+        return {};
+    }
+
     /// The values the target derives, as the compile took them from it: the landing pads its code carries,
     /// and each entry adapter's area beyond the entry overhead, which an entry checks against the native
     /// stack limit (one derivation per function type).
@@ -1123,6 +1143,7 @@ namespace
         { .name = "unwind-records", .check = &checkUnwindRecords },
         { .name = "unwind-table", .check = &checkUnwindTable },
         { .name = "data-ranges", .check = &checkDataRanges },
+        { .name = "constant-pool", .check = &checkConstantPool },
         { .name = "target-values", .check = &checkTargetValues },
         { .name = "frame-bodies", .check = &checkFrameBodies },
         { .name = "spill-ranges", .check = &checkSpillRanges },

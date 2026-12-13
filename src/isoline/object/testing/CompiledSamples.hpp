@@ -91,6 +91,20 @@ inline constexpr auto ExceptionModule = std::string_view { R"((module
       (i32.const -1)))
 ))" };
 
+/// A module of vector code whose constants no instruction writes, so that its code carries a pool of them
+/// (machine::VectorConstantPool, P5b D11) on every target. Export 0, run(x): lane 2 of
+/// (splat(x) + [1 2 3 4]) * [5 6 7 8], that is (x + 3) * 7; export 1, mix(x): lane 0 of
+/// splat(x) xor [0x0f0f0f0f 0 0 0x12345678], that is x xor 0x0f0f0f0f.
+inline constexpr auto SimdModule = std::string_view { R"((module
+  (func (export "run") (param i32) (result i32)
+    (i32x4.extract_lane 2
+      (i32x4.mul (i32x4.add (i32x4.splat (local.get 0)) (v128.const i32x4 1 2 3 4))
+                 (v128.const i32x4 5 6 7 8))))
+  (func (export "mix") (param i32) (result i32)
+    (i32x4.extract_lane 0
+      (v128.xor (i32x4.splat (local.get 0)) (v128.const i32x4 0x0f0f0f0f 0 0 0x12345678))))
+))" };
+
 /// @p config with exception handling among its features, as an engine that enables it compiles: its calls
 /// are then sites, and its try_tables handlers (P5b D15).
 /// @param config The configuration.

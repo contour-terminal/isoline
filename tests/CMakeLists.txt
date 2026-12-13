@@ -1404,7 +1404,6 @@ set(isolineContractRows
     "Contract.Interpreter.dispatchMustBeAvailable|isAvailable\\(dispatch\\)"
     # Engine's constructor checks each engine's own precondition through its row (EngineRow::admits).
     "Contract.Engine.interpreterDispatchMustBeAvailable|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
-    "Contract.Engine.compiledRefusesDeferredFeatureSets|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
     "Contract.Engine.deterministicCompiledNeedsAFittingGrant|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
     "Contract.Store.constructorRefusesAStackFit|options\\.stackFit == StackFit::AsGiven"
     "Contract.Store.constructorNeedsAnExecutor|executor\\.has_value\\(\\)"

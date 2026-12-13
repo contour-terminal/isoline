@@ -260,13 +260,6 @@ constexpr auto SettingRows = std::to_array<SettingRow>({
     return isoline::runtime::layoutOf(row.layout, MaxMemoryBytes, pages.pageSize());
 }
 
-/// The proposals of Wasm 3.0 the compiler compiles, written out: Wasm 3.0 without those it defers to P5b.
-[[nodiscard]] isoline::FeatureSet compiledWasm3() noexcept
-{
-    using isoline::Feature;
-    return isoline::FeatureSet::wasm3().without(Feature::Simd).without(Feature::RelaxedSimd);
-}
-
 /// The smallest module: the magic and the version, nothing else.
 constexpr auto EmptyModule = std::to_array<std::byte>({ std::byte { 0x00 },
                                                         std::byte { 0x61 },
@@ -293,7 +286,7 @@ constexpr auto EmptyModule = std::to_array<std::byte>({ std::byte { 0x00 },
     return EngineIdentity {
         .engine = row.engine,
         .mode = row.mode,
-        .features = row.engine == ExecutionEngine::Compiled ? compiledWasm3() : isoline::FeatureSet::wasm3(),
+        .features = isoline::FeatureSet::wasm3(), // the compiled engine compiles them all since P5b Task 28
         .spectre = isoline::compiler::SpectreGuard::Enabled,
         .compileLimits = isoline::compiler::CompileLimits {},
         .target = row.expectedTarget == Target::Host ? host : interpreted,
@@ -371,12 +364,12 @@ TEST_CASE("Identity.engineAndEmbedderAgree")
 TEST_CASE("Identity.aCompiledEnginesProposalsAreItsCompilersPart")
 {
     // identityOf() narrows a compiled engine's proposals to those its compiler compiles, as the engine's own
-    // are: asked with Wasm 3.0 or with its compiled part, the identity is one. An interpreter keeps them all.
+    // are: asked with Wasm 3.0 or with its compiled part, the identity is one. Since P5b Task 28 the compiler
+    // compiles every feature, so the compiled part of Wasm 3.0 is all of it. An interpreter keeps them all.
     auto inputs =
         IdentityInputs { .engine = ExecutionEngine::Compiled, .features = isoline::FeatureSet::wasm3() };
     auto const asked = identityOf(inputs);
-    CHECK(asked.features == compiledWasm3());
-    CHECK(asked.features != isoline::FeatureSet::wasm3());
+    CHECK(asked.features == isoline::FeatureSet::wasm3());
     inputs.features = isoline::api::compiledPart(isoline::FeatureSet::wasm3());
     CHECK(identityOf(inputs) == asked);
     inputs.engine = ExecutionEngine::Interpreter;

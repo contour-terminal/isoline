@@ -22,6 +22,7 @@
 #include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/VectorConstantPool.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/object/PayloadError.hpp>
 #include <isoline/object/RegisterFiles.hpp>
@@ -296,6 +297,7 @@ enum class DefectSample : uint8_t
 {
     Plain,      ///< DefectModule, compiled without exception handling: no exception record.
     Exceptions, ///< ExceptionModule, compiled with it: sites, handlers, clauses, pads, maps and slots.
+    Simd,       ///< SimdModule: a pool of vector constants (P5b D11).
 };
 
 /// One defect: the target its code is compiled for, what is broken in it (or in the target it is loaded for),
@@ -1129,6 +1131,34 @@ constexpr auto Defects = std::to_array<DefectRow>({
       },
       "unwind-table",
       PayloadError::UnwindEntryInvalid },
+    // constant-pool (P5b D11, D19)
+    { "pool moved past its data range, into the trampoline",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.constantPoolOffset = code.trampolineOffset; },
+      "constant-pool",
+      PayloadError::PoolOutsideDataRange,
+      DefectSample::Simd },
+    { "pool off its 16-byte alignment",
+      Arm64,
+      Apple,
+      [](CompiledCode& code, TargetDescription&) { code.constantPoolOffset += 4; },
+      "constant-pool",
+      PayloadError::PoolOutsideDataRange,
+      DefectSample::Simd },
+    { "pool not a whole number of constants",
+      Arm64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.constantPoolBytes -= 8; },
+      "constant-pool",
+      PayloadError::PoolOutsideDataRange,
+      DefectSample::Simd },
+    { "an empty pool with an offset",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.constantPoolOffset = 16; },
+      "constant-pool",
+      PayloadError::PoolOutsideDataRange },
     // data-ranges
     { "data range past the code",
       X64,
@@ -1619,8 +1649,13 @@ struct Sample
 /// The module @p row's defect is made in, compiled for its target.
 [[nodiscard]] Sample sampleOf(DefectRow const& row)
 {
-    auto const wat =
-        row.sample == DefectSample::Exceptions ? isoline::object::testing::ExceptionModule : DefectModule;
+    auto const wat = [&] {
+        if (row.sample == DefectSample::Exceptions)
+            return isoline::object::testing::ExceptionModule;
+        if (row.sample == DefectSample::Simd)
+            return isoline::object::testing::SimdModule;
+        return DefectModule;
+    }();
     return sampleFor(wat, row.architecture, row.abi, row.sample);
 }
 
@@ -1822,6 +1857,71 @@ TEST_CASE("Structure.everyRuleIsExercised")
     {
         INFO(isoline::object::toString(static_cast<PayloadError>(error)));
         CHECK(std::ranges::contains(Defects, static_cast<PayloadError>(error), &DefectRow::error));
+    }
+}
+
+// ---- the vector constants (P5b D11, D19)
+// --------------------------------------------------------------------------------------
+
+TEST_CASE("PoolValidation.everyPoolInsideADataRange")
+{
+    // Every target's code for SimdModule carries a pool of its constants, in either bounds mode, and the
+    // pool lies inside one of its data ranges, aligned, whole constants: the load accepts it.
+    for (auto const& [architecture, abi]: isoline::object::testing::Targets)
+    {
+        INFO("architecture " << std::to_underlying(architecture) << ", ABI " << std::to_underlying(abi));
+        for (auto const mode: isoline::object::testing::BoundsModes)
+        {
+            auto const module = isoline::execution::testing::moduleOf(isoline::object::testing::SimdModule);
+            auto const code = compiled(*module, configOf(architecture, abi, mode));
+            // At least its three distinct constants, which no instruction writes.
+            CHECK(code.constantPoolBytes >= 3 * isoline::compiler::machine::VectorConstantPool::EntryBytes);
+            CHECK(code.constantPoolOffset % isoline::compiler::machine::VectorConstantPool::EntryBytes == 0);
+            CHECK(std::ranges::any_of(code.dataRanges, [&](isoline::compiler::CodeRange const& range) {
+                return range.offset <= code.constantPoolOffset
+                       && code.constantPoolOffset + code.constantPoolBytes <= range.offset + range.size;
+            }));
+            CHECK(checkStructure(code, *module, code.config.target).has_value());
+        }
+    }
+}
+
+TEST_CASE("PoolValidation.poolOutsideDataRangeRefused")
+{
+    // A pool the loader cannot place inside one data range is refused, on every target: moved into
+    // instructions (the trampoline), straddling its range's end, or reaching past the code; and a pool
+    // whose data range is gone, so that its constants would be decoded as instructions.
+    for (auto const& [architecture, abi]: isoline::object::testing::Targets)
+    {
+        INFO("architecture " << std::to_underlying(architecture) << ", ABI " << std::to_underlying(abi));
+        auto const sample =
+            sampleFor(isoline::object::testing::SimdModule, architecture, abi, DefectSample::Simd);
+        REQUIRE(checkStructure(sample.code, *sample.module, sample.code.config.target).has_value());
+        REQUIRE(sample.code.constantPoolBytes != 0);
+        auto const range =
+            std::ranges::find_if(sample.code.dataRanges, [&](isoline::compiler::CodeRange const& r) {
+                return r.offset <= sample.code.constantPoolOffset
+                       && sample.code.constantPoolOffset < r.offset + r.size;
+            });
+        REQUIRE(range != sample.code.dataRanges.end());
+        auto const rangeIndex = static_cast<std::size_t>(range - sample.code.dataRanges.begin());
+
+        auto inTrampoline = sample;
+        inTrampoline.code.constantPoolOffset = inTrampoline.code.trampolineOffset;
+        CHECK(refusalOf(inTrampoline) == PayloadError::PoolOutsideDataRange);
+
+        auto straddling = sample;
+        straddling.code.constantPoolBytes = range->offset + range->size - sample.code.constantPoolOffset + 16;
+        CHECK(refusalOf(straddling) == PayloadError::PoolOutsideDataRange);
+
+        auto pastCode = sample;
+        pastCode.code.constantPoolOffset = (sizeOf(sample.code) + 15) / 16 * 16;
+        CHECK(refusalOf(pastCode) == PayloadError::PoolOutsideDataRange);
+
+        auto rangeGone = sample;
+        rangeGone.code.dataRanges.erase(rangeGone.code.dataRanges.begin()
+                                        + static_cast<std::ptrdiff_t>(rangeIndex));
+        CHECK(refusalOf(rangeGone) == PayloadError::PoolOutsideDataRange);
     }
 }
 

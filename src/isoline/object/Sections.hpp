@@ -66,10 +66,11 @@ enum class SectionId : uint8_t
     StackMapSlots,     ///< CompiledCode::stackMapSlots.
     WideValues,        ///< CompiledCode::wideValues.
     ContextReload,     ///< CompiledCode::contextReload.
+    ConstantPool,      ///< CompiledCode::constantPoolOffset, then CompiledCode::constantPoolBytes.
 };
 
 /// The last SectionId enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastSectionId = SectionId::ContextReload;
+inline constexpr auto LastSectionId = SectionId::ConstantPool;
 
 /// Appends one section's bytes (without its id and length) for @p code compiled from the module @p moduleHash
 /// names.
@@ -546,6 +547,12 @@ inline constexpr auto PayloadSections = std::to_array<SectionRow>({
       .name = "ContextReload",
       .encode = &detail::writeMembers<&compiler::CompiledCode::contextReload>,
       .decode = &detail::readMembers<&compiler::CompiledCode::contextReload> },
+    { .id = SectionId::ConstantPool,
+      .name = "ConstantPool",
+      .encode = &detail::writeMembers<&compiler::CompiledCode::constantPoolOffset,
+                                      &compiler::CompiledCode::constantPoolBytes>,
+      .decode = &detail::readMembers<&compiler::CompiledCode::constantPoolOffset,
+                                     &compiler::CompiledCode::constantPoolBytes> },
 });
 
 static_assert(detail::coversEverySectionInOrder(PayloadSections),

@@ -1159,11 +1159,6 @@ TEST_CASE("RunnableHere.rows")
                       [](EngineIdentity& identity) { identity.target.abi = OperatingSystemAbi::Windows; }),
               host,
               PrecompiledRefused { .reason = PrecompiledRefusal::WrongTarget } },
-        Row { "a feature the compiled engine does not compile",
-              changed(good,
-                      [](EngineIdentity& identity) { identity.features = isoline::api::FeatureSet::all(); }),
-              host,
-              PrecompiledRefused { .reason = PrecompiledRefusal::UnsupportedFeatures } },
         Row { "features not closed over their prerequisites",
               changed(good,
                       [](EngineIdentity& identity) {

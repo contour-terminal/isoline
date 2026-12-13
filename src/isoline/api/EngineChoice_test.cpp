@@ -193,13 +193,8 @@ TEST_CASE("ChooseEngine.anIdentityThisHostCannotHonourIsARefusalValue")
                                  : isoline::compiler::machine::OperatingSystemAbi::Windows;
         CHECK(refuse(foreign) == api::EngineChoiceError::IdentityNotThisHost);
     }
-    SECTION("proposals this build does not compile")
-    {
-        auto wider = identity;
-        wider.features = isoline::FeatureSet::all().withPrerequisites();
-        REQUIRE_FALSE(isoline::compiler::compiledFeatures().includes(wider.features));
-        CHECK(refuse(wider) == api::EngineChoiceError::IdentityFeaturesNotCompiled);
-    }
+    // No identity names proposals this build does not compile since P5b Task 28 (compiledFeatures() is every
+    // feature): an open set is the one left refused IdentityFeaturesNotCompiled.
     SECTION("proposals not closed over their prerequisites")
     {
         auto open = identity;

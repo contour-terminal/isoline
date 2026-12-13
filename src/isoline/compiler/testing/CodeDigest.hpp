@@ -77,6 +77,8 @@ namespace detail
                      hostScratchValues,
                      adapterAreaBytes,
                      dataRanges,
+                     constantPoolOffset,
+                     constantPoolBytes,
                      faultSites,
                      frames,
                      unwindRecords,
@@ -148,6 +150,12 @@ namespace detail
         // Hashed only when set too: a module without a cross-instance tail call keeps P5's digests.
         if (contextReload == machine::ContextReload::AfterEveryCall)
             hashWord(metadataHasher, std::to_underlying(contextReload));
+        // And the vector constants' place only where there are some (P5b D11): code without keeps its digest.
+        if (constantPoolBytes != 0)
+        {
+            hashWord(metadataHasher, constantPoolOffset);
+            hashWord(metadataHasher, constantPoolBytes);
+        }
         // Exception handling's records and the frames' spill ranges (P5b D15, D16) follow only where the code
         // has any, so that code without them keeps the digest it had before they existed (the goldens).
         auto const hasSpillRange = std::ranges::any_of(frames, [](FrameDescription const& frame) {
