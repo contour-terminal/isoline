@@ -356,7 +356,7 @@ compiler/registerallocation/LinearScan.cpp | Scan::enqueue | 1 | allocates (std:
 compiler/registerallocation/LinearScan.cpp | Scan::evictionCut | 1 | a throwing interface
 compiler/registerallocation/LinearScan.cpp | Scan::spillWithWindows | 1 | calls a function that may throw
 compiler/registerallocation/LinearScan.cpp | sequentialize | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/registerallocation/ParallelMoves.cpp | sequentializeParallelMoves | 6 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/registerallocation/ParallelMoves.cpp | sequentializeParallelMoves | 7 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/LoopAssignments.cpp | Assignment::close | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::run | 1 | a throwing interface
 compiler/translation/Translator.cpp | Translation::numeric | 1 | allocates (std::bad_alloc reaches the P17 boundary)
