@@ -1564,6 +1564,23 @@ namespace
             return emitter.condition;
         }
 
+        /// Emits a multiply-accumulate row at @p index: the folded mul is the second operand where it may be
+        /// (matches() tries it first), else the first; the other operand is the addend.
+        void emitMultiplyAccumulate(uint32_t index,
+                                    Emission const& emitter,
+                                    std::span<ValueId const> operands)
+        {
+            auto const second = definitionOf(operands[1]);
+            auto const isSecond = second && _coverage[*second] == Coverage::Folded;
+            auto const multiply = foldedAt(index, isSecond ? 1 : 0);
+            auto const factors = operandsOf(multiply);
+            _writer.emit(emitter.form,
+                         { _writer.def(resultOf(index)),
+                           use(factors[0]),
+                           use(factors[1]),
+                           use(operands[isSecond ? 0 : 1]) });
+        }
+
         /// @p emitter's form of the instruction at @p index, of @p operands at @p width, with its folded
         /// shift as the shifted-register operand: the second operand where it is the shift, else the first
         /// (RhsShiftedRegister matched one of them).
@@ -2925,19 +2942,7 @@ namespace
                                immediate(static_cast<int64_t>(*constantOf(operands[1]))) });
                 return;
             case EmitterKind::ShiftedRegister: emitShiftedRegister(index, emitter, operands, width); return;
-            case EmitterKind::MultiplyAccumulate: {
-                // The mul is the second operand where it may be (matches() tries it first), else the first.
-                auto const second = definitionOf(operands[1]);
-                auto const isSecond = second && _coverage[*second] == Coverage::Folded;
-                auto const multiply = foldedAt(index, isSecond ? 1 : 0);
-                auto const factors = operandsOf(multiply);
-                _writer.emit(emitter.form,
-                             { _writer.def(resultOf(index)),
-                               use(factors[0]),
-                               use(factors[1]),
-                               use(operands[isSecond ? 0 : 1]) });
-            }
-                return;
+            case EmitterKind::MultiplyAccumulate: emitMultiplyAccumulate(index, emitter, operands); return;
             case EmitterKind::Multiply:
                 _writer.emit(emitter.form,
                              { _writer.def(resultOf(index)),
