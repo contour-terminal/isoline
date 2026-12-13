@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -270,6 +271,28 @@ constexpr auto RecordChanges = std::array<RecordChange, 10> {
 };
 
 } // namespace
+
+TEST_CASE("Compiler.trampolineFollowsZerosOnEveryTarget")
+{
+    // UBSan's function check reads the 8 bytes before the trampoline, the one entry C++ calls indirectly, as
+    // a signature (0xc105cafe, at -8) and a type hash: a guest constant ending the code before it would make
+    // a sanitized executor report a type mismatch on its call (EntryPrefixBytes). Each module ends its
+    // functions in a constant holding the signature: a vector of the pool, or a scalar literal.
+    using isoline::compiler::machine::Architecture;
+    auto const architecture = GENERATE(Architecture::X64, Architecture::Arm64);
+    auto const module = GENERATE(as<std::string> {},
+                                 "(module)",
+                                 "(module (func))",
+                                 "(module (func (result v128) (v128.const i32x4 1 2 0xc105cafe 0x897b58be)))",
+                                 "(module (func (result v128) (v128.const i32x4 0 0 0xc105cafe 0)) (func))",
+                                 "(module (func (result f64) (f64.const 0x1.12345c105cafep-3)))",
+                                 "(module (func (result i64) (i64.const 0x12345678c105cafe)))");
+    INFO(module);
+    auto const code = compileOf(module, configFor(architecture, ExecutionMode::Production, {}));
+    REQUIRE(code.has_value());
+    CAPTURE(std::to_underlying(architecture), code->trampolineOffset);
+    CHECK(isoline::compiler::hasZeroEntryPrefix(code->code, code->trampolineOffset));
+}
 
 TEST_CASE("Compiler.isDeterministic")
 {
@@ -1469,7 +1492,7 @@ TEST_CASE("Compiler.checkArtifactCapsHoldsTheTrampolineToTheEmptyShape")
         CHECK(checked.error().limit
               == artifactCapOf(
                      code.config.limits, code.config.target.architecture, isoline::compiler::ArtifactShape {})
-                     + (uint64_t { 2 } * isoline::compiler::CallTargetAlignment));
+                     + isoline::compiler::ArtifactPaddingBytes);
         trampolineEnd = compiledEnd;
         CHECK(checkArtifactCaps(code, empty->module()).has_value());
         // A Windows table, however large, is not the trampoline's; a System V trampoline that shrank fits.
@@ -1532,7 +1555,7 @@ TEST_CASE("Compiler.checkArtifactCapsCountsEachFunctionsOwnFaultSites")
     auto const first = static_cast<uint32_t>(std::ranges::distance(
         std::views::iota(std::size_t { 0 }, Functions)
         | std::views::take_while([&](std::size_t function) { return bytesOf(function) < most; })));
-    auto const padding = uint64_t { 2 } * isoline::compiler::CallTargetAlignment;
+    auto const padding = isoline::compiler::ArtifactPaddingBytes;
     REQUIRE(code.adapterOffsets.front() - code.trampolineOffset < most);
     // Every function's cap is the same: a floor and ceiling of one value, nothing per access.
     auto const capAt = [&](uint64_t limit) {

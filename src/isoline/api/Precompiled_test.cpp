@@ -40,6 +40,7 @@
 #include <isoline/cache/testing/SealWithBuild.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -878,7 +879,7 @@ TEST_CASE("Precompiled.capsEachFunctionOnItsOwn")
         return uint64_t { functionEnd - code.functionOffsets[function] }
                + (adapterEnd - code.adapterOffsets[function]);
     };
-    auto const padding = uint64_t { 2 } * isoline::compiler::CallTargetAlignment;
+    auto const padding = isoline::compiler::ArtifactPaddingBytes;
     // Every function and the trampoline fit the narrowed cap but the big one, which exceeds it by a byte.
     auto const cap = bytesOf(0) - padding - 1;
     REQUIRE(bytesOf(1) <= cap);

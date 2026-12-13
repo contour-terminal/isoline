@@ -2,6 +2,7 @@
 #include <core/Utils.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -171,26 +172,30 @@ isoline::binary::testing::Bytes addOfALoad(isoline::binary::testing::Bytes const
     return code({ localGet(0), localGet(1), memoryAccess(0x28, 0, 0), between, { 0x6A, 0x1A } });
 }
 
-/// A compile of @p wat in @p mode under @p layout (std::nullopt: explicit).
+/// A compile of @p wat in @p mode under @p layout (std::nullopt: explicit), for x86-64 under @p abi
+/// (std::nullopt: the host's).
 std::expected<CompiledCode, isoline::compiler::CompileError> compiled(
     std::string_view wat,
     std::optional<isoline::runtime::MemoryLayout> layout,
-    isoline::compiler::CompileLimits limits = {})
+    isoline::compiler::CompileLimits limits = {},
+    std::optional<isoline::compiler::machine::OperatingSystemAbi> abi = std::nullopt)
 {
     // x86-64's target on any host: the sites are compiled, never run.
     auto const host = isoline::execution::testing::configFor(
         isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
-    auto const config = CompileConfig { host.target,
+    auto target = host.target;
+    target.abi = abi.value_or(target.abi);
+    auto const config = CompileConfig { target,
                                         host.mode,
                                         host.spectre,
                                         limits,
                                         layout ? BoundsMode::GuardPages : BoundsMode::Explicit,
                                         layout.value_or(isoline::runtime::MemoryLayout {}) };
-    auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
-    REQUIRE(target.has_value());
+    auto const backend = isoline::compiler::x86_64::X64Target::create(config.target);
+    REQUIRE(backend.has_value());
     auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
     auto const cancellation = CompileCancellation {};
-    return Compiler { config, *target, arena, cancellation }.compile(
+    return Compiler { config, *backend, arena, cancellation }.compile(
         *isoline::execution::testing::moduleOf(wat));
 }
 
@@ -368,7 +373,7 @@ namespace
 /// The guest memory accesses of Accesses: what the artifact cap allows a site for.
 constexpr auto AccessesAccesses = uint64_t { 6 };
 
-/// The bytes of @p code's one function's frame ranges: its code, and the trampoline's alignment pad after it
+/// The bytes of @p code's one function's frame ranges: its code, and the pad before the trampoline after it
 /// (the ranges cover every byte, CompiledCode::frames).
 [[nodiscard]] uint64_t functionBytesOf(CompiledCode const& code)
 {
@@ -381,19 +386,39 @@ constexpr auto AccessesAccesses = uint64_t { 6 };
 }
 
 /// Whether @p requested, the function's code the cap counted, is what its frame ranges' @p rangeBytes hold
-/// but the trampoline's alignment pad: less than a CallTargetAlignment short of them.
+/// but the pad before the trampoline: its zero prefix and its alignment pad, less than EntryPrefixBytes and a
+/// CallTargetAlignment short of them.
 [[nodiscard]] bool isItsCode(uint64_t requested, uint64_t rangeBytes)
 {
-    return requested <= rangeBytes && rangeBytes - requested < isoline::compiler::CallTargetAlignment;
+    return requested <= rangeBytes
+           && rangeBytes - requested
+                  < isoline::compiler::EntryPrefixBytes + isoline::compiler::CallTargetAlignment;
 }
 
-/// The largest check the cap makes of @p code's one function: its code with its adapter's, or the
-/// trampoline's (Compiler::compile()).
-[[nodiscard]] uint64_t largestCheckOf(CompiledCode const& code)
+/// The largest check the cap makes of the compile of @p wat under @p layout for @p abi (Compiler::compile()):
+/// the smallest cap, nothing allowed per access, that it fits, measured by compiling under each candidate
+/// rather than read off its layout, whose pads and Windows unwind table no check counts.
+[[nodiscard]] uint64_t largestCheckOf(std::string_view wat,
+                                      std::optional<isoline::runtime::MemoryLayout> layout,
+                                      isoline::compiler::machine::OperatingSystemAbi abi)
 {
-    auto const adapter = uint64_t { code.codeBytes } - code.adapterOffsets[0];
-    auto const trampoline = uint64_t { code.adapterOffsets[0] } - code.trampolineOffset;
-    return std::max(functionBytesOf(code) + adapter, trampoline);
+    auto const fits = [&](uint64_t cap) {
+        auto limits = isoline::compiler::CompileLimits {};
+        limits.artifactBytesFloor = cap;
+        limits.artifactBytesCeiling = cap;
+        limits.artifactBytesPerMemoryAccess = 0;
+        auto const code = compiled(wat, layout, limits, abi);
+        if (!code)
+            REQUIRE(code.error().code == isoline::compiler::CompileErrorCode::ArtifactTooLarge);
+        return code.has_value();
+    };
+    // Every check is a part of the code, with the sites it holds: their sum bounds it.
+    auto const uncapped = compiled(wat, layout, {}, abi);
+    REQUIRE(uncapped.has_value());
+    auto const bound = uint64_t { uncapped->codeBytes } + (uncapped->faultSites.size() * sizeof(FaultSite));
+    REQUIRE(fits(bound));
+    auto const caps = std::views::iota(uint64_t { 1 }, bound + 1);
+    return *std::ranges::partition_point(caps, [&](uint64_t cap) { return !fits(cap); });
 }
 
 } // namespace
@@ -451,24 +476,26 @@ TEST_CASE("FaultSites.denseAccessesFitInBothModes")
     constexpr auto DenseAccesses = uint64_t { 17 };
     constexpr auto IndexOnly = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 32 } << 20,
                                                                 .guardBytes = uint64_t { 32 } << 20 };
-    auto const explicitly = compiled(Dense, std::nullopt);
-    REQUIRE(explicitly.has_value());
+    // Both x86-64 ABIs, whatever the host: Windows' prologues and unwind table shift the pads.
+    auto const abi = GENERATE(isoline::compiler::machine::OperatingSystemAbi::SystemV,
+                              isoline::compiler::machine::OperatingSystemAbi::Windows);
+    CAPTURE(std::to_underlying(abi));
+    auto const explicitCheck = largestCheckOf(Dense, std::nullopt, abi);
     auto limits = isoline::compiler::CompileLimits {};
-    limits.artifactBytesFloor = largestCheckOf(*explicitly);
+    limits.artifactBytesFloor = explicitCheck;
     limits.artifactBytesCeiling = limits.artifactBytesFloor;
-    REQUIRE(compiled(Dense, std::nullopt, limits).has_value());
-    auto const guarded = compiled(Dense, ParityLayout, limits);
+    REQUIRE(compiled(Dense, std::nullopt, limits, abi).has_value());
+    auto const guarded = compiled(Dense, ParityLayout, limits, abi);
     REQUIRE(guarded.has_value());
     CHECK(guarded->faultSites.size() == DenseAccesses);
-    CHECK(largestCheckOf(*guarded) + (guarded->faultSites.size() * sizeof(FaultSite))
-          <= largestCheckOf(*explicitly) + (DenseAccesses * sizeof(FaultSite)));
-    auto const indexOnly = compiled(Dense, IndexOnly);
+    CHECK(largestCheckOf(Dense, ParityLayout, abi) <= explicitCheck + (DenseAccesses * sizeof(FaultSite)));
+    auto const indexOnly = compiled(Dense, IndexOnly, {}, abi);
     REQUIRE(indexOnly.has_value());
     CHECK(indexOnly->faultSites.size() == DenseAccesses);
     // Under the explicit compile's exact cap without the allowance, IndexOnly is refused.
     auto withoutAllowance = limits;
     withoutAllowance.artifactBytesPerMemoryAccess = 0;
-    auto const refused = compiled(Dense, IndexOnly, withoutAllowance);
+    auto const refused = compiled(Dense, IndexOnly, withoutAllowance, abi);
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code == isoline::compiler::CompileErrorCode::ArtifactTooLarge);
 }

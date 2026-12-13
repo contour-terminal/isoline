@@ -826,15 +826,20 @@ struct ArtifactShape
 /// with no function named past it.
 inline constexpr auto MaxModuleCodeBytes = uint64_t { std::numeric_limits<uint32_t>::max() };
 
+/// The padding no compile counts that checkArtifactCaps() allows each function and the trampoline beyond its
+/// cap: the zeros and the alignment pad before the trampoline (EntryPrefixBytes, CallTargetAlignment), after
+/// the vector constant pool's alignment pad, and the unwind table's alignment pad after the last adapter.
+inline constexpr auto ArtifactPaddingBytes = (uint64_t { 2 } * CallTargetAlignment) + EntryPrefixBytes;
+
 /// Nothing while the code of every function of @p code, as P5's compile held it, is within that function's
 /// own cap (artifactCapOf()): what a load of precompiled code (P8) holds decoded code to. A function's bytes
 /// are its code and its entry adapter's, plus its fault sites (sizeof(FaultSite) each); its cap is derived
 /// from its shape in @p module, each body unit allowed a memory access (an upper bound, as only translation
-/// counts them), and CallTargetAlignment twice for the padding no compile counts. The entry trampoline has
-/// the empty shape's. The caller has proven the code's structure (object::checkStructure()): the offsets are
-/// ordered, one per function of @p module, and within the code, and the fault sites strictly ascending, so
-/// that a function's sites are found by binary search (O(F log S), never F × S). The caps are @p code's
-/// config's limits.
+/// counts them), and ArtifactPaddingBytes for the padding no compile counts. The
+/// entry trampoline has the empty shape's. The caller has proven the code's structure
+/// (object::checkStructure()): the offsets are ordered, one per function of @p module, and within the code,
+/// and the fault sites strictly ascending, so that a function's sites are found by binary search (O(F log S),
+/// never F × S). The caps are @p code's config's limits.
 /// @param code The code, its structure checked.
 /// @param module The module it was compiled from.
 /// @return Nothing, or ArtifactTooLarge at the first function over its cap, at none for the trampoline.
