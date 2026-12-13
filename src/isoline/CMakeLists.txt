@@ -1089,6 +1089,7 @@ if(ISOLINE_TESTING)
         "Target|1200"
         "TargetDescription"
         "TargetTable"
+        "TernaryLogic"
         "ThreadCpuTime"
         "Threads"
         "ThreadsTsan"

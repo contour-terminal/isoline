@@ -16,6 +16,7 @@
 // each block top-down, in reverse postorder so that every value is defined before it is read, splitting
 // critical edges as it goes (R6): no block is added after selection.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -85,10 +86,42 @@ enum class Pattern : uint8_t
     /// The function's entry: the FunctionEntry poll first in the entry block, or the frame's charge first or
     /// right after it. Both run in the prologue, before the frame is allocated (enterFrame()).
     FunctionEntry,
+    /// A v128 bitwise tree (BitwiseOperationTable) of at most MaxBitwiseNodes nodes over at most three
+    /// distinct leaves, its interior nodes of one use each, in the block, and at least one of them: one
+    /// vpternlogd (P5b Decision D23). Matched iteratively, breadth first from the root.
+    BitwiseTree3,
+    /// v128.or of i32x4.shl(x, c) and i32x4.shr_u(x, d), each of one use, in the block, with constant counts
+    /// that sum to 32 modulo 32 each: vprold by c (VectorRotateTable).
+    RotateWordsByConstant,
+    /// The same of i64x2's shifts, whose counts sum to 64: vprolq.
+    RotateQuadwordsByConstant,
+    /// i32x4.add of an i32x4.dot_i16x8_s of one use, in the block, and another vector: vpdpwssd.
+    DotAccumulate,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::FunctionEntry;
+inline constexpr auto LastPattern = Pattern::DotAccumulate;
+
+/// A rotate pattern's shifts (P5b Decision D23): or(shl(x, c), shr_u(x, width − c)) is a rotate left by c.
+struct VectorRotateRow
+{
+    Pattern pattern;                    ///< The pattern.
+    intermediate::Operation shiftLeft;  ///< Its shl.
+    intermediate::Operation shiftRight; ///< Its shr_u.
+    uint8_t width;                      ///< Its lanes' width in bits, which the counts sum to.
+};
+
+/// Every rotate pattern, by the lanes AVX-512 rotates (vprold, vprolq; it has no byte or word rotate).
+inline constexpr auto VectorRotateTable = std::to_array<VectorRotateRow>({
+    { .pattern = Pattern::RotateWordsByConstant,
+      .shiftLeft = intermediate::Operation::I32x4Shl,
+      .shiftRight = intermediate::Operation::I32x4ShrU,
+      .width = 32 },
+    { .pattern = Pattern::RotateQuadwordsByConstant,
+      .shiftLeft = intermediate::Operation::I64x2Shl,
+      .shiftRight = intermediate::Operation::I64x2ShrU,
+      .width = 64 },
+});
 
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
@@ -595,6 +628,38 @@ static_assert(
 static_assert(
     areVectorEncodingsRequired(),
     "a vector sequence row must be emitted in an encoding its sequence allows and its features run");
+
+/// Whether @p pattern is a fusion's (P5b Decision D23): one whose row's vector sequence reads the pattern's
+/// operands as Op0–Op2 and its computed immediate as Fused.
+[[nodiscard]] constexpr bool isFusionPattern(Pattern pattern) noexcept
+{
+    return pattern == Pattern::BitwiseTree3 || pattern == Pattern::RotateWordsByConstant
+           || pattern == Pattern::RotateQuadwordsByConstant || pattern == Pattern::DotAccumulate;
+}
+
+/// Whether every fusion row of @p table is an Evex vector sequence, and every vector sequence reading Fused a
+/// fusion row's: only a fusion pattern gives a sequence its operands and immediate.
+[[nodiscard]] constexpr bool areFusionRowsSequenced(
+    std::span<SelectionRow const> table = SelectionTable) noexcept
+{
+    return std::ranges::all_of(table, [](SelectionRow const& row) {
+        auto const isSequence = row.emitter.kind == EmitterKind::VectorSequence;
+        if (isFusionPattern(row.pattern))
+            return isSequence && row.emitter.encoding == VectorEncoding::Evex;
+        if (!isSequence)
+            return true;
+        auto const& sequence = vectorSequenceRow(static_cast<VectorSequence>(row.emitter.parameter));
+        return std::ranges::none_of(
+            std::span { sequence.steps.data(), sequence.count }, [](auto const& step) {
+                return std::ranges::contains(std::span { step.operands.data(), step.count },
+                                             SequenceSlot::Fused,
+                                             &SequenceOperand::slot);
+            });
+    });
+}
+
+static_assert(areFusionRowsSequenced(),
+              "a fusion pattern's row must be an Evex vector sequence, and only such a row may read Fused");
 
 /// How often each row was selected, by one selector.
 struct SelectionStatistics

@@ -23,6 +23,7 @@
 #include <ranges>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -3092,6 +3093,71 @@ TEST_CASE("Hostile.manyDistinctShufflesWithinTheArtifactCap", "[.hostile]")
         }
     if (ran == 0)
         SKIP("this host runs no tier of the distinct shuffles that compiles");
+}
+
+namespace
+{
+
+/// How deep deepBitwiseChain() nests its xors.
+constexpr auto BitwiseChainDepth = uint32_t { 100'000 };
+
+/// v128.xor's opcode number.
+constexpr auto V128Xor = uint32_t { 81 };
+
+/// One function (param v128 v128 v128) (result v128) of a BitwiseChainDepth-deep v128.xor chain: the first
+/// parameter xor'd with the second and the third in turn, each xor's result the next one's first operand.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> deepBitwiseChain()
+{
+    using isoline::binary::testing::localGet;
+    auto body = localGet(0);
+    for (auto const index: std::views::iota(uint32_t { 0 }, BitwiseChainDepth))
+    {
+        append(body, localGet(1 + (index % 2)));
+        append(body, simd(V128Xor));
+    }
+    auto builder = ModuleBuilder {};
+    builder
+        .type(FuncType { .params = { isoline::binary::V128, isoline::binary::V128, isoline::binary::V128 },
+                         .results = { isoline::binary::V128 } })
+        .function(0, {}, std::move(body));
+    return validated(builder);
+}
+
+} // namespace
+
+TEST_CASE("Hostile.deepBitwiseChainsMatchIteratively")
+{
+    // A 100'000-deep xor chain at the AVX-512 tier, where every four xors over their three leaves are one
+    // vpternlogd (P5b Decision D23): the tree match is iterative and bounded per root, so the chain compiles
+    // without recursing (ASan's stack would catch it), in both modes, to less than three quarters of the AVX2
+    // tier's code (a vpternlogd of 7 bytes and the copy of its destroyed first leaf, 4, per four vpxor of 4
+    // or 5).
+    auto const module = deepBitwiseChain();
+    auto const tierFeatures = [](std::string_view name) {
+        auto const tier = std::ranges::find(
+            isoline::compiler::x86_64::SimdTierTable, name, &isoline::compiler::x86_64::SimdTierRow::name);
+        REQUIRE(tier != isoline::compiler::x86_64::SimdTierTable.end());
+        return tier->features;
+    };
+    for (auto const& [suffix, mode]: ShapeModes)
+    {
+        INFO(suffix);
+        auto const compiledAt = [&](std::string_view tier) {
+            auto arena = MeasuringArena { isoline::api::LoadLimits {}.maxCompileBytes };
+            auto const compiled = compileOn(*module,
+                                            hostileConfigFor(Architecture::X64, mode, tierFeatures(tier)),
+                                            arena,
+                                            CompileCancellation {});
+            if (!compiled)
+                UNSCOPED_INFO(isoline::compiler::describe(compiled.error()));
+            REQUIRE(compiled.has_value());
+            return compiled->code.size();
+        };
+        auto const fused = compiledAt("AVX-512");
+        auto const unfused = compiledAt("AVX2");
+        INFO("AVX-512: " << fused << " bytes, AVX2: " << unfused << " bytes");
+        CHECK(fused * 4 < unfused * 3);
+    }
 }
 
 TEST_CASE("Hostile.compileTimeOfSimdSmithModule", "[.perf]")

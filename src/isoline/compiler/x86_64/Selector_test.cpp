@@ -231,7 +231,37 @@ std::vector<Example> vectorExamples()
                                    isoline::binary::I32,
                                    code({ localGet(0), i32Const(11), opcodeBytes(opcode), { 0x1A } })),
                 .options = isoline::compiler::x86_64::testing::simdSelection(features) });
+    // D23's fusions (P5b Task 23c), at AVX-512 full: a bitwise tree of two nodes under each root, the rotates
+    // of either width, and the VNNI dot-accumulate.
     auto const v128 = isoline::binary::V128;
+    auto const fusion = [&](std::string_view name, Bytes const& body) {
+        result.push_back(
+            Example { .name = std::string { name },
+                      .module = moduleOf(v128, v128, v128, code({ body, { 0x1A } })),
+                      .options = isoline::compiler::x86_64::testing::simdSelection(full->features) });
+    };
+    auto const simd = [](isoline::binary::Opcode opcode) {
+        return opcodeBytes(opcode);
+    };
+    auto const pair = code({ localGet(0), localGet(1), simd(isoline::binary::Opcode::V128Xor), localGet(2) });
+    using enum isoline::binary::Opcode;
+    fusion("a not of a bitwise tree", code({ pair, simd(V128And), simd(V128Not) }));
+    fusion("an and of a bitwise tree", code({ pair, simd(V128And) }));
+    fusion("an andnot of a bitwise tree", code({ pair, simd(V128Andnot) }));
+    fusion("an or of a bitwise tree", code({ pair, simd(V128Or) }));
+    fusion("a xor of a bitwise tree", code({ pair, simd(V128Xor) }));
+    for (auto const& [shl, shr, left, right]:
+         { std::tuple { I32x4Shl, I32x4ShrU, 7, 25 }, std::tuple { I64x2Shl, I64x2ShrU, 12, 52 } })
+        fusion(std::format("a rotate of {}", isoline::binary::opcodeInfo(shl).text),
+               code({ localGet(0),
+                      i32Const(left),
+                      simd(shl),
+                      localGet(0),
+                      i32Const(right),
+                      simd(shr),
+                      simd(V128Or) }));
+    fusion("a dot-accumulate",
+           code({ localGet(0), localGet(1), simd(I32x4DotI16x8S), localGet(2), simd(I32x4Add) }));
     result.push_back(Example {
         .name = "a select of two vectors",
         .module = moduleOf(v128, v128, code({ localGet(0), localGet(1), localGet(2), { 0x1B, 0x1A } })),
