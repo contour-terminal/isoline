@@ -400,8 +400,9 @@ ends the compile, and the load is refused `CompileRefused` with `CompileErrorCod
 
 ## P5b
 
-No row of `CompilerFeatureTable` is `Deferred` any more: SIMD and relaxed SIMD are `Intermediate` (P5b Task 18), as
-below, and exception handling (with the exception roots above) is `Compiled` since the P5b-b gate (Task 17). P5b-a's
+Every row of `CompilerFeatureTable` is `Compiled` since the P5b-c gate (Task 28), which flipped SIMD and relaxed
+SIMD (`Intermediate` from P5b Task 18, `Staged` once both targets lowered them, as below). Exception handling (with
+the exception roots above) is `Compiled` since the P5b-b gate (Task 17). P5b-a's
 three rows, typed function references, tail calls and wide arithmetic, are `Compiled` on both targets since its gate
 (P5b Task 9, Decision D2): they flipped together, as `return_call_ref` needs both of the first two, and the compiled
 engine offers them (`compiledFeatures()`), so their code reaches the identity, the cache key and the object format
@@ -521,8 +522,8 @@ then its SSE2 fallback, such as `i64x2.gt_s` from `pcmpgtd` and `pcmpeqd` of ope
 bits are flipped, byte shifts from word shifts and a lane mask, and `popcnt` from bit sums. A count masked or a lane
 mask's bits counted takes steps of General registers (`G0` … `G2`), which have no VEX form and are emitted as they
 are. With Task 23's rows every operation lowers, and SIMD's and relaxed SIMD's rows in `CompilerFeatureTable` name
-both targets among those that lower them (still `Staged`: Task 28 flips them to `Compiled`). Its executed tests
-(`X86_64Simd.*`, `X86_64Relaxed.*`) compile through `x86_64/testing/SimdLowering.hpp` (`compileSimd()`,
+both targets among those that lower them (`Staged` until Task 28, the P5b-c gate, flipped them to `Compiled`). Its
+executed tests (`X86_64Simd.*`, `X86_64Relaxed.*`) compile through `x86_64/testing/SimdLowering.hpp` (`compileSimd()`,
 `instantiateSimd()`, `simdSelection()`), the one seam every x86-64 SIMD test takes, which named SIMD and relaxed
 SIMD as lowered (`ITarget::loweredFeatures()`, `SelectionContext::lowered`) while the column did not.
 
@@ -562,7 +563,7 @@ exception ([D15](design/p5b-compiler-language-completion.md#d15-exceptions-unwin
 A throw calls a runtime stub; the stub walks the frames from the exit frame the throw recorded, looks each return
 address up in its code's site table, and either finds a clause that catches, whose landing pad generated code then
 jumps to, or leaves the invocation as `Thrown`. The exception sweep reads the same frames through the same sites'
-stack maps. The row is `Staged` on both targets (P5b Tasks 14 and 15) until the gate task, Task 17, flips it.
+stack maps. The row was `Staged` on both targets (P5b Tasks 14 and 15) until the gate task, Task 17, flipped it.
 
 ### Which code has sites
 

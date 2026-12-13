@@ -827,28 +827,17 @@ TEST_CASE("Engine.compiledLoadsAndRunsOnArm64")
     CHECK(addsTwoAndThree(engine, *loaded) == 5);
 }
 
-TEST_CASE("Engine.compiledRefusesDeferredFeatureSets")
+TEST_CASE("Engine.compiledOffersEveryFeature")
 {
-    // compiledFeatures() is the widest set the compiled engine is constructed with; its loads decode and
-    // validate exactly what the other engines do with that set. The other half is
-    // Contract.Engine.compiledRefusesDeferredFeatureSets.
+    // compiledFeatures() is the widest set the compiled engine is constructed with: every feature since P5b
+    // Task 28, the P5b-c gate, flipped SIMD and relaxed SIMD, so a compiled engine loads what the other
+    // engines do with any feature set, a SIMD module included.
+    static_assert(isoline::api::compiledFeatures() == FeatureSet::all());
     auto const engine = Engine { compiledConfig() };
-    CHECK(engine.config().features == isoline::api::compiledFeatures());
-    auto const simd =
-        Engine { EngineConfig { .features = isoline::api::compiledFeatures() } }.load(v128ConstBytes());
-    REQUIRE_FALSE(simd.has_value());
-    CHECK(isoline::api::requiredFeature(simd.error()) == Feature::Simd);
-    auto const compiled = engine.load(v128ConstBytes());
-    REQUIRE_FALSE(compiled.has_value());
-    CHECK(isoline::api::requiredFeature(compiled.error()) == Feature::Simd);
-}
-
-TEST_CASE("Contract.Engine.compiledRefusesDeferredFeatureSets", "[.contract]")
-{
-    isoline::runtime::testing::endAtContractViolation();
-    std::ignore =
-        Engine { EngineConfig { .features = FeatureSet::wasm3(), .engine = ExecutionEngine::Compiled } };
-    FAIL("SURVIVED: the compiled engine accepted features it does not compile");
+    CHECK(engine.config().features == FeatureSet::all());
+    auto const simd = engine.load(v128ConstBytes());
+    if (hostRunsCompiledCode())
+        CHECK(simd.has_value());
 }
 
 TEST_CASE("Engine.deterministicCompiledNeedsAFittingGrant")
@@ -875,10 +864,9 @@ TEST_CASE("Contract.Engine.deterministicCompiledNeedsAFittingGrant", "[.contract
     isoline::runtime::testing::endAtContractViolation();
     auto config = compiledConfig();
     config.mode = ExecutionMode::Deterministic;
-    // Without a backend no frame rule sizes the grant, so none is checked; the row's other precondition, the
-    // compiled features, stands in for it there, so that the case violates the same Require on every host.
-    if (!isoline::api::hostFrameRule())
-        config.features = FeatureSet::wasm3();
+    // Without a backend no frame rule sizes the grant, so none is checked, and no other precondition of the
+    // row is left to violate there (compiledFeatures() is every feature since P5b Task 28): such a host
+    // survives.
     std::ignore = Engine { config };
     FAIL("SURVIVED: a Deterministic compiled engine whose grant its limits do not fit");
 }
@@ -889,9 +877,10 @@ TEST_CASE("Engine.compiledRowAdmitsWhatItCompiles")
     // (the contract cases above end the process at that Require; this is the predicate itself).
     auto const& row = *isoline::api::engines::rowOf(ExecutionEngine::Compiled);
     CHECK(row.admits(compiledConfig()));
-    auto uncompiled = compiledConfig();
-    uncompiled.features = FeatureSet::wasm3();
-    CHECK_FALSE(row.admits(uncompiled));
+    // Every feature set: the compiler compiles every feature since P5b Task 28.
+    auto wasm3 = compiledConfig();
+    wasm3.features = FeatureSet::wasm3();
+    CHECK(row.admits(wasm3));
     auto const rule = isoline::api::hostFrameRule();
     if (!rule)
         SKIP("no frame rule on this host: no Deterministic grant is checked");

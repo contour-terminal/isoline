@@ -54,8 +54,8 @@ inline constexpr auto NoTarget = machine::ArchitectureSet {};
 inline constexpr auto EveryTarget = machine::ArchitectureSet::every();
 
 /// Every Feature's support by the compiler, in enumerator order. The deferred ones are P5b's
-/// ("compiler language completion"); threads is compiled since P21b, and P5b-a's rows since its gate. The api
-/// refuses to construct a compiled engine whose FeatureSet is not within compiledFeatures().
+/// ("compiler language completion"), every one compiled since its sub-phase's gate; threads is compiled since
+/// P21b. The api refuses to construct a compiled engine whose FeatureSet is not within compiledFeatures().
 inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
     { .feature = Feature::SignExtension,
       .support = CompilerSupport::Compiled,
@@ -77,11 +77,11 @@ inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
       .support = CompilerSupport::Compiled,
       .lowered = EveryTarget,
       .plan = "P5" },
-    // Staged, lowered by both targets (P5b Tasks 25 and 26 on arm64; Tasks 21, 22 and 23 on x86-64): the flip
-    // to Compiled is Task 28's.
-    { .feature = Feature::Simd, .support = CompilerSupport::Staged, .lowered = EveryTarget, .plan = "P5b" },
+    // Compiled on both targets since P5b Tasks 25 and 26 (arm64) and 21, 22 and 23 (x86-64), offered since
+    // Task 28, the P5b-c gate (D2).
+    { .feature = Feature::Simd, .support = CompilerSupport::Compiled, .lowered = EveryTarget, .plan = "P5b" },
     { .feature = Feature::RelaxedSimd,
-      .support = CompilerSupport::Staged,
+      .support = CompilerSupport::Compiled,
       .lowered = EveryTarget,
       .plan = "P5b" },
     // P5b-a's rows, lowered by both targets (P5b Tasks 3, 4, 6 and 7), flipped together by its gate (Task 9).

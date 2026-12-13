@@ -454,9 +454,9 @@ the other. CMake refuses an architecture it does not know at configure time (`sp
 `requiredNativeStack()` of the default store limits and runs the script on a thread that holds it.
 
 **Implementation limits.** The compiled engine compiles the subset `compiler::compiledFeatures()` names: every
-feature of the table above but 128-bit SIMD and relaxed SIMD, which roadmap row P5b completes (tail calls, typed
-function references and wide arithmetic are compiled since P5b-a's gate, Task 9, and exception handling since P5b-b's,
-Task 17). An embedder's `api::Engine` of the compiled
+feature of the table above, the GC cut aside, as roadmap row P5b completed it (tail calls, typed function references
+and wide arithmetic are compiled since P5b-a's gate, Task 9, exception handling since P5b-b's, Task 17, and 128-bit
+SIMD and relaxed SIMD since P5b-c's, Task 28). An embedder's `api::Engine` of the compiled
 engine is constructed with features within that subset (checked), so it decodes and validates exactly the
 modules the other engines do with those features. Its own caps are `compiler::CompileLimits`, each refused with
 a named `CompileRefused`: `maxFunctionInstructions` of 4'000'000 IR instructions per function, the block
@@ -548,7 +548,7 @@ The derivations of files that stripped typed function references alone (`core/br
 `core/ref_is_null`, `core/unreached-valid`, `core/table`, `core/bulk-memory/table-sub` and `core/ref`) were
 deleted when the feature's row flipped (P5b Task 9, Decision D2): those files run whole on compiled code.
 
-**Uncovered in scope.** Every other file with deferred skips is about a deferred proposal as a whole (SIMD,
+**Uncovered in scope.** Every other file with deferred skips was about a deferred proposal as a whole (SIMD,
 relaxed SIMD, exception handling), except one, which no stripping keeps meaningful:
 `compact-imports core/compact-import-section/imports-compact` (a compact import group's items are named by
 position, so dropping its tags renumbers every later import). Typed function references, tail calls and wide
@@ -557,7 +557,9 @@ files, the `return_call*` ones and `wide-arithmetic core/wide-arithmetic`, run w
 both targets (P5b Tasks 14 and 15) and is offered since its row flipped to `Compiled` (Task 17, the P5b-b gate): the
 exception scripts, `imports`, `instance`, `custom/name/name_annot` and
 `compact-imports core/compact-import-section/imports-compact` run whole (P5b Task 16), through the object route too.
-No derivation is left.
+SIMD and relaxed SIMD compile on both targets (P5b Tasks 21 to 23 on x86-64, 25 and 26 on arm64) and are offered
+since their rows flipped to `Compiled` (Task 28, the P5b-c gate): `core/simd/*` and `core/relaxed-simd/*` run whole,
+through the object route too. No derivation is left.
 
 ### Through objects
 
@@ -569,10 +571,9 @@ version 5 (`cache::ObjectFormatVersion`; [cache.md](cache.md)): a change to the 
 another version is a miss, and nothing is migrated. A module of a `Staged` feature would stay outside the route:
 the engine does not offer the feature, so it precompiles no such module, and the runner falls back to its own
 compile, as many times per file as `tests/spec/object-outside.txt` pins, and no object carries a staged feature's
-code (`StagedFeatures.*`). P5b's gates flipped typed function references, tail calls and wide arithmetic (Task 9)
-and exception handling (Task 17); the one staged row left is SIMD with relaxed SIMD, compiled on both targets (P5b
-Tasks 25 and 26 on arm64, 21 to 23 on x86-64) until Task 28 flips it, so the file pins the SIMD and relaxed-SIMD
-modules, the same count on either target.
+code (`StagedFeatures.*`). P5b's gates flipped typed function references, tail calls and wide arithmetic (Task 9),
+exception handling (Task 17) and SIMD with relaxed SIMD (Task 28), the last staged rows, so the file pins no module:
+every module of every object-route run goes through the object.
 
 ## The GC cut
 

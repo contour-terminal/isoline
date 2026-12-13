@@ -70,8 +70,9 @@ namespace
 constexpr auto P21bFeatures = FeatureSet::none().with(Feature::Threads);
 
 /// The features P5b compiles and offers, each flipped to Compiled by its sub-phase's gate task (Decision D2):
-/// exception handling, by Task 17 (P5b-b).
-constexpr auto P5bFeatures = FeatureSet::none().with(Feature::ExceptionHandling);
+/// exception handling, by Task 17 (P5b-b); SIMD and relaxed SIMD, by Task 28 (P5b-c).
+constexpr auto P5bFeatures =
+    FeatureSet::none().with(Feature::ExceptionHandling).with(Feature::Simd).with(Feature::RelaxedSimd);
 
 /// The features the compiler defers: P5's to P5b, as the plan's Decisions list them.
 constexpr auto DeferredFeatures = FeatureSet::none();
@@ -89,9 +90,9 @@ constexpr auto P5bAFeatures = FeatureSet::none()
                                   .with(Feature::WideArithmetic)
                                   .with(Feature::TailCall);
 
-/// The features compiled but not yet offered (Decision D2): SIMD and relaxed SIMD, lowered by both targets
-/// since P5b Task 23 (arm64's since Tasks 25 and 26).
-constexpr auto StagedFeatures = FeatureSet::none().with(Feature::Simd).with(Feature::RelaxedSimd);
+/// The features compiled but not yet offered (Decision D2): none since P5b Task 28 flipped SIMD and relaxed
+/// SIMD, the last staged rows.
+constexpr auto StagedFeatures = FeatureSet::none();
 
 /// (ref null 0): a nullable reference to the module's first type.
 constexpr auto RefNullType0 = concreteRef(0, Nullable::Yes);
@@ -156,7 +157,7 @@ std::expected<void, CompileError> checkWithoutExceptions(ValidatedModule const& 
 }
 
 /// checkModuleWithin() of @p module against every feature the targets compile but SIMD and relaxed SIMD: what
-/// a walk of a SIMD position refuses, now that both targets lower SIMD (P5b Task 23).
+/// a walk of a SIMD position refuses, now that both targets compile SIMD (P5b Task 28).
 std::expected<void, CompileError> checkWithoutSimd(ValidatedModule const& module)
 {
     return isoline::compiler::checkModuleWithin(
@@ -202,7 +203,7 @@ TEST_CASE("FeatureSupport.tableIsComplete")
             case CompilerSupport::Staged:
                 staged = staged.with(row.feature);
                 CHECK(row.plan == "P5b");
-                // Every staged row is lowered by both targets: SIMD's and relaxed SIMD's since P5b Task 23.
+                // A staged row is lowered by both targets before its flip, as SIMD's were from P5b Task 23.
                 CHECK(row.lowered == EveryTarget);
                 break;
             case CompilerSupport::Compiled:
@@ -225,13 +226,14 @@ TEST_CASE("FeatureSupport.tableIsComplete")
         for (auto const& row: CompilerFeatureTable)
             CHECK(isoline::compiler::refusesModules(row.feature, target.architecture)
                   == (deferred.has(row.feature) || intermediate.has(row.feature)));
-        CHECK(moduleFeatures(target.architecture) == compiled.with(Feature::Simd).with(Feature::RelaxedSimd));
+        CHECK(moduleFeatures(target.architecture) == compiled);
     }
     // Every plan's feature, and the ones another plan already compiles (P21b's threads): every Feature today.
     CHECK(isoline::compiler::plannedFeatures() == FeatureSet::all());
-    CHECK(moduleFeatures() == compiled.with(Feature::Simd).with(Feature::RelaxedSimd));
+    CHECK(moduleFeatures() == compiled);
     CHECK(compiledFeatures() == compiled);
-    static_assert(!compiledFeatures().has(Feature::Simd) && compiledFeatures().has(Feature::Memory64));
+    static_assert(compiledFeatures().has(Feature::Simd) && compiledFeatures().has(Feature::RelaxedSimd));
+    static_assert(compiledFeatures().has(Feature::Memory64));
     static_assert(compiledFeatures().has(Feature::ExceptionHandling));
 }
 
@@ -258,8 +260,7 @@ TEST_CASE("FeatureSupport.refusesByUseNotBySet")
     {
         INFO(info.text);
         auto const checked = checkOpcode(info.opcode, 0);
-        CHECK(checked.has_value()
-              == moduleFeatures().with(Feature::Simd).with(Feature::RelaxedSimd).includes(info.required));
+        CHECK(checked.has_value() == moduleFeatures().includes(info.required));
         if (!checked)
         {
             REQUIRE(checked.error().feature.has_value());
@@ -572,7 +573,8 @@ TEST_CASE("FeatureSupport.compiledFeaturesIgnoreStaging")
 {
     // compiledFeatures() is one constexpr set on every host (P5b Decision D2): its Compiled rows alone. No
     // row short of Compiled joins it, however many targets lower it, so a row staged for one target, or for
-    // both, is never offered before its flip.
+    // both, is never offered before its flip. Every row is Compiled since P5b Task 28, so each is staged in
+    // turn: the staging takes it, and it alone, out of the set.
     static_assert(compiledFeatures() == compiledFeaturesOf(CompilerFeatureTable));
     auto const stagings = std::to_array<ArchitectureSet>({
         ArchitectureSet {}.with(Architecture::X64),
@@ -581,12 +583,11 @@ TEST_CASE("FeatureSupport.compiledFeaturesIgnoreStaging")
     });
     for (auto const& row: CompilerFeatureTable)
     {
-        if (row.support == CompilerSupport::Compiled)
-            continue;
         for (auto const& lowered: stagings)
         {
             INFO(isoline::featureRow(row.feature).name);
-            CHECK(compiledFeaturesOf(stagedOn(row.feature, lowered)) == compiledFeatures());
+            CHECK(compiledFeaturesOf(stagedOn(row.feature, lowered))
+                  == compiledFeatures().without(row.feature));
         }
     }
 }

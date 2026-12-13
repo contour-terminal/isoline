@@ -341,13 +341,14 @@ TEST_CASE("EngineChoice.anObjectsIdentityBuildsItsEngine")
         CHECK(choice.error().refusal == isoline::cli::Refusal::EngineRefused);
         CHECK_THAT(choice.error().message, Catch::Matchers::ContainsSubstring("another architecture or ABI"));
     }
-    SECTION("an identity of proposals this build does not compile")
+    SECTION("an identity of proposals this build does not compile: one not closed over its prerequisites")
     {
-        auto wider = identity;
-        wider.features = isoline::FeatureSet::all().withPrerequisites();
-        REQUIRE_FALSE(isoline::compiler::compiledFeatures().includes(wider.features));
+        // Every closed set compiles since P5b Task 28 (compiledFeatures() is every feature).
+        auto open = identity;
+        open.features = isoline::FeatureSet::none().with(isoline::Feature::ReferenceTypes);
+        REQUIRE_FALSE(open.features.checkPrerequisites().has_value());
         auto const choice =
-            engineConfigFrom(wider, FeatureChoice::All, bare, TextLimits {}, fixture.environment);
+            engineConfigFrom(open, FeatureChoice::All, bare, TextLimits {}, fixture.environment);
         REQUIRE_FALSE(choice.has_value());
         CHECK(choice.error().refusal == isoline::cli::Refusal::EngineRefused);
         CHECK_THAT(choice.error().message,
