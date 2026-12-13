@@ -130,6 +130,9 @@ struct EndKindRow
     std::optional<canonical::TrapCode> liftDone;
     /// A drop of it before it is Done, for the one kind that must finish its copy first.
     std::optional<canonical::TrapCode> dropBeforeDone;
+    /// A forward of it once it is Done: the suite's words for a stream's (forward.wast), and for a future's,
+    /// which no suite asserts, its EndKindRow::done trap, which says why it is.
+    canonical::TrapCode forwardDone;
 };
 
 /// Every end kind, one row per WaitableKind past WaitableKind::Subtask, in enumerator order.
@@ -145,7 +148,8 @@ inline constexpr auto EndKindTable = std::to_array<EndKindRow>({
       .familyWord = "stream",
       .liftBusy = canonical::TrapCode::RemoveBusyStream,
       .liftDone = canonical::TrapCode::LiftDroppedStream,
-      .dropBeforeDone = std::nullopt },
+      .dropBeforeDone = std::nullopt,
+      .forwardDone = canonical::TrapCode::ForwardAfterWritableDropped },
     { .kind = WaitableKind::WritableStream,
       .family = EndFamily::Stream,
       .direction = CopyDirection::Write,
@@ -157,7 +161,8 @@ inline constexpr auto EndKindTable = std::to_array<EndKindRow>({
       .familyWord = "stream",
       .liftBusy = std::nullopt,
       .liftDone = std::nullopt,
-      .dropBeforeDone = std::nullopt },
+      .dropBeforeDone = std::nullopt,
+      .forwardDone = canonical::TrapCode::ForwardAfterReadableDropped },
     { .kind = WaitableKind::ReadableFuture,
       .family = EndFamily::Future,
       .direction = CopyDirection::Read,
@@ -169,7 +174,8 @@ inline constexpr auto EndKindTable = std::to_array<EndKindRow>({
       .familyWord = "future",
       .liftBusy = canonical::TrapCode::RemoveBusyFuture,
       .liftDone = canonical::TrapCode::LiftDoneFuture,
-      .dropBeforeDone = std::nullopt },
+      .dropBeforeDone = std::nullopt,
+      .forwardDone = canonical::TrapCode::ReadFromDoneFuture },
     { .kind = WaitableKind::WritableFuture,
       .family = EndFamily::Future,
       .direction = CopyDirection::Write,
@@ -181,7 +187,8 @@ inline constexpr auto EndKindTable = std::to_array<EndKindRow>({
       .familyWord = "future",
       .liftBusy = std::nullopt,
       .liftDone = std::nullopt,
-      .dropBeforeDone = canonical::TrapCode::DropUnwrittenFuture },
+      .dropBeforeDone = canonical::TrapCode::DropUnwrittenFuture,
+      .forwardDone = canonical::TrapCode::WriteToDroppedFuture },
 });
 
 static_assert(
@@ -493,6 +500,16 @@ class End: public Waitable
     /// @throws std::bad_alloc When a trap's message cannot be stored.
     [[nodiscard]] std::expected<void, canonical::Trap> dropEnd();
 
+    /// The checks dropEnd() makes of the end's state, without dropping it: for a caller that must take the
+    /// end's handle out of its table between the checks and dropUnchecked().
+    /// @return Nothing; or what dropEnd() returns for a refused drop.
+    /// @throws std::bad_alloc When a trap's message cannot be stored.
+    [[nodiscard]] std::expected<void, canonical::Trap> admitDrop() const;
+
+    /// dropEnd() once admitDrop() admitted it: the end's other end is told, and it leaves its set and its
+    /// table, which destroys it: nothing of it may be touched afterwards.
+    void dropUnchecked() noexcept;
+
     /// definitions.py's End.forward: @p source's writer feeds @p destination's reader from now on, and both
     /// ends leave their table; or, when they are the two ends of one pair or either's other end dropped, both
     /// drop. Copies pending on both sides of the splice complete as far as the smaller allows.
@@ -513,6 +530,12 @@ class End: public Waitable
     ///         it is Done, or LiftInWaitableSet.
     /// @throws std::bad_alloc When a trap's message cannot be stored.
     [[nodiscard]] std::expected<void, canonical::Trap> admitLift() const;
+
+    /// The checks `forward` makes of each of its ends, in its order: its state, then its set.
+    /// @return Nothing; or ForwardBusy while it copies, its kind's EndKindRow::forwardDone trap once it is
+    ///         Done, or ForwardInWaitableSet.
+    /// @throws std::bad_alloc When a trap's message cannot be stored.
+    [[nodiscard]] std::expected<void, canonical::Trap> admitForward() const;
 
     /// definitions.py's lift_async_value: the end has no holder now, while it passes between instances. It
     /// keeps its last holder's element type, which what it is lowered as is checked against.
@@ -571,10 +594,6 @@ class End: public Waitable
 
     /// End.copy without the built-ins' checks: what forward() repeats on an end that copies already.
     [[nodiscard]] std::expected<void, canonical::Trap> copyLinked(std::unique_ptr<IElementBuffer> buffer);
-
-    /// End.drop without the built-ins' checks (checked: no copy in progress), then the end leaves its table,
-    /// which destroys it.
-    void dropUnchecked() noexcept;
 
     /// Leaves its set and its table, which destroys it: nothing of it may be touched afterwards.
     void destroy() noexcept;

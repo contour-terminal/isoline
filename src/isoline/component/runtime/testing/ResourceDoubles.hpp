@@ -161,7 +161,7 @@ class FakeBuiltinHost final: public IBuiltinHost
 
     [[nodiscard]] ResourceStore& resources() noexcept override { return _resources; }
     /// Its stream and future ends, as a store's: what handle operations take.
-    [[nodiscard]] EndTable& ends() noexcept { return _ends; }
+    [[nodiscard]] EndTable& ends() noexcept override { return _ends; }
     [[nodiscard]] canonical::PendingTrap& pendingTrap() noexcept override { return _pending; }
     [[nodiscard]] Thread* currentThread() const noexcept override { return thread; }
     [[nodiscard]] Task* currentTask() const noexcept override { return task; }

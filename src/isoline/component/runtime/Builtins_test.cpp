@@ -65,7 +65,23 @@ TEST_CASE("Builtins.tableCoversEveryCanonRow")
                                                                   CanonBuiltin::ThreadSuspendThenResume,
                                                                   CanonBuiltin::ThreadYieldThenResume,
                                                                   CanonBuiltin::ThreadSuspendThenPromote,
-                                                                  CanonBuiltin::ThreadYieldThenPromote });
+                                                                  CanonBuiltin::ThreadYieldThenPromote,
+                                                                  CanonBuiltin::StreamNew,
+                                                                  CanonBuiltin::StreamRead,
+                                                                  CanonBuiltin::StreamWrite,
+                                                                  CanonBuiltin::StreamCancelRead,
+                                                                  CanonBuiltin::StreamCancelWrite,
+                                                                  CanonBuiltin::StreamDropReadable,
+                                                                  CanonBuiltin::StreamDropWritable,
+                                                                  CanonBuiltin::StreamForward,
+                                                                  CanonBuiltin::FutureNew,
+                                                                  CanonBuiltin::FutureRead,
+                                                                  CanonBuiltin::FutureWrite,
+                                                                  CanonBuiltin::FutureCancelRead,
+                                                                  CanonBuiltin::FutureCancelWrite,
+                                                                  CanonBuiltin::FutureDropReadable,
+                                                                  CanonBuiltin::FutureDropWritable,
+                                                                  CanonBuiltin::FutureForward });
     auto covered = std::size_t { 0 };
     for (auto const& canon: CanonBuiltinTable)
     {

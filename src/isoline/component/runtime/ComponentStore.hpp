@@ -508,7 +508,7 @@ class ComponentStore final: public IBuiltinHost
 
     /// Its stream and future ends, charged to liveBytes(): those a handle table names, and those passing
     /// between two instances, which no table does.
-    [[nodiscard]] EndTable& ends() noexcept { return _ends; }
+    [[nodiscard]] EndTable& ends() noexcept override { return _ends; }
 
     /// Instantiates @p code's root plan with @p imports, executing its plans on an explicit stack of
     /// frames (D1). Before any step: refuses a call re-entering the store (Reentrant), a locked-down store,

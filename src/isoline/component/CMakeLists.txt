@@ -34,6 +34,7 @@ target_sources(isoline_component
         runtime/Calls.cpp
         runtime/Waitables.cpp
         runtime/Streams.cpp
+        runtime/StreamBuiltins.cpp
         runtime/Threads.cpp
         runtime/Scheduler.cpp
         validate/Validator.cpp
@@ -72,6 +73,7 @@ target_sources(isoline_component
             runtime/Calls.hpp
             runtime/Waitables.hpp
             runtime/Streams.hpp
+            runtime/StreamBuiltins.hpp
             runtime/Growth.hpp
             runtime/CallSides.hpp
             runtime/Threads.hpp

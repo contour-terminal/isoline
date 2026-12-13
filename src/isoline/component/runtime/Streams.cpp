@@ -511,7 +511,7 @@ std::expected<void, canonical::Trap> End::cancel(binary::Asyncness asyncness)
     return {};
 }
 
-std::expected<void, canonical::Trap> End::dropEnd()
+std::expected<void, canonical::Trap> End::admitDrop() const
 {
     // The drop built-ins' checks of the end's state.
     auto const& row = endKindRow(_kind);
@@ -519,6 +519,13 @@ std::expected<void, canonical::Trap> End::dropEnd()
         return std::unexpected { trapOf(row.dropBusy) };
     if (row.dropBeforeDone && _state != EndState::Done)
         return std::unexpected { trapOf(*row.dropBeforeDone) };
+    return {};
+}
+
+std::expected<void, canonical::Trap> End::dropEnd()
+{
+    if (auto admitted = admitDrop(); !admitted)
+        return admitted;
     dropUnchecked();
     return {};
 }
@@ -580,6 +587,20 @@ std::expected<void, canonical::Trap> End::admitLift() const
         return std::unexpected { trapOf(*row.liftDone) };
     if (waitableSet() != nullptr)
         return std::unexpected { trapOf(TrapCode::LiftInWaitableSet, row.familyWord) };
+    return {};
+}
+
+std::expected<void, canonical::Trap> End::admitForward() const
+{
+    // definitions.py's forward: trap_if(state != IDLE), in the suite's words, then
+    // trap_if(in_waitable_set()).
+    auto const& row = endKindRow(_kind);
+    if (copyingOrCancelling())
+        return std::unexpected { trapOf(TrapCode::ForwardBusy, row.familyWord) };
+    if (_state == EndState::Done)
+        return std::unexpected { trapOf(row.forwardDone) };
+    if (waitableSet() != nullptr)
+        return std::unexpected { trapOf(TrapCode::ForwardInWaitableSet, row.familyWord) };
     return {};
 }
 

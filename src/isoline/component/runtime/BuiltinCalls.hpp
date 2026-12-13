@@ -2,7 +2,7 @@
 #pragma once
 // What the core functions of the async half's built-ins share (P12): the host function that runs a
 // built-in's operation and writes its one result, the decoding of their core arguments, and the checks every
-// one of them makes first. AsyncBuiltins.cpp makes its core functions of it.
+// one of them makes first. AsyncBuiltins.cpp and StreamBuiltins.cpp make their core functions of it.
 
 #include <cstddef>
 #include <cstdint>
