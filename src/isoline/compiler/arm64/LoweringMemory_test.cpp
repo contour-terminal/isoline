@@ -604,7 +604,7 @@ TEST_CASE("Arm64Memory.checkShapeWithoutSpectre")
 TEST_CASE("Arm64Memory.memory32NeverUsesTheRawXIndex")
 {
     // Review Focus 2: every memory32 address computation reads its index through uxtw, an extended-register
-    // add's or a register offset's.
+    // add's or a register offset's, or through a W move that zero-extends it.
     for (auto const spectre: SpectreModes)
         for (auto const& [wat, options]: memoryModules(spectre))
         {
@@ -633,6 +633,14 @@ TEST_CASE("Arm64Memory.memory32NeverUsesTheRawXIndex")
                     if (reg == nullptr || reg->name != index || reg->role == OperandRole::Def)
                         continue;
                     ++uses;
+                    // An extended-register add's uxtw, or the W move that widens it for the block's checks
+                    // (MemoryCheck::widenedIndex).
+                    if (instruction.name == "OrrW")
+                    {
+                        CHECK(slot == 2);
+                        CHECK(isZero(registerAt(instruction, 1)));
+                        continue;
+                    }
                     CHECK(instruction.name == "AddExtendedX");
                     CHECK(slot == 2);
                     CHECK(immediateAt(instruction, 3) == 0b010);
@@ -889,6 +897,87 @@ TEST_CASE("Arm64Memory.aBoundedIndexEndsWithOneWAdd")
             }
         }
     }
+}
+
+TEST_CASE("Arm64Memory.aWidenedIndexEndsWithOneXAdd")
+{
+    // checkMemory32 given its index widened (a W move's, the high half 0) and an encodable span, where no W
+    // add forms the end: one X add of the span to it, no reach in a register. Every edge row keeps its
+    // outcome with the index's register's high bits set.
+    constexpr auto Base = uint64_t { 0x10'0000 };
+    constexpr auto Ones32 = uint64_t { std::numeric_limits<uint32_t>::max() };
+    for (auto const& edge: isoline::compiler::intermediate::testing::MemoryGuardEdges)
+    {
+        auto const span = edge.offset + edge.size;
+        if (edge.indexType != Type::I32 || span > 0xFFF)
+            continue;
+        INFO("index " << edge.index << " offset " << edge.offset << " size " << edge.size);
+        auto scratch = Scratch {};
+        auto const index = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
+        auto const base = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
+        auto const bound = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
+        auto const widened = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
+        scratch.writer.emit(
+            arm64::Mnemonic::OrrW,
+            { scratch.writer.def(widened),
+              RegisterOperand { .name = RegisterName::of(arm64::physical(arm64::GeneralRegister::Zero)),
+                                .role = OperandRole::Use },
+              scratch.writer.use(index) });
+        auto const check = arm64::MemoryCheck { .index = index,
+                                                .base = base,
+                                                .bound = bound,
+                                                .offset = edge.offset,
+                                                .size = edge.size,
+                                                .spectre = SpectreGuard::Enabled,
+                                                .widenedIndex = widened };
+        REQUIRE(arm64::takesAWidenedIndex(check));
+        auto const pointer = arm64::checkMemory32(scratch.writer, check);
+        REQUIRE(pointer.has_value());
+        auto const names = namesOf(scratch.function);
+        INFO(joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "AddImmediateX" }) == 1);
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "AddExtendedX" }));
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "MoveConstant" }));
+        auto const evaluation = evaluate(scratch.function,
+                                         scratch.block,
+                                         { { std::to_underlying(index), edge.index | (Ones32 << 32) },
+                                           { std::to_underlying(base), Base },
+                                           { std::to_underlying(bound), edge.bound } });
+        CHECK(evaluation.misunderstood == 0);
+        if (edge.outcome == EdgeOutcome::Traps)
+        {
+            CHECK(evaluation.trap == TrapCode::OutOfBoundsMemoryAccess);
+            CHECK(evaluation.valueOf(*pointer) == 0);
+        }
+        else
+        {
+            CHECK_FALSE(evaluation.trap.has_value());
+            CHECK(evaluation.valueOf(*pointer) - edge.size == Base + edge.fits);
+        }
+    }
+}
+
+TEST_CASE("Arm64Memory.checksOfOneIndexShareItsWidening")
+{
+    // Four accesses of one unbounded index in a block: the index zero-extended once (a W move), each end an
+    // X add of its span to it; a single access keeps the extended add of its reach.
+    auto const shared = selectionOf(moduleOf("i32",
+                                             "i32",
+                                             "(drop (i32.load offset=16 (local.get 0))) "
+                                             "(drop (i32.load offset=256 (local.get 0))) "
+                                             "(i32.store offset=512 (local.get 0) (i32.const 0)) "
+                                             "(drop (i64.load offset=1024 (local.get 0)))"));
+    auto const names = namesOf(*shared.selected->function);
+    INFO(joined(names));
+    CHECK(std::ranges::count(names, std::string_view { "OrrW" }) == 1);
+    CHECK(std::ranges::count(names, std::string_view { "AddImmediateX" }) == 4);
+    CHECK_FALSE(std::ranges::contains(names, std::string_view { "AddExtendedX" }));
+    CHECK_FALSE(std::ranges::contains(names, std::string_view { "MoveConstant" }));
+    auto const single = selectionOf(moduleOf("i32", "i32", "(drop (i32.load offset=16 (local.get 0)))"));
+    auto const alone = namesOf(*single.selected->function);
+    INFO(joined(alone));
+    CHECK(std::ranges::contains(alone, std::string_view { "AddExtendedX" }));
+    CHECK_FALSE(std::ranges::contains(alone, std::string_view { "OrrW" }));
 }
 
 TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")

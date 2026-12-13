@@ -519,7 +519,11 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::TrapIf: return { { "TrapIf" } };
         case EmitterKind::TrapIfSubject: return { { "TrapIfSubject" } };
         case EmitterKind::CheckMemory:
-            return { { "MoveConstant" }, { "AddExtendedX", "AddsX" }, { "SubsX" }, { "TrapIf" } };
+            // The reach, or the index widened for the block's checks of it (MemoryCheck::widenedIndex).
+            return { { "MoveConstant", "OrrW" },
+                     { "AddExtendedX", "AddsX", "AddImmediateX" },
+                     { "SubsX" },
+                     { "TrapIf" } };
         case EmitterKind::GuardAddress:
         case EmitterKind::InBoundsAddress: return { { "AddImmediateX", "AddX" } };
         case EmitterKind::GuardPageAddress: return {};
