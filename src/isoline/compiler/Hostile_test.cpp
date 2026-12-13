@@ -43,6 +43,7 @@
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/FunctionArena.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
@@ -1441,20 +1442,264 @@ TEST_CASE("Hostile.everyLoweringSequenceHasAWeightProbe")
 
 namespace
 {
+
+/// How many operations a vector weight probe chains (vectorPieceOf()).
+constexpr auto VectorProbeOperations = uint32_t { 1'024 };
+
+/// The lanes of @p info's lane immediate: 128 bits over the width its name gives (`i16x8.…` 8,
+/// `v128.load32_lane` 4).
+[[nodiscard]] uint32_t lanesOf(isoline::binary::OpcodeInfo const& info)
+{
+    auto const text = info.text;
+    for (auto const& [prefix, lanes]: { std::pair { std::string_view { "i8x16" }, 16U },
+                                        std::pair { std::string_view { "i16x8" }, 8U },
+                                        std::pair { std::string_view { "i32x4" }, 4U },
+                                        std::pair { std::string_view { "f32x4" }, 4U },
+                                        std::pair { std::string_view { "i64x2" }, 2U },
+                                        std::pair { std::string_view { "f64x2" }, 2U },
+                                        std::pair { std::string_view { "v128.load8_" }, 16U },
+                                        std::pair { std::string_view { "v128.store8_" }, 16U },
+                                        std::pair { std::string_view { "v128.load16_" }, 8U },
+                                        std::pair { std::string_view { "v128.store16_" }, 8U },
+                                        std::pair { std::string_view { "v128.load32_" }, 4U },
+                                        std::pair { std::string_view { "v128.store32_" }, 4U },
+                                        std::pair { std::string_view { "v128.load64_" }, 2U },
+                                        std::pair { std::string_view { "v128.store64_" }, 2U } })
+        if (text.starts_with(prefix))
+            return lanes;
+    FAIL("no lanes for " << text);
+    return 0;
+}
+
+/// How a vector weight probe's operation reads its operand count: a shift's from a local, or a constant.
+enum class ShiftCount : uint8_t
+{
+    Variable, ///< From local 0.
+    Constant, ///< i32.const 3: a shift's immediate form.
+};
+
+/// One vector weight probe: VectorProbeOperations of one SIMD opcode, chained.
+struct VectorProbe
+{
+    isoline::binary::OpcodeInfo const* info = nullptr; ///< The opcode.
+    std::string name;                                  ///< The opcode's text, and how it is chained.
+    std::string piece;                                 ///< The chain, one piece (repetitions 1).
+};
+
+/// The chain of VectorProbeOperations of @p info: a v128 accumulator, seeded from $v128, through each
+/// operation in turn, and its lane 1 into local 2 at the end, which the function's result reads. An operation
+/// takes the accumulator as its first operand, $v128 as its others; one to a scalar is followed by the splat
+/// of the scalar's lanes, one from a scalar preceded by lane 0's extraction, so that each operation's operand
+/// is the operation before; a lane operation names the highest lane, a memory access an offset of its own.
+/// The vector shuffle has a probe of its own (shufflePiece()).
+[[nodiscard]] std::optional<std::string> vectorPieceOf(isoline::binary::OpcodeInfo const& info,
+                                                       ShiftCount count)
+{
+    using isoline::binary::ImmediateKind;
+    using isoline::binary::OpcodeSignature;
+    if (info.immediate == ImmediateKind::Shuffle)
+        return std::nullopt;
+    auto const lane = [&] {
+        return std::format(" {}", lanesOf(info) - 1);
+    };
+    auto const chained = [&](auto const& operation) {
+        auto piece = std::string { "local.get $v128" };
+        for (auto const index: std::views::iota(uint32_t { 0 }, VectorProbeOperations))
+            piece += operation(index);
+        return piece + " i64x2.extract_lane 1 local.set 2";
+    };
+    auto const text = std::string { info.text };
+    if (info.immediate == ImmediateKind::MemArg || info.immediate == ImmediateKind::MemArgLane)
+    {
+        // Each access an offset of its own, further from the one before than a widened check spans, so that
+        // each keeps its own bounds check, as accesses of distinct indices do.
+        auto const offset = [](uint32_t index) {
+            return std::format(" offset={}",
+                               (isoline::compiler::intermediate::MaximumCheckSpan + 16) * uint64_t { index });
+        };
+        auto const laneOf = [&] {
+            return info.immediate == ImmediateKind::MemArgLane ? lane() : std::string {};
+        };
+        if (text.starts_with("v128.store"))
+        {
+            auto piece = std::string {};
+            for (auto const index: std::views::iota(uint32_t { 0 }, VectorProbeOperations))
+                piece += " local.get 0 local.get $v128 " + text + offset(index) + laneOf();
+            return piece;
+        }
+        if (info.immediate == ImmediateKind::MemArgLane)
+            return chained([&](uint32_t index) {
+                return " local.set $v128 local.get 0 local.get $v128 " + text + offset(index) + laneOf();
+            });
+        return chained([&](uint32_t index) { return " local.get 0 " + text + offset(index) + " v128.xor"; });
+    }
+    auto const immediate = info.immediate == ImmediateKind::LaneIndex ? lane() : std::string {};
+    auto const operation = " " + text + immediate;
+    switch (info.signature)
+    {
+        case OpcodeSignature::ToV128:
+            return chained([](uint32_t index) {
+                return std::format(
+                    " v128.const i32x4 {} {} {} {} v128.xor", index, ~index, index * 7, index + 1);
+            });
+        case OpcodeSignature::V128ToV128: return chained([&](uint32_t) { return std::string { operation }; });
+        case OpcodeSignature::V128V128ToV128:
+            return chained([&](uint32_t) { return " local.get $v128" + operation; });
+        case OpcodeSignature::V128V128V128ToV128:
+            return chained([&](uint32_t) { return " local.get $v128 local.get $v128" + operation; });
+        case OpcodeSignature::V128ToI32: return chained([&](uint32_t) { return operation + " i32x4.splat"; });
+        case OpcodeSignature::V128ToI64: return chained([&](uint32_t) { return operation + " i64x2.splat"; });
+        case OpcodeSignature::V128ToF32: return chained([&](uint32_t) { return operation + " f32x4.splat"; });
+        case OpcodeSignature::V128ToF64: return chained([&](uint32_t) { return operation + " f64x2.splat"; });
+        case OpcodeSignature::I32ToV128:
+            return chained([&](uint32_t) { return " i32x4.extract_lane 0" + operation; });
+        case OpcodeSignature::I64ToV128:
+            return chained([&](uint32_t) { return " i64x2.extract_lane 0" + operation; });
+        case OpcodeSignature::F32ToV128:
+            return chained([&](uint32_t) { return " f32x4.extract_lane 0" + operation; });
+        case OpcodeSignature::F64ToV128:
+            return chained([&](uint32_t) { return " f64x2.extract_lane 0" + operation; });
+        case OpcodeSignature::V128I32ToV128:
+            return chained([&](uint32_t) {
+                return (count == ShiftCount::Constant ? " i32.const 3" : " local.get 0") + operation;
+            });
+        case OpcodeSignature::V128I64ToV128:
+            return chained([&](uint32_t) { return " local.get 2" + operation; });
+        case OpcodeSignature::V128F32ToV128:
+            return chained([&](uint32_t) { return " local.get 5" + operation; });
+        case OpcodeSignature::V128F64ToV128:
+            return chained([&](uint32_t) { return " local.get 3" + operation; });
+        default: FAIL("no vector probe for " << text); return std::nullopt;
+    }
+}
+
+/// Whether @p info is a shift: its count an i32 operand, a constant one lowered to an immediate form.
+[[nodiscard]] bool isShift(isoline::binary::OpcodeInfo const& info)
+{
+    return info.signature == isoline::binary::OpcodeSignature::V128I32ToV128
+           && !info.text.contains("replace_lane");
+}
+
+/// Every vector weight probe: one per opcode of the SIMD proposals (but the shuffle's), and a shift's second,
+/// of a constant count.
+std::vector<VectorProbe> const& vectorProbes()
+{
+    static auto const probes = [] {
+        auto all = std::vector<VectorProbe> {};
+        for (auto const& info: isoline::binary::OpcodeTable)
+        {
+            if (info.proposal != isoline::Feature::Simd && info.proposal != isoline::Feature::RelaxedSimd)
+                continue;
+            auto counts = std::vector { ShiftCount::Variable };
+            if (isShift(info))
+                counts.push_back(ShiftCount::Constant);
+            for (auto const count: counts)
+                if (auto piece = vectorPieceOf(info, count))
+                    all.push_back(
+                        VectorProbe { .info = &info,
+                                      .name = std::string { info.text }
+                                              + (count == ShiftCount::Constant ? " (constant)" : ""),
+                                      .piece = std::move(*piece) });
+        }
+        return all;
+    }();
+    return probes;
+}
+
+/// The vector probes of @p weightClass: of the opcodes classOf() puts in it.
+[[nodiscard]] auto vectorProbesOf(isoline::compiler::CompileWeightClass weightClass)
+{
+    return vectorProbes() | std::views::filter([weightClass](VectorProbe const& probe) {
+               return isoline::compiler::classOf(probe.info->opcode) == weightClass;
+           });
+}
+
+/// @p probe measured as checkWeightClass() measures a weight probe, compiled for @p architecture with
+/// @p features (named @p target) in both modes: its function allocates no more than its opcode's class's
+/// weight there (compileWeightOf()) per unit of the opcode, the weights of its Plain units and of its units
+/// that are no instruction taken off, and so no more than its reservation; and its code holds at least two
+/// bytes per operation, so that none was removed before it was measured. The operations a chain needs
+/// besides its own (a splat after an extraction, an extraction before a splat) are charged to the opcode,
+/// not taken off at their weights: so its share rests on Plain alone, as every other class's does, and no
+/// SIMD class's weight lowers another's. It prints what it measured, which docs/compiler.md's table records.
+void checkVectorProbe(VectorProbe const& probe,
+                      Architecture architecture,
+                      isoline::compiler::machine::CpuFeatures features,
+                      std::string_view target)
+{
+    auto const weightClass = isoline::compiler::classOf(probe.info->opcode);
+    auto const module = moduleOf(WeightProbe {
+        .weightClass = weightClass, .name = probe.name, .piece = probe.piece, .repetitions = 1 });
+    auto const& function = module->module().code.front();
+    auto const units = static_cast<uint64_t>(
+        std::ranges::count(function.body, probe.info->opcode, &isoline::binary::Instruction::opcode));
+    REQUIRE(units >= VectorProbeOperations);
+    auto const bytesPerUnit = isoline::compiler::compileWeightOf(weightClass, architecture, features);
+    auto const reservation =
+        isoline::compiler::compileReservationOf(module->module(), function, architecture, features);
+    auto charged = uint64_t { 0 };
+    for (auto const& instruction: function.body)
+        if (auto const unitClass = isoline::compiler::classOf(instruction.opcode);
+            unitClass != isoline::compiler::CompileWeightClass::Plain
+            || instruction.opcode == probe.info->opcode)
+            charged += isoline::compiler::compileWeightOf(unitClass, architecture, features);
+    auto const others =
+        reservation - isoline::compiler::CompileFunctionOverheadBytes[static_cast<std::size_t>(architecture)]
+        - charged;
+    auto perUnit = uint64_t { 0 };
+    auto allocated = uint64_t { 0 };
+    for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+    {
+        auto arena = MeasuringArena { LargeBudget };
+        auto const compiled = compileOn(
+            *module, uncapped(hostileConfigFor(architecture, mode, features)), arena, CompileCancellation {});
+        INFO(target << ' ' << probe.name << ": "
+                    << (compiled ? std::string { "compiled" }
+                                 : isoline::compiler::describe(compiled.error())));
+        REQUIRE(compiled.has_value());
+        CHECK(compiled->code.size() >= 2 * units);
+        REQUIRE(arena.windows().size() == 4);
+        auto const& window = arena.windows().front();
+        allocated = std::max(allocated, window.peak - window.baseline);
+        perUnit = std::max(perUnit, (allocated > others ? allocated - others : 0) / units);
+    }
+    std::println("vector weight {} {} [{}]: {} units, {} allocated, {} per unit (weight {})",
+                 target,
+                 probe.name,
+                 isoline::compiler::CompileWeights[static_cast<std::size_t>(weightClass)].name,
+                 units,
+                 allocated,
+                 perUnit,
+                 bytesPerUnit);
+    INFO(target << ' ' << probe.name);
+    CHECK(perUnit <= bytesPerUnit);
+    CHECK(allocated <= reservation);
+}
+
+} // namespace
+
+namespace
+{
 /// The weight column (CompileWeights), measured for @p weightClass: each of its probes' functions
 /// allocates, from its reservation on and its code included, no more than the class's weight per unit of
 /// the class, the whole allocation counted against those units alone; and so within its reservation. It
 /// prints what it measured, which docs/compiler.md's table records; a weight is the most of its class's
 /// probes with half again of headroom. Both modes: Deterministic adds a countdown to every poll. Measured
 /// for @p architecture's column, compiled for it with @p features on every host: the column's own weight
-/// without any, a row of CompileWeightsWithFeature's with its feature (compileWeightOf()).
+/// without any, a row of CompileWeightsWithFeature's with its features (compileWeightOf()). A class of SIMD
+/// opcodes is measured on each opcode's vector probe besides (checkVectorProbe()), Plain's and MemoryAccess's
+/// on those of the opcodes they hold.
 void checkWeightClass(isoline::compiler::CompileWeightClass weightClass,
                       Architecture architecture,
-                      isoline::compiler::machine::CpuFeatures features)
+                      isoline::compiler::machine::CpuFeatures features,
+                      std::string_view target)
 {
     auto const column = static_cast<std::size_t>(architecture);
-    REQUIRE(std::ranges::any_of(weightProbes(),
-                                [&](WeightProbe const& probe) { return probe.weightClass == weightClass; }));
+    REQUIRE((std::ranges::any_of(weightProbes(),
+                                 [&](WeightProbe const& probe) { return probe.weightClass == weightClass; })
+             || !std::ranges::empty(vectorProbesOf(weightClass))));
+    for (auto const& probe: vectorProbesOf(weightClass))
+        checkVectorProbe(probe, architecture, features, target);
     for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
         for (auto const& probe: weightProbes() | std::views::filter([&](WeightProbe const& candidate) {
                                     return candidate.weightClass == weightClass;
@@ -1506,7 +1751,10 @@ void checkWeightClass(isoline::compiler::CompileWeightClass weightClass,
 template <Architecture Target, std::size_t Index>
 void weightClassCase()
 {
-    checkWeightClass(isoline::compiler::CompileWeights[Index].weightClass, Target, {});
+    checkWeightClass(isoline::compiler::CompileWeights[Index].weightClass,
+                     Target,
+                     {},
+                     isoline::compiler::CompileArchitectureNames[static_cast<std::size_t>(Target)]);
 }
 
 /// The case name of weight class @p row for @p architecture: Hostile.eachWeightClassStaysWithinItsWeight.<its
@@ -1550,15 +1798,57 @@ bool registerWeightClassCases(std::index_sequence<Index...> /*rows*/) noexcept
 TEST_CASE("Hostile.eachFeatureWeightStaysWithinItsWeight", "[.hostile]")
 {
     // A row of CompileWeightsWithFeature is measured as its column's weight is, its class's probes compiled
-    // for its architecture with its feature: within the row's weight per unit, and so within the reservation
-    // a target with the feature makes.
+    // for its architecture with its features: within the row's weight per unit, and so within the reservation
+    // a target with the features makes.
     for (auto const& row: isoline::compiler::CompileWeightsWithFeature)
     {
         INFO(row.measuredBy);
-        checkWeightClass(
-            row.weightClass, row.architecture, isoline::compiler::machine::CpuFeatures {}.with(row.feature));
+        checkWeightClass(row.weightClass, row.architecture, row.features, row.featuresName);
     }
 }
+
+namespace
+{
+/// Hostile.everyVectorOpcodeStaysWithinItsWeight at x86-64's SIMD tier @p Index (SimdTierTable): every vector
+/// probe compiled with the tier's features stays within its class's weight there (checkVectorProbe()), the
+/// least of its column's and the rows of CompileWeightsWithFeature the tier has. The baseline (SSE2) and
+/// arm64 are each class's column, measured by Hostile.eachWeightClassStaysWithinItsWeight; the tiers above
+/// check that a tier with more features costs no more than the weight its rows give it.
+template <std::size_t Index>
+void vectorTierCase()
+{
+    auto const& tier = isoline::compiler::x86_64::SimdTierTable[Index];
+    for (auto const& probe: vectorProbes())
+        checkVectorProbe(probe, Architecture::X64, tier.features, tier.name);
+}
+
+/// The case name of SIMD tier @p tier: Hostile.everyVectorOpcodeStaysWithinItsWeight.<its name>, spaces as
+/// underscores (tests/CMakeLists.txt registers each as its own ctest entry).
+[[nodiscard]] std::string vectorTierCaseName(isoline::compiler::x86_64::SimdTierRow const& tier)
+{
+    auto name = "Hostile.everyVectorOpcodeStaysWithinItsWeight." + std::string { tier.name };
+    std::ranges::replace(name, ' ', '_');
+    return name;
+}
+
+/// Registers one [.hostile] case per SIMD tier above the baseline, in SimdTierTable's order; noexcept as
+/// TEST_CASE's own registration is.
+template <std::size_t... Index>
+bool registerVectorTierCases(std::index_sequence<Index...> /*tiers*/) noexcept
+{
+    static auto const names =
+        std::array { vectorTierCaseName(isoline::compiler::x86_64::SimdTierTable[Index + 1])... };
+    (Catch::AutoReg { Catch::makeTestInvoker(&vectorTierCase<Index + 1>),
+                      CATCH_INTERNAL_LINEINFO,
+                      Catch::StringRef {},
+                      Catch::NameAndTags { names[Index], "[.hostile]" } },
+     ...);
+    return true;
+}
+
+[[maybe_unused]] auto const vectorTierCasesRegistered =
+    registerVectorTierCases(std::make_index_sequence<isoline::compiler::x86_64::SimdTierTable.size() - 1> {});
+} // namespace
 
 TEST_CASE("Arm64Hostile.brTableLabelsStayWithinTheirWeight")
 {
@@ -2838,10 +3128,11 @@ constexpr auto I8x16Shuffle = uint32_t { 13 };
 constexpr auto VectorLocals = uint32_t { 50'000 };
 
 /// 50'000 v128 locals, each set from the vector parameter, all live across a loop that calls an empty
-/// function and swaps two of them n times, then lane k mod 4 of local k summed: as
-/// fiftyThousandReferenceLocals(), four body units a local, which the default budget holds. Function 0 is the
-/// callee, 1 the hostile one (v128, countdown n > 0) -> i32, 2 exported "run": countdown -> function 1 of (n,
-/// n + 1, n + 2, n + 3).
+/// function and swaps two of them n times, then summed by i32x4.add, and the sum's four lanes added: as
+/// fiftyThousandReferenceLocals(), three plain body units a local, which the default budget holds. (Each
+/// local's own i32x4.extract_lane would reserve a vector sequence's weight a local, past the budget.)
+/// Function 0 is the callee, 1 the hostile one (v128, countdown n > 0) -> i32, 2 exported "run": countdown ->
+/// function 1 of (n, n + 1, n + 2, n + 3).
 [[nodiscard]] std::shared_ptr<ValidatedModule const> fiftyThousandVectorLocals()
 {
     constexpr auto First = uint32_t { 2 }; // past the parameters
@@ -2859,10 +3150,12 @@ constexpr auto VectorLocals = uint32_t { 50'000 };
     append(body, { 0x1A, 0x03, 0x40, 0x10, 0x00 }); // drop, loop, call 0
     append(body, code({ localGet(First), localGet(First + 1), localSet(First), localSet(First + 1) }));
     append(body, code({ localGet(1), i32Const(1), { 0x6B }, localTee(1), { 0x0D, 0x00, 0x0B } }));
-    append(body, i32Const(0));
-    for (auto const local: std::views::iota(First, First + VectorLocals))
-        append(body,
-               code({ localGet(local), simd(I32x4ExtractLane), { static_cast<uint8_t>(local % 4), 0x6A } }));
+    append(body, localGet(First));
+    for (auto const local: std::views::iota(First + 1, First + VectorLocals))
+        append(body, code({ localGet(local), simd(I32x4Add) }));
+    append(body, code({ localSet(First), localGet(First), simd(I32x4ExtractLane), { 0x00 } }));
+    for (auto const lane: { uint8_t { 1 }, uint8_t { 2 }, uint8_t { 3 } })
+        append(body, code({ localGet(First), simd(I32x4ExtractLane), { lane, 0x6A } }));
     // v128.const i32x4 0 1 2 3, i32x4.splat n, i32x4.add, n, call 1
     auto run = simd(V128Const);
     for (auto const lane: { 0U, 1U, 2U, 3U })
@@ -2879,13 +3172,14 @@ constexpr auto VectorLocals = uint32_t { 50'000 };
     return validated(builder);
 }
 
-/// What fiftyThousandVectorLocals()' "run" returns for @p countdown: lane k mod 4 of local k, n + k mod 4,
-/// summed over its locals; the swap of two locals of one value changes nothing.
+/// What fiftyThousandVectorLocals()' "run" returns for @p countdown: every lane of every local, n + 0 to
+/// n + 3, summed (modulo 2³²); the swap of two locals of one value changes nothing.
 [[nodiscard]] constexpr uint32_t vectorLocalsSum(uint32_t countdown) noexcept
 {
     auto sum = uint32_t { 0 };
-    for (auto const local: std::views::iota(uint32_t { 2 }, 2 + VectorLocals))
-        sum += countdown + (local % 4);
+    for ([[maybe_unused]] auto const local: std::views::iota(uint32_t { 0 }, VectorLocals))
+        for (auto const lane: std::views::iota(uint32_t { 0 }, uint32_t { 4 }))
+            sum += countdown + lane;
     return sum;
 }
 
