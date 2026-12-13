@@ -114,14 +114,48 @@ class HostSettlement
     std::function<void()> _callback {};     ///< The host's until CallbackSet, the store's after.
 };
 
-/// The host's end of one asynchronous host call, given to IAsyncHostCallee::start(): exactly one of
-/// resolve(), fail() and cancelled(), once (checked), from any thread, during start() or at any time after
-/// it. Its end unsettled abandons the call: it never resolves, and no longer counts as outstanding, so that a
-/// guest only it could wake deadlocks rather than waits for ever. After the call ended (its store locked
-/// down, or is gone) each of them does nothing, and the rule of once still holds. Once the caller asked for
-/// the call's cancellation, whose timing is the guest's, the rule of once is not checked: the cancel callback
-/// may answer while another thread resolves, and the first of them wins, the rest doing nothing.
-class HostCompletion
+/// The host's end of one asynchronous host call (P12 D11): exactly one of resolve(), fail() and cancelled(),
+/// once (checked), from any thread, during the host's start or at any time after it. Its end unsettled
+/// abandons the call: it never resolves, and no longer counts as outstanding, so that a guest only it could
+/// wake deadlocks rather than waits for ever. After the call ended (its store locked down, or is gone) each
+/// of them does nothing, and the rule of once still holds. Once the caller asked for the call's cancellation,
+/// whose timing is the guest's, the rule of once is not checked: the cancel callback may answer while another
+/// thread resolves, and the first of them wins, the rest doing nothing.
+class IHostCompletion
+{
+  public:
+    virtual ~IHostCompletion() = default;
+
+    /// The call returned what @p produce builds. Called during the host's start, the results are delivered
+    /// before the call returns to its caller.
+    /// @param produce Builds the results, on the store's thread, once; never, when the call ended first. It
+    ///        may hold this completion.
+    virtual void resolve(ResultProducer produce) noexcept = 0;
+
+    /// The call failed: it ends in @p failure, and the store locks down, as for a synchronous host function.
+    /// @param failure Why.
+    virtual void fail(isoline::api::HostFailure failure) noexcept = 0;
+
+    /// The call was cancelled, as its caller asked. Precondition (checked): the caller asked (onCancel()).
+    virtual void cancelled() noexcept = 0;
+
+    /// Has @p callback run on the store's thread, once, when the caller asks for the call's cancellation; if
+    /// it asked already, in the store's next drain. The host answers with cancelled(), or resolves anyway.
+    /// @param callback What to run. While it holds this completion, the completion cannot end unsettled.
+    /// Precondition (checked): none was registered.
+    virtual void onCancel(std::function<void()> callback) noexcept = 0;
+
+  protected:
+    IHostCompletion() = default;
+    IHostCompletion(IHostCompletion const&) = default;
+    IHostCompletion& operator=(IHostCompletion const&) = default;
+    IHostCompletion(IHostCompletion&&) = default;
+    IHostCompletion& operator=(IHostCompletion&&) = default;
+};
+
+/// The store's IHostCompletion of one asynchronous host call, given to IAsyncHostCallee::start(): it settles
+/// what it shares with the store's end of the call (HostSettlement).
+class HostCompletion final: public IHostCompletion
 {
   public:
     /// The host's end of the call @p settlement is of.
@@ -134,25 +168,22 @@ class HostCompletion
     HostCompletion& operator=(HostCompletion const&) = delete;
     HostCompletion(HostCompletion&&) = delete;
     HostCompletion& operator=(HostCompletion&&) = delete;
-    ~HostCompletion() { _settlement->abandon(); }
+    ~HostCompletion() override { _settlement->abandon(); }
 
-    /// The call returned what @p produce builds. Called during start(), the results are delivered before the
-    /// call returns to its caller.
-    /// @param produce Builds the results, on the store's thread. It may hold this completion.
-    void resolve(ResultProducer produce) noexcept { _settlement->settle(std::move(produce)); }
+    /// @copydoc IHostCompletion::resolve
+    void resolve(ResultProducer produce) noexcept override { _settlement->settle(std::move(produce)); }
 
-    /// The call failed: it ends in @p failure, and the store locks down, as for a synchronous host function.
-    /// @param failure Why.
-    void fail(isoline::api::HostFailure failure) noexcept { _settlement->settle(failure); }
+    /// @copydoc IHostCompletion::fail
+    void fail(isoline::api::HostFailure failure) noexcept override { _settlement->settle(failure); }
 
-    /// The call was cancelled, as its caller asked. Precondition (checked): the caller asked (onCancel()).
-    void cancelled() noexcept { _settlement->settleCancelled(); }
+    /// @copydoc IHostCompletion::cancelled
+    void cancelled() noexcept override { _settlement->settleCancelled(); }
 
-    /// Has @p callback run on the store's thread, once, when the caller asks for the call's cancellation; if
-    /// it asked already, in the store's next drain. The host answers with cancelled(), or resolves anyway.
-    /// @param callback What to run. While it holds this completion, the completion cannot end unsettled.
-    /// Precondition (checked): none was registered.
-    void onCancel(std::function<void()> callback) noexcept { _settlement->onCancel(std::move(callback)); }
+    /// @copydoc IHostCompletion::onCancel
+    void onCancel(std::function<void()> callback) noexcept override
+    {
+        _settlement->onCancel(std::move(callback));
+    }
 
   private:
     std::shared_ptr<HostSettlement> _settlement;
@@ -181,10 +212,10 @@ class HostCall final: public ICompletionWork
     /// What it shares with the host's end.
     [[nodiscard]] HostSettlement& settlement() noexcept { return *_settlement; }
 
-    /// The host's end of the call: one, handed to the host when it starts.
-    /// @return It.
-    /// @throws std::bad_alloc When it cannot be stored.
-    [[nodiscard]] std::shared_ptr<HostCompletion> hostEnd() const;
+    /// The host's end of the call, made with the call (HostCallTable::begin()) so that handing it to the host
+    /// allocates nothing: once.
+    /// @return It; null once it was taken.
+    [[nodiscard]] std::shared_ptr<HostCompletion> takeHostEnd() noexcept { return std::move(_hostEnd); }
 
     /// Its caller goes, and is told nothing more: results that arrive later are never built.
     void detachCaller() noexcept { _caller = nullptr; }
@@ -214,6 +245,8 @@ class HostCall final: public ICompletionWork
     ITaskCaller* _caller; ///< Null once detached.
     /// Set once by the table, which needs the call to open the record the settlement posts.
     std::shared_ptr<HostSettlement> _settlement {};
+    /// The host's end, set with the settlement until the host takes it: unsettled, it abandons the call.
+    std::shared_ptr<HostCompletion> _hostEnd {};
 };
 
 static_assert(sizeof(CompletionRecord) + sizeof(HostCall) + sizeof(HostSettlement) + sizeof(HostCompletion)
@@ -239,8 +272,9 @@ class HostCallTable
     /// @param side The types its results are built in.
     /// @param type Its caller's view of its type.
     /// @param caller Who made the call, until it ends or detaches.
-    /// @return It; or LiveValueBytes when the store's budget has no room for it: nothing is left behind.
-    /// @throws std::bad_alloc When it cannot be stored.
+    /// @return It, its host end made (HostCall::takeHostEnd()); or LiveValueBytes when the store's budget has
+    ///         no room for it: nothing is left behind.
+    /// @throws std::bad_alloc When it cannot be stored: nothing is left behind either.
     [[nodiscard]] std::expected<std::shared_ptr<HostCall>, canonical::Trap> begin(
         std::shared_ptr<IAsyncHostCallee> callee,
         InstanceSide const& side,

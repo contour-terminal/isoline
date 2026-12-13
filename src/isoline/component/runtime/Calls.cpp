@@ -11,6 +11,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
 #include <tuple>
@@ -757,8 +758,20 @@ std::expected<CancelHandle, CallError> startHostCall(ComponentStore& store,
         return std::unexpected { CallError { trapOf(TrapCode::CannotEnter) } };
     ISOLINE_PRECONDITION(callee != nullptr);
     auto const active = ActiveCall { store };
-    // The record first: a call the store has no room for leaves its arguments with the caller.
-    auto begun = store.hostCalls().begin(callee, resultSide, resultType, caller);
+    // The record first, and with it every allocation of the call: a call the store has no room for, or the
+    // host no memory, leaves its arguments with the caller, and the host is never started.
+    auto begun = [&]() noexcept -> std::expected<std::shared_ptr<HostCall>, Trap> {
+        try
+        {
+            return store.hostCalls().begin(callee, resultSide, resultType, caller);
+        }
+        // uncovered-begin(host-memory)
+        catch (std::bad_alloc const&)
+        {
+            return std::unexpected { trapOf(TrapCode::HostCallOutOfMemory) };
+        }
+        // uncovered-end(host-memory)
+    }();
     if (!begun)
         return std::unexpected { CallError { std::move(begun.error()) } };
     auto const& call = *begun;
@@ -774,7 +787,7 @@ std::expected<CancelHandle, CallError> startHostCall(ComponentStore& store,
         auto args = std::move(*started).keep(store.liveBytes());
         if (!args)
             return std::unexpected { CallError { std::move(args.error()) } };
-        if (auto ran = callee->start(store, std::move(*args), call->hostEnd()); !ran)
+        if (auto ran = callee->start(store, std::move(*args), call->takeHostEnd()); !ran)
             return std::unexpected { CallError { ran.error() } };
         // What the host settled meanwhile, on this thread or another, is delivered now.
         return call->deliverSettlement(store);
