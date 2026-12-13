@@ -71,7 +71,8 @@ enum class Xmm : uint8_t
     Xmm13,
     Xmm14,
     Xmm15,
-    Xmm16, ///< xmm16 to xmm31: EVEX's alone (AVX-512 VL), encodable but not yet allocatable (P5b D24, D26).
+    Xmm16, ///< xmm16 to xmm31: EVEX's alone (AVX-512 VL, P5b D24), allocatable under UpperVectorFeatures
+           ///< (D26).
     Xmm17,
     Xmm18,
     Xmm19,
@@ -96,8 +97,8 @@ inline constexpr auto RegistersPerFile = std::size_t { 16 };
 /// RegistersPerFile of them.
 inline constexpr auto EvexVectorRegisters = std::size_t { 32 };
 
-/// The names of xmm16 to xmm31, which RegisterTable does not hold: the encoder names them under EVEX, and no
-/// allocation assigns them yet (D26).
+/// The names of xmm16 to xmm31, which RegisterTable does not hold: the encoder names them under EVEX, and the
+/// allocator assigns them where the features have UpperVectorFeatures (AllocatableFloatWithUpper, D26).
 inline constexpr auto UpperVectorRegisterNames = std::to_array<std::string_view>({ "xmm16",
                                                                                    "xmm17",
                                                                                    "xmm18",
@@ -300,6 +301,97 @@ inline constexpr auto AllocatableFloat = std::to_array<machine::PhysicalRegister
     physical(Xmm::Xmm15),
 });
 
+/// xmm16 to xmm31, by number: the XMM registers EVEX alone names (P5b D24), which RegisterTable does not
+/// hold.
+inline constexpr auto UpperVectorRegisters = [] {
+    auto registers = std::array<machine::PhysicalRegister, EvexVectorRegisters - RegistersPerFile> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, registers.size()))
+        registers[index] = physical(static_cast<Xmm>(RegistersPerFile + index));
+    return registers;
+}();
+
+/// The features under which the allocator assigns xmm16 to xmm31 (P5b D26, as amended by Task 23d): AVX-512
+/// F and VL, under which EVEX names them at 128 bits, and BW and DQ, because a value in one makes the encoder
+/// take the EVEX form of every VEX row that reads it, and those forms of the shared rows need them (vpaddb's
+/// is BW's, vxorps's DQ's): F and VL alone could emit an instruction the CPU lacks. The AVX-512 tier's set
+/// (D25), which every CPU with VL has. FloatFileTable's row names it; nothing else decides the file.
+inline constexpr auto UpperVectorFeatures = machine::CpuFeatures {}
+                                                .with(machine::CpuFeature::Avx512F)
+                                                .with(machine::CpuFeature::Avx512Vl)
+                                                .with(machine::CpuFeature::Avx512Bw)
+                                                .with(machine::CpuFeature::Avx512Dq);
+
+/// The Float registers the allocator assigns under UpperVectorFeatures, in its order of preference:
+/// AllocatableFloat's sixteen, then xmm16 to xmm31 by number (P5b D26). Every convention but a poll's lets a
+/// call clobber the upper ones, as System V and Microsoft x64 do and WasmInternal preserves no vector, so no
+/// prologue saves one and Windows' unwind codes, which cannot name one, need not; they come last, so that a
+/// function of few live vectors keeps to the sixteen every encoding names and copies none for a row
+/// without an EVEX form (RegisterSubset::Low16).
+inline constexpr auto AllocatableFloatWithUpper = [] {
+    auto registers =
+        std::array<machine::PhysicalRegister, AllocatableFloat.size() + UpperVectorRegisters.size()> {};
+    std::ranges::copy(UpperVectorRegisters, std::ranges::copy(AllocatableFloat, registers.begin()).out);
+    return registers;
+}();
+
+/// One size of x86-64's Float file: the registers the allocator assigns where the features have the row's.
+struct FloatFileRow
+{
+    machine::CpuFeatures requirement;                     ///< The features the file needs.
+    std::span<machine::PhysicalRegister const> registers; ///< Its allocatable registers, in preference order.
+};
+
+/// x86-64's Float file by features, smallest first (P5b D26): a compile's is the last row whose requirement
+/// its features have (allocatableFloat()). Each row's file extends the one before it.
+inline constexpr auto FloatFileTable = std::to_array<FloatFileRow>({
+    { .requirement = machine::CpuFeatures {}, .registers = AllocatableFloat },
+    { .requirement = UpperVectorFeatures, .registers = AllocatableFloatWithUpper },
+});
+
+static_assert(
+    [] {
+        if (FloatFileTable.front().requirement != machine::CpuFeatures {}
+            || FloatFileTable.front().registers.size() != AllocatableFloat.size())
+            return false;
+        for (auto const index: std::views::iota(std::size_t { 1 }, FloatFileTable.size()))
+        {
+            auto const& smaller = FloatFileTable[index - 1];
+            auto const& larger = FloatFileTable[index];
+            if (!larger.requirement.containsAll(smaller.requirement)
+                || larger.requirement == smaller.requirement
+                || larger.registers.size() <= smaller.registers.size()
+                || !std::ranges::equal(smaller.registers, larger.registers.first(smaller.registers.size())))
+                return false;
+        }
+        // The largest file is xmm0 to xmm31, each once.
+        auto listed = machine::RegisterSet {};
+        for (auto const reg: FloatFileTable.back().registers)
+        {
+            if (reg.registerClass != machine::RegisterClass::Float || reg.number >= EvexVectorRegisters
+                || listed.contains(reg))
+                return false;
+            listed = listed.with(reg);
+        }
+        return FloatFileTable.back().registers.size() == EvexVectorRegisters;
+    }(),
+    "FloatFileTable must grow row by row from AllocatableFloat, each file extending the one before, to xmm0 "
+    "to "
+    "xmm31");
+
+/// The Float registers the allocator assigns in code for @p features, in its order of preference: the last
+/// FloatFileTable row whose requirement they have (P5b D26).
+/// @param features The compile's CPU features.
+/// @return AllocatableFloat; or, under UpperVectorFeatures, AllocatableFloatWithUpper.
+[[nodiscard]] constexpr std::span<machine::PhysicalRegister const> allocatableFloat(
+    machine::CpuFeatures features) noexcept
+{
+    auto registers = FloatFileTable.front().registers;
+    for (auto const& row: FloatFileTable)
+        if (features.containsAll(row.requirement))
+            registers = row.registers;
+    return registers;
+}
+
 /// Whether @p order lists exactly the Allocatable registers of @p registerClass in RegisterTable, each once.
 [[nodiscard]] constexpr bool isAllocationOrderOf(std::span<machine::PhysicalRegister const> order,
                                                  machine::RegisterClass registerClass) noexcept
@@ -485,8 +577,8 @@ inline constexpr auto Windows64Convention = machine::ConventionRow {
 /// clobber (pollSlowPath()). Every register more is one a loop cannot keep across its poll.
 inline constexpr auto PollScratch = std::to_array({ physical(Gpr::Rax) });
 
-/// A poll's convention (machine::Convention::Safepoint): it preserves every register but PollScratch, on
-/// either host, and passes nothing.
+/// A poll's convention (machine::Convention::Safepoint): it preserves every register but PollScratch, xmm16
+/// to xmm31 among them, on either host, and passes nothing.
 inline constexpr auto SafepointConvention = machine::ConventionRow {
     .convention = machine::Convention::Safepoint,
     .integerArguments = {},
@@ -499,6 +591,10 @@ inline constexpr auto SafepointConvention = machine::ConventionRow {
             for (auto const& row: RegisterTable)
                 if (!std::ranges::contains(PollScratch, row.reg))
                     saved = saved.with(row.reg);
+            // xmm16 to xmm31 too, where they are allocated (P5b D26): a loop keeps its vectors in them across
+            // its polls, and the slow path saves what its host call would clobber of them.
+            for (auto const reg: UpperVectorRegisters)
+                saved = saved.with(reg);
             return saved;
         }(),
     .preservedWidth = machine::PreservedWidth::Full,

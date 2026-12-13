@@ -53,6 +53,7 @@ using machine::RegisterKind;
 using machine::RegisterName;
 using machine::RegisterOperand;
 using machine::RegisterSet;
+using machine::RegisterSubset;
 using machine::VirtualRegister;
 
 namespace
@@ -322,6 +323,9 @@ namespace
     {
         uint32_t position = 0;
         UseKind kind = UseKind::Read;
+        /// The registers of its class the operand may take (P5b D26): the narrowest of the instruction's
+        /// operands that name the value.
+        RegisterSubset subset = RegisterSubset::All;
     };
 
     /// A copy between a value and the fixed register an operand asks for: into it before the instruction
@@ -341,6 +345,7 @@ namespace
         explicit Facts(std::pmr::memory_resource& memory):
             ranges { memory },
             uses { memory },
+            narrowUses { memory },
             fixed { memory },
             copiesIn { &memory },
             copiesOut { &memory },
@@ -356,8 +361,11 @@ namespace
         {
         }
 
-        Runs<LiveRange> ranges;                       ///< Per virtual register, its live ranges.
-        Runs<UseSite> uses;                           ///< Per virtual register, where it needs a register.
+        Runs<LiveRange> ranges; ///< Per virtual register, its live ranges.
+        Runs<UseSite> uses;     ///< Per virtual register, where it needs a register.
+        /// Per virtual register, its uses whose operand takes only part of its class (RegisterSubset): where
+        /// a register outside it must give the value up, to one inside it (P5b D26).
+        Runs<UseSite> narrowUses;
         Runs<LiveRange> fixed;                        ///< Per register index, where it is taken.
         std::pmr::vector<FixedCopy> copiesIn;         ///< Before an instruction, sorted by gap.
         std::pmr::vector<FixedCopy> copiesOut;        ///< After an instruction, sorted by (register, gap).
@@ -598,7 +606,8 @@ namespace
                     _uses.emplace_back(
                         reg->name.number,
                         UseSite { .position = position,
-                                  .kind = reg->role == OperandRole::Use ? UseKind::Read : UseKind::Write });
+                                  .kind = reg->role == OperandRole::Use ? UseKind::Read : UseKind::Write,
+                                  .subset = row.subset });
                 else if (reg->name.kind == RegisterKind::Virtual && !readFixed(*reg, row, position))
                     return false;
             }
@@ -747,13 +756,24 @@ namespace
                     if (last.position == site.position)
                     {
                         last.kind = std::max(last.kind, site.kind);
+                        last.subset = machine::narrowerOf(last.subset, site.subset);
                         continue;
                     }
                 }
                 sorted[kept++] = std::pair { reg, site };
             }
             sorted.resize(kept);
-            return _facts.uses.build(sorted, registers, _poll);
+            return _facts.narrowUses
+                .buildByCounting(
+                    registers,
+                    [&](auto const& sink) -> std::expected<void, CompileError> {
+                        for (auto const& [reg, site]: sorted)
+                            if (site.subset != RegisterSubset::All)
+                                sink(reg, site);
+                        return {};
+                    },
+                    _poll)
+                .and_then([&] { return _facts.uses.build(sorted, registers, _poll); });
         }
 
         /// The live ranges, a fixed definition's starting after its copy out.
@@ -1098,6 +1118,30 @@ namespace
             return conflict < limit ? conflict : None;
         }
 
+        /// The first position before @p limit from which @p child may not hold @p reg, for a use of its whose
+        /// operand takes a subset of the class without it (P5b D26: xmm16 to xmm31 at a row without an EVEX
+        /// form): the gap before the use, where the value moves into a register of the subset, or the child's
+        /// start; None if none of its uses up to its end asks so. A child [from, to) reads a use at its end.
+        [[nodiscard]] uint32_t subsetConflict(uint32_t child,
+                                              PhysicalRegister reg,
+                                              uint32_t limit = None) const
+        {
+            auto const& part = _children[child];
+            auto const narrow = _facts.narrowUses.of(part.reg);
+            for (auto const& site: std::span {
+                     std::ranges::lower_bound(narrow, part.from, {}, &UseSite::position), narrow.end() })
+            {
+                ++_steps;
+                if (site.position > part.to)
+                    break;
+                if (machine::holds(site.subset, reg.number))
+                    continue;
+                auto const conflict = std::max(site.position - 1, part.from);
+                return conflict < limit ? conflict : None;
+            }
+            return None;
+        }
+
         /// The register index of @p reg's first copy into a fixed operand in [@p from, @p to); None if none.
         [[nodiscard]] uint32_t nextCopyTarget(uint32_t reg, uint32_t from, uint32_t to) const noexcept
         {
@@ -1301,8 +1345,9 @@ namespace
             auto const loopPartnerRegister = isBackEdgePartner(reg, loopPartner) ? _hints[loopPartner] : None;
             for (auto const candidate: registers)
             {
-                auto const free =
-                    std::min(heldConflict(child, candidate), fixedConflictPastOwnCopies(child, candidate));
+                auto const free = std::min({ heldConflict(child, candidate),
+                                             fixedConflictPastOwnCopies(child, candidate),
+                                             subsetConflict(child, candidate) });
                 if (free == None)
                 {
                     // Free throughout, but for the child's own copies into it, which it makes no-ops: the
@@ -1464,7 +1509,8 @@ namespace
             auto bestNext = uint32_t { 0 };
             for (auto const candidate: _target.allocatable(_facts.classes[reg]))
             {
-                if (fixedConflict(child, candidate, reach) != None)
+                if (fixedConflict(child, candidate, reach) != None
+                    || subsetConflict(child, candidate, reach) != None)
                     continue;
                 // Ranked by the soonest need of every holder met up to the reach (Wimmer and Franz's next-use
                 // position); free up to it (the first conflict a fixed range past it), the register ranks
@@ -1490,8 +1536,8 @@ namespace
                 return {};
             }
             // The child keeps the register up to its next fixed range, or up to its read when that range
-            // starts at the read itself.
-            auto const fixed = fixedConflict(child, *best);
+            // starts at the read itself; or up to a later use the register lies outside the subset of.
+            auto const fixed = std::min(fixedConflict(child, *best), subsetConflict(child, *best));
             auto const original = _children[child].to;
             auto const keepsToTheRead = fixed != None && fixed < need;
             if (keepsToTheRead)

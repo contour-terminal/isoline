@@ -207,11 +207,13 @@ struct MnemonicConstraints
                                                             : machine::RegisterSubset::All;
 }
 
-/// The constraints of @p row's machine instruction: each explicit register its role and class (an XMM one
-/// within the registers its encoding names, registerSubsetOf()), a memory
-/// operand a memory-capable Use (one proven aligned where the slot is M128A), an immediate, condition or
-/// label a row that is not read; then each implicit register but the stack pointer, fixed to it.
-[[nodiscard]] constexpr MnemonicConstraints constraintsOf(EncodingRow const& row) noexcept
+/// The constraints of @p row's machine instruction where it is encoded as @p encoded, a row of the same
+/// operands (the VEX form an Assembler emits a legacy form as, P5b D10): each explicit register its role and
+/// class (an XMM one within the registers @p encoded names, registerSubsetOf()), a memory operand a
+/// memory-capable Use (one proven aligned where the slot is M128A), an immediate, condition or label a row
+/// that is not read; then each implicit register but the stack pointer, fixed to it.
+[[nodiscard]] constexpr MnemonicConstraints constraintsOf(EncodingRow const& row,
+                                                          EncodingRow const& encoded) noexcept
 {
     auto constraints = MnemonicConstraints {};
     for (auto const& slot: row.slots)
@@ -226,13 +228,19 @@ struct MnemonicConstraints
         else if (isRegisterKind(slot.kind))
             constraint = machine::OperandConstraint { .role = slot.role,
                                                       .registerClass = registerClassOf(slot.kind),
-                                                      .subset = registerSubsetOf(row, slot.kind) };
+                                                      .subset = registerSubsetOf(encoded, slot.kind) };
         else if (isMemoryKind(slot.kind))
             constraint = machine::OperandConstraint { .role = machine::OperandRole::Use,
                                                       .registerClass = machine::RegisterClass::General,
                                                       .memory = allowedMemoryOf(slot.kind) };
     }
     return constraints;
+}
+
+/// The constraints of @p row's machine instruction, encoded as itself (constraintsOf(row, row)).
+[[nodiscard]] constexpr MnemonicConstraints constraintsOf(EncodingRow const& row) noexcept
+{
+    return constraintsOf(row, row);
 }
 
 /// Every encoding row's constraints, in Mnemonic order.
@@ -268,23 +276,54 @@ struct SlotMoveRow
     Mnemonic load;       ///< Loads a register from a slot of this class.
     Mnemonic store;      ///< Stores a register to a slot of this class.
     Pseudo loadIncoming; ///< Loads a register from an incoming stack argument of this class.
+    /// Loads one of xmm16 to xmm31 (P5b D26): a form with an EVEX one, which the encoder takes for them.
+    Mnemonic upperLoad;
+    Mnemonic upperStore; ///< Stores one of xmm16 to xmm31: a form with an EVEX one.
 };
 
-/// One row per SlotClass, indexed by it.
+/// One row per SlotClass, indexed by it. A General register is never an upper one: its upper forms are its
+/// own.
 inline constexpr auto SlotMoveTable = std::to_array<SlotMoveRow>({
-    { SlotClass::General, Mnemonic::Mov64RM, Mnemonic::Mov64MR, Pseudo::LoadIncomingGeneral },
-    { SlotClass::Float, Mnemonic::MovsdRM, Mnemonic::MovsdMR, Pseudo::LoadIncomingFloat },
-    { SlotClass::Vector, Mnemonic::MovupsRM, Mnemonic::MovupsMR, Pseudo::LoadIncomingVector },
+    { .slot = SlotClass::General,
+      .load = Mnemonic::Mov64RM,
+      .store = Mnemonic::Mov64MR,
+      .loadIncoming = Pseudo::LoadIncomingGeneral,
+      .upperLoad = Mnemonic::Mov64RM,
+      .upperStore = Mnemonic::Mov64MR },
+    { .slot = SlotClass::Float,
+      .load = Mnemonic::MovsdRM,
+      .store = Mnemonic::MovsdMR,
+      .loadIncoming = Pseudo::LoadIncomingFloat,
+      .upperLoad = Mnemonic::VmovsdRM,
+      .upperStore = Mnemonic::VmovsdMR },
+    { .slot = SlotClass::Vector,
+      .load = Mnemonic::MovupsRM,
+      .store = Mnemonic::MovupsMR,
+      .loadIncoming = Pseudo::LoadIncomingVector,
+      .upperLoad = Mnemonic::VmovupsRM,
+      .upperStore = Mnemonic::VmovupsMR },
 });
 
 static_assert(
     [] {
+        // Whether @p form names any XMM operand it has past xmm15: it has none, or an EVEX form.
+        auto const namesUpper = [](Mnemonic form) {
+            return hasEvexForm(encodingRow(form))
+                   || std::ranges::none_of(encodingRow(form).slots, [](OperandSlot const& slot) {
+                          return slot.kind == OperandKind::Vector;
+                      });
+        };
         for (auto const index: std::views::iota(std::size_t { 0 }, SlotMoveTable.size()))
-            if (static_cast<std::size_t>(SlotMoveTable[index].slot) != index)
+        {
+            auto const& row = SlotMoveTable[index];
+            if (static_cast<std::size_t>(row.slot) != index || !namesUpper(row.upperLoad)
+                || !namesUpper(row.upperStore))
                 return false;
+        }
         return SlotMoveTable.size() == static_cast<std::size_t>(LastSlotClass) + 1;
     }(),
-    "SlotMoveTable must hold one row per SlotClass, in enumerator order");
+    "SlotMoveTable must hold one row per SlotClass, in enumerator order, its upper forms naming xmm16 to "
+    "xmm31");
 
 /// The slot class of a value of @p width in a register of @p registerClass.
 /// @param width The value's width.
@@ -321,6 +360,24 @@ static_assert(
     return SlotMoveTable[static_cast<std::size_t>(slot)];
 }
 
+/// Whether @p reg is one of xmm16 to xmm31, which EVEX alone names (P5b D24).
+[[nodiscard]] constexpr bool isUpperVector(machine::PhysicalRegister reg) noexcept
+{
+    return reg.registerClass == machine::RegisterClass::Float && reg.number >= RegistersPerFile;
+}
+
+/// The load of @p reg from a slot of @p slot: the row's, or its upper form for one of xmm16 to xmm31.
+[[nodiscard]] constexpr Mnemonic slotLoadOf(SlotClass slot, machine::PhysicalRegister reg) noexcept
+{
+    return isUpperVector(reg) ? slotMoveOf(slot).upperLoad : slotMoveOf(slot).load;
+}
+
+/// The store of @p reg to a slot of @p slot: the row's, or its upper form for one of xmm16 to xmm31.
+[[nodiscard]] constexpr Mnemonic slotStoreOf(SlotClass slot, machine::PhysicalRegister reg) noexcept
+{
+    return isUpperVector(reg) ? slotMoveOf(slot).upperStore : slotMoveOf(slot).store;
+}
+
 namespace detail
 {
     /// A row at a position that is not read: an Immediate's or a label's.
@@ -330,6 +387,15 @@ namespace detail
     constexpr machine::OperandConstraint general(machine::OperandRole role) noexcept
     {
         return machine::OperandConstraint { .role = role, .registerClass = machine::RegisterClass::General };
+    }
+
+    /// A Float operand of @p role in xmm0 to xmm15: a pseudo-instruction's whose expansion names it in a form
+    /// without an EVEX one (P5b D26).
+    constexpr machine::OperandConstraint lowFloat(machine::OperandRole role) noexcept
+    {
+        return machine::OperandConstraint { .role = role,
+                                            .registerClass = machine::RegisterClass::Float,
+                                            .subset = machine::RegisterSubset::Low16 };
     }
 
     /// An operand of @p role fixed to @p reg.
@@ -477,15 +543,13 @@ struct PseudoConstraints
                                                           detail::general(machine::OperandRole::Use),
                                                           detail::NotRead,
                                                           detail::NotRead });
-    static constexpr auto FloatCompareBranch =
-        std::to_array({ detail::NotRead,
-                        detail::NotRead,
-                        machine::OperandConstraint { .role = machine::OperandRole::Use,
-                                                     .registerClass = machine::RegisterClass::Float },
-                        machine::OperandConstraint { .role = machine::OperandRole::Use,
-                                                     .registerClass = machine::RegisterClass::Float },
-                        detail::NotRead,
-                        detail::NotRead });
+    // ucomiss and ucomisd, legacy forms without a VEX one of the same operands: xmm0 to xmm15 (P5b D26).
+    static constexpr auto FloatCompareBranch = std::to_array({ detail::NotRead,
+                                                               detail::NotRead,
+                                                               detail::lowFloat(machine::OperandRole::Use),
+                                                               detail::lowFloat(machine::OperandRole::Use),
+                                                               detail::NotRead,
+                                                               detail::NotRead });
     static constexpr auto Switch = std::to_array({ detail::general(machine::OperandRole::Use),
                                                    detail::general(machine::OperandRole::Early),
                                                    detail::general(machine::OperandRole::Early),
@@ -565,11 +629,9 @@ struct PseudoConstraints
     static constexpr auto Entry = std::to_array({ detail::NotRead, detail::NotRead, detail::NotRead });
     static constexpr auto ThrowExit =
         std::to_array({ detail::fixedTo(machine::OperandRole::Use, Host.integerResults[0]) });
+    // movdqu, pxor or pcmpeqd, whose VEX forms have no EVEX one: xmm0 to xmm15 (P5b D26).
     static constexpr auto LoadVectorConstant =
-        std::to_array({ machine::OperandConstraint { .role = machine::OperandRole::Def,
-                                                     .registerClass = machine::RegisterClass::Float },
-                        detail::NotRead,
-                        detail::NotRead });
+        std::to_array({ detail::lowFloat(machine::OperandRole::Def), detail::NotRead, detail::NotRead });
     static constexpr auto CopyMemory =
         std::to_array({ detail::NotRead,
                         detail::NotRead,

@@ -2430,7 +2430,7 @@ std::pmr::vector<PhysicalRegister> pollKeptRegisters(CallConventions const& conv
 {
     auto kept = std::pmr::vector<PhysicalRegister> { &memory };
     machine::forEachCallerSaved(
-        conventions.host, AllocatableGeneral, AllocatableFloat, [&](PhysicalRegister reg) {
+        conventions.host, AllocatableGeneral, conventions.floats, [&](PhysicalRegister reg) {
             if (SafepointConvention.calleeSaved.contains(reg))
                 kept.push_back(reg);
         });
@@ -3715,7 +3715,7 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         case Pseudo::LoadIncomingFloat:
         case Pseudo::LoadIncomingVector: {
             auto const offset = static_cast<int64_t>(_frame->totalBytes) + immediateOf(operands[1]);
-            auto const form = slotMoveOf(slotClassOf(*pseudo)).load;
+            auto const form = slotLoadOf(slotClassOf(*pseudo), registerOf(operands[0]));
             assembler.emit(form, { operands[0], at(Gpr::Rsp, offset) });
         }
             return;

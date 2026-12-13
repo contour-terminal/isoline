@@ -111,7 +111,9 @@ uint64_t effectiveOf(isoline::compiler::x86_64::testing::Evaluation const& evalu
 /// The conventions under a System V host.
 CallConventions systemV()
 {
-    return CallConventions { .internal = x64::WasmInternalConvention, .host = x64::SystemVConvention };
+    return CallConventions { .internal = x64::WasmInternalConvention,
+                             .host = x64::SystemVConvention,
+                             .floats = x64::AllocatableFloat };
 }
 
 /// The names @p write appends to a scratch block.
@@ -941,8 +943,9 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         auto memory = std::pmr::monotonic_buffer_resource {};
         for (auto const* host: { &x64::SystemVConvention, &x64::Windows64Convention })
         {
-            auto const conventions =
-                CallConventions { .internal = x64::WasmInternalConvention, .host = *host };
+            auto const conventions = CallConventions { .internal = x64::WasmInternalConvention,
+                                                       .host = *host,
+                                                       .floats = x64::AllocatableFloat };
             auto const bytes = x64::entryPathBytes(conventions, memory);
             CHECK(bytes % 16 == 0);
             CHECK(bytes >= 16 + (8 * 14));
@@ -952,24 +955,29 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
     SECTION("a poll's slow path keeps what its host call clobbers, within the reserve below the frame")
     {
         // Every allocatable register the host call clobbers but the poll's scratch, so that the poll clobbers
-        // only those; its slots below the frame, with the stub's own stack, fit the reserve.
+        // only those; its slots below the frame, with the stub's own stack, fit the reserve. xmm16 to xmm31
+        // among them where they are allocated (P5b D26).
         auto memory = std::pmr::monotonic_buffer_resource {};
         for (auto const* host: { &x64::SystemVConvention, &x64::Windows64Convention })
-        {
-            auto const conventions =
-                CallConventions { .internal = x64::WasmInternalConvention, .host = *host };
-            auto const kept = x64::pollKeptRegisters(conventions, memory);
-            auto clobbered = std::vector<PhysicalRegister> {};
-            isoline::compiler::machine::forEachCallerSaved(
-                *host, x64::AllocatableGeneral, x64::AllocatableFloat, [&](PhysicalRegister reg) {
-                    if (!std::ranges::contains(x64::PollScratch, reg))
-                        clobbered.push_back(reg);
-                });
-            CHECK(std::vector<PhysicalRegister>(kept.begin(), kept.end()) == clobbered);
-            auto const bytes = x64::pollPathBytes(conventions, memory);
-            CHECK(bytes % 16 == 0);
-            CHECK(bytes + x64::StubStackBudgetBytes <= x64::StubReserveBytes);
-        }
+            for (auto const floats: { std::span<PhysicalRegister const> { x64::AllocatableFloat },
+                                      std::span<PhysicalRegister const> { x64::AllocatableFloatWithUpper } })
+            {
+                auto const conventions = CallConventions { .internal = x64::WasmInternalConvention,
+                                                           .host = *host,
+                                                           .floats = floats };
+                auto const kept = x64::pollKeptRegisters(conventions, memory);
+                auto clobbered = std::vector<PhysicalRegister> {};
+                isoline::compiler::machine::forEachCallerSaved(
+                    *host, x64::AllocatableGeneral, floats, [&](PhysicalRegister reg) {
+                        if (!std::ranges::contains(x64::PollScratch, reg))
+                            clobbered.push_back(reg);
+                    });
+                CHECK(std::vector<PhysicalRegister>(kept.begin(), kept.end()) == clobbered);
+                CHECK(std::ranges::contains(kept, x64::physical(x64::Xmm::Xmm16)) == (floats.size() > 16));
+                auto const bytes = x64::pollPathBytes(conventions, memory);
+                CHECK(bytes % 16 == 0);
+                CHECK(bytes + x64::StubStackBudgetBytes <= x64::StubReserveBytes);
+            }
     }
 }
 
@@ -1059,7 +1067,8 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
           [&](Writer const& w) {
               std::ignore = x64::nearestBaseline(w,
                                                  CallConventions { .internal = x64::WasmInternalConvention,
-                                                                   .host = x64::Windows64Convention },
+                                                                   .host = x64::Windows64Convention,
+                                                                   .floats = x64::AllocatableFloat },
                                                  FloatWidth::Double,
                                                  isoline::compiler::FloatRoundOperation::F64Nearest,
                                                  vector(w));

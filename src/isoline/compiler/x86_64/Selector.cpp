@@ -306,7 +306,8 @@ namespace
             _features { features },
             // A module that reloads its context calls under the context-reload row (P5b Decision D7).
             _conventions { CallConventions { .internal = internalConventionRow(context.contextReload),
-                                             .host = conventions.host } },
+                                             .host = conventions.host,
+                                             .floats = conventions.floats } },
             _table { table },
             _statistics { statistics },
             _memory { context.memory },
