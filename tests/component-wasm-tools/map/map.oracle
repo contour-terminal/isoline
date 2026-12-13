@@ -15,13 +15,10 @@ commands 25
 13 93 wasm map.13.wasm
 14 95 wasm map.14.wasm
 15 102 wasm map.15.wasm
-15 102 skip 6173796e63202850313229
 16 107 wasm map.16.wasm
 17 112 wasm map.17.wasm
 18 117 wasm map.18.wasm
-18 117 skip 6173796e63202850313229
 19 120 wasm map.19.wasm
-19 120 skip 6173796e63202850313229
 20 123 wasm map.20.wasm
 20 123 skip 676174656420f09f939d
 21 126 wasm map.21.wasm
