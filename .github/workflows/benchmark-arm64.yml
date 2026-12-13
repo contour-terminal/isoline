@@ -5,6 +5,10 @@ name: Benchmark arm64
 # match or beat the reference before merging). Measured by scripts/benchmark.py with P4's method on GitHub's
 # Cobalt 100 runners, natively: a shared runner is not a quiet machine, so a run whose A/A spread is 2 % or more
 # is measured again, at most three times, and is then unmeasured, which fails the gate as a miss does.
+# P5b's cells (D20 of docs/design/p5b-compiler-language-completion.md) are measured after the shootout, in a run and a
+# JSON of their own, and gated one by one: each cell gate of CELL_GATES in scripts/benchmark.py, by --cells, the
+# compiled engine over Wasmtime with the lock's P5b feature flags and over the fast interpreter, P4's rule per cell.
+# Linux arm64's wall clock decides an arm64 cell (the owner's ruling of 2026-12-09); Apple Silicon's does not.
 # A branch without a pull request (or before this workflow reaches master, where workflow_dispatch needs it) is
 # measured by pushing a tag bench-arm64/<anything> at its commit.
 # On a pull request it is the job group bench-arm64 (docs/ci.md, scripts/ci-plan.py), nightly-tier: a run of hours,
@@ -60,10 +64,14 @@ jobs:
 
   bars:
     name: Floor and Wasmtime bars (arm64)
+    env:
+      # The cell gates this job measures and gates (scripts/benchmark.py CELL_GATES). Adding one is adding a name.
+      CELL_GATES: p5b-a
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'bench-arm64')
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 240
+    # The shootout's run took 205 minutes on 2026-12-12; the cells take minutes more.
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
@@ -79,8 +87,29 @@ jobs:
           sudo ln -sf "/usr/bin/clang-$LLVM_VERSION" /usr/local/bin/clang
           sudo ln -sf "/usr/bin/clang++-$LLVM_VERSION" /usr/local/bin/clang++
       - name: Build the runners
+        id: build
         run: python3 -I scripts/benchmark.py build --builds clang --jobs "$(nproc)"
+      - name: Run the cells
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        # Each cell gate's cells on its rows (`run --cells`), in a JSON of its own. Before the shootout, whose
+        # repeats may take the rest of the job: these are minutes. Exit 3 is a noisy A/A spread: measured again, at
+        # most three times in all; a cell still noisy is unmeasured.
+        timeout-minutes: 60
+        run: |
+          failed=0
+          for cells in $CELL_GATES; do
+            for attempt in 1 2 3; do
+              status=0
+              python3 -I scripts/benchmark.py run --cells "$cells" --json "out/benchmark-arm64-$cells.json" \
+                || status=$?
+              echo "$cells attempt $attempt: exit $status"
+              [ "$status" -ne 3 ] && break
+            done
+            if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then failed=$status; fi
+          done
+          exit "$failed"
       - name: Run
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         # The engine, the fast interpreter its build ships, Wasmtime, and Contour's WAMR (every table's
         # baseline), and both guard-page layouts with Wasmtime on each (arm64 compiles guard-page code, so the gate
         # holds it to the guard bars). Exit 3 is a noisy A/A spread: measured again, at most three times in all.
@@ -97,10 +126,17 @@ jobs:
           if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then exit "$status"; fi
       - name: Report
         if: always()
-        # The report's block of docs/performance.md, written into a copy of it.
+        # The report's block of docs/performance.md, and each cell gate's own block, written into a copy of it.
         run: |
           cp docs/performance.md out/performance-arm64.md
-          python3 -I scripts/benchmark.py report --json out/benchmark-arm64.json --doc out/performance-arm64.md
+          status=0
+          python3 -I scripts/benchmark.py report --json out/benchmark-arm64.json --doc out/performance-arm64.md \
+            || status=$?
+          for cells in $CELL_GATES; do
+            python3 -I scripts/benchmark.py report --cells "$cells" --json "out/benchmark-arm64-$cells.json" \
+              --doc out/performance-arm64.md || status=$?
+          done
+          exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -108,6 +144,19 @@ jobs:
           path: |
             out/benchmark-arm64.json
             out/benchmark-arm64.samples.json
+            out/benchmark-arm64-*.json
             out/performance-arm64.md
       - name: Gate
+        if: ${{ !cancelled() }}
         run: python3 -I scripts/benchmark.py gate --json out/benchmark-arm64.json
+      - name: Gate the cells
+        # Every cell met, or the exit status of the worst (5 a miss, 6 an unmeasured cell), whatever the shootout's.
+        if: ${{ !cancelled() }}
+        run: |
+          worst=0
+          for cells in $CELL_GATES; do
+            status=0
+            python3 -I scripts/benchmark.py gate --cells "$cells" --json "out/benchmark-arm64-$cells.json" || status=$?
+            if [ "$status" -eq 5 ] || { [ "$status" -ne 0 ] && [ "$worst" -eq 0 ]; }; then worst=$status; fi
+          done
+          exit "$worst"
