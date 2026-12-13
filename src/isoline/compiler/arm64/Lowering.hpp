@@ -29,14 +29,15 @@
 // any save is read, so sp may move in the body (the poll slow path's saves below it) unrecorded. Before it,
 // the entry's steps in the reference's order: the FunctionEntry poll, the call depth, the stack values, then
 // the native stack check of sp − (totalBytes + StubReserveBytes) against ExecutionState::nativeStackLimit, so
-// that nothing is allocated past the limit. The epilogue reverses it: mov sp, x29, the saves, ldp x29, x30,
-// [sp], #N, then the stack arguments the caller passed popped (StackArgumentCleanup::Callee: add sp after the
-// autiasp, so that it authenticates at the sp the entry signed against), ret. A caller subtracts them again
-// after its call. A tail call (P5b Decision D7, FunctionLowering::tailCall()) restores the saves and the
-// frame record the same way, moves its stack arguments into its caller's incoming area from the top down, and
-// branches with sp where its callee's caller expects it: b to a function of the module, br x16 to a row's
-// code, moved into x16 right before it (verifyTailBranches()); the code from the restored frame to the branch
-// is a frame description of its own, recording nothing, and the function's resumes after it.
+// that nothing is allocated past the limit. The epilogue reverses it: mov sp, x29 (none without a body, sp
+// being x29 already), the saves, ldp x29, x30, [sp], #N, then the stack arguments the caller passed popped
+// (StackArgumentCleanup::Callee: add sp after the autiasp, so that it authenticates at the sp the entry
+// signed against), ret. A caller subtracts them again after its call. A tail call (P5b Decision D7,
+// FunctionLowering::tailCall()) restores the saves and the frame record the same way, moves its stack
+// arguments into its caller's incoming area from the top down, and branches with sp where its callee's caller
+// expects it: b to a function of the module, br x16 to a row's code, moved into x16 right before it
+// (verifyTailBranches()); the code from the restored frame to the branch is a frame description of its own,
+// recording nothing, and the function's resumes after it.
 //
 // Windows arm64 unwinding wants a contiguous prologue (Task 1's carry C12, settled with P7): the entry's
 // steps use x16, x17 and the entry countdown's x15 alone (EntryCountdown) and leave sp, x29 and every
@@ -410,6 +411,9 @@ class FunctionLowering final: public IPseudoExpander
     void nativeStackCheck(IAssembler& assembler);
     void buildFrame(IAssembler& assembler);
     void leaveFrame(IAssembler& assembler);
+    /// Moves sp from the body's bottom back to x29, at the save area: mov sp, x29, nothing when the frame has
+    /// no body (sp is x29 already).
+    void releaseBody(IAssembler& assembler) const;
     /// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address.
     struct PollRegisters
     {

@@ -1064,9 +1064,20 @@ void FunctionLowering::reloadContext(IAssembler& assembler)
                at(GeneralRegister::FramePointer, contextSlot(machine::Architecture::Arm64).frameOffset) });
 }
 
+void FunctionLowering::releaseBody(IAssembler& assembler) const
+{
+    // sp is at the body's bottom wherever a frame is left: x29 − bodyBytes, the slow paths' saves popped, the
+    // outgoing area the caller's again, and a landing pad resumed there (resumeIn(), frameBodyBytes()). A
+    // frame without a body has sp at x29 already. With a body, sp comes from x29 rather than by add sp, sp,
+    // #bodyBytes: off the chain of sp updates the prologue's sub starts, which measured faster on Apple M1
+    // (#248's arm64 counterpart).
+    if (_shape.bodyBytes != 0)
+        moveStack(assembler, GeneralRegister::StackPointer, GeneralRegister::FramePointer);
+}
+
 void FunctionLowering::leaveFrame(IAssembler& assembler)
 {
-    moveStack(assembler, GeneralRegister::StackPointer, GeneralRegister::FramePointer);
+    releaseBody(assembler);
     transferSaves(assembler,
                   _shape.saves,
                   GeneralRegister::StackPointer,
@@ -1550,7 +1561,7 @@ void FunctionLowering::tailCall(IAssembler& assembler, uint32_t instruction, Pse
     {
         // The canonical epilogue's: nothing moves into the frame. sp is the entry's after the ldp, where
         // autiasp authenticates x30, then moves up to the callee's entry: never below where it ends.
-        moveStack(assembler, GeneralRegister::StackPointer, GeneralRegister::FramePointer);
+        releaseBody(assembler);
         emit(assembler,
              Mnemonic::LdpXPostIndex,
              { reg(GeneralRegister::FramePointer),
