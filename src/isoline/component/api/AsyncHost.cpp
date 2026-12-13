@@ -192,8 +192,12 @@ namespace
       public:
         LinkedAsyncFunction(StoreState& state,
                             std::shared_ptr<IAsyncHostComponentFunction> function,
-                            std::optional<uint64_t> maxCallBytes) noexcept:
-            _state { &state }, _function { std::move(function) }, _maxCallBytes { maxCallBytes }
+                            std::optional<uint64_t> maxCallBytes,
+                            HostContextPermit permit) noexcept:
+            _permit { permit },
+            _state { &state },
+            _function { std::move(function) },
+            _maxCallBytes { maxCallBytes }
         {
         }
 
@@ -211,7 +215,7 @@ namespace
             // synchronous host function's.
             if (auto held = detail::holdArguments(*_state, args); !held)
                 return held;
-            auto context = HostComponentContext { *_state->owner };
+            auto context = HostComponentContext { *_state, _permit };
             return _function->start(context, std::move(args), std::move(completion));
         }
 
@@ -222,6 +226,7 @@ namespace
         }
 
       private:
+        HostContextPermit _permit; ///< What lets it make its calls' contexts from the state.
         StoreState* _state;
         std::shared_ptr<IAsyncHostComponentFunction> _function;
         std::optional<uint64_t> _maxCallBytes; ///< Its FunctionTypeSpec::maxCallBytes.
@@ -232,10 +237,11 @@ namespace
     class DeferredWork final: public runtime::ICompletionWork
     {
       public:
-        DeferredWork(StoreState& state,
-                     std::function<std::expected<void, isoline::api::HostFailure>(HostComponentContext&)>
-                         work) noexcept:
-            _state { &state }, _work { std::move(work) }
+        DeferredWork(
+            StoreState& state,
+            std::function<std::expected<void, isoline::api::HostFailure>(HostComponentContext&)> work,
+            HostContextPermit permit) noexcept:
+            _permit { permit }, _state { &state }, _work { std::move(work) }
         {
         }
 
@@ -250,7 +256,7 @@ namespace
             // Released first: nothing more arrives for it, so a loop under the work's calls into the store
             // does not wait for it (ICompletionWork).
             _record->release();
-            auto context = HostComponentContext { *_state->owner };
+            auto context = HostComponentContext { *_state, _permit };
             // A failure is the host's, as a host function's: the loop's turn returns it, and the store locks
             // down.
             if (auto ran = _work(context); !ran)
@@ -259,6 +265,7 @@ namespace
         }
 
       private:
+        HostContextPermit _permit; ///< What lets it make its work's context from the state.
         StoreState* _state; ///< Lives while the queue does, which runs the work only while the store lives.
         std::function<std::expected<void, isoline::api::HostFailure>(HostComponentContext&)> _work;
         std::optional<runtime::CompletionHandle> _record {}; ///< Its record, once attached.
@@ -529,7 +536,8 @@ std::shared_ptr<runtime::IAsyncHostCallee> ComponentStore::asyncHostCallee(
     std::shared_ptr<IAsyncHostComponentFunction> function,
     std::optional<uint64_t> maxCallBytes)
 {
-    return std::make_shared<LinkedAsyncFunction>(state, std::move(function), maxCallBytes);
+    return std::make_shared<LinkedAsyncFunction>(
+        state, std::move(function), maxCallBytes, HostContextPermit {});
 }
 
 std::expected<void, canonical::Trap> HostComponentContext::deferToNextTurn(
@@ -538,7 +546,7 @@ std::expected<void, canonical::Trap> HostComponentContext::deferToNextTurn(
     auto& store = _state->runtime;
     if (store.state() == runtime::StoreState::LockedDown)
         return std::unexpected { canonical::trapOf(canonical::TrapCode::CannotEnter) };
-    auto deferred = std::make_shared<DeferredWork>(*_state, std::move(work));
+    auto deferred = std::make_shared<DeferredWork>(*_state, std::move(work), HostContextPermit {});
     auto record = store.completions().open(deferred);
     if (!record)
         return std::unexpected { std::move(record.error()) };

@@ -103,7 +103,9 @@ namespace
       public:
         LinkedFunction(StoreState& state,
                        std::shared_ptr<IHostComponentFunction> function,
-                       std::optional<uint64_t> maxCallBytes) noexcept:
+                       std::optional<uint64_t> maxCallBytes,
+                       HostContextPermit permit) noexcept:
+            _permit { permit },
             _state { &state },
             _function { std::move(function) },
             _direct { _function->direct() },
@@ -126,7 +128,7 @@ namespace
             // lifted into the arguments left the guest's table: the host holds them (R12).
             if (auto held = detail::holdArguments(*_state, args); !held)
                 return held;
-            auto context = HostComponentContext { *_state->owner };
+            auto context = HostComponentContext { *_state, _permit };
             return _function->call(context, args, results);
         }
 
@@ -140,7 +142,7 @@ namespace
             runtime::DirectHostCall& call) noexcept override
         {
             // directFor() gave this route only for a function that has one.
-            auto context = HostComponentContext { *_state->owner };
+            auto context = HostComponentContext { *_state, _permit };
             return _direct->call(context, call);
         }
 
@@ -151,6 +153,7 @@ namespace
         }
 
       private:
+        HostContextPermit _permit; ///< What lets it make its calls' contexts from the state.
         StoreState* _state;
         std::shared_ptr<IHostComponentFunction> _function;
         /// The function's direct route (IHostComponentFunction::direct()), asked once; null for none.
@@ -876,7 +879,7 @@ bool ComponentStore::isLockedDown() const noexcept
 std::shared_ptr<runtime::IHostCallee> ComponentStore::hostCallee(
     StoreState& state, std::shared_ptr<IHostComponentFunction> function, std::optional<uint64_t> maxCallBytes)
 {
-    return std::make_shared<LinkedFunction>(state, std::move(function), maxCallBytes);
+    return std::make_shared<LinkedFunction>(state, std::move(function), maxCallBytes, HostContextPermit {});
 }
 
 std::expected<ComponentInstance, InstantiateComponentError> ComponentStore::instantiate(

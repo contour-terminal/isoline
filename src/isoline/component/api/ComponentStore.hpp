@@ -90,6 +90,17 @@ class HostResourceType
     std::shared_ptr<IHostResourceDestructor> _destructor;
 };
 
+/// The permit to make a HostComponentContext from a store's state: only ComponentStore and
+/// HostComponentContext make one, and hands it to the host callees it creates, so no other code builds a
+/// context that bypasses the store's checks.
+class HostContextPermit
+{
+  private:
+    friend class ComponentStore;
+    friend class HostComponentContext;
+    HostContextPermit() noexcept = default;
+};
+
 /// What a host function is given beside its values: the store it runs in. A host function blocked on a
 /// fiber, in a call back into the store, may outlive the call that led to it, and the store may move
 /// meanwhile: the context follows it.
@@ -99,6 +110,16 @@ class HostComponentContext
     /// The context of a call in @p store.
     /// @param store The store, which is not gone (checked); its state outlives the context.
     explicit HostComponentContext(ComponentStore& store) noexcept;
+
+    /// The context of a call in the store whose state is @p state: what the store's own host callees make,
+    /// which hold its state rather than the store, as the store may move; and which need not reach the store
+    /// for its state on every call.
+    /// @param state The store's state; outlives the context.
+    /// @param permit Proof that the store's own callee makes it.
+    HostComponentContext(StoreState& state, HostContextPermit permit) noexcept: _state { &state }
+    {
+        static_cast<void>(permit);
+    }
 
     /// The store the call runs in: a host function may call back into its instances (synchronous
     /// re-entrance), but not instantiate in it, nor move it.
