@@ -488,8 +488,9 @@ halves of the left value copied, then `add` and `adc` (`sub`, `sbb`); on arm64 `
 multiplications are x86-64's one-operand `mul` and `imul`, the product in `rdx:rax`, and arm64's `mul` (a `madd` of
 the zero register) for the low half and `umulh` or `smulh` for the high one.
 
-SIMD and relaxed SIMD are `Intermediate` (P5b Task 18): `translate()` admits them, and every target refuses their
-modules until its lowering lands (Tasks 20–26 stage the rows per target). A v128 is `Type::V128`, a Float-class
+SIMD and relaxed SIMD were `Intermediate` from P5b Task 18 (`translate()` admitting them, every target refusing their
+modules until its lowering landed), `Staged` once both targets lowered them (Tasks 21–26), and are `Compiled` since the
+P5b-c gate (Task 28); [*SIMD and relaxed SIMD (P5b-c)*](#simd-and-relaxed-simd-p5b-c) below gathers how. A v128 is `Type::V128`, a Float-class
 value 16 bytes wide (Decision D4): it takes the float argument and result registers, a 16-byte stack slot at a
 16-byte offset past them, a 16-byte spill slot at a 16-byte offset of a spill area that starts 16-aligned, and a
 function of one takes the frame rule's wide rate (D5). Every vector instruction without an immediate is one IR
@@ -506,16 +507,17 @@ in Production mode: the fused multiply-adds for madd and nmadd (choice 0), a `*_
 the target's selection row names for the rest (D14). Constant folding evaluates every generated operation a numerics
 kernel computes by that kernel, the fused multiply-adds by their relaxed choice and `canonicalize_nan_vector` lane by
 lane; a production operation stays. At the host boundary a v128 is a RawValue cell's two words, the low 64 bits
-first (`machine::HostCellTable`), and stubs stay word-only. Each target's selection rows of the vector operations are
-`Unlowered`, and its selection refuses a function of any V128 value before it reads one (`checkValuesLowered()`).
+first (`machine::HostCellTable`), and stubs stay word-only. A target whose selection rows of the vector operations
+were `Unlowered` refused a function of any V128 value before it read one (`checkValuesLowered()`); both targets'
+rows are lowered now, and the check stays for a future target.
 
 x86-64 lowers the float operations and their conversions (P5b Task 22) through `x86_64/VectorSequences.def`: each row
 a short three-address program of legacy SSE forms over the operands, the result and temporaries, which the selector
 interprets (`EmitterKind::VectorSequence`) in legacy SSE (a two-address step after a `movaps` of its first source)
 or, on an `Avx` row, every step's VEX form (`VexFormTable`, D10). `min` and `max` are Cranelift's sequences (both
 `minps` orders, the unordered lanes' payload cleared), rounding is `roundps` with SSE4.1 and a `(|x| + 2^23) - 2^23`
-sequence without it, the unsigned conversions are Cranelift's, and a lane mask is synthesized through a General
-register (`splat32`, `splat64`) until the module's pool lands. The integer and bitwise operations (P5b Task 21) are
+sequence without it, the unsigned conversions are Cranelift's, and a lane mask is a constant of the module's pool (`pool()`) or, in the rows
+that say so, synthesized through a General register (`splat32`, `splat64`). The integer and bitwise operations (P5b Task 21) are
 rows of the same table: an AVX-512 row first where one lowers the operation (D23), a VEX row, then the legacy rows of
 the SSSE3, SSE4.1 and SSE4.2 instructions an operation has (`pabsb`, `pshufb`, `pmulld`, `pminsb`, `pcmpgtq`, ...),
 then its SSE2 fallback, such as `i64x2.gt_s` from `pcmpgtd` and `pcmpeqd` of operands whose low doublewords' sign
@@ -554,6 +556,109 @@ laneselect by each lane's top bit under AVX (`vpblendvb`, `vblendvps`), bit by b
 text's profile on every tier, FMA or not (`madd` unfused, `mulps` then `addps`). With Task 21's integer rows, x86-64
 runs the spec suite's `simd` and `relaxed-simd` files with the probe masked to {SSE2} and {SSE4.1}
 (`Spec.simdUnderAMaskedProbe`).
+
+## SIMD and relaxed SIMD (P5b-c)
+
+Both targets compile every SIMD and relaxed SIMD instruction, and the compiled engine offers both features since
+the P5b-c gate (Task 28, Decision D2). The paragraphs of [*P5b*](#p5b) above give x86-64's tables row by row; this
+section is the map.
+
+**V128** (D4, D5). A v128 is `Type::V128` in the Float register class, never a class of its own: x86-64's XMM and
+arm64's V registers hold one whole, its moves are `movaps`/`vmovaps` and `orr` of 16 bytes, its spills 16-byte
+slots, and a function that involves one takes the frame rule's wide rate and makes its module `WideValues::Yes`
+(`CompiledCode::wideValues`), which a Deterministic store's grant must cover. `WasmInternal` preserves no V128: a
+vector live across a call is spilled. At the host boundary a v128 is two RawValue words, low first.
+
+**Feature rows** (D10, D25). What a lowering may use is a `CpuFeatures` set in the target description, one bit per
+`machine::CpuFeatureTable` row: its architecture, its name and whether a lowering reads it (`LoweringUse`). The
+x86-64 rows are SSE4.1, SSE4.2, POPCNT, LZCNT, BMI1, BMI2, SSSE3, AVX, AVX2, FMA, the AVX-512 rows (F, VL, BW,
+DQ, VBMI, BITALG, VNNI), AVX-VNNI and GFNI; arm64's are CSSC and LSE, neither of which a SIMD row needs. `CpuFeatureImplicationTable` holds
+what each implies (`Avx512Vl ⇒ Avx512F`, `Avx2 ⇒ Avx`, …): the probe's prerequisites equal it, and a configuration
+that breaks it is refused `InconsistentCpuFeatures`, so a masked probe never selects a row it cannot run. Selection
+takes the first `Selection.def` row whose pattern matches and whose `Requires` set is within the configuration's
+features; an AVX-512 row sits before the AVX2 row of the same operation and the SSE2 row is last, and no lowering
+tests a feature anywhere else (`X86_64Simd.noFeatureTestsOutsideTheSelector`). `x86_64::SimdTierTable` names the
+tiers the tests, the fuzzer and the benchmarks mask the probe to: SSE2, SSSE3, SSE4.1, SSE4.2, AVX2 (with AVX and
+FMA), AVX-512 (F, VL, BW, DQ) and AVX-512 full (VBMI, BITALG, VNNI besides); AVX-VNNI is a VEX feature beside them.
+Selection never consults the tier table. The features a lowering reads are the code's: `readByLowering()` of them
+is the identity's `target.features`, which the cache key hashes and a load holds within the host's
+([cache.md](cache.md)).
+
+**VEX and EVEX** (D10, D24). `x86_64/Encodings.def` holds each XMM instruction once, with its legacy, VEX and
+EVEX columns on the same row. Under AVX every XMM row takes its VEX form, scalar float rows and vector moves
+included (`X86_64Simd.noLegacySseUnderAvx`, `noLegacySseMovesUnderAvx`). The EVEX column states each row's `W`,
+tuple type, broadcast and whether it may be masked, or `NoEvex`; EVEX-only rows (`vpternlog*`, `vpermi2b`,
+`vrangep*`, `vfixupimmp*`, `vcvtudq2p*`, `vcvttp*2udq`, `vpmullq`, `vpabsq`, `vpsraq`, `vprol*`, `vpopcnt*`,
+`vpbroadcast*` from a GPR, `vpmov*2m`, `vptestnm*`, the VNNI dot products) have no VEX form
+(`X86_64Encoder.evexOnlyRowsRefuseVex`). The encoder chooses per instance: VEX where the row has a VEX form, every
+XMM register is below xmm16 and no mask, `{z}` or broadcast is asked, EVEX otherwise; it builds the four-byte prefix
+from the row and the operands and scales a disp8 by `EvexTupleTable`'s N. Every EVEX instruction is 128-bit
+(`L'L = 00`), so no code runs at a reduced AVX-512 licence. `llvm-mc` checks every encoding row
+(`check-encodings.py`, the golden of `EncodingSamples.cpp`).
+
+**The SIMD tiers** (D23). AVX-512 pays for 128-bit Wasm SIMD through new instructions on XMM registers, never
+through width. Its single-operation rows replace a sequence by one or two instructions where the AVX2 tier needs
+three to twelve: `i64x2.mul` (`vpmullq`), `i64x2.abs` and `shr_s` (`vpabsq`, `vpsraq`), `i8x16.popcnt` (BITALG's
+`vpopcntb`), the unsigned conversions and saturating truncations (`vcvtudq2p*`, `vmaxp*` and `vcvttp*2udq`,
+`vfixupimmp*`), float `min`/`max` (`vrangep*`), `bitselect`, `not` and the inverted comparisons (`vpternlogq`), splats
+from a General register (`vpbroadcast*`), `i16x8.bitmask` and `all_true` (through a k-register), a two-source
+`i8x16.shuffle` (VBMI's `vpermi2b`), and the relaxed unsigned truncations. Its fusion rows match several IR nodes
+(`Selection.def`'s Pattern column): a bitwise tree of up to three distinct leaves is one `vpternlogd`, whose immediate
+is the tree evaluated on 0xF0, 0xCC and 0xAA (`ternaryLogicImmediate()`), a rotate by constant counts is
+`vprold`/`vprolq`, and `i32x4.add` of `i32x4.dot_i16x8_s` is `vpdpwssd`, by AVX-VNNI's VEX form where it is there
+(shorter) and AVX-512 VNNI's EVEX one otherwise. GFNI's `vgf2p8affineqb` shifts bytes (D29). D23 lists the operations
+that gain nothing (narrowing, extending, one-source shuffles, `madd`, `laneselect`, rounding, …): they keep the AVX2
+row on the AVX-512 tiers.
+
+**Registers of the AVX-512 tiers** (D26). xmm16–31 are encodable: the encoder, the disassembler and the oracle name
+them under EVEX. They become allocatable for a compilation whose features hold `Avx512F` and `Avx512Vl` (the Float
+class grows from 16 to 32 registers, Task 23d); until then the allocator assigns xmm0–15 only. A row without an
+EVEX form constrains its XMM operands to `RegisterSubset::Low16`, derived from its `Encodings.def` row, and the
+machine verifier refuses an upper register in it. xmm16–31 are caller-saved under SysV and Microsoft x64, so no
+prologue saves them. k-registers are never allocated: Wasm has no mask type, so a k value never outlives the row
+that makes it. A sequence that needs one names k1 (k2 for a second) as row-internal scratch, writes it before it
+reads it (`isWellFormed()`), and no other row names an opmask register (`X86_64Simd.kRegistersAreRowScratch`).
+
+**arm64** (Tasks 25 and 26). Every operation NEON computes in one instruction is one `Selection.def` row of that
+instruction; the others are rows of `arm64/VectorSequences.def`, step tables the selector interprets as x86-64's
+(`ne`, `bitselect`, `any_true`/`all_true`, `bitmask`, the narrowings, shifts by a register count, `i64x2.mul`, the
+dot products, `pmin`/`pmax`, the f64 conversions and `canonicalize_nan_vector`). Float `min`/`max` are `fmin`/`fmax`
+(correct with AH = 0, D13). Memory takes `ldur q`/`s`/`d`, `ld1r` and `ld1`/`st1` of a lane at the clamped
+pointer; lanes take `umov`, `smov` and `ins`.
+
+**Shuffles** (D12). Each target has a `ShufflePatternTable` of rows `{shape, requires, cost, emitter}` matched
+against the sixteen lane indices; the cheapest match wins and a tie goes to the earlier row. x86-64's
+(`x86_64/ShufflePatterns.def`) is described above. arm64's (`arm64/ShufflePatterns.def`) has a copy, `dup`, `zip1`/
+`zip2`, `uzp1`/`uzp2`, `trn1`/`trn2` at each lane width, `ext`, the `rev`s, `ins` of a word, halfword or byte, and
+`tbl` of one register; `tbl` of two registers takes the fixed pair v30/v31 (`RegisterListBase`), both operands
+moved there, and matches every shuffle, so every shuffle selects (`Arm64Simd.shufflePatternsMatchTheKernel`).
+
+**Constant pools** (D11). Zero is `pxor`/`movi`, all ones `pcmpeqd`/`mvni`, and on arm64 any value a vector
+modified immediate writes is one `movi`/`mvni`/`fmov` (`arm64/VectorModifiedImmediates.def`, generated and checked
+in). Every other `v128.const`, and every mask a sequence names (`pool()`, `pshufb`'s indices), is an entry of the
+module's one `machine::VectorConstantPool`: deduplicated in first-use order, 16-byte aligned, emitted as data after
+the last function and listed in `CompiledCode::dataRanges`, so no function has a literal island and no function
+size limit follows from one. x86-64 reaches an entry RIP-relative; arm64 by `adrp` of its page and `ldr q` of its
+offset within it (`Pseudo::LoadVectorConstant`, the `Page21` and `PageOffset16` fixups), which reaches ±4 GiB
+(`Arm64Simd.constantPoolReachedByAdrp`; a sealed code region starts page-aligned). The artifact records where the
+pool lies (`CompiledCode::constantPoolOffset`/`constantPoolBytes`, its `ConstantPool` section), and the loader
+refuses a pool that is not aligned, whole and inside one data range (`PoolOutsideDataRange`,
+[cache.md](cache.md)).
+
+**The relaxed profile and choice indices** (D14). `numerics/RelaxedResults.hpp` enumerates each relaxed operator's
+allowed results as numbered choice kernels, each citing the pinned `wg-3.0` text, and a `RelaxedChoicePolicy`
+names one choice per operator. A relaxed instruction translates to its `RelaxedTranslationTable` row: in
+Deterministic mode an operation that computes the text's deterministic profile (`RelaxedChoicePolicy::deterministic()`:
+unfused `madd`/`nmadd`, signed saturating dot products), as the interpreters do in both modes; in Production mode
+its production operation, whose selection row names the choice it computes. Each target records its production
+choices as a table, a choice per production row: `x86_64::X64RelaxedChoiceTable`, whose rows differ by tier
+(`x64RelaxedPolicy()` of the features), and `arm64::Arm64RelaxedChoiceTable`, one policy (`arm64RelaxedPolicy()`). Both are normative policies, every choice a
+result of the text and each global parameter at one value (`checkNormative()`, a `static_assert`): `madd` and `nmadd`
+are fused on every target (`vfmadd*` with FMA, the `VectorFusedMultiplyAdd` stub below it; `fmla`/`fmls`), the dot
+products saturate each pair sum (never `vpdpbusd`'s unsaturated sum), and NEON computes choice 0 for the rest. The
+executed tests hold each production row to its choice's kernel (`X86_64Relaxed.*`, `Arm64Relaxed.*`), and the
+differential fuzzer's lane 2 runs the reference at the compiled engine's choices for the host
+(`compiledRelaxedPolicy()`) and compares exactly.
 
 ## Exception handling (P5b-b)
 
