@@ -121,9 +121,9 @@ ARM64_EXTENSIONS = "-mattr=+v8.5a,+pauth,+bti,+cssc,+gcs,+neon"
 # Rulings log, 2026-12-09), and D24's AVX-512 set beside it, for the EVEX rows and the EVEX forms of the VEX
 # ones. llvm-mc 22 decodes every row without them; they keep the oracle's reading independent of what its
 # disassembler happens to accept unasked. With +avxvnni and +avx512vnni both, llvm-mc spells the VEX form of
-# vpdpbusd `{vex} vpdpbusd`: no row is that form.
+# vpdpbusd `{vex} vpdpbusd`: no row is that form. +gfni is D29's, for vgf2p8affineqb's VEX and EVEX forms.
 X86_64_EXTENSIONS = ("-mattr=+ssse3,+sse4.2,+avx2,+fma,+avxvnni,+avx512f,+avx512vl,+avx512bw,+avx512dq,"
-                     "+avx512vbmi,+avx512bitalg,+avx512vnni")
+                     "+avx512vbmi,+avx512bitalg,+avx512vnni,+gfni")
 
 
 @dataclasses.dataclass(frozen=True)

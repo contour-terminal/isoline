@@ -159,6 +159,7 @@ constexpr auto ProductionOnly = std::to_array({ ExecutionMode::Production });
         case ShuffleShape::TableOne:
             return ShuffleLanes { 3, 9, 1, 14, 0, 0, 7, 12, 5, 2, 11, 6, 15, 4, 8, 13 };
         case ShuffleShape::TableTwo:
+        case ShuffleShape::PermuteTwo:
         case ShuffleShape::Words:
             return ShuffleLanes { 3, 25, 1, 30, 16, 0, 7, 28, 5, 18, 11, 22, 31, 4, 8, 13 };
         default: break;

@@ -386,10 +386,10 @@ TEST_CASE("Identity.aCompiledEnginesProposalsAreItsCompilersPart")
 
 TEST_CASE("Identity.unreadCpuFeaturesLeaveTheKeyAlone")
 {
-    // isoline#108: a CPU feature no lowering reads (AVX-512 BW, VBMI and VNNI, AVX-VNNI, GFNI) changes no
+    // isoline#108: a CPU feature no lowering reads (AVX-VNNI, whose VEX forms no row takes) changes no
     // generated code, so it is left out of a compiled engine's identity. Two hosts that differ only in it
     // share an artifact, and one compiled where it is runs where it is not. A feature a lowering reads
-    // (SSE4.1) still keys and gates.
+    // (SSE4.1; AVX-512 BW, VBMI and VNNI, and GFNI, since P5b Task 23b's rows) still keys and gates.
     using isoline::compiler::machine::CpuFeature;
     auto const targetWith = [](CpuFeatures features) {
         return TargetDescription { .architecture = Architecture::X64,
@@ -397,17 +397,19 @@ TEST_CASE("Identity.unreadCpuFeaturesLeaveTheKeyAlone")
                                    .features = features };
     };
     auto const plain = CpuFeatures {}.with(CpuFeature::Sse41);
-    auto const wide = plain.with(CpuFeature::Avx512Bw)
-                          .with(CpuFeature::Avx512Vbmi)
-                          .with(CpuFeature::Avx512Vnni)
-                          .with(CpuFeature::AvxVnni)
-                          .with(CpuFeature::Gfni);
+    auto const wide = plain.with(CpuFeature::AvxVnni);
     auto const identityFor = [&](CpuFeatures features) {
         return identityOf(
             IdentityInputs { .engine = ExecutionEngine::Compiled, .target = targetWith(features) });
     };
     CHECK(identityFor(wide) == identityFor(plain));
     CHECK(identityFor(wide).target.features == plain);
+    for (auto const feature:
+         { CpuFeature::Avx512Bw, CpuFeature::Avx512Vbmi, CpuFeature::Avx512Vnni, CpuFeature::Gfni })
+    {
+        CAPTURE(std::to_underlying(feature));
+        CHECK(identityFor(plain.with(feature)).target.features.contains(feature));
+    }
     CHECK(identityFor(CpuFeatures {}) != identityFor(plain));
 
     auto const hostWith = [&](CpuFeatures features) {

@@ -231,7 +231,8 @@ enum class LoweringUse : uint8_t
 {
     Unread, ///< No selection row requires it: the code is the same with it or without it. The runtime may
             ///< still read it (the shared bulk kernels' tier), from its own probe.
-    Read,   ///< A selection row requires it (a Requires set of a target's Selection.def).
+    Read,   ///< A selection row requires it (a Requires set of a target's Selection.def, or of x86-64's
+            ///< ShufflePatternTable, which its i8x16.shuffle row selects by).
 };
 
 /// Which architecture a CPU feature extends, and whether generated code depends on it.
@@ -292,7 +293,7 @@ inline constexpr auto CpuFeatureTable = std::to_array<CpuFeatureRow>({
     { .feature = CpuFeature::Avx512Bw,
       .architecture = Architecture::X64,
       .name = "AVX512BW",
-      .use = LoweringUse::Unread },
+      .use = LoweringUse::Read },
     { .feature = CpuFeature::Avx512Vl,
       .architecture = Architecture::X64,
       .name = "AVX512VL",
@@ -316,7 +317,7 @@ inline constexpr auto CpuFeatureTable = std::to_array<CpuFeatureRow>({
     { .feature = CpuFeature::Avx512Vbmi,
       .architecture = Architecture::X64,
       .name = "AVX512VBMI",
-      .use = LoweringUse::Unread },
+      .use = LoweringUse::Read },
     { .feature = CpuFeature::Avx512Bitalg,
       .architecture = Architecture::X64,
       .name = "AVX512BITALG",
@@ -324,11 +325,11 @@ inline constexpr auto CpuFeatureTable = std::to_array<CpuFeatureRow>({
     { .feature = CpuFeature::Avx512Vnni,
       .architecture = Architecture::X64,
       .name = "AVX512VNNI",
-      .use = LoweringUse::Unread },
+      .use = LoweringUse::Read },
     { .feature = CpuFeature::Gfni,
       .architecture = Architecture::X64,
       .name = "GFNI",
-      .use = LoweringUse::Unread },
+      .use = LoweringUse::Read },
 });
 
 static_assert(

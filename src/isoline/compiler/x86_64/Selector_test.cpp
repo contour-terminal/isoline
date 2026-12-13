@@ -209,6 +209,28 @@ std::vector<Example> vectorExamples()
                                        .options = options });
         }
     }
+    // The shifts by a constant count (P5b Task 23b): vpsraq's immediate at the AVX-512 tiers, and GFNI's byte
+    // shifts, which no tier holds (D29), at AVX2's and AVX-512 full's with GFNI.
+    auto const avx2 = std::ranges::find(isoline::compiler::x86_64::SimdTierTable,
+                                        std::string_view { "AVX2" },
+                                        &isoline::compiler::x86_64::SimdTierRow::name);
+    auto const full = std::ranges::find(isoline::compiler::x86_64::SimdTierTable,
+                                        std::string_view { "AVX-512 full" },
+                                        &isoline::compiler::x86_64::SimdTierRow::name);
+    REQUIRE(avx2 != isoline::compiler::x86_64::SimdTierTable.end());
+    REQUIRE(full != isoline::compiler::x86_64::SimdTierTable.end());
+    for (auto const opcode: { isoline::binary::Opcode::I8x16Shl,
+                              isoline::binary::Opcode::I8x16ShrS,
+                              isoline::binary::Opcode::I8x16ShrU,
+                              isoline::binary::Opcode::I64x2ShrS })
+        for (auto const features: { avx2->features.with(isoline::compiler::machine::CpuFeature::Gfni),
+                                    full->features.with(isoline::compiler::machine::CpuFeature::Gfni) })
+            result.push_back(Example {
+                .name = std::format("{} by a constant", isoline::binary::opcodeInfo(opcode).text),
+                .module = moduleOf(isoline::binary::V128,
+                                   isoline::binary::I32,
+                                   code({ localGet(0), i32Const(11), opcodeBytes(opcode), { 0x1A } })),
+                .options = isoline::compiler::x86_64::testing::simdSelection(features) });
     auto const v128 = isoline::binary::V128;
     result.push_back(Example {
         .name = "a select of two vectors",

@@ -2877,7 +2877,9 @@ namespace
     /// register); a VEX one names all three. A splat moves its constant through a General register into lane
     /// 0 and shuffles it into every lane; a pool constant is Pseudo::LoadVectorConstant's. The access (Mem)
     /// is @p context's, and a lane() immediate is made of its lane; a store step names the access first and
-    /// defines nothing; a step of General registers alone is emitted as it is in every encoding. In Evex
+    /// defines nothing; a step of General registers alone is emitted as it is in every encoding. A Count
+    /// operand is the immediate of the operation's constant second operand, which a RhsConst32 row folds,
+    /// masked; a ShiftMatrix step the pool constant of byteShiftMatrixOf() by that constant. In Evex
     /// (D23), k1 is the Immediate 1, a broadcast constant a slot of the function's pool, and a step's
     /// instance asks its write mask and the broadcast of EVEX.
     void FunctionSelection::emitVectorSequence(VectorSequenceRow const& row,
@@ -2924,8 +2926,27 @@ namespace
             Require(encoded.has_value()); // isWellFormed(): every step's form has its VEX form, or is one
             return *encoded;
         };
+        // The operation's second operand, a constant its row's RhsConst32 pattern folds: a Count operand's
+        // immediate, a ShiftMatrix step's count.
+        auto const countOf = [&](uint64_t mask) {
+            auto const constant = constantOf(operands[1]);
+            Require(constant.has_value()); // a sequence of a count is a RhsConst32 row's
+            return *constant & mask;
+        };
         for (auto const& step: std::span { row.steps.data(), row.count })
         {
+            if (step.kind == SequenceStepKind::ShiftMatrix)
+            {
+                auto const matrix =
+                    byteShiftMatrixOf(static_cast<ByteShift>(step.constant), countOf(~uint64_t { 0 }));
+                auto const loaded = SequenceStep { .kind = SequenceStepKind::Pool,
+                                                   .operands = step.operands,
+                                                   .count = 1,
+                                                   .constant = matrix,
+                                                   .high = matrix };
+                emitConstantStep(loaded, encoding, defined(step.operands[0].slot, OperandKind::Vector));
+                continue;
+            }
             if (step.kind != SequenceStepKind::Instruction)
             {
                 emitConstantStep(step, encoding, defined(step.operands[0].slot, OperandKind::Vector));
@@ -2938,6 +2959,8 @@ namespace
                     case SequenceSlot::Immediate: return immediate(operand.value);
                     case SequenceSlot::Lane:
                         return immediate(LaneImmediate::unpacked(operand.value).of(context.lane));
+                    case SequenceSlot::Count:
+                        return immediate(static_cast<int64_t>(countOf(static_cast<uint64_t>(operand.value))));
                     case SequenceSlot::Mask1: return immediate(std::to_underlying(Opmask::K1));
                     case SequenceSlot::Constant:
                         options.broadcast = EmbeddedBroadcast::Element;

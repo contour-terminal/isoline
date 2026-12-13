@@ -450,6 +450,10 @@ namespace requirements
         machine::CpuFeatures {}.with(machine::CpuFeature::Avx512F).with(machine::CpuFeature::Avx512Vl);
     inline constexpr auto Avx512Dq = Avx512.with(machine::CpuFeature::Avx512Dq);         ///< And DQ.
     inline constexpr auto Avx512Bitalg = Avx512.with(machine::CpuFeature::Avx512Bitalg); ///< And BITALG.
+    inline constexpr auto Avx512Bw = Avx512.with(machine::CpuFeature::Avx512Bw);         ///< And BW.
+    inline constexpr auto Avx512Vnni = Avx512.with(machine::CpuFeature::Avx512Vnni);     ///< And VNNI.
+    /// GFNI and AVX: gf2p8affineqb's VEX form, and with AVX-512 VL (D23's encoding) its EVEX one (D29).
+    inline constexpr auto AvxGfni = Avx.with(machine::CpuFeature::Gfni);
 } // namespace requirements
 
 /// A row of the selection table: one enumerator per row of Selection.def, in its order.

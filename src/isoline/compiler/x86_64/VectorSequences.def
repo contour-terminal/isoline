@@ -10,7 +10,8 @@
 // splat64(V, value), or pool(V, low, high) (a constant of the module's pool). The operands are Res (the
 // result), Op0, Op1 and Op2 (the operation's operands, Op0 the lowest on the stack), V0 … V19 (temporary
 // vectors), G0 … G2 (temporary General registers), Mem (the access), imm(n) and lane(…) (an immediate of the
-// instruction's lane: LaneImmediate); an AVX-512 row's (evexSequence()) also K1 (the opmask k1),
+// instruction's lane: LaneImmediate), count(mask) (a RhsConst32 row's constant second operand, masked) and
+// shiftMatrix(V, shift) (GFNI's matrix of a byte shift by it); an AVX-512 row's (evexSequence()) also K1 (the opmask k1),
 // broadcast(value) (a pool constant in every lane) and masked(step) (k1 its write mask), and its forms may be
 // VEX and EVEX rows' (a two-address one written after the source its destination starts as). cmpps's
 // predicates: 0 eq, 1 lt, 2 le, 3 unord, 4 neq (vcmpps's also 0x1D ge_oq); roundps's modes (RoundingMode,
@@ -289,6 +290,52 @@ ISOLINE_X86_64_VECTOR_SEQUENCE(LessEqualQuadwordsAvx512,
     step(VpcmpgtqRRR, { V0, Op0, Op1 }), step(VpternlogqRRRI, { Res, V0, V0, V0, imm(0x55) }))
 ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterEqualQuadwordsAvx512,
     step(VpcmpgtqRRR, { V0, Op1, Op0 }), step(VpternlogqRRRI, { Res, V0, V0, V0, imm(0x55) }))
+// i64x2.shr_s by vpsraq: the count masked to 63 and moved into an XMM register (as every shift by a register
+// is), or a constant count its immediate (Count, the RhsConst32 row's).
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightSignedQuadwordsAvx512,
+    step(And32RI8, { G0, Op1, imm(63) }), step(MovdXR, { V0, G0 }), step(VpsraqRRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightSignedQuadwordsImmediateAvx512, step(VpsraqRRI, { Res, Op0, count(63) }))
+// Splats of a General register into every lane, in one instruction (vpbroadcastb and w need BW).
+ISOLINE_X86_64_VECTOR_SEQUENCE(SplatBytesAvx512,          step(VpbroadcastbXR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SplatHalfwordsAvx512,      step(VpbroadcastwXR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SplatWordsAvx512,          step(VpbroadcastdXR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SplatDoublewordsAvx512,    step(VpbroadcastqXR, { Res, Op0 }))
+// i16x8.bitmask: each word's sign into k1 (vpmovw2m), then into the result. all_true: k1 the lanes equal to
+// zero (vptestnm of the vector with itself), moved out, and (m - 1) >> 31 as the SSE rows compute it from
+// pmovmskb's mask: 1 where no lane is zero. kmovw reads all sixteen bits k1 holds; vptestnm and vpmov*2m clear
+// those past the vector's lanes.
+ISOLINE_X86_64_VECTOR_SEQUENCE(BitmaskHalfwordsAvx512,
+    step(Vpmovw2mKR, { K1, Op0 }), step(KmovwRK, { Res, K1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AllTrueBytesAvx512,
+    step(VptestnmbKRR, { K1, Op0, Op0 }), step(KmovwRK, { G0, K1 }), step(Sub32RI8, { G1, G0, imm(1) }),
+    step(Shr32RI8, { Res, G1, imm(31) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AllTrueHalfwordsAvx512,
+    step(VptestnmwKRR, { K1, Op0, Op0 }), step(KmovwRK, { G0, K1 }), step(Sub32RI8, { G1, G0, imm(1) }),
+    step(Shr32RI8, { Res, G1, imm(31) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AllTrueWordsAvx512,
+    step(VptestnmdKRR, { K1, Op0, Op0 }), step(KmovwRK, { G0, K1 }), step(Sub32RI8, { G1, G0, imm(1) }),
+    step(Shr32RI8, { Res, G1, imm(31) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AllTrueDoublewordsAvx512,
+    step(VptestnmqKRR, { K1, Op0, Op0 }), step(KmovwRK, { G0, K1 }), step(Sub32RI8, { G1, G0, imm(1) }),
+    step(Shr32RI8, { Res, G1, imm(31) }))
+// The relaxed unsigned truncations (relaxed_trunc_u's choice 1): vcvttps2udq and vcvttpd2udq, NaN and out of
+// range 0xFFFFFFFF, the double's high half zero.
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateUnsignedAvx512,     step(Vcvttps2udqRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateUnsignedZeroAvx512, step(Vcvttpd2udqRR, { Res, Op0 }))
+// relaxed_dot_i8x16_i7x16_add_s by VNNI, the choice of the SSSE3 row (1): pmaddubsw's pair sums, saturated to
+// 16 bits as the text requires (D23's amendment: never vpdpbusd's unsaturated sum), each pair of them summed
+// into c by vpdpwssd against a broadcast of ones, which wraps as paddd does.
+ISOLINE_X86_64_VECTOR_SEQUENCE(DotBytesUnsignedAddVnni,
+    step(PmaddubswRR, { V0, Op1, Op0 }), step(VpdpwssdRRM, { Res, Op2, V0, broadcast(0x0001'0001) }))
+
+// GFNI's byte shifts by a constant count (P5b Decision D29): gf2p8affineqb of each byte by the matrix of the
+// shift and the count modulo 8 (byteShiftMatrixOf()), a pool constant; VEX's, or EVEX's for xmm16–31.
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftLeftBytesGfni,
+    shiftMatrix(V0, ByteShift::Left), step(Vgf2p8affineqbRRRI, { Res, Op0, V0, imm(0) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightUnsignedBytesGfni,
+    shiftMatrix(V0, ByteShift::RightUnsigned), step(Vgf2p8affineqbRRRI, { Res, Op0, V0, imm(0) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightSignedBytesGfni,
+    shiftMatrix(V0, ByteShift::RightSigned), step(Vgf2p8affineqbRRRI, { Res, Op0, V0, imm(0) }))
 
 // canonicalizeNanVector (P5b Decision D13): every unordered lane replaced by the canonical NaN of its width
 // (positive, quiet, the payload's top bit alone), every other lane kept.

@@ -85,6 +85,9 @@ enum class SequenceSlot : uint8_t
     Constant,  ///< The step operand's value in the function's constant pool, broadcast to every lane.
     Memory,    ///< The access's memory operand: what a vector load reads, or a lane store writes.
     Lane,      ///< An immediate of the instruction's lane, by the step operand's LaneImmediate.
+    /// An immediate of the operation's second operand, a constant its row's RhsConst32 pattern folds (a
+    /// shift's count), masked by the step operand's value (Wasm's count modulo the lane's width).
+    Count,
 };
 
 /// How many register slots a sequence has: every SequenceSlot before Immediate.
@@ -151,7 +154,42 @@ enum class SequenceStepKind : uint8_t
     /// Its constant, 128 bits wide (constant the low half, high the high one), loaded from the module's pool
     /// (P5b Decision D11) into its one operand, a temporary.
     Pool,
+    /// The GF(2) matrix that shifts every byte as its constant (a ByteShift) names, by the operation's second
+    /// operand, a constant its row's RhsConst32 pattern folds, modulo 8: byteShiftMatrixOf() in both
+    /// quadwords, loaded from the module's pool as Pool's (gf2p8affineqb's, P5b Decision D29).
+    ShiftMatrix,
 };
+
+/// Which shift of every byte a ShiftMatrix step's matrix computes.
+enum class ByteShift : uint8_t
+{
+    Left,          ///< i8x16.shl: each bit up by the count, zeros in.
+    RightUnsigned, ///< i8x16.shr_u: each bit down by the count, zeros in.
+    RightSigned,   ///< i8x16.shr_s: each bit down by the count, copies of the sign bit in.
+};
+
+/// The matrix gf2p8affineqb shifts every byte by with an immediate of 0, as @p shift names, by @p count
+/// (0–7): bit i of a result byte is the parity of the matrix's byte 7 − i and the source byte (Intel SDM,
+/// GF2P8AFFINEQB), so that byte selects the source bit the result bit takes. The identity, byte 7 − i bit i,
+/// is 0x0102040810204080; a left shift moves its bytes down by the count (result bit i takes source bit
+/// i − count), a right shift up (bit i + count), and the signed one sets bit 7 in the bytes whose result bit
+/// is past the top (bit i + count > 7), so that it takes the sign bit.
+/// @param shift The shift.
+/// @param count Its count, taken modulo 8 (Wasm's count modulo a byte's width).
+/// @return The matrix, one quadword.
+[[nodiscard]] constexpr uint64_t byteShiftMatrixOf(ByteShift shift, uint64_t count) noexcept
+{
+    constexpr auto Identity = uint64_t { 0x0102'0408'1020'4080 };
+    constexpr auto SignBits = uint64_t { 0x8080'8080'8080'8080 };
+    auto const bits = 8U * (count & 7U);
+    switch (shift)
+    {
+        case ByteShift::Left: return Identity >> bits;
+        case ByteShift::RightUnsigned: return Identity << bits;
+        case ByteShift::RightSigned: return (Identity << bits) | (SignBits & ((uint64_t { 1 } << bits) - 1U));
+    }
+    return Identity;
+}
 
 /// The most operands a sequence step has: a destination, the source a two-address form's destination starts
 /// as, two sources and an immediate (vpternlogd's).
@@ -242,6 +280,23 @@ namespace sequences
     constexpr SequenceOperand broadcast(uint64_t value) noexcept
     {
         return SequenceOperand { .slot = SequenceSlot::Constant, .value = static_cast<int64_t>(value) };
+    }
+
+    /// The immediate of the operation's second operand, a constant, and @p mask (a shift's count modulo its
+    /// lane's width).
+    constexpr SequenceOperand count(int64_t mask) noexcept
+    {
+        return SequenceOperand { .slot = SequenceSlot::Count, .value = mask };
+    }
+
+    /// A ShiftMatrix step: the matrix of @p shift by the operation's constant count in the temporary
+    /// @p destination.
+    constexpr SequenceStep shiftMatrix(SequenceOperand destination, ByteShift shift) noexcept
+    {
+        return SequenceStep { .kind = SequenceStepKind::ShiftMatrix,
+                              .operands = { destination },
+                              .count = 1,
+                              .constant = std::to_underlying(shift) };
     }
 
     /// @p instruction with k1 as its write mask, merging: the lanes k1 leaves clear keep its destination's.
@@ -705,10 +760,12 @@ static_assert(
            || kind == OperandKind::General64;
 }
 
-/// Whether @p operand is one an immediate slot takes: an immediate, or one of the instruction's lane.
+/// Whether @p operand is one an immediate slot takes: an immediate, one of the instruction's lane, or one of
+/// its constant count.
 [[nodiscard]] constexpr bool isImmediateOperand(SequenceOperand const& operand) noexcept
 {
-    return operand.slot == SequenceSlot::Immediate || operand.slot == SequenceSlot::Lane;
+    return operand.slot == SequenceSlot::Immediate || operand.slot == SequenceSlot::Lane
+           || operand.slot == SequenceSlot::Count;
 }
 
 /// The least encoding @p row may be emitted in: Evex where it names what only Evex emits (an EVEX row's form,
@@ -797,7 +854,8 @@ class SequenceDefinitions
         switch (operand.slot)
         {
             case SequenceSlot::Immediate:
-            case SequenceSlot::Lane: return isImmediateKind(slot.kind);
+            case SequenceSlot::Lane:
+            case SequenceSlot::Count: return isImmediateKind(slot.kind);
             case SequenceSlot::Mask1:
                 return slot.kind == OperandKind::Opmask && definedAt(SequenceSlot::Mask1);
             case SequenceSlot::Constant:
@@ -883,7 +941,7 @@ class SequenceDefinitions
 
 /// Whether the step @p step of a VEX or EVEX row's form (a Vex or Evex sequence's) is well formed after
 /// @p definitions, which it extends: fitsVexOrEvexRow(), its destination written (a UseDef where it is
-/// two-address), k1 or a new XMM register.
+/// two-address), k1, a new XMM register, or a new General one (kmovw's of k1).
 [[nodiscard]] constexpr bool isWellFormedVexOrEvexStep(SequenceStep const& step,
                                                        SequenceDefinitions& definitions) noexcept
 {
@@ -896,7 +954,8 @@ class SequenceDefinitions
         return false;
     if (written.kind == OperandKind::Opmask)
         return definitions.defineMask(step.operands[0]);
-    return written.kind == OperandKind::Vector && definitions.define(step.operands[0], written.kind);
+    return (written.kind == OperandKind::Vector || isGeneralKind(written.kind))
+           && definitions.define(step.operands[0], written.kind);
 }
 
 /// Whether the operands of @p step from @p first on are those @p encoded's slots from @p first less
