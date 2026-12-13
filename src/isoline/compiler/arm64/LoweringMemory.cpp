@@ -162,27 +162,56 @@ namespace
     constexpr auto ScaledOffsetUnits = uint64_t { 4095 };
 } // namespace
 
+namespace
+{
+    /// The highest value of a word.
+    constexpr auto WordOnes = uint64_t { std::numeric_limits<uint32_t>::max() };
+
+    /// @p check's offset + size as an add immediate, unnegated; none where it encodes as none.
+    [[nodiscard]] std::optional<ArithmeticImmediate> spanImmediateOf(MemoryCheck const& check) noexcept
+    {
+        auto const span = check.offset + check.size;
+        auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(span));
+        if (!encoded || encoded->sign != ImmediateSign::AsIs || span > WordOnes)
+            return std::nullopt;
+        return encoded;
+    }
+
+    /// Whether @p check's end is one W add of its index: its span encodes, and the index's bound keeps the
+    /// sum below 2^32. The span is tested against 2^32 − 1 before it is subtracted from it, which an
+    /// encodable span alone (at most 0xFFF000) would leave to the immediate's range.
+    [[nodiscard]] bool endIsAWordAdd(MemoryCheck const& check) noexcept
+    {
+        return spanImmediateOf(check) && check.indexMaximum <= WordOnes - (check.offset + check.size);
+    }
+} // namespace
+
+bool takesAWidenedIndex(MemoryCheck const& check) noexcept
+{
+    return spanImmediateOf(check) && !endIsAWordAdd(check);
+}
+
 std::optional<VirtualRegister> checkMemory32(Writer const& writer, MemoryCheck const& check)
 {
     // An I32 index is its low 32 bits, zero-extended (uxtw), whatever its register's high half holds; the end
     // stays below 2^33 + 8 and never wraps (offset < 2^32, size ≤ 8). A W add reads those bits alone too, and
     // writes the high half 0: where the index's bound keeps the sum below 2^32 it is the same end, without
-    // the reach in a register of its own. The span is tested against 2^32 − 1 before it is subtracted from
-    // it, which an encodable span alone (at most 0xFFF000) would leave to the immediate's range.
-    constexpr auto WordOnes = uint64_t { std::numeric_limits<uint32_t>::max() };
+    // the reach in a register of its own. A widened index (a W move's, the high half 0) is those bits
+    // zero-extended already: an X add of the span is the same end too.
     auto const span = check.offset + check.size;
     auto const end = writer.create(RegisterClass::General);
-    if (auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(span));
-        encoded && encoded->sign == ImmediateSign::AsIs && span <= WordOnes
-        && check.indexMaximum <= WordOnes - span)
-    {
-        writer.emit(Mnemonic::AddImmediateW,
+    auto const addImmediate = [&](Mnemonic form, VirtualRegister index, ArithmeticImmediate const& encoded) {
+        writer.emit(form,
                     { writer.def(end),
-                      writer.use(check.index),
-                      immediate(encoded->immediate12),
-                      immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
+                      writer.use(index),
+                      immediate(encoded.immediate12),
+                      immediate(encoded.shift == ImmediateShift::Lsl12 ? 1 : 0) });
         return boundedPointer(writer, check, end);
-    }
+    };
+    if (endIsAWordAdd(check))
+        return addImmediate(Mnemonic::AddImmediateW, check.index, *spanImmediateOf(check));
+    if (auto const encoded = spanImmediateOf(check); encoded && check.widenedIndex)
+        return addImmediate(Mnemonic::AddImmediateX, *check.widenedIndex, *encoded);
     auto const reach = constantOf(writer, span);
     writer.emit(
         Mnemonic::AddExtendedX,

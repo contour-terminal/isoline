@@ -582,7 +582,9 @@ namespace
             _resultTypes { &_memory },
             _leaderStamp(function.blockCount(), intermediate::Unnumbered, &_memory),
             _leader(function.blockCount(), 0, &_memory),
-            _indexed(function.valueCount(), std::nullopt, &_memory)
+            _indexed(function.valueCount(), std::nullopt, &_memory),
+            _checkedIndexUses(function.valueCount(), 0, &_memory),
+            _widened(function.valueCount(), std::nullopt, &_memory)
         {
         }
 
@@ -648,6 +650,9 @@ namespace
                     _blockOf[index] = block;
                     for (auto const value: _function.operands(instruction.operands))
                         ++_uses[std::to_underlying(value)];
+                    if (instruction.operation == Operation::CheckMemory
+                        || instruction.operation == Operation::CheckMemoryContained)
+                        ++_checkedIndexUses[std::to_underlying(_function.operands(instruction.operands)[0])];
                     for (auto const result: _function.operands(instruction.results))
                         _definition[std::to_underlying(result)] = index;
                     if (intermediate::isTerminator(instruction.operation))
@@ -2803,6 +2808,27 @@ namespace
             }
         }
 
+        /// @p check of the 32-bit memory check at @p index, given its index's widening where checks share it:
+        /// where its end would be an add of it (takesAWidenedIndex()) and its index is that of another check,
+        /// the index zero-extended once in its block (a W move), each check of it there then an X add of its
+        /// span to that.
+        [[nodiscard]] MemoryCheck widenedFor(uint32_t index, MemoryCheck check)
+        {
+            auto const value = operandsOf(index)[0];
+            if (!takesAWidenedIndex(check) || _checkedIndexUses[std::to_underlying(value)] < 2)
+                return check;
+            auto& widened = _widened[std::to_underlying(value)];
+            if (!widened || widened->first != _blockOf[index])
+            {
+                auto const low = _writer.create(RegisterClass::General);
+                _writer.emit(Mnemonic::OrrW,
+                             { _writer.def(low), zeroRegister(machine::OperandRole::Use), use(value) });
+                widened = std::pair { _blockOf[index], low };
+            }
+            check.widenedIndex = widened->second;
+            return check;
+        }
+
         /// v128.const at @p index (EmitterKind::VectorConstant).
         void emitVectorConstant(uint32_t index)
         {
@@ -2918,6 +2944,10 @@ namespace
         /// Per value, the guard-page address its guard defines (IndexedAddress), which its accesses read;
         /// none for every other value.
         std::pmr::vector<std::optional<IndexedAddress>> _indexed;
+        std::pmr::vector<uint32_t> _checkedIndexUses; ///< Per value, the memory checks it is the index of.
+        /// Per value, its widening (widenedFor()) and the IR block it was made in; none before it is
+        /// made.
+        std::pmr::vector<std::optional<std::pair<uint32_t, VirtualRegister>>> _widened;
         uint32_t _entryInstruction = 0;                 ///< Pseudo::Entry, in the entry block.
         std::optional<uint32_t> _entryCountdownLoad {}; ///< entryCountdownLoad(), which emitEntry() binds.
         uint64_t _handled = 0;                          ///< The work done, every phase's (poll()).
@@ -3311,7 +3341,7 @@ namespace
                     .indexMaximum = intermediate::knownBitsOf(_function, _definition, operands[0]).maximum
                 };
                 auto const pointer = _function.typeOf(operands[0]) == Type::I32
-                                         ? checkMemory32(_writer, check)
+                                         ? checkMemory32(_writer, widenedFor(index, check))
                                          : checkMemory64(_writer, check);
                 if (pointer)
                     define(index, *pointer);
