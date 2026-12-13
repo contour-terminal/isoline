@@ -512,6 +512,18 @@ the process, and a refusal would fail a call a host function may make. What nest
   its callee instance's (a host callee's runs no thread), waits only for the host calls made from that instance's
   side: another's could ready only threads it does not run, so with none of its own outstanding it is BlockSync.
 
+*As built (Task 7.2b), the API:* `callAsync(function, args)` takes no instance (the store is the receiver and the
+function names its store, as Wasmtime's `Func::call_concurrent` takes none). What a `PendingCall` keeps (its
+arguments until the callee takes them, its results until the embedder does) lives in the store, the handle naming
+it by id, so it ends with the store after the unwind; a handle that ends first detaches its call, which runs on: a
+detached host call still counts as outstanding and its failure still locks the store down, as Wasmtime's event loop
+polls every host task whoever awaits it. `tick`, `runUntil`, `callAsync` and `PendingCall::cancel` each hold an
+entry (`ActiveCall`) and one invocation, so a call a drained work makes is nested and runs its callee instance's loop
+only. `ComponentInstance::call` on an async export keeps the runtime's loop (the same loop `runUntil` runs, `Idle`
+trapping `Deadlock`): re-expressed through `callAsync` it would copy arguments it only lends, and could not run the
+callee instance's loop when nested. `TickResult` and `RunOutcome` are the runtime's enums, and `IHostCompletion` the
+runtime's interface, which its completion implements: one definition each.
+
 ### D13: Cancellation follows the reference; dropping a store unwinds its fibers
 
 - Guest cancellation (`subtask.cancel`, `task.cancel`, `stream`/`future` `cancel-*`) is `definitions.py`'s. A host's

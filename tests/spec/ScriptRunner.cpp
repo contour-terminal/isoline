@@ -313,6 +313,11 @@ namespace
         { .failure = component::api::ComponentCallFailure::ResourceExhausted,
           .stage = Stage::Execute,
           .text = "" },
+        { .failure = component::api::ComponentCallFailure::LoopReentered,
+          .stage = Stage::Harness,
+          .text = "" },
+        { .failure = component::api::ComponentCallFailure::NotResolved, .stage = Stage::Harness, .text = "" },
+        { .failure = component::api::ComponentCallFailure::Cancelled, .stage = Stage::Harness, .text = "" },
     });
 
     static_assert(

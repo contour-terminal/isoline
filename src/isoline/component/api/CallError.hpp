@@ -34,10 +34,17 @@ enum class ComponentCallFailure : uint8_t
     /// The owns the host holds would pass a cap (detail: the HostOwns or LiveValueBytes trap); the owns
     /// that could not be held are destroyed as the store locks down.
     ResourceExhausted,
+    /// The store's loop was asked to run from inside it (a host function, a completion's work): only the
+    /// outermost caller runs it (P12 D12). Nothing ran.
+    LoopReentered,
+    /// The call has not resolved, or its results were taken (PendingCall::takeResults()). Nothing ran.
+    NotResolved,
+    /// The call resolved cancelled, as its caller asked (PendingCall::cancel()): it has no results.
+    Cancelled,
 };
 
 /// The last ComponentCallFailure enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastComponentCallFailure = ComponentCallFailure::ResourceExhausted;
+inline constexpr auto LastComponentCallFailure = ComponentCallFailure::Cancelled;
 
 /// What a failure did to the store.
 ///
@@ -139,6 +146,24 @@ inline constexpr auto ComponentCallFailureTable = std::to_array<ComponentCallFai
       .alternative = "canonical::Trap",
       .effect = StoreEffect::LocksDown,
       .text = "component store resources exhausted" },
+    { .failure = ComponentCallFailure::LoopReentered,
+      .name = "LoopReentered",
+      .detail = detailIndexOf<std::monostate>(),
+      .alternative = "std::monostate",
+      .effect = StoreEffect::Unchanged,
+      .text = "component store loop entered from inside the store" },
+    { .failure = ComponentCallFailure::NotResolved,
+      .name = "NotResolved",
+      .detail = detailIndexOf<std::monostate>(),
+      .alternative = "std::monostate",
+      .effect = StoreEffect::Unchanged,
+      .text = "component call has no results to take" },
+    { .failure = ComponentCallFailure::Cancelled,
+      .name = "Cancelled",
+      .detail = detailIndexOf<std::monostate>(),
+      .alternative = "std::monostate",
+      .effect = StoreEffect::Unchanged,
+      .text = "component call cancelled" },
 });
 
 static_assert(

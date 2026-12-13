@@ -949,6 +949,9 @@ failure is a row of `ComponentCallFailureTable`, which names its detail and what
 - `StoreDeleted` (`std::monostate`): unchanged; component store is gone.
 - `Instantiating` (`std::monostate`): unchanged; component store is instantiating.
 - `ResourceExhausted` (`canonical::Trap`): locked down; component store resources exhausted.
+- `LoopReentered` (`std::monostate`): unchanged; component store loop entered from inside the store.
+- `NotResolved` (`std::monostate`): unchanged; component call has no results to take.
+- `Cancelled` (`std::monostate`): unchanged; component call cancelled.
 <!-- component-call-failures:end -->
 
 The block is generated from `api::ComponentCallFailureTable`; `CallError.docsMatchTable` fails, printing
@@ -1229,6 +1232,72 @@ each runs there; a second instance in the same store is refused (`AllocationFail
 and so is a provision smaller than the guest's initial memory. The Reference engine needs no guard
 (`Engine::requiredGuardBytes()` is 0), so no guard is too small for it; an engine that compiles will need
 one, and refuse a memory with less (`Refusal::Guard`).
+
+### Async host functions and the event loop
+
+A host function of an async type (`FunctionTypeSpec::asyncness = Async`) is an `IAsyncHostComponentFunction`,
+defined with `Linker::defineAsyncFunction` (a sync body for an async type, or the reverse, is refused:
+`AsyncnessMismatch`; an import of the other asyncness does not bind it, `ImportTypeMismatch`). Its `start`
+takes its arguments by value, the host's to keep, and an `IHostCompletion`, the host's end of the call. A
+guest's sync lower of it blocks the guest's thread until the call completes; an async lower returns a subtask.
+The function sees no difference. As Wasmtime 51's `func_wrap_concurrent`, which also covers its
+`func_wrap_async`.
+
+**The completion contract.** The host settles the call once, with exactly one of `resolve`, `fail` and
+`cancelled`, from any thread, during `start` or at any time after it. A second settlement is a contract
+violation (checked), with one exception: once the caller asked for the call's cancellation, the first
+settlement wins and later ones do nothing, since the timing of the request is the guest's and the cancel
+callback may answer while another thread resolves. `cancelled` is allowed only after the request (checked).
+
+- `resolve(produce)` hands over a `ResultProducer`; the store runs it on its own thread, once, when its loop
+  next drains (during `start`: before the call returns to its caller), so that every budget charge is taken
+  there. A producer that fails, or builds results not of the function's type, fails the call as a host
+  function's failure does: the store locks down. A call that ended first never runs it.
+- `fail(failure)` ends the call in `failure`, and the store locks down, as for a synchronous host function.
+- `onCancel(callback)` registers what runs on the store's thread when the caller asks for the call's
+  cancellation (`subtask.cancel`, or `PendingCall::cancel`); the host answers `cancelled()`, or resolves anyway.
+- **Abandonment.** A completion whose last reference ends unsettled abandons the call: it never resolves and
+  no longer counts as outstanding, so that a guest only it could wake deadlocks instead of waiting for ever
+  (the reference's `never-return`). A callback or producer that captures its own completion keeps the call
+  outstanding until it runs, or the call ends.
+- **After the store.** A completion holds the store's queue weakly: settled after its store locked down or is
+  gone, it does nothing.
+
+**The event loop.** `ComponentInstance::call` drives the store's loop itself until its call resolves, waiting
+for the host's completions while no thread is ready; with nothing ready and nothing outstanding it traps
+`deadlock detected: event loop cannot make further progress` and locks the store down. An embedder that
+drives the loop itself uses three calls of `ComponentStore`:
+
+- `callAsync(function, args)` starts a call and returns a `PendingCall` once the callee cannot go on at once
+  (Wasmtime's `call_concurrent`). It refuses what `call` refuses, and keeps a copy of the arguments it lends.
+  The `PendingCall` is move-only and weak to the store: `state()` (`Running`, `Returned`, `Cancelled`,
+  `Failed` once the store locked down or is gone), `takeResults()` once (`NotResolved` before and after,
+  `Cancelled` for a cancelled call), and `cancel()`. What the call keeps lives in the store and ends with it;
+  a `PendingCall` that ends first detaches its call, which runs on, its results going nowhere. A detached
+  call of an async host function still counts as outstanding, and a failure it settles with still locks the
+  store down, as Wasmtime's event loop returns a host task's error whoever awaits it.
+- `tick()` is one turn (`Store.tick`): it runs the completions and deferred work posted so far, then resumes
+  one ready thread. It never waits: `Ran`, `AwaitingHost` (no thread ready, a host call or deferred work
+  outstanding) or `Idle`.
+- `runUntil(pending)` ticks until the call resolved (`Done`), waiting for completions through the waiter of
+  the store's wait environment, which its interrupter ends (`Interrupted`). Where `call` traps a deadlock it
+  returns `Idle`, the call still running and the store unchanged, as Wasmtime's `run_concurrent` returns
+  pending.
+
+Contour's model, one store per extension driven from its own event loop, calls `tick` whenever the
+extension's completions may have arrived (a completion from another thread also wakes a waiting `runUntil`),
+and `runUntil` where it must wait for one call.
+
+**Re-entry.** A host function may call back into its store, as before, and may start calls with `callAsync`
+(the reference's `Store.invoke` allows it); the outer loop runs them once it returns. It may not run the loop:
+`tick` and `runUntil` from inside the store (a host function, a producer, a deferred work) are refused,
+`LoopReentered`, the store unchanged, as the reference ticks only at nesting depth 0 and Wasmtime refuses a
+nested event loop. A `call` from inside the store runs its callee instance's loop only, whether the export is
+sync- or async-typed: if the callee needs anything else to finish (another instance's thread, a host call made
+from another instance), it traps `cannot block a synchronous task before returning`. Work the host needs to do
+in the store later, from a host function or a completion, it defers with
+`HostComponentContext::deferToNextTurn(work)`: the work runs on the store's thread in the next turn, before any
+thread that turn resumes, counts as outstanding until it ran, and is host code as a host function is.
 
 ### Component limits
 
