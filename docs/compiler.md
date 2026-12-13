@@ -775,7 +775,7 @@ Every allocation of a compile goes through the counting arena of `LoadLimits::ma
 budget the fast interpreter's lowering draws on. Before any of its work, each function reserves its bound on
 that arena: the weights of its units, each by its class (`compiler::CompileWeights`: an instruction's class is
 its opcode's; a `br_table` label, a declared local, a parameter of its type and an argument of its calls are classes
-of their own; a class cheaper with a CPU feature the target has takes that feature's weight,
+of their own; a class cheaper on an x86-64 SIMD tier the target has takes that tier's weight,
 `compiler::CompileWeightsWithFeature`), plus `CompileFunctionOverheadBytes`. A module whose function's bound does not fit what is left of the budget is
 refused `BudgetExceeded` before that function is translated, not after its peak; a body over
 `CompileLimits::maxFunctionBodyUnits` is refused `FunctionTooLarge` before its bound is reserved. Past its bound,
@@ -829,7 +829,21 @@ The published constants (checked against the code by `PublishedLimits.compilerCo
 - `CompileWeights call argument (arm64)`: 230 bytes per unit, the compile memory a unit of the class reserves, measured on calls of 1'000 arguments.
 - `CompileWeights vector shuffle (x86-64)`: 33737 bytes per unit, the compile memory a unit of the class reserves, measured on 4'096 distinct i8x16.shuffles of two operands, on x86-64 without SSSE3.
 - `CompileWeights vector shuffle (arm64)`: 486 bytes per unit, the compile memory a unit of the class reserves, measured on 4'096 distinct i8x16.shuffles of two operands, on x86-64 without SSSE3.
-- `CompileWeightsWithFeature vector shuffle (x86-64, SSSE3)`: 3354 bytes per unit, the compile memory a unit of the class reserves on a target with the feature, measured on 4'096 distinct i8x16.shuffles of two operands, with SSSE3's pshufb.
+- `CompileWeights vector operation (x86-64)`: 4742 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 1'024 of each of its SIMD opcodes, on x86-64 without SSSE3.
+- `CompileWeights vector operation (arm64)`: 4328 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 1'024 of each of its SIMD opcodes, on x86-64 without SSSE3.
+- `CompileWeights vector sequence (x86-64)`: 12582 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 1'024 of each of its SIMD opcodes, on x86-64 without SSSE3.
+- `CompileWeights vector sequence (arm64)`: 11906 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 1'024 of each of its SIMD opcodes, on x86-64 without SSSE3.
+- `CompileWeights long vector sequence (x86-64)`: 25200 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 1'024 of each of its SIMD opcodes, on x86-64 without SSSE3.
+- `CompileWeights long vector sequence (arm64)`: 3736 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 1'024 of each of its SIMD opcodes, on x86-64 without SSSE3.
+- `CompileWeights vector rounding (x86-64)`: 41260 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 1'024 of each of its SIMD opcodes, on x86-64 without SSE4.1.
+- `CompileWeights vector rounding (arm64)`: 6034 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 1'024 of each of its SIMD opcodes, on x86-64 without SSE4.1.
+- `CompileWeights vector memory access (x86-64)`: 7794 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 1'024 of each SIMD load and store, on x86-64 without SSSE3.
+- `CompileWeights vector memory access (arm64)`: 5888 bytes per unit, the compile memory a unit of the class reserves, measured on chains of 1'024 of each SIMD load and store, on x86-64 without SSSE3.
+- `CompileWeightsWithFeature vector shuffle (x86-64, SSSE3)`: 3354 bytes per unit, the compile memory a unit of the class reserves on a target with the tier's features, measured on 4'096 distinct i8x16.shuffles of two operands, with SSSE3's pshufb.
+- `CompileWeightsWithFeature long vector sequence (x86-64, AVX2)`: 18678 bytes per unit, the compile memory a unit of the class reserves on a target with the tier's features, measured on chains of 1'024 of each of its SIMD opcodes, with AVX2 and FMA.
+- `CompileWeightsWithFeature long vector sequence (x86-64, AVX-512 full)`: 13654 bytes per unit, the compile memory a unit of the class reserves on a target with the tier's features, measured on chains of 1'024 of each of its SIMD opcodes, with AVX-512, VBMI, BITALG and VNNI.
+- `CompileWeightsWithFeature vector rounding (x86-64, SSE4.1)`: 11718 bytes per unit, the compile memory a unit of the class reserves on a target with the tier's features, measured on chains of 1'024 of each of its SIMD opcodes, with SSE4.1's roundps and roundpd.
+- `CompileWeightsWithFeature vector memory access (x86-64, AVX2)`: 2304 bytes per unit, the compile memory a unit of the class reserves on a target with the tier's features, measured on chains of 1'024 of each SIMD load and store, with AVX2.
 - `CompileFunctionOverheadBytes (x86-64)`: 187854 bytes, what every function reserves besides, however small its body.
 - `CompileFunctionOverheadBytes (arm64)`: 161645 bytes, what every function reserves besides, however small its body.
 - `CompileLiveInEntryBytes`: 21 bytes per live-in entry, what each value live into a block reserves past its function's bound, as liveness finds it.
@@ -899,17 +913,50 @@ and Deterministic alike, Spectre guard on (2026-11-29):
 | reference check | `br_on_null` and `ref.as_non_null` of a global (2026-12-11) | 2'239 | 3'359 |
 | call argument | calls of 1'000 arguments, 996 of them distinct constants (2026-12-12) | 165 (GCC 16 `gcc-debug` on the reference machine; 86 under Clang) | 248 |
 | vector shuffle | 4'096 distinct `i8x16.shuffle`s of two operands, without SSSE3: each word of the result built of two `pextrw` and a `pinsrw` (2026-12-13, clang `macos-clang`) | 22'491 | 33'737 |
+| vector operation | a chain of 1'024 of each of its SIMD opcodes (2026-12-13, Apple Clang `macos-clang`, as the rows below) | 2'372 (`i32x4.extadd_pairwise_i16x8_s`) | 4'742 |
+| vector sequence | a chain of 1'024 of each of its SIMD opcodes | 6'292 (`i16x8.q15mulr_sat_s`) | 12'582 |
+| long vector sequence | a chain of 1'024 of each of its SIMD opcodes | 12'601 (`f32x4.relaxed_madd` without FMA) | 25'200 |
+| vector rounding | a chain of 1'024 of each of `f32x4` and `f64x2` `ceil`, `floor`, `trunc` and `nearest`, without SSE4.1 | 20'631 (`f32x4.ceil`) | 41'260 |
+| vector memory access | a chain of 1'024 of each SIMD load and store, each of an offset of its own | 3'898 (`v128.load8_splat`) | 7'794 |
 
 A class whose lowering takes a sequence of its own without a CPU feature is measured without it, its column's
-weight, and with it as a row of `CompileWeightsWithFeature`, which a target with the feature reserves instead
-(`compiler::compileWeightOf()`, measured by `Hostile.eachFeatureWeightStaysWithinItsWeight`). The vector shuffle
-is the one such class (#95): x86-64 has no byte permute before SSSE3, so the general `i8x16.shuffle` builds each
+weight, and on an x86-64 SIMD tier that has it (`x86_64::SimdTierTable`) as a row of `CompileWeightsWithFeature`,
+which a target with all of the tier's features reserves instead, the least of the rows it has
+(`compiler::compileWeightOf()`, measured by `Hostile.eachFeatureWeightStaysWithinItsWeight` on the tier's
+features). The vector shuffle was the first such class (#95): x86-64 has no byte permute before SSSE3, so the general `i8x16.shuffle` builds each
 word of its result from two `pextrw` and a `pinsrw`, up to 64 instructions, and reserves 33'737 bytes; with
 SSSE3 it is two `pshufb` and a `por`, a largest share of 2'236 bytes and a weight of 3'354. Each shuffle of the
 probe has a mask of its own, since a pool keeps one constant per distinct mask. Under Plain's 992 bytes,
 32'768 distinct shuffles (`Hostile.manyDistinctShufflesWithinTheArtifactCap`) overran their reservation on
 x86-64 at every tier, by 1.6 times with SSSE3 and by 10.7 without; under these weights the function reserves
 1.1 GB without SSSE3, refused `BudgetExceeded` before its work, and 143 MB with it, which it stays within.
+
+Every other SIMD opcode is measured on a probe of its own (#303): a chain of 1'024 of it on a `v128`
+accumulator, each operation's operand the one before, compiled at every x86-64 SIMD tier and for arm64 in both
+modes. An operation to a scalar is followed by the splat of its result, one from a scalar preceded by lane 0's
+extraction, a lane operation names its highest lane, a shift is measured by a variable and by a constant count,
+and a memory access takes an offset of its own, further from the one before than a widened bounds check spans,
+so that each keeps its own check. The splat or extraction a chain needs besides is charged to the opcode, not
+taken off at its weight, so that a share rests on Plain alone and no SIMD class's weight lowers another's.
+Before, every one of them reserved as Plain (or a load as a memory access); 888 of the 2'136 probes, each
+measured at a tier or on arm64, overran their reservation. An opcode whose share stays within half of Plain's
+weight on every tier and on arm64 stays Plain (the integer additions and subtractions, saturating or not, the
+bitwise operations, the comparisons of an instruction of their own, `i16x8.mul`, the averages, the signed
+narrowing, the float comparisons and `pmin`/`pmax`); the others are grouped by their largest share, on the baseline or on
+arm64, into the five classes of the table, each opcode's class a row of `compiler::CompileWeightOpcodes`. Their
+weights are twice their largest share (to within a byte), not half again, a margin for the toolchains they were
+not measured under: GCC 16's and MSVC's debug builds allocate more (#283). The tiers above the baseline reserve the rows of
+`CompileWeightsWithFeature` where the class's share falls by a quarter or more, measured at the tier:
+
+| Class | Tier | Largest share (bytes per unit) | Weight |
+|---|---|---:|---:|
+| long vector sequence | AVX2 (with FMA, which fuses the relaxed multiply-adds) | 9'340 (`f32x4.max`) | 18'678 |
+| long vector sequence | AVX-512 full | 6'828 (`i32x4.extadd_pairwise_i16x8_u`) | 13'654 |
+| vector rounding | SSE4.1 (`roundps`, `roundpd`) | 5'860 (`f32x4.ceil`) | 11'718 |
+| vector memory access | AVX2 | 1'153 (`v128.load`) | 2'304 |
+
+`Hostile.everyVectorOpcodeStaysWithinItsWeight.<tier>` holds every opcode's probe within its class's weight at
+each tier above the baseline, so that a tier of more features never costs more than the rows it has give it.
 
 A `br_table` label is measured on one table of 16'384 labels as well as on runs of narrow ones (2026-12-02):
 a run of narrow tables frees each table's temporaries before the next, so its share is what a label keeps,
@@ -942,6 +989,11 @@ allocated does not depend on the sanitizer):
 | reference check | 902 | 1'353 |
 | call argument | 153 (GCC 16 `gcc-debug`, 2026-12-12; under Clang none past the constants' Plain 1'157) | 230 |
 | vector shuffle | 324 (`tbl` of two registers and its pool constant, 2026-12-13) | 486 |
+| vector operation | 2'165 (`i16x8.shr_s`, 2026-12-13, Apple Clang `macos-clang`, as the rows below) | 4'328 |
+| vector sequence | 5'954 (`i8x16.bitmask` and its splat) | 11'906 |
+| long vector sequence | 1'869 (`f32x4.min`) | 3'736 |
+| vector rounding | 3'018 (`f32x4.ceil`) | 6'034 |
+| vector memory access | 2'945 (`v128.load8x8_s`) | 5'888 |
 
 arm64's overhead is the most any spec selftest function allocated past its units' weights on arm64, 107'763
 bytes (`Arm64Hostile.specFunctionsStayWithinTheirReservation`), with half again of headroom: 161'645. Under

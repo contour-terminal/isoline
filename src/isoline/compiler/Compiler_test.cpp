@@ -965,7 +965,7 @@ TEST_CASE("Compiler.reservationTakesTheTargetsFeatureWeights")
         isoline::compiler::CompileWeights[static_cast<std::size_t>(CompileWeightClass::VectorShuffle)];
     auto const& withSsse3 = isoline::compiler::CompileWeightsWithFeature.front();
     REQUIRE(withSsse3.weightClass == CompileWeightClass::VectorShuffle);
-    REQUIRE(withSsse3.feature == CpuFeature::Ssse3);
+    REQUIRE(withSsse3.features == ssse3);
     auto const x64 = static_cast<std::size_t>(Architecture::X64);
     auto const arm64 = static_cast<std::size_t>(Architecture::Arm64);
     CHECK(withSsse3.bytesPerUnit < weights.bytesPerUnit[x64]);
@@ -988,6 +988,34 @@ TEST_CASE("Compiler.reservationTakesTheTargetsFeatureWeights")
     CHECK(reservation(Architecture::X64, {}) - reservation(Architecture::X64, ssse3)
           == weights.bytesPerUnit[x64] - withSsse3.bytesPerUnit);
     CHECK(reservation(Architecture::X64, avx2) == reservation(Architecture::X64, ssse3));
+}
+
+TEST_CASE("Compiler.featureWeightsAreSimdTiers")
+{
+    // Each row of CompileWeightsWithFeature is an x86-64 SIMD tier's (x86_64::SimdTierTable): its features
+    // the tier's, its name the tier's, as Hostile.everyVectorOpcodeStaysWithinItsWeight measures each tier;
+    // and it weighs less than its class's column, which it would otherwise never replace (compileWeightOf()).
+    // A class reserves the least of the rows a target has: a tier reserves no more than any tier below it.
+    using isoline::compiler::compileWeightOf;
+    using isoline::compiler::CompileWeights;
+    using isoline::compiler::CompileWeightWithFeature;
+    using isoline::compiler::machine::Architecture;
+    using isoline::compiler::x86_64::SimdTierRow;
+    using isoline::compiler::x86_64::SimdTierTable;
+    for (auto const& row: isoline::compiler::CompileWeightsWithFeature)
+    {
+        INFO(CompileWeights[static_cast<std::size_t>(row.weightClass)].name << " with " << row.featuresName);
+        CHECK(row.architecture == Architecture::X64);
+        CHECK(std::ranges::any_of(SimdTierTable, [&](SimdTierRow const& tier) {
+            return tier.name == row.featuresName && tier.features == row.features;
+        }));
+        CHECK(row.bytesPerUnit < CompileWeights[static_cast<std::size_t>(row.weightClass)]
+                                     .bytesPerUnit[static_cast<std::size_t>(row.architecture)]);
+        CHECK(compileWeightOf(row.weightClass, row.architecture, row.features) == row.bytesPerUnit);
+        for (auto const& tier: SimdTierTable)
+            if (tier.features.containsAll(row.features))
+                CHECK(compileWeightOf(row.weightClass, row.architecture, tier.features) <= row.bytesPerUnit);
+    }
 }
 
 TEST_CASE("Compiler.compilesABrTableOfOnlyItsDefault")

@@ -63,10 +63,29 @@ enum class CompileWeightClass : uint8_t
     VectorShuffle,  ///< i8x16.shuffle: its mask's pool constants, or on x86-64 without SSSE3 its word-by-word
                     ///< fallback of up to 64 instructions (#95: 32'768 distinct shuffles overran Plain's
                     ///< weight on x86-64 at every tier).
+    // The SIMD operations of more than Plain's cost, in classes of rows of like cost (#303): each SIMD
+    // opcode's own probe (Hostile_test.cpp's vectorProbes()) measured at every x86-64 SIMD tier and on arm64.
+    VectorOperation, ///< A SIMD operation of a few instructions: v128.const, not, bitselect and laneselect,
+                     ///< the 32- and 64-bit lanes' splats and lane moves, the comparisons without an
+                     ///< instruction of their own, negations, extensions, extended multiplications, the
+                     ///< shifts of wider lanes than bytes.
+    VectorSequence,  ///< A SIMD operation of a sequence: the byte and word lanes' splats and lane moves,
+                     ///< any_true, all_true, bitmask, abs, the byte shifts, the unsigned comparisons and
+                     ///< minima before SSE4.1, multiplications without an instruction of their own, and the
+                     ///< float arithmetic, signs and conversions with their canonicalization.
+    LongVectorSequence, ///< A SIMD operation of a long sequence: float minima and maxima, the unsigned
+                        ///< truncations, popcnt, swizzle before SSSE3, i64x2 comparisons before SSE4.2,
+                        ///< unsigned narrowing before SSE4.1, and the relaxed fused multiply-adds without
+                        ///< FMA.
+    VectorRounding,     ///< f32x4 and f64x2 ceil, floor, trunc and nearest: a sequence of their own on a CPU
+                        ///< without SSE4.1, and canonicalized in Deterministic mode.
+    VectorMemoryAccess, ///< A load or a store of a vector or of its lane: its bounds check and trap site, and
+                        ///< its extension, splat or lane insertion, a sequence of its own on a CPU without
+                        ///< SSE4.1 or AVX2.
 };
 
 /// The last CompileWeightClass enumerator.
-inline constexpr auto LastCompileWeightClass = CompileWeightClass::VectorShuffle;
+inline constexpr auto LastCompileWeightClass = CompileWeightClass::VectorMemoryAccess;
 
 /// One value per machine::Architecture, at its enumerator's index: x86-64's, then arm64's; each has a weight
 /// column of its own. A target's backend allocates what its own selection, allocation and encoding allocate,
@@ -162,6 +181,28 @@ inline constexpr auto CompileWeights = std::to_array<CompileWeightRow>({
       .name = "vector shuffle",
       .bytesPerUnit = { 33'737, 486 },
       .measuredBy = "4'096 distinct i8x16.shuffles of two operands, on x86-64 without SSSE3" },
+    // The SIMD classes' weights are twice their most measured, not half again: a margin for the toolchains
+    // they were not measured under (docs/compiler.md).
+    { .weightClass = CompileWeightClass::VectorOperation,
+      .name = "vector operation",
+      .bytesPerUnit = { 4'742, 4'328 },
+      .measuredBy = "chains of 1'024 of each of its SIMD opcodes, on x86-64 without SSSE3" },
+    { .weightClass = CompileWeightClass::VectorSequence,
+      .name = "vector sequence",
+      .bytesPerUnit = { 12'582, 11'906 },
+      .measuredBy = "chains of 1'024 of each of its SIMD opcodes, on x86-64 without SSSE3" },
+    { .weightClass = CompileWeightClass::LongVectorSequence,
+      .name = "long vector sequence",
+      .bytesPerUnit = { 25'200, 3'736 },
+      .measuredBy = "chains of 1'024 of each of its SIMD opcodes, on x86-64 without SSSE3" },
+    { .weightClass = CompileWeightClass::VectorRounding,
+      .name = "vector rounding",
+      .bytesPerUnit = { 41'260, 6'034 },
+      .measuredBy = "chains of 1'024 of each of its SIMD opcodes, on x86-64 without SSE4.1" },
+    { .weightClass = CompileWeightClass::VectorMemoryAccess,
+      .name = "vector memory access",
+      .bytesPerUnit = { 7'794, 5'888 },
+      .measuredBy = "chains of 1'024 of each SIMD load and store, on x86-64 without SSSE3" },
 });
 
 namespace detail
@@ -180,32 +221,84 @@ namespace detail
 static_assert(detail::compileWeightsAreComplete(),
               "CompileWeights must hold one row per CompileWeightClass, at the index of its enumerator");
 
-/// A weight a class's units reserve in place of their column's on one architecture whose target has a CPU
-/// feature: a class whose lowering takes a sequence of its own without the feature is measured without it
-/// (CompileWeights), and this row is what its units cost with it.
+/// A weight a class's units reserve in place of their column's on one architecture whose target has a set of
+/// CPU features: a class whose lowering takes a sequence of its own without them is measured without them
+/// (CompileWeights), and this row is what its units cost with them.
 struct CompileWeightWithFeature
 {
     CompileWeightClass weightClass;     ///< The class.
     machine::Architecture architecture; ///< The architecture whose column it replaces.
-    machine::CpuFeature feature;        ///< The feature the target must have.
-    uint64_t bytesPerUnit;              ///< The bytes a unit of the class reserves there (published).
-    std::string_view measuredBy;        ///< What it was measured on.
+    /// The features the target must have, all of them: an x86-64 SIMD tier's (x86_64::SimdTierTable), each
+    /// with what the tiers below it have, as every CPU of the tier does.
+    machine::CpuFeatures features;
+    std::string_view featuresName; ///< Their name, as docs/compiler.md publishes it: the tier's.
+    uint64_t bytesPerUnit;         ///< The bytes a unit of the class reserves there (published).
+    std::string_view measuredBy;   ///< What it was measured on.
 };
 
-/// The weights that replace a column's with a CPU feature, measured by
+namespace detail
+{
+    // The x86-64 SIMD tiers CompileWeightsWithFeature's rows name, as x86_64::SimdTierTable holds them
+    // (Compiler.featureWeightsAreSimdTiers): each with the features of the tiers below it.
+    /// x86-64's SSSE3 tier.
+    inline constexpr auto Ssse3Tier = machine::CpuFeatures {}.with(machine::CpuFeature::Ssse3);
+    /// x86-64's SSE4.1 tier.
+    inline constexpr auto Sse41Tier = Ssse3Tier.with(machine::CpuFeature::Sse41);
+    /// x86-64's AVX2 tier, FMA included.
+    inline constexpr auto Avx2Tier = Sse41Tier.with(machine::CpuFeature::Sse42)
+                                         .with(machine::CpuFeature::Avx)
+                                         .with(machine::CpuFeature::Avx2)
+                                         .with(machine::CpuFeature::Fma);
+    /// x86-64's full AVX-512 tier: F, VL, BW and DQ, VBMI, BITALG and VNNI.
+    inline constexpr auto Avx512FullTier = Avx2Tier.with(machine::CpuFeature::Avx512F)
+                                               .with(machine::CpuFeature::Avx512Vl)
+                                               .with(machine::CpuFeature::Avx512Bw)
+                                               .with(machine::CpuFeature::Avx512Dq)
+                                               .with(machine::CpuFeature::Avx512Vbmi)
+                                               .with(machine::CpuFeature::Avx512Bitalg)
+                                               .with(machine::CpuFeature::Avx512Vnni);
+} // namespace detail
+
+/// The weights that replace a column's with a set of CPU features, measured by
 /// Hostile.eachFeatureWeightStaysWithinItsWeight as CompileWeights are, the class's probes compiled with the
-/// feature. A class's weight on a target is the least of its column's and those of the rows whose feature
-/// the target has (compileWeightOf()).
+/// features. A class's weight on a target is the least of its column's and those of the rows whose features
+/// the target has (compileWeightOf()); Hostile.everyVectorOpcodeStaysWithinItsWeight measures that weight at
+/// every x86-64 SIMD tier, so that a tier with more features never costs more than a row of fewer.
 inline constexpr auto CompileWeightsWithFeature = std::to_array<CompileWeightWithFeature>({
     { .weightClass = CompileWeightClass::VectorShuffle,
       .architecture = machine::Architecture::X64,
-      .feature = machine::CpuFeature::Ssse3,
+      .features = detail::Ssse3Tier,
+      .featuresName = "SSSE3",
       .bytesPerUnit = 3'354,
       .measuredBy = "4'096 distinct i8x16.shuffles of two operands, with SSSE3's pshufb" },
+    { .weightClass = CompileWeightClass::LongVectorSequence,
+      .architecture = machine::Architecture::X64,
+      .features = detail::Avx2Tier,
+      .featuresName = "AVX2",
+      .bytesPerUnit = 18'678,
+      .measuredBy = "chains of 1'024 of each of its SIMD opcodes, with AVX2 and FMA" },
+    { .weightClass = CompileWeightClass::LongVectorSequence,
+      .architecture = machine::Architecture::X64,
+      .features = detail::Avx512FullTier,
+      .featuresName = "AVX-512 full",
+      .bytesPerUnit = 13'654,
+      .measuredBy = "chains of 1'024 of each of its SIMD opcodes, with AVX-512, VBMI, BITALG and VNNI" },
+    { .weightClass = CompileWeightClass::VectorRounding,
+      .architecture = machine::Architecture::X64,
+      .features = detail::Sse41Tier,
+      .featuresName = "SSE4.1",
+      .bytesPerUnit = 11'718,
+      .measuredBy = "chains of 1'024 of each of its SIMD opcodes, with SSE4.1's roundps and roundpd" },
+    { .weightClass = CompileWeightClass::VectorMemoryAccess,
+      .architecture = machine::Architecture::X64,
+      .features = detail::Avx2Tier,
+      .featuresName = "AVX2",
+      .bytesPerUnit = 2'304,
+      .measuredBy = "chains of 1'024 of each SIMD load and store, with AVX2" },
 });
 
 /// The bytes a unit of @p weightClass reserves on @p architecture with @p features: its column's
-/// (CompileWeights), or a row of CompileWeightsWithFeature whose feature @p features has, the least of them.
+/// (CompileWeights), or a row of CompileWeightsWithFeature whose features @p features has, the least of them.
 /// @param weightClass The class.
 /// @param architecture What it is compiled for.
 /// @param features The target's CPU features.
@@ -218,7 +311,7 @@ inline constexpr auto CompileWeightsWithFeature = std::to_array<CompileWeightWit
                      .bytesPerUnit[static_cast<std::size_t>(architecture)];
     for (auto const& row: CompileWeightsWithFeature)
         if (row.weightClass == weightClass && row.architecture == architecture
-            && features.contains(row.feature))
+            && features.containsAll(row.features))
             bytes = std::min(bytes, row.bytesPerUnit);
     return bytes;
 }
@@ -233,8 +326,10 @@ struct CompileWeightOpcode
 /// The opcodes whose class their immediate does not decide (CompileWeightImmediates): every one the compiler
 /// compiles has a row, checked at build time, a Plain one included, so that no instruction of a runtime stub,
 /// a call or a table reserves as Plain by omission. The other opcodes take their immediate's class: Plain, or
-/// MemoryAccess for a load or a store. An opcode the compiler does not compile yet (FeatureSupport.hpp's
-/// deferred rows) is refused before its function's reservation, so it needs no row until it is compiled.
+/// MemoryAccess for a load or a store. A SIMD opcode has a row where it costs more than its immediate's class
+/// (Hostile.everyVectorOpcodeStaysWithinItsWeight measures each, row or none). An opcode the compiler does
+/// not compile yet (FeatureSupport.hpp's deferred rows) is refused before its function's reservation, so it
+/// needs no row until it is compiled.
 inline constexpr auto CompileWeightOpcodes = std::to_array<CompileWeightOpcode>({
     { .opcode = binary::Opcode::I32DivS, .weightClass = CompileWeightClass::CheckedArithmetic },
     { .opcode = binary::Opcode::I32DivU, .weightClass = CompileWeightClass::CheckedArithmetic },
@@ -336,6 +431,217 @@ inline constexpr auto CompileWeightOpcodes = std::to_array<CompileWeightOpcode>(
     { .opcode = binary::Opcode::F64Trunc, .weightClass = CompileWeightClass::FloatRounding },
     { .opcode = binary::Opcode::F64Nearest, .weightClass = CompileWeightClass::FloatRounding },
     { .opcode = binary::Opcode::I8x16Shuffle, .weightClass = CompileWeightClass::VectorShuffle },
+    // The SIMD opcodes of more than Plain's cost, each in the class of the rows of its cost (#303); a SIMD
+    // opcode without a row reserves as Plain, which Hostile.everyVectorOpcodeStaysWithinItsWeight measures it
+    // within.
+    { .opcode = binary::Opcode::I8x16Swizzle, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::I8x16Popcnt, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::I32x4ExtaddPairwiseI16x8U,
+      .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::I16x8NarrowI32x4U, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::I64x2LeS, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::I64x2GeS, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::F32x4Min, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::F32x4Max, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::F64x2Min, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::F64x2Max, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::I32x4TruncSatF32x4U, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::I32x4TruncSatF64x2UZero,
+      .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::I8x16RelaxedSwizzle, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::I32x4RelaxedTruncF32x4U,
+      .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::I32x4RelaxedTruncF64x2UZero,
+      .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::F32x4RelaxedMadd, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::F32x4RelaxedNmadd, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::F64x2RelaxedMadd, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::F64x2RelaxedNmadd, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::F32x4RelaxedMin, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::F32x4RelaxedMax, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::F64x2RelaxedMin, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::F64x2RelaxedMax, .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::I32x4RelaxedDotI8x16I7x16AddS,
+      .weightClass = CompileWeightClass::LongVectorSequence },
+    { .opcode = binary::Opcode::V128Const, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4Splat, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I64x2Splat, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::F32x4Splat, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::F64x2Splat, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8ExtractLaneU, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4ReplaceLane, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I64x2ReplaceLane, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::F32x4ExtractLane, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::F32x4ReplaceLane, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::F64x2ExtractLane, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I8x16Ne, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I8x16LtU, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I8x16GtU, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I8x16LeS, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I8x16LeU, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I8x16GeS, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I8x16GeU, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8Ne, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8LeS, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8LeU, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8GeS, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8GeU, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4Ne, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4LeS, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4GeS, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::V128Not, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::V128Bitselect, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I8x16Neg, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I8x16MinS, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I8x16MaxS, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4ExtaddPairwiseI16x8S,
+      .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8Neg, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8ExtendLowI8x16S, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8ExtendHighI8x16S, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8ExtendLowI8x16U, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8ExtendHighI8x16U, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8Shl, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8ShrS, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8ShrU, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8MinU, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8MaxU, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8ExtmulLowI8x16U, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8ExtmulHighI8x16U, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4Neg, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4ExtendLowI16x8S, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4ExtendHighI16x8S, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4ExtendLowI16x8U, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4ExtendHighI16x8U, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4Shl, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4ShrS, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4ShrU, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4MinS, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4MaxS, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4DotI16x8S, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4ExtmulLowI16x8S, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4ExtmulHighI16x8S, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4ExtmulLowI16x8U, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4ExtmulHighI16x8U, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I64x2Neg, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I64x2ExtendLowI32x4S, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I64x2ExtendHighI32x4S, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I64x2ExtendLowI32x4U, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I64x2ExtendHighI32x4U, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I64x2Shl, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I64x2ShrU, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I64x2Eq, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I64x2ExtmulLowI32x4U, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I64x2ExtmulHighI32x4U, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::F32x4ConvertI32x4S, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::F64x2ConvertLowI32x4S, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I8x16RelaxedLaneselect, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I16x8RelaxedLaneselect, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I32x4RelaxedLaneselect, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::I64x2RelaxedLaneselect, .weightClass = CompileWeightClass::VectorOperation },
+    { .opcode = binary::Opcode::V128Load, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load8x8S, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load8x8U, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load16x4S, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load16x4U, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load32x2S, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load32x2U, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load8Splat, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load16Splat, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load32Splat, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load64Splat, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Store, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load8Lane, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load16Lane, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load32Lane, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load64Lane, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Store8Lane, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Store16Lane, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Store32Lane, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Store64Lane, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load32Zero, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::V128Load64Zero, .weightClass = CompileWeightClass::VectorMemoryAccess },
+    { .opcode = binary::Opcode::I8x16Splat, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I16x8Splat, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I8x16ExtractLaneS, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I8x16ExtractLaneU, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I8x16ReplaceLane, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I16x8ExtractLaneS, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I32x4ExtractLane, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I64x2ExtractLane, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I16x8LtU, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I16x8GtU, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I32x4LtU, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I32x4GtU, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I32x4LeU, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I32x4GeU, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::V128AnyTrue, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F32x4DemoteF64x2Zero, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F64x2PromoteLowF32x4, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I8x16Abs, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I8x16AllTrue, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I8x16Bitmask, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I8x16Shl, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I8x16ShrS, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I8x16ShrU, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I16x8ExtaddPairwiseI8x16S,
+      .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I16x8ExtaddPairwiseI8x16U,
+      .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I16x8Abs, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I16x8Q15mulrSatS, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I16x8AllTrue, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I16x8Bitmask, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I16x8ExtmulLowI8x16S, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I16x8ExtmulHighI8x16S, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I32x4Abs, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I32x4AllTrue, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I32x4Bitmask, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I32x4Mul, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I32x4MinU, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I32x4MaxU, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I64x2Abs, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I64x2AllTrue, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I64x2Bitmask, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I64x2ShrS, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I64x2Mul, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I64x2Ne, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I64x2LtS, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I64x2GtS, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I64x2ExtmulLowI32x4S, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I64x2ExtmulHighI32x4S, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F32x4Abs, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F32x4Neg, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F32x4Sqrt, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F32x4Add, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F32x4Sub, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F32x4Mul, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F32x4Div, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F64x2Abs, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F64x2Neg, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F64x2Sqrt, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F64x2Add, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F64x2Sub, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F64x2Mul, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F64x2Div, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I32x4TruncSatF32x4S, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F32x4ConvertI32x4U, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I32x4TruncSatF64x2SZero, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F64x2ConvertLowI32x4U, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I32x4RelaxedTruncF32x4S, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I32x4RelaxedTruncF64x2SZero,
+      .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I16x8RelaxedQ15mulrS, .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::I16x8RelaxedDotI8x16I7x16S,
+      .weightClass = CompileWeightClass::VectorSequence },
+    { .opcode = binary::Opcode::F32x4Ceil, .weightClass = CompileWeightClass::VectorRounding },
+    { .opcode = binary::Opcode::F32x4Floor, .weightClass = CompileWeightClass::VectorRounding },
+    { .opcode = binary::Opcode::F32x4Trunc, .weightClass = CompileWeightClass::VectorRounding },
+    { .opcode = binary::Opcode::F32x4Nearest, .weightClass = CompileWeightClass::VectorRounding },
+    { .opcode = binary::Opcode::F64x2Ceil, .weightClass = CompileWeightClass::VectorRounding },
+    { .opcode = binary::Opcode::F64x2Floor, .weightClass = CompileWeightClass::VectorRounding },
+    { .opcode = binary::Opcode::F64x2Trunc, .weightClass = CompileWeightClass::VectorRounding },
+    { .opcode = binary::Opcode::F64x2Nearest, .weightClass = CompileWeightClass::VectorRounding },
 });
 
 /// How an opcode's immediate decides its weight class, when CompileWeightOpcodes has no row for it.
