@@ -29,6 +29,7 @@ target_sources(isoline_component
         runtime/Resources.cpp
         runtime/Completions.cpp
         runtime/ComponentStore.cpp
+        runtime/HostCalls.cpp
         runtime/PassedValues.cpp
         runtime/Calls.cpp
         runtime/Waitables.cpp
@@ -65,6 +66,7 @@ target_sources(isoline_component
             runtime/Forwarding.hpp
             runtime/Resources.hpp
             runtime/Completions.hpp
+            runtime/HostCalls.hpp
             runtime/ComponentStore.hpp
             runtime/Calls.hpp
             runtime/Waitables.hpp
@@ -173,6 +175,13 @@ if(ISOLINE_TESTING)
     isoline_add_contract_test(NAME isoline_component_contract_passed_without_owns SPELLING contract
                               CHECK "ownsOf[(]values[)][.]empty[(][)]"
                               COMMAND isoline_component_test "Calls.ownsPassedAsWithoutAreAContractViolation")
+    # A host completion settled twice, or cancelled though nobody asked (HostCompletion): contract violations.
+    isoline_add_contract_test(NAME isoline_component_contract_completion_settled_twice SPELLING contract
+                              CHECK "!hasAll[(]before, Claimed[)]"
+                              COMMAND isoline_component_test "HostCalls.settledTwiceIsAContractViolation")
+    isoline_add_contract_test(NAME isoline_component_contract_completion_cancelled_unasked SPELLING contract
+                              CHECK "[^\n]*CancelRequested[^\n]*"
+                              COMMAND isoline_component_test "HostCalls.cancelledUnaskedIsAContractViolation")
     # A wait attached while not Queued (CompletionQueue::attach()): a contract violation.
     isoline_add_contract_test(NAME isoline_component_contract_completions_attach_not_queued SPELLING contract
                               CHECK "[^\n]*== WaitState::Queued"

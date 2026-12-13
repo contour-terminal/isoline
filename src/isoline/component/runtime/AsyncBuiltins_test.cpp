@@ -98,7 +98,7 @@ namespace
 class UnreachedCaller final: public ITaskCaller
 {
   public:
-    void taskBegun(CancelHandle /*handle*/) noexcept override {}
+    void callBegun(CancelHandle /*handle*/) noexcept override {}
 
     [[nodiscard]] std::expected<PassedValues, CallError> start() override
     {
@@ -117,7 +117,7 @@ class UnreachedCaller final: public ITaskCaller
 class RecordingCaller final: public ITaskCaller
 {
   public:
-    void taskBegun(CancelHandle /*handle*/) noexcept override {}
+    void callBegun(CancelHandle /*handle*/) noexcept override {}
 
     [[nodiscard]] std::expected<PassedValues, CallError> start() override
     {

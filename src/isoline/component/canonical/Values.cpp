@@ -551,6 +551,23 @@ std::string ValueError::message() const
 // -------------------------------------------------------------------------------------------------
 // Values, ValueView, ChildIterator
 
+std::expected<Values, BudgetExceeded> Values::copyTo(std::shared_ptr<LiveBytesBudget> const& budget) const
+{
+    auto nodes = _nodes.copyTo(budget);
+    if (!nodes)
+        return std::unexpected { nodes.error() };
+    auto pool = _pool.copyTo(budget);
+    if (!pool)
+        return std::unexpected { pool.error() };
+    auto ranges = _ranges.copyTo(budget);
+    if (!ranges)
+        return std::unexpected { ranges.error() };
+    auto roots = _roots.copyTo(budget);
+    if (!roots)
+        return std::unexpected { roots.error() };
+    return Values { _arena, std::move(*nodes), std::move(*pool), std::move(*ranges), std::move(*roots) };
+}
+
 ValueView Values::root(std::size_t index) const
 {
     Require(index < _roots.size());

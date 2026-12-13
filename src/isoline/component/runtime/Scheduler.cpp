@@ -275,20 +275,33 @@ std::expected<RunOutcome, CallError> Scheduler::runUntil(ReadyPredicate done)
 
 std::expected<void, CallError> Scheduler::runInstanceUntil(uint32_t instance, ReadyPredicate done)
 {
+    return runOnlyUntil(instance, Resumes::InstanceThreads, done);
+}
+
+std::expected<void, CallError> Scheduler::runHostCallsUntil(uint32_t instance, ReadyPredicate done)
+{
+    return runOnlyUntil(instance, Resumes::Nothing, done);
+}
+
+std::expected<void, CallError> Scheduler::runOnlyUntil(uint32_t instance,
+                                                       Resumes resumes,
+                                                       ReadyPredicate done)
+{
     while (!isReady(done))
     {
         if (auto drained = _completions->drain(); !drained)
             return drained;
         if (isReady(done))
             break;
-        auto* const ready = firstReady(instance);
+        auto* const ready = resumes == Resumes::InstanceThreads ? firstReady(instance) : nullptr;
         if (ready != nullptr)
         {
             if (auto resumed = resume(*ready); !resumed)
                 return resumed;
             continue;
         }
-        if (_completions->outstanding() == 0)
+        // Another instance's host call may make only its own threads ready, which this loop does not run.
+        if (_completions->outstandingOf(instance) == 0)
             return std::unexpected { CallError { trapOf(TrapCode::BlockSync) } };
         if (auto waited = _completions->wait(); !waited)
             return waited;

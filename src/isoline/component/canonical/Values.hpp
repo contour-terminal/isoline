@@ -393,6 +393,20 @@ class ChargedVector
     /// @return They, valid until the next growth.
     [[nodiscard]] std::span<T const> items() const noexcept { return _items; }
 
+    /// A copy of the elements, charged to @p budget.
+    /// @param budget What the copy's storage is charged to.
+    /// @return It; or the budget's refusal, nothing charged.
+    /// @throws std::bad_alloc, std::length_error As reserveFor().
+    [[nodiscard]] std::expected<ChargedVector, BudgetExceeded> copyTo(
+        std::shared_ptr<LiveBytesBudget> const& budget) const
+    {
+        auto copy = ChargedVector { budget };
+        return copy.reserveFor(_items.size()).transform([&] {
+            copy.append(std::span<T const> { _items });
+            return std::move(copy);
+        });
+    }
+
     /// The bytes charged for the storage.
     /// @return The charged capacity times the element size.
     [[nodiscard]] uint64_t chargedBytes() const noexcept { return _capacity * uint64_t { sizeof(T) }; }
@@ -947,6 +961,14 @@ class Values
     /// Releases the values held, then takes over @p other's.
     Values& operator=(Values&& other) noexcept = default;
     ~Values() = default;
+
+    /// A copy of the values, for a receiver that keeps what it was only lent. A handle among them is copied
+    /// as its value: the owns stay one resource each, whose holder is the caller's business.
+    /// @param budget What the copy is charged to.
+    /// @return It; or the budget's refusal, nothing charged.
+    /// @throws std::bad_alloc When the host cannot allocate what the budget allowed; nothing stays charged.
+    [[nodiscard]] std::expected<Values, BudgetExceeded> copyTo(
+        std::shared_ptr<LiveBytesBudget> const& budget) const;
 
     /// The arena the values' types belong to.
     /// @return Its identity.

@@ -740,6 +740,11 @@ uint32_t StoreCompletions::outstanding() const noexcept
     return _store->completions().outstanding();
 }
 
+uint32_t StoreCompletions::outstandingOf(uint32_t instance) const noexcept
+{
+    return _store->hostCalls().outstandingOf(instance);
+}
+
 std::expected<void, CallError> StoreCompletions::wait()
 {
     auto& core = _store->coreStore();
@@ -782,6 +787,7 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
     _fiberPool { _fiberBudget, fiber::FiberPoolConfig {} },
     _switcher { *_store, isoline::api::ComponentRuntimeAccess::executionContextKey(), _pendingTrap },
     _completions { CompletionQueue::create(_liveBytes) },
+    _hostCalls { *_completions },
     _hostCompletions { *this, isoline::api::ComponentRuntimeAccess::executionContextKey() },
     _scheduler { schedulerConfigOf(engine, _limits, config.concurrency),
                  _switcher,
@@ -806,6 +812,7 @@ ComponentStore::~ComponentStore()
     // The calls of the unwound threads end with them, unresolved.
     _resources.tasks().endAll();
     // The host calls' records go with the tasks; a completion posting after this does nothing.
+    _hostCalls.endAll();
     _completions->close();
     _liveBytes->release(_hostNameBytes);
 }
@@ -827,6 +834,7 @@ void ComponentStore::unwindIfLockedDown() noexcept
     // The calls of the unwound threads end with them, unresolved; then go the records they named, as at the
     // store's end (reconciliation item 9's order), which then finds nothing more to release.
     _resources.tasks().endAll();
+    _hostCalls.endAll();
     _resources.releaseHandles();
     _waitables.destroyAll();
 }
@@ -940,7 +948,13 @@ std::expected<void, InstantiationFailure> ComponentStore::checkImports(Component
         switch (requirement.sort)
         {
             case binary::Sort::Func:
-                fits = std::holds_alternative<std::shared_ptr<IHostCallee>>(value);
+                fits = std::visit(
+                    core::Overloaded {
+                        [](std::shared_ptr<IHostCallee> const& callee) { return callee != nullptr; },
+                        [](std::shared_ptr<IAsyncHostCallee> const& callee) { return callee != nullptr; },
+                        [](auto const&) { return false; },
+                    },
+                    value);
                 break;
             case binary::Sort::CoreModule: fits = std::holds_alternative<isoline::api::Module>(value); break;
             case binary::Sort::Component: fits = std::holds_alternative<ComponentImport>(value); break;
@@ -956,9 +970,6 @@ std::expected<void, InstantiationFailure> ComponentStore::checkImports(Component
                 break;
             default: fits = false; break; // uncovered(validated-slot)
         }
-        if (auto const* function = std::get_if<std::shared_ptr<IHostCallee>>(&value);
-            fits && function != nullptr)
-            fits = *function != nullptr;
         if (!fits)
             return mismatch(import);
     }
@@ -972,6 +983,10 @@ std::expected<SlotValue, InstantiationFailure> ComponentStore::importValue(
         core::Overloaded {
             [](std::monostate) -> std::expected<SlotValue, InstantiationFailure> { return SlotValue {}; },
             [](std::shared_ptr<IHostCallee> const& callee) -> std::expected<SlotValue, InstantiationFailure> {
+                return SlotValue { ComponentFunction { callee } };
+            },
+            [](std::shared_ptr<IAsyncHostCallee> const& callee)
+                -> std::expected<SlotValue, InstantiationFailure> {
                 return SlotValue { ComponentFunction { callee } };
             },
             [this](HostResourceImport const& resource) -> std::expected<SlotValue, InstantiationFailure> {

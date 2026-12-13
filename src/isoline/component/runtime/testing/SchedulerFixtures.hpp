@@ -87,6 +87,11 @@ class FakeCompletions final: public IHostCompletions
 
     [[nodiscard]] uint32_t outstanding() const noexcept override { return open; }
 
+    [[nodiscard]] uint32_t outstandingOf(uint32_t instance) const noexcept override
+    {
+        return instance == 0 ? open - foreign : foreign;
+    }
+
     [[nodiscard]] std::expected<void, CallError> wait() override
     {
         ++waits;
@@ -95,7 +100,8 @@ class FakeCompletions final: public IHostCompletions
 
     std::vector<std::function<std::expected<void, CallError>()>> posted {}; ///< What the next drain runs.
     uint32_t open = 0;                                                      ///< What is outstanding.
-    uint32_t waits = 0;                                                     ///< How often a loop waited.
+    uint32_t foreign = 0; ///< Of those, instance 1's host calls; the rest are instance 0's.
+    uint32_t waits = 0;   ///< How often a loop waited.
     std::function<std::expected<void, CallError>()> onWait {}; ///< What a wait does; null: nothing.
 };
 
