@@ -765,7 +765,7 @@ std::expected<CancelHandle, CallError> startHostCall(ComponentStore& store,
         // uncovered-begin(host-memory)
         catch (std::bad_alloc const&)
         {
-            return std::unexpected { trapOf(TrapCode::HostMemoryExhausted) };
+            return std::unexpected { trapOf(TrapCode::HostCallOutOfMemory) };
         }
         // uncovered-end(host-memory)
     }();
