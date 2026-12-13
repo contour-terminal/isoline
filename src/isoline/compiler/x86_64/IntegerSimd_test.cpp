@@ -64,11 +64,11 @@ namespace
 struct IntegerCases
 {
     std::vector<VectorCase> cases = [] {
-        auto cases = casesOf(Lanes::Integer);
-        std::erase_if(cases, [](VectorCase const& vectorCase) {
+        auto integers = casesOf(Lanes::Integer);
+        std::erase_if(integers, [](VectorCase const& vectorCase) {
             return vectorCase.operation == Operation::I8x16Swizzle;
         });
-        return cases;
+        return integers;
     }(); ///< Every integer operation Task 21 lowers.
     std::string wat = moduleTextOf(cases); ///< One function of each, in order.
 };
