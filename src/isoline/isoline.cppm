@@ -254,6 +254,7 @@ using isoline::api::SharedMemoryOptions;
 using isoline::api::Sharing;
 using isoline::api::specMessage;
 using isoline::api::SpectreGuard;
+using isoline::api::SpeculationBarrier;
 using isoline::api::StackBoundsError;
 using isoline::api::StackFit;
 using isoline::api::Standard;
