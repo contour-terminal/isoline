@@ -236,6 +236,15 @@ std::vector<Example> numericExamples()
                 // Wide arithmetic: of its parameters, each of its results dropped.
                 result.push_back(Example {
                     .name = name + " of locals", .module = ofParameters(info), .options = options });
+                // A 128-bit add's or sub's second high half the constant 0: ZeroSecondHigh.
+                if (operands.size() == 4)
+                    result.push_back(Example {
+                        .name = name + " of a widened addend",
+                        .module = moduleOf(
+                            I64,
+                            I64,
+                            code({ localGet(0), localGet(1), localGet(0), i64Const(0), op, drop(), drop() })),
+                        .options = options });
                 continue;
             }
             auto const type = valueTypeOf(operands[0]);
@@ -1310,6 +1319,34 @@ TEST_CASE("Arm64Selector.trapsFoldTheirComparison")
     CHECK(selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::TrapIf) == 0);
     CHECK(selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::TrapIfSubject) == 0);
     CHECK_FALSE(contains(names, "CsincW"));
+}
+
+TEST_CASE("Arm64Selector.wideAddOfAWidenedAddendReadsXzr")
+{
+    // A 128-bit add or sub whose second high half is the constant 0 (a 64-bit addend widened, as a bignum's
+    // carry is) reads xzr for it (ZeroSecondHigh): adc or sbc of xzr, and no constant made for the 0.
+    struct Row
+    {
+        std::string_view wat;
+        isoline::compiler::arm64::SelectionRowId row;
+    };
+    for (auto const& row: std::to_array<Row>({
+             { R"((module (func (param i64 i64 i64) (result i64 i64)
+  (i64.add128 (local.get 0) (local.get 1) (local.get 2) (i64.const 0)))))",
+               isoline::compiler::arm64::SelectionRowId::I64Add128ZeroHigh },
+             { R"((module (func (param i64 i64 i64) (result i64 i64)
+  (i64.sub128 (local.get 0) (local.get 1) (local.get 2) (i64.const 0)))))",
+               isoline::compiler::arm64::SelectionRowId::I64Sub128ZeroHigh },
+         }))
+    {
+        CAPTURE(row.wat);
+        auto const selected =
+            selectOf(isoline::compiler::arm64::testing::bytesOf(row.wat), SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(selected->statistics.hitsOf(row.row) == 1);
+        CHECK_FALSE(contains(names, "MoveConstant"));
+    }
 }
 
 TEST_CASE("Arm64Selector.everyRowIsExercised")
