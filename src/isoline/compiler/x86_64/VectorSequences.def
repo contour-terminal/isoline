@@ -300,6 +300,8 @@ ISOLINE_X86_64_VECTOR_SEQUENCE(TernaryLogicAvx512, step(VpternlogdRRRI, { Res, O
 ISOLINE_X86_64_VECTOR_SEQUENCE(RotateLeftWordsAvx512, step(VproldRRI, { Res, Op0, Fused }))
 ISOLINE_X86_64_VECTOR_SEQUENCE(RotateLeftQuadwordsAvx512, step(VprolqRRI, { Res, Op0, Fused }))
 ISOLINE_X86_64_VECTOR_SEQUENCE(DotAccumulateHalfwordsAvx512Vnni, step(VpdpwssdRRR, { Res, Op2, Op0, Op1 }))
+// The same by AVX-VNNI's VEX vpdpwssd, on xmm0-15.
+ISOLINE_X86_64_VECTOR_SEQUENCE(DotAccumulateHalfwordsAvxVnni, step(VpdpwssdVexRRR, { Res, Op2, Op0, Op1 }))
 // i64x2.shr_s by vpsraq: the count masked to 63 and moved into an XMM register (as every shift by a register
 // is), or a constant count its immediate (Count, the RhsConst32 row's).
 ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightSignedQuadwordsAvx512,
@@ -337,6 +339,9 @@ ISOLINE_X86_64_VECTOR_SEQUENCE(TruncateUnsignedZeroAvx512, step(Vcvttpd2udqRR, {
 // into c by vpdpwssd against a broadcast of ones, which wraps as paddd does.
 ISOLINE_X86_64_VECTOR_SEQUENCE(DotBytesUnsignedAddVnni,
     step(PmaddubswRR, { V0, Op1, Op0 }), step(VpdpwssdRRM, { Res, Op2, V0, broadcast(0x0001'0001) }))
+// The same by AVX-VNNI's VEX vpdpwssd, which broadcasts nothing: the ones a pool constant.
+ISOLINE_X86_64_VECTOR_SEQUENCE(DotBytesUnsignedAddAvxVnni,
+    step(PmaddubswRR, { V0, Op1, Op0 }), poolWords(V1, 1), step(VpdpwssdVexRRR, { Res, Op2, V0, V1 }))
 
 // GFNI's byte shifts by a constant count (P5b Decision D29): gf2p8affineqb of each byte by the matrix of the
 // shift and the count modulo 8 (byteShiftMatrixOf()), a pool constant; VEX's, or EVEX's for xmm16–31.

@@ -10,6 +10,7 @@
 #include <core/Utils.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -58,6 +59,7 @@ using isoline::compiler::x86_64::Mnemonic;
 using isoline::compiler::x86_64::SelectionRow;
 using isoline::compiler::x86_64::SelectionRowId;
 using isoline::compiler::x86_64::SelectionTable;
+using isoline::compiler::x86_64::SequenceOperand;
 using isoline::compiler::x86_64::SequenceSlot;
 using isoline::compiler::x86_64::SequenceStep;
 using isoline::compiler::x86_64::SequenceStepKind;
@@ -519,6 +521,21 @@ TEST_CASE("X86_64Relaxed.avx512RowsRecordTheirChoice")
     }
     CHECK(x64RelaxedChoiceOf(Opcode::I32x4RelaxedDotI8x16I7x16AddS, full) == 1);
     CHECK(isoline::numerics::checkNormative(isoline::compiler::x86_64::x64RelaxedPolicy(full)).has_value());
+    // AVX-VNNI's row, the VEX vpdpwssd, where AVX-VNNI is and AVX-512 VNNI is not: its ones are a pool load,
+    // which EVEX's broadcast spares, so AVX-512 VNNI's row comes first (3 instructions to 2). Choice 1 as
+    // well.
+    for (auto const features: { avx2, avx512, full })
+    {
+        auto const withVnni = features.with(CpuFeature::AvxVnni);
+        CHECK(productionRowOf(Opcode::I32x4RelaxedDotI8x16I7x16AddS, withVnni).row
+              == (features == full ? SelectionRowId::I32x4RelaxedDotI8x16I7x16AddSProductionAvx512Vnni
+                                   : SelectionRowId::I32x4RelaxedDotI8x16I7x16AddSProductionAvxVnni));
+        CHECK(productionRowOf(Opcode::I32x4RelaxedDotI8x16I7x16AddS, features).row
+              != SelectionRowId::I32x4RelaxedDotI8x16I7x16AddSProductionAvxVnni);
+        CHECK(x64RelaxedChoiceOf(Opcode::I32x4RelaxedDotI8x16I7x16AddS, withVnni) == 1);
+        CHECK(isoline::numerics::checkNormative(isoline::compiler::x86_64::x64RelaxedPolicy(withVnni))
+                  .has_value());
+    }
 
     SECTION("vcvttps2udq and vcvttpd2udq compute choice 1")
     {
@@ -587,14 +604,35 @@ TEST_CASE("X86_64Relaxed.avx512RowsRecordTheirChoice")
     {
         // pmaddubsw multiplies its first source's bytes, unsigned, by its second's, signed, and sums each
         // pair saturated to 16 bits; vpdpwssd adds to each doubleword of its accumulator the products of its
-        // two sources' word pairs, wrapping (Intel SDM). The row's operands, read from VectorSequences.def.
-        auto const& multiply =
-            stepOf(SelectionRowId::I32x4RelaxedDotI8x16I7x16AddSProductionAvx512Vnni, Mnemonic::PmaddubswRR);
-        auto const& accumulate =
-            stepOf(SelectionRowId::I32x4RelaxedDotI8x16I7x16AddSProductionAvx512Vnni, Mnemonic::VpdpwssdRRM);
+        // two sources' word pairs, wrapping (Intel SDM). Each row's operands, read from VectorSequences.def:
+        // AVX-512 VNNI's EVEX vpdpwssd of a broadcast constant, and AVX-VNNI's VEX one of a pool constant.
+        struct DotRow
+        {
+            SelectionRowId row;
+            Mnemonic form;
+        };
+        auto const dotRow =
+            GENERATE(DotRow { SelectionRowId::I32x4RelaxedDotI8x16I7x16AddSProductionAvx512Vnni,
+                              Mnemonic::VpdpwssdRRM },
+                     DotRow { SelectionRowId::I32x4RelaxedDotI8x16I7x16AddSProductionAvxVnni,
+                              Mnemonic::VpdpwssdVexRRR });
+        INFO(rowOf(dotRow.row).name);
+        auto const& multiply = stepOf(dotRow.row, Mnemonic::PmaddubswRR);
+        auto const& accumulate = stepOf(dotRow.row, dotRow.form);
         REQUIRE(accumulate.operands[2].slot == multiply.operands[0].slot);
-        REQUIRE(accumulate.operands[3].slot == SequenceSlot::Constant);
-        auto const ones = static_cast<uint32_t>(accumulate.operands[3].value);
+        // The ones: the broadcast constant, or the pool constant of the temporary the step reads.
+        auto const onesOf = [&](SequenceOperand const& operand) -> uint32_t {
+            if (operand.slot == SequenceSlot::Constant)
+                return static_cast<uint32_t>(operand.value);
+            auto const steps = stepsOf(dotRow.row);
+            auto const pool = std::ranges::find_if(steps, [&](SequenceStep const& step) {
+                return step.kind == SequenceStepKind::Pool && step.operands[0].slot == operand.slot;
+            });
+            REQUIRE(pool != steps.end());
+            REQUIRE(pool->constant == pool->high);
+            return static_cast<uint32_t>(pool->constant);
+        };
+        auto const ones = onesOf(accumulate.operands[3]);
         auto const operandOf = [](SequenceSlot slot) {
             REQUIRE((slot == SequenceSlot::Operand0 || slot == SequenceSlot::Operand1
                      || slot == SequenceSlot::Operand2));

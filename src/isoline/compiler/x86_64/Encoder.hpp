@@ -650,7 +650,8 @@ struct EncodingRow
     Immediate immediate;                ///< Its immediate field.
     std::span<OperandSlot const> slots; ///< Its operands: the explicit ones in the form's order, then the
                                         ///< implicit ones.
-    std::string_view intelTemplate;     ///< Its Intel syntax, {n} naming the n-th explicit operand.
+    std::string_view intelTemplate;     ///< Its Intel syntax, {n} naming the n-th explicit operand; any other
+                                        ///< brace is its text (llvm-mc's `{vex}` pseudo-prefix).
     EvexColumn evex;                    ///< Its EVEX form (P5b D24).
 };
 
@@ -837,6 +838,17 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
                                   Field::ImmediateRegister);
 }
 
+/// Whether @p text opens an operand placeholder at @p position: a `{` before a digit, as `{0}` is. Any other
+/// `{` is the template's text: AVX-VNNI's VEX rows are spelled `{vex} vpdpwssd`, as llvm-mc spells them.
+/// @param text An Intel template (EncodingRow::intelTemplate).
+/// @param position A position within it.
+/// @return Whether a placeholder starts there.
+[[nodiscard]] constexpr bool opensPlaceholder(std::string_view text, std::size_t position) noexcept
+{
+    return text[position] == '{' && position + 1 < text.size() && text[position + 1] >= '0'
+           && text[position + 1] <= '9';
+}
+
 /// Whether @p row's columns agree with each other: its slots fit its form's fields and come before its
 /// implicit ones, which each name a register of their kind; a VEX field only under a VEX prefix; its ModRm
 /// column matches whether the form has ModRM.reg; its Immediate column is its immediate slot's width (a
@@ -887,7 +899,7 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
     auto const& text = row.intelTemplate;
     for (auto const position: std::views::iota(std::size_t { 0 }, text.size()))
     {
-        if (text[position] != '{')
+        if (!opensPlaceholder(text, position))
             continue;
         if (position + 2 >= text.size() || text[position + 2] != '}')
             return false;
