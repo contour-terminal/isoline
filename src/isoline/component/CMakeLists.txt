@@ -30,6 +30,7 @@ target_sources(isoline_component
         runtime/Forwarding.cpp
         runtime/Resources.cpp
         runtime/Completions.cpp
+        runtime/HostEnds.cpp
         runtime/ComponentStore.cpp
         runtime/HostCalls.cpp
         runtime/PassedValues.cpp

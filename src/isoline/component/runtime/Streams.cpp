@@ -456,6 +456,13 @@ std::expected<void, canonical::Trap> End::copyLinked(std::unique_ptr<IElementBuf
         Require(hasPendingEvent());
         return {};
     }
+    if (_other->_host != nullptr)
+    {
+        // The host's end: the guest's buffer stays here (definitions.py's self.buffer = buffer), and the host
+        // serves it now, or once it wakes the end.
+        _buffer = std::move(buffer);
+        return serveHost();
+    }
     if (_other->_buffer == nullptr)
     {
         _buffer = std::move(buffer);
@@ -504,10 +511,23 @@ std::expected<void, canonical::Trap> End::cancel(binary::Asyncness asyncness)
         return std::unexpected { trapOf(TrapCode::ConcurrentFutureStreamOp) };
     if (waitableSet() != nullptr && asyncness == binary::Asyncness::Sync)
         return std::unexpected { trapOf(TrapCode::WaitableSyncAndAsync) };
+    // A copy the host serves now (its producer called into the store): the serve asks it to finish once it
+    // answered, as Wasmtime 51 sets a host copy's cancel flag and blocks. A synchronous cancel then waits for
+    // the event that answer brings, as definitions.py's cancel_copy waits for the copy: from a thread the
+    // host's call resumed, it comes. No canceller runs on the serve's own thread or stack, which holds the
+    // host's frame: a guest runs inside a serve only through a call the host makes, whose thread and fiber
+    // are its own (a sync cancel may block, so its call has a fiber). Should the serve's answer need this
+    // very wait (that call's own thread cancels), nothing can make progress, and the loop it waits in traps
+    // (D10).
+    auto const served =
+        _other != nullptr && _other->_host != nullptr && _other->_host->serve() != HostServe::Idle;
     _state = EndState::CancellingCopy;
-    // D9: DETERMINISTIC_PROFILE notifies at once whatever the other end's owner.
-    if (!hasPendingEvent())
-        notify(0);
+    if (hasPendingEvent() || served)
+        return {};
+    // D11: the host is asked to finish first; D9: whatever it answers, the end is notified now.
+    if (_other != nullptr && _other->_host != nullptr && _buffer != nullptr)
+        return serveHost();
+    notify(0);
     return {};
 }
 
@@ -535,11 +555,15 @@ void End::dropUnchecked() noexcept
     ISOLINE_PRECONDITION(!copyingOrCancelling());
     if (_other != nullptr)
     {
-        ISOLINE_PRECONDITION(_other->_other == this);
-        _other->_other = nullptr;
-        if (_other->_state != EndState::Done && !_other->hasPendingEvent())
-            _other->notify(0);
-        _other = nullptr;
+        auto* const other = std::exchange(_other, nullptr);
+        ISOLINE_PRECONDITION(other->_other == this);
+        other->_other = nullptr;
+        if (other->_host != nullptr && _host == nullptr)
+            // The host holds no handle on the end in its place: it goes with the guest's, which releases the
+            // host's side.
+            other->destroy();
+        else if (other->_state != EndState::Done && !other->hasPendingEvent())
+            other->notify(0);
     }
     destroy();
 }
@@ -561,6 +585,8 @@ std::expected<void, canonical::Trap> End::forward(End& source, End& destination)
         destination.dropUnchecked();
         return {};
     }
+    if (auto admitted = admitForwardPair(source, destination); !admitted)
+        return admitted;
     auto* const writable = source._other;
     auto* const readable = destination._other;
     writable->_other = readable;
@@ -570,11 +596,27 @@ std::expected<void, canonical::Trap> End::forward(End& source, End& destination)
     destination._other = nullptr;
     source.destroy();
     destination.destroy();
+    // A host's end on either side serves the other's pending copy now.
+    for (auto* const guest: { writable, readable })
+        if (guest->_buffer != nullptr && guest->_other->_host != nullptr && !guest->hasPendingEvent())
+            return guest->serveHost();
     if (writable->_buffer == nullptr || readable->_buffer == nullptr)
         return {};
     auto* const smaller = readable->_buffer->remain() > writable->_buffer->remain() ? writable : readable;
     auto buffer = std::move(smaller->_buffer);
     return smaller->copyLinked(std::move(buffer));
+}
+
+std::expected<void, canonical::Trap> End::admitForwardPair(End const& source, End const& destination)
+{
+    // A host on both sides would have to serve the other host, which no serve does (D11): refused, not left
+    // to wait for the store's end. Wasmtime 51 pipes a host's producer into a host's consumer itself. Two
+    // ends of one pair, or one whose other end dropped, drop instead (forward()).
+    if (source._other == &destination || source._other == nullptr || destination._other == nullptr)
+        return {};
+    if (source._other->_host != nullptr && destination._other->_host != nullptr)
+        return std::unexpected { trapOf(TrapCode::ForwardHostToHost, endKindRow(source._kind).familyWord) };
+    return {};
 }
 
 std::expected<void, canonical::Trap> End::admitLift() const
@@ -602,6 +644,94 @@ std::expected<void, canonical::Trap> End::admitForward() const
     if (waitableSet() != nullptr)
         return std::unexpected { trapOf(TrapCode::ForwardInWaitableSet, row.familyWord) };
     return {};
+}
+
+std::expected<void, canonical::Trap> End::serveHost()
+{
+    Require(_other != nullptr && _other->_host != nullptr && _buffer != nullptr);
+    // Never re-entered for the same end (HostServe): a wake or a cancel that comes while the host serves is
+    // left to this frame, which nothing frees under it.
+    Require(_other->_host->serve() == HostServe::Idle);
+    auto* const table = _table;
+    auto const self = _ref;
+    auto* const host = _other;
+    auto const hostRef = host->_ref;
+    auto* const buffer = _buffer.get();
+    // Held across the serve, as the frames of the host's adapters are.
+    auto const endpoint = host->_host->sharedEndpoint();
+    // Asked again, no wake awaited, the peer is not outstanding while it serves: a loop the host runs
+    // meanwhile does not wait for it.
+    table->setAwait(*host->_host, HostAwait::Idle);
+    auto finish = HostFinish::No;
+    auto answer = std::expected<HostProgress, isoline::api::HostFailure> { HostProgress::Pending };
+    while (true)
+    {
+        // D11: a cancelled copy asks the host to finish, here or once a serve it came in answered.
+        finish = _state == EndState::CancellingCopy ? HostFinish::Yes : HostFinish::No;
+        host->_host->setServe(HostServe::Serving);
+        answer = endpoint->serve(*buffer, finish, host->_host->record());
+        // The host may have called into the store, which neither frees nor rebinds a served end; but a
+        // lockdown's release may have run once its entries ended: what it changed is checked here.
+        if (table->find(self) != this || _other != host || table->find(hostRef) != host
+            || _buffer.get() != buffer)
+        {
+            if (table->find(hostRef) == host)
+                host->_host->setServe(HostServe::Idle);
+            return {};
+        }
+        auto const woken = host->_host->serve() == HostServe::Woken;
+        host->_host->setServe(HostServe::Idle);
+        if (!answer || *answer != HostProgress::Pending || finish == HostFinish::Yes)
+            break;
+        // Pending: a cancel or a wake that came while it served asks again, as Wasmtime 51 polls a producer
+        // again whose waker was woken during its poll.
+        if (_state != EndState::CancellingCopy && !woken)
+            break;
+    }
+    if (!answer)
+        return std::unexpected { trapOf(TrapCode::HostEndFailed) };
+    if (*answer == HostProgress::Pending && finish == HostFinish::No)
+    {
+        table->setAwait(*host->_host, HostAwait::Awaiting);
+        return {};
+    }
+    if (*answer == HostProgress::Cancelled && finish == HostFinish::No)
+        // Wasmtime 51 likewise refuses a cancellation nobody asked for.
+        return std::unexpected { trapOf(TrapCode::HostEndFailed) };
+    if (*answer == HostProgress::Completed && _buffer->progress() == 0 && _buffer->remain() > 0)
+        // Completed with nothing moved by the whole copy, over all its asks, asked for something: the guest
+        // would ask again and spin. Wasmtime 51 fails the poll alike, counting the copy, not the poll
+        // (futures_and_streams.rs:2779-2792 producers, :2926-2939 consumers).
+        return std::unexpected { trapOf(TrapCode::HostEndFailed) };
+    // A final answer, or Pending to HostFinish::Yes, which D9 cancels at once: the buffer goes now, so no
+    // later wake writes through it.
+    auto const progress = _buffer->progress();
+    _buffer.reset();
+    if (*answer == HostProgress::Dropped)
+    {
+        _other = nullptr;
+        host->_other = nullptr;
+        host->destroy();
+    }
+    notify(progress);
+    return {};
+}
+
+std::expected<void, canonical::Trap> End::wakeHost()
+{
+    if (_host == nullptr || _other == nullptr)
+        return {};
+    if (_host->serve() != HostServe::Idle)
+    {
+        // A wake while it serves, from its own produce() or a loop that runs inside it: the serve on the
+        // stack asks again once it answered Pending.
+        _host->setServe(HostServe::Woken);
+        return {};
+    }
+    auto& guest = *_other;
+    if (guest._state != EndState::Copying || guest._buffer == nullptr || guest.hasPendingEvent())
+        return {};
+    return guest.serveHost();
 }
 
 void End::rekey(uint32_t owner, uint32_t index, ElementType type) noexcept
@@ -797,10 +927,62 @@ void EndTable::free(EndRef ref) noexcept
         slot.generation = 1; // 0 is no end's
 
     auto end = std::move(slot.end);
+    if (end->_host != nullptr)
+    {
+        setAwait(*end->_host, HostAwait::Idle);
+        --_hostPeers;
+    }
     _free.push_back(ref.slot);
     --_live;
     _budget->release(EndBytes);
     end.reset();
+}
+
+std::expected<void, canonical::Trap> EndTable::attachHost(EndRef ref,
+                                                          std::shared_ptr<IHostEndpoint> endpoint,
+                                                          CompletionQueue& completions)
+{
+    auto* const end = find(ref);
+    Require(end != nullptr && !end->_owner.has_value() && end->_host == nullptr && endpoint != nullptr);
+    auto record = completions.open(makeHostWake(ref));
+    if (!record)
+        return std::unexpected { std::move(record.error()) };
+    try
+    {
+        end->_host = std::make_unique<HostPeer>(std::move(endpoint), *record);
+    }
+    catch (...)
+    {
+        record->release();
+        throw;
+    }
+    ++_hostPeers;
+    if (end->_other != nullptr && end->_other->_buffer != nullptr && !end->_other->hasPendingEvent())
+        record->post();
+    return {};
+}
+
+uint32_t EndTable::awaitedHostPeersOf(uint32_t instance) const noexcept
+{
+    // Asked on each idle turn of a loop: most turns find no host peer awaited, and scan nothing.
+    if (_awaitedHostPeers == 0)
+        return 0;
+    return static_cast<uint32_t>(std::ranges::count_if(_slots, [instance](Slot const& slot) {
+        auto const* const end = slot.end.get();
+        return end != nullptr && end->_host != nullptr && end->_host->await() == HostAwait::Awaiting
+               && end->_other != nullptr && end->_other->_owner == instance;
+    }));
+}
+
+void EndTable::setAwait(HostPeer& peer, HostAwait await) noexcept
+{
+    if (peer.await() == await)
+        return;
+    if (await == HostAwait::Awaiting)
+        ++_awaitedHostPeers;
+    else
+        --_awaitedHostPeers;
+    peer.setAwait(await);
 }
 
 } // namespace isoline::component::runtime

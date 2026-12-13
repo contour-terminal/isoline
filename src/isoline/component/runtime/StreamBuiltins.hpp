@@ -164,7 +164,8 @@ struct CopyBinding
 /// @return Nothing; or CannotLeave; for each end in turn UnknownHandle, WrongHandleType, or
 /// End::admitForward()'s
 ///         traps (UnknownHandle for the writable one when both indices are one, as the readable one's handle
-///         is gone by then); or the trap the spliced copy ended in.
+///         is gone by then), then End::admitForwardPair()'s, every one before a handle goes; or the trap the
+///         spliced copy ended in.
 /// @throws std::bad_alloc When an element or a trap's message cannot be allocated.
 [[nodiscard]] std::expected<void, Trap> forwardEnds(IBuiltinHost& host,
                                                     uint32_t instance,

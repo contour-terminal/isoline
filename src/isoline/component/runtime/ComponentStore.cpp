@@ -817,12 +817,16 @@ std::expected<void, CallError> StoreCompletions::drain()
 
 uint32_t StoreCompletions::outstanding() const noexcept
 {
-    return _store->completions().outstanding();
+    // A host peer's record stays open for the end's life; only one that answered Pending awaits a wake (D11).
+    // A closed queue counts none (its records released) while the ends may still be there.
+    auto const open = _store->completions().outstanding();
+    auto const idle = _store->ends().idleHostPeers();
+    return open > idle ? open - idle : 0;
 }
 
 uint32_t StoreCompletions::outstandingOf(uint32_t instance) const noexcept
 {
-    return _store->hostCalls().outstandingOf(instance);
+    return _store->hostCalls().outstandingOf(instance) + _store->ends().awaitedHostPeersOf(instance);
 }
 
 std::expected<void, CallError> StoreCompletions::wait()
