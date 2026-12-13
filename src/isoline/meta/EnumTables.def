@@ -272,6 +272,7 @@ ISOLINE_ENUM_TABLE(compiler::DumpFormats, compiler::LastDumpFormat, compiler::Du
 ISOLINE_ENUM_TABLE(compiler::CompileWeights, compiler::LastCompileWeightClass, compiler::CompileWeightRow::weightClass)
 ISOLINE_ENUM_TABLE(compiler::CompileWeightImmediates, binary::LastImmediateKind, compiler::CompileWeightImmediate::immediate)
 ISOLINE_KEYED_TABLE(compiler::CompileWeightOpcodes, "one row per opcode whose immediate does not decide its weight class, a subset of Opcode")
+ISOLINE_KEYED_TABLE(compiler::CompileWeightsWithFeature, "one row per (weight class, architecture, CPU feature) whose measured weight is below its class's column")
 ISOLINE_ENUM_TABLE(compiler::machine::StubStackBudgetTable, compiler::machine::LastArchitecture, compiler::machine::StubStackBudgetRow::architecture)
 ISOLINE_ENUM_TABLE(compiler::machine::FixupKindTable, compiler::machine::LastFixupKind, compiler::machine::FixupKindRow::kind)
 ISOLINE_KEYED_TABLE(compiler::machine::HostConventionTable, "one row per (architecture, ABI) pair with a backend; an architecture repeats")

@@ -408,7 +408,8 @@ namespace
             // The function's bound, charged before any of its work: what is left of the previous one's goes
             // back first, so that a reservation never piles on another.
             _arena.release(_arena.reserved());
-            auto const reservation = compileReservationOf(state.index, source, _config.target.architecture);
+            auto const reservation = compileReservationOf(
+                state.index, source, _config.target.architecture, _config.target.features);
             if (auto const reserved = _arena.reserve(reservation); !reserved)
                 return std::unexpected { CompileError { .code = CompileErrorCode::BudgetExceeded,
                                                         .function = codeIndex,
@@ -698,17 +699,13 @@ namespace
         return callees;
     }();
 
-    /// The bytes a unit of @p weightClass reserves on @p architecture.
-    [[nodiscard]] constexpr uint64_t weightOf(CompileWeightClass weightClass,
-                                              machine::Architecture architecture) noexcept
-    {
-        return CompileWeights[std::to_underlying(weightClass)].bytesPerUnit[std::to_underlying(architecture)];
-    }
-
     // A body has at most a few million units (DecodeLimits, maxFunctionBodyUnits) and a weight is a few
     // kilobytes: their products and sums stay far from uint64_t's range.
     static_assert(std::ranges::all_of(CompileWeights, [](CompileWeightRow const& row) {
         return std::ranges::all_of(row.bytesPerUnit, [](uint64_t bytes) { return bytes < (1U << 20); });
+    }));
+    static_assert(std::ranges::all_of(CompileWeightsWithFeature, [](CompileWeightWithFeature const& row) {
+        return row.bytesPerUnit < (1U << 20U);
     }));
 } // namespace
 
@@ -736,12 +733,13 @@ uint64_t callArgumentsOf(translation::ModuleIndex const& index, binary::Function
 
 uint64_t compileReservationOf(translation::ModuleIndex const& index,
                               binary::Function const& function,
-                              machine::Architecture architecture) noexcept
+                              machine::Architecture architecture,
+                              machine::CpuFeatures features) noexcept
 {
     auto const& module = index.module();
     ISOLINE_PRECONDITION(function.typeIndex < module.types.size());
-    auto const weight = [architecture](CompileWeightClass weightClass) {
-        return weightOf(weightClass, architecture);
+    auto const weight = [architecture, features](CompileWeightClass weightClass) {
+        return compileWeightOf(weightClass, architecture, features);
     };
     auto bytes = CompileFunctionOverheadBytes[std::to_underlying(architecture)];
     for (auto const& instruction: function.body)
@@ -756,10 +754,11 @@ uint64_t compileReservationOf(translation::ModuleIndex const& index,
 
 uint64_t compileReservationOf(binary::Module const& module,
                               binary::Function const& function,
-                              machine::Architecture architecture)
+                              machine::Architecture architecture,
+                              machine::CpuFeatures features)
 {
     auto const index = translation::ModuleIndex { module, *std::pmr::new_delete_resource() };
-    return compileReservationOf(index, function, architecture);
+    return compileReservationOf(index, function, architecture, features);
 }
 
 ArtifactShape artifactShapeOf(binary::Module const& module, uint32_t codeIndex) noexcept

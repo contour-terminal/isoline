@@ -587,7 +587,7 @@ TEST_CASE("Compiler.refusesPastTheBudgetAtTheFirstOverrun")
         "(module (func $small) (func (param i32) (local" + repeated(" i64", 50'000) + ")" + body + "))";
     auto const reserved = moduleOf(wat);
     auto const reservation = isoline::compiler::compileReservationOf(
-        reserved->module(), reserved->module().code[1], config.target.architecture);
+        reserved->module(), reserved->module().code[1], config.target.architecture, config.target.features);
     auto const compiled = compileOf(wat, config, arena, CompileCancellation {});
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
@@ -610,7 +610,7 @@ TEST_CASE("Compiler.refusesLivenessPastTheBudget")
                                    " (block (loop (br_if 1 (local.get 0)) (br 0))) (local.get 1)))" };
     auto const reserved = moduleOf(wat);
     auto const reservation = isoline::compiler::compileReservationOf(
-        reserved->module(), reserved->module().code[0], config.target.architecture);
+        reserved->module(), reserved->module().code[0], config.target.architecture, config.target.features);
     auto const charge = isoline::compiler::LiveInChargeBatch * isoline::compiler::CompileLiveInEntryBytes;
     auto refusedInLiveness = false;
     for (auto const pages: std::views::iota(uint64_t { 0 }, (charge / 4'096) + 64))
@@ -881,7 +881,8 @@ TEST_CASE("Compiler.refusesAFunctionTooLarge")
     auto const tightModule = moduleOf(tightWat);
     auto arena = CountingArena { isoline::compiler::compileReservationOf(tightModule->module(),
                                                                          tightModule->module().code.front(),
-                                                                         config.target.architecture)
+                                                                         config.target.architecture,
+                                                                         config.target.features)
                                      - 1,
                                  *std::pmr::new_delete_resource() };
     auto const tight = compileOf(tightWat, config, arena, CompileCancellation {});
@@ -925,7 +926,7 @@ TEST_CASE("Compiler.reservationSumsItsUnitsWeights")
             return CompileWeights[static_cast<std::size_t>(weightClass)].bytesPerUnit[column];
         };
         auto const overhead = isoline::compiler::CompileFunctionOverheadBytes[column];
-        CHECK(isoline::compiler::compileReservationOf(module->module(), function, architecture)
+        CHECK(isoline::compiler::compileReservationOf(module->module(), function, architecture, {})
               == overhead + weight(CompileWeightClass::Parameter) + weight(CompileWeightClass::MemoryAccess)
                      + weight(CompileWeightClass::CheckedArithmetic) + weight(CompileWeightClass::Call)
                      + weight(CompileWeightClass::CallIndirect) + weight(CompileWeightClass::StubCall)
@@ -934,9 +935,59 @@ TEST_CASE("Compiler.reservationSumsItsUnitsWeights")
                      + (plain * weight(CompileWeightClass::Plain)));
         // An empty body (its end alone) reserves the overhead and one plain unit.
         CHECK(isoline::compiler::compileReservationOf(
-                  empty->module(), empty->module().code.front(), architecture)
+                  empty->module(), empty->module().code.front(), architecture, {})
               == overhead + weight(CompileWeightClass::Plain));
     }
+}
+
+TEST_CASE("Compiler.reservationTakesTheTargetsFeatureWeights")
+{
+    // A class whose units cost less with a CPU feature reserves that feature's weight on a target that has it
+    // (CompileWeightsWithFeature), its column's elsewhere: an i8x16.shuffle on x86-64 reserves the SSE2
+    // fallback's weight without SSSE3 and pshufb's with it, any tier above included; arm64's column has no
+    // such row, so its features change nothing.
+    using isoline::compiler::CompileWeightClass;
+    using isoline::compiler::compileWeightOf;
+    using isoline::compiler::machine::Architecture;
+    using isoline::compiler::machine::CpuFeature;
+    using isoline::compiler::machine::CpuFeatures;
+    auto const module = moduleOf(R"((module
+        (func (param v128 v128) (result v128)
+            (i8x16.shuffle 17 0 3 30 21 6 9 12 27 2 15 24 29 8 1 18 (local.get 0) (local.get 1)))))");
+    auto const& function = module->module().code.front();
+    auto const ssse3 = CpuFeatures {}.with(CpuFeature::Ssse3);
+    auto const avx2 = ssse3.with(CpuFeature::Sse41)
+                          .with(CpuFeature::Sse42)
+                          .with(CpuFeature::Avx)
+                          .with(CpuFeature::Avx2)
+                          .with(CpuFeature::Fma);
+    auto const& weights =
+        isoline::compiler::CompileWeights[static_cast<std::size_t>(CompileWeightClass::VectorShuffle)];
+    auto const& withSsse3 = isoline::compiler::CompileWeightsWithFeature.front();
+    REQUIRE(withSsse3.weightClass == CompileWeightClass::VectorShuffle);
+    REQUIRE(withSsse3.feature == CpuFeature::Ssse3);
+    auto const x64 = static_cast<std::size_t>(Architecture::X64);
+    auto const arm64 = static_cast<std::size_t>(Architecture::Arm64);
+    CHECK(withSsse3.bytesPerUnit < weights.bytesPerUnit[x64]);
+    CHECK(compileWeightOf(CompileWeightClass::VectorShuffle, Architecture::X64, {})
+          == weights.bytesPerUnit[x64]);
+    CHECK(compileWeightOf(CompileWeightClass::VectorShuffle, Architecture::X64, ssse3)
+          == withSsse3.bytesPerUnit);
+    CHECK(compileWeightOf(CompileWeightClass::VectorShuffle, Architecture::X64, avx2)
+          == withSsse3.bytesPerUnit);
+    CHECK(compileWeightOf(CompileWeightClass::VectorShuffle, Architecture::Arm64, {})
+          == weights.bytesPerUnit[arm64]);
+    // A class with no such row keeps its column's weight whatever the features.
+    CHECK(compileWeightOf(CompileWeightClass::Plain, Architecture::X64, avx2)
+          == isoline::compiler::CompileWeights[static_cast<std::size_t>(CompileWeightClass::Plain)]
+                 .bytesPerUnit[x64]);
+    // The function's reservation differs by the shuffle's weights alone.
+    auto const reservation = [&](Architecture architecture, CpuFeatures features) {
+        return isoline::compiler::compileReservationOf(module->module(), function, architecture, features);
+    };
+    CHECK(reservation(Architecture::X64, {}) - reservation(Architecture::X64, ssse3)
+          == weights.bytesPerUnit[x64] - withSsse3.bytesPerUnit);
+    CHECK(reservation(Architecture::X64, avx2) == reservation(Architecture::X64, ssse3));
 }
 
 TEST_CASE("Compiler.compilesABrTableOfOnlyItsDefault")
