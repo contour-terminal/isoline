@@ -318,6 +318,9 @@ namespace
           .text = "" },
         { .failure = component::api::ComponentCallFailure::NotResolved, .stage = Stage::Harness, .text = "" },
         { .failure = component::api::ComponentCallFailure::Cancelled, .stage = Stage::Harness, .text = "" },
+        { .failure = component::api::ComponentCallFailure::NoRoomForArguments,
+          .stage = Stage::Harness,
+          .text = "" },
     });
 
     static_assert(

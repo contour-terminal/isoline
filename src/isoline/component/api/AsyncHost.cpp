@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/component/api/AsyncHost.hpp>
 
-#include <core/Assert.hpp>
 #include <core/Utils.hpp>
 
 #include <cstdint>
@@ -20,6 +19,7 @@
 #include <isoline/component/runtime/PassedValues.hpp>
 #include <isoline/component/runtime/Threads.hpp>
 #include <isoline/component/runtime/Waitables.hpp>
+#include <isoline/meta/Check.hpp>
 
 namespace isoline::component::api
 {
@@ -28,21 +28,31 @@ using detail::fromRuntime;
 using detail::isBusyState;
 using detail::pendingOr;
 
+/// Who takes what a call the embedder started resolves with (PendingRecord).
+enum class Taker : uint8_t
+{
+    Handle, ///< Its PendingCall: the record keeps the results until they are taken.
+    Nobody, ///< Its PendingCall ended first: the record discards what the call resolves with, and ends.
+};
+
 /// What the store keeps of one call the embedder started (ComponentStore::callAsync()): its caller, to which
 /// the callee reports (definitions.py's on_start and on_resolve). It holds the arguments until the callee
 /// takes them and the results until the embedder does, both in flight (runtime::PassedValues), so that a call
 /// that never gets that far gives each own back to who passed it, once. The store owns it, its PendingCall
-/// names it by id: so it ends with the store, wherever the handle is then.
+/// names it by id: so it ends with the store, wherever the handle is then, or once nobody takes what its call
+/// resolves with (abandon()).
 class PendingRecord final: public runtime::ITaskCaller
 {
   public:
-    /// @param store The runtime store; outlives this.
+    /// @param state The store's state; outlives this.
+    /// @param id Its id in the store's table (StoreState::pendingCalls).
     /// @param args The arguments, the call's own.
     /// @param handles The handles the results' types may hold.
-    PendingRecord(runtime::ComponentStore& store,
+    PendingRecord(StoreState& state,
+                  uint64_t id,
                   runtime::PassedValues args,
                   types::HandleContent handles) noexcept:
-        _store { &store }, _args { std::move(args) }, _handles { handles }
+        _state { &state }, _id { id }, _args { std::move(args) }, _handles { handles }
     {
     }
     PendingRecord(PendingRecord const&) = delete;
@@ -53,15 +63,32 @@ class PendingRecord final: public runtime::ITaskCaller
     ~PendingRecord() override
     {
         if (_callee)
-            runtime::detachCaller(*_store, *_callee);
+            runtime::detachCaller(_state->runtime, *_callee);
+    }
+
+    /// Its PendingCall ended: nobody takes what the call resolves with, and the call runs on (D12 As built),
+    /// as Wasmtime's task runs on once its call_concurrent future is dropped. The record of a call that
+    /// resolved, or of an asynchronous host function's, leaves the store's table at once: the host call,
+    /// detached, never builds its results. The record of a lifted callee's task stays in the table as a sink
+    /// until the task resolves, since the task reports to its caller and traps without one
+    /// (runtime::Task::start(), returnResult(), cancel()); it starts the task with the arguments it keeps,
+    /// and discards what the task resolves with (resolve()). Precondition: its caller holds it while this
+    /// runs.
+    void abandon() noexcept
+    {
+        _taker = Taker::Nobody;
+        if (state() == PendingState::Running && _callee
+            && std::holds_alternative<runtime::TaskId>(_callee->callee))
+            return;
+        leaveTable();
     }
 
     void callBegun(runtime::CancelHandle handle) noexcept override { _callee = handle; }
 
-    [[nodiscard]] std::expected<runtime::PassedValues, runtime::CallError> start() override
+    [[nodiscard]] std::expected<runtime::PassedValues, runtime::CallError> start() noexcept override
     {
         // definitions.py's on_start runs once: the arguments go to the callee.
-        Require(_args.has_value());
+        ISOLINE_PRECONDITION(_args.has_value());
         auto args = std::move(*_args);
         _args.reset();
         return args;
@@ -70,6 +97,15 @@ class PendingRecord final: public runtime::ITaskCaller
     [[nodiscard]] std::expected<void, runtime::CallError> resolve(
         std::optional<runtime::PassedValues> results) override
     {
+        if (_taker == Taker::Nobody)
+        {
+            // A sink (abandon()): what the call resolved with ends here, each own among it back to who passed
+            // it, once (PassedValues), before the record leaves the table, which ends it. Nothing of it is
+            // read after that.
+            results.reset();
+            leaveTable();
+            return {};
+        }
         if (!results)
         {
             // Cancelled: before the callee took its arguments, or after.
@@ -121,7 +157,22 @@ class PendingRecord final: public runtime::ITaskCaller
     [[nodiscard]] types::HandleContent handles() const noexcept { return _handles; }
 
   private:
-    runtime::ComponentStore* _store;
+    /// Takes it out of the store's table, which ends it unless someone else holds it: nothing of it is read
+    /// after this returns. Nothing when the table no longer holds it (the store ends).
+    void leaveTable() noexcept
+    {
+        auto& table = _state->pendingCalls;
+        auto const found = table.find(_id);
+        if (found == table.end())
+            return; // uncovered(pending-record-left): the store's end moved its table out
+        // Out of the table first: its end may run host code (a destructor), which may reach the table.
+        auto const self = std::move(found->second);
+        table.erase(found);
+    }
+
+    StoreState* _state;
+    uint64_t _id;                                     ///< Its id in the store's table.
+    Taker _taker = Taker::Handle;                     ///< Who takes what the call resolves with.
     std::optional<runtime::PassedValues> _args;       ///< Until the callee takes them.
     std::optional<runtime::PassedValues> _results {}; ///< From its return until the embedder takes them.
     types::HandleContent _handles;
@@ -178,7 +229,9 @@ namespace
     class DeferredWork final: public runtime::ICompletionWork
     {
       public:
-        DeferredWork(StoreState& state, std::function<void(HostComponentContext&)> work) noexcept:
+        DeferredWork(StoreState& state,
+                     std::function<std::expected<void, isoline::api::HostFailure>(HostComponentContext&)>
+                         work) noexcept:
             _state { &state }, _work { std::move(work) }
         {
         }
@@ -195,13 +248,16 @@ namespace
             // does not wait for it (ICompletionWork).
             _record->release();
             auto context = HostComponentContext { *_state->owner };
-            _work(context);
+            // A failure is the host's, as a host function's: the loop's turn returns it, and the store locks
+            // down.
+            if (auto ran = _work(context); !ran)
+                return std::unexpected { runtime::CallError { std::move(ran.error()) } };
             return {};
         }
 
       private:
         StoreState* _state; ///< Lives while the queue does, which runs the work only while the store lives.
-        std::function<void(HostComponentContext&)> _work;
+        std::function<std::expected<void, isoline::api::HostFailure>(HostComponentContext&)> _work;
         std::optional<runtime::CompletionHandle> _record {}; ///< Its record, once attached.
     };
 
@@ -268,9 +324,9 @@ void PendingCall::reset() noexcept
     auto const found = state->pendingCalls.find(id);
     if (found == state->pendingCalls.end())
         return; // uncovered(pending-call-unknown)
-    // Out of the table first: what its end gives back may run host code (a destructor).
-    auto const record = std::move(found->second);
-    state->pendingCalls.erase(found);
+    // Held while it lets go: what its end gives back may run host code (a destructor).
+    auto const record = found->second;
+    record->abandon();
 }
 
 PendingState PendingCall::state() const noexcept
@@ -378,19 +434,19 @@ std::expected<PendingCall, ComponentCallError> ComponentStore::callAsync(
             return std::unexpected { callError(ComponentCallFailure::ArgumentMismatch,
                                                std::move(released.error())) };
     // In flight from here: a copy the call keeps, as the embedder keeps what it lent. A copy the budget has
-    // no room for gives the owns back to the host, and fails as an own past the caps does.
+    // no room for gives the owns back to the host (PassedValues), and is refused, nothing having run: call()
+    // would lend them.
     auto kept = runtime::PassedValues { store, std::cref(args), handles, runtime::OwnHolder::Host }.keep(
         store.liveBytes());
     if (!kept)
-    {
-        store.lockDown();
-        store.unwindIfLockedDown();
-        return std::unexpected { callError(ComponentCallFailure::ResourceExhausted,
+        return std::unexpected { callError(ComponentCallFailure::NoRoomForArguments,
                                            std::move(kept.error())) };
-    }
     auto const id = state.nextPendingCall++;
     auto const record = std::make_shared<PendingRecord>(
-        store, runtime::PassedValues { store, std::move(*kept), handles, runtime::OwnHolder::Host }, handles);
+        state,
+        id,
+        runtime::PassedValues { store, std::move(*kept), handles, runtime::OwnHolder::Host },
+        handles);
     state.pendingCalls.emplace(id, record);
     auto begun = enter(state, [&]() -> std::expected<void, runtime::CallError> {
         return std::visit(
@@ -474,7 +530,7 @@ std::shared_ptr<runtime::IAsyncHostCallee> ComponentStore::asyncHostCallee(
 }
 
 std::expected<void, canonical::Trap> HostComponentContext::deferToNextTurn(
-    std::function<void(HostComponentContext&)> work) const
+    std::function<std::expected<void, isoline::api::HostFailure>(HostComponentContext&)> work) const
 {
     auto& store = _state->runtime;
     if (store.state() == runtime::StoreState::LockedDown)

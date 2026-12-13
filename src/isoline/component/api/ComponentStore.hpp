@@ -121,17 +121,18 @@ class HostComponentContext
     [[nodiscard]] std::expected<void, ComponentCallError> drop(ResourceValue value) const noexcept;
 
     /// Runs @p work on the store's thread in the next turn of its loop, before any thread that turn resumes
-    /// (ComponentStore::tick(); a waiting call's loop drains too): what a host function or a completion's
-    /// work needs of the store after it returned. The work counts as outstanding until it ran, so a loop
+    /// (ComponentStore::tick(); a waiting call's loop drains too): what a host function, or a work deferred
+    /// before, needs of the store after it returned. The work counts as outstanding until it ran, so a loop
     /// waits for it rather than deadlock, and it runs as a host function does: it may call into the store,
-    /// not run its loop. It never runs once the store locked down, or is gone. The store's thread only.
+    /// not run its loop, and fails as a host function fails, with a HostFailure that locks the store down
+    /// (the loop's turn returns it, ComponentCallFailure::HostFailure). It never runs once the store locked
+    /// down, or is gone. The store's thread only.
     /// @param work What to run; it must not throw.
     /// @return Nothing; or CannotEnter when the store is locked down, LiveValueBytes when its budget has no
-    /// room
-    ///         for the work's record (HostCallBytes): nothing is deferred.
+    ///         room for the work's record (HostCallBytes): nothing is deferred.
     /// @throws std::bad_alloc When the work cannot be stored: nothing is deferred.
     [[nodiscard]] std::expected<void, canonical::Trap> deferToNextTurn(
-        std::function<void(HostComponentContext&)> work) const;
+        std::function<std::expected<void, isoline::api::HostFailure>(HostComponentContext&)> work) const;
 
   private:
     StoreState* _state; ///< The store's state, which stays where it is as the store moves.
@@ -608,10 +609,11 @@ class ComponentStore
     /// Starts a call of @p function and returns before it resolves (P12 D12, definitions.py's Store.invoke):
     /// the store's loop (tick(), runUntil(), or a waiting call's) runs it on. It refuses what
     /// ComponentInstance::call() refuses, with nothing changed, and keeps a copy of @p args, which it lends
-    /// (charged to maxLiveValueBytes); the owns among them pass to the callee as call()'s do. The callee runs
-    /// as far as it can at once: a synchronous one to its end (definitions.py's sync-callee loop), an
-    /// asynchronous one until it blocks. Allowed from inside a host function, as the reference allows it: the
-    /// outer loop runs the call once the host function returned.
+    /// (charged to maxLiveValueBytes; NoRoomForArguments, nothing changed, when the budget has no room for
+    /// it); the owns among them pass to the callee as call()'s do. The callee runs as far as it can at once:
+    /// a synchronous one to its end (definitions.py's sync-callee loop), an asynchronous one until it blocks.
+    /// Allowed from inside a host function, as the reference allows it: the outer loop runs the call once the
+    /// host function returned.
     /// @param function A function of this store.
     /// @param args One root per parameter, built in the function's arena (ComponentInstance::argumentsFor()).
     /// @return The call; or its refusal; or the failure of what ran at once, which locks the store down.

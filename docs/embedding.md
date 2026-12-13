@@ -852,7 +852,10 @@ one step budget; synchronous re-entrance, a host function calling back into the 
 such hop is one more nested invocation of the store's core store. Arguments a call lifts are destroyed once
 lowered into the callee, so a chain of hops holds one copy of them live at a time. The host running out of
 memory during a call (`canonLift`, `callComponentFunction`, a lowered function) terminates the process, as it
-does in a core call; `instantiate` reports it as `HostMemoryExhausted`.
+does in a core call; `instantiate` reports it as `HostMemoryExhausted`. The one exception is an asynchronous host
+call's records: running out of memory for them traps `out of host memory for an asynchronous host call`
+(`TrapCode::HostCallOutOfMemory`), which, unlike the core API's `HostMemoryExhausted` refusal, locks the store
+down; the host function is never started.
 
 **Stack per hop.** Each hop takes host stack on the calling thread, more than a core-only nesting does,
 so the component store's core store nests at most the lower of `ComponentLimits::maxNestedCalls` (80)
@@ -952,6 +955,7 @@ failure is a row of `ComponentCallFailureTable`, which names its detail and what
 - `LoopReentered` (`std::monostate`): unchanged; component store loop entered from inside the store.
 - `NotResolved` (`std::monostate`): unchanged; component call has no results to take.
 - `Cancelled` (`std::monostate`): unchanged; component call cancelled.
+- `NoRoomForArguments` (`canonical::Trap`): unchanged; no room in the component store for the call's arguments.
 <!-- component-call-failures:end -->
 
 The block is generated from `api::ComponentCallFailureTable`; `CallError.docsMatchTable` fails, printing
@@ -1269,13 +1273,17 @@ for the host's completions while no thread is ready; with nothing ready and noth
 drives the loop itself uses three calls of `ComponentStore`:
 
 - `callAsync(function, args)` starts a call and returns a `PendingCall` once the callee cannot go on at once
-  (Wasmtime's `call_concurrent`). It refuses what `call` refuses, and keeps a copy of the arguments it lends.
+  (Wasmtime's `call_concurrent`). It refuses what `call` refuses, and keeps a copy of the arguments it lends:
+  `NoRoomForArguments`, the store unchanged, when the store's budget has no room for the copy.
   The `PendingCall` is move-only and weak to the store: `state()` (`Running`, `Returned`, `Cancelled`,
   `Failed` once the store locked down or is gone), `takeResults()` once (`NotResolved` before and after,
   `Cancelled` for a cancelled call), and `cancel()`. What the call keeps lives in the store and ends with it;
-  a `PendingCall` that ends first detaches its call, which runs on, its results going nowhere. A detached
-  call of an async host function still counts as outstanding, and a failure it settles with still locks the
-  store down, as Wasmtime's event loop returns a host task's error whoever awaits it.
+  a `PendingCall` that ends first lets go of its call, which runs on, as Wasmtime's task runs on once its
+  `call_concurrent` future is dropped. An exported guest function still starts, with the arguments the store
+  keeps, and what it returns is discarded, the owns among it orphaned to the store, which destroys them at its
+  end or lockdown. A call of an async host function never builds its results, still counts as outstanding, and
+  a failure it settles with still locks the store down, as Wasmtime's event loop returns a host task's error
+  whoever awaits it.
 - `tick()` is one turn (`Store.tick`): it runs the completions and deferred work posted so far, then resumes
   one ready thread. It never waits: `Ran`, `AwaitingHost` (no thread ready, a host call or deferred work
   outstanding) or `Idle`.
@@ -1295,9 +1303,12 @@ and `runUntil` where it must wait for one call.
 nested event loop. A `call` from inside the store runs its callee instance's loop only, whether the export is
 sync- or async-typed: if the callee needs anything else to finish (another instance's thread, a host call made
 from another instance), it traps `cannot block a synchronous task before returning`. Work the host needs to do
-in the store later, from a host function or a completion, it defers with
+in the store later, from a host function or a deferred work (a completion, settled from any thread, has no
+`HostComponentContext`; its producer runs on the store's thread), it defers with
 `HostComponentContext::deferToNextTurn(work)`: the work runs on the store's thread in the next turn, before any
-thread that turn resumes, counts as outstanding until it ran, and is host code as a host function is.
+thread that turn resumes, counts as outstanding until it ran, and is host code as a host function is: it
+returns `std::expected<void, HostFailure>`, and a failure locks the store down, the turn returning it as
+`HostFailure`.
 
 ### Component limits
 
@@ -1360,6 +1371,9 @@ failures onto them by a table, the first matching row winning, as `Extension_tes
 | `Interrupted` | | `DeadlineExceeded` |
 | `ArgumentMismatch`, `ForeignFunction` | | `WorldMismatch` |
 | `HostFailure`, `LockedDown`, `StoreDeleted`, `Instantiating`, `ResourceExhausted` | | `Trapped` |
+| `LoopReentered`, `NotResolved` (the host's own misuse: nothing ran) | | `Trapped` |
+| `Cancelled` (the host cancels a call it stopped waiting for) | | `DeadlineExceeded` |
+| `NoRoomForArguments` (the store's `maxLiveValueBytes`) | | `OutputTooLarge` |
 
 A failed instantiation (`InstantiateComponentError`) is a `WorldMismatch` when the component is of another
 engine or an import is unsatisfied, mistyped or foreign (`ImportMismatch` among the runtime's failures), and

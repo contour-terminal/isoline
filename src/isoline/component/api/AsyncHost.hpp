@@ -78,8 +78,8 @@ enum class PendingState : uint8_t
 /// A call the embedder started and has not taken the outcome of (ComponentStore::callAsync()): its results,
 /// or its cancellation. Move-only, and weak to its store as a ComponentInstance is: the store keeps what the
 /// call holds (its arguments until the callee takes them, its results until they are taken), so that both
-/// end with the store, wherever the handle is then. Its end detaches the call, which runs on, its results
-/// going nowhere (Wasmtime drops a call_concurrent future the same way).
+/// end with the store, wherever the handle is then. Its end lets go of the call, which runs on, what it
+/// resolves with discarded (Wasmtime drops a call_concurrent future the same way).
 class PendingCall
 {
   public:
@@ -87,10 +87,12 @@ class PendingCall
     PendingCall& operator=(PendingCall const&) = delete;
     /// Takes over @p other's call; @p other names none from then on.
     PendingCall(PendingCall&& other) noexcept;
-    /// Detaches the call this names, then takes over @p other's.
+    /// Lets go of the call this names (as the destructor), then takes over @p other's.
     PendingCall& operator=(PendingCall&& other) noexcept;
-    /// Detaches the call: it runs on, and whatever it returns goes back to the host, who holds the owns
-    /// among it as for any call's results.
+    /// Lets go of the call: it runs on, and nobody takes what it resolves with. A lifted callee's task still
+    /// starts, with the arguments the store keeps, and its results are discarded as it returns, the owns
+    /// among them orphaned to the store, which destroys them at its end or lockdown; an asynchronous host
+    /// function's call never builds its results, and still counts as outstanding until the host settles it.
     ~PendingCall();
 
     /// Where the call stands. A handle moved from names no call: Failed.
@@ -121,7 +123,7 @@ class PendingCall
     /// Its store's state; null once the store is gone.
     [[nodiscard]] StoreState* live() const noexcept;
 
-    /// Detaches the call it names, if its store lives, and names none.
+    /// Lets go of the call it names, if its store lives, and names none.
     void reset() noexcept;
 
     std::weak_ptr<void const> _alive; ///< The store's alive-token; expired once the store is gone.
