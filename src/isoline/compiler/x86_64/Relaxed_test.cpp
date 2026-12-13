@@ -11,6 +11,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <format>
@@ -179,8 +180,25 @@ namespace
     return text + ")";
 }
 
-/// Every relaxed operator compiled for x86-64 in @p mode at every tier and run on the operands, each result
-/// compared with the kernel of the choice @p choiceOf names at the tier.
+/// SimdTierTable's tiers, and AVX2's and AVX-512 full's with AVX-VNNI, a feature beside the tiers (D25):
+/// AVX2's selects the VEX row of relaxed_dot_i8x16_i7x16_add_s, which no tier does.
+[[nodiscard]] std::vector<isoline::compiler::x86_64::SimdTierRow> relaxedTiers()
+{
+    using isoline::compiler::x86_64::SimdTierRow;
+    auto tiers = std::vector<SimdTierRow> { SimdTierTable.begin(), SimdTierTable.end() };
+    for (auto const& [name, below]: std::to_array<std::pair<std::string_view, std::string_view>>(
+             { { "AVX2 with AVX-VNNI", "AVX2" }, { "AVX-512 full with AVX-VNNI", "AVX-512 full" } }))
+    {
+        auto const tier = std::ranges::find(SimdTierTable, below, &SimdTierRow::name);
+        REQUIRE(tier != SimdTierTable.end());
+        tiers.push_back(SimdTierRow {
+            .name = name, .features = tier->features.with(isoline::compiler::machine::CpuFeature::AvxVnni) });
+    }
+    return tiers;
+}
+
+/// Every relaxed operator compiled for x86-64 in @p mode at every tier (relaxedTiers()) and run on the
+/// operands, each result compared with the kernel of the choice @p choiceOf names at the tier.
 /// @return How many calls were checked.
 template <typename ChoiceOf>
 uint64_t runRelaxed(ExecutionMode mode, ChoiceOf const& choiceOf)
@@ -188,7 +206,8 @@ uint64_t runRelaxed(ExecutionMode mode, ChoiceOf const& choiceOf)
     auto const vectors = relaxedOperands();
     auto checked = uint64_t { 0 };
     auto const modes = std::array { mode };
-    atTiers(moduleOf(relaxedModuleText()), modes, [&](TierRun const& run) {
+    auto const tiers = relaxedTiers();
+    auto const runTier = [&](TierRun const& run) {
         for (auto const [codeIndex, opcode]: core::views::enumerate(relaxedOpcodes()))
         {
             auto const& info = isoline::binary::opcodeInfo(opcode);
@@ -214,7 +233,8 @@ uint64_t runRelaxed(ExecutionMode mode, ChoiceOf const& choiceOf)
                     ++checked;
                 }
         }
-    });
+    };
+    atTiers(moduleOf(relaxedModuleText()), modes, runTier, {}, tiers);
     return checked;
 }
 
@@ -222,7 +242,8 @@ uint64_t runRelaxed(ExecutionMode mode, ChoiceOf const& choiceOf)
 
 TEST_CASE("X86_64Relaxed.productionRowsMatchTheirChoice")
 {
-    // D14: each (opcode, CpuFeatures) production row, executed at every SimdTierTable row, equals
+    // D14: each (opcode, CpuFeatures) production row, executed at every SimdTierTable row (and AVX-VNNI's
+    // beside AVX2 and AVX-512 full: relaxedTiers()), equals
     // evaluateRelaxed at the choice X64RelaxedChoiceTable records for the row the tier selects; every
     // tier's policy is normative (a static_assert of RelaxedChoices.hpp), and the tiers differ where the CPU
     // does: laneselect's under AVX, swizzle's, q15mulr's and the dot products' with SSSE3.

@@ -237,9 +237,11 @@ std::set<std::string> const& goldenSet()
 }
 
 /// The instruction @p intelTemplate names: its first word, without a predicate spelled in it (cmp{2}ps is
-/// cmpps).
+/// cmpps) and past llvm-mc's `{vex}` pseudo-prefix (`{vex} vpdpwssd` is vpdpwssd).
 std::string instructionWordOf(std::string_view intelTemplate)
 {
+    if (intelTemplate.starts_with("{vex} "))
+        intelTemplate.remove_prefix(std::string_view { "{vex} " }.size());
     auto word = std::string { intelTemplate.substr(0, intelTemplate.find(' ')) };
     if (auto const open = word.find('{'); open != std::string::npos)
         word.erase(open, word.find('}', open) - open + 1);
@@ -1144,7 +1146,7 @@ TEST_CASE("X86_64Encoder.everyEvexRowExercised")
     // change), and every row with an EVEX form has EVEX samples in llvm-mc's agreement. The rows without one
     // are D26's list: the blends by a register and by an immediate, vptest, the movemasks, the compares into
     // an XMM register, the rounds, and the bitwise and aligned-move rows whose EVEX forms have mnemonics of
-    // their own.
+    // their own; and AVX-VNNI's `{vex}` rows, whose EVEX forms are AVX-512 VNNI's rows, of another feature.
     constexpr auto WithoutEvex = std::to_array<std::string_view>(
         { "vpblendvb", "vblendvps", "vblendvpd", "vpblendd", "vpblendw", "vblendps", "vblendpd", "vptest",
           "vpmovmskb", "vmovmskps", "vmovmskpd", "vcmpps",   "vcmppd",   "vpcmpeqb", "vpcmpeqw", "vpcmpeqd",
@@ -1158,7 +1160,8 @@ TEST_CASE("X86_64Encoder.everyEvexRowExercised")
         {
             CHECK(row.evex.form != EvexForm::Unstated);
             CHECK((row.evex.form == EvexForm::None)
-                  == std::ranges::contains(WithoutEvex, instructionWordOf(row.intelTemplate)));
+                  == (row.intelTemplate.starts_with("{vex} ")
+                      || std::ranges::contains(WithoutEvex, instructionWordOf(row.intelTemplate))));
         }
         if (!isoline::compiler::x86_64::hasEvexForm(row))
             continue;

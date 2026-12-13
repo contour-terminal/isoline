@@ -1209,11 +1209,17 @@ ISOLINE_ENCODING(VpsraqRRR,   RegisterVexModRm,   Evex660F,    W1,  (0xe2),  Reg
 ISOLINE_ENCODING(VpsraqRRM,   RegisterVexModRm,   Evex660F,    W1,  (0xe2),  Register,  None,   (def(X), use(X), use(M128)),  "vpsraq {0}, {1}, {2}",   Evex(W1, Memory128, NoBroadcast, MergeOrZero))
 ISOLINE_ENCODING(VproldRRI,   VexModRmImmediate,  Evex660F,    W0,  (0x72),  Digit1,    Bits8,  (def(X), use(X), use(U8)),    "vprold {0}, {1}, {2}",   Evex(W0, NoMemory, NoBroadcast, MergeOrZero))
 ISOLINE_ENCODING(VprolqRRI,   VexModRmImmediate,  Evex660F,    W1,  (0x72),  Digit1,    Bits8,  (def(X), use(X), use(U8)),    "vprolq {0}, {1}, {2}",   Evex(W1, NoMemory, NoBroadcast, MergeOrZero))
-// The dot products of AVX-512 VNNI (the VEX AVX-VNNI forms, which llvm-mc spells `{vex} vpdpbusd`, are not rows).
+// The dot products of AVX-512 VNNI, then AVX-VNNI's VEX forms of them, which llvm-mc spells `{vex} vpdpbusd`:
+// rows of their own, as each encoding needs its own feature (AVX-512 VNNI, AVX-VNNI: D23) and the VEX one names
+// xmm0-15 alone (NoEvex).
 ISOLINE_ENCODING(VpdpbusdRRR,  RegisterVexModRm,  Evex660F38,  W0,  (0x50),  Register,  None,  (useDef(X), use(X), use(X)),     "vpdpbusd {0}, {1}, {2}",  Evex(W0, NoMemory, NoBroadcast, MergeOrZero))
 ISOLINE_ENCODING(VpdpbusdRRM,  RegisterVexModRm,  Evex660F38,  W0,  (0x50),  Register,  None,  (useDef(X), use(X), use(M128)),  "vpdpbusd {0}, {1}, {2}",  Evex(W0, Full, Bits32, MergeOrZero))
 ISOLINE_ENCODING(VpdpwssdRRR,  RegisterVexModRm,  Evex660F38,  W0,  (0x52),  Register,  None,  (useDef(X), use(X), use(X)),     "vpdpwssd {0}, {1}, {2}",  Evex(W0, NoMemory, NoBroadcast, MergeOrZero))
 ISOLINE_ENCODING(VpdpwssdRRM,  RegisterVexModRm,  Evex660F38,  W0,  (0x52),  Register,  None,  (useDef(X), use(X), use(M128)),  "vpdpwssd {0}, {1}, {2}",  Evex(W0, Full, Bits32, MergeOrZero))
+ISOLINE_ENCODING(VpdpbusdVexRRR,  RegisterVexModRm,  Vex660F38,  W0,  (0x50),  Register,  None,  (useDef(X), use(X), use(X)),     "{vex} vpdpbusd {0}, {1}, {2}",  NoEvex)
+ISOLINE_ENCODING(VpdpbusdVexRRM,  RegisterVexModRm,  Vex660F38,  W0,  (0x50),  Register,  None,  (useDef(X), use(X), use(M128)),  "{vex} vpdpbusd {0}, {1}, {2}",  NoEvex)
+ISOLINE_ENCODING(VpdpwssdVexRRR,  RegisterVexModRm,  Vex660F38,  W0,  (0x52),  Register,  None,  (useDef(X), use(X), use(X)),     "{vex} vpdpwssd {0}, {1}, {2}",  NoEvex)
+ISOLINE_ENCODING(VpdpwssdVexRRM,  RegisterVexModRm,  Vex660F38,  W0,  (0x52),  Register,  None,  (useDef(X), use(X), use(M128)),  "{vex} vpdpwssd {0}, {1}, {2}",  NoEvex)
 // The integer moves of xmm16-31 and of masked lanes (vmovdqa and vmovdqu have no EVEX form of their own name).
 ISOLINE_ENCODING(Vmovdqa64RR,  RegisterModRm,  Evex660F,  W1,  (0x6f),  Register,  None,  (def(X), use(X)),      "vmovdqa64 {0}, {1}",  Evex(W1, NoMemory, NoBroadcast, MergeOrZero))
 ISOLINE_ENCODING(Vmovdqa64RM,  RegisterModRm,  Evex660F,  W1,  (0x6f),  Register,  None,  (def(X), use(M128A)),  "vmovdqa64 {0}, {1}",  Evex(W1, FullMemory, NoBroadcast, MergeOrZero))

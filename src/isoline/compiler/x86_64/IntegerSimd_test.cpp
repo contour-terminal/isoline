@@ -139,7 +139,8 @@ TEST_CASE("X86_64Simd.everyIntegerRowExercised")
     auto const bytes = bytesOf(integers.wat);
     auto hits = std::vector<uint64_t>(SelectionRowCount, 0);
     // The shifts by a constant count too (their RhsConst32 rows: vpsraq's immediate, GFNI's byte shifts), at
-    // every tier with GFNI, which none holds (D29); and the AVX-512 fusions (D23), at every tier.
+    // every tier with GFNI, which none holds (D29); and the AVX-512 fusions (D23), at every tier, and with
+    // AVX-VNNI, which none holds either, for its VEX dot-accumulate.
     auto const constantShifts = bytesOf(ConstantShiftsText);
     auto const fusions = bytesOf(FusionsText);
     for (auto const& tier: SimdTierTable)
@@ -153,6 +154,7 @@ TEST_CASE("X86_64Simd.everyIntegerRowExercised")
             selectEvery(
                 constantShifts, ConstantShiftCount, tier.features.with(CpuFeature::Gfni), mode, count);
             selectEvery(fusions, FusionCount, tier.features, mode, count);
+            selectEvery(fusions, FusionCount, tier.features.with(CpuFeature::AvxVnni), mode, count);
         }
     auto rows = 0U;
     for (auto const& row: SelectionTable)

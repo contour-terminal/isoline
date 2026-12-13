@@ -229,7 +229,7 @@ std::string instructionText(Mnemonic mnemonic,
     auto position = std::size_t { 0 };
     while (position < text.size())
     {
-        if (text[position] == '{')
+        if (opensPlaceholder(text, position))
         {
             auto const operand = static_cast<std::size_t>(text[position + 1] - '0');
             rendered += operandText(slots[operand].kind, operands[operand], relative, broadcast);

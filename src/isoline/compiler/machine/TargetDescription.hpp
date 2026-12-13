@@ -144,8 +144,8 @@ enum class CpuFeature : uint8_t
     Avx512F,  ///< AVX-512 Foundation: the EVEX encodings, the zmm registers and the opmask registers.
     Avx512Bw, ///< AVX-512 BW: byte and word elements, so byte-granular masks (vmovdqu8, kmovq).
     Avx512Vl, ///< AVX-512 VL: the EVEX encodings at 128 and 256 bits, masks on xmm and ymm included.
-    AvxVnni,  ///< AVX-VNNI: VEX-encoded VNNI; on Intel, also the mark of a core that keeps its clock under
-              ///< zmm.
+    AvxVnni,  ///< AVX-VNNI: VEX-encoded VNNI ({vex} vpdpwssd, P5b D23); on Intel, also the mark of a core
+              ///< that keeps its clock under zmm.
     Ssse3,    ///< SSSE3: pshufb, pabs, palignr, pmaddubsw, pmulhrsw (P5b, D10).
     Fma, ///< FMA3: vfmadd and vfnmadd, rounded once; VEX-encoded, so it needs the YMM state AVX does (D10).
     Avx512Dq,     ///< AVX-512 DQ: vpmullq, vrangeps and vrangepd, EVEX's vandps family (P5b D25).
@@ -301,7 +301,7 @@ inline constexpr auto CpuFeatureTable = std::to_array<CpuFeatureRow>({
     { .feature = CpuFeature::AvxVnni,
       .architecture = Architecture::X64,
       .name = "AVX-VNNI",
-      .use = LoweringUse::Unread },
+      .use = LoweringUse::Read },
     { .feature = CpuFeature::Ssse3,
       .architecture = Architecture::X64,
       .name = "SSSE3",

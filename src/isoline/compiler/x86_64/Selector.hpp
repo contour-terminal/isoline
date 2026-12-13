@@ -485,6 +485,8 @@ namespace requirements
     inline constexpr auto Avx512Bitalg = Avx512.with(machine::CpuFeature::Avx512Bitalg); ///< And BITALG.
     inline constexpr auto Avx512Bw = Avx512.with(machine::CpuFeature::Avx512Bw);         ///< And BW.
     inline constexpr auto Avx512Vnni = Avx512.with(machine::CpuFeature::Avx512Vnni);     ///< And VNNI.
+    /// AVX-VNNI: VEX's vpdpwssd and vpdpbusd, and AVX, which the rest of its rows' VEX sequences need (D23).
+    inline constexpr auto AvxVnni = Avx.with(machine::CpuFeature::AvxVnni);
     /// GFNI and AVX: gf2p8affineqb's VEX form, and with AVX-512 VL (D23's encoding) its EVEX one (D29).
     inline constexpr auto AvxGfni = Avx.with(machine::CpuFeature::Gfni);
 } // namespace requirements
@@ -637,15 +639,16 @@ static_assert(
            || pattern == Pattern::RotateQuadwordsByConstant || pattern == Pattern::DotAccumulate;
 }
 
-/// Whether every fusion row of @p table is an Evex vector sequence, and every vector sequence reading Fused a
-/// fusion row's: only a fusion pattern gives a sequence its operands and immediate.
+/// Whether every fusion row of @p table is a vector sequence of a VEX or an EVEX encoding (AVX-VNNI's
+/// dot-accumulate is VEX's, D23's other fusions EVEX's), and every vector sequence reading Fused a fusion
+/// row's: only a fusion pattern gives a sequence its operands and immediate.
 [[nodiscard]] constexpr bool areFusionRowsSequenced(
     std::span<SelectionRow const> table = SelectionTable) noexcept
 {
     return std::ranges::all_of(table, [](SelectionRow const& row) {
         auto const isSequence = row.emitter.kind == EmitterKind::VectorSequence;
         if (isFusionPattern(row.pattern))
-            return isSequence && row.emitter.encoding == VectorEncoding::Evex;
+            return isSequence && row.emitter.encoding != VectorEncoding::Legacy;
         if (!isSequence)
             return true;
         auto const& sequence = vectorSequenceRow(static_cast<VectorSequence>(row.emitter.parameter));
@@ -658,8 +661,9 @@ static_assert(
     });
 }
 
-static_assert(areFusionRowsSequenced(),
-              "a fusion pattern's row must be an Evex vector sequence, and only such a row may read Fused");
+static_assert(
+    areFusionRowsSequenced(),
+    "a fusion pattern's row must be a Vex or Evex vector sequence, and only such a row may read Fused");
 
 /// How often each row was selected, by one selector.
 struct SelectionStatistics
