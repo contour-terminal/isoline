@@ -390,6 +390,13 @@ GROUPS = (
     Group("hardening", "full", "ci:hardening",
           ("linux-shadow-stack", "linux-clang-libcxx-hardened", "windows-cfg-cet"),
           "CET shadow stacks, hardened libc++, Windows /guard:cf /CETCOMPAT", "11–80 min"),
+    # x86-64's SIMD tiers under Intel SDE (P5b D27): the schedule and a dispatch run it, a pull request only through
+    # its label or ci:full, never through a path rule (D29, the owner's ruling of 2026-12-08: not on every pull
+    # request; a red night blocks the next merge that touches compiler/x86_64/). scripts/simd-tiers-sde.py holds
+    # what runs under each emulated CPU.
+    Group("simd-sde", "full", "ci:simd-sde", ("x86-simd-tiers-sde",),
+          "x86-64 SIMD tiers under Intel SDE (`-hsw`, `-icx`): the `[simd]` cases, and the SIMD spec directories "
+          "once x86-64 compiles them", "not yet measured"),
     Group("linux-arm64", "full", "ci:linux-arm64", ("linux-arm64-clang", "linux-clang-release-perf-arm64"),
           "Linux arm64 Clang, release interrupt latency (arm64)", "34–59 min"),
     Group("macos", "full", "ci:macos", ("macos-hardened-jit", "macos-x86_64-compile"),

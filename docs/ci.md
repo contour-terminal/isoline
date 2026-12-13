@@ -10,8 +10,8 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | Lane | Runs on | What it runs | Groups |
 | --- | --- | --- | --- |
 | **quick** | every pull request push, every merge group, every master push | the four checks the ruleset requires: ASan, GCC and macOS, on fewer shards, each running the quick share of its suite, and clang-format; the vendor and guest checks | none, unless labelled or matched |
-| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
-| **nightly** | the schedule (Build 01:23 UTC, Benchmark arm64 03:07 UTC), a dispatch choosing it | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
+| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
+| **nightly** | the schedule (Build 01:23 UTC, Benchmark arm64 03:07 UTC), a dispatch choosing it | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
 
 | Group | Jobs | Measured | Tier | Label | Path rules |
 | --- | --- | --- | --- | --- | --- |
@@ -25,6 +25,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `cxx26` | GCC 16 C++26 reflection and contracts, six shards | 56–92 min | full | `ci:cxx26` | none |
 | `qemu` | arm64 cross under qemu (cortex-a53), s390x big-endian under qemu | 46–82 min | full | `ci:qemu` | none |
 | `hardening` | CET shadow stacks, hardened libc++, Windows /guard:cf /CETCOMPAT | 11–80 min | full | `ci:hardening` | none |
+| `simd-sde` | x86-64 SIMD tiers under Intel SDE (`-hsw`, `-icx`): the `[simd]` cases, and the SIMD spec directories once x86-64 compiles them | not yet measured | full | `ci:simd-sde` | none |
 | `linux-arm64` | Linux arm64 Clang, release interrupt latency (arm64) | 34–59 min | full | `ci:linux-arm64` | none |
 | `macos` | macOS hardened runtime (arm64, and x86-64 on macos-15-intel), macOS x86-64 compile | 5–89 min | full | `ci:macos` | none |
 | `windows` | Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane | 25–88 min | full | `ci:windows` | `src/*Windows*`, `src/*windows*`, `src/*Win32*`, `src/*win32*`, `src/*Msvc*`, `src/*msvc*`, `src/*MSVC*`, `tests/*Windows*`, `tests/*windows*`, `tests/*Win32*`, `tests/*win32*`, `tests/*Msvc*`, `tests/*msvc*`, `tests/*MSVC*`, `vendor/*Windows*`, `vendor/*windows*`, `vendor/*Win32*`, `vendor/*win32*`, `vendor/*Msvc*`, `vendor/*msvc*`, `vendor/*MSVC*`, `cmake/*Windows*`, `cmake/*windows*`, `cmake/*Win32*`, `cmake/*win32*`, `cmake/*Msvc*`, `cmake/*msvc*`, `cmake/*MSVC*`, `scripts/msvc-*` |
@@ -134,6 +135,25 @@ groups and the full-tier groups of its members' labels. It drops a nightly-tier 
 deferred-tier one, and the plan log says so: the member ran that group on its own pull request, and the queue
 waits for the required checks alone, so it would merge the group while an hours-long job kept a runner busy, again
 for every group it re-forms.
+
+## The SIMD tiers under Intel SDE
+
+The `simd-sde` group's job, `x86-simd-tiers-sde` (P5b D27), runs x86-64's SIMD tiers under Intel SDE on a hosted
+`ubuntu-24.04` runner, from a Release build: under `sde64 -hsw` (Haswell), whose chip check aborts on any EVEX
+instruction, which proves by execution that the AVX2 tier holds none even where the host has AVX-512; and under
+`sde64 -icx` (Ice Lake server), which runs the AVX-512 tiers on a runner without AVX-512. Under each it runs the
+`[simd]` cases of `isoline_test`, and the imported suite's `simd/` and `relaxed-simd/` directories on the compiled
+engine in both modes. Under `-hsw` the AVX-512 tiers skip, naming what Haswell lacks; under `-icx` no `[simd]` case
+may skip. `scripts/simd-tiers-sde.py` holds the rows (`CHIPS`, `SPEC_DIRECTORIES`) and runs them, locally too:
+`python3 -I scripts/simd-tiers-sde.py --sde "$(python3 -I scripts/fetch-tools.py --tool sde)"` over
+`out/clang-release`. A spec directory joins once `tests/spec/compiled-skips.txt` skips none of it on x86-64, with
+no edit here: until then its modules are skipped, and would execute no SIMD. SDE is pinned in `scripts/tools.lock`
+(`sde.*`), downloaded and cached, never committed.
+
+It is full-tier without path rules, so the schedule and a dispatch run it, and a pull request only through
+`ci:simd-sde` or `ci:full` (D29: not on every pull request). A red night blocks the next merge that touches
+`src/isoline/compiler/x86_64/` until it is green again. The other SDE job, `linux-avx512-sde`, covers the shared
+bulk kernels' AVX-512 tiers and is in no group.
 
 ## A change to documentation alone
 
@@ -472,7 +492,8 @@ without the tests reads no environment. Our Linux runners' rows set it to `avx2`
 `PLATFORMS` in `scripts/ci-plan.py`, which `ours()` gives each row of that kind as `cpuFeatureCap`); their build and
 shard jobs pass it on to every step, the tests included. So a trusted run's required checks test the hosted runners'
 AVX2 tiers again, before the merge. The Mac's rows carry no cap, since it is arm64 and the caps are x86 tiers; hosted
-rows stay uncapped, and the AVX-512 tiers have their own job, `linux-avx512-sde`, in the full lane. `ci-plan_test.py`
+rows stay uncapped, and the AVX-512 tiers have their own jobs under Intel SDE, `linux-avx512-sde` in the full lane
+and `x86-simd-tiers-sde` ([above](#the-simd-tiers-under-intel-sde)). `ci-plan_test.py`
 checks that every Linux row of ours carries the cap, and that no other row carries it and no other job sets it.
 
 The runner, `actions/runner` 2.339.0, is pinned in the image. When GitHub's minimum runner version passes it, each job

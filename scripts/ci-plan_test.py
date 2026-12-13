@@ -422,6 +422,29 @@ class JobGroupsTest(unittest.TestCase):
         self.assertIn("bench-arm64", groupsOf({}, eventName="schedule"))
         self.assertIn("bench-arm64", groupsOf({}, eventName="workflow_dispatch", dispatchLane="nightly"))
 
+    def test_theSimdTiersUnderSdeRunNightlyByDispatchOrLabelButNotOnEveryPullRequest(self):
+        # P5b D29: the schedule and a dispatch run x86-simd-tiers-sde; a pull request only through its label or
+        # ci:full (#103), never because it changed x86-64's compiler.
+        x86Change = ["src/isoline/compiler/x86_64/Emitter.cpp", "src/isoline/compiler/x86_64/SimdTierTable.hpp",
+                     "scripts/simd-tiers-sde.py", "tests/spec/compiled-skips.txt"]
+        self.assertNotIn("simd-sde", groupsOf(pullRequest(), changed=x86Change))
+        self.assertNotIn("simd-sde", groupsOf({}, eventName="push"))
+        self.assertEqual(groupsOf(pullRequest(labels=["ci:simd-sde"])), ["simd-sde"])
+        self.assertIn("simd-sde", groupsOf(pullRequest(labels=[ciPlan.FULL_LABEL])))
+        self.assertIn("simd-sde", groupsOf({}, eventName="schedule"))
+        self.assertIn("simd-sde", groupsOf({}, eventName="workflow_dispatch"))
+        # On GitHub's x86-64 runners, never ours: SDE's injector needs the kernel's ptrace_scope lowered. A Release
+        # build (D27), the two targets the runner script runs, and the script itself.
+        job = workflowJobs("build.yml")["x86-simd-tiers-sde"]
+        self.assertNotIn("x86-simd-tiers-sde", ciPlan.RUNNER_JOBS)
+        self.assertIn("    runs-on: ubuntu-24.04\n", job["text"])
+        self.assertIn("sudo sysctl -w kernel.yama.ptrace_scope=0", job["text"])
+        self.assertIn("cmake --preset clang-release", job["text"])
+        self.assertIn("--target isoline_test isoline_spec_runner", job["text"])
+        self.assertIn('python3 -I scripts/simd-tiers-sde.py --sde "$SDE" --build out/clang-release', job["text"])
+        # The nightly report names it, so that a red night opens the issue (its needs span several lines).
+        self.assertRegex(workflowJobs("build.yml")["nightly-report"]["text"], r"\bx86-simd-tiers-sde,")
+
     def test_windowsIsNoLongerInTheQuickLane(self):
         # The owner's decision of 2026-12-10: Windows MSVC is no required check, but the windows group, which its
         # label, the full lane, the nightly lane and its path rules run.
