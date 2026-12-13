@@ -417,10 +417,10 @@ class BenchmarkTest(unittest.TestCase):
 
     def test_runners_run_the_guests_their_features_hold(self):
         # A P5b guest runs on Isoline's interpreters and on Wasmtime; not on WAMR, and on the compiled engine
-        # only once its gate flipped its feature (tail calls since P5b-a, SIMD not before P5b-c); an MVP guest
+        # only once its gate flipped its feature (tail calls since P5b-a, SIMD since P5b-c); an MVP guest
         # runs everywhere. P5b's groups are taken only where --guests names them.
         p5b = guest("tailcall-mutual.wasm", "mvp,bulk-memory,tail-call")
-        beforeGate = guest("simd-fir.wasm", "mvp,simd")
+        simd = guest("simd-fir.wasm", "mvp,simd")
         mvp = guest("shootout-fib2.wasm")
         self.assertEqual([r.name for r in benchmark.RUNNERS if not r.runs(mvp)], [])
         running = {r.name for r in benchmark.RUNNERS if r.runs(p5b)}
@@ -430,7 +430,7 @@ class BenchmarkTest(unittest.TestCase):
         self.assertIn("isoline-compiled", running)
         self.assertNotIn("wamr-contour", running)
         self.assertNotIn("wasmtime-guard-parity", running)
-        self.assertNotIn("isoline-compiled", {r.name for r in benchmark.RUNNERS if r.runs(beforeGate)})
+        self.assertIn("isoline-compiled", {r.name for r in benchmark.RUNNERS if r.runs(simd)})
         self.assertEqual(p5b.group, "tailcall")
         self.assertEqual(benchmark.guestGroupOf("simd-fir.wasm").selection, "on-request")
         # Every committed guest's features are known to the runners' sets.
@@ -1169,9 +1169,9 @@ class BenchmarkTest(unittest.TestCase):
             self.assertIn(bar.rule, benchmark.BAR_RULES)
             benchmark.runnerNamed(bar.runner)
             benchmark.runnerNamed(bar.against)
-        # The compiled engine does not compile SIMD before P5b, so it has no SIMD cell; it is no dispatch row.
+        # The compiled engine compiles SIMD since P5b-c, and runs the SIMD guest; it is no dispatch row.
         compiled = benchmark.runnerNamed("isoline-compiled")
-        self.assertFalse(compiled.runs(benchmark.Guest("micro-simd.wasm", "0" * 64, "mvp,simd")))
+        self.assertTrue(compiled.runs(benchmark.Guest("micro-simd.wasm", "0" * 64, "mvp,simd")))
         self.assertNotIn("blocking", compiled.roles)
         self.assertNotIn("published", compiled.roles)
 
