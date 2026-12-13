@@ -1169,32 +1169,51 @@ std::expected<uint64_t, Trap> GuestMemory::reallocate(uint64_t old,
                                                            canonical::pointerValue(_pointer, oldSize),
                                                            canonical::pointerValue(_pointer, alignment),
                                                            canonical::pointerValue(_pointer, newSize) });
-    auto result = std::array<isoline::api::Value, 1> {};
+    // definitions.py's reallocate invokes the realloc as a lifted call: a task and thread of its own. It runs
+    // with may_leave cleared, so only a built-in that reads its thread (context.get/set) could see them: an
+    // instance with none (ThreadUse::None) is spared both, on this hot path (D19), and the task's own path
+    // stays out of line (D20).
+    if (_instance->threadUse == ThreadUse::Reads) [[unlikely]]
+        return reallocateInTask(args);
+    auto result = isoline::api::Value {};
+    if (auto called = callRealloc(args, result); !called)
+        return std::unexpected { std::move(called.error()) };
+    return reallocated(result);
+}
+
+std::expected<uint64_t, Trap> GuestMemory::reallocateInTask(std::span<isoline::api::Value const> args)
+{
+    auto result = isoline::api::Value {};
     {
-        // definitions.py's reallocate invokes the realloc as a lifted call: a task and thread of its own. It
-        // runs with may_leave cleared, so only a built-in that reads its thread (context.get/set) could see
-        // them: an instance with none (ThreadUse::None) is spared both, on this hot path (D19).
-        auto call = std::optional<TaskInProgress> {};
-        if (_instance->threadUse == ThreadUse::Reads) [[unlikely]]
-        {
-            if (auto begun = TaskInProgress::beginIn(
-                    call, _store->resources().tasks(), _store->scheduler(), *_instance);
-                !begun)
-                return std::unexpected { std::move(begun.error()) };
-        }
-        auto const cleared = MayLeaveCleared { *_instance };
-        auto const called = _store->coreStore().call(**_realloc, args, result);
-        // The realloc may have grown and moved the memory, whether it returned or trapped.
-        dropView();
-        if (!called)
-            return std::unexpected { failedRealloc(called.error()) };
+        auto const call = TaskInProgress::begin(_store->resources().tasks(), _store->scheduler(), *_instance);
+        if (!call)
+            return std::unexpected { call.error() };
+        if (auto called = callRealloc(args, result); !called)
+            return std::unexpected { std::move(called.error()) };
     }
+    return reallocated(result);
+}
+
+std::expected<void, Trap> GuestMemory::callRealloc(std::span<isoline::api::Value const> args,
+                                                   isoline::api::Value& result)
+{
+    auto const cleared = MayLeaveCleared { *_instance };
+    auto const called = _store->coreStore().call(**_realloc, args, std::span { &result, 1 });
+    // The realloc may have grown and moved the memory, whether it returned or trapped.
+    dropView();
+    if (!called)
+        return std::unexpected { failedRealloc(called.error()) };
+    return {};
+}
+
+std::expected<uint64_t, Trap> GuestMemory::reallocated(isoline::api::Value const& result)
+{
     // Defence in depth, as after a callee: the realloc ran with may_leave cleared, so it reached no host.
     if (auto checked = recheckStore(*_store); !checked)
         return std::unexpected { asTrap(std::move(checked.error())) }; // uncovered(defence)
     // The block's writes follow.
     renewView();
-    return canonical::pointerBits(_pointer, result[0]);
+    return canonical::pointerBits(_pointer, result);
 }
 
 canonical::Trap GuestMemory::failedRealloc(isoline::api::CallError const& error)

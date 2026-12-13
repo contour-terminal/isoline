@@ -489,6 +489,27 @@ class GuestMemory final: public canonical::IGuestMemoryAccess
     /// @throws std::bad_alloc When its message cannot be stored.
     [[nodiscard]] ISOLINE_COLD canonical::Trap failedRealloc(isoline::api::CallError const& error);
 
+    /// reallocate() with @p args under a task and seatless thread of its own (TaskInProgress), for an
+    /// instance that reads its thread (ThreadUse::Reads): out of line, so that reallocate()'s common case
+    /// (ThreadUse::None) holds no task to begin and end. The task ends once the `realloc` returned, before
+    /// reallocated().
+    /// @return As reallocate(); or Threads, calling nothing, when the instance's thread table holds its
+    /// limit.
+    /// @throws std::bad_alloc When the task or the thread cannot be stored.
+    [[nodiscard]] ISOLINE_COLD std::expected<uint64_t, canonical::Trap> reallocateInTask(
+        std::span<isoline::api::Value const> args);
+
+    /// Calls the `realloc` with @p args into @p result, with may_leave cleared, and drops the view, as the
+    /// `realloc` may have grown and moved the memory, whether it returned or trapped.
+    /// @return Nothing; or the trap it failed with.
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE inline std::expected<void, canonical::Trap> callRealloc(
+        std::span<isoline::api::Value const> args, isoline::api::Value& result);
+
+    /// What follows a `realloc` that returned @p result: the store re-checked, the view renewed.
+    /// @return The block's address; or the trap the re-check failed with.
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE inline std::expected<uint64_t, canonical::Trap> reallocated(
+        isoline::api::Value const& result);
+
     /// The @p length bytes at @p address, when they lie in the memory and are not empty; else none.
     [[nodiscard]] std::span<std::byte> range(uint64_t address, std::size_t length);
 
