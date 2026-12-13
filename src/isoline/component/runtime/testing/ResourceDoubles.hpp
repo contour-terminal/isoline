@@ -26,10 +26,12 @@
 #include <isoline/api/Types.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/Builtins.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
 #include <isoline/component/runtime/ElementTypes.hpp>
 #include <isoline/component/runtime/Resources.hpp>
+#include <isoline/component/runtime/Streams.hpp>
 
 namespace isoline::component::runtime::testing
 {
@@ -158,6 +160,8 @@ class FakeBuiltinHost final: public IBuiltinHost
     }
 
     [[nodiscard]] ResourceStore& resources() noexcept override { return _resources; }
+    /// Its stream and future ends, as a store's: what handle operations take.
+    [[nodiscard]] EndTable& ends() noexcept { return _ends; }
     [[nodiscard]] canonical::PendingTrap& pendingTrap() noexcept override { return _pending; }
     [[nodiscard]] Thread* currentThread() const noexcept override { return thread; }
     [[nodiscard]] Task* currentTask() const noexcept override { return task; }
@@ -191,6 +195,8 @@ class FakeBuiltinHost final: public IBuiltinHost
 
   private:
     ResourceStore _resources;
+    canonical::LiveBytesBudget _liveBytes { ComponentLimits {}.maxLiveValueBytes };
+    EndTable _ends { _liveBytes };
     canonical::PendingTrap _pending {};
 };
 

@@ -403,21 +403,20 @@ class ResourceOperations final: public canonical::HandleOps
   public:
     /// The operations of @p instance's side.
     /// @param resources The store's resource state.
+    /// @param ends The store's stream and future ends.
     /// @param instance The side's component instance.
     /// @param bindings The runtime type each resource of the side's arena stands for in it.
     /// @param scope Where the side's borrows belong.
-    /// @param ends The store's stream and future ends; null for a store that makes none, so that no value
-    ///        names one.
     ResourceOperations(ResourceStore& resources,
+                       EndTable& ends,
                        uint32_t instance,
                        ResourceBindings const& bindings,
-                       BorrowScope scope,
-                       EndTable* ends = nullptr) noexcept:
+                       BorrowScope scope) noexcept:
         _resources { &resources },
+        _ends { &ends },
         _instance { instance },
         _bindings { &bindings },
-        _scope { scope },
-        _ends { ends }
+        _scope { scope }
     {
     }
 
@@ -473,10 +472,10 @@ class ResourceOperations final: public canonical::HandleOps
                                                                       ResourceValue value) const;
 
     ResourceStore* _resources;
+    EndTable* _ends;
     uint32_t _instance;
     ResourceBindings const* _bindings;
     BorrowScope _scope;
-    EndTable* _ends;                           ///< The store's ends; null when it makes none.
     std::vector<uint32_t> _loweredOwns {};     ///< The own handles lowerOwn() added, by index.
     std::vector<LoweredEnd> _loweredEnds {};   ///< The ends lowerEnd() added.
     std::vector<ResourceValue> _liftedOwns {}; ///< The owns liftOwn() took out of the table.

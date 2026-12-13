@@ -183,7 +183,7 @@ TEST_CASE("Handles.everyMisuseTraps")
     {
         auto const index = valueIn(resourceNew(host, a, r1, 100));
         auto subtask = Subtask {};
-        auto caller = ResourceOperations { resources, a, bindA, BorrowScope { &subtask } };
+        auto caller = ResourceOperations { resources, host.ends(), a, bindA, BorrowScope { &subtask } };
         CHECK(valueIn(caller.liftBorrow(ArenaR, index))
               == ResourceValue { .type = r1, .rep = 100, .ownership = Ownership::Borrow });
         CHECK(handleAt(host, a, index).lendCount == 1);
@@ -192,7 +192,7 @@ TEST_CASE("Handles.everyMisuseTraps")
         CHECK(dropped.code == TrapCode::LendOutstanding);
         CHECK(dropped.message() == "cannot remove owned resource while borrowed");
         // lift_own of a lent own: the same trap, the handle kept.
-        auto lifter = ResourceOperations { resources, a, bindA, BorrowScope {} };
+        auto lifter = ResourceOperations { resources, host.ends(), a, bindA, BorrowScope {} };
         CHECK(trapIn(lifter.liftOwn(ArenaR, index)) == dropped);
         CHECK(handleAt(host, a, index).lendCount == 1);
         CHECK(host.destructorCalls.empty());
@@ -207,13 +207,13 @@ TEST_CASE("Handles.everyMisuseTraps")
     {
         auto taskScope = TaskScope { resources.tasks() };
         auto const task = taskScope.id();
-        auto callee = ResourceOperations { resources, b, bindB, BorrowScope { task } };
+        auto callee = ResourceOperations { resources, host.ends(), b, bindB, BorrowScope { task } };
         auto const lent = ResourceValue { .type = r1, .rep = 7, .ownership = Ownership::Borrow };
         auto const index = valueIn(callee.lowerBorrow(ArenaR, lent));
         CHECK(resources.tasks().find(task)->borrowCount == 1);
         CHECK(handleAt(host, b, index).borrowScope == task);
 
-        auto lifter = ResourceOperations { resources, b, bindB, BorrowScope {} };
+        auto lifter = ResourceOperations { resources, host.ends(), b, bindB, BorrowScope {} };
         auto const notOwn = trapIn(lifter.liftOwn(ArenaR, index));
         CHECK(notOwn == trapOf(TrapCode::OwnExpected, index));
         CHECK(notOwn.message() == "handle index 1 is a borrow where an own is expected");
@@ -249,7 +249,7 @@ TEST_CASE("Handles.everyMisuseTraps")
     {
         auto taskScope = TaskScope { resources.tasks() };
         auto const task = taskScope.id();
-        auto lowering = ResourceOperations { resources, b, bindB, BorrowScope { task } };
+        auto lowering = ResourceOperations { resources, host.ends(), b, bindB, BorrowScope { task } };
         auto const foreign = ResourceValue { .type = r2, .rep = 9, .ownership = Ownership::Own };
         auto const trap = trapIn(lowering.lowerOwn(ArenaR, foreign));
         CHECK(trap == trapOf(TrapCode::WrongResource, 9));
@@ -320,7 +320,7 @@ TEST_CASE("Handles.borrowOutlivingItsCall")
 
     auto taskScope = TaskScope { resources.tasks() };
     auto const task = taskScope.id();
-    auto ops = ResourceOperations { resources, callee, bindings, BorrowScope { task } };
+    auto ops = ResourceOperations { resources, host.ends(), callee, bindings, BorrowScope { task } };
     auto const index = valueIn(ops.lowerBorrow(ArenaR, ResourceValue { .type = r, .rep = 3 }));
     CHECK(trapIn(resources.tasks().resolve(task)).code == TrapCode::BorrowOutstanding);
     taskScope.end();
@@ -354,13 +354,15 @@ TEST_CASE("Handles.lenderSurvivesTableGrowth")
     auto const otherIndex = valueIn(resourceNew(host, caller, r, 1001));
 
     auto subtask = Subtask {};
-    auto callerSide = ResourceOperations { resources, caller, callerBindings, BorrowScope { &subtask } };
+    auto callerSide =
+        ResourceOperations { resources, host.ends(), caller, callerBindings, BorrowScope { &subtask } };
     auto const self = valueIn(callerSide.liftBorrow(ArenaR, lentIndex));
     subtask.markStarted();
 
     auto taskScope = TaskScope { resources.tasks() };
     auto const task = taskScope.id();
-    auto calleeSide = ResourceOperations { resources, callee, calleeBindings, BorrowScope { task } };
+    auto calleeSide =
+        ResourceOperations { resources, host.ends(), callee, calleeBindings, BorrowScope { task } };
     // Into the implementor, the borrow is the representation.
     CHECK(valueIn(calleeSide.lowerBorrow(ArenaR, self)) == 1000);
 
@@ -370,7 +372,7 @@ TEST_CASE("Handles.lenderSurvivesTableGrowth")
 
     // The callee returns a clone.
     auto const clone = valueIn(resourceNew(host, callee, r, 2000));
-    auto resultSide = ResourceOperations { resources, callee, calleeBindings, BorrowScope {} };
+    auto resultSide = ResourceOperations { resources, host.ends(), callee, calleeBindings, BorrowScope {} };
     auto const result = valueIn(resultSide.liftOwn(ArenaR, clone));
     REQUIRE(resources.tasks().resolve(task).has_value());
     taskScope.end();
@@ -406,9 +408,10 @@ TEST_CASE("Handles.twoInstancesOfOneChildDiffer")
     auto const parentBindings = bindingsOf(r1, r2);
 
     auto const made = valueIn(resourceNew(host, child1, r1, 77));
-    auto child1Results = ResourceOperations { resources, child1, child1Bindings, BorrowScope {} };
+    auto child1Results =
+        ResourceOperations { resources, host.ends(), child1, child1Bindings, BorrowScope {} };
     auto const own = valueIn(child1Results.liftOwn(ArenaR, made));
-    auto parentSide = ResourceOperations { resources, parent, parentBindings, BorrowScope {} };
+    auto parentSide = ResourceOperations { resources, host.ends(), parent, parentBindings, BorrowScope {} };
     auto const held = valueIn(parentSide.lowerOwn(ArenaR, own));
 
     // Lifted where the second instance's R is expected.
@@ -421,7 +424,8 @@ TEST_CASE("Handles.twoInstancesOfOneChildDiffer")
     // Lowered into the second instance as its R.
     auto taskScope = TaskScope { resources.tasks() };
     auto const task = taskScope.id();
-    auto child2Side = ResourceOperations { resources, child2, child2Bindings, BorrowScope { task } };
+    auto child2Side =
+        ResourceOperations { resources, host.ends(), child2, child2Bindings, BorrowScope { task } };
     CHECK(trapIn(child2Side.lowerOwn(ArenaR, own)).code == TrapCode::WrongResource);
     CHECK(trapIn(child2Side.lowerBorrow(ArenaR, own)).code == TrapCode::WrongResource);
     taskScope.end();
@@ -446,7 +450,8 @@ TEST_CASE("Handles.ownTransferMovesHandle")
     auto const moved = valueIn(resourceNew(host, caller, r, 20));
 
     auto subtask = Subtask {};
-    auto callerSide = ResourceOperations { resources, caller, bindings, BorrowScope { &subtask } };
+    auto callerSide =
+        ResourceOperations { resources, host.ends(), caller, bindings, BorrowScope { &subtask } };
     auto const value = valueIn(callerSide.liftOwn(ArenaR, moved));
     CHECK(value == ResourceValue { .type = r, .rep = 20, .ownership = Ownership::Own });
     CHECK_FALSE(holds(host, caller, moved));
@@ -454,7 +459,7 @@ TEST_CASE("Handles.ownTransferMovesHandle")
 
     auto taskScope = TaskScope { resources.tasks() };
     auto const task = taskScope.id();
-    auto calleeSide = ResourceOperations { resources, callee, bindings, BorrowScope { task } };
+    auto calleeSide = ResourceOperations { resources, host.ends(), callee, bindings, BorrowScope { task } };
     auto const index = valueIn(calleeSide.lowerOwn(ArenaR, value));
     CHECK(index == 1);
     CHECK(handleAt(host, callee, index)
@@ -479,13 +484,14 @@ TEST_CASE("Handles.borrowIntoImplementorIsRep")
 
     auto taskScope = TaskScope { resources.tasks() };
     auto const task = taskScope.id();
-    auto intoImplementor = ResourceOperations { resources, implementor, bindings, BorrowScope { task } };
+    auto intoImplementor =
+        ResourceOperations { resources, host.ends(), implementor, bindings, BorrowScope { task } };
     CHECK(valueIn(intoImplementor.lowerBorrow(ArenaR, borrowed)) == 4242);
     CHECK(resources.instances()[implementor].handles.length() == 1);
     CHECK(resources.tasks().find(task)->borrowCount == 0);
 
     // Into any other instance, a borrow handle lent to the task.
-    auto intoOther = ResourceOperations { resources, other, bindings, BorrowScope { task } };
+    auto intoOther = ResourceOperations { resources, host.ends(), other, bindings, BorrowScope { task } };
     auto const index = valueIn(intoOther.lowerBorrow(ArenaR, borrowed));
     CHECK(index == 1);
     CHECK(handleAt(host, other, index)
@@ -512,7 +518,7 @@ TEST_CASE("Handles.hostDestructorRunsOnDrop")
 
         auto taskScope = TaskScope { resources.tasks() };
         auto const task = taskScope.id();
-        auto side = ResourceOperations { resources, guest, bindings, BorrowScope { task } };
+        auto side = ResourceOperations { resources, host.ends(), guest, bindings, BorrowScope { task } };
         auto const dropped = valueIn(side.lowerOwn(ArenaR, ResourceValue { .type = hosted, .rep = 5 }));
         REQUIRE(resourceDrop(host, guest, hosted, dropped).has_value());
         CHECK(recorder->destroyed == std::vector<uint32_t> { 5 });
@@ -527,7 +533,7 @@ TEST_CASE("Handles.hostDestructorRunsOnDrop")
         // Held at teardown: an own of the host type, a borrow of it, and a guest type's own.
         auto keptScope = TaskScope { resources.tasks() };
         auto const kept = keptScope.id();
-        auto keeper = ResourceOperations { resources, guest, bindings, BorrowScope { kept } };
+        auto keeper = ResourceOperations { resources, host.ends(), guest, bindings, BorrowScope { kept } };
         REQUIRE(keeper.lowerOwn(ArenaR, ResourceValue { .type = hosted, .rep = 9 }).has_value());
         REQUIRE(keeper
                     .lowerBorrow(ArenaR,
@@ -612,7 +618,7 @@ TEST_CASE("Handles.lendsChargeTheBudget")
     auto const index = valueIn(resourceNew(host, instance, r, 1));
 
     auto subtask = Subtask {};
-    auto side = ResourceOperations { resources, instance, bindings, BorrowScope { &subtask } };
+    auto side = ResourceOperations { resources, host.ends(), instance, bindings, BorrowScope { &subtask } };
     REQUIRE(side.liftBorrow(ArenaR, index).has_value());
     REQUIRE(side.liftBorrow(ArenaR, index).has_value());
     CHECK(resources.budget().used() == 3);
@@ -702,8 +708,10 @@ TEST_CASE("Handles.matchDefinitions")
         auto const resource = vector.type == 1 ? ArenaR : ArenaS;
         recorder->destroyed.clear();
         host.destructorCalls.clear();
-        auto lifting = ResourceOperations { resources, instance, bindings, BorrowScope { &subtask } };
-        auto lowering = ResourceOperations { resources, instance, bindings, BorrowScope { task } };
+        auto lifting =
+            ResourceOperations { resources, host.ends(), instance, bindings, BorrowScope { &subtask } };
+        auto lowering =
+            ResourceOperations { resources, host.ends(), instance, bindings, BorrowScope { task } };
         auto const value = ResourceValue { .type = type, .rep = vector.argument };
         auto const repOf = [](std::expected<ResourceValue, Trap> const& lifted) {
             return lifted.transform([](ResourceValue const& handle) { return handle.rep; });
@@ -766,7 +774,7 @@ TEST_CASE("Handles.borrowIntoImplementorOfAWideRep")
     auto const bindings = bindingsOf(r);
     auto taskScope = TaskScope { resources.tasks() };
     auto intoImplementor =
-        ResourceOperations { resources, implementor, bindings, BorrowScope { taskScope.id() } };
+        ResourceOperations { resources, host.ends(), implementor, bindings, BorrowScope { taskScope.id() } };
 
     auto const wide = ResourceValue { .type = r, .rep = 0x1'0000'0002, .ownership = Ownership::Borrow };
     auto const trap = trapIn(intoImplementor.lowerBorrow(ArenaR, wide));

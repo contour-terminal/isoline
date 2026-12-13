@@ -811,6 +811,7 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
     _liveBytes { std::make_shared<canonical::LiveBytesBudget>(_limits.maxLiveValueBytes) },
     _waitables { *_liveBytes },
     _elementTypes { *_liveBytes },
+    _ends { *_liveBytes },
     _fiberBudget { config.fiberStacks != nullptr ? *config.fiberStacks : systemFiberStacks(),
                    _limits.maxFiberStackBytes,
                    _limits.fiberHostReserveBytes },
@@ -830,14 +831,7 @@ ComponentStore::~ComponentStore()
     // D13 and reconciliation item 9: no guest code runs again, every suspended thread's frames end, and only
     // then go the records they may still name.
     lockDown();
-    {
-        // A thread blocked inside a guest call resumes on its fiber's context with invocations in progress,
-        // which charge a running step budget (P12 D6): the unwind holds one, as a host entry would.
-        auto const scope = _store->openInvocation();
-        _scheduler.unwindAll();
-    }
-    // The calls of the unwound threads end with them, unresolved.
-    _resources.tasks().endAll();
+    releaseRecords();
     // The host calls' records go with the tasks; a completion posting after this does nothing.
     _completions->close();
     _liveBytes->release(_hostNameBytes);
@@ -847,20 +841,29 @@ void ComponentStore::unwindIfLockedDown() noexcept
 {
     if (_state != StoreState::LockedDown || _hostActiveCalls != 0 || _scheduler.currentThread() != nullptr)
         return;
-    // An entry of its own until everything is released: a host destructor it runs finds the store busy.
-    auto const active = ActiveCall { *this };
     // The entry that saw the trap took it: the unwind runs no guest code, so nothing may raise another.
     ISOLINE_PRECONDITION(!_pendingTrap.isPending());
+    // The store's end then finds nothing more to release.
+    releaseRecords();
+    ISOLINE_INVARIANT(!_pendingTrap.isPending());
+}
+
+void ComponentStore::releaseRecords() noexcept
+{
+    ISOLINE_PRECONDITION(_state == StoreState::LockedDown);
+    // An entry of its own until everything is released: a host destructor it runs finds the store busy.
+    auto const active = ActiveCall { *this };
     {
-        // As the store's end does: the unwound threads' invocations charge a running step budget (P12 D6).
+        // A thread blocked inside a guest call resumes on its fiber's context with invocations in progress,
+        // which charge a running step budget (P12 D6): the unwind holds one, as a host entry would.
         auto const scope = _store->openInvocation();
         _scheduler.unwindAll();
     }
-    ISOLINE_INVARIANT(!_pendingTrap.isPending());
-    // The calls of the unwound threads end with them, unresolved; then go the records they named, as at the
-    // store's end (reconciliation item 9's order), which then finds nothing more to release.
+    // The calls of the unwound threads end with them, unresolved; then go the records they named.
     _resources.tasks().endAll();
+    _ends.endCopies();
     _resources.releaseHandles();
+    _ends.destroyAll();
     _waitables.destroyAll();
 }
 

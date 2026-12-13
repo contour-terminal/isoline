@@ -662,8 +662,17 @@ class EndTable
     EndTable& operator=(EndTable const&) = delete;
     EndTable(EndTable&&) = delete;
     EndTable& operator=(EndTable&&) = delete;
-    /// Destroys every end it holds, releasing their bytes.
+    /// Destroys every end it holds (destroyAll()).
     ~EndTable();
+
+    /// Destroys the buffer of every pending copy, the ends kept: what a store's release does before the
+    /// handle tables go (ComponentStore's lockdown and end). Nothing may copy through an end afterwards.
+    void endCopies() noexcept;
+
+    /// Destroys every end, which leaves its set, releasing their bytes and the storage of every slot: no
+    /// EndRef names one afterwards (find()). No other end is told, as none outlives the call. Precondition
+    /// (checked): no thread waits on one.
+    void destroyAll() noexcept;
 
     /// definitions.py's new_stream and new_future: two idle ends linked to each other.
     /// @param readable WaitableKind::ReadableStream or ReadableFuture (checked).

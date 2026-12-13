@@ -86,8 +86,6 @@ component/canonical/LiftLower.cpp | loadElements | 2 | allocates (std::bad_alloc
 component/canonical/LiftLower.cpp | storeElements | 1 | calls a function that may throw
 component/canonical/LiftLower.cpp | lowerFlat | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/LiftLower.cpp | store | 1 | a throwing interface
-component/canonical/LiftLower.cpp | HandleOps::liftEnd | 1 | a throwing interface
-component/canonical/LiftLower.cpp | HandleOps::lowerEnd | 1 | a throwing interface
 component/canonical/Strings.cpp | StringStore::run | 1 | a throwing interface
 component/canonical/Strings.cpp | StringStore::copyDirectly | 1 | a throwing interface
 component/canonical/Strings.cpp | transcodeRow | 1 | a throwing interface

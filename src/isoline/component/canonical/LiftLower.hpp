@@ -69,9 +69,7 @@ class HandleOps
     [[nodiscard]] virtual std::expected<uint32_t, Trap> lowerBorrow(types::ResourceTypeId type,
                                                                     ResourceValue value) = 0;
 
-    /// lift_async_value: removes the readable end at @p index, which no instance holds then. Not pure: the
-    /// handle operations of a side whose types hold no end need no body, and asking them for one is a
-    /// contract violation (checked).
+    /// lift_async_value: removes the readable end at @p index, which no instance holds then.
     /// @param arena The side's types.
     /// @param type The stream or future type of @p arena the value is lifted as.
     /// @param index The handle index the guest passed.
@@ -80,9 +78,9 @@ class HandleOps
     ///         LiftDoneFuture once it is done, or LiftInWaitableSet.
     [[nodiscard]] virtual std::expected<EndValue, Trap> liftEnd(types::TypeArena const& arena,
                                                                 types::TypeId type,
-                                                                uint32_t index);
+                                                                uint32_t index) = 0;
 
-    /// lower_async_value: adds a handle of the readable end @p value to the table. Not pure, as liftEnd().
+    /// lower_async_value: adds a handle of the readable end @p value to the table.
     /// @param arena The side's types.
     /// @param type The stream or future type of @p arena the value is lowered as.
     /// @param value The end.
@@ -91,7 +89,7 @@ class HandleOps
     ///         exhausted.
     [[nodiscard]] virtual std::expected<uint32_t, Trap> lowerEnd(types::TypeArena const& arena,
                                                                  types::TypeId type,
-                                                                 EndValue value);
+                                                                 EndValue value) = 0;
 };
 
 /// Counts the bytes one canonical call copies, transcodes or reads back through guest memory, and polls

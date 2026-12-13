@@ -311,7 +311,7 @@ std::expected<uint32_t, Trap> ResourceOperations::lowerEnd(types::TypeArena cons
                                                            canonical::EndValue value)
 {
     auto const wanted = readableEndOf(arena, type, *_bindings);
-    auto* const end = _ends != nullptr ? _ends->find(value) : nullptr;
+    auto* const end = _ends->find(value);
     // definitions.py asserts all of it: between two guests validation and the lift made it so.
     if (end == nullptr || end->kind() != wanted.kind || end->owner().has_value()
         || end->state() != EndState::Idle || end->elementType().identity != wanted.elements.identity)

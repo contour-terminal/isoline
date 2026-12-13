@@ -303,7 +303,9 @@ std::expected<canonical::Values, canonical::Trap> ReadableGuestBuffer::lift(uint
     if (!elementType().element)
         return noValues(*this);
     auto memory = memoryOf(*this);
-    auto handles = ResourceOperations { store().resources(), site().instance, *site().side.bindings, {} };
+    auto handles = ResourceOperations {
+        store().resources(), store().ends(), site().instance, *site().side.bindings, {}
+    };
     auto context = contextOf(*this, memory, handles);
     auto values = canonical::loadElements(
         context, *elementType().element, pointer() + (uint64_t { skip } * elementBytes()), count);
@@ -332,7 +334,9 @@ std::expected<void, canonical::Trap> WritableGuestBuffer::lower(canonical::Value
         return {};
     Require(elements.rootCount() == count);
     auto memory = memoryOf(*this);
-    auto handles = ResourceOperations { store().resources(), site().instance, *site().side.bindings, {} };
+    auto handles = ResourceOperations {
+        store().resources(), store().ends(), site().instance, *site().side.bindings, {}
+    };
     auto context = contextOf(*this, memory, handles);
     auto stored = canonical::storeElements(
         context, *elementType().element, elements, pointer() + (uint64_t { skip } * elementBytes()));
@@ -680,9 +684,27 @@ namespace
 
 EndTable::~EndTable()
 {
+    destroyAll();
+}
+
+void EndTable::endCopies() noexcept
+{
     for (auto& slot: _slots)
-        slot.end.reset();
-    _budget->release(EndBytes * _live);
+        if (slot.end != nullptr)
+            slot.end->resetBuffer();
+}
+
+void EndTable::destroyAll() noexcept
+{
+    for (auto const& slot: _slots)
+        if (slot.end != nullptr)
+            free(slot.end->ref());
+    // Their storage goes too, as what the ends were charged paid for it: every slot made later is of a later
+    // generation than the ones gone, so a stale reference still finds nothing.
+    for (auto const& slot: _slots)
+        _firstGeneration = std::max(_firstGeneration, slot.generation);
+    std::exchange(_slots, {}).clear();
+    std::exchange(_free, {}).clear();
 }
 
 std::expected<std::pair<EndRef, EndRef>, canonical::Trap> EndTable::newPair(WaitableKind readable,

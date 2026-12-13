@@ -37,6 +37,7 @@
 #include <isoline/component/runtime/Forwarding.hpp>
 #include <isoline/component/runtime/Resources.hpp>
 #include <isoline/component/runtime/Scheduler.hpp>
+#include <isoline/component/runtime/Streams.hpp>
 #include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/ValidatedComponent.hpp>
@@ -438,8 +439,8 @@ class ComponentStore final: public IBuiltinHost
     ComponentStore& operator=(ComponentStore const&) = delete;
     ComponentStore(ComponentStore&&) = delete;
     ComponentStore& operator=(ComponentStore&&) = delete;
-    /// Locks the store down, unwinds every thread it holds (Scheduler::unwindAll()), ends the tasks they
-    /// leave, then lets go of the rest (D13, reconciliation item 9's order).
+    /// Locks the store down, unwinds every thread it holds and releases the records they leave, as a
+    /// lockdown does (releaseRecords()), then lets go of the rest (D13).
     ~ComponentStore() override;
 
     /// The core store every core instance lives in.
@@ -454,9 +455,10 @@ class ComponentStore final: public IBuiltinHost
     void lockDown() noexcept { _state = StoreState::LockedDown; }
 
     /// D13: once the store is locked down and the outermost host entry returns, unwinds every thread it holds
-    /// (Scheduler::unwindIfLockedDown()), then releases the records they leave as its end would: the tasks
-    /// end, every host resource a handle table holds (or an orphan) is destroyed once, every handle table is
-    /// emptied and every waitable destroyed. Budgets, stacks and host resources come back at the trap, not at
+    /// (Scheduler::unwindAll()), then releases the records they leave as its end would: the tasks
+    /// end, then the buffers of the copies pending through stream and future ends, every host resource a
+    /// handle table holds (or an orphan) is destroyed once, every handle table is emptied, and every end and
+    /// every waitable destroyed. Budgets, stacks and host resources come back at the trap, not at
     /// the store's end; no guest code runs on the way. The completion queue and the API layer's records stay
     /// until the end. The one rule of when: no entry is in progress, neither counted on the host's stack
     /// (ActiveCall) nor on a fiber. Every entry is counted for as long as a frame of it may name the store's
@@ -503,6 +505,10 @@ class ComponentStore final: public IBuiltinHost
 
     /// Its waitables and waitable sets.
     [[nodiscard]] WaitableStore& waitables() noexcept { return _waitables; }
+
+    /// Its stream and future ends, charged to liveBytes(): those a handle table names, and those passing
+    /// between two instances, which no table does.
+    [[nodiscard]] EndTable& ends() noexcept { return _ends; }
 
     /// Instantiates @p code's root plan with @p imports, executing its plans on an explicit stack of
     /// frames (D1). Before any step: refuses a call re-entering the store (Reentrant), a locked-down store,
@@ -567,7 +573,9 @@ class ComponentStore final: public IBuiltinHost
     /// owns among the values it could not deliver were lifted out of their holder's table, and the failed
     /// lowering added none to the receiver's (ResourceOperations::rollBackLoweredOwns()). They go back to
     /// their holder: the host's to the sink, if any; a guest's, whose trap locks the store down, to the
-    /// store's end or lockdown, which destroys each host resource among them once.
+    /// store's end or lockdown, which destroys each host resource among them once. The ends a failed call
+    /// lifted need no undo: no instance holds them, the store's table still does, and every failure past a
+    /// lift locks the store down, which destroys them with the others (releaseRecords()).
     /// @param owns The owns.
     /// @param holder Who passed them.
     void undeliver(std::span<canonical::ResourceValue const> owns, OwnHolder holder) noexcept;
@@ -627,6 +635,13 @@ class ComponentStore final: public IBuiltinHost
     [[nodiscard]] ComponentCode const& keep(ComponentCode const& code);
     [[nodiscard]] InstanceRef addInstance(std::vector<NamedValue> exports);
 
+    /// Unwinds every thread, then releases the records they leave, each kind before what it points into
+    /// (reconciliation item 9): the tasks; the pending copies' buffers, which name an instance and its
+    /// memory; the lends, the host resources and the handle tables, whose entries name ends and waitables;
+    /// the ends, then the waitables and the sets either may be in. The store is busy meanwhile, so a host
+    /// destructor it runs enters nothing. Precondition (checked): no thread runs; the store is locked down.
+    void releaseRecords() noexcept;
+
     friend struct Instantiation;
 
     ComponentLimits _limits;
@@ -635,8 +650,9 @@ class ComponentStore final: public IBuiltinHost
     std::unique_ptr<isoline::api::Store> _store;
     ResourceStore _resources;
     std::shared_ptr<canonical::LiveBytesBudget> _liveBytes;
-    WaitableStore _waitables;                        ///< Its waitables, charged to _liveBytes.
-    ElementTypeTable _elementTypes;                  ///< What its ends carry, charged to _liveBytes.
+    WaitableStore _waitables;       ///< Its waitables, charged to _liveBytes.
+    ElementTypeTable _elementTypes; ///< What its ends carry, charged to _liveBytes.
+    EndTable _ends; ///< Its stream and future ends, charged to _liveBytes; they leave _waitables' sets.
     fiber::BudgetedFiberStackAllocator _fiberBudget; ///< maxFiberStackBytes, before the system.
     fiber::PooledFiberStackAllocator _fiberPool;     ///< Reuses stacks, still charged, before the budget.
     StoreStackSwitcher _switcher;                    ///< Runs a thread's fiber on its context.

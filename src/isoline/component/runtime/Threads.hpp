@@ -488,7 +488,7 @@ class Thread
     [[nodiscard]] bool ready() const noexcept;
 
     /// Whether its scheduler unwinds it (D13): at a store's teardown, or once a lockdown reached the
-    /// outermost host entry (Scheduler::unwindIfLockedDown()). Every block() then returns Unwound at once.
+    /// outermost host entry (Scheduler::unwindAll()). Every block() then returns Unwound at once.
     /// @return Whether it unwinds.
     [[nodiscard]] bool isUnwinding() const noexcept;
 

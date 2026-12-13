@@ -1199,18 +1199,6 @@ namespace
 // -------------------------------------------------------------------------------------------------
 // BulkPolls, BlockWriter, builderTrap
 
-std::expected<EndValue, Trap> HandleOps::liftEnd(types::TypeArena const&, types::TypeId, uint32_t)
-{
-    Require(false); // no type of the side holds an end
-    return std::unexpected { trapOf(TrapCode::CannotEnter) };
-}
-
-std::expected<uint32_t, Trap> HandleOps::lowerEnd(types::TypeArena const&, types::TypeId, EndValue)
-{
-    Require(false); // no type of the side holds an end
-    return std::unexpected { trapOf(TrapCode::CannotEnter) };
-}
-
 std::expected<void, Trap> BulkPolls::pollGranules(IGuestMemoryAccess& memory, uint64_t bytes)
 {
     _sincePoll += bytes;

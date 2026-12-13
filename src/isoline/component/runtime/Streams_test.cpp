@@ -1673,7 +1673,7 @@ struct TransferFixture
     /// The handle operations of @p instance's side.
     [[nodiscard]] ResourceOperations side(uint32_t instance)
     {
-        return ResourceOperations { resources, instance, bindings, BorrowScope {}, &ends.table };
+        return ResourceOperations { resources, ends.table, instance, bindings, BorrowScope {} };
     }
 
     /// @p instance's table.
@@ -1852,11 +1852,6 @@ TEST_CASE("Streams.lowerRefusesAnEndThatIsNotPassing")
     REQUIRE(pair.reader.cancel(Asyncness::Async).has_value());
     std::ignore = pair.reader.takePendingEvent();
 
-    // A store that makes no end knows none.
-    auto without =
-        ResourceOperations { fixture.resources, fixture.to, fixture.bindings, BorrowScope {}, nullptr };
-    CHECK(trapCodeIn(without.lowerEnd(ends.arena, stream, pair.readerRef)) == TrapCode::LowerWrongEnd);
-
     // One value passed twice: the first lowering takes the end.
     auto lowering = fixture.side(fixture.to);
     REQUIRE(lowering.lowerEnd(ends.arena, stream, pair.readerRef).has_value());
@@ -1979,4 +1974,22 @@ TEST_CASE("Streams.unidentifiedElementsNeverCross")
     pair.reader.rekey(fixture.from, index, none);
     auto lifting = fixture.side(fixture.from);
     CHECK(lifting.liftEnd(ends.arena, ofNone, index).has_value());
+}
+
+TEST_CASE("Streams.aReleasedTableReusesNoReference")
+{
+    // Ends made after every end was destroyed are in slots of the same numbers, but of later generations.
+    auto ends = EndsFixture {};
+    auto const first = newPair(ends.table, WaitableKind::ReadableStream, ends.u32());
+    auto const other = newPair(ends.table, WaitableKind::ReadableStream, ends.u32());
+    ends.table.destroyAll();
+    CHECK(ends.table.storageBytes() == 0);
+    CHECK(ends.budget->live() == 0);
+    auto const second = newPair(ends.table, WaitableKind::ReadableStream, ends.u32());
+    CHECK(second.readerRef.slot == first.readerRef.slot);
+    for (auto const& pair: { first, other })
+    {
+        CHECK(ends.table.find(pair.readerRef) == nullptr);
+        CHECK(ends.table.find(pair.writerRef) == nullptr);
+    }
 }
