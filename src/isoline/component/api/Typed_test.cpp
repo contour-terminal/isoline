@@ -15,6 +15,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <new>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -28,6 +29,7 @@
 #include <vector>
 
 #include <isoline/binary/Types.hpp>
+#include <isoline/component/api/AsyncHost.hpp>
 #include <isoline/component/api/CallError.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
@@ -38,11 +40,13 @@
 #include <isoline/component/binary/testing/ComponentFixtures.hpp>
 #include <isoline/component/canonical/Layout.hpp>
 #include <isoline/component/canonical/Strings.hpp>
+#include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/testing/ResourceDoubles.hpp>
 #include <isoline/component/runtime/testing/StackThread.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/component/testing/StagedFeatures.hpp>
+#include <isoline/fiber/testing/SystemFiberStacks.hpp>
 #include <isoline/runtime/testing/ReportedContractChecks.hpp>
 
 using isoline::component::ComponentLimits;
@@ -56,9 +60,12 @@ using isoline::component::api::HostComponentContext;
 using isoline::component::api::HostResourceType;
 using isoline::component::api::Linker;
 using isoline::component::api::LinkerErrorCode;
+using isoline::component::api::PendingState;
+using isoline::component::api::RunOutcome;
 using isoline::component::api::testing::ApiHarness;
 using isoline::component::api::testing::instanceOf;
 using isoline::component::api::testing::require;
+using isoline::component::api::typed::asyncFunctionType;
 using isoline::component::api::typed::Borrow;
 using isoline::component::api::typed::canMakeTypedHostFunction;
 using isoline::component::api::typed::Case;
@@ -66,11 +73,13 @@ using isoline::component::api::typed::functionType;
 using isoline::component::api::typed::hostBorrow;
 using isoline::component::api::typed::hostOwn;
 using isoline::component::api::typed::HostResourceTable;
+using isoline::component::api::typed::makeTypedAsyncHostFunction;
 using isoline::component::api::typed::makeTypedHostFunction;
 using isoline::component::api::typed::Own;
 using isoline::component::api::typed::ResourceTypes;
 using isoline::component::api::typed::StructuralMatch;
 using isoline::component::api::typed::TypeContext;
+using isoline::component::api::typed::TypedCompletion;
 using isoline::component::api::typed::TypedFunction;
 using isoline::component::api::typed::TypeOf;
 using isoline::component::api::typed::Unit;
@@ -3432,4 +3441,150 @@ TEST_CASE("Typed.labelsAreConstantText")
     auto const row = isoline::component::api::typed::field("exit-code", &CommandOutput::exitCode);
     CHECK(row.name == "exit-code");
     CHECK(row.member == &CommandOutput::exitCode);
+}
+
+TEST_CASE("Typed.asyncHostFunctionResolvesLater")
+{
+    // A typed asynchronous host function settles its TypedCompletion from a work deferred to the store's
+    // next turn: the call runs until the loop drains it, and returns what it resolved with.
+    isoline::fiber::testing::requireFiberBackends();
+    constexpr auto Guest = std::string_view { R"((component
+  (import "host" (func $host async (param "x" u32) (result u32)))
+  (export "host" (func $host))))" };
+    auto harness = ApiHarness {};
+    auto const component =
+        harness.load(isoline::component::runtime::testing::componentOfText(Guest),
+                     ComponentConfig { .features = isoline::component::runtime::testing::stagedOptions(
+                                                       isoline::api::ExecutionEngine::Reference)
+                                                       .features });
+    auto linker = Linker { ComponentConfig {} };
+    constexpr auto Names = std::to_array<std::string_view>({ "x" });
+    auto const spec = asyncFunctionType<uint32_t(uint32_t)>(linker, {}, Names);
+    REQUIRE(spec.has_value());
+    CHECK(spec->asyncness == Asyncness::Async);
+    auto deferred = std::optional<std::expected<void, isoline::component::canonical::Trap>> {};
+    require(linker.defineAsyncFunction("host",
+                                       *spec,
+                                       makeTypedAsyncHostFunction<uint32_t(uint32_t)>(
+                                           [&deferred](HostComponentContext& context,
+                                                       uint32_t x,
+                                                       TypedCompletion<uint32_t> const& completion) noexcept
+                                               -> std::expected<void, isoline::api::HostFailure> {
+                                               // Neither the deferral nor the deferred work may throw out of
+                                               // where it runs: each turns bad_alloc into a failure.
+                                               try
+                                               {
+                                                   deferred = context.deferToNextTurn(
+                                                       [x, completion](HostComponentContext&) noexcept
+                                                           -> std::expected<void, isoline::api::HostFailure> {
+                                                           try
+                                                           {
+                                                               completion.resolve(x + 2);
+                                                               return {};
+                                                           }
+                                                           catch (std::bad_alloc const&)
+                                                           {
+                                                               return std::unexpected { embedderFailure() };
+                                                           }
+                                                       });
+                                                   return {};
+                                               }
+                                               catch (std::bad_alloc const&)
+                                               {
+                                                   return std::unexpected { embedderFailure() };
+                                               }
+                                           })));
+    auto store = harness.store();
+    auto const instance = instanceOf(store.instantiate(component, linker));
+    auto const host = isoline::component::api::testing::lookup(instance, "host");
+    REQUIRE(host.has_value());
+    auto args = instance.argumentsFor(*host);
+    REQUIRE(args.has_value());
+    args->scalar(uint32_t { 7 });
+    auto const built = args->finish();
+    REQUIRE(built.has_value());
+    auto started = store.callAsync(*host, *built);
+    REQUIRE(started.has_value());
+    REQUIRE(deferred.has_value());
+    CHECK(deferred->has_value());
+    CHECK(started->state() == PendingState::Running);
+    CHECK(store.runUntil(*started) == RunOutcome::Done);
+    REQUIRE(started->state() == PendingState::Returned);
+    CHECK(isoline::component::api::testing::u32Of(started->takeResults()) == 9);
+}
+
+TEST_CASE("Typed.asyncHostFunctionResolvesAnOwn")
+{
+    // An own is not copyable: TypedCompletion keeps it until its producer writes it, on the store's thread.
+    // An empty one fails the call ResultMismatch, as a synchronous typed host function's does.
+    isoline::fiber::testing::requireFiberBackends();
+    constexpr auto Guest = std::string_view { R"((component
+  (import "pane" (type $pane (sub resource)))
+  (import "make" (func $make async (param "rep" u32) (result (own $pane))))
+  (export "make" (func $make))))" };
+    auto harness = ApiHarness {};
+    auto const component =
+        harness.load(isoline::component::runtime::testing::componentOfText(Guest),
+                     ComponentConfig { .features = isoline::component::runtime::testing::stagedOptions(
+                                                       isoline::api::ExecutionEngine::Reference)
+                                                       .features });
+    auto linker = Linker { ComponentConfig {} };
+    auto const destructor = std::make_shared<CallbackDestructor>();
+    auto const pane = HostResourceType { "pane", destructor };
+    auto const resources = ResourceTypes<Pane> { pane };
+    require(linker.defineResource("pane", pane));
+    constexpr auto Names = std::to_array<std::string_view>({ "rep" });
+    auto const spec = asyncFunctionType<Own<Pane>(uint32_t)>(linker, resources, Names);
+    REQUIRE(spec.has_value());
+    require(linker.defineAsyncFunction("make",
+                                       *spec,
+                                       makeTypedAsyncHostFunction<Own<Pane>(uint32_t)>(
+                                           [&resources](HostComponentContext& context,
+                                                        uint32_t rep,
+                                                        TypedCompletion<Own<Pane>> const& completion) noexcept
+                                               -> std::expected<void, isoline::api::HostFailure> {
+                                               try
+                                               {
+                                                   if (rep == 0)
+                                                   {
+                                                       completion.resolve(Own<Pane> {});
+                                                       return {};
+                                                   }
+                                                   auto made = hostOwn<Pane>(context.store(), resources, rep);
+                                                   if (!made)
+                                                       return std::unexpected { embedderFailure() };
+                                                   completion.resolve(std::move(*made));
+                                                   return {};
+                                               }
+                                               catch (std::bad_alloc const&)
+                                               {
+                                                   return std::unexpected { embedderFailure() };
+                                               }
+                                           })));
+    auto store = harness.store();
+    auto const instance = instanceOf(store.instantiate(component, linker));
+    auto const make = isoline::component::api::testing::lookup(instance, "make");
+    REQUIRE(make.has_value());
+    auto const callWith = [&](uint32_t rep) {
+        auto args = instance.argumentsFor(*make);
+        REQUIRE(args.has_value());
+        args->scalar(rep);
+        auto const built = args->finish();
+        REQUIRE(built.has_value());
+        return store.callAsync(*make, *built);
+    };
+
+    auto made = callWith(7);
+    REQUIRE(made.has_value());
+    REQUIRE(made->state() == PendingState::Returned);
+    auto const results = made->takeResults();
+    REQUIRE(results.has_value());
+    CHECK(results->rootCount() == 1);
+
+    auto const emptied = callWith(0);
+    REQUIRE_FALSE(emptied.has_value());
+    REQUIRE(emptied.error().failure == ComponentCallFailure::HostFailure);
+    CHECK(std::get<isoline::api::HostFailure>(emptied.error().detail).kind
+          == isoline::api::HostFailureKind::ResultMismatch);
+    CHECK(store.isLockedDown());
 }
