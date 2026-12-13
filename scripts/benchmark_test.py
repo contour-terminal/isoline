@@ -1336,6 +1336,139 @@ class BenchmarkTest(unittest.TestCase):
 
 
 
+def cellRun(ratios, machine="aarch64", spread=0.005, overInterpreter=0.5, gate="p5b-a"):
+    """A benchmark.json of @p gate's cells as `run --cells` writes it: guest by guest, the compiled engine at
+    ratios[guest] times wasmtime-p5b's time per iteration and @p overInterpreter times the fast interpreter's,
+    every row with A/A @p spread (None: no A/A run). A guest @p ratios does not name was not measured."""
+    kernels = {}
+    for name, ratio in ratios.items():
+        rows = {"isoline-compiled": 1e-3, "wasmtime-p5b": 1e-3 / ratio, "isoline-interpreter-tailcall":
+                1e-3 / overInterpreter}
+        kernels[name] = {"group": benchmark.guestGroupOf(name + ".wasm").name, "runners": {
+            row: {"per_iteration": time, "iterations": 100, **({"aa_spread": spread} if spread is not None else {})}
+            for row, time in rows.items()}}
+    return {"date": "2026-12-12", "runs": 3, "kernels": kernels, "aa": {}, "failed": {},
+            "provenance": {"machine": {"machine": machine}}}
+
+
+class CellGateTest(unittest.TestCase):
+    """The cell gates (CELL_GATES): P5b's per-cell bar (D20) over the P5b-a cells, its Wasmtime row with the lock's
+    feature flags, its selection, gate and report."""
+
+    gate = benchmark.cellGateNamed("p5b-a")
+    cells = ("tailcall-threaded-interpreter", "tailcall-mutual", "callref-dispatch", "wide-bignum-mul")
+
+    def gateStatus(self, result):
+        """gate --cells p5b-a's exit status and output over @p result."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "benchmark.json"
+            path.write_text(json.dumps(result))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = benchmark.main(["gate", "--json", str(path), "--cells", "p5b-a"])
+        return status, output.getvalue()
+
+    def test_p5b_a_cells_are_committed_guests_every_bar_row_runs(self):
+        # D20's P5b-a cells: the tail-call, typed-reference and wide-arithmetic kernels, each pinned in the guest
+        # lock and run by both of each bar's rows; the bars are the Wasmtime bar and the floor, over no guard layout.
+        self.assertEqual(self.gate.guests, self.cells)
+        self.assertEqual(self.gate.runners, ("isoline-compiled", "wasmtime-p5b", "isoline-interpreter-tailcall"))
+        self.assertEqual(self.gate.machines, ("aarch64",))
+        committed = {g.name: g for g in benchmark.checkGuests()}
+        for name in self.gate.guests:
+            for runner in self.gate.runners:
+                self.assertTrue(benchmark.runnerNamed(runner).runs(committed[name]), (runner, name))
+        with self.assertRaises(benchmark.Refused):
+            benchmark.cellGateNamed("p5b-z")
+
+    def test_wasmtime_p5b_row_adds_the_locks_feature_flags(self):
+        # D20's baseline: the wasmtime row with wasmtime.flags.p5b-features of scripts/tools.lock, the flags' one
+        # source, after the row's own arguments.
+        commandOf = benchmark.commandFactory({}, pathlib.Path("/w/wasmtime"))
+        g = guest("tailcall-mutual.wasm", "mvp,tail-call")
+        path = str(benchmark.GUESTS / g.file)
+        features = benchmark.readLock(benchmark.TOOLS_LOCK)["wasmtime.flags.p5b-features"].split()
+        self.assertEqual(features[0], "-W")
+        self.assertEqual(commandOf(benchmark.runnerNamed("wasmtime-p5b"), g, 5, 1),
+                         [str(pathlib.Path("/w/wasmtime")), "run", *benchmark.runnerNamed("wasmtime").arguments,
+                          *features, "-C", "cache=n", "--invoke", "run", path, "5"])
+        with tempfile.TemporaryDirectory() as directory:
+            lock = pathlib.Path(directory) / "tools.lock"
+            lock.write_text("other = -x\n")
+            with self.assertRaises(benchmark.Refused):
+                benchmark.lockedFlags(benchmark.runnerNamed("wasmtime-p5b"), lock)
+
+    def test_cells_select_their_rows_and_guests(self):
+        # run --cells p5b-a takes the gate's rows and cells; --runners and --guests still override them.
+        guests = [guest(name + ".wasm") for name in (*self.cells, "eh-no-throw", "shootout-fib2")]
+        arguments = argparse.Namespace(runners="", guests="", cells="p5b-a")
+        runners, chosen = benchmark.selected(arguments, guests)
+        self.assertEqual([r.name for r in runners], list(self.gate.runners))
+        self.assertEqual([g.name for g in chosen], list(self.cells))
+        arguments = argparse.Namespace(runners="wasmtime", guests="tailcall", cells="p5b-a")
+        runners, chosen = benchmark.selected(arguments, guests)
+        self.assertEqual([r.name for r in runners], ["wasmtime"])
+        self.assertEqual([g.name for g in chosen], ["tailcall-threaded-interpreter", "tailcall-mutual"])
+
+    def test_every_cell_below_wasmtime_meets_the_gate(self):
+        status, output = self.gateStatus(cellRun(dict.fromkeys(self.cells, 0.9)))
+        self.assertEqual(status, 0)
+        self.assertEqual(output.count(": met"), 8)
+
+    def test_one_cell_at_wasmtime_with_its_spread_misses(self):
+        # P4's rule: 0.99 plus a 1.5 % A/A spread is not below 1.00, and a miss outranks an unmeasured cell.
+        ratios = dict.fromkeys(self.cells, 0.9)
+        ratios["callref-dispatch"] = 0.99
+        del ratios["wide-bignum-mul"]
+        status, output = self.gateStatus(cellRun(ratios, spread=0.015))
+        self.assertEqual(status, benchmark.EXIT_MISSED)
+        self.assertIn("wasmtime callref-dispatch: missed (0.9900 +1.5 % A/A)", output)
+        self.assertIn("wasmtime wide-bignum-mul: unmeasured", output)
+
+    def test_floor_is_held_per_cell(self):
+        status, output = self.gateStatus(cellRun(dict.fromkeys(self.cells, 0.9), overInterpreter=1.01))
+        self.assertEqual(status, benchmark.EXIT_MISSED)
+        self.assertIn("floor tailcall-mutual: missed", output)
+        self.assertNotIn("wasmtime tailcall-mutual: missed", output)
+
+    def test_unmeasured_cells_are_never_met(self):
+        # An unmeasured cell fails the gate: a guest not run, no A/A run, a noisy spread, or a machine whose wall
+        # clock does not decide the cell (Apple Silicon's arm64, x86-64's: instruction counts decide those).
+        for result, why in ((cellRun({}), "was not measured"), (cellRun(dict.fromkeys(self.cells, 0.9), spread=None),
+                                                                 "no A/A run"),
+                            (cellRun(dict.fromkeys(self.cells, 0.9), spread=0.02), "A/A spread is 2 % or more"),
+                            (cellRun(dict.fromkeys(self.cells, 0.9), machine="arm64"), "measured on arm64"),
+                            (cellRun(dict.fromkeys(self.cells, 0.9), machine="x86_64"), "measured on x86_64")):
+            status, output = self.gateStatus(result)
+            self.assertEqual(status, benchmark.EXIT_UNMEASURED, why)
+            self.assertIn(why, output)
+            self.assertNotIn(": met", output)
+        failed = cellRun({})
+        failed["failed"] = {"tailcall-mutual": "Refused: the runner crashed"}
+        self.assertIn("failed: Refused: the runner crashed", self.gateStatus(failed)[1])
+
+    def test_report_writes_the_cells_into_their_own_block(self):
+        # report --cells writes the gate's block alone, so that the run's report and the cells' share one document.
+        begin, end = benchmark.reportMarkers("p5b-a")
+        self.assertEqual((begin, end), ("<!-- benchmark:p5b-a:begin -->", "<!-- benchmark:p5b-a:end -->"))
+        ratios = dict.fromkeys(self.cells, 0.9)
+        ratios["wide-bignum-mul"] = 1.2
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "benchmark.json"
+            path.write_text(json.dumps(cellRun(ratios)))
+            doc = pathlib.Path(directory) / "performance.md"
+            doc.write_text(f"{benchmark.REPORT_BEGIN}\nrun\n{benchmark.REPORT_END}\n{begin}\nold\n{end}\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(benchmark.main(["report", "--json", str(path), "--doc", str(doc), "--cells",
+                                                 "p5b-a"]), 0)
+            text = doc.read_text()
+        self.assertIn(f"{benchmark.REPORT_BEGIN}\nrun\n{benchmark.REPORT_END}", text)
+        self.assertNotIn("old", text)
+        self.assertIn("**P5b-a cells (D20)**", text)
+        self.assertIn("7 met, 1 missed, 0 unmeasured", text)
+        self.assertIn("| wide-bignum-mul | missed (1.2000 +0.5 % A/A) | met (0.5000 +0.5 % A/A) |", text)
+
+
 class ThreadsGroupTest(unittest.TestCase):
     """The threads group (D14): its rows, standings, commands and measurement, run as a dry run."""
 

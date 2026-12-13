@@ -32,6 +32,9 @@ geomean over the fast interpreter's at or below 1.00, and the Wasmtime bar, P4's
 ruling, Task 19); both block. Guard pages (P7) are held to explicit checks, each published layout's shootout
 geomean at or below 1.00 (blocking), and to Wasmtime with the same layout (published; P9 makes the capped one
 Contour's gate). `faults` times the first fault of a process, from the call to its trap returned: a cold row.
+P5b's cells are gated one by one (CELL_GATES, D20): with --cells, `run` measures a gate's cells on its rows, `gate`
+holds each cell to its bars by P4's rule (an unmeasured cell, or one measured on a machine whose wall clock does
+not decide it, is not met), and `report` writes the gate's own block of the document.
 
 Every C and C++ build of the runners takes the one flag table (FLAG_TABLE), recorded in benchmark.json with
 the compilers' versions; `build` configures the trees with it.
@@ -39,7 +42,8 @@ the compilers' versions; `build` configures the trees with it.
 `run` refuses a tree whose stamp is not the checkout's, and records the source and every tree's stamp.
 
 Usage: python3 -I scripts/benchmark.py build [--jobs N] [--pace-scheduler HOST:PORT]
-       python3 -I scripts/benchmark.py run [--runners a,b,...] [--guests a,b,...] [--runs 10] [--core 2]
+       python3 -I scripts/benchmark.py run [--runners a,b,...] [--guests a,b,...] [--cells GATE] [--runs 10]
+                                           [--core 2]
                                            [--target-seconds 1.0] [--iterations N | --pinned-n FILE]
                                            [--write-pinned-n FILE] [--no-aa] [--tree BUILD=DIR ...]
                                            [--json out/benchmark.json]
@@ -50,8 +54,8 @@ Usage: python3 -I scripts/benchmark.py build [--jobs N] [--pace-scheduler HOST:P
        python3 -I scripts/benchmark.py combine LANE.json... [--json out/benchmark-combined.json]
        python3 -I scripts/benchmark.py instructions (--update | --compare) [--tree BUILD=DIR ...]
        python3 -I scripts/benchmark.py merge BASE.json RERUN.json... [--json out/benchmark.json]
-       python3 -I scripts/benchmark.py report [--json out/benchmark.json] [--doc docs/performance.md]
-       python3 -I scripts/benchmark.py gate [--json out/benchmark.json]
+       python3 -I scripts/benchmark.py report [--json out/benchmark.json] [--doc docs/performance.md] [--cells GATE]
+       python3 -I scripts/benchmark.py gate [--json out/benchmark.json] [--cells GATE]
        python3 -I scripts/benchmark.py threads [--rows a,b,...] [--columns a,b,...] [--runs 10] [--core N]
                                                [--passes 2] [--tree out/clang-release] [--dry-run]
                                                [--json out/benchmark-threads.json]
@@ -270,7 +274,8 @@ class Runner:
     shootout guest's ratio plus its A/A spread below 1.00, the owner's ruling), published (a dispatch row no
     build makes its best, published only), engine (an engine held to its bars over other rows, ENGINE_BARS) or
     information. features are the guest features it runs (runs()), as the lock's feature rows name them; against
-    is the baseline a dispatch row's ratios are over (a build's own WAMR, where it has one)."""
+    is the baseline a dispatch row's ratios are over (a build's own WAMR, where it has one); lockFlags are keys of
+    scripts/tools.lock whose flags follow its arguments (lockedFlags()), so that the lock stays their one source."""
     name: str
     kind: str
     build: str
@@ -278,6 +283,7 @@ class Runner:
     roles: tuple
     features: frozenset
     against: str = "wamr-contour"
+    lockFlags: tuple = ()
 
     def runs(self, guest):
         """Whether it runs @p guest: every feature of the guest's lock row is one of its features."""
@@ -298,6 +304,9 @@ EVERY_FEATURE = BASE_FEATURES | P5B_FEATURES
 # the compiled runners too. SIMD and relaxed SIMD join when P5b-c's gate (Task 28) flips them.
 COMPILED_FEATURES = BASE_FEATURES | frozenset(("tail-call", "function-references", "wide-arithmetic", "exceptions"))
 
+
+# The wasmtime row's arguments (RUNNERS says why), which P5b's row takes too.
+WASMTIME_EXPLICIT = ("-W", "timeout=86400s", "-O", "memory-reservation=0", "-O", "memory-guard-size=0")
 
 ISOLINE_BINARY = "benchmarks/isoline-benchmark"
 WAMR_BINARY = "benchmarks/wamr/wamr-{variant}/isoline-benchmark-wamr"
@@ -344,8 +353,11 @@ RUNNERS = (
     # address to null under misspeculation, as the compiled engine clamps it. Signals-based traps stay on: Wasmtime
     # refuses its heap Spectre masking without them, and its masked out-of-bounds access traps through the null
     # page. Guard mode is P7's comparison.
-    Runner("wasmtime", "wasmtime", "", ("-W", "timeout=86400s", "-O", "memory-reservation=0", "-O",
-                                        "memory-guard-size=0"), ("baseline",), EVERY_FEATURE),
+    Runner("wasmtime", "wasmtime", "", WASMTIME_EXPLICIT, ("baseline",), EVERY_FEATURE),
+    # P5b's baseline (docs/design/p5b-compiler-language-completion.md D20): the row above with every P5b feature
+    # pinned on, by the lock's wasmtime.flags.p5b-features. The P5b cells' Wasmtime bar is over it (CELL_GATES).
+    Runner("wasmtime-p5b", "wasmtime", "", WASMTIME_EXPLICIT, ("baseline",), EVERY_FEATURE,
+           lockFlags=("wasmtime.flags.p5b-features",)),
     # Wasmtime in its default signals-based mode with each guard row's layout: its defaults on 64-bit hosts
     # (4 GiB reserved, a 32 MiB guard), named so that the row does not move with them; and the capped layout,
     # 32 MiB reserved and nothing more for growth, the same guard. The guard rows' denominators.
@@ -399,6 +411,52 @@ ENGINE_BARS = (
     EngineBar("wasmtime-guard-capped", "isoline-compiled-guard-capped", "wasmtime-guard-capped", "cells", 1.00,
               "published", "Wasmtime guard-capped bar",
               followUp="P9 makes this bar Contour's gate: the guard-capped engine is to be tuned until it is met"),
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class CellBar:
+    """One bar of a cell gate: the row held, the row it is over, and its name in reports."""
+    name: str
+    runner: str
+    against: str
+    title: str
+
+
+@dataclasses.dataclass(frozen=True)
+class CellGate:
+    """A phase's performance cells, gated one by one rather than over the shootout (P5b's D20): its name (what
+    `run`, `report` and `gate` take with --cells), its report title, its guests, each a cell that is not met unless
+    measured, the bars every cell is held to (P4's rule: its ratio plus its A/A spread below the limit), and the
+    machines whose wall clock decides a cell, as platform.machine() names them; elsewhere a cell is unmeasured
+    (x86-64's cells are decided by instruction counts, `instructions`)."""
+    name: str
+    title: str
+    guests: tuple
+    bars: tuple
+    machines: tuple
+    limit: float = 1.00
+
+    @property
+    def runners(self):
+        """The rows its bars read, each once, in the bars' order."""
+        return tuple(dict.fromkeys(name for bar in self.bars for name in (bar.runner, bar.against)))
+
+
+# D20's two bars over each P5b cell: the Wasmtime bar, the compiled engine over Wasmtime with every P5b feature
+# pinned on (match or beat it), and the floor, the compiled engine over the fast interpreter of its build (no
+# slower), both under P4's rule. D20 asks no guard-page layout of the P5b cells: its baseline is the explicit row.
+P5B_CELL_BARS = (
+    CellBar("wasmtime", "isoline-compiled", "wasmtime-p5b", "Wasmtime bar"),
+    CellBar("floor", "isoline-compiled", "isoline-interpreter-tailcall", "Floor"),
+)
+
+# The cell gates. Adding a phase's cells is adding a row. An arm64 cell is decided by wall clock on Linux arm64
+# (the owner's ruling of 2026-12-09, D20): `Benchmark arm64` measures it on ubuntu-24.04-arm; Apple Silicon numbers
+# are not a verdict.
+CELL_GATES = (
+    CellGate("p5b-a", "P5b-a cells (D20)", ("tailcall-threaded-interpreter", "tailcall-mutual", "callref-dispatch",
+                                            "wide-bignum-mul"), P5B_CELL_BARS, ("aarch64",)),
 )
 
 # The runner every table's ratios are over: Contour's WAMR, which ships.
@@ -884,6 +942,92 @@ def barVerdict(kernels, runners, minimum=BAR_MINIMUM_SHOOTOUT_GUESTS):
     return result
 
 
+def machineOf(result):
+    """The machine a benchmark.json was measured on, as platform.machine() names it (None where unrecorded)."""
+    return result.get("provenance", {}).get("machine", {}).get("machine")
+
+
+def cellGateNamed(name):
+    """The cell gate named @p name (CELL_GATES), or Refused."""
+    for gate in CELL_GATES:
+        if gate.name == name:
+            return gate
+    raise Refused(f"unknown cell gate '{name}'; the cell gates are {', '.join(g.name for g in CELL_GATES)}")
+
+
+def cellOf(result, gate, bar, guest):
+    """One cell of @p gate in @p result (a benchmark.json): @p bar's ratio on @p guest and the A/A spread it carries,
+    where measured, and its state. Met or missed by P4's rule (underLimit()); unmeasured, with why, where the guest
+    or either row was not measured, a time is not positive (validCell()), no A/A run measured a spread, the spread
+    says the machine was not quiet, or the run's machine is not one whose wall clock decides the cell. An
+    unmeasured cell is never met."""
+    entry = result.get("kernels", {}).get(guest)
+    if entry is None or not {bar.runner, bar.against} <= entry["runners"].keys():
+        failure = result.get("failed", {}).get(guest)
+        return {"state": "unmeasured", "why": f"failed: {failure}" if failure else
+                f"{guest} was not measured on {bar.runner} and {bar.against}"}
+    if not validCell(entry, bar.runner, bar.against):
+        return {"state": "unmeasured", "why": "a time per iteration is not positive: to be measured again"}
+    times = entry["runners"]
+    cell = {"ratio": times[bar.runner]["per_iteration"] / times[bar.against]["per_iteration"],
+            "spread": cellSpread(entry, bar.runner, bar.against)}
+    machine = machineOf(result)
+    if not all("aa_spread" in times[name] for name in (bar.runner, bar.against)):
+        return {**cell, "state": "unmeasured", "why": "no A/A run"}
+    if cell["spread"] >= AA_SPREAD_LIMIT:
+        return {**cell, "state": "unmeasured", "why": f"the A/A spread is {AA_SPREAD_LIMIT * 100:.0f} % or more"}
+    if machine not in gate.machines:
+        return {**cell, "state": "unmeasured", "why": f"measured on {machine}: wall clock decides this cell on "
+                f"{', '.join(gate.machines)} alone"}
+    return {**cell, "state": "met" if underLimit(cell["ratio"], cell["spread"], gate.limit) else "missed"}
+
+
+def cellStates(result, gate):
+    """{bar: {guest: cell}} of every cell of @p gate in @p result (cellOf())."""
+    return {bar.name: {guest: cellOf(result, gate, bar, guest) for guest in gate.guests} for bar in gate.bars}
+
+
+def cellDetail(cell):
+    """What the gate and the report say of a cell beside its state: its ratio and spread where measured, and why it
+    is unmeasured."""
+    parts = [f"{cell['ratio']:.4f} +{cell['spread'] * 100:.1f} % A/A"] if "ratio" in cell else []
+    return "; ".join([*parts, *([cell["why"]] if "why" in cell else [])])
+
+
+def describeCell(cell):
+    """A cell as the report states it: its state and cellDetail()."""
+    return f"{cell['state']} ({cellDetail(cell)})"
+
+
+def cellsMarkdown(result, gate):
+    """The report of @p gate's cells in @p result: each cell's state per bar, each row's time per iteration, and
+    the A/A verdicts."""
+    states = cellStates(result, gate)
+    counts = {state: sum(1 for cells in states.values() for cell in cells.values() if cell["state"] == state)
+              for state in ("met", "missed", "unmeasured")}
+    lines = [f"Measured {result.get('date', '')} on {machineOf(result)}, {result.get('runs')} pairs per runner and "
+             f"guest, by `scripts/benchmark.py run --cells {gate.name}`.", "",
+             f"**{gate.title}**: each cell's ratio plus its A/A spread below {gate.limit:.2f} over each bar's row; "
+             f"decided by wall clock on {', '.join(gate.machines)} alone. {counts['met']} met, {counts['missed']} "
+             f"missed, {counts['unmeasured']} unmeasured.", "",
+             "| cell | " + " | ".join(f"{bar.title}: {bar.runner} over {bar.against}" for bar in gate.bars) + " |",
+             "|---|" + "---|" * len(gate.bars)]
+    for guest in gate.guests:
+        lines.append(f"| {guest} | " + " | ".join(describeCell(states[bar.name][guest]) for bar in gate.bars) + " |")
+    runners = gate.runners
+    lines += ["", "| guest | " + " | ".join(runners) + " |", "|---|" + "---:|" * len(runners)]
+    for guest in gate.guests:
+        row = result.get("kernels", {}).get(guest, {}).get("runners", {})
+        lines.append(f"| {guest} | " + " | ".join(
+            f"{formatPerIteration(row[name]['per_iteration'])} (N {row[name]['iterations']})" if name in row else "–"
+            for name in runners) + " |")
+    if result.get("aa"):
+        lines += ["", "| runner | worst A/A spread | verdict |", "|---|---:|---|"]
+        for runner, (spread, verdict) in sorted(result["aa"].items()):
+            lines.append(f"| {runner} | {spread * 100:.2f} % | {verdict} |")
+    return "\n".join(lines) + "\n"
+
+
 # ---- running ---------------------------------------------------------------------------------------------
 
 class ProcessExecutor:
@@ -1015,6 +1159,22 @@ def pinnedIterations(kernels):
             for guest, entry in sorted(kernels.items())}
 
 
+@functools.cache
+def lockedFlagsOf(lock, keys):
+    """The flags the rows @p keys of @p lock (scripts/tools.lock) name, split as a shell would, in order; Refused
+    for a key the lock has no row for."""
+    rows = readLock(lock)
+    missing = [key for key in keys if key not in rows]
+    if missing:
+        raise Refused(f"{lock} has no row {', '.join(missing)}")
+    return tuple(flag for key in keys for flag in shlex.split(rows[key]))
+
+
+def lockedFlags(runner, lock=TOOLS_LOCK):
+    """The flags @p runner takes from the lock (Runner.lockFlags), after its own arguments."""
+    return lockedFlagsOf(lock, runner.lockFlags) if runner.lockFlags else ()
+
+
 def commandFactory(trees, wasmtime):
     """How each runner's command is formed, from the build trees ({build: directory}) and Wasmtime's path."""
 
@@ -1024,8 +1184,8 @@ def commandFactory(trees, wasmtime):
         if runner.kind == "wasmtime":
             if invocations != 1:
                 raise Refused("Wasmtime's command line calls run() once")
-            return [str(wasmtime), "run", *runner.arguments, *extra, "-C", "cache=n", "--invoke", "run", path,
-                    str(iterations)]
+            return [str(wasmtime), "run", *runner.arguments, *lockedFlags(runner), *extra, "-C", "cache=n",
+                    "--invoke", "run", path, str(iterations)]
         tree = pathlib.Path(trees[runner.build])
         build = buildNamed(runner.build)
         if runner.kind == "isoline":
@@ -1230,14 +1390,22 @@ def reportMarkdown(result, instructions=None):
     return "\n".join(lines)
 
 
-def writeReport(doc, markdown):
-    """Replaces what doc holds between REPORT_BEGIN and REPORT_END by markdown."""
+def reportMarkers(cells=""):
+    """The markers of the block a report writes: the run's (REPORT_BEGIN, REPORT_END), or the cell gate @p cells'
+    own, so that both reports go into one document."""
+    return (REPORT_BEGIN, REPORT_END) if not cells else (f"<!-- benchmark:{cells}:begin -->",
+                                                         f"<!-- benchmark:{cells}:end -->")
+
+
+def writeReport(doc, markdown, markers=(REPORT_BEGIN, REPORT_END)):
+    """Replaces what doc holds between the @p markers (reportMarkers()) by markdown."""
     text = pathlib.Path(doc).read_text()
-    begin = text.find(REPORT_BEGIN)
-    end = text.find(REPORT_END)
+    opening, closing = markers
+    begin = text.find(opening)
+    end = text.find(closing)
     if begin < 0 or end < begin:
-        raise Refused(f"{doc} has no {REPORT_BEGIN} … {REPORT_END} block")
-    text = text[:begin + len(REPORT_BEGIN)] + "\n" + markdown + "\n" + text[end:]
+        raise Refused(f"{doc} has no {opening} … {closing} block")
+    text = text[:begin + len(opening)] + "\n" + markdown + "\n" + text[end:]
     pathlib.Path(doc).write_text(text)
 
 
@@ -1442,11 +1610,14 @@ def wasmtimePath():
 
 
 def selected(arguments, guests):
-    """The runners and guests a command runs: --runners by name (default: every one), and --guests by name, file
-    or group name (default: the guests of every default group, GUEST_GROUPS)."""
-    runners = [runnerNamed(name) for name in arguments.runners.split(",")] if arguments.runners else list(RUNNERS)
-    if arguments.guests:
-        wanted = set(arguments.guests.split(","))
+    """The runners and guests a command runs: --runners by name (default: every one, or a --cells gate's rows), and
+    --guests by name, file or group name (default: the guests of every default group, GUEST_GROUPS, or a --cells
+    gate's cells)."""
+    gate = cellGateNamed(arguments.cells) if getattr(arguments, "cells", "") else None
+    names = arguments.runners.split(",") if arguments.runners else gate.runners if gate else ()
+    runners = [runnerNamed(name) for name in names] if names else list(RUNNERS)
+    wanted = set(arguments.guests.split(",")) if arguments.guests else set(gate.guests) if gate else set()
+    if wanted:
         guests = [guest for guest in guests if wanted & {guest.name, guest.file, guest.group}]
     else:
         guests = [guest for guest in guests if guestGroupOf(guest.file).selection == "default"]
@@ -1935,10 +2106,19 @@ def gateOf(result):
     return states
 
 
+def cellGateOf(result, gate):
+    """Each cell's state of the cell gate @p gate in @p result, as gateOf() states a bar's: {"bar guest": (state,
+    why)}."""
+    return {f"{bar} {guest}": (cell["state"], cellDetail(cell))
+            for bar, cells in cellStates(result, gate).items() for guest, cell in cells.items()}
+
+
 def commandGate(arguments):
-    """The merge gate over a benchmark.json: exits 0 where every blocking engine bar is met, EXIT_MISSED where
-    one is missed, and EXIT_UNMEASURED where one is unmeasured and none missed."""
-    states = gateOf(json.loads(pathlib.Path(arguments.json).read_text()))
+    """The merge gate over a benchmark.json: exits 0 where every blocking engine bar (or, with --cells, every cell
+    of that gate) is met, EXIT_MISSED where one is missed, and EXIT_UNMEASURED where one is unmeasured and none
+    missed."""
+    result = json.loads(pathlib.Path(arguments.json).read_text())
+    states = cellGateOf(result, cellGateNamed(arguments.cells)) if arguments.cells else gateOf(result)
     for name, (state, why) in states.items():
         print(f"{name}: {state} ({why})")
     if any(state == "missed" for state, _ in states.values()):
@@ -1950,6 +2130,11 @@ def commandGate(arguments):
 
 def commandReport(arguments):
     result = json.loads(pathlib.Path(arguments.json).read_text())
+    if arguments.cells:
+        writeReport(arguments.doc, cellsMarkdown(result, cellGateNamed(arguments.cells)),
+                    reportMarkers(arguments.cells))
+        print(f"wrote {arguments.doc}")
+        return 0
     instructions = json.loads(INSTRUCTIONS_BASELINE.read_text()) if INSTRUCTIONS_BASELINE.is_file() else None
     writeReport(arguments.doc, reportMarkdown(result, instructions))
     print(f"wrote {arguments.doc}")
@@ -2299,6 +2484,11 @@ def commandThreads(arguments):
     return 0
 
 
+def cellsOption(command, what):
+    """Adds --cells, a cell gate by name (CELL_GATES), to @p command, saying @p what it does there."""
+    command.add_argument("--cells", default="", choices=["", *(gate.name for gate in CELL_GATES)], help=what)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -2314,6 +2504,7 @@ def main(argv=None):
         command.add_argument("--guests", default="", help="guests by name, file or group (default: every default "
                              "group's, GUEST_GROUPS)")
         command.add_argument("--tree", action="append", help="BUILD=DIR: take BUILD's binaries from DIR")
+        cellsOption(command, "a cell gate's rows and cells, where --runners and --guests name none")
 
     run = commands.add_parser("run", help="time the runners")
     common(run)
@@ -2367,9 +2558,11 @@ def main(argv=None):
     report = commands.add_parser("report", help="write docs/performance.md from a benchmark.json")
     report.add_argument("--json", default=str(DEFAULT_JSON))
     report.add_argument("--doc", default=str(DEFAULT_DOC))
+    cellsOption(report, "the cell gate's report, into its own block of --doc")
 
     gate = commands.add_parser("gate", help="exit non-zero unless every blocking engine bar of a benchmark.json is met")
     gate.add_argument("--json", default=str(DEFAULT_JSON))
+    cellsOption(gate, "gate the cells of this cell gate instead of the engine bars")
 
     threads = commands.add_parser("threads", help="the threads kernels (D14) through their protocol runners")
     threads.add_argument("--rows", default="", help="the rows by name (default: every one)")
