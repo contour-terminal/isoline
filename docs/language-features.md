@@ -796,6 +796,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/intermediate/SimdOperations.hpp`: `operations`, the working copy of a constexpr spread that becomes detail::VectorOperations
 - `compiler/translation/VectorTranslation.cpp`: `VectorFormTable`, keyed by Operation, the vector operations of an instruction with an immediate: how translation emits each; read by the file's formOf() alone
 - `compiler/optimization/ConstantFolding.cpp`: `FusedFoldTable`, keyed by Operation, the fused multiply-adds: the relaxed instruction whose choice 0 each computes; read by the file's vectorFoldOf() alone
+- `compiler/optimization/ConstantFolding.cpp`: `CommutativeOperations`, keyed by Operation, the commutative integer operations of two operands; read by the file's commuteConstant() alone
 - `compiler/arm64/Encoder.cpp`: `Names`, indexed by EncodeError, no row struct; local to describe(), the messages it returns
 - `compiler/arm64/EncodingSamples.cpp`: `FieldSampleTable`, keyed by Field, a subset: the immediate fields' sampled values, which only the file's sample generator reads
 - `compiler/arm64/EncodingSamples.cpp`: `SamplingBreadthTable`, indexed by Breadth, a source-local enum: each run of rows' cap, which only the file's sample generator reads
