@@ -850,8 +850,8 @@ void FunctionLowering::prologue(IAssembler& assembler)
         // allocated they run on the StubReserveBytes every caller's native check kept free below its own.
         if (immediateOf(operands[0]) != 0)
             entryPoll(assembler);
-        if (immediateOf(operands[1]) != 0)
-            entryCharge(assembler, static_cast<uint64_t>(immediateOf(operands[2])));
+        if (auto const frame = static_cast<EntryFrame>(immediateOf(operands[1])); frame != EntryFrame::None)
+            entryCharge(assembler, static_cast<uint64_t>(immediateOf(operands[2])), frame);
     }
     nativeStackCheck(assembler);
     buildFrame(assembler);
@@ -962,12 +962,14 @@ void FunctionLowering::entryPoll(IAssembler& assembler)
         OutOfLinePath { .kind = OutOfLinePath::Kind::EntryPoll, .label = slow, .resume = resume });
 }
 
-void FunctionLowering::entryCharge(IAssembler& assembler, uint64_t frameCost)
+void FunctionLowering::entryCharge(IAssembler& assembler, uint64_t frameCost, EntryFrame frame)
 {
     auto const exhausted = trapSiteOf(assembler, TrapCode::CallStackExhausted, std::nullopt);
     // The two counts are one pair of words (FrameCountPair): ldp into x16 (the stack values) and x17 (the
     // call depth), each charged and trapping CallStackExhausted on a borrow (lo), then one stp, which stores
-    // nothing when either traps. A cost within 24 bits is one or two subs immediates.
+    // nothing when either traps; a frame only checked (EntryFrame::Check) stores nothing either way. A cost
+    // within 24 bits is one or two subs immediates.
+    auto const stores = frame == EntryFrame::Charge;
     static_assert(framePairSlotOf(ExecutionStateField::StackValuesLeft) == 0
                   && framePairSlotOf(ExecutionStateField::CallDepthLeft) == 1);
     if (frameCost < (uint64_t { 1 } << 24))
@@ -988,7 +990,8 @@ void FunctionLowering::entryCharge(IAssembler& assembler, uint64_t frameCost)
                  { reg(Scratch), reg(Scratch), immediate(static_cast<int64_t>(part)), immediate(shift) });
             branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
         }
-        emit(assembler, Mnemonic::StpX, { reg(Scratch), reg(SecondValue), pair });
+        if (stores)
+            emit(assembler, Mnemonic::StpX, { reg(Scratch), reg(SecondValue), pair });
         return;
     }
     // Past 24 bits, one count at a time: the call depth, then the stack values, through x16 and, for the
@@ -996,12 +999,14 @@ void FunctionLowering::entryCharge(IAssembler& assembler, uint64_t frameCost)
     emit(assembler, Mnemonic::LdrW, { reg(Scratch), stateAt(ExecutionStateField::CallDepthLeft) });
     emit(assembler, Mnemonic::SubsImmediateW, { reg(Scratch), reg(Scratch), immediate(1), immediate(0) });
     branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
-    emit(assembler, Mnemonic::StrW, { reg(Scratch), stateAt(ExecutionStateField::CallDepthLeft) });
+    if (stores)
+        emit(assembler, Mnemonic::StrW, { reg(Scratch), stateAt(ExecutionStateField::CallDepthLeft) });
     emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });
     expandConstant(assembler, SecondValue, frameCost, OperandWidth::X64, *_memory);
     emit(assembler, Mnemonic::SubsX, { reg(Scratch), reg(Scratch), reg(SecondValue) });
     branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
-    emit(assembler, Mnemonic::StrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });
+    if (stores)
+        emit(assembler, Mnemonic::StrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });
 }
 
 void FunctionLowering::nativeStackCheck(IAssembler& assembler)

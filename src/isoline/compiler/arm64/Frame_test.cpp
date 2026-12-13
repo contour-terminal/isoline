@@ -513,12 +513,59 @@ TEST_CASE("Arm64Lowering.storesOfZeroUseTheZeroRegister")
             CHECK(((function.words[index] >> 5) & 0xFFFF) != 0);
 }
 
+namespace
+{
+/// A module whose function 0 calls: its frame is charged, not only checked.
+constexpr auto CallingModule = std::string_view { "(module (func (param i32) (result i32) (call 1 (local.get "
+                                                  "0))) (func (param i32) (result i32) (local.get 0)))" };
+
+/// A module of one function whose loop polls at its back edge: its frame is charged, not only checked.
+constexpr auto PollingModule = std::string_view {
+    "(module (func (param i32) (result i32) (loop (br_if 0 (local.get 0))) (local.get 0)))"
+};
+} // namespace
+
+TEST_CASE("Arm64Lowering.leafChecksItsFrameWithoutCharging")
+{
+    // A function that runs no other code while its frame lives (FrameAccounting::CheckedOnly) checks the two
+    // counts as a charge would, trapping by b.lo, and stores nothing: no stp at entry, no release before its
+    // ret. Its caller charges and releases.
+    auto const code = compiled(CallingModule);
+    auto const leaf = functionOf(code, 1);
+    INFO(leaf.text());
+    auto const check = std::to_array({ Mnemonic::LdpX,
+                                       Mnemonic::SubsImmediateW,
+                                       Mnemonic::BCond,
+                                       Mnemonic::SubsImmediateX,
+                                       Mnemonic::BCond });
+    auto const checked = leaf.find(check);
+    REQUIRE(checked.has_value());
+    CHECK(leaf.rows[*checked + check.size()] != std::optional<Mnemonic> { Mnemonic::StpX });
+    for (auto const position: { *checked + 2, *checked + 4 })
+        CHECK((leaf.words[position] & 0xFU) == 3U); // lo
+    auto const release =
+        std::to_array({ Mnemonic::LdpX, Mnemonic::AddImmediateW, Mnemonic::AddImmediateX, Mnemonic::StpX });
+    CHECK_FALSE(leaf.find(release).has_value());
+    auto const caller = functionOf(code, 0);
+    INFO(caller.text());
+    CHECK(caller
+              .find(std::to_array({ Mnemonic::LdpX,
+                                    Mnemonic::SubsImmediateW,
+                                    Mnemonic::BCond,
+                                    Mnemonic::SubsImmediateX,
+                                    Mnemonic::BCond,
+                                    Mnemonic::StpX }))
+              .has_value());
+    CHECK(caller.find(release).has_value());
+}
+
 TEST_CASE("Arm64Lowering.enterFrameChecksBeforeAllocating")
 {
     // The entry in the reference's order: the FunctionEntry poll, the call depth, the stack values, the
     // native stack; only then does sp move (the frame record's pre-indexed stp). Every check traps by b.lo.
-    // The two counts are one pair of words: one ldp, each charged, one stp.
-    auto const code = compiled("(module (func (param i32) (result i32) (local.get 0)))");
+    // The two counts are one pair of words: one ldp, each charged, one stp. The function calls, so its frame
+    // is charged (FrameAccounting::Charged).
+    auto const code = compiled(CallingModule);
     auto const function = functionOf(code, 0);
     INFO(function.text());
     auto const push = function.positionsOf(Mnemonic::StpXPreIndex);
@@ -1249,7 +1296,7 @@ TEST_CASE("Arm64Lowering.entryChecksPastTwentyFourBits")
     // through x17.
     constexpr auto Cost = (uint64_t { 1 } << 24) + 3;
     constexpr auto FrameBytes = uint64_t { 1 } << 24;
-    auto const function = encodedWithFrame(Cost, FrameBytes);
+    auto const function = encodedWithFrame(Cost, FrameBytes, PollingModule);
     INFO(function.text());
     auto const stateOffset = [](isoline::compiler::ExecutionStateField field, uint32_t scale) {
         return static_cast<uint32_t>(isoline::compiler::layoutOf(field).offset) / scale;

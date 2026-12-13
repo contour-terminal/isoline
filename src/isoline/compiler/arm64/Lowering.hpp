@@ -74,6 +74,7 @@
 #include <isoline/compiler/arm64/Hardening.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/intermediate/FrameAccounting.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
@@ -274,6 +275,26 @@ static_assert(layoutOf(FrameCountPair[1]).offset == layoutOf(FrameCountPair[0]).
                          == layoutOf(FrameCountPair[1]).offset + 4,
               "the stack values and the call depth must be adjacent words, padding after the depth");
 
+/// What Pseudo::Entry's prologue does with the frame counts (its second operand): nothing, the charge, or
+/// the charge's check alone, which stores nothing (intermediate::FrameAccounting::CheckedOnly).
+enum class EntryFrame : uint8_t
+{
+    None,   ///< The function's entry block does not open with its frame's charge.
+    Charge, ///< The prologue charges the frame: an ldp, the subs and traps, an stp.
+    Check,  ///< The prologue checks the frame: the ldp, the subs and traps, no stp.
+};
+
+/// The EntryFrame of a function whose frame is accounted for as @p accounting says.
+[[nodiscard]] constexpr EntryFrame entryFrameOf(intermediate::FrameAccounting accounting) noexcept
+{
+    switch (accounting)
+    {
+        case intermediate::FrameAccounting::Charged: return EntryFrame::Charge;
+        case intermediate::FrameAccounting::CheckedOnly: return EntryFrame::Check;
+    }
+    return EntryFrame::Charge;
+}
+
 /// The position of @p field in FrameCountPair (Require: one of it).
 [[nodiscard]] constexpr std::size_t framePairSlotOf(ExecutionStateField field) noexcept
 {
@@ -407,7 +428,7 @@ class FunctionLowering final: public IPseudoExpander
                            std::optional<uint32_t> site);
     void resumeSequence(IAssembler& assembler);
     void entryPoll(IAssembler& assembler);
-    void entryCharge(IAssembler& assembler, uint64_t frameCost);
+    void entryCharge(IAssembler& assembler, uint64_t frameCost, EntryFrame frame);
     void nativeStackCheck(IAssembler& assembler);
     void buildFrame(IAssembler& assembler);
     void leaveFrame(IAssembler& assembler);
