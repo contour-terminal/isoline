@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -57,6 +56,7 @@ using isoline::compiler::x86_64::SelectionTable;
 using isoline::compiler::x86_64::SimdTierRow;
 using isoline::compiler::x86_64::SimdTierTable;
 using isoline::compiler::x86_64::VectorSequence;
+using isoline::compiler::x86_64::testing::CanonicalNanOperations;
 using isoline::compiler::x86_64::testing::compileSimd;
 using isoline::compiler::x86_64::testing::instantiateSimd;
 using isoline::compiler::x86_64::testing::namesOf;
@@ -93,8 +93,8 @@ struct Avx512Row
 };
 
 /// D23's rows this task lowers. f32x4/f64x2 min and max are 3, not D23's 1: vrangeps gives the other operand
-/// where one is a quiet NaN (Intel SDM, VRANGEPS, Table 5-23), which Wasm makes a NaN, so cmpunordps and orps
-/// follow it (VectorSequences.def).
+/// where one is a quiet NaN (Intel SDM, VRANGEPS, Table 5-23), which Wasm makes a NaN, so cmpunordps and a
+/// vpternlog selecting the canonical NaN in its unordered lanes follow it (VectorSequences.def).
 constexpr auto Avx512Rows = std::to_array<Avx512Row>({
     { "f32x4.min", SelectionRowId::F32x4MinAvx512, 3, "AVX-512", 2 },
     { "f32x4.max", SelectionRowId::F32x4MaxAvx512, 3, "AVX-512", 2 },
@@ -338,8 +338,8 @@ TEST_CASE("X86_64Simd.avx512FloatCorners")
 {
     // #71's Review focus 6 and 11 at the AVX-512 tiers: every float D23 row over ±0, quiet and signalling
     // NaNs in either operand, ±inf, ±2^31, ±2^32, −1, −0.5 and the saturations' boundaries, against its
-    // numerics kernel lane by lane (a NaN lane any NaN in Production mode, the canonical one in Deterministic
-    // mode).
+    // numerics kernel lane by lane (a NaN lane the canonical NaN in Deterministic mode, and in Production
+    // mode that of either sign from min and max, any NaN from the rest).
     auto const cases = avx512CasesOf(Lanes::Float);
     REQUIRE(cases.size() == 10);
     atEveryAvx512Tier(moduleTextOf(cases), [&](CompiledInstance& instance, ExecutionMode mode) {
@@ -363,7 +363,7 @@ TEST_CASE("X86_64Simd.avx512FloatCorners")
                                               : isoline::numerics::simdUnaryKernel(vectorCase.opcode)(a);
                     INFO("operands " << show(a) << " " << show(b) << ": " << show(actual) << ", the kernel "
                                      << show(expected));
-                    CHECK(matches(actual, expected, vectorCase.operation, mode));
+                    CHECK(matches(actual, expected, vectorCase.operation, mode, CanonicalNanOperations));
                 }
         }
     });
@@ -403,18 +403,22 @@ TEST_CASE("X86_64Simd.avx512IntegerRowsMatchTheKernels")
 namespace
 {
 
+/// Whether the @p bits wide lane @p x is a NaN.
+[[nodiscard]] bool isNanOf(uint64_t x, unsigned bits) noexcept
+{
+    auto const sign = uint64_t { 1 } << (bits - 1);
+    auto const exponent = bits == 32 ? uint64_t { 0x7F80'0000 } : uint64_t { 0x7FF0'0000'0000'0000 };
+    return (x & ~sign) > exponent;
+}
+
 /// vrangeps's rule for one lane of @p bits wide (Intel SDM, VRANGEPS/VRANGEPD: RangeSP, Tables 5-23 and
 /// 5-24), under @p immediate's comparison (bits 1:0, min or max) and sign control (bits 3:2).
 [[nodiscard]] uint64_t rangeOf(uint64_t a, uint64_t b, uint8_t immediate, unsigned bits)
 {
     auto const sign = uint64_t { 1 } << (bits - 1);
-    auto const exponent = bits == 32 ? uint64_t { 0x7F80'0000 } : uint64_t { 0x7FF0'0000'0000'0000 };
     auto const quietBit = bits == 32 ? uint64_t { 0x0040'0000 } : uint64_t { 0x0008'0000'0000'0000 };
-    auto const isNan = [&](uint64_t x) {
-        return (x & ~sign) > exponent;
-    };
     auto const isSignalling = [&](uint64_t x) {
-        return isNan(x) && (x & quietBit) == 0;
+        return isNanOf(x, bits) && (x & quietBit) == 0;
     };
     if (isSignalling(a))
         return a | quietBit;
@@ -428,9 +432,9 @@ namespace
     auto const isMax = (control & 0b11U) == 0b01U;
     REQUIRE((control & 0b10U) == 0); // min or max, not their magnitudes'
     auto selected = uint64_t { 0 };
-    if (isNan(b))
+    if (isNanOf(b, bits))
         selected = a;
-    else if (isNan(a))
+    else if (isNanOf(a, bits))
         selected = b;
     else if ((a & ~sign) == 0 && (b & ~sign) == 0 && a != b)
         selected = isMax ? 0 : sign;
@@ -445,28 +449,93 @@ namespace
     }
 }
 
-/// The step of @p sequence whose form is @p form.
-[[nodiscard]] isoline::compiler::x86_64::SequenceStep const& stepOf(VectorSequence sequence, Mnemonic form)
+/// vpternlog's rule (Intel SDM, VPTERNLOGD/Q): each bit of the result @p immediate's bit at the index the
+/// three operands' bits make, @p a's the highest.
+[[nodiscard]] uint64_t ternaryLogicOf(uint64_t a, uint64_t b, uint64_t c, uint8_t immediate) noexcept
 {
+    auto result = uint64_t { 0 };
+    for (auto const bit: std::views::iota(0U, 64U))
+    {
+        auto const index = (((a >> bit) & 1U) << 2U) | (((b >> bit) & 1U) << 1U) | ((c >> bit) & 1U);
+        result |= uint64_t { (unsigned { immediate } >> index) & 1U } << bit;
+    }
+    return result;
+}
+
+/// One @p bits wide lane of @p sequence (a min or max row of VectorSequences.def) on @p a and @p b, each of
+/// its steps by its instruction's documented rule: vrangeps by rangeOf(), cmpps's unord predicate (3) the
+/// unordered lanes' all-ones mask, orps, and vpternlog by ternaryLogicOf() (a broadcast constant every
+/// lane's).
+[[nodiscard]] uint64_t laneOfSequence(VectorSequence sequence, uint64_t a, uint64_t b, unsigned bits)
+{
+    using isoline::compiler::x86_64::SequenceOperand;
+    using isoline::compiler::x86_64::SequenceSlot;
+    auto const ones = bits == 64 ? ~uint64_t { 0 } : uint64_t { 0xFFFF'FFFF };
+    auto registers = std::array<std::optional<uint64_t>, std::to_underlying(SequenceSlot::Constant) + 1> {};
+    registers[std::to_underlying(SequenceSlot::Operand0)] = a;
+    registers[std::to_underlying(SequenceSlot::Operand1)] = b;
+    auto const valueOf = [&](SequenceOperand const& operand) {
+        if (operand.slot == SequenceSlot::Constant)
+            return static_cast<uint64_t>(operand.value) & ones;
+        auto const& value = registers[std::to_underlying(operand.slot)];
+        REQUIRE(value.has_value());
+        return *value;
+    };
+    auto const immediateOf = [](SequenceOperand const& operand) {
+        REQUIRE(operand.slot == SequenceSlot::Immediate);
+        return static_cast<uint8_t>(operand.value);
+    };
     auto const& row = isoline::compiler::x86_64::vectorSequenceRow(sequence);
-    auto const steps = std::span { row.steps.data(), row.count };
-    auto const found = std::ranges::find(steps, form, &isoline::compiler::x86_64::SequenceStep::form);
-    REQUIRE(found != steps.end());
-    return *found;
+    for (auto const& step: std::span { row.steps.data(), row.count })
+    {
+        INFO("step " << encodingRow(step.form).name);
+        REQUIRE(step.kind == isoline::compiler::x86_64::SequenceStepKind::Instruction);
+        REQUIRE(step.mask == isoline::compiler::x86_64::Opmask::K0);
+        auto const operands = std::span { step.operands.data(), step.count };
+        auto result = uint64_t { 0 };
+        switch (step.form)
+        {
+            case Mnemonic::VrangepsRRRI:
+            case Mnemonic::VrangepdRRRI:
+                result = rangeOf(valueOf(operands[1]), valueOf(operands[2]), immediateOf(operands[3]), bits);
+                break;
+            case Mnemonic::CmppsRRI:
+            case Mnemonic::CmppdRRI:
+                REQUIRE(immediateOf(operands[3]) == 3);
+                result =
+                    isNanOf(valueOf(operands[1]), bits) || isNanOf(valueOf(operands[2]), bits) ? ones : 0;
+                break;
+            case Mnemonic::OrpsRR: result = valueOf(operands[1]) | valueOf(operands[2]); break;
+            case Mnemonic::VpternlogdRRMI:
+            case Mnemonic::VpternlogqRRMI:
+                result = ternaryLogicOf(valueOf(operands[1]),
+                                        valueOf(operands[2]),
+                                        valueOf(operands[3]),
+                                        immediateOf(operands[4]))
+                         & ones;
+                break;
+            default: FAIL("a step the emulation does not know"); break;
+        }
+        registers[std::to_underlying(operands[0].slot)] = result;
+    }
+    auto const& result = registers[std::to_underlying(SequenceSlot::Result)];
+    REQUIRE(result.has_value());
+    return *result;
 }
 
 } // namespace
 
 TEST_CASE("X86_64Simd.avx512MinMaxFollowsVrange")
 {
-    // Without an AVX-512 host: the min and max sequences' vrangeps immediates, read from VectorSequences.def,
-    // under vrangeps's documented rule, then or-ed with the unordered mask as the sequences do, equal Wasm's
-    // min and max (the numerics kernels) on every pair of corners: signed zeros in both orders, NaNs of
-    // either kind in either operand, infinities. Clearing the sign-control bits fails it on (+0, −0).
+    // Without an AVX-512 host: the min and max sequences of VectorSequences.def, emulated step by step by
+    // their instructions' documented rules (vrangeps, cmpunordps, the select of the canonical NaN), equal
+    // Wasm's min and max (the numerics kernels) on every pair of corners: signed zeros in both orders, NaNs
+    // of either kind in either operand, infinities; and every NaN lane is the canonical NaN, as Wasm's spec
+    // tests ask (nan:canonical) and the AVX2 rows give. Clearing the sign-control bits fails it on (+0, −0),
+    // and an or of the unordered mask in place of the select on every NaN lane.
     struct MinMax
     {
         VectorSequence sequence;
-        Mnemonic range;
         isoline::binary::Opcode opcode;
         Operation operation;
         unsigned bits;
@@ -474,31 +543,21 @@ TEST_CASE("X86_64Simd.avx512MinMaxFollowsVrange")
     using enum VectorSequence;
     using isoline::binary::Opcode;
     for (auto const& minMax: std::to_array<MinMax>({
-             { MinimumSinglesAvx512, Mnemonic::VrangepsRRRI, Opcode::F32x4Min, Operation::F32x4Min, 32 },
-             { MaximumSinglesAvx512, Mnemonic::VrangepsRRRI, Opcode::F32x4Max, Operation::F32x4Max, 32 },
-             { MinimumDoublesAvx512, Mnemonic::VrangepdRRRI, Opcode::F64x2Min, Operation::F64x2Min, 64 },
-             { MaximumDoublesAvx512, Mnemonic::VrangepdRRRI, Opcode::F64x2Max, Operation::F64x2Max, 64 },
+             { MinimumSinglesAvx512, Opcode::F32x4Min, Operation::F32x4Min, 32 },
+             { MaximumSinglesAvx512, Opcode::F32x4Max, Operation::F32x4Max, 32 },
+             { MinimumDoublesAvx512, Opcode::F64x2Min, Operation::F64x2Min, 64 },
+             { MaximumDoublesAvx512, Opcode::F64x2Max, Operation::F64x2Max, 64 },
          }))
     {
-        auto const& range = stepOf(minMax.sequence, minMax.range);
-        REQUIRE(range.operands[1].slot == isoline::compiler::x86_64::SequenceSlot::Operand0);
-        REQUIRE(range.operands[2].slot == isoline::compiler::x86_64::SequenceSlot::Operand1);
-        auto const immediate = static_cast<uint8_t>(range.operands[3].value);
         auto const kernel = isoline::numerics::simdBinaryKernel(minMax.opcode);
         auto const wide = minMax.bits == 64;
         auto const corners = wide ? std::vector<uint64_t>(DoubleCorners.begin(), DoubleCorners.end())
                                   : std::vector<uint64_t>(SingleCorners.begin(), SingleCorners.end());
-        auto const ones = wide ? ~uint64_t { 0 } : uint64_t { 0xFFFF'FFFF };
         for (auto const a: corners)
             for (auto const b: corners)
             {
-                INFO(std::format("{:#x} and {:#x}, immediate {:#x}", a, b, immediate));
-                auto const toDouble = [&](uint64_t x) {
-                    return wide ? std::bit_cast<double>(x)
-                                : static_cast<double>(std::bit_cast<float>(static_cast<uint32_t>(x)));
-                };
-                auto const unordered = std::isnan(toDouble(a)) || std::isnan(toDouble(b));
-                auto const lane = rangeOf(a, b, immediate, minMax.bits) | (unordered ? ones : 0);
+                auto const lane = laneOfSequence(minMax.sequence, a, b, minMax.bits);
+                INFO(std::format("{:#x} and {:#x}: {:#x}", a, b, lane));
                 auto const vectorOf = [&](uint64_t x) {
                     return wide ? V128 { .lanes = { x, x } }
                                 : singlesOf(static_cast<uint32_t>(x),
@@ -507,7 +566,11 @@ TEST_CASE("X86_64Simd.avx512MinMaxFollowsVrange")
                                             static_cast<uint32_t>(x));
                 };
                 auto const expected = kernel(vectorOf(a), vectorOf(b));
-                CHECK(matches(vectorOf(lane), expected, minMax.operation, ExecutionMode::Production));
+                CHECK(matches(vectorOf(lane),
+                              expected,
+                              minMax.operation,
+                              ExecutionMode::Production,
+                              CanonicalNanOperations));
             }
     }
 }
