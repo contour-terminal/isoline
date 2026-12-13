@@ -1313,6 +1313,7 @@ STAGED_FILES = (
     ("component-wasm-tools", "async/threading-and-memory64"),
     ("component-wasm-tools", "map"),
     ("component-wasm-tools", "naming"),
+    ("component-wasmtime", "resources"),
 )
 
 # The reason FILE_SKIPS skips the files of a staged gate's directory for, which a file STAGED_FILES lists escapes.

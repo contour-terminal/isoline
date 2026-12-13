@@ -283,7 +283,6 @@ component-wasm-tools values/values: 18 × gated 🪙
 component-wasmtime core-import-func-subtype: 2 × core feature cut gc
 component-wasmtime core-type-out-of-group-deps: 3 × core feature cut gc
 component-wasmtime empty-rec-groups: 3 × core feature cut gc
-component-wasmtime resources: 4 × async (P12)
 ```
 <!-- component-skips:end -->
 

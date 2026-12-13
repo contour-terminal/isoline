@@ -12,9 +12,12 @@
 #include "ComponentSpectest.hpp"
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/component/Features.hpp>
+#include <isoline/component/api/AsyncHost.hpp>
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
+#include <isoline/component/testing/StagedFeatures.hpp>
 #include <isoline/component/text/Forms.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -77,7 +80,86 @@ constexpr auto DropGuest = std::string_view { R"((component
   (func (export "run") (param "rep" u32) (result u32) (canon lift (core func $i "run")))
 ))" };
 
+/// A guest that exports the spectest's asynchronous rows that resolve again: host-echo-u32 as `echo`, and
+/// host's return-two-slowly and echo-slowly as `two` and `slow`.
+constexpr auto AsyncGuest = std::string_view { R"((component
+  (import "host-echo-u32" (func $echo async (param "x" u32) (result u32)))
+  (import "host" (instance $host
+    (export "return-two-slowly" (func async (result u32)))
+    (export "echo-slowly" (func async (param "x" u32) (result u32)))))
+  (alias export $host "return-two-slowly" (func $two))
+  (alias export $host "echo-slowly" (func $slow))
+  (export "echo" (func $echo))
+  (export "two" (func $two))
+  (export "slow" (func $slow))
+))" };
+
 } // namespace
+
+TEST_CASE("ComponentSpectest.asyncRowsResolve")
+{
+    // host-echo-u32 resolves inside the call's start, as Wasmtime's returns at once; return-two-slowly and
+    // echo-slowly resolve in the store's next turn, as Wasmtime's yield once (yield_now) first.
+    using isoline::component::api::PendingState;
+    using isoline::component::api::RunOutcome;
+    auto const engine = isoline::api::Engine { isoline::api::EngineConfig {} };
+    auto const config = ComponentConfig { .features = isoline::component::testing::admittingStaged(
+                                              isoline::component::ComponentFeatureSet::wasi03()) };
+    auto linker = makeComponentSpectest(engine, config);
+    if (!linker)
+        FAIL(linker.error());
+    auto const bytes =
+        isoline::text::compileText(AsyncGuest, isoline::text::TextLimits {}, isoline::component::text::Forms);
+    if (!bytes)
+        FAIL(isoline::text::specMessage(bytes.error()));
+    auto loader = EngineCoreModuleLoader { engine };
+    auto validator = EngineCoreModuleValidator { engine };
+    auto const component = Component::load(engine, *bytes, config, loader, validator);
+    REQUIRE(component.has_value());
+    auto allocator = isoline::api::HeapMemoryAllocator {};
+    auto store = ComponentStore { engine, allocator, config };
+    auto instance = store.instantiate(*component, *linker);
+    REQUIRE(instance.has_value());
+
+    struct Case
+    {
+        std::string_view name;
+        std::vector<uint32_t> args;
+        PendingState atStart;
+        uint32_t result;
+    };
+    auto const cases = std::vector<Case> {
+        { .name = "echo", .args = { 41 }, .atStart = PendingState::Returned, .result = 41 },
+        { .name = "two", .args = {}, .atStart = PendingState::Running, .result = 2 },
+        { .name = "slow", .args = { 17 }, .atStart = PendingState::Running, .result = 17 },
+    };
+    for (auto const& row: cases)
+    {
+        INFO(row.name);
+        auto const function = instance->function(row.name);
+        REQUIRE(function.has_value());
+        REQUIRE(function->has_value());
+        auto builder = instance->argumentsFor(**function);
+        REQUIRE(builder.has_value());
+        for (auto const arg: row.args)
+            builder->scalar(arg);
+        auto const arguments = builder->finish();
+        REQUIRE(arguments.has_value());
+        auto pending = store.callAsync(**function, *arguments);
+        if (!pending)
+            FAIL(pending.error().message());
+        CHECK(pending->state() == row.atStart);
+        auto const ran = store.runUntil(*pending);
+        REQUIRE(ran.has_value());
+        CHECK(*ran == RunOutcome::Done);
+        REQUIRE(pending->state() == PendingState::Returned);
+        auto const results = pending->takeResults();
+        if (!results)
+            FAIL(results.error().message());
+        REQUIRE(results->rootCount() == 1);
+        CHECK(results->root(0).scalar<uint32_t>() == row.result);
+    }
+}
 
 TEST_CASE("ComponentSpectest.rowsMatchWasmtime")
 {
@@ -125,13 +207,14 @@ TEST_CASE("ComponentSpectest.rowsMatchWasmtime")
     if (!linker)
         FAIL(linker.error());
 
-    // Every row but the async ones is defined: a definition at its path is refused as a redefinition.
+    // Every row but unit-future (Task 7b's) is defined, the async ones too: a definition at its path is
+    // refused as a redefinition.
     for (auto const& row: ComponentSpectestRows)
     {
         INFO(row.path);
         auto const again = linker->defineResource(
             std::string { row.path }, isoline::component::api::HostResourceType { "probe", nullptr });
-        if (row.kind == SpectestRowKind::Async)
+        if (row.path == "host#unit-future")
             CHECK(again.has_value());
         else
         {

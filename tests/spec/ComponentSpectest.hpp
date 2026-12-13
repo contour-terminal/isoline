@@ -22,7 +22,7 @@ enum class SpectestRowKind : uint8_t
     Function, ///< A host function.
     Module,   ///< A core module.
     Resource, ///< A host resource type.
-    Async,    ///< An async host function: not defined before P12, so an import of it does not link.
+    Async,    ///< An async host function (func_wrap_concurrent): one a call may complete later.
 };
 
 /// One definition of the component spectest: its linker path and what it is.
@@ -61,10 +61,11 @@ inline constexpr auto ComponentSpectestRows = std::to_array<ComponentSpectestRow
     { .path = "host#unit-future", .kind = SpectestRowKind::Async },
 });
 
-/// A linker holding every row of ComponentSpectestRows but the async ones: host functions written with
-/// typed::makeTypedHostFunction, their parameters unnamed (ParameterNames::Unnamed) as Wasmtime's are,
-/// `simple-module` through Linker::defineModule(). The resource1 functions
-/// share one count of the resource1 drops and the representation of the last dropped.
+/// A linker holding every row of ComponentSpectestRows but `unit-future` (Task 7b's): host functions written
+/// with typed::makeTypedHostFunction, the async ones with typed::makeTypedAsyncHostFunction (resolving at
+/// once, in the store's next turn as Wasmtime's yield_now, or never), their parameters unnamed
+/// (ParameterNames::Unnamed) as Wasmtime's are, `simple-module` through Linker::defineModule(). The resource1
+/// functions share one count of the resource1 drops and the representation of the last dropped.
 /// @param engine The engine `simple-module` is loaded on, which the components it links must share.
 /// @param config The features and caps of the linker.
 /// @return The linker; or why a definition failed.
