@@ -66,7 +66,7 @@ jobs:
     name: Floor and Wasmtime bars (arm64)
     env:
       # The cell gates this job measures and gates (scripts/benchmark.py CELL_GATES). Adding one is adding a name.
-      CELL_GATES: p5b-a
+      CELL_GATES: p5b-a p5b-c
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'bench-arm64')
     runs-on: ubuntu-24.04-arm
