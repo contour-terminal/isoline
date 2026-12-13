@@ -141,13 +141,17 @@ struct OwnOperands
 };
 
 /// Every stub outside StubCallTable: PollSlow takes its site, CallHost the function, FloatRound the operation
-/// and the bits, Throw the tag's index and ThrowReference the exnref's word.
+/// and the bits, Throw the tag's index, ThrowReference the exnref's word, VectorFusedMultiplyAdd the
+/// operation and a half of each of its three vectors, and VectorSwizzle the vector's halves and a half of the
+/// indices.
 constexpr auto OwnOperandCounts = std::to_array<OwnOperands>({
     { .stub = RuntimeStub::PollSlow, .operands = 1 },
     { .stub = RuntimeStub::CallHost, .operands = 1 },
     { .stub = RuntimeStub::FloatRound, .operands = 2 },
     { .stub = RuntimeStub::Throw, .operands = 1 },
     { .stub = RuntimeStub::ThrowReference, .operands = 1 },
+    { .stub = RuntimeStub::VectorFusedMultiplyAdd, .operands = 4 },
+    { .stub = RuntimeStub::VectorSwizzle, .operands = 3 },
 });
 
 } // namespace
@@ -210,6 +214,8 @@ TEST_CASE("RuntimeStubs.tableIsComplete")
                             RuntimeStub::ThrowReference })
         CHECK(rowOf(stub).settles == Settles::Yes);
     CHECK(rowOf(RuntimeStub::FloatRound).settles == Settles::No);
+    CHECK(rowOf(RuntimeStub::VectorFusedMultiplyAdd).settles == Settles::No);
+    CHECK(rowOf(RuntimeStub::VectorSwizzle).settles == Settles::No);
     // What only polls settles only where its poll goes through the store.
     for (auto const stub: { RuntimeStub::AtomicWait32, RuntimeStub::AtomicWait64 })
         CHECK(rowOf(stub).settles == Settles::WhenObserved);

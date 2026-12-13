@@ -41,7 +41,10 @@ add_executable(isoline_spectest_test
                SpecThreads_test.cpp
                SpecEngine_test.cpp
                SpecFeatures_test.cpp
-               WastReader_test.cpp)
+               SpecSimdProbe_test.cpp
+               WastReader_test.cpp
+               # Spec.simdUnderAMaskedProbe compiles x86-64 code through the compiled-code harness's seam.
+               "${PROJECT_SOURCE_DIR}/src/isoline/execution/testing/CompileOne.cpp")
 target_link_libraries(isoline_spectest_test PRIVATE isoline_spectest core::platform Catch2::Catch2WithMain)
 # WastReader.ordinalsMatchWasmTools reads its fixture, tests/spec/ordinals, from the source tree.
 target_compile_definitions(isoline_spectest_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

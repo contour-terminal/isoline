@@ -539,16 +539,19 @@ TEST_CASE("CompileFuzzer.compilesGeneratedModules")
                                  tooLarge(70'000, 65'536),
                                  65'536,
                                  compiler::machine::Architecture::X64));
-    // A raw module the compiler defers a feature of is refused, not a finding.
+    // A raw SIMD module is refused, not a finding, while x86-64 defers SIMD, and compiles once it lowers it.
     auto simd = std::vector<std::byte> { std::byte { 0x01 } };
     for (auto const byte: { 0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00,
                             0x01, 0x7B, 0x03, 0x02, 0x01, 0x00, 0x0A, 0x16, 0x01, 0x14, 0x00, 0xFD, 0x0C })
         simd.push_back(static_cast<std::byte>(byte));
     simd.insert(simd.end(), 16, std::byte { 0 });
     simd.push_back(std::byte { 0x0B });
-    auto const refused = fuzz::runCompile(simd);
-    REQUIRE(refused.has_value());
-    CHECK(*refused == fuzz::CompileVerdict::Refused);
+    auto const verdict = fuzz::runCompile(simd);
+    REQUIRE(verdict.has_value());
+    CHECK(*verdict
+          == (compiler::refusesModules(Feature::Simd, compiler::machine::Architecture::X64)
+                  ? fuzz::CompileVerdict::Refused
+                  : fuzz::CompileVerdict::Compiled));
 }
 
 TEST_CASE("DisassemblerFuzzer.readsEveryOffset")

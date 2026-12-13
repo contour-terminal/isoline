@@ -1187,6 +1187,9 @@ class Assembler
     /// The first refusal; none while every row encoded.
     [[nodiscard]] std::optional<EncodeError> failure() const noexcept { return _failure; }
 
+    /// How it encodes an XMM instruction (D10).
+    [[nodiscard]] VectorEncoding encoding() const noexcept { return _encoding; }
+
   private:
     /// Emits @p legacy (as the public emit() does) with its explicit @p operands, @p constants' labels for
     /// its ConstantOperands and @p options asked of EVEX.

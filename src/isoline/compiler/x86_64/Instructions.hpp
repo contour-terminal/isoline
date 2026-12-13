@@ -113,10 +113,14 @@ enum class Pseudo : uint8_t
     /// through the resume sequence to the landing pad the unwinder chose, anything else through the pending
     /// exit. A throw never goes on past its stub.
     ThrowExit,
+    /// A V128 constant of the module's pool (P5b Decision D11) into its Def: its low and high 64 bits
+    /// (Immediates), loaded RIP-relative (movdqu, vmovdqu under VEX) from the pool's entry, which the
+    /// Compiler emits after the module's functions as data.
+    LoadVectorConstant,
 };
 
 /// The last Pseudo enumerator.
-inline constexpr auto LastPseudo = Pseudo::ThrowExit;
+inline constexpr auto LastPseudo = Pseudo::LoadVectorConstant;
 
 /// How a tail call reaches its callee (P5b Decision D7): its TailCallDirect's second Immediate.
 enum class TailJump : uint8_t
@@ -561,6 +565,11 @@ struct PseudoConstraints
     static constexpr auto Entry = std::to_array({ detail::NotRead, detail::NotRead, detail::NotRead });
     static constexpr auto ThrowExit =
         std::to_array({ detail::fixedTo(machine::OperandRole::Use, Host.integerResults[0]) });
+    static constexpr auto LoadVectorConstant =
+        std::to_array({ machine::OperandConstraint { .role = machine::OperandRole::Def,
+                                                     .registerClass = machine::RegisterClass::Float },
+                        detail::NotRead,
+                        detail::NotRead });
     static constexpr auto CopyMemory =
         std::to_array({ detail::NotRead,
                         detail::NotRead,
@@ -632,6 +641,7 @@ struct PseudoConstraints
         TailCallDispatched,
         Entry,
         ThrowExit,
+        LoadVectorConstant,
     });
     static_assert(Table.size() == PseudoCount, "PseudoConstraints::Table must hold one row per Pseudo");
 };

@@ -519,15 +519,39 @@ the SSSE3, SSE4.1 and SSE4.2 instructions an operation has (`pabsb`, `pshufb`, `
 then its SSE2 fallback, such as `i64x2.gt_s` from `pcmpgtd` and `pcmpeqd` of operands whose low doublewords' sign
 bits are flipped, byte shifts from word shifts and a lane mask, and `popcnt` from bit sums. A count masked or a lane
 mask's bits counted takes steps of General registers (`G0` … `G2`), which have no VEX form and are emitted as they
-are. Its other vector operations (the lanes, the shuffles, `i8x16.swizzle`, the memory accesses, relaxed SIMD) stay
-`Unlowered` until Task 23, and so SIMD's row in `CompilerFeatureTable` does not name x86-64 among the targets that
-lower it: x86-64 refuses a SIMD module in `checkModule()`, as before Task 22, until every operation lowers. Its
-executed tests (`X86_64Simd.*`) compile through a target that says it lowers SIMD: `ITarget::loweredFeatures()`,
-which the Compiler admits a module by and passes to selection (`SelectionContext::lowered`), is a backend's
-`moduleFeatures()` of its architecture, and the test harness's target (`execution::testing::compileModule()`,
-`InstanceOptions::lowered`) and the selection tests' (`SelectionOptions::lowered`) name SIMD besides, through
-`x86_64/testing/SimdLowering.hpp` (`compileSimd()`, `instantiateSimd()`, `simdSelection()`), the one seam every
-x86-64 SIMD test takes.
+are. With Task 23's rows every operation lowers, and SIMD's and relaxed SIMD's rows in `CompilerFeatureTable` name
+both targets among those that lower them (still `Staged`: Task 28 flips them to `Compiled`). Its executed tests
+(`X86_64Simd.*`, `X86_64Relaxed.*`) compile through `x86_64/testing/SimdLowering.hpp` (`compileSimd()`,
+`instantiateSimd()`, `simdSelection()`), the one seam every x86-64 SIMD test takes, which named SIMD and relaxed
+SIMD as lowered (`ITarget::loweredFeatures()`, `SelectionContext::lowered`) while the column did not.
+
+x86-64's vector memory, lanes, shuffles, constants and relaxed rows (P5b Task 23) are data too. A sequence may also
+name General operands (a replace's scalar, an extract's result) and the access's memory operand (`Mem`: what a load
+reads, or a lane store writes, the access's fault site under guard pages), an immediate of the instruction's lane
+(`lane()`, `LaneImmediate`) and a constant of the module's pool (`pool()`); a VEX row's form as it is needs the Vex
+encoding (`minimumEncodingOf()`). The thirteen vector loads, a lane's load and store of every width, and the
+extracts and replaces are `x86_64/VectorChoices.def`'s rows, a sequence per shape, tier and, where it differs, lane
+(`movdqu`; SSE4.1's `pmovsx`/`pmovzx`, `pinsr*`, `pextr*`, `insertps`; SSSE3's `pshufb` and `movddup` splats; AVX2's
+`vpbroadcast*`; SSE2's unpacks, `pinsrw` and `pextrw`, and a byte shifted into its lane and blended in by a mask),
+which a `vectorChoice()` row of the highest tier its features run selects. Every access goes through its
+`check_memory`, whose clamp covers the whole address under Spectre (the access's memory operand the clamped pointer,
+or the base and the clamped index + offset, no displacement past the clamp). `v128.const` is
+`Pseudo::LoadVectorConstant`: `pxor` for zero and `pcmpeqd` for all ones (`VectorIdiomTable`), any other constant
+`movdqu` RIP-relative from the module's pool (`VectorConstantPool`, after every function, in
+`CompiledCode::dataRanges`, first-use order, D11); `pshufb`'s indices are pool constants too. `i8x16.shuffle` takes
+`x86_64/ShufflePatterns.def`'s cheapest row the features run (D12): `pshufd`, `pshuflw`/`pshufhw`, the unpacks,
+`movss`/`movsd`, `shufps`, SSSE3's `palignr` and `pshufb` of one operand or of both and `por`, SSE4.1's `pblendw`,
+and SSE2's fallback, each word made in a General register (`pextrw`, the bytes shifted and or'd) and inserted
+(`pinsrw`). `i8x16.swizzle` is `paddusb` of 0x70 and `pshufb` with SSSE3, and without it the `VectorSwizzle` stub
+per half (D10's SSE2 fallback by a stub). The relaxed production rows compute the choices
+`x86_64/RelaxedChoices.hpp` records per row (`X64RelaxedChoiceTable`; each tier's policy normative): `madd` and
+`nmadd` fused, `vfmadd213ps` with FMA and the `VectorFusedMultiplyAdd` stub per half below it (ruled 2026-12-11);
+laneselect by each lane's top bit under AVX (`vpblendvb`, `vblendvps`), bit by bit in legacy SSE; `pshufb`,
+`pmulhrsw` and `pmaddubsw` with SSSE3, choice 0 and the signed saturating dot products without; and `cvttps2dq`,
+`cvttpd2dq`, `minps` and `maxps` of the operands exchanged on every tier. Their deterministic rows compute the
+text's profile on every tier, FMA or not (`madd` unfused, `mulps` then `addps`). With Task 21's integer rows, x86-64
+runs the spec suite's `simd` and `relaxed-simd` files with the probe masked to {SSE2} and {SSE4.1}
+(`Spec.simdUnderAMaskedProbe`).
 
 ## Exception handling (P5b-b)
 
@@ -751,7 +775,8 @@ Every allocation of a compile goes through the counting arena of `LoadLimits::ma
 budget the fast interpreter's lowering draws on. Before any of its work, each function reserves its bound on
 that arena: the weights of its units, each by its class (`compiler::CompileWeights`: an instruction's class is
 its opcode's; a `br_table` label, a declared local, a parameter of its type and an argument of its calls are classes
-of their own), plus `CompileFunctionOverheadBytes`. A module whose function's bound does not fit what is left of the budget is
+of their own; a class cheaper with a CPU feature the target has takes that feature's weight,
+`compiler::CompileWeightsWithFeature`), plus `CompileFunctionOverheadBytes`. A module whose function's bound does not fit what is left of the budget is
 refused `BudgetExceeded` before that function is translated, not after its peak; a body over
 `CompileLimits::maxFunctionBodyUnits` is refused `FunctionTooLarge` before its bound is reserved. Past its bound,
 a function draws on the rest of the budget, refused at the first allocation past it. Each function's code is
@@ -802,6 +827,9 @@ The published constants (checked against the code by `PublishedLimits.compilerCo
 - `CompileWeights reference check (arm64)`: 1353 bytes per unit, the compile memory a unit of the class reserves, measured on br_on_null and ref.as_non_null of a global.
 - `CompileWeights call argument (x86-64)`: 248 bytes per unit, the compile memory a unit of the class reserves, measured on calls of 1'000 arguments.
 - `CompileWeights call argument (arm64)`: 230 bytes per unit, the compile memory a unit of the class reserves, measured on calls of 1'000 arguments.
+- `CompileWeights vector shuffle (x86-64)`: 33737 bytes per unit, the compile memory a unit of the class reserves, measured on 4'096 distinct i8x16.shuffles of two operands, on x86-64 without SSSE3.
+- `CompileWeights vector shuffle (arm64)`: 486 bytes per unit, the compile memory a unit of the class reserves, measured on 4'096 distinct i8x16.shuffles of two operands, on x86-64 without SSSE3.
+- `CompileWeightsWithFeature vector shuffle (x86-64, SSSE3)`: 3354 bytes per unit, the compile memory a unit of the class reserves on a target with the feature, measured on 4'096 distinct i8x16.shuffles of two operands, with SSSE3's pshufb.
 - `CompileFunctionOverheadBytes (x86-64)`: 187854 bytes, what every function reserves besides, however small its body.
 - `CompileFunctionOverheadBytes (arm64)`: 161645 bytes, what every function reserves besides, however small its body.
 - `CompileLiveInEntryBytes`: 21 bytes per live-in entry, what each value live into a block reserves past its function's bound, as liveness finds it.
@@ -870,6 +898,18 @@ and Deterministic alike, Spectre guard on (2026-11-29):
 | parameter | functions of 1'000 parameters, with and without a call (2026-12-11) | 642 (around a call) | 963 |
 | reference check | `br_on_null` and `ref.as_non_null` of a global (2026-12-11) | 2'239 | 3'359 |
 | call argument | calls of 1'000 arguments, 996 of them distinct constants (2026-12-12) | 165 (GCC 16 `gcc-debug` on the reference machine; 86 under Clang) | 248 |
+| vector shuffle | 4'096 distinct `i8x16.shuffle`s of two operands, without SSSE3: each word of the result built of two `pextrw` and a `pinsrw` (2026-12-13, clang `macos-clang`) | 22'491 | 33'737 |
+
+A class whose lowering takes a sequence of its own without a CPU feature is measured without it, its column's
+weight, and with it as a row of `CompileWeightsWithFeature`, which a target with the feature reserves instead
+(`compiler::compileWeightOf()`, measured by `Hostile.eachFeatureWeightStaysWithinItsWeight`). The vector shuffle
+is the one such class (#95): x86-64 has no byte permute before SSSE3, so the general `i8x16.shuffle` builds each
+word of its result from two `pextrw` and a `pinsrw`, up to 64 instructions, and reserves 33'737 bytes; with
+SSSE3 it is two `pshufb` and a `por`, a largest share of 2'236 bytes and a weight of 3'354. Each shuffle of the
+probe has a mask of its own, since a pool keeps one constant per distinct mask. Under Plain's 992 bytes,
+32'768 distinct shuffles (`Hostile.manyDistinctShufflesWithinTheArtifactCap`) overran their reservation on
+x86-64 at every tier, by 1.6 times with SSSE3 and by 10.7 without; under these weights the function reserves
+1.1 GB without SSSE3, refused `BudgetExceeded` before its work, and 143 MB with it, which it stays within.
 
 A `br_table` label is measured on one table of 16'384 labels as well as on runs of narrow ones (2026-12-02):
 a run of narrow tables frees each table's temporaries before the next, so its share is what a label keeps,
@@ -901,6 +941,7 @@ allocated does not depend on the sanitizer):
 | parameter | 657 (1'000 parameters alone, 2026-12-11) | 986 |
 | reference check | 902 | 1'353 |
 | call argument | 153 (GCC 16 `gcc-debug`, 2026-12-12; under Clang none past the constants' Plain 1'157) | 230 |
+| vector shuffle | 324 (`tbl` of two registers and its pool constant, 2026-12-13) | 486 |
 
 arm64's overhead is the most any spec selftest function allocated past its units' weights on arm64, 107'763
 bytes (`Arm64Hostile.specFunctionsStayWithinTheirReservation`), with half again of headroom: 161'645. Under

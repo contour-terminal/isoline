@@ -242,6 +242,19 @@ std::vector<std::string> compilerConstantLines()
                 .unit = "bytes per unit",
                 .rule = std::format("the compile memory a unit of the class reserves, measured on {}",
                                     row.measuredBy) });
+    for (auto const& row: isoline::compiler::CompileWeightsWithFeature)
+        constants.push_back(CompilerConstant {
+            .name = std::format(
+                "CompileWeightsWithFeature {} ({}, {})",
+                isoline::compiler::CompileWeights[static_cast<std::size_t>(row.weightClass)].name,
+                isoline::compiler::CompileArchitectureNames[static_cast<std::size_t>(row.architecture)],
+                isoline::compiler::machine::CpuFeatureTable[static_cast<std::size_t>(row.feature)].name),
+            .value = row.bytesPerUnit,
+            .unit = "bytes per unit",
+            .rule =
+                std::format("the compile memory a unit of the class reserves on a target with the feature, "
+                            "measured on {}",
+                            row.measuredBy) });
     for (auto const [column, architecture]:
          core::views::enumerate(isoline::compiler::CompileArchitectureNames))
         constants.push_back(CompilerConstant {

@@ -1122,6 +1122,7 @@ if(ISOLINE_TESTING)
         "X86_64Encoder|300"
         "X86_64Exceptions|300"
         "X86_64MachineVerifier"
+        "X86_64Relaxed|300"
         "X86_64Selector"
         "X86_64Simd|900"
         "X86_64TailCall|300")

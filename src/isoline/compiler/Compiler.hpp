@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -59,10 +60,13 @@ enum class CompileWeightClass : uint8_t
                     ///< operand, its liveness up to the call, its outgoing register or stack slot and its
                     ///< move there (#261: a return_call of 1'000 arguments overran a reservation that
                     ///< counted none).
+    VectorShuffle,  ///< i8x16.shuffle: its mask's pool constants, or on x86-64 without SSSE3 its word-by-word
+                    ///< fallback of up to 64 instructions (#95: 32'768 distinct shuffles overran Plain's
+                    ///< weight on x86-64 at every tier).
 };
 
 /// The last CompileWeightClass enumerator.
-inline constexpr auto LastCompileWeightClass = CompileWeightClass::CallArgument;
+inline constexpr auto LastCompileWeightClass = CompileWeightClass::VectorShuffle;
 
 /// One value per machine::Architecture, at its enumerator's index: x86-64's, then arm64's; each has a weight
 /// column of its own. A target's backend allocates what its own selection, allocation and encoding allocate,
@@ -154,6 +158,10 @@ inline constexpr auto CompileWeights = std::to_array<CompileWeightRow>({
       .name = "call argument",
       .bytesPerUnit = { 248, 230 },
       .measuredBy = "calls of 1'000 arguments" },
+    { .weightClass = CompileWeightClass::VectorShuffle,
+      .name = "vector shuffle",
+      .bytesPerUnit = { 33'737, 486 },
+      .measuredBy = "4'096 distinct i8x16.shuffles of two operands, on x86-64 without SSSE3" },
 });
 
 namespace detail
@@ -171,6 +179,49 @@ namespace detail
 
 static_assert(detail::compileWeightsAreComplete(),
               "CompileWeights must hold one row per CompileWeightClass, at the index of its enumerator");
+
+/// A weight a class's units reserve in place of their column's on one architecture whose target has a CPU
+/// feature: a class whose lowering takes a sequence of its own without the feature is measured without it
+/// (CompileWeights), and this row is what its units cost with it.
+struct CompileWeightWithFeature
+{
+    CompileWeightClass weightClass;     ///< The class.
+    machine::Architecture architecture; ///< The architecture whose column it replaces.
+    machine::CpuFeature feature;        ///< The feature the target must have.
+    uint64_t bytesPerUnit;              ///< The bytes a unit of the class reserves there (published).
+    std::string_view measuredBy;        ///< What it was measured on.
+};
+
+/// The weights that replace a column's with a CPU feature, measured by
+/// Hostile.eachFeatureWeightStaysWithinItsWeight as CompileWeights are, the class's probes compiled with the
+/// feature. A class's weight on a target is the least of its column's and those of the rows whose feature
+/// the target has (compileWeightOf()).
+inline constexpr auto CompileWeightsWithFeature = std::to_array<CompileWeightWithFeature>({
+    { .weightClass = CompileWeightClass::VectorShuffle,
+      .architecture = machine::Architecture::X64,
+      .feature = machine::CpuFeature::Ssse3,
+      .bytesPerUnit = 3'354,
+      .measuredBy = "4'096 distinct i8x16.shuffles of two operands, with SSSE3's pshufb" },
+});
+
+/// The bytes a unit of @p weightClass reserves on @p architecture with @p features: its column's
+/// (CompileWeights), or a row of CompileWeightsWithFeature whose feature @p features has, the least of them.
+/// @param weightClass The class.
+/// @param architecture What it is compiled for.
+/// @param features The target's CPU features.
+/// @return The bytes.
+[[nodiscard]] constexpr uint64_t compileWeightOf(CompileWeightClass weightClass,
+                                                 machine::Architecture architecture,
+                                                 machine::CpuFeatures features) noexcept
+{
+    auto bytes = CompileWeights[static_cast<std::size_t>(weightClass)]
+                     .bytesPerUnit[static_cast<std::size_t>(architecture)];
+    for (auto const& row: CompileWeightsWithFeature)
+        if (row.weightClass == weightClass && row.architecture == architecture
+            && features.contains(row.feature))
+            bytes = std::min(bytes, row.bytesPerUnit);
+    return bytes;
+}
 
 /// An opcode whose instructions are neither Plain nor memory accesses, and their class.
 struct CompileWeightOpcode
@@ -284,6 +335,7 @@ inline constexpr auto CompileWeightOpcodes = std::to_array<CompileWeightOpcode>(
     { .opcode = binary::Opcode::F64Floor, .weightClass = CompileWeightClass::FloatRounding },
     { .opcode = binary::Opcode::F64Trunc, .weightClass = CompileWeightClass::FloatRounding },
     { .opcode = binary::Opcode::F64Nearest, .weightClass = CompileWeightClass::FloatRounding },
+    { .opcode = binary::Opcode::I8x16Shuffle, .weightClass = CompileWeightClass::VectorShuffle },
 });
 
 /// How an opcode's immediate decides its weight class, when CompileWeightOpcodes has no row for it.
@@ -373,19 +425,23 @@ inline constexpr uint64_t CompileLiveInEntryBytes = 21;
 ///              its type index is one of them).
 /// @param function The function, as decoded.
 /// @param architecture What it is compiled for.
+/// @param features The target's CPU features, which pick a class's weight (compileWeightOf()).
 /// @return The bytes.
 [[nodiscard]] uint64_t compileReservationOf(translation::ModuleIndex const& index,
                                             binary::Function const& function,
-                                            machine::Architecture architecture) noexcept;
+                                            machine::Architecture architecture,
+                                            machine::CpuFeatures features) noexcept;
 
 /// compileReservationOf() for a caller without @p module's index (a test): builds one first, from the heap.
 /// @param module The module that holds @p function.
 /// @param function The function, as decoded.
 /// @param architecture What it is compiled for.
+/// @param features The target's CPU features.
 /// @return The bytes.
 [[nodiscard]] uint64_t compileReservationOf(binary::Module const& module,
                                             binary::Function const& function,
-                                            machine::Architecture architecture);
+                                            machine::Architecture architecture,
+                                            machine::CpuFeatures features);
 
 /// One architecture's code expansion: what derives a function's code cap from its shape (artifactCapOf()).
 struct ArtifactExpansionRow

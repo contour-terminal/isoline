@@ -3753,6 +3753,30 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         case Pseudo::FillMemory:
         case Pseudo::SharedFillMemory: fillMemory(*this, instruction); return;
         case Pseudo::AtomicLoop: atomicLoop(*this, instruction); return;
+        case Pseudo::LoadVectorConstant: {
+            // Zero is pxor and all ones pcmpeqd of the register with itself, which no instruction before
+            // need have written; any other constant is RIP-relative to its entry in the module's pool (P5b
+            // Decision D11), ±2 GiB from anywhere in the module: no island. movdqu reads any address; the
+            // pool keeps each entry 16-aligned.
+            auto const low = static_cast<uint64_t>(immediateOf(operands[1]));
+            auto const high = static_cast<uint64_t>(immediateOf(operands[2]));
+            if (auto const idiom = vectorIdiomOf(low, high))
+            {
+                auto const vex = assembler.encoding() != VectorEncoding::Legacy;
+                auto const form = vex ? *vexFormOf(*idiom) : *idiom;
+                if (vex)
+                    assembler.emit(form, { operands[0], operands[0], operands[0] });
+                else
+                    assembler.emit(form, { operands[0], operands[0] });
+                return;
+            }
+            Require(_labels->vectorConstants != nullptr);
+            auto const entry = _labels->vectorConstants->labelOf(low, high);
+            auto const constant = MachineOperand { machine::ConstantOperand { .slot = 0 } };
+            assembler.emit(
+                Mnemonic::MovdquRM, std::to_array({ operands[0], constant }), std::span { &entry, 1 });
+        }
+            return;
     }
 }
 

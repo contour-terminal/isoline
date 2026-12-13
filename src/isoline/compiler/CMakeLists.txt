@@ -58,6 +58,7 @@ target_sources(isoline_core
         x86_64/InstructionText.cpp
         x86_64/Lowering.cpp
         x86_64/LoweringAtomics.cpp
+        x86_64/LoweringVector.cpp
         x86_64/Selector.cpp
         x86_64/Target.cpp
         x86_64/Trampoline.cpp
@@ -140,12 +141,18 @@ target_sources(isoline_core
             x86_64/Instructions.hpp
             x86_64/InstructionText.hpp
             x86_64/Lowering.hpp
+            x86_64/LoweringVector.hpp
             x86_64/Registers.hpp
+            x86_64/RelaxedChoices.hpp
             x86_64/Selection.def
             x86_64/Selector.hpp
+            x86_64/ShufflePatterns.def
+            x86_64/ShufflePatterns.hpp
             x86_64/SlotCopies.hpp
             WindowsUnwind.hpp
             x86_64/Target.hpp
+            x86_64/VectorChoices.def
+            x86_64/VectorChoices.hpp
             x86_64/VectorSequences.def
             x86_64/VectorSequences.hpp)
 

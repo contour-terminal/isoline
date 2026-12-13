@@ -775,6 +775,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/x86_64/LoweringAtomics.cpp`: `Columns`, indexed by Locking, then InMemoryOperand; member pointers to AtomicReadModifyWriteRow's in-memory columns, read by the file's inMemoryFormOf() alone
 - `compiler/x86_64/Target.cpp`: `PseudoNameTable`, indexed by Pseudo; its rows hold the names only the file's nameOf() reports
 - `execution/RuntimeStubs.cpp`: `FloatRoundTable`, indexed by FloatRoundOperation; its rows hold the kernel only the FloatRound stub calls
+- `execution/RuntimeStubs.cpp`: `FusedMultiplyAddTable`, indexed by FusedMultiplyAddOperation; its rows name the relaxed instruction whose fused choice only the VectorFusedMultiplyAdd stub computes
 - `api/ExecutionEngines.cpp`: `StoreErrorOfExecutorError`, indexed by ExecutorError; the StoreError only the file's executor factory reports
 - `api/Module.cpp`: `importsByKind`, indexed by ExternKind; local to its function, each row collects one kind's import positions
 - `compiler/Compiler.cpp`: `WeightClassOfOpcode`, CompileWeightOpcodes indexed by Opcode for lookup, built from it by a lambda; read by the file's reservation alone

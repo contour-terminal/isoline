@@ -54,7 +54,6 @@ using isoline::compiler::x86_64::SelectionTable;
 using isoline::compiler::x86_64::SimdTierRow;
 using isoline::compiler::x86_64::SimdTierTable;
 using isoline::compiler::x86_64::testing::atEveryTier;
-using isoline::compiler::x86_64::testing::compileSimd;
 using isoline::compiler::x86_64::testing::isLegacySse;
 using isoline::compiler::x86_64::testing::namesOf;
 using isoline::compiler::x86_64::testing::selectEvery;
@@ -163,18 +162,14 @@ void checkLanes(V128 actual, V128 expected, Type lanes, ExecutionMode mode, NanL
 
 } // namespace
 
-TEST_CASE("X86_64Simd.compiledOnlyThroughATargetThatLowersSimd")
+TEST_CASE("X86_64Simd.compiledThroughTheTargetItself")
 {
-    // x86-64 lowers SIMD in part, so CompilerFeatureTable's row does not name it: its backend refuses a SIMD
-    // module in checkModule(), and these tests compile through a target that says it lowers SIMD.
+    // x86-64 lowers every SIMD operation since P5b Task 23, so CompilerFeatureTable's row names it: its own
+    // target compiles a SIMD module, with no seam saying it lowers SIMD.
     auto const module = moduleOf("(module (func (param v128 v128) (result v128) "
                                  "(f32x4.add (local.get 0) (local.get 1))))");
     auto const config = configFor(Architecture::X64, ExecutionMode::Production, {});
-    auto const refused = isoline::execution::testing::compileModule(*module, config);
-    REQUIRE_FALSE(refused.has_value());
-    CHECK(refused.error().code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
-    CHECK(refused.error().feature == isoline::Feature::Simd);
-    auto const compiled = compileSimd(*module, config);
+    auto const compiled = isoline::execution::testing::compileModule(*module, config);
     if (!compiled)
         UNSCOPED_INFO("refused: " << isoline::compiler::describe(compiled.error()));
     CHECK(compiled.has_value());

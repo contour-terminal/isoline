@@ -220,10 +220,16 @@ enum class RuntimeStub : uint8_t
     /// throw: (tag) → an exception of the tag, its payload read from ExecutionState::hostScratch, unwound.
     Throw,
     ThrowReference, ///< throw_ref: (the exnref's word) → its exception unwound; a null traps.
+    /// A relaxed fused multiply-add the CPU cannot do inline (x86-64 without FMA): (a
+    /// FusedMultiplyAddOperation, a's, b's and c's 64-bit half) → the result's half, by numerics::.
+    VectorFusedMultiplyAdd,
+    /// i8x16.swizzle the CPU cannot do inline (x86-64 without SSSE3): (the vector's low and high 64 bits, a
+    /// 64-bit half of the indices) → that half of the result, by numerics::.
+    VectorSwizzle,
 };
 
 /// The last RuntimeStub enumerator, for checking RuntimeStubTable's size.
-inline constexpr auto LastRuntimeStub = RuntimeStub::ThrowReference;
+inline constexpr auto LastRuntimeStub = RuntimeStub::VectorSwizzle;
 
 /// The stubs an exception starts unwinding from (P5b Decision D16): a throw's site is its call of one, keyed
 /// by that call's return address.
@@ -304,6 +310,21 @@ enum class FloatRoundOperation : uint8_t
     F64Trunc,   ///< f64.trunc.
     F64Nearest, ///< f64.nearest.
 };
+
+/// The fused multiply-add VectorFusedMultiplyAdd computes (P5b Decision D14, ruled 2026-12-11: production
+/// relaxed_madd and relaxed_nmadd are fused on every target, through this stub below x86-64's FMA tier): its
+/// first operand. Its others are one 64-bit half each of a, b and c, two f32 lanes or one f64 lane, and its
+/// value that half of a × b + c (nmadd: −a × b + c) rounded once: relaxed madd's choice 0, by numerics::.
+enum class FusedMultiplyAddOperation : uint8_t
+{
+    F32x4Madd,  ///< f32x4.relaxed_madd.
+    F32x4Nmadd, ///< f32x4.relaxed_nmadd.
+    F64x2Madd,  ///< f64x2.relaxed_madd.
+    F64x2Nmadd, ///< f64x2.relaxed_nmadd.
+};
+
+/// The last FusedMultiplyAddOperation enumerator.
+inline constexpr auto LastFusedMultiplyAddOperation = FusedMultiplyAddOperation::F64x2Nmadd;
 
 /// A field of PendingAbrupt, in declaration order.
 enum class PendingAbruptField : uint8_t

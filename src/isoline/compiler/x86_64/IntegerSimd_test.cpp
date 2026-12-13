@@ -150,11 +150,10 @@ TEST_CASE("X86_64Simd.noLegacySseUnderAvx")
     CHECK(scanned >= integers.cases.size());
 }
 
-TEST_CASE("X86_64Simd.vectorStoreRefusedUntilLowered")
+TEST_CASE("X86_64Simd.vectorStoreOfAnIntegerResultCompiles")
 {
-    // v128.store is P5b Task 23's: a function whose integer rows all select stores its vector through the
-    // StoredVector row, which refuses UnsupportedFeature naming SIMD, as every Unlowered row does, rather
-    // than reaching the Store row, whose StoreFormTable has no V128 form.
+    // v128.store (P5b Task 23: StoreFormTable's V128 row, movdqu) of an integer row's result compiles at
+    // every tier.
     auto const module = isoline::execution::testing::moduleOf(
         "(module (memory 1) (func (param i32 v128)"
         " (v128.store (local.get 0) (i8x16.add (local.get 1) (local.get 1)))))");
@@ -165,10 +164,8 @@ TEST_CASE("X86_64Simd.vectorStoreRefusedUntilLowered")
             *module,
             isoline::execution::testing::configFor(
                 isoline::compiler::machine::Architecture::X64, ExecutionMode::Production, tier.features));
-        REQUIRE_FALSE(code.has_value());
-        CHECK(code.error().code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
-        CHECK(code.error().feature == isoline::Feature::Simd);
-        // Refused by selection (the StoreVector row), not up front by checkModule().
-        CHECK(code.error().function == std::optional<uint32_t> { 0 });
+        if (!code)
+            UNSCOPED_INFO("refused: " << isoline::compiler::describe(code.error()));
+        CHECK(code.has_value());
     }
 }

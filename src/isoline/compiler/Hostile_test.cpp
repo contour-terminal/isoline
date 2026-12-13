@@ -48,8 +48,10 @@
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
+#include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -545,7 +547,7 @@ constexpr auto HostileShapes = std::array {
     return std::format("{}; {} units, reservation {}, allocation peak {}, arena peak {}",
                        outcome,
                        isoline::binary::bodyUnits(function),
-                       compileReservationOf(module.module(), function, architecture),
+                       compileReservationOf(module.module(), function, architecture, {}),
                        arena.allocationPeak(),
                        arena.peak());
 }
@@ -595,7 +597,7 @@ void checkHostileShape(HostileShape const& shape,
                  arena.allocationPeak(),
                  arena.allocationPeak() / std::max(units, uint64_t { 1 }));
     CHECK(arena.allocationPeak() <= arena.windows().front().reservation);
-    CHECK(arena.peak() >= compileReservationOf(module->module(), function, architecture));
+    CHECK(arena.peak() >= compileReservationOf(module->module(), function, architecture, {}));
     CHECK(arena.charged() == 0);
 }
 
@@ -772,7 +774,7 @@ void checkLiveInEntries(LiveInRow const& row, ExecutionMode mode)
     REQUIRE(compiled.has_value());
     auto const& window = arena.windows().front();
     auto const allocated = window.peak - window.baseline;
-    auto const bound = compileReservationOf(module->module(), function, P5Architecture);
+    auto const bound = compileReservationOf(module->module(), function, P5Architecture, {});
     auto const charged = (window.reservation - bound) / isoline::compiler::CompileLiveInEntryBytes;
     INFO("reservation " << window.reservation << ", " << charged << " live-in entries charged");
     CHECK(allocated <= window.reservation);
@@ -901,6 +903,33 @@ constexpr auto WideCall = "local.get 2 local.get 2 local.get 2 local.get 2 local
     return piece + " call $probe local.set 0";
 }
 
+/// How many shuffles shufflePiece() chains, each of a mask of its own.
+constexpr auto ProbeShuffles = uint32_t { 4'096 };
+
+/// ProbeShuffles shuffles of an accumulator and $v128, each of a mask of its own, as a module of many
+/// distinct shuffles has them (#95): each a constant of its own wherever a lowering keeps its mask in a pool,
+/// and one no cheaper pattern matches. With SSSE3, pshufb of each operand and por; without it, each word
+/// built of two pextrw (shuffleWords()), its low byte odd, so that none is whole and each takes the shift
+/// besides. The low bytes of the first three words are the shuffle's index in base 16, which makes the masks
+/// distinct; the other bytes a pseudo-random choice of the 32 lanes. A shuffle reads one plain unit besides,
+/// as one of a chain of them does.
+[[nodiscard]] std::string shufflePiece()
+{
+    auto piece = std::string { "local.get 2 i64x2.splat" };
+    for (auto const shuffle: std::views::iota(uint32_t { 0 }, ProbeShuffles))
+    {
+        piece += " local.get $v128 i8x16.shuffle";
+        auto state = (uint64_t { shuffle } * 0x9E37'79B9'7F4A'7C15U) | 1U;
+        for (auto const word: std::views::iota(uint32_t { 0 }, uint32_t { 8 }))
+        {
+            state = (state * 6'364'136'223'846'793'005U) + 1'442'695'040'888'963'407U;
+            auto const digit = word < 3 ? (shuffle >> (4 * word)) & 15U : static_cast<uint32_t>(state >> 60U);
+            piece += std::format(" {} {}", (2 * digit) + 1, (state >> 32U) & 31U);
+        }
+    }
+    return piece + " i64x2.extract_lane 1 local.set 2";
+}
+
 /// Every probe of the weight column, by class.
 std::vector<WeightProbe> const& weightProbes()
 {
@@ -910,6 +939,7 @@ std::vector<WeightProbe> const& weightProbes()
     // tables frees each before the next, and its operand list has just outgrown a doubling.
     static auto const widestSwitchPiece = wideSwitch(16'384);
     static auto const thousandArgumentPiece = thousandArgumentCall();
+    static auto const shuffles = shufflePiece();
     static auto const probes = std::vector<WeightProbe> {
         { CompileWeightClass::Plain,
           "arithmetic",
@@ -1146,6 +1176,7 @@ std::vector<WeightProbe> const& weightProbes()
           "br_on_null and ref.as_non_null",
           "block global.get $reference br_on_null 0 drop end global.get $reference ref.as_non_null drop",
           20'000 },
+        { CompileWeightClass::VectorShuffle, "4'096 distinct i8x16.shuffles of two operands", shuffles, 1 },
     };
     return probes;
 }
@@ -1216,10 +1247,15 @@ static_assert(
             wat += " i64";
         wat += ")";
     }
+    if (probe.piece.contains("$v128"))
+        wat += " (local $v128 v128)";
     // A piece of the f32 local has it start as the f64 parameter, not as the constant 0 it would fold to
     // nothing; the others leave it constant, so that it is not one more value live across all their blocks.
     if (probe.piece.contains("local.get 5"))
         wat += " local.get 3 f32.demote_f64 local.set $f32";
+    // A piece of $v128 declares it, and has it start as the f64 parameter for the same reason.
+    if (probe.piece.contains("$v128"))
+        wat += " local.get 3 f64x2.splat local.set $v128";
     for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, probe.repetitions))
         wat.append(" ").append(probe.piece);
     wat += ProbeModuleAfter;
@@ -1409,8 +1445,11 @@ namespace
 /// the class, the whole allocation counted against those units alone; and so within its reservation. It
 /// prints what it measured, which docs/compiler.md's table records; a weight is the most of its class's
 /// probes with half again of headroom. Both modes: Deterministic adds a countdown to every poll. Measured
-/// for @p architecture's column, compiled for it on every host.
-void checkWeightClass(isoline::compiler::CompileWeightClass weightClass, Architecture architecture)
+/// for @p architecture's column, compiled for it with @p features on every host: the column's own weight
+/// without any, a row of CompileWeightsWithFeature's with its feature (compileWeightOf()).
+void checkWeightClass(isoline::compiler::CompileWeightClass weightClass,
+                      Architecture architecture,
+                      isoline::compiler::machine::CpuFeatures features)
 {
     auto const column = static_cast<std::size_t>(architecture);
     REQUIRE(std::ranges::any_of(weightProbes(),
@@ -1423,8 +1462,10 @@ void checkWeightClass(isoline::compiler::CompileWeightClass weightClass, Archite
             auto const module = moduleOf(probe);
             auto const& function = module->module().code.front();
             auto arena = MeasuringArena { LargeBudget };
-            auto const compiled = compileOn(
-                *module, uncapped(hostileConfigFor(architecture, mode, {})), arena, CompileCancellation {});
+            auto const compiled = compileOn(*module,
+                                            uncapped(hostileConfigFor(architecture, mode, features)),
+                                            arena,
+                                            CompileCancellation {});
             INFO(probe.name << (mode == ExecutionMode::Production ? " (Production)" : " (Deterministic)")
                             << ": "
                             << (compiled ? std::string { "compiled" }
@@ -1435,13 +1476,15 @@ void checkWeightClass(isoline::compiler::CompileWeightClass weightClass, Archite
             auto const allocated = window.peak - window.baseline;
             auto const units = unitsOf(module->module(), function, probe.weightClass);
             REQUIRE(units > 0);
-            auto const weight =
+            auto const& weight =
                 isoline::compiler::CompileWeights[static_cast<std::size_t>(probe.weightClass)];
+            auto const bytesPerUnit =
+                isoline::compiler::compileWeightOf(probe.weightClass, architecture, features);
             // The class's share: the allocation less the weights of the function's other units.
             auto const reservation =
-                isoline::compiler::compileReservationOf(module->module(), function, architecture);
+                isoline::compiler::compileReservationOf(module->module(), function, architecture, features);
             auto const others = reservation - isoline::compiler::CompileFunctionOverheadBytes[column]
-                                - (units * weight.bytesPerUnit[column]);
+                                - (units * bytesPerUnit);
             auto const perUnit = (allocated > others ? allocated - others : 0) / units;
             std::println(
                 "{} weight probe {} ({}): {} units of {}, {} bytes allocated, {} per unit (weight {})",
@@ -1452,8 +1495,8 @@ void checkWeightClass(isoline::compiler::CompileWeightClass weightClass, Archite
                 weight.name,
                 allocated,
                 perUnit,
-                weight.bytesPerUnit[column]);
-            CHECK(perUnit <= weight.bytesPerUnit[column]);
+                bytesPerUnit);
+            CHECK(perUnit <= bytesPerUnit);
             CHECK(allocated <= reservation);
         }
 }
@@ -1462,7 +1505,7 @@ void checkWeightClass(isoline::compiler::CompileWeightClass weightClass, Archite
 template <Architecture Target, std::size_t Index>
 void weightClassCase()
 {
-    checkWeightClass(isoline::compiler::CompileWeights[Index].weightClass, Target);
+    checkWeightClass(isoline::compiler::CompileWeights[Index].weightClass, Target, {});
 }
 
 /// The case name of weight class @p row for @p architecture: Hostile.eachWeightClassStaysWithinItsWeight.<its
@@ -1503,6 +1546,19 @@ bool registerWeightClassCases(std::index_sequence<Index...> /*rows*/) noexcept
         std::make_index_sequence<isoline::compiler::CompileWeights.size()> {});
 } // namespace
 
+TEST_CASE("Hostile.eachFeatureWeightStaysWithinItsWeight", "[.hostile]")
+{
+    // A row of CompileWeightsWithFeature is measured as its column's weight is, its class's probes compiled
+    // for its architecture with its feature: within the row's weight per unit, and so within the reservation
+    // a target with the feature makes.
+    for (auto const& row: isoline::compiler::CompileWeightsWithFeature)
+    {
+        INFO(row.measuredBy);
+        checkWeightClass(
+            row.weightClass, row.architecture, isoline::compiler::machine::CpuFeatures {}.with(row.feature));
+    }
+}
+
 TEST_CASE("Arm64Hostile.brTableLabelsStayWithinTheirWeight")
 {
     // wasm3's br_table.0.wasm function 15, sized: one br_table naming two blocks over and over. Its arm64
@@ -1531,7 +1587,7 @@ TEST_CASE("Arm64Hostile.brTableLabelsStayWithinTheirWeight")
         auto const& window = arena.windows().front();
         allocations[static_cast<std::size_t>(index)] = window.peak - window.baseline;
         auto const reservation =
-            compileReservationOf(module->module(), module->module().code.front(), Architecture::Arm64);
+            compileReservationOf(module->module(), module->module().code.front(), Architecture::Arm64, {});
         INFO(count << " labels: " << allocations[static_cast<std::size_t>(index)] << " bytes allocated, "
                    << reservation << " reserved");
         CHECK(allocations[static_cast<std::size_t>(index)] <= reservation);
@@ -1587,14 +1643,14 @@ TEST_CASE("Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget", "[.host
             compileOn(*module, hostileConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
         INFO(name << ": " << describe(compiled, arena, *module, function));
         CHECK(isoline::binary::bodyUnits(function) >= units);
-        CHECK(compileReservationOf(module->module(), function, P5Architecture) <= budget);
+        CHECK(compileReservationOf(module->module(), function, P5Architecture, {}) <= budget);
         CHECK(compiled.has_value());
         CHECK(arena.windows().front().peak - arena.windows().front().baseline
               <= arena.windows().front().reservation);
         std::println("{}: {} units, reservation {} of a {}-byte budget, arena peak {}",
                      name,
                      isoline::binary::bodyUnits(function),
-                     compileReservationOf(module->module(), function, P5Architecture),
+                     compileReservationOf(module->module(), function, P5Architecture, {}),
                      budget,
                      arena.peak());
     }
@@ -1772,7 +1828,7 @@ void requireCompilesUnderTheDefaultBudget(ValidatedModule const& module)
                  << (compiled ? std::string { "compiled" } : isoline::compiler::describe(compiled.error())));
             REQUIRE(compiled.has_value());
             for (auto const& function: module.module().code)
-                CHECK(compileReservationOf(module.module(), function, architecture) <= budget);
+                CHECK(compileReservationOf(module.module(), function, architecture, {}) <= budget);
             for (auto const& window: arena.windows())
                 CHECK(window.peak - window.baseline <= window.reservation);
         }
@@ -1956,7 +2012,7 @@ TEST_CASE("Hostile.refusesTheLargestBodyPastTheDefaultBudget", "[.hostile]")
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
     CHECK(compiled.error().requested
-          == compileReservationOf(module->module(), module->module().code.front(), P5Architecture));
+          == compileReservationOf(module->module(), module->module().code.front(), P5Architecture, {}));
     CHECK(arena.allocationPeak() < uint64_t { 1 } << 20);
     CHECK(arena.charged() == 0);
 }
@@ -2898,6 +2954,49 @@ constexpr auto DistinctShuffles = uint32_t { 32'768 };
     return result;
 }
 
+/// Whether manyDistinctShuffles() fits the default compile budget at a tier.
+enum class ShuffleBudget : uint8_t
+{
+    Exceeded, ///< Its reservation exceeds the budget: refused with BudgetExceeded before any of its work.
+    Fits,     ///< It compiles within the budget, the artifact cap and its reservation.
+};
+
+/// One tier manyDistinctShuffles() is compiled at: an architecture, its CPU features, and what the budget
+/// makes of it.
+struct DistinctShuffleTier
+{
+    std::string_view name;                            ///< The tier, as a failure names it.
+    Architecture architecture;                        ///< What it is compiled for.
+    isoline::compiler::machine::CpuFeatures features; ///< The target's CPU features.
+    ShuffleBudget budget;                             ///< What the default budget makes of it.
+};
+
+/// The tiers manyDistinctShuffles() is compiled at: every distinct lowering of its general shuffle. x86-64's
+/// SSE2 fallback builds each word of the result with two pextrw and a pinsrw (shuffleWords()), up to 64
+/// instructions a shuffle, which reserve 33'737 bytes each (CompileWeights' vector shuffle): 32'768 of them
+/// reserve 1.1 GB, past the 256 MiB budget. With SSSE3 a shuffle is two pshufb and a por (3'354 bytes,
+/// CompileWeightsWithFeature), with AVX2 their VEX forms, and on arm64 one tbl of two registers (486).
+constexpr auto DistinctShuffleTiers = std::to_array<DistinctShuffleTier>({
+    { .name = "x86-64 SSE2",
+      .architecture = Architecture::X64,
+      .features = isoline::compiler::x86_64::SimdTierTable[0].features,
+      .budget = ShuffleBudget::Exceeded },
+    { .name = "x86-64 SSSE3",
+      .architecture = Architecture::X64,
+      .features = isoline::compiler::x86_64::SimdTierTable[1].features,
+      .budget = ShuffleBudget::Fits },
+    { .name = "x86-64 AVX2",
+      .architecture = Architecture::X64,
+      .features = isoline::compiler::x86_64::SimdTierTable[4].features,
+      .budget = ShuffleBudget::Fits },
+    { .name = "arm64", .architecture = Architecture::Arm64, .features = {}, .budget = ShuffleBudget::Fits },
+});
+
+static_assert(isoline::compiler::x86_64::SimdTierTable[0].name == "SSE2"
+                  && isoline::compiler::x86_64::SimdTierTable[1].name == "SSSE3"
+                  && isoline::compiler::x86_64::SimdTierTable[4].name == "AVX2",
+              "DistinctShuffleTiers names SimdTierTable's rows by index");
+
 } // namespace
 
 TEST_CASE("Hostile.fiftyThousandVectorsLiveAcrossALoop", "[.hostile]")
@@ -2935,32 +3034,64 @@ TEST_CASE("Hostile.fiftyThousandVectorsLiveAcrossALoop", "[.hostile]")
 TEST_CASE("Hostile.manyDistinctShufflesWithinTheArtifactCap", "[.hostile]")
 {
     // 32'768 distinct i8x16.shuffle immediates in one function, each a constant of its own wherever a
-    // lowering keeps its mask in a pool: compiled for every target that lowers SIMD in both modes under the
-    // default caps and budget, never ArtifactTooLarge (the function's code and its constants within the cap
-    // its body units derive); and run where the host runs compiled SIMD code, lane by lane as computed here.
-    auto const module = manyDistinctShuffles();
-    requireSimdCompilesUnderTheDefaultBudget(*module);
-    if (!hostRunsSimd())
-        SKIP("this host runs no compiled SIMD code");
+    // lowering keeps its mask in a pool, compiled at each tier of DistinctShuffleTiers in both modes under
+    // the default caps and budget. Where the general shuffle is a table lookup, it compiles, never
+    // ArtifactTooLarge (the function's code and its constants within the cap its body units derive), and each
+    // function allocates no more than it reserved; it runs where the host runs the tier, lane by lane as
+    // computed here. x86-64 without SSSE3 builds each shuffle word by word (shuffleWords()), and its
+    // reservation (CompileWeights' vector shuffle) exceeds the budget: refused before any of its work, never
+    // past its reservation.
+    using isoline::compiler::CompileErrorCode;
     using isoline::runtime::V128;
     using isoline::runtime::Value;
-    for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
-    {
-        auto instance = isoline::execution::testing::CompiledInstance::create(
-            module, isoline::execution::testing::hostConfig(mode, {}));
-        REQUIRE(instance.has_value());
-        for (auto const& [first, second]:
-             { std::pair { V128 { .lanes = { 0x0706'0504'0302'0100U, 0x0F0E'0D0C'0B0A'0908U } },
-                           V128 { .lanes = { 0x1716'1514'1312'1110U, 0x1F1E'1D1C'1B1A'1918U } } },
-               std::pair { V128 { .lanes = { 0xDEAD'BEEF'0123'4567U, 0x89AB'CDEF'FEDC'BA98U } },
-                           V128 { .lanes = { 0x0U, ~uint64_t { 0 } } } } })
+    auto const module = manyDistinctShuffles();
+    auto const& function = module->module().code.front();
+    auto const budget = isoline::api::LoadLimits {}.maxCompileBytes;
+    auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
+    auto ran = 0U;
+    for (auto const& tier: DistinctShuffleTiers)
+        for (auto const& [suffix, mode]: ShapeModes)
         {
-            CAPTURE(mode);
-            CHECK((*instance)->invoke(exportedFunction(**instance, "shuffle"),
-                                      std::vector<Value> { first, second })
-                  == std::vector<Value> { distinctShufflesOf(first, second) });
+            auto arena = MeasuringArena { budget };
+            auto const compiled = compileOn(*module,
+                                            hostileConfigFor(tier.architecture, mode, tier.features),
+                                            arena,
+                                            CompileCancellation {});
+            auto const reservation =
+                compileReservationOf(module->module(), function, tier.architecture, tier.features);
+            INFO(tier.name << " (" << suffix << "): "
+                           << (compiled ? std::format("{} bytes of code", compiled->code.size())
+                                        : isoline::compiler::describe(compiled.error()))
+                           << "; reservation " << reservation << ", arena peak " << arena.peak());
+            CHECK(arena.peak() <= budget);
+            CHECK(arena.charged() == 0);
+            if (tier.budget == ShuffleBudget::Exceeded)
+            {
+                REQUIRE_FALSE(compiled.has_value());
+                CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
+                CHECK(compiled.error().requested == reservation);
+                continue;
+            }
+            REQUIRE(compiled.has_value());
+            for (auto const& window: arena.windows())
+                CHECK(window.peak - window.baseline <= window.reservation);
+            if (!isoline::execution::testing::hostRuns(tier.architecture) || !host.containsAll(tier.features))
+                continue;
+            auto instance = isoline::execution::testing::CompiledInstance::create(
+                module, isoline::execution::testing::configFor(tier.architecture, mode, tier.features));
+            REQUIRE(instance.has_value());
+            for (auto const& [first, second]:
+                 { std::pair { V128 { .lanes = { 0x0706'0504'0302'0100U, 0x0F0E'0D0C'0B0A'0908U } },
+                               V128 { .lanes = { 0x1716'1514'1312'1110U, 0x1F1E'1D1C'1B1A'1918U } } },
+                   std::pair { V128 { .lanes = { 0xDEAD'BEEF'0123'4567U, 0x89AB'CDEF'FEDC'BA98U } },
+                               V128 { .lanes = { 0x0U, ~uint64_t { 0 } } } } })
+                CHECK((*instance)->invoke(exportedFunction(**instance, "shuffle"),
+                                          std::vector<Value> { first, second })
+                      == std::vector<Value> { distinctShufflesOf(first, second) });
+            ++ran;
         }
-    }
+    if (ran == 0)
+        SKIP("this host runs no tier of the distinct shuffles that compiles");
 }
 
 TEST_CASE("Hostile.compileTimeOfSimdSmithModule", "[.perf]")
