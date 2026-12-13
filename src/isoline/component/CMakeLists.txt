@@ -22,6 +22,7 @@ target_sources(isoline_component
         validate/Names.cpp
         validate/Subtyping.cpp
         runtime/AsyncBuiltins.cpp
+        runtime/BuiltinCalls.cpp
         runtime/Builtins.cpp
         runtime/ElementTypes.cpp
         runtime/HandleTable.cpp
@@ -59,6 +60,7 @@ target_sources(isoline_component
             validate/Subtyping.hpp
             validate/ValidatedComponent.hpp
             runtime/AsyncBuiltins.hpp
+            runtime/BuiltinCalls.hpp
             runtime/Builtins.hpp
             runtime/ElementTypes.hpp
             runtime/HandleTable.hpp

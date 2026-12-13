@@ -6,8 +6,6 @@
 #include <array>
 #include <cstdint>
 #include <expected>
-#include <functional>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -22,6 +20,7 @@
 #include <isoline/component/canonical/Layout.hpp>
 #include <isoline/component/canonical/LiftLower.hpp>
 #include <isoline/component/canonical/Trap.hpp>
+#include <isoline/component/runtime/BuiltinCalls.hpp>
 #include <isoline/component/runtime/Calls.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
 #include <isoline/component/runtime/Resources.hpp>
@@ -76,18 +75,6 @@ namespace
         return relation.isEqual(*given, *task).has_value();
     }
 
-    /// The abrupt end of a built-in's core call that failed with @p error: a trap crosses the core frames as
-    /// the carrier, which the call that sees it fail takes back (A4); a host failure stays one.
-    [[nodiscard]] isoline::api::Abrupt abruptOf(IBuiltinHost& host, CallError error)
-    {
-        if (auto* trap = std::get_if<Trap>(&error))
-        {
-            host.pendingTrap().raise(std::move(*trap));
-            return isoline::api::Abrupt { canonical::carrierTrap() };
-        }
-        return isoline::api::Abrupt { std::get<isoline::api::HostFailure>(std::move(error)) };
-    }
-
     /// `task.return`'s core function.
     class TaskReturn final: public isoline::api::IHostFunction
     {
@@ -108,131 +95,6 @@ namespace
       private:
         BuiltinBinding _binding;
     };
-
-    /// What an async built-in's core function runs: its core arguments in, its one result (an i32's or an
-    /// i64's bits) out if it has one.
-    using AsyncOperation = std::function<std::expected<std::optional<uint64_t>, CallError>(
-        std::span<isoline::api::Value const>)>;
-
-    /// The core function of a task, subtask, waitable, context or thread built-in: runs its operation and
-    /// writes its result as its core type says.
-    class AsyncBuiltin final: public isoline::api::IHostFunction
-    {
-      public:
-        AsyncBuiltin(IBuiltinHost& host, isoline::api::ValueKind result, AsyncOperation operation) noexcept:
-            _host { &host }, _result { result }, _operation { std::move(operation) }
-        {
-        }
-
-        [[nodiscard]] std::expected<void, isoline::api::Abrupt> call(
-            isoline::api::HostContext& /*context*/,
-            std::span<isoline::api::Value const> args,
-            std::span<isoline::api::Value> results) noexcept override
-        {
-            auto outcome = _operation(args);
-            if (!outcome)
-                return std::unexpected { abruptOf(*_host, std::move(outcome.error())) };
-            // The store checked the results' count against the function's type.
-            auto const produced = outcome->has_value();
-            ISOLINE_PRECONDITION(results.size() == (produced ? 1U : 0U));
-            if (!*outcome)
-                return {};
-            if (_result == isoline::api::ValueKind::I64)
-                results[0] = isoline::api::I64 { .bits = **outcome };
-            else
-                results[0] = isoline::api::I32 { .bits = static_cast<uint32_t>(**outcome) };
-            return {};
-        }
-
-      private:
-        IBuiltinHost* _host;
-        isoline::api::ValueKind _result; ///< The core type of its result, if it has one.
-        AsyncOperation _operation;
-    };
-
-    /// The bits of an i32 or an i64 core argument.
-    [[nodiscard]] uint64_t bitsOf(isoline::api::Value const& value) noexcept
-    {
-        if (auto const* const wide = std::get_if<isoline::api::I64>(&value))
-            return wide->bits;
-        ISOLINE_PRECONDITION(std::holds_alternative<isoline::api::I32>(value));
-        if (auto const* const narrow = std::get_if<isoline::api::I32>(&value))
-            return narrow->bits;
-        return 0; // uncovered(defence)
-    }
-
-    /// A handle or thread index a built-in took as its i32 argument.
-    [[nodiscard]] uint32_t indexArgument(isoline::api::Value const& value) noexcept
-    {
-        auto const bits = bitsOf(value);
-        ISOLINE_PRECONDITION(bits <= std::numeric_limits<uint32_t>::max());
-        return static_cast<uint32_t>(bits);
-    }
-
-    /// The core i32 type.
-    constexpr auto CoreI32 = isoline::api::ValueType { .kind = isoline::api::ValueKind::I32 };
-
-    /// The core type of a pointer of @p pointer.
-    [[nodiscard]] isoline::api::ValueType pointerValueType(canonical::PointerType pointer) noexcept
-    {
-        return pointer == canonical::PointerType::I64
-                   ? isoline::api::ValueType { .kind = isoline::api::ValueKind::I64 }
-                   : CoreI32;
-    }
-
-    /// A built-in's core function of type @p type running @p operation.
-    [[nodiscard]] BuiltinFunction asyncBuiltin(BuiltinBinding const& binding,
-                                               isoline::api::FuncType type,
-                                               AsyncOperation operation)
-    {
-        auto const result = type.results.empty() ? isoline::api::ValueKind::I32 : type.results.front().kind;
-        return BuiltinFunction { .type = std::move(type),
-                                 .function = std::make_shared<AsyncBuiltin>(
-                                     binding.host, result, std::move(operation)) };
-    }
-
-    /// The store a built-in reaching past IBuiltinHost is bound to (checked: the binding has one).
-    [[nodiscard]] ComponentStore& storeOf(BuiltinBinding const& binding) noexcept
-    {
-        ISOLINE_PRECONDITION(binding.store != nullptr);
-        return *binding.store;
-    }
-
-    /// Nothing, as an operation without a result returns it.
-    [[nodiscard]] std::expected<std::optional<uint64_t>, CallError> noResult(
-        std::expected<void, Trap> outcome)
-    {
-        if (!outcome)
-            return std::unexpected { CallError { std::move(outcome.error()) } };
-        return std::optional<uint64_t> {};
-    }
-
-    /// An operation's one result, or its error.
-    template <typename T, typename E>
-    [[nodiscard]] std::expected<std::optional<uint64_t>, CallError> oneResult(std::expected<T, E> outcome)
-    {
-        if (!outcome)
-            return std::unexpected { CallError { std::move(outcome.error()) } };
-        return std::optional<uint64_t> { static_cast<uint64_t>(*outcome) };
-    }
-
-    /// The trap of an instance that may not leave now.
-    [[nodiscard]] std::expected<void, Trap> checkMayLeave(IBuiltinHost& host, uint32_t instance)
-    {
-        if (host.resources().instances()[instance].mayLeave == MayLeave::No)
-            return std::unexpected { trapOf(TrapCode::CannotLeave) };
-        return {};
-    }
-
-    /// The current thread: what a built-in reading or blocking its thread needs. All guest code has one, a
-    /// start function and a destructor too, but a direct call's on the host's stack, whose instance has no
-    /// such built-in (directPlanOf()).
-    [[nodiscard]] Thread& currentThreadOf(IBuiltinHost& host) noexcept
-    {
-        auto* const thread = host.currentThread();
-        ISOLINE_PRECONDITION(thread != nullptr);
-        return *thread;
-    }
 
     /// definitions.py's unpack_event (2329-2335): @p event's index and payload at @p pointer of the binding's
     /// memory, each as `store` writes a u32.
@@ -705,13 +567,6 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<uint32_t, Trap> threadSwitch(IBuiltinHos
 
 namespace
 {
-
-    /// The core type of a built-in taking @p params i32s and returning @p results.
-    [[nodiscard]] isoline::api::FuncType i32Type(std::size_t params, std::size_t results)
-    {
-        return isoline::api::FuncType { .params = std::vector(params, CoreI32),
-                                        .results = std::vector(results, CoreI32) };
-    }
 
     /// The core type of a `context.get` or `context.set`: its first immediate, i32 or i64 (validated).
     [[nodiscard]] isoline::api::ValueType contextTypeOf(BuiltinBinding const& binding) noexcept
