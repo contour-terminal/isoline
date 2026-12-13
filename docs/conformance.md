@@ -444,7 +444,7 @@ with a compiled backend (an `isolineCompiledArchitectures` row of `src/isoline/C
 whose compiled engine refuses every load: `docs/embedding.md`, *Floating point*). The
 runner drives the compiler below the API, so the compiler refuses a module by its use of a feature, not by
 the feature set it was validated with: a module it refuses `UnsupportedFeature`, and every command on it or on
-a module importing from it, is skipped with the reason `compiler: <feature> deferred to P5b`.
+a module importing from it, is skipped with the reason `compiler: <feature> deferred to P5b` (none is since P5b-c's gate).
 `tests/spec/compiled-skips.txt` pins those skips per file beside `files.txt`'s; every other refusal, and every
 failed command, fails the file. A row of it may name an architecture (`X64` or `Arm64`, as
 `compiler::machine::Architecture` spells them), and then counts on that target alone: a feature P5b stages for
@@ -456,7 +456,10 @@ the other. CMake refuses an architecture it does not know at configure time (`sp
 **Implementation limits.** The compiled engine compiles the subset `compiler::compiledFeatures()` names: every
 feature of the table above, the GC cut aside, as roadmap row P5b completed it (tail calls, typed function references
 and wide arithmetic are compiled since P5b-a's gate, Task 9, exception handling since P5b-b's, Task 17, and 128-bit
-SIMD and relaxed SIMD since P5b-c's, Task 28). An embedder's `api::Engine` of the compiled
+SIMD and relaxed SIMD since P5b-c's, Task 28). Every row of `compiler::CompilerFeatureTable` is `Compiled`, so the
+compiled engine deviates from the interpreters in no feature: `tests/spec/compiled-skips.txt` holds no row, and
+threads, compiled since P21b, runs its suite on compiled code as every other source does. The one language cut left
+is the GC cut below, which every engine shares. An embedder's `api::Engine` of the compiled
 engine is constructed with features within that subset (checked), so it decodes and validates exactly the
 modules the other engines do with those features. Its own caps are `compiler::CompileLimits`, each refused with
 a named `CompileRefused`: `maxFunctionInstructions` of 4'000'000 IR instructions per function, the block

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <isoline/binary/AtomicAccess.hpp>
+#include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
@@ -128,19 +129,21 @@ std::vector<uint64_t> siteOffsetsOf(Encoding const& encoding)
     return offsets;
 }
 
-/// Whether @p opcode is a scalar load or store of linear memory.
-bool isScalarAccess(isoline::binary::Opcode opcode)
+/// Whether @p opcode is a plain load or store of linear memory: a scalar one, or a vector one (a lane's
+/// included).
+bool isPlainAccess(isoline::binary::Opcode opcode)
 {
-    return std::ranges::any_of(isoline::compiler::translation::MemoryAccessTable,
-                               [&](auto const& row) { return row.opcode == opcode; });
+    return std::ranges::contains(
+        isoline::binary::MemoryAccessTable, opcode, &isoline::binary::MemoryAccess::opcode);
 }
 
 /// The guest accesses translation emits for @p opcode, each a fault site under Wasmtime's layout: one for a
-/// scalar load or store; for an atomic access of the samples' unshared memory, lowered plain, one for a
-/// load or a store and two for a read-modify-write or a compare-exchange (a load and a store); none else.
+/// scalar or vector load or store; for an atomic access of the samples' unshared memory, lowered plain, one
+/// for a load or a store and two for a read-modify-write or a compare-exchange (a load and a store); none
+/// else.
 uint64_t accessesOf(isoline::binary::Opcode opcode)
 {
-    if (isScalarAccess(opcode))
+    if (isPlainAccess(opcode))
         return 1;
     auto const* atomic = isoline::binary::atomicAccessOf(opcode);
     if (atomic == nullptr)

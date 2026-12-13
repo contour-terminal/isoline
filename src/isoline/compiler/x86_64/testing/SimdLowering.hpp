@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-// The seam x86-64's executed SIMD tests compile through while x86-64 lowers SIMD in part (its float rows
-// since P5b Task 22, its integer rows with Task 21, the rest with Task 23): CompilerFeatureTable's lowered
-// column names x86-64 for SIMD only once every operation lowers, so x86-64's backend refuses a SIMD module up
-// front (checkModule()). These helpers compile, instantiate and select through a target that says it lowers
-// SIMD (machine::ITarget::loweredFeatures()), so that the rows that do lower run; an operation no row lowers
-// yet is still refused, by selection. Every x86-64 SIMD test takes them, rather than naming the feature set
-// itself. Test support, linked into no shipped binary.
+// The seam x86-64's executed SIMD tests compile through. It was written while x86-64 lowered SIMD in part
+// (P5b Tasks 21 to 23), when CompilerFeatureTable's lowered column did not yet name x86-64 for SIMD: these
+// helpers compile, instantiate and select through a target that says it lowers SIMD (machine::ITarget::
+// loweredFeatures()). Every operation lowers since Task 23 and SIMD is Compiled since Task 28, so the seam
+// now only keeps the SIMD tests in one place, rather than each naming the feature set itself. Test support,
+// linked into no shipped binary.
 
 #include <array>
 #include <expected>

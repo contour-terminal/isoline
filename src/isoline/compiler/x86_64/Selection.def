@@ -267,7 +267,7 @@ ISOLINE_SELECTION(ClampAddress,      ClampAddress,      Any,               Basel
 ISOLINE_SELECTION(UnguardedAddress,  UnguardedAddress,  Any,               Baseline, 2,  special(UnguardedAddress))
 ISOLINE_SELECTION(CheckMemoryContained, CheckMemoryContained, Any,         Baseline, 4,  special(CheckMemory))
 ISOLINE_SELECTION(Load,              Load,              Any,               Baseline, 2,  special(Load))
-// v128.store: refused until x86-64 lowers the vector memory accesses (P5b Task 23).
+// A store of a V128 (v128.store) is the Store row's, movdqu (Selector.cpp's StoreFormTable).
 ISOLINE_SELECTION(StoreReadModifyWriteImmediate, Store, StoredReadModifyWriteConst, Baseline, 1, special(StoredReadModifyWriteImmediate))
 ISOLINE_SELECTION(StoreReadModifyWrite, Store,          StoredReadModifyWrite, Baseline, 1,  special(StoredReadModifyWrite))
 ISOLINE_SELECTION(StoreImmediate,    Store,             StoredConst,       Baseline, 1,  special(StoreImmediate))

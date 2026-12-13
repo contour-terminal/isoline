@@ -101,12 +101,11 @@ struct SelectionOptions
 };
 
 /// The features whose opcode samples (translation::testing::everyCompiledOpcode()) every x86-64 test selects:
-/// moduleFeatures() of x86-64 but SIMD and relaxed SIMD, which x86-64 lowers in part while they are Staged
-/// (its float rows, P5b Task 22; the rest refuse UnsupportedFeature in selection): their rows are tested by
-/// the SIMD tests (SimdFloat_test.cpp) and the SIMD examples of Selector.everyRowIsExercised.
+/// moduleFeatures() of x86-64, SIMD and relaxed SIMD included since x86-64 lowers every operation of theirs
+/// (P5b Task 23).
 [[nodiscard]] constexpr FeatureSet sampledFeatures() noexcept
 {
-    return moduleFeatures(machine::Architecture::X64).without(Feature::Simd).without(Feature::RelaxedSimd);
+    return moduleFeatures(machine::Architecture::X64);
 }
 
 /// The x86-64 description of @p options.

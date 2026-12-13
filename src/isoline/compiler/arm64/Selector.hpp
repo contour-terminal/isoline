@@ -214,10 +214,10 @@ enum class EmitterKind : uint8_t
     Throw,
     /// throw_ref (P5b Decision D15): the ThrowReference stub of its exnref, then Pseudo::ThrowExit.
     ThrowReference,
-    /// An operation arm64 does not lower yet: selection refuses it UnsupportedFeature, naming the feature its
-    /// parameter holds, before anything of it is emitted. No row has it since P5b Task 7 lowered the
-    /// tail-call terminators; checkModule() refuses a module of an operation no target lowers first, so only
-    /// a selection that skipped it would meet one.
+    /// An operation arm64 does not lower: selection refuses it UnsupportedFeature, naming the feature its
+    /// parameter holds, before anything of it is emitted. No row has it since P5b Task 26 lowered every
+    /// vector operation; checkModule() refuses a module of an operation no target lowers first, so only a
+    /// selection that skipped it would meet one.
     Unlowered,
 };
 

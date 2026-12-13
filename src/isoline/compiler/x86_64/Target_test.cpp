@@ -18,6 +18,7 @@
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/VectorConstantPool.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
@@ -155,7 +156,11 @@ TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")
                                                    << checked.error().operand.value_or(~0U));
                 auto buffer = CodeBuffer { memory };
                 auto const functions = std::vector<CodeLabel> { buffer.createLabel(), buffer.createLabel() };
-                auto const labels = ModuleLabels { .functions = functions, .trapExit = buffer.createLabel() };
+                // The module's vector constants, emitted after the function as the Compiler does (P5b D11).
+                auto constants = isoline::compiler::machine::VectorConstantPool { buffer, memory };
+                auto const labels = ModuleLabels { .functions = functions,
+                                                   .trapExit = buffer.createLabel(),
+                                                   .vectorConstants = &constants };
                 auto const encoded =
                     after->target->encode(*after->function,
                                           *frame,
@@ -163,6 +168,7 @@ TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")
                                           buffer,
                                           isoline::compiler::x86_64::testing::neverInterrupted);
                 REQUIRE(encoded.has_value());
+                constants.emit();
                 for (auto const label: functions)
                     buffer.bind(label);
                 buffer.bind(labels.trapExit);

@@ -99,22 +99,24 @@ VirtualRegister shuffleWords(Writer const& writer,
         auto const whole = wordAt(word);
         if (whole == std::pair { start, word })
             continue;
-        auto const bits = whole ? extract(lanes[2 * word]) : writer.general();
-        if (!whole)
-        {
+        auto const bits = [&] {
+            if (whole)
+                return extract(lanes[2 * word]);
+            auto const made = writer.general();
             auto const low = lanes[2 * word];
             auto const high = lanes[(2 * word) + 1];
             auto const lowWord = extract(low);
             if (low % 2 == 1)
                 writer.emit(Mnemonic::Shr32RI8, { writer.useDef(lowWord), immediate(8) });
-            writer.emit(Mnemonic::Movzx32R8, { writer.def(bits), writer.use(lowWord) });
+            writer.emit(Mnemonic::Movzx32R8, { writer.def(made), writer.use(lowWord) });
             auto const highWord = extract(high);
             if (high % 2 == 1)
                 writer.emit(Mnemonic::And32RI, { writer.useDef(highWord), immediate(0xFF00) });
             else
                 writer.emit(Mnemonic::Shl32RI8, { writer.useDef(highWord), immediate(8) });
-            writer.emit(Mnemonic::Or32RR, { writer.useDef(bits), writer.use(highWord) });
-        }
+            writer.emit(Mnemonic::Or32RR, { writer.useDef(made), writer.use(highWord) });
+            return made;
+        }();
         auto const inserted = writer.wide();
         auto const lane = immediate(static_cast<int64_t>(word));
         if (encoding == VectorEncoding::Legacy)
@@ -167,6 +169,21 @@ namespace
             writer.emit(Mnemonic::VpunpcklqdqRRR, { writer.def(result), writer.use(low), writer.use(high) });
         return result;
     }
+
+    /// The vector of @p stub called once per 64-bit half, the low first, on the words @p wordsOf gives for
+    /// that half (a callable of the half's index), joined back (D10's SSE2 fallback by a stub).
+    template <typename WordsOf>
+    [[nodiscard]] VirtualRegister stubPerHalf(Writer const& writer,
+                                              CallConventions const& conventions,
+                                              VectorEncoding encoding,
+                                              RuntimeStub stub,
+                                              WordsOf const& wordsOf)
+    {
+        auto results = std::array<VirtualRegister, 2> {};
+        for (auto const half: { std::size_t { 0 }, std::size_t { 1 } })
+            results[half] = callStub(writer, conventions, stub, wordsOf(half));
+        return joined(writer, encoding, results);
+    }
 } // namespace
 
 VirtualRegister fusedMultiplyAddStub(Writer const& writer,
@@ -178,14 +195,12 @@ VirtualRegister fusedMultiplyAddStub(Writer const& writer,
     auto const a = halvesOf(writer, operands[0]);
     auto const b = halvesOf(writer, operands[1]);
     auto const c = halvesOf(writer, operands[2]);
-    auto results = std::array<VirtualRegister, 2> {};
-    for (auto const half: { std::size_t { 0 }, std::size_t { 1 } })
-    {
-        auto const selected = materializeInteger(writer, IntegerWidth::Bits32, std::to_underlying(operation));
-        auto const words = std::array { selected, a[half], b[half], c[half] };
-        results[half] = callStub(writer, conventions, RuntimeStub::VectorFusedMultiplyAdd, words);
-    }
-    return joined(writer, encoding, results);
+    return stubPerHalf(
+        writer, conventions, encoding, RuntimeStub::VectorFusedMultiplyAdd, [&](std::size_t half) {
+            auto const selected =
+                materializeInteger(writer, IntegerWidth::Bits32, std::to_underlying(operation));
+            return std::array { selected, a[half], b[half], c[half] };
+        });
 }
 
 VirtualRegister swizzleStub(Writer const& writer,
@@ -196,13 +211,9 @@ VirtualRegister swizzleStub(Writer const& writer,
 {
     auto const bytes = halvesOf(writer, vector);
     auto const selectors = halvesOf(writer, indices);
-    auto results = std::array<VirtualRegister, 2> {};
-    for (auto const half: { std::size_t { 0 }, std::size_t { 1 } })
-    {
-        auto const words = std::array { bytes[0], bytes[1], selectors[half] };
-        results[half] = callStub(writer, conventions, RuntimeStub::VectorSwizzle, words);
-    }
-    return joined(writer, encoding, results);
+    return stubPerHalf(writer, conventions, encoding, RuntimeStub::VectorSwizzle, [&](std::size_t half) {
+        return std::array { bytes[0], bytes[1], selectors[half] };
+    });
 }
 
 } // namespace isoline::compiler::x86_64
