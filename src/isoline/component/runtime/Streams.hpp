@@ -113,15 +113,17 @@ struct ElementType
 /// the traps the built-ins raise on its state.
 struct EndKindRow
 {
-    WaitableKind kind;            ///< The kind; equal to the row's index past WaitableKind::Subtask.
-    EndFamily family;             ///< A stream's or a future's.
-    CopyDirection direction;      ///< Which way its copies move elements.
-    EventCode code;               ///< The event its copies report.
-    WaitableKind peer;            ///< The other end's kind.
-    canonical::TrapCode done;     ///< A copy on it once it is Done.
-    canonical::TrapCode dropBusy; ///< A drop of it while it copies.
-    std::string_view operation;   ///< Its copy as CancelWithoutCopy names it.
-    std::string_view familyWord;  ///< Its family as LiftInWaitableSet names it.
+    WaitableKind kind;        ///< The kind; equal to the row's index past WaitableKind::Subtask.
+    EndFamily family;         ///< A stream's or a future's.
+    CopyDirection direction;  ///< Which way its copies move elements.
+    EventCode code;           ///< The event its copies report.
+    WaitableKind peer;        ///< The other end's kind.
+    canonical::TrapCode done; ///< A copy on it once it is Done.
+    /// A drop of it while it copies: Wasmtime 51's words (handle_table.rs), which remove a readable end's
+    /// handle as a lift does, and drop a writable one's (drop-stream.wast:158-160).
+    canonical::TrapCode dropBusy;
+    std::string_view operation;  ///< Its copy as CancelWithoutCopy names it.
+    std::string_view familyWord; ///< Its family as LiftInWaitableSet names it.
     /// A lift of it while it copies: a readable end's, as no writable end is lifted.
     std::optional<canonical::TrapCode> liftBusy;
     /// A lift of it once it is Done: a readable end's.
@@ -138,7 +140,7 @@ inline constexpr auto EndKindTable = std::to_array<EndKindRow>({
       .code = EventCode::StreamRead,
       .peer = WaitableKind::WritableStream,
       .done = canonical::TrapCode::ReadFromDroppedStream,
-      .dropBusy = canonical::TrapCode::DropBusyStream,
+      .dropBusy = canonical::TrapCode::RemoveBusyStream,
       .operation = "read",
       .familyWord = "stream",
       .liftBusy = canonical::TrapCode::RemoveBusyStream,
@@ -162,7 +164,7 @@ inline constexpr auto EndKindTable = std::to_array<EndKindRow>({
       .code = EventCode::FutureRead,
       .peer = WaitableKind::WritableFuture,
       .done = canonical::TrapCode::ReadFromDoneFuture,
-      .dropBusy = canonical::TrapCode::DropBusyFuture,
+      .dropBusy = canonical::TrapCode::RemoveBusyFuture,
       .operation = "read",
       .familyWord = "future",
       .liftBusy = canonical::TrapCode::RemoveBusyFuture,
