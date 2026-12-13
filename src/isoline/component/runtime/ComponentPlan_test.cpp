@@ -19,7 +19,6 @@
 #include <isoline/component/binary/testing/ComponentFixtures.hpp>
 #include <isoline/component/binary/testing/DecoderFixtures.hpp>
 #include <isoline/component/runtime/ComponentPlan.hpp>
-#include <isoline/component/testing/StagedFeatures.hpp>
 #include <isoline/component/text/ComponentReader.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/ValidatedComponent.hpp>
@@ -149,12 +148,10 @@ void checkSlotsAreIndexSpaces(ValidatedComponent const& validated, ComponentPlan
         FAIL("unreadable at " << pool.error().position.line << ":" << pool.error().position.column << ": "
                               << isoline::text::specMessage(pool.error()));
     auto coreModules = CoreModuleValidator {};
-    auto validated =
-        validateComponent(*pool,
-                          isoline::component::testing::admittingStaged(
-                              ComponentFeatureSet::wasi03().with(ComponentFeature::StackfulAsync)),
-                          ComponentLimits {},
-                          coreModules);
+    auto validated = validateComponent(*pool,
+                                       ComponentFeatureSet::wasi03().with(ComponentFeature::StackfulAsync),
+                                       ComponentLimits {},
+                                       coreModules);
     if (!validated)
         FAIL("invalid: " << isoline::component::validate::specMessage(validated.error()));
     return *validated;

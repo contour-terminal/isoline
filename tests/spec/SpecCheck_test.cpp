@@ -350,7 +350,6 @@ TEST_CASE("SpecCheck.skipReasons")
     using isoline::spectest::ReasonUse;
     using isoline::spectest::SkipReasons;
     for (auto const reason: std::to_array<std::string_view>({
-             "async (P12)",
              "gated 🧵",
              "gated 🧵②",
              "upstream nyi.txt",
@@ -371,6 +370,7 @@ TEST_CASE("SpecCheck.skipReasons")
     for (auto const reason: std::to_array<std::string_view>({
              "",
              "because",
+             "async (P12)",
              "async (P12) later",
              "async",
              "gated 🐙",

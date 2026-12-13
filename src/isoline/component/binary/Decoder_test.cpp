@@ -1163,7 +1163,7 @@ TEST_CASE("Decoder.asyncFunctionTypeDecoded")
     auto const type = typeOf(async, ComponentFeatureSet::wasi03());
     REQUIRE(std::holds_alternative<FunctionTypeDefinition>(type.type));
     CHECK(std::get<FunctionTypeDefinition>(type.type).asyncness == Asyncness::Async);
-    // Without 🔀 too: the gate is validation's (Validator.asyncRefusedUntilP12).
+    // Without 🔀 too: the gate is validation's (Validator.asyncRefusedWithoutItsFeature).
     CHECK(typeOf(async, ComponentFeatureSet::defaults()) == type);
 }
 

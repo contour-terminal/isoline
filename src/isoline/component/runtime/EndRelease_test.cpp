@@ -58,6 +58,7 @@ using isoline::component::runtime::StoreState;
 using isoline::component::runtime::TaskExclusivity;
 using isoline::component::runtime::WaitableEntry;
 using isoline::component::runtime::WaitableKind;
+using isoline::component::runtime::testing::asyncOptions;
 using isoline::component::runtime::testing::call;
 using isoline::component::runtime::testing::CallOutcome;
 using isoline::component::runtime::testing::componentOfText;
@@ -66,7 +67,6 @@ using isoline::component::runtime::testing::Harness;
 using isoline::component::runtime::testing::HarnessOptions;
 using isoline::component::runtime::testing::hostFunction;
 using isoline::component::runtime::testing::liftedExport;
-using isoline::component::runtime::testing::stagedOptions;
 using isoline::component::runtime::testing::trapCodeOf;
 
 namespace
@@ -191,7 +191,7 @@ struct Ends
 /// An instance of EndsComponent, whose `host` fails as embedderFailure().
 struct EndsRig
 {
-    explicit EndsRig(HarnessOptions const& options = stagedOptions(isoline::api::ExecutionEngine::Reference)):
+    explicit EndsRig(HarnessOptions const& options = asyncOptions(isoline::api::ExecutionEngine::Reference)):
         harness { componentOfText(EndsComponent), options }
     {
     }
@@ -621,7 +621,7 @@ TEST_CASE("Streams.endsOfAFailedCallGoWithItsStore")
         FailedCall { .name = "to-guest", .isOwnValid = true, .maxHandles = {}, .trap = TrapCode::Core },
         FailedCall { .name = "to-host", .isOwnValid = true, .maxHandles = {}, .trap = {} });
     CAPTURE(failed.name, failed.isOwnValid, failed.maxHandles.has_value());
-    auto options = stagedOptions(isoline::api::ExecutionEngine::Reference);
+    auto options = asyncOptions(isoline::api::ExecutionEngine::Reference);
     if (failed.maxHandles)
         options.limits.maxHandles = *failed.maxHandles;
     auto rig = EndsRig { options };
@@ -657,7 +657,7 @@ TEST_CASE("Streams.aFullStoreRefusesAPair")
 {
     // The ends are charged to the store's live value bytes: past them no pair is made, the store stays live,
     // and a pair dropped makes room for another. A lockdown gives all of it back.
-    auto options = stagedOptions(isoline::api::ExecutionEngine::Reference);
+    auto options = asyncOptions(isoline::api::ExecutionEngine::Reference);
     options.limits.maxLiveValueBytes = uint64_t { 1 } << 16U;
     auto rig = EndsRig { options };
     auto& store = rig.store;

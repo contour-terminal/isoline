@@ -45,7 +45,6 @@
 #include <isoline/component/runtime/testing/ResourceDoubles.hpp>
 #include <isoline/component/runtime/testing/StackThread.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
-#include <isoline/component/testing/StagedFeatures.hpp>
 #include <isoline/fiber/testing/SystemFiberStacks.hpp>
 #include <isoline/runtime/testing/ReportedContractChecks.hpp>
 
@@ -1247,8 +1246,7 @@ TEST_CASE("Typed.contextReaderTakesValuesRoute")
     // own, whose slots start at 0 for each call.
     using Swap = uint32_t(uint32_t);
     auto harness = ApiHarness {};
-    auto const config = ComponentConfig { .features = isoline::component::testing::admittingStaged(
-                                              isoline::component::ComponentFeatureSet::wasi03()) };
+    auto const config = ComponentConfig { .features = isoline::component::ComponentFeatureSet::wasi03() };
     auto const component = harness.load(isoline::component::runtime::testing::componentOfText(R"wat((component
       (core func $get (canon context.get i32 0))
       (core func $set (canon context.set i32 0))
@@ -3454,7 +3452,7 @@ TEST_CASE("Typed.asyncHostFunctionResolvesLater")
     auto harness = ApiHarness {};
     auto const component =
         harness.load(isoline::component::runtime::testing::componentOfText(Guest),
-                     ComponentConfig { .features = isoline::component::runtime::testing::stagedOptions(
+                     ComponentConfig { .features = isoline::component::runtime::testing::asyncOptions(
                                                        isoline::api::ExecutionEngine::Reference)
                                                        .features });
     auto linker = Linker { ComponentConfig {} };
@@ -3525,7 +3523,7 @@ TEST_CASE("Typed.asyncHostFunctionResolvesAnOwn")
     auto harness = ApiHarness {};
     auto const component =
         harness.load(isoline::component::runtime::testing::componentOfText(Guest),
-                     ComponentConfig { .features = isoline::component::runtime::testing::stagedOptions(
+                     ComponentConfig { .features = isoline::component::runtime::testing::asyncOptions(
                                                        isoline::api::ExecutionEngine::Reference)
                                                        .features });
     auto linker = Linker { ComponentConfig {} };

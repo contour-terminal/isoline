@@ -34,11 +34,11 @@
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/Scheduler.hpp>
 #include <isoline/component/runtime/testing/Concurrency.hpp>
-#include <isoline/component/testing/StagedFeatures.hpp>
 #include <isoline/component/text/Forms.hpp>
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/runtime/ExecutionEngine.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -397,11 +397,11 @@ namespace
     [[nodiscard]] isoline::component::ComponentFeatureSet guestFeatures() noexcept
     {
         using isoline::component::ComponentFeature;
-        return isoline::component::testing::admittingStaged(isoline::component::ComponentFeatureSet::wasi03()
-                                                                .with(ComponentFeature::StackfulAsync)
-                                                                .with(ComponentFeature::Threading)
-                                                                .with(ComponentFeature::MoreAsyncBuiltins)
-                                                                .with(ComponentFeature::Forward));
+        return isoline::component::ComponentFeatureSet::wasi03()
+            .with(ComponentFeature::StackfulAsync)
+            .with(ComponentFeature::Threading)
+            .with(ComponentFeature::MoreAsyncBuiltins)
+            .with(ComponentFeature::Forward);
     }
 
     /// The guest's bytes, compiled once.

@@ -365,13 +365,13 @@ TEST_CASE("ElementTypes.instantiationPaysForEndsOnly")
 {
     // The work is a step of the instantiation, polled as it goes, and done for the functions whose type
     // holds an end; a component without one charges no step, no byte and no poll more.
+    using isoline::component::runtime::testing::asyncOptions;
     using isoline::component::runtime::testing::componentOfText;
     using isoline::component::runtime::testing::Harness;
-    using isoline::component::runtime::testing::stagedOptions;
     constexpr auto Labels = std::size_t { 3000 };
     auto const plain = componentOfText(taking(enumOf(Labels), "$e"));
     auto const ended = componentOfText(taking(enumOf(Labels), "(stream $e)"));
-    auto options = stagedOptions(isoline::api::ExecutionEngine::Reference);
+    auto options = asyncOptions(isoline::api::ExecutionEngine::Reference);
     auto observer = InterruptingObserver {};
     options.observer = &observer;
 
@@ -414,13 +414,13 @@ TEST_CASE("ElementTypes.theWalkOverAFunctionsParametersIsCharged")
 {
     // Each lift of a function that holds an end walks its parameters: a step each and one for the result,
     // before the walk, however often the types are known by then; and the walk polls the store.
+    using isoline::component::runtime::testing::asyncOptions;
     using isoline::component::runtime::testing::componentOfText;
     using isoline::component::runtime::testing::Harness;
-    using isoline::component::runtime::testing::stagedOptions;
     constexpr auto Params = std::size_t { 2000 };
     // The fewest steps an instantiation of @p text takes: it fails below, and succeeds from there.
     auto const fewestSteps = [](std::string const& text) {
-        auto options = stagedOptions(isoline::api::ExecutionEngine::Reference);
+        auto options = asyncOptions(isoline::api::ExecutionEngine::Reference);
         using Steps = decltype(options.limits.maxInstantiationSteps);
         auto lowest = Steps { 0 };
         auto highest = Steps { 1 } << 20U;
@@ -444,7 +444,7 @@ TEST_CASE("ElementTypes.theWalkOverAFunctionsParametersIsCharged")
         fewestSteps(manyParams(Params, 2, "$s")) - fewestSteps(manyParams(Params, 1, "$s"));
     CHECK(endedExtra - plainExtra == Params + 1);
 
-    auto options = stagedOptions(isoline::api::ExecutionEngine::Reference);
+    auto options = asyncOptions(isoline::api::ExecutionEngine::Reference);
     auto observer = InterruptingObserver {};
     options.observer = &observer;
     {
@@ -471,10 +471,10 @@ TEST_CASE("ElementTypes.everySideOfAFunctionIsIdentified")
     using isoline::component::canonical::Values;
     using isoline::component::runtime::ComponentStore;
     using isoline::component::runtime::ResolvedImports;
+    using isoline::component::runtime::testing::asyncOptions;
     using isoline::component::runtime::testing::componentOfText;
     using isoline::component::runtime::testing::Harness;
     using isoline::component::runtime::testing::hostFunction;
-    using isoline::component::runtime::testing::stagedOptions;
     struct Shape
     {
         std::string_view signature; ///< The function's type.
@@ -498,7 +498,7 @@ TEST_CASE("ElementTypes.everySideOfAFunctionIsIdentified")
       (core func (canon lower (func $f)))
       (core func (canon lower (func $f)))))",
                                              shape.signature);
-    auto harness = Harness { componentOfText(text), stagedOptions(isoline::api::ExecutionEngine::Reference) };
+    auto harness = Harness { componentOfText(text), asyncOptions(isoline::api::ExecutionEngine::Reference) };
     auto imports = ResolvedImports {};
     if (!isLifted)
     {

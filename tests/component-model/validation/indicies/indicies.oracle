@@ -7,11 +7,8 @@ commands 17
 5 210 wasm indicies.5.wasm
 6 223 wasm indicies.6.wasm
 7 236 wasm indicies.7.wasm
-7 236 skip 6173796e63202850313229
 8 251 wasm indicies.8.wasm
-8 251 skip 676174656420f09fa7b5
 9 267 wasm indicies.9.wasm
-9 267 skip 6173796e63202850313229
 10 280 wasm indicies.10.wasm
 11 291 wasm indicies.11.wasm
 12 299 wasm indicies.12.wasm

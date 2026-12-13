@@ -100,3 +100,20 @@ in the agent's own region, each cell takes the read-modify-writes of one commuta
 four: add and sub, and, or, xor) at one width, waits are a barrier's (every agent reaches each barrier once, at
 the top level, and waits on it with timeout -1), a grow is one page at the top level, and the old values are
 dropped.
+
+## The component_async campaign
+
+`isoline_component_async_fuzzer` (`ComponentAsyncTargets.cpp`, D18) was run on a `clang-fuzz` tree for 10 minutes
+per scenario, one CPU each, every run from its scenario's two seeds in `seeds/component_async`
+(`-max_total_time=600 -max_len=64 -timeout=10 -rss_limit_mb=2048`). An input's first byte picks its scenario and
+mutates like the rest, so a corpus is a scenario's only by the seeds it started from: all six reached the same
+coverage. No run found anything; peak RSS was 48-50 MB.
+
+| Scenario seeds | Executions | Coverage | Corpus |
+|---|---|---|---|
+| `ping-pong` | 43 642 | 17 311 | 255 |
+| `future-relay` | 24 903 | 17 311 | 244 |
+| `cancel-race` | 25 470 | 17 311 | 244 |
+| `forward-chain` | 24 933 | 17 311 | 241 |
+| `yield` | 25 431 | 17 311 | 244 |
+| `host-stream` | 42 488 | 17 311 | 258 |

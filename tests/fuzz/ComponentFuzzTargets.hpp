@@ -17,7 +17,11 @@
 #include <string_view>
 #include <vector>
 
-#include <isoline/runtime/ExecutionEngine.hpp>
+namespace isoline::runtime
+{
+// Declared, not included: the canary target links this header's mains without Isoline's library.
+enum class ExecutionEngine : uint8_t;
+} // namespace isoline::runtime
 
 namespace isoline::fuzz::component
 {
@@ -100,7 +104,7 @@ struct AsyncParameter
 /// One row of AsyncScenarios: a scenario, the guest's export that runs it, and its parameters.
 struct AsyncScenarioRow
 {
-    AsyncScenario scenario;     ///< The scenario.
+    AsyncScenario scenario;      ///< The scenario.
     std::string_view exportName; ///< The guest's export (ComponentAsyncTargets.cpp), u32 (u32, u32, u32).
     std::array<AsyncParameter, MaxAsyncParameters> parameters; ///< Its parameters, in argument order.
 };
@@ -137,7 +141,7 @@ inline constexpr auto AsyncScenarios = std::to_array<AsyncScenarioRow>({
 /// What a component_async input asks for (decodeAsyncInput()).
 struct AsyncInput
 {
-    uint64_t seed = 0;                                   ///< SchedulingOrder::SeededRandom's seed.
+    uint64_t seed = 0;                                      ///< SchedulingOrder::SeededRandom's seed.
     AsyncScenario scenario = AsyncScenario::StreamPingPong; ///< The scenario.
     std::array<uint32_t, MaxAsyncParameters> parameters {}; ///< Its parameters, clamped; 0 past the row's.
 
@@ -160,12 +164,12 @@ struct AsyncInput
 [[nodiscard]] std::expected<std::string, std::string> runAsyncOn(AsyncInput const& input,
                                                                  isoline::runtime::ExecutionEngine engine);
 
-/// component_async: the first 8 bytes seed SchedulingOrder::SeededRandom; the next names an AsyncScenarios row
-/// (stream ping-pong, future relay, cancel race, forward chain, cooperative-thread yield, host stream with a
-/// deferred producer); the rest are the scenario's parameters (copy lengths, cancel points, thread count), each
-/// clamped to its row's range (decodeAsyncInput()). The scenario runs on every engine the build has, under the
-/// same seed (runAsyncOn()); the oracle is that all agree on the trap message or the result values, and that
-/// each store's live bytes return to their start when it is dropped.
+/// component_async: the first 8 bytes seed SchedulingOrder::SeededRandom; the next names an AsyncScenarios
+/// row (stream ping-pong, future relay, cancel race, forward chain, cooperative-thread yield, host stream
+/// with a deferred producer); the rest are the scenario's parameters (copy lengths, cancel points, thread
+/// count), each clamped to its row's range (decodeAsyncInput()). The scenario runs on every engine the build
+/// has, under the same seed (runAsyncOn()); the oracle is that all agree on the trap message or the result
+/// values, and that each store's live bytes return to their start when it is dropped.
 /// @param input The bytes.
 /// @return Nothing, or the oracle it broke.
 [[nodiscard]] std::expected<void, std::string> runAsync(std::span<std::byte const> input);

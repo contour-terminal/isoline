@@ -42,7 +42,6 @@
 #include <isoline/component/runtime/Calls.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
 #include <isoline/component/runtime/testing/Concurrency.hpp>
-#include <isoline/component/testing/StagedFeatures.hpp>
 #include <isoline/component/text/ComponentReader.hpp>
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
@@ -255,17 +254,17 @@ class Harness
     return binary::encodeComponent(*pool);
 }
 
-/// The options of a harness of P12's staged features (the component model's async half) on @p engine.
+/// The options of a harness of the component model's async half (WASI 0.3's features and the stackful form)
+/// on @p engine.
 /// @param engine The engine.
 /// @param fibers When its calls run on a fiber.
 /// @return The options.
-[[nodiscard]] inline HarnessOptions stagedOptions(isoline::api::ExecutionEngine engine,
-                                                  FiberPolicy fibers = FiberPolicy::Static)
+[[nodiscard]] inline HarnessOptions asyncOptions(isoline::api::ExecutionEngine engine,
+                                                 FiberPolicy fibers = FiberPolicy::Static)
 {
     return HarnessOptions { .engine = engine,
                             .concurrency = concurrencyOf(fibers),
-                            .features = isoline::component::testing::admittingStaged(
-                                ComponentFeatureSet::wasi03().with(ComponentFeature::StackfulAsync)) };
+                            .features = ComponentFeatureSet::wasi03().with(ComponentFeature::StackfulAsync) };
 }
 
 /// The imports of a root plan that imports @p functions, in order.

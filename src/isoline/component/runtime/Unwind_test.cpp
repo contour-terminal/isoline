@@ -47,6 +47,7 @@ using isoline::component::runtime::ResolvedImports;
 using isoline::component::runtime::StoreState;
 using isoline::component::runtime::TaskExclusivity;
 using isoline::component::runtime::Thread;
+using isoline::component::runtime::testing::asyncOptions;
 using isoline::component::runtime::testing::call;
 using isoline::component::runtime::testing::CallOutcome;
 using isoline::component::runtime::testing::componentOfText;
@@ -59,7 +60,6 @@ using isoline::component::runtime::testing::hostFunction;
 using isoline::component::runtime::testing::importsOf;
 using isoline::component::runtime::testing::liftedExport;
 using isoline::component::runtime::testing::RecordingDestructor;
-using isoline::component::runtime::testing::stagedOptions;
 using isoline::component::runtime::testing::trapCodeOf;
 
 namespace
@@ -71,7 +71,7 @@ namespace
                                            isoline::api::IPollObserver* observer = nullptr,
                                            FiberPolicy fibers = FiberPolicy::Static)
 {
-    auto options = stagedOptions(engine, fibers);
+    auto options = asyncOptions(engine, fibers);
     options.features = options.features.with(isoline::component::ComponentFeature::Threading)
                            .with(isoline::component::ComponentFeature::MoreAsyncBuiltins);
     options.observer = observer;
@@ -378,7 +378,7 @@ struct BorrowerRig
     explicit BorrowerRig(std::string_view functions,
                          isoline::api::ExecutionEngine engine,
                          std::shared_ptr<IHostCallee> host):
-        harness { componentOfText(borrowerOf(functions)), stagedOptions(engine) }
+        harness { componentOfText(borrowerOf(functions)), asyncOptions(engine) }
     {
         destructor->store = harness.store.get();
         imports.values.emplace_back(HostResourceImport { .identity = resource, .destructor = destructor });
@@ -661,7 +661,7 @@ TEST_CASE("Unwind.schedulerLoopIsInAnEntry")
     // host's stack: the call is still counted there, where its caller's and its subtask's frames are live.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
-    auto harness = Harness { componentOfText(MarksAroundAYield), stagedOptions(engine) };
+    auto harness = Harness { componentOfText(MarksAroundAYield), asyncOptions(engine) };
     auto activeInside = std::vector<uint32_t> {};
     auto const instance =
         harness.instance(importsOf({ hostFunction([&](ComponentStore& store, Values const&, ValueBuilder&)
@@ -681,7 +681,7 @@ TEST_CASE("Unwind.hostDropsDestructorIsAnEntry")
     // The host drops a guest own, off any call: the destructor's host import swallows a nested call's trap,
     // while the destructor's task and its frames are live on the host's stack.
     auto const engine = GENERATE(from_range(Engines));
-    auto harness = Harness { componentOfText(DestructorCallsHost), stagedOptions(engine) };
+    auto harness = Harness { componentOfText(DestructorCallsHost), asyncOptions(engine) };
     auto instance = uint32_t { 0 };
     auto nested = std::optional<TrapCode> {};
     auto activeInside = uint32_t { 0 };

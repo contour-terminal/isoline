@@ -1671,6 +1671,20 @@ What Contour's extension host (P9) does, each item shown by `Extension_test.cpp`
 - Map every failure onto the embedder's own errors by a table (Mapping failures, above), and tell a host
   body's failures apart by their codes.
 
+For async components (Async host functions and the event loop, Host streams and futures, above):
+
+- Drive the store's loop from the host's own: call `tick()` whenever an extension's completions may have
+  arrived, and `runUntil(pending)` where the host must wait for one call; or use `call`, which is
+  `callAsync` plus that loop and traps a deadlock where `runUntil` would return `Idle`.
+- Never call `tick` or `runUntil` from inside the store (a host function, a producer, a consumer or a deferred
+  work): they are refused, `LoopReentered`. Defer work the store must run later with
+  `HostComponentContext::deferToNextTurn`.
+- Settle every `IHostCompletion` exactly once, from any thread; one whose last reference ends unsettled
+  abandons its call.
+- Use `HostStream`, `HostFuture`, `Destination` and `Source` on the store's thread only; only
+  `Waker::wake()` may be called from another.
+- Set the async caps with the rest: `maxThreads`, `fiberHostReserveBytes` and `maxFiberStackBytes`.
+
 ## Interrupts and poll sites
 
 `Store::interrupter()` returns the store's `Interrupter`, shared. `interrupt()` is one release store to

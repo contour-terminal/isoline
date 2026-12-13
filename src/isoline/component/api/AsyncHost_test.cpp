@@ -65,7 +65,7 @@ using isoline::component::binary::Asyncness;
 using isoline::component::canonical::TrapCode;
 using isoline::component::canonical::ValueBuilder;
 using isoline::component::canonical::Values;
-using isoline::component::runtime::testing::stagedOptions;
+using isoline::component::runtime::testing::asyncOptions;
 using isoline::component::runtime::testing::Watchdog;
 using isoline::runtime::testing::ReportedContractChecks;
 
@@ -363,7 +363,7 @@ struct Rig
     ApiHarness harness {};
     isoline::component::api::Component component { harness.load(
         componentText(Guest),
-        ComponentConfig { .features = stagedOptions(isoline::api::ExecutionEngine::Reference).features }) };
+        ComponentConfig { .features = asyncOptions(isoline::api::ExecutionEngine::Reference).features }) };
     std::shared_ptr<CountingDestructor> destructor = std::make_shared<CountingDestructor>();
     HostResourceType resource { "r", destructor };
     Linker linker { ComponentConfig {} };

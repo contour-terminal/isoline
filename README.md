@@ -340,10 +340,10 @@ suite and each proposal's suite, every script read by Isoline's own text format:
 about garbage collection are skipped. [docs/conformance.md](docs/conformance.md) pins every suite and
 lists each excluded file and skipped assertion with its reason.
 
-The synchronous component model runs three suites: the component model's own `test/`, wasm-tools' and a
-curated part of Wasmtime's, each pinned there with its skips (async is decoded and refused until it lands).
-Hostile components are held to linear memory and their caps by a memory suite and three fuzz targets,
-of the decoder, the canonical ABI's lift and the component text (docs/conformance.md, Hostile components).
+The component model, its asynchronous half included, runs three suites: the component model's own `test/`,
+wasm-tools' and a curated part of Wasmtime's, each pinned there with its skips. Hostile components are held to
+linear memory and their caps by a memory suite and four fuzz targets, of the decoder, the canonical ABI's lift,
+the component text and async scheduling across the engines (docs/conformance.md, Hostile components).
 
 ## Contributing
 

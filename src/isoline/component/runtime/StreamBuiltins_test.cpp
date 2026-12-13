@@ -22,13 +22,13 @@ using isoline::component::ComponentFeature;
 using isoline::component::canonical::TrapCode;
 using isoline::component::runtime::BufferMaxLength;
 using isoline::component::runtime::CopyBlocked;
+using isoline::component::runtime::testing::asyncOptions;
 using isoline::component::runtime::testing::call;
 using isoline::component::runtime::testing::CallOutcome;
 using isoline::component::runtime::testing::componentOfText;
 using isoline::component::runtime::testing::Engines;
 using isoline::component::runtime::testing::Harness;
 using isoline::component::runtime::testing::HarnessOptions;
-using isoline::component::runtime::testing::stagedOptions;
 using isoline::component::runtime::testing::trapCodeOf;
 using isoline::component::runtime::testing::u32Result;
 
@@ -39,7 +39,7 @@ namespace
 /// async, threading, the more async built-ins (the synchronous copies) and forward, on @p engine.
 [[nodiscard]] HarnessOptions streamOptions(isoline::api::ExecutionEngine engine)
 {
-    auto options = stagedOptions(engine);
+    auto options = asyncOptions(engine);
     options.features = options.features.with(ComponentFeature::Threading)
                            .with(ComponentFeature::MoreAsyncBuiltins)
                            .with(ComponentFeature::Forward);
