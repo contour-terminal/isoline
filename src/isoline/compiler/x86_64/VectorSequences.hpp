@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-// x86-64's vector sequences (P5b Tasks 22, D10 and D13): the Wasm SIMD operations SSE computes in a short
-// program of encoding rows over the operation's operands, its result and a few temporaries, which the
+// x86-64's vector sequences (P5b Tasks 21 and 22, D10 and D13): the Wasm SIMD operations SSE computes in a
+// short program of encoding rows over the operation's operands, its result and a few temporaries, which the
 // selector interprets (EmitterKind::VectorSequence) as it interprets every other emitter: one row per
 // sequence in VectorSequences.def, no code of any one operation.
 //
@@ -13,7 +13,9 @@
 // other operands; and Vex, where every step is its VEX form of the same operands (D10: under AVX every XMM
 // row selects its VEX form). Every temporary and the result are defined once, by the first step that names
 // them, before any step reads them; the operands are only read. So a sequence is SSA, and the copies Legacy
-// adds are the register allocator's to coalesce.
+// adds are the register allocator's to coalesce. A step of General registers alone (an integer operation's
+// count masked, its lane mask's bits counted) has no VEX form: it is emitted as written in every encoding, a
+// two-address one after a copy of its first source (mov).
 //
 // An AVX-512 row's sequence (P5b D23) is emitted in a third encoding, Evex, and may name what only it has: a
 // form of a VEX or EVEX row as it is (vrangeps, vpternlogd, vcmpps into k1), a step's write mask (k1, which
@@ -29,6 +31,7 @@
 #include <initializer_list>
 #include <optional>
 #include <ranges>
+#include <type_traits>
 #include <utility>
 
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -65,6 +68,9 @@ enum class SequenceSlot : uint8_t
     Vector17,  ///< @copydoc Vector0
     Vector18,  ///< @copydoc Vector0
     Vector19,  ///< @copydoc Vector0
+    General0,  ///< A temporary General register.
+    General1,  ///< @copydoc General0
+    General2,  ///< @copydoc General0
     Immediate, ///< The step operand's value, as an immediate.
     Mask1,     ///< The opmask register k1: row scratch, an Immediate operand (D26).
     Constant,  ///< The step operand's value in the function's constant pool, broadcast to every lane.
@@ -156,6 +162,9 @@ namespace sequences
     inline constexpr auto V17 = SequenceOperand { .slot = SequenceSlot::Vector17 }; ///< @copydoc V0
     inline constexpr auto V18 = SequenceOperand { .slot = SequenceSlot::Vector18 }; ///< @copydoc V0
     inline constexpr auto V19 = SequenceOperand { .slot = SequenceSlot::Vector19 }; ///< @copydoc V0
+    inline constexpr auto G0 = SequenceOperand { .slot = SequenceSlot::General0 };  ///< A temporary General.
+    inline constexpr auto G1 = SequenceOperand { .slot = SequenceSlot::General1 };  ///< @copydoc G0
+    inline constexpr auto G2 = SequenceOperand { .slot = SequenceSlot::General2 };  ///< @copydoc G0
 
     /// The immediate @p value.
     constexpr SequenceOperand imm(int64_t value) noexcept
@@ -203,7 +212,7 @@ namespace sequences
 } // namespace sequences
 
 /// A vector sequence: one enumerator per row of VectorSequences.def, in its order.
-enum class VectorSequence : uint8_t
+enum class VectorSequence : uint16_t
 {
 #define ISOLINE_X86_64_VECTOR_SEQUENCE(name, ...) name,
 #include <isoline/compiler/x86_64/VectorSequences.def>
@@ -252,25 +261,142 @@ struct VexFormRow
 inline constexpr auto VexFormTable = [] {
     using enum Mnemonic;
     return std::to_array<VexFormRow>({
-        { MovapsRR, VmovapsRR },       { MovapsRM, VmovapsRM },      { MovapsMR, VmovapsMR },
-        { MovupsRM, VmovupsRM },       { MovupsMR, VmovupsMR },      { MovdquRM, VmovdquRM },
-        { MovdquMR, VmovdquMR },       { MovdqaRR, VmovdqaRR },      { MovdqaRM, VmovdqaRM },
-        { MovdqaMR, VmovdqaMR },       { MovdXR, VmovdXR },          { MovqXR, VmovqXR },
-        { PshufdRRI, VpshufdRRI },     { AddpsRR, VaddpsRRR },       { SubpsRR, VsubpsRRR },
-        { MulpsRR, VmulpsRRR },        { DivpsRR, VdivpsRRR },       { MinpsRR, VminpsRRR },
-        { MaxpsRR, VmaxpsRRR },        { SqrtpsRR, VsqrtpsRR },      { CmppsRRI, VcmppsRRRI },
-        { RoundpsRRI, VroundpsRRI },   { AddpdRR, VaddpdRRR },       { SubpdRR, VsubpdRRR },
-        { MulpdRR, VmulpdRRR },        { DivpdRR, VdivpdRRR },       { MinpdRR, VminpdRRR },
-        { MaxpdRR, VmaxpdRRR },        { SqrtpdRR, VsqrtpdRR },      { CmppdRRI, VcmppdRRRI },
-        { RoundpdRRI, VroundpdRRI },   { AndpsRR, VandpsRRR },       { AndnpsRR, VandnpsRRR },
-        { OrpsRR, VorpsRRR },          { XorpsRR, VxorpsRRR },       { PcmpeqdRR, VpcmpeqdRRR },
-        { PsrldRI, VpsrldRRI },        { PslldRI, VpslldRRI },       { PsrlqRI, VpsrlqRRI },
-        { PsllqRI, VpsllqRRI },        { PsradRI, VpsradRRI },       { PandRR, VpandRRR },
-        { PxorRR, VpxorRRR },          { PandnRR, VpandnRRR },       { PorRR, VporRRR },
-        { PadddRR, VpadddRRR },        { PsubdRR, VpsubdRRR },       { PmaxsdRR, VpmaxsdRRR },
-        { ShufpsRRI, VshufpsRRRI },    { UnpcklpsRR, VunpcklpsRRR }, { Cvtdq2psRR, Vcvtdq2psRR },
-        { Cvttps2dqRR, Vcvttps2dqRR }, { Cvtdq2pdRR, Vcvtdq2pdRR },  { Cvttpd2dqRR, Vcvttpd2dqRR },
-        { Cvtps2pdRR, Vcvtps2pdRR },   { Cvtpd2psRR, Vcvtpd2psRR },
+        { MovapsRR, VmovapsRR },
+        { MovapsRM, VmovapsRM },
+        { MovapsMR, VmovapsMR },
+        { MovupsRM, VmovupsRM },
+        { MovupsMR, VmovupsMR },
+        { MovdquRM, VmovdquRM },
+        { MovdquMR, VmovdquMR },
+        { MovdqaRR, VmovdqaRR },
+        { MovdqaRM, VmovdqaRM },
+        { MovdqaMR, VmovdqaMR },
+        { MovdXR, VmovdXR },
+        { MovqXR, VmovqXR },
+        { PshufdRRI, VpshufdRRI },
+        { AddpsRR, VaddpsRRR },
+        { SubpsRR, VsubpsRRR },
+        { MulpsRR, VmulpsRRR },
+        { DivpsRR, VdivpsRRR },
+        { MinpsRR, VminpsRRR },
+        { MaxpsRR, VmaxpsRRR },
+        { SqrtpsRR, VsqrtpsRR },
+        { CmppsRRI, VcmppsRRRI },
+        { RoundpsRRI, VroundpsRRI },
+        { AddpdRR, VaddpdRRR },
+        { SubpdRR, VsubpdRRR },
+        { MulpdRR, VmulpdRRR },
+        { DivpdRR, VdivpdRRR },
+        { MinpdRR, VminpdRRR },
+        { MaxpdRR, VmaxpdRRR },
+        { SqrtpdRR, VsqrtpdRR },
+        { CmppdRRI, VcmppdRRRI },
+        { RoundpdRRI, VroundpdRRI },
+        { AndpsRR, VandpsRRR },
+        { AndnpsRR, VandnpsRRR },
+        { OrpsRR, VorpsRRR },
+        { XorpsRR, VxorpsRRR },
+        { PcmpeqdRR, VpcmpeqdRRR },
+        { PsrldRI, VpsrldRRI },
+        { PslldRI, VpslldRRI },
+        { PsrlqRI, VpsrlqRRI },
+        { PsllqRI, VpsllqRRI },
+        { PsradRI, VpsradRRI },
+        { PandRR, VpandRRR },
+        { PxorRR, VpxorRRR },
+        { PandnRR, VpandnRRR },
+        { PorRR, VporRRR },
+        { PadddRR, VpadddRRR },
+        { PsubdRR, VpsubdRRR },
+        { PmaxsdRR, VpmaxsdRRR },
+        { ShufpsRRI, VshufpsRRRI },
+        { UnpcklpsRR, VunpcklpsRRR },
+        { Cvtdq2psRR, Vcvtdq2psRR },
+        { Cvttps2dqRR, Vcvttps2dqRR },
+        { Cvtdq2pdRR, Vcvtdq2pdRR },
+        { Cvttpd2dqRR, Vcvttpd2dqRR },
+        { Cvtps2pdRR, Vcvtps2pdRR },
+        { Cvtpd2psRR, Vcvtpd2psRR },
+        // The integer sequences' (P5b Task 21).
+        { MovmskpdRR, VmovmskpdRR },
+        { MovmskpsRR, VmovmskpsRR },
+        { PabsbRR, VpabsbRR },
+        { PabsdRR, VpabsdRR },
+        { PabswRR, VpabswRR },
+        { PackssdwRR, VpackssdwRRR },
+        { PacksswbRR, VpacksswbRRR },
+        { PackusdwRR, VpackusdwRRR },
+        { PackuswbRR, VpackuswbRRR },
+        { PaddbRR, VpaddbRRR },
+        { PaddqRR, VpaddqRRR },
+        { PaddsbRR, VpaddsbRRR },
+        { PaddswRR, VpaddswRRR },
+        { PaddusbRR, VpaddusbRRR },
+        { PadduswRR, VpadduswRRR },
+        { PaddwRR, VpaddwRRR },
+        { PavgbRR, VpavgbRRR },
+        { PavgwRR, VpavgwRRR },
+        { PcmpeqbRR, VpcmpeqbRRR },
+        { PcmpeqqRR, VpcmpeqqRRR },
+        { PcmpeqwRR, VpcmpeqwRRR },
+        { PcmpgtbRR, VpcmpgtbRRR },
+        { PcmpgtdRR, VpcmpgtdRRR },
+        { PcmpgtqRR, VpcmpgtqRRR },
+        { PcmpgtwRR, VpcmpgtwRRR },
+        { PmaddubswRR, VpmaddubswRRR },
+        { PmaddwdRR, VpmaddwdRRR },
+        { PmaxsbRR, VpmaxsbRRR },
+        { PmaxswRR, VpmaxswRRR },
+        { PmaxubRR, VpmaxubRRR },
+        { PmaxudRR, VpmaxudRRR },
+        { PmaxuwRR, VpmaxuwRRR },
+        { PminsbRR, VpminsbRRR },
+        { PminsdRR, VpminsdRRR },
+        { PminswRR, VpminswRRR },
+        { PminubRR, VpminubRRR },
+        { PminudRR, VpminudRRR },
+        { PminuwRR, VpminuwRRR },
+        { PmovmskbRR, VpmovmskbRR },
+        { PmovsxbwRR, VpmovsxbwRR },
+        { PmovsxdqRR, VpmovsxdqRR },
+        { PmovsxwdRR, VpmovsxwdRR },
+        { PmovzxbwRR, VpmovzxbwRR },
+        { PmovzxdqRR, VpmovzxdqRR },
+        { PmovzxwdRR, VpmovzxwdRR },
+        { PmuldqRR, VpmuldqRRR },
+        { PmulhrswRR, VpmulhrswRRR },
+        { PmulhuwRR, VpmulhuwRRR },
+        { PmulhwRR, VpmulhwRRR },
+        { PmulldRR, VpmulldRRR },
+        { PmullwRR, VpmullwRRR },
+        { PmuludqRR, VpmuludqRRR },
+        { PshufbRR, VpshufbRRR },
+        { PshuflwRRI, VpshuflwRRI },
+        { PslldRR, VpslldRRR },
+        { PsllqRR, VpsllqRRR },
+        { PsllwRI, VpsllwRRI },
+        { PsllwRR, VpsllwRRR },
+        { PsradRR, VpsradRRR },
+        { PsrawRI, VpsrawRRI },
+        { PsrawRR, VpsrawRRR },
+        { PsrldRR, VpsrldRRR },
+        { PsrlqRR, VpsrlqRRR },
+        { PsrlwRI, VpsrlwRRI },
+        { PsrlwRR, VpsrlwRRR },
+        { PsubbRR, VpsubbRRR },
+        { PsubqRR, VpsubqRRR },
+        { PsubsbRR, VpsubsbRRR },
+        { PsubswRR, VpsubswRRR },
+        { PsubusbRR, VpsubusbRRR },
+        { PsubuswRR, VpsubuswRRR },
+        { PsubwRR, VpsubwRRR },
+        { PunpckhbwRR, VpunpckhbwRRR },
+        { PunpckhdqRR, VpunpckhdqRRR },
+        { PunpckhwdRR, VpunpckhwdRRR },
+        { PunpcklbwRR, VpunpcklbwRRR },
+        { PunpckldqRR, VpunpckldqRRR },
+        { PunpcklqdqRR, VpunpcklqdqRRR },
+        { PunpcklwdRR, VpunpcklwdRRR },
     });
 }();
 
@@ -379,6 +505,7 @@ static_assert(
 {
     switch (kind)
     {
+        case OperandKind::Signed8:
         case OperandKind::Unsigned8:
         case OperandKind::Rounding:
         case OperandKind::Predicate:
@@ -398,6 +525,25 @@ static_assert(
                                             SequenceSlot::Constant,
                                             &SequenceOperand::slot));
     });
+}
+
+/// Whether @p kind is a General register's.
+[[nodiscard]] constexpr bool isGeneralKind(OperandKind kind) noexcept
+{
+    return kind == OperandKind::General8 || kind == OperandKind::General16 || kind == OperandKind::General32
+           || kind == OperandKind::General64;
+}
+
+/// Whether the register slot @p slot may name a register of @p kind: a temporary vector an XMM register, a
+/// temporary General register a General one; the result and the operands either, by their types, which the
+/// row does not know.
+[[nodiscard]] constexpr bool holds(SequenceSlot slot, OperandKind kind) noexcept
+{
+    if (slot >= SequenceSlot::Vector0 && slot <= SequenceSlot::Vector19)
+        return kind == OperandKind::Vector;
+    if (slot >= SequenceSlot::General0 && slot <= SequenceSlot::General2)
+        return isGeneralKind(kind);
+    return slot < SequenceSlot::Immediate && (kind == OperandKind::Vector || isGeneralKind(kind));
 }
 
 /// What a sequence's steps have defined so far, as isWellFormed() checks them in order: a bit per register
@@ -446,7 +592,8 @@ class SequenceDefinitions
                 return slot.kind == OperandKind::Opmask && definedAt(SequenceSlot::Mask1);
             case SequenceSlot::Constant:
                 return isMemoryKind(slot.kind) && encoded.evex.broadcast != EvexBroadcast::None;
-            default: return slot.kind == OperandKind::Vector && definedAt(operand.slot);
+            default:
+                return isRegister(operand.slot) && holds(operand.slot, slot.kind) && definedAt(operand.slot);
         }
     }
 
@@ -473,12 +620,12 @@ class SequenceDefinitions
 };
 
 /// Whether the splat @p step is well formed after @p definitions, which it extends: its one operand a
-/// temporary no step defined before, and no write mask.
+/// temporary vector no step defined before, and no write mask.
 [[nodiscard]] constexpr bool isWellFormedSplat(SequenceStep const& step,
                                                SequenceDefinitions& definitions) noexcept
 {
     return step.count == 1 && step.operands[0].slot != SequenceSlot::Result && step.mask == Opmask::K0
-           && definitions.define(step.operands[0]);
+           && holds(step.operands[0].slot, OperandKind::Vector) && definitions.define(step.operands[0]);
 }
 
 /// Whether the shape of @p step fits its VEX or EVEX row @p encoded, two-address by @p shift (1) or not (0):
@@ -551,6 +698,37 @@ class SequenceDefinitions
                    && definitions.takes(slot, operand, encoded));
     };
     return std::ranges::all_of(std::views::iota(std::size_t { 1 }, operands), takesOperand)
+           && holds(step.operands[0].slot, encoded.slots.front().kind)
+           && definitions.define(step.operands[0]);
+}
+
+/// Whether the step @p step of a form of General registers alone is well formed after @p definitions, which
+/// it extends: no VEX form and no write mask, its explicit operands as many as the step's, and one more where
+/// it is two-address, its destination then also its first source; each source a defined register of its
+/// slot's file or an immediate where the form takes one; its destination a new register the form writes.
+[[nodiscard]] constexpr bool isWellFormedGeneralStep(SequenceStep const& step,
+                                                     SequenceDefinitions& definitions) noexcept
+{
+    auto const& encoded = encodingRow(step.form);
+    if (step.mask != Opmask::K0 || isVexOrEvexForm(step.form)
+        || explicitOperandsOf(encoded) != encoded.slots.size()
+        || std::ranges::any_of(encoded.slots, [](OperandSlot const& slot) {
+               return !isGeneralKind(slot.kind) && !isImmediateKind(slot.kind);
+           }))
+        return false;
+    auto const shift = isTwoAddress(encoded) ? std::size_t { 1 } : std::size_t { 0 };
+    if (step.count != encoded.slots.size() + shift || encoded.slots.front().role == machine::OperandRole::Use)
+        return false;
+    auto const takesOperand = [&](std::size_t position) {
+        auto const& operand = step.operands[position];
+        // A two-address form's destination is its first source too: its own slot 0, read and written.
+        if (shift == 1 && position == 1)
+            return SequenceDefinitions::isRegister(operand.slot)
+                   && holds(operand.slot, encoded.slots.front().kind) && definitions.definedAt(operand.slot);
+        return definitions.takes(encoded.slots[position - shift], operand, encoded);
+    };
+    return std::ranges::all_of(std::views::iota(std::size_t { 1 }, std::size_t { step.count }), takesOperand)
+           && holds(step.operands[0].slot, encoded.slots.front().kind)
            && definitions.define(step.operands[0]);
 }
 
@@ -564,6 +742,8 @@ class SequenceDefinitions
         return isWellFormedSplat(step, definitions);
     if (isVexOrEvexForm(step.form))
         return isWellFormedVexOrEvexStep(step, definitions);
+    if (!vexFormOf(step.form))
+        return isWellFormedGeneralStep(step, definitions);
     return isWellFormedLegacyStep(step, definitions);
 }
 
@@ -588,14 +768,33 @@ class SequenceDefinitions
            && definitions.definedAt(SequenceSlot::Result);
 }
 
+/// How many parts the check of VectorSequenceTable is split into: each one constant evaluation, with its own
+/// step budget, which the whole table outgrows.
+inline constexpr auto VectorSequenceCheckParts = std::size_t { 8 };
+
+/// Whether part @p part of VectorSequenceTable (of VectorSequenceCheckParts) holds well-formed rows, each at
+/// the index of its enumerator.
+[[nodiscard]] constexpr bool isWellFormedPart(std::size_t part) noexcept
+{
+    auto const size = VectorSequenceTable.size();
+    auto const first = size * part / VectorSequenceCheckParts;
+    auto const last = size * (part + 1) / VectorSequenceCheckParts;
+    return std::ranges::all_of(std::views::iota(first, last), [](std::size_t index) {
+        return static_cast<std::size_t>(VectorSequenceTable[index].sequence) == index
+               && isWellFormed(VectorSequenceTable[index]);
+    });
+}
+
+/// Whether every part of VectorSequenceTable is well formed, each checked in a constant evaluation of its
+/// own.
+template <std::size_t... Parts>
+[[nodiscard]] constexpr bool areWellFormedParts(std::index_sequence<Parts...> /*parts*/) noexcept
+{
+    return (std::bool_constant<isWellFormedPart(Parts)>::value && ...);
+}
+
 static_assert(
-    [] {
-        for (auto const index: std::views::iota(std::size_t { 0 }, VectorSequenceTable.size()))
-            if (static_cast<std::size_t>(VectorSequenceTable[index].sequence) != index
-                || !isWellFormed(VectorSequenceTable[index]))
-                return false;
-        return true;
-    }(),
+    areWellFormedParts(std::make_index_sequence<VectorSequenceCheckParts> {}),
     "VectorSequenceTable must hold one well-formed row per VectorSequence, at the index of its enumerator");
 
 /// The row of @p sequence.

@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: Apache-2.0
+// x86-64's integer SIMD lowering (P5b Task 21) executed: every integer and bitwise vector operation compiled
+// for x86-64 at every SimdTierTable row (D25, D27) and run on vectors of edge lanes, its result compared bit
+// for bit with its numerics kernel (numerics/SimdKernels.hpp), so that each operation's SSE2 fallback runs
+// beside the SSSE3, SSE4.1, SSE4.2 and VEX rows above it (D10). Every integer row is selected at some tier,
+// and under AVX nothing of their code is legacy SSE (D10's VEX rule). A tier the host lacks is skipped with
+// the features it misses named; where the host runs no x86-64 code, every tier is compiled and none run. The
+// selection's scans need no host.
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <isoline/Features.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/x86_64/Encoder.hpp>
+#include <isoline/compiler/x86_64/Selector.hpp>
+#include <isoline/compiler/x86_64/SimdTierTable.hpp>
+#include <isoline/compiler/x86_64/testing/Selection.hpp>
+#include <isoline/compiler/x86_64/testing/SimdLowering.hpp>
+#include <isoline/compiler/x86_64/testing/SimdTiers.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/SimdCases.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
+
+using isoline::compiler::intermediate::Operation;
+using isoline::compiler::machine::CpuFeature;
+using isoline::compiler::x86_64::EmitterKind;
+using isoline::compiler::x86_64::SelectionRowCount;
+using isoline::compiler::x86_64::SelectionTable;
+using isoline::compiler::x86_64::SimdTierTable;
+using isoline::compiler::x86_64::testing::atEveryTier;
+using isoline::compiler::x86_64::testing::compileSimd;
+using isoline::compiler::x86_64::testing::encodedOf;
+using isoline::compiler::x86_64::testing::isLegacySse;
+using isoline::compiler::x86_64::testing::Selected;
+using isoline::compiler::x86_64::testing::selectEvery;
+using isoline::execution::testing::CompiledInstance;
+using isoline::execution::testing::simd::casesOf;
+using isoline::execution::testing::simd::Lanes;
+using isoline::execution::testing::simd::moduleTextOf;
+using isoline::execution::testing::simd::runCasesOn;
+using isoline::execution::testing::simd::VectorCase;
+using isoline::runtime::ExecutionMode;
+
+namespace
+{
+
+/// The integer cases and their module's text: every integer and bitwise operation but i8x16.swizzle, a
+/// shuffle by a register, which is Task 23's (D12's ShufflePatternTable).
+struct IntegerCases
+{
+    std::vector<VectorCase> cases = [] {
+        auto integers = casesOf(Lanes::Integer);
+        std::erase_if(integers, [](VectorCase const& vectorCase) {
+            return vectorCase.operation == Operation::I8x16Swizzle;
+        });
+        return integers;
+    }(); ///< Every integer operation Task 21 lowers.
+    std::string wat = moduleTextOf(cases); ///< One function of each, in order.
+};
+
+/// The module of @p wat, encoded (it must compile).
+[[nodiscard]] std::vector<std::byte> bytesOf(std::string_view wat)
+{
+    auto bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    return std::move(*bytes);
+}
+
+} // namespace
+
+TEST_CASE("X86_64Simd.integerRowsMatchTheKernels")
+{
+    // Each integer row against its kernel, bit for bit, in both modes, at every tier: on vectors of every
+    // lane width's edges (vectorsOfEdges(): zero, all ones, each width's minimum and maximum, mixed signs)
+    // and every pair of them, shift counts past each width, splats of every width's edges.
+    auto const integers = IntegerCases {};
+    REQUIRE(!integers.cases.empty());
+    atEveryTier(integers.wat, [&](CompiledInstance& instance, ExecutionMode mode) {
+        CHECK(runCasesOn(instance, integers.cases, mode) > integers.cases.size() * 16);
+    });
+}
+
+TEST_CASE("X86_64Simd.everyIntegerRowExercised")
+{
+    // Every selection row of an integer operation is selected at some tier, each tier's selection passing the
+    // machine verifier (selectOf()): an operation's SSE2 fallback at the SSE2 tier, its SSSE3, SSE4.1 and
+    // SSE4.2 rows at theirs, its VEX row at AVX2's. No row is dead, and none refuses.
+    auto const integers = IntegerCases {};
+    auto const bytes = bytesOf(integers.wat);
+    auto hits = std::vector<uint64_t>(SelectionRowCount, 0);
+    for (auto const& tier: SimdTierTable)
+        for (auto const mode: { ExecutionMode::Deterministic, ExecutionMode::Production })
+            selectEvery(bytes, integers.cases.size(), tier.features, mode, [&](Selected const& selected) {
+                for (auto const& row: SelectionTable)
+                    hits[static_cast<std::size_t>(row.row)] += selected.statistics.hitsOf(row.row);
+            });
+    auto rows = 0U;
+    for (auto const& row: SelectionTable)
+    {
+        if (!std::ranges::contains(integers.cases, row.root, &VectorCase::operation))
+            continue;
+        INFO("row never selected: " << row.name);
+        CHECK(row.emitter.kind != EmitterKind::Unlowered);
+        CHECK(hits[static_cast<std::size_t>(row.row)] != 0);
+        ++rows;
+    }
+    // A VEX row and the SSE2 fallback at least of each.
+    CHECK(rows >= integers.cases.size() * 2);
+}
+
+TEST_CASE("X86_64Simd.noLegacySseUnderAvx")
+{
+    // D10: where AVX is the target's, every XMM instruction takes its VEX form, so that no legacy SSE
+    // instruction mixes with VEX code (the transition penalty). A scan of the encoded rows of each integer
+    // operation's function at every tier with AVX: its argument copies, its moves and its result included.
+    auto const integers = IntegerCases {};
+    auto const bytes = bytesOf(integers.wat);
+    auto scanned = 0U;
+    for (auto const& tier: SimdTierTable)
+    {
+        if (!tier.features.contains(CpuFeature::Avx))
+            continue;
+        selectEvery(
+            bytes, integers.cases.size(), tier.features, ExecutionMode::Production, [&](Selected& selected) {
+                INFO("tier " << tier.name << ": " << integers.cases[scanned % integers.cases.size()].text);
+                for (auto const& entry: encodedOf(selected))
+                {
+                    auto const& row = isoline::compiler::x86_64::encodingRow(entry.mnemonic);
+                    INFO(row.name);
+                    CHECK_FALSE(isLegacySse(row));
+                }
+                ++scanned;
+            });
+    }
+    CHECK(scanned >= integers.cases.size());
+}
+
+TEST_CASE("X86_64Simd.vectorStoreRefusedUntilLowered")
+{
+    // v128.store is P5b Task 23's: a function whose integer rows all select stores its vector through the
+    // StoredVector row, which refuses UnsupportedFeature naming SIMD, as every Unlowered row does, rather
+    // than reaching the Store row, whose StoreFormTable has no V128 form.
+    auto const module = isoline::execution::testing::moduleOf(
+        "(module (memory 1) (func (param i32 v128)"
+        " (v128.store (local.get 0) (i8x16.add (local.get 1) (local.get 1)))))");
+    for (auto const& tier: SimdTierTable)
+    {
+        INFO(tier.name);
+        auto const code = compileSimd(
+            *module,
+            isoline::execution::testing::configFor(
+                isoline::compiler::machine::Architecture::X64, ExecutionMode::Production, tier.features));
+        REQUIRE_FALSE(code.has_value());
+        CHECK(code.error().code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
+        CHECK(code.error().feature == isoline::Feature::Simd);
+        // Refused by selection (the StoreVector row), not up front by checkModule().
+        CHECK(code.error().function == std::optional<uint32_t> { 0 });
+    }
+}

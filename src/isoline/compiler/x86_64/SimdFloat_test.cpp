@@ -36,7 +36,7 @@
 #include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
 #include <isoline/compiler/x86_64/testing/SimdLowering.hpp>
-#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/compiler/x86_64/testing/SimdTiers.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SimdCases.hpp>
 #include <isoline/numerics/SimdKernels.hpp>
@@ -49,19 +49,19 @@
 using isoline::compiler::intermediate::Operation;
 using isoline::compiler::intermediate::Type;
 using isoline::compiler::machine::Architecture;
-using isoline::compiler::machine::CpuFeatures;
 using isoline::compiler::x86_64::SelectionRowCount;
 using isoline::compiler::x86_64::SelectionTable;
 using isoline::compiler::x86_64::SimdTierRow;
 using isoline::compiler::x86_64::SimdTierTable;
+using isoline::compiler::x86_64::testing::atEveryTier;
 using isoline::compiler::x86_64::testing::compileSimd;
-using isoline::compiler::x86_64::testing::instantiateSimd;
+using isoline::compiler::x86_64::testing::isLegacySse;
 using isoline::compiler::x86_64::testing::namesOf;
+using isoline::compiler::x86_64::testing::selectEvery;
 using isoline::compiler::x86_64::testing::selectOf;
 using isoline::compiler::x86_64::testing::simdSelection;
 using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::configFor;
-using isoline::execution::testing::hostRuns;
 using isoline::execution::testing::moduleOf;
 using isoline::execution::testing::simd::casesOf;
 using isoline::execution::testing::simd::isNanLane;
@@ -77,60 +77,6 @@ using isoline::runtime::Value;
 
 namespace
 {
-
-/// The features of @p tier the host lacks, by name; none where it runs the tier.
-[[nodiscard]] std::string missingFeaturesOf(SimdTierRow const& tier)
-{
-    auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
-    auto missing = std::string {};
-    for (auto const& row: isoline::compiler::machine::CpuFeatureTable)
-        if (tier.features.contains(row.feature) && !host.contains(row.feature))
-            missing += std::format("{}{}", missing.empty() ? "" : ", ", row.name);
-    return missing;
-}
-
-/// What a test does at one tier, which @p run is given the compiled instance for: the module compiled in
-/// both modes at every tier, run where the host runs the tier. A tier the host lacks is skipped with what it
-/// misses named; a host that runs no x86-64 code compiles every tier and runs none, and the test is skipped.
-template <typename Run>
-void atEveryTier(std::string_view wat, Run const& run)
-{
-    auto const module = moduleOf(wat);
-    auto skipped = std::vector<std::string> {};
-    auto executed = 0U;
-    for (auto const& tier: SimdTierTable)
-        for (auto const mode: { ExecutionMode::Deterministic, ExecutionMode::Production })
-        {
-            INFO("tier " << tier.name << ", mode " << static_cast<int>(mode));
-            auto const config = configFor(Architecture::X64, mode, tier.features);
-            if (!hostRuns(Architecture::X64))
-            {
-                auto const code = compileSimd(*module, config);
-                if (!code)
-                    UNSCOPED_INFO("refused: " << isoline::compiler::describe(code.error()));
-                REQUIRE(code.has_value());
-                continue;
-            }
-            if (auto const missing = missingFeaturesOf(tier); !missing.empty())
-            {
-                skipped.push_back(std::format("{} (no {})", tier.name, missing));
-                continue;
-            }
-            auto instance = instantiateSimd(module, config);
-            if (!instance)
-                UNSCOPED_INFO("refused: " << isoline::compiler::describe(instance.error()));
-            REQUIRE(instance.has_value());
-            run(**instance, mode);
-            ++executed;
-        }
-    if (!hostRuns(Architecture::X64))
-        SKIP("the code is x86-64's: every tier compiled, none run");
-    // Each skipped tier is named twice, once per mode.
-    for (auto const& tier: skipped)
-        WARN("tier skipped: " << tier);
-    WARN(std::format("{} tier runs skipped of {}", skipped.size(), SimdTierTable.size() * 2));
-    REQUIRE(executed > 0);
-}
 
 /// The float cases and their module's text.
 struct FloatCases
@@ -313,24 +259,6 @@ namespace
            || form.starts_with("Vfnmsub");
 }
 
-/// Every function of @p bytes, selected for @p features in @p mode: what each row's scan reads.
-template <typename Visit>
-void selectEvery(std::vector<std::byte> const& bytes,
-                 std::size_t functions,
-                 CpuFeatures features,
-                 ExecutionMode mode,
-                 Visit const& visit)
-{
-    for (auto const codeIndex: std::views::iota(std::size_t { 0 }, functions))
-    {
-        auto options = simdSelection(features);
-        options.translation.mode = mode;
-        options.translation.codeIndex = static_cast<uint32_t>(codeIndex);
-        auto const selected = selectOf(bytes, options);
-        visit(*selected);
-    }
-}
-
 } // namespace
 
 TEST_CASE("X86_64Simd.neverFusesUnlessRelaxed")
@@ -390,18 +318,6 @@ TEST_CASE("X86_64Simd.everyFloatRowExercised")
 
 namespace
 {
-
-/// Whether @p row is a legacy SSE form of an XMM register: neither a VEX nor an EVEX prefix, an XMM operand
-/// (D10 forbids one in code selected for AVX: the SSE/AVX transition; an AVX-512 row's EVEX form is none).
-[[nodiscard]] bool isLegacySse(isoline::compiler::x86_64::EncodingRow const& row) noexcept
-{
-    using isoline::compiler::x86_64::OperandKind;
-    using isoline::compiler::x86_64::PrefixKind;
-    auto const kind = isoline::compiler::x86_64::prefixRow(row.prefix).kind;
-    return kind != PrefixKind::Vex && kind != PrefixKind::Evex
-           && std::ranges::any_of(row.slots,
-                                  [](auto const& slot) { return slot.kind == OperandKind::Vector; });
-}
 
 /// A function of more vectors live across a call than the XMM registers hold (its parameters, which a call
 /// clobbers), so that the allocator moves, spills and reloads them, and of a select of two vectors.

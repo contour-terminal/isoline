@@ -83,11 +83,14 @@ enum class Pattern : uint8_t
     StoredReadModifyWrite,
     /// The function's entry: the FunctionEntry poll first in the entry block, or the frame's charge first or
     /// right after it. Both run in the prologue, before the frame is allocated (enterFrame()).
-    FunctionEntry,
+    FunctionEntry, /// A store of a V128 (v128.store): StoreFormTable has no form of one, the vector memory
+                   /// accesses being P5b
+    /// Task 23's, so that its row refuses it (Unlowered) rather than the Store row's.
+    StoredVector,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::FunctionEntry;
+inline constexpr auto LastPattern = Pattern::StoredVector;
 
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
@@ -254,8 +257,10 @@ struct Emission
     Mnemonic form = Mnemonic::Ud2;                     ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Ud2;                ///< A second form: an imm8 variant.
     ConditionCode condition = ConditionCode::Overflow; ///< A comparison's condition.
-    uint8_t parameter = 0; ///< A Sequence, a VectorSequence, an OperandOrder, a RotateDirection, a
-                           ///< RoundingMode or a FloatRoundOperation.
+    /// A Sequence, a VectorSequence, an OperandOrder, a RotateDirection, a RoundingMode or a
+    /// FloatRoundOperation: 16 bits wide, as VectorSequence is (P5b Task 21's integer sequences took it past
+    /// 256).
+    uint16_t parameter = 0;
     VectorEncoding encoding = VectorEncoding::Legacy; ///< A vector sequence's: legacy SSE, or VEX under AVX.
 
     /// Whether both emit alike.
@@ -266,6 +271,9 @@ struct Emission
 namespace emitters
 {
     using enum Mnemonic;
+    // Once here rather than in each row's emitter, whose using-directive of this namespace reaches it: a
+    // using-enum declaration of every row's would repeat each enumerator's shadow once per row.
+    using enum VectorSequence;
 
     /// Nothing at all.
     constexpr Emission nothing() noexcept
@@ -357,20 +365,20 @@ namespace emitters
     /// The lowering sequence @p sequence.
     constexpr Emission sequence(Sequence sequence) noexcept
     {
-        return Emission { .kind = EmitterKind::Sequence, .parameter = static_cast<uint8_t>(sequence) };
+        return Emission { .kind = EmitterKind::Sequence, .parameter = std::to_underlying(sequence) };
     }
 
     /// The vector sequence @p sequence, in legacy SSE.
     constexpr Emission vectorSequence(VectorSequence sequence) noexcept
     {
-        return Emission { .kind = EmitterKind::VectorSequence, .parameter = static_cast<uint8_t>(sequence) };
+        return Emission { .kind = EmitterKind::VectorSequence, .parameter = std::to_underlying(sequence) };
     }
 
     /// The vector sequence @p sequence, every step its VEX form (D10: an AVX row's).
     constexpr Emission vexSequence(VectorSequence sequence) noexcept
     {
         return Emission { .kind = EmitterKind::VectorSequence,
-                          .parameter = static_cast<uint8_t>(sequence),
+                          .parameter = std::to_underlying(sequence),
                           .encoding = VectorEncoding::Vex };
     }
 
@@ -379,7 +387,7 @@ namespace emitters
     {
         return Emission {
             .kind = EmitterKind::VectorSequence,
-            .parameter = static_cast<uint8_t>(sequence),
+            .parameter = std::to_underlying(sequence),
             .encoding = VectorEncoding::Evex,
         };
     }
@@ -397,6 +405,11 @@ namespace requirements
     inline constexpr auto Baseline = machine::CpuFeatures {};                               ///< Every x86-64.
     inline constexpr auto Sse41 = machine::CpuFeatures {}.with(machine::CpuFeature::Sse41); ///< SSE4.1.
     inline constexpr auto Avx = machine::CpuFeatures {}.with(machine::CpuFeature::Avx);     ///< AVX: VEX.
+    inline constexpr auto Ssse3 = machine::CpuFeatures {}.with(machine::CpuFeature::Ssse3); ///< SSSE3.
+    inline constexpr auto Sse42 = machine::CpuFeatures {}.with(machine::CpuFeature::Sse42); ///< SSE4.2.
+    inline constexpr auto AvxSsse3 = Avx.with(machine::CpuFeature::Ssse3); ///< VEX of an SSSE3 row.
+    inline constexpr auto AvxSse41 = Avx.with(machine::CpuFeature::Sse41); ///< VEX of an SSE4.1 row.
+    inline constexpr auto AvxSse42 = Avx.with(machine::CpuFeature::Sse42); ///< VEX of an SSE4.2 row.
     inline constexpr auto Popcnt = machine::CpuFeatures {}.with(machine::CpuFeature::Popcnt); ///< POPCNT.
     inline constexpr auto Lzcnt = machine::CpuFeatures {}.with(machine::CpuFeature::Lzcnt);   ///< LZCNT.
     inline constexpr auto Bmi1 = machine::CpuFeatures {}.with(machine::CpuFeature::Bmi1);     ///< BMI1.
@@ -439,7 +452,6 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                    .cost = (rowCost),                                                     \
                    .emitter = [] {                                                        \
                        using namespace emitters;                                          \
-                       using enum x86_64::VectorSequence;                                 \
                        using enum EmitterKind;                                            \
                        using enum ConditionCode;                                          \
                        using enum x86_64::Sequence;                                       \

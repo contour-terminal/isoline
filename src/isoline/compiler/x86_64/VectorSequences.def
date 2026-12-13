@@ -8,11 +8,12 @@
 // A step is step(form, {operands}), three-address: its destination first, then its sources, then an
 // immediate, and its form the legacy SSE one (VexFormTable gives the VEX form); or splat32(V, value) or
 // splat64(V, value). The operands are Res (the result), Op0, Op1 and Op2 (the operation's operands, Op0 the
-// lowest on the stack), V0 … V19 (temporary vectors) and imm(n); an AVX-512 row's (evexSequence()) also K1
-// (the opmask k1), broadcast(value) (a pool constant in every lane) and masked(step) (k1 its write mask), and
-// its forms may be VEX and EVEX rows' (a two-address one written after the source its destination starts
-// as). cmpps's predicates: 0 eq, 1 lt, 2 le, 3 unord, 4 neq (vcmpps's also 0x1D ge_oq); roundps's modes
-// (RoundingMode, precision exceptions suppressed): 8 nearest, 9 floor, 10 ceil, 11 trunc.
+// lowest on the stack), V0 … V19 (temporary vectors), G0 … G2 (temporary General registers) and imm(n); an
+// AVX-512 row's (evexSequence()) also K1 (the opmask k1), broadcast(value) (a pool constant in every lane) and
+// masked(step) (k1 its write mask), and its forms may be VEX and EVEX rows' (a two-address one written after
+// the source its destination starts as). cmpps's predicates: 0 eq, 1 lt, 2 le, 3 unord, 4 neq (vcmpps's also
+// 0x1D ge_oq); roundps's modes (RoundingMode, precision exceptions suppressed): 8 nearest, 9 floor, 10 ceil,
+// 11 trunc.
 //
 // The float semantics are Wasm's lane by lane (P5b Decision D13); a NaN a sequence makes may be any NaN, which
 // canonicalizeNanVector makes the canonical one in Deterministic mode.
@@ -295,5 +296,426 @@ ISOLINE_X86_64_VECTOR_SEQUENCE(CanonicalizeNanSingles,
 ISOLINE_X86_64_VECTOR_SEQUENCE(CanonicalizeNanDoubles,
     step(CmppdRRI, { V0, Op0, Op0, imm(3) }), splat64(V1, 0x7FF8'0000'0000'0000), step(AndpsRR, { V2, V0, V1 }),
     step(AndnpsRR, { V3, V0, Op0 }), step(OrpsRR, { Res, V2, V3 }))
+
+// Integer SIMD (P5b Task 21).
+
+// v128.not, and the "not" of every comparison below: all ones (any register equal to itself) flipped against.
+ISOLINE_X86_64_VECTOR_SEQUENCE(Not, step(PcmpeqdRR, { V0, Op0, Op0 }), step(PxorRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(And, step(PandRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(BitwiseAndNot, step(PandnRR, { Res, Op1, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(Or, step(PorRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(Xor, step(PxorRR, { Res, Op0, Op1 }))
+// v128.bitselect: b ^ ((a ^ b) & c), a's bits where c's are set and b's where not.
+ISOLINE_X86_64_VECTOR_SEQUENCE(Bitselect,
+    step(PxorRR, { V0, Op0, Op1 }), step(PandRR, { V1, V0, Op2 }), step(PxorRR, { Res, V1, Op1 }))
+// any_true and all_true from the mask of the lanes equal to zero (pmovmskb, a bit per byte): any_true where
+// not every byte is, ((m + 1) >> 16) ^ 1; all_true where no lane is, (m - 1) >> 31. A quadword is zero where
+// both its doublewords are (SSE2), or where pcmpeqq says so (SSE4.1).
+ISOLINE_X86_64_VECTOR_SEQUENCE(AnyTrue,
+    step(PxorRR, { V0, Op0, Op0 }), step(PcmpeqbRR, { V1, Op0, V0 }), step(PmovmskbRR, { G0, V1 }),
+    step(Add32RI8, { G1, G0, imm(1) }), step(Shr32RI8, { G2, G1, imm(16) }), step(Xor32RI8, { Res, G2, imm(1) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AllTrueBytes,
+    step(PxorRR, { V0, Op0, Op0 }), step(PcmpeqbRR, { V1, Op0, V0 }), step(PmovmskbRR, { G0, V1 }),
+    step(Sub32RI8, { G1, G0, imm(1) }), step(Shr32RI8, { Res, G1, imm(31) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AllTrueHalfwords,
+    step(PxorRR, { V0, Op0, Op0 }), step(PcmpeqwRR, { V1, Op0, V0 }), step(PmovmskbRR, { G0, V1 }),
+    step(Sub32RI8, { G1, G0, imm(1) }), step(Shr32RI8, { Res, G1, imm(31) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AllTrueWords,
+    step(PxorRR, { V0, Op0, Op0 }), step(PcmpeqdRR, { V1, Op0, V0 }), step(PmovmskbRR, { G0, V1 }),
+    step(Sub32RI8, { G1, G0, imm(1) }), step(Shr32RI8, { Res, G1, imm(31) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AllTrueDoublewords,
+    step(PxorRR, { V0, Op0, Op0 }), step(PcmpeqdRR, { V1, Op0, V0 }), step(PshufdRRI, { V2, V1, imm(0xB1) }),
+    step(PandRR, { V3, V1, V2 }), step(PmovmskbRR, { G0, V3 }), step(Sub32RI8, { G1, G0, imm(1) }),
+    step(Shr32RI8, { Res, G1, imm(31) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AllTrueDoublewordsSse41,
+    step(PxorRR, { V0, Op0, Op0 }), step(PcmpeqqRR, { V1, Op0, V0 }), step(PmovmskbRR, { G0, V1 }),
+    step(Sub32RI8, { G1, G0, imm(1) }), step(Shr32RI8, { Res, G1, imm(31) }))
+// bitmask: each lane's sign; i16x8's after its words narrowed to bytes, signs kept, the low eight of them.
+ISOLINE_X86_64_VECTOR_SEQUENCE(BitmaskBytes, step(PmovmskbRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(BitmaskHalfwords,
+    step(PacksswbRR, { V0, Op0, Op0 }), step(PmovmskbRR, { G0, V0 }), step(Movzx32R8, { Res, G0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(BitmaskWords, step(MovmskpsRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(BitmaskDoublewords, step(MovmskpdRR, { Res, Op0 }))
+// abs: pabs (SSSE3); or (x ^ m) - m, m each lane's sign spread over it (SSE2), i64x2's from its high
+// doublewords'. neg: zero less each lane.
+ISOLINE_X86_64_VECTOR_SEQUENCE(AbsBytesSsse3, step(PabsbRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AbsHalfwordsSsse3, step(PabswRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AbsWordsSsse3, step(PabsdRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AbsBytes,
+    step(PxorRR, { V0, Op0, Op0 }), step(PcmpgtbRR, { V1, V0, Op0 }), step(PxorRR, { V2, Op0, V1 }),
+    step(PsubbRR, { Res, V2, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AbsHalfwords,
+    step(PsrawRI, { V0, Op0, imm(15) }), step(PxorRR, { V1, Op0, V0 }), step(PsubwRR, { Res, V1, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AbsWords,
+    step(PsradRI, { V0, Op0, imm(31) }), step(PxorRR, { V1, Op0, V0 }), step(PsubdRR, { Res, V1, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AbsDoublewords,
+    step(PsradRI, { V0, Op0, imm(31) }), step(PshufdRRI, { V1, V0, imm(0xF5) }), step(PxorRR, { V2, Op0, V1 }),
+    step(PsubqRR, { Res, V2, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NegBytes, step(PxorRR, { V0, Op0, Op0 }), step(PsubbRR, { Res, V0, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NegHalfwords, step(PxorRR, { V0, Op0, Op0 }), step(PsubwRR, { Res, V0, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NegWords, step(PxorRR, { V0, Op0, Op0 }), step(PsubdRR, { Res, V0, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NegDoublewords, step(PxorRR, { V0, Op0, Op0 }), step(PsubqRR, { Res, V0, Op0 }))
+// i8x16.popcnt: each nibble's count looked up (pshufb, SSSE3) and the two added; or the bits summed in pairs,
+// then nibbles, then bytes (SSE2). Word shifts move bits across bytes only where the masks clear them.
+ISOLINE_X86_64_VECTOR_SEQUENCE(PopcountSsse3,
+    splat32(V0, 0x0F0F'0F0F), step(PandRR, { V1, Op0, V0 }), step(PsrlwRI, { V2, Op0, imm(4) }),
+    step(PandRR, { V3, V2, V0 }), splat64(V4, 0x0302'0201'0201'0100), splat64(V5, 0x0403'0302'0302'0201),
+    step(PunpcklqdqRR, { V6, V4, V5 }), step(PshufbRR, { V7, V6, V1 }), step(PshufbRR, { V8, V6, V3 }),
+    step(PaddbRR, { Res, V7, V8 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(Popcount,
+    step(PsrlwRI, { V0, Op0, imm(1) }), splat32(V1, 0x5555'5555), step(PandRR, { V2, V0, V1 }),
+    step(PsubbRR, { V3, Op0, V2 }), splat32(V4, 0x3333'3333), step(PandRR, { V5, V3, V4 }),
+    step(PsrlwRI, { V6, V3, imm(2) }), step(PandRR, { V7, V6, V4 }), step(PaddbRR, { V8, V5, V7 }),
+    step(PsrlwRI, { V9, V8, imm(4) }), step(PaddbRR, { V10, V8, V9 }), splat32(V11, 0x0F0F'0F0F),
+    step(PandRR, { Res, V10, V11 }))
+// narrow: packs with signed or unsigned saturation; i16x8.narrow_i32x4_u without packusdw (SSE2): each
+// negative lane cleared, the rest biased down by 0x8000 so that packssdw's signed saturation clamps at 65535,
+// then the bias back on each word.
+ISOLINE_X86_64_VECTOR_SEQUENCE(NarrowSignedBytes, step(PacksswbRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NarrowUnsignedBytes, step(PackuswbRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NarrowSignedHalfwords, step(PackssdwRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NarrowUnsignedHalfwordsSse41, step(PackusdwRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NarrowUnsignedHalfwords,
+    step(PxorRR, { V0, Op0, Op0 }), step(PcmpgtdRR, { V1, Op0, V0 }), step(PandRR, { V2, V1, Op0 }),
+    splat32(V3, 0x8000), step(PsubdRR, { V4, V2, V3 }), step(PcmpgtdRR, { V5, Op1, V0 }),
+    step(PandRR, { V6, V5, Op1 }), step(PsubdRR, { V7, V6, V3 }), step(PackssdwRR, { V8, V4, V7 }),
+    splat32(V9, 0x8000'8000), step(PxorRR, { Res, V8, V9 }))
+// extend: pmovsx and pmovzx of the low half (SSE4.1); or each lane interleaved with itself and shifted down by
+// its width (signed), or with zero (unsigned); a doubleword beside its sign spread.
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendLowSignedBytesSse41, step(PmovsxbwRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendLowUnsignedBytesSse41, step(PmovzxbwRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendLowSignedHalfwordsSse41, step(PmovsxwdRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendLowUnsignedHalfwordsSse41, step(PmovzxwdRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendLowSignedWordsSse41, step(PmovsxdqRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendLowUnsignedWordsSse41, step(PmovzxdqRR, { Res, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendLowSignedBytes,
+    step(PunpcklbwRR, { V0, Op0, Op0 }), step(PsrawRI, { Res, V0, imm(8) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendHighSignedBytes,
+    step(PunpckhbwRR, { V0, Op0, Op0 }), step(PsrawRI, { Res, V0, imm(8) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendLowUnsignedBytes,
+    step(PxorRR, { V0, Op0, Op0 }), step(PunpcklbwRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendHighUnsignedBytes,
+    step(PxorRR, { V0, Op0, Op0 }), step(PunpckhbwRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendLowSignedHalfwords,
+    step(PunpcklwdRR, { V0, Op0, Op0 }), step(PsradRI, { Res, V0, imm(16) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendHighSignedHalfwords,
+    step(PunpckhwdRR, { V0, Op0, Op0 }), step(PsradRI, { Res, V0, imm(16) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendLowUnsignedHalfwords,
+    step(PxorRR, { V0, Op0, Op0 }), step(PunpcklwdRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendHighUnsignedHalfwords,
+    step(PxorRR, { V0, Op0, Op0 }), step(PunpckhwdRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendLowSignedWords,
+    step(PsradRI, { V0, Op0, imm(31) }), step(PunpckldqRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendHighSignedWords,
+    step(PsradRI, { V0, Op0, imm(31) }), step(PunpckhdqRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendLowUnsignedWords,
+    step(PxorRR, { V0, Op0, Op0 }), step(PunpckldqRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtendHighUnsignedWords,
+    step(PxorRR, { V0, Op0, Op0 }), step(PunpckhdqRR, { Res, Op0, V0 }))
+// Shifts by a register: the count masked to the lane's width (Wasm's modulo) and moved into an XMM register,
+// whose low quadword every lane shifts by. i64x2.shr_s without psraq: the logical shift, its shifted sign bit
+// flipped and subtracted. Byte shifts, which SSE has none of: the word shift, each byte cut to the bits that
+// stayed in it by a mask of a byte's shifted ones in both bytes of each word; i8x16.shr_s each byte
+// interleaved with itself into a word, shifted by 8 more than the count and packed back.
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftLeftHalfwords,
+    step(And32RI8, { G0, Op1, imm(15) }), step(MovdXR, { V0, G0 }), step(PsllwRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightSignedHalfwords,
+    step(And32RI8, { G0, Op1, imm(15) }), step(MovdXR, { V0, G0 }), step(PsrawRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightUnsignedHalfwords,
+    step(And32RI8, { G0, Op1, imm(15) }), step(MovdXR, { V0, G0 }), step(PsrlwRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftLeftWords,
+    step(And32RI8, { G0, Op1, imm(31) }), step(MovdXR, { V0, G0 }), step(PslldRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightSignedWords,
+    step(And32RI8, { G0, Op1, imm(31) }), step(MovdXR, { V0, G0 }), step(PsradRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightUnsignedWords,
+    step(And32RI8, { G0, Op1, imm(31) }), step(MovdXR, { V0, G0 }), step(PsrldRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftLeftDoublewords,
+    step(And32RI8, { G0, Op1, imm(63) }), step(MovdXR, { V0, G0 }), step(PsllqRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightUnsignedDoublewords,
+    step(And32RI8, { G0, Op1, imm(63) }), step(MovdXR, { V0, G0 }), step(PsrlqRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightSignedDoublewords,
+    step(And32RI8, { G0, Op1, imm(63) }), step(MovdXR, { V0, G0 }), step(PsrlqRR, { V1, Op0, V0 }),
+    splat64(V2, 0x8000'0000'0000'0000), step(PsrlqRR, { V3, V2, V0 }), step(PxorRR, { V4, V1, V3 }),
+    step(PsubqRR, { Res, V4, V3 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftLeftBytes,
+    step(And32RI8, { G0, Op1, imm(7) }), step(MovdXR, { V0, G0 }), splat32(V1, 0x00FF'00FF),
+    step(PsllwRR, { V2, V1, V0 }), step(PandRR, { V3, V2, V1 }), step(PsllwRI, { V4, V3, imm(8) }),
+    step(PorRR, { V5, V3, V4 }), step(PsllwRR, { V6, Op0, V0 }), step(PandRR, { Res, V6, V5 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightUnsignedBytes,
+    step(And32RI8, { G0, Op1, imm(7) }), step(MovdXR, { V0, G0 }), splat32(V1, 0xFF00'FF00),
+    step(PsrlwRR, { V2, V1, V0 }), step(PandRR, { V3, V2, V1 }), step(PsrlwRI, { V4, V3, imm(8) }),
+    step(PorRR, { V5, V3, V4 }), step(PsrlwRR, { V6, Op0, V0 }), step(PandRR, { Res, V6, V5 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightSignedBytes,
+    step(And32RI8, { G0, Op1, imm(7) }), step(Add32RI8, { G1, G0, imm(8) }), step(MovdXR, { V0, G1 }),
+    step(PunpcklbwRR, { V1, Op0, Op0 }), step(PsrawRR, { V2, V1, V0 }), step(PunpckhbwRR, { V3, Op0, Op0 }),
+    step(PsrawRR, { V4, V3, V0 }), step(PacksswbRR, { Res, V2, V4 }))
+// Lane arithmetic of one instruction each.
+ISOLINE_X86_64_VECTOR_SEQUENCE(AddBytes, step(PaddbRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AddHalfwords, step(PaddwRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AddWords, step(PadddRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AddDoublewords, step(PaddqRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SubtractBytes, step(PsubbRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SubtractHalfwords, step(PsubwRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SubtractWords, step(PsubdRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SubtractDoublewords, step(PsubqRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AddSaturatingSignedBytes, step(PaddsbRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AddSaturatingUnsignedBytes, step(PaddusbRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AddSaturatingSignedHalfwords, step(PaddswRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AddSaturatingUnsignedHalfwords, step(PadduswRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SubtractSaturatingSignedBytes, step(PsubsbRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SubtractSaturatingUnsignedBytes, step(PsubusbRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SubtractSaturatingSignedHalfwords, step(PsubswRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SubtractSaturatingUnsignedHalfwords, step(PsubuswRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MultiplyHalfwords, step(PmullwRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MultiplyWordsSse41, step(PmulldRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AverageBytes, step(PavgbRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(AverageHalfwords, step(PavgwRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(DotHalfwords, step(PmaddwdRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MinSignedBytesSse41, step(PminsbRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MaxSignedBytesSse41, step(PmaxsbRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MinUnsignedBytes, step(PminubRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MaxUnsignedBytes, step(PmaxubRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MinSignedHalfwords, step(PminswRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MaxSignedHalfwords, step(PmaxswRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MinUnsignedHalfwordsSse41, step(PminuwRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MaxUnsignedHalfwordsSse41, step(PmaxuwRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MinSignedWordsSse41, step(PminsdRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MaxSignedWordsSse41, step(PmaxsdRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MinUnsignedWordsSse41, step(PminudRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MaxUnsignedWordsSse41, step(PmaxudRR, { Res, Op0, Op1 }))
+// i32x4.mul without pmulld (SSE2): the even lanes' products and the odd lanes', each pmuludq's low doublewords,
+// interleaved back. i64x2.mul: the low halves' product plus the two cross products shifted up by 32.
+ISOLINE_X86_64_VECTOR_SEQUENCE(MultiplyWords,
+    step(PmuludqRR, { V0, Op0, Op1 }), step(PsrlqRI, { V1, Op0, imm(32) }), step(PsrlqRI, { V2, Op1, imm(32) }),
+    step(PmuludqRR, { V3, V1, V2 }), step(PshufdRRI, { V4, V0, imm(0x08) }), step(PshufdRRI, { V5, V3, imm(0x08) }),
+    step(PunpckldqRR, { Res, V4, V5 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MultiplyDoublewords,
+    step(PsrlqRI, { V0, Op0, imm(32) }), step(PmuludqRR, { V1, V0, Op1 }), step(PsrlqRI, { V2, Op1, imm(32) }),
+    step(PmuludqRR, { V3, V2, Op0 }), step(PaddqRR, { V4, V1, V3 }), step(PsllqRI, { V5, V4, imm(32) }),
+    step(PmuludqRR, { V6, Op0, Op1 }), step(PaddqRR, { Res, V6, V5 }))
+// min and max SSE2 has no instruction for: the signed ones by a comparison's mask, (b & m) | (a & ~m); the
+// unsigned halfwords' by a - (a -sat b) and b + (a -sat b); the unsigned words' by a signed comparison of
+// operands whose sign bits are flipped.
+ISOLINE_X86_64_VECTOR_SEQUENCE(MinSignedBytes,
+    step(PcmpgtbRR, { V0, Op0, Op1 }), step(PandRR, { V1, Op1, V0 }), step(PandnRR, { V2, V0, Op0 }),
+    step(PorRR, { Res, V1, V2 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MaxSignedBytes,
+    step(PcmpgtbRR, { V0, Op0, Op1 }), step(PandRR, { V1, Op0, V0 }), step(PandnRR, { V2, V0, Op1 }),
+    step(PorRR, { Res, V1, V2 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MinSignedWords,
+    step(PcmpgtdRR, { V0, Op0, Op1 }), step(PandRR, { V1, Op1, V0 }), step(PandnRR, { V2, V0, Op0 }),
+    step(PorRR, { Res, V1, V2 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MaxSignedWords,
+    step(PcmpgtdRR, { V0, Op0, Op1 }), step(PandRR, { V1, Op0, V0 }), step(PandnRR, { V2, V0, Op1 }),
+    step(PorRR, { Res, V1, V2 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MinUnsignedHalfwords,
+    step(PsubuswRR, { V0, Op0, Op1 }), step(PsubwRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MaxUnsignedHalfwords,
+    step(PsubuswRR, { V0, Op0, Op1 }), step(PaddwRR, { Res, Op1, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MinUnsignedWords,
+    splat32(V0, 0x8000'0000), step(PxorRR, { V1, Op0, V0 }), step(PxorRR, { V2, Op1, V0 }),
+    step(PcmpgtdRR, { V3, V1, V2 }), step(PandRR, { V4, Op1, V3 }), step(PandnRR, { V5, V3, Op0 }),
+    step(PorRR, { Res, V4, V5 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(MaxUnsignedWords,
+    splat32(V0, 0x8000'0000), step(PxorRR, { V1, Op0, V0 }), step(PxorRR, { V2, Op1, V0 }),
+    step(PcmpgtdRR, { V3, V1, V2 }), step(PandRR, { V4, Op0, V3 }), step(PandnRR, { V5, V3, Op1 }),
+    step(PorRR, { Res, V4, V5 }))
+// Comparisons: eq and gt_s are one instruction each, lt_s gt_s of the operands exchanged, ne, le_s and ge_s
+// their flips. Unsigned bytes: a >= b where max(a, b) = a (a <= b, min); unsigned halfwords: a >= b where
+// b -sat a = 0; unsigned words: a signed comparison of operands whose sign bits are flipped (SSE2), or by
+// pmaxud and pminud (SSE4.1); the rest their flips.
+ISOLINE_X86_64_VECTOR_SEQUENCE(EqualBytes, step(PcmpeqbRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(EqualHalfwords, step(PcmpeqwRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(EqualWords, step(PcmpeqdRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterSignedBytes, step(PcmpgtbRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterSignedHalfwords, step(PcmpgtwRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterSignedWords, step(PcmpgtdRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessSignedBytes, step(PcmpgtbRR, { Res, Op1, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessSignedHalfwords, step(PcmpgtwRR, { Res, Op1, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessSignedWords, step(PcmpgtdRR, { Res, Op1, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NotEqualBytes,
+    step(PcmpeqbRR, { V0, Op0, Op1 }), step(PcmpeqdRR, { V1, Op0, Op0 }), step(PxorRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NotEqualHalfwords,
+    step(PcmpeqwRR, { V0, Op0, Op1 }), step(PcmpeqdRR, { V1, Op0, Op0 }), step(PxorRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NotEqualWords,
+    step(PcmpeqdRR, { V0, Op0, Op1 }), step(PcmpeqdRR, { V1, Op0, Op0 }), step(PxorRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessEqualSignedBytes,
+    step(PcmpgtbRR, { V0, Op0, Op1 }), step(PcmpeqdRR, { V1, Op0, Op0 }), step(PxorRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessEqualSignedHalfwords,
+    step(PcmpgtwRR, { V0, Op0, Op1 }), step(PcmpeqdRR, { V1, Op0, Op0 }), step(PxorRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessEqualSignedWords,
+    step(PcmpgtdRR, { V0, Op0, Op1 }), step(PcmpeqdRR, { V1, Op0, Op0 }), step(PxorRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterEqualSignedBytes,
+    step(PcmpgtbRR, { V0, Op1, Op0 }), step(PcmpeqdRR, { V1, Op0, Op0 }), step(PxorRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterEqualSignedHalfwords,
+    step(PcmpgtwRR, { V0, Op1, Op0 }), step(PcmpeqdRR, { V1, Op0, Op0 }), step(PxorRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterEqualSignedWords,
+    step(PcmpgtdRR, { V0, Op1, Op0 }), step(PcmpeqdRR, { V1, Op0, Op0 }), step(PxorRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterEqualUnsignedBytes,
+    step(PmaxubRR, { V0, Op0, Op1 }), step(PcmpeqbRR, { Res, V0, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessEqualUnsignedBytes,
+    step(PminubRR, { V0, Op0, Op1 }), step(PcmpeqbRR, { Res, V0, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterUnsignedBytes,
+    step(PminubRR, { V0, Op0, Op1 }), step(PcmpeqbRR, { V1, V0, Op0 }), step(PcmpeqdRR, { V2, Op0, Op0 }),
+    step(PxorRR, { Res, V1, V2 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessUnsignedBytes,
+    step(PmaxubRR, { V0, Op0, Op1 }), step(PcmpeqbRR, { V1, V0, Op0 }), step(PcmpeqdRR, { V2, Op0, Op0 }),
+    step(PxorRR, { Res, V1, V2 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterEqualUnsignedHalfwords,
+    step(PsubuswRR, { V0, Op1, Op0 }), step(PxorRR, { V1, Op0, Op0 }), step(PcmpeqwRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessEqualUnsignedHalfwords,
+    step(PsubuswRR, { V0, Op0, Op1 }), step(PxorRR, { V1, Op0, Op0 }), step(PcmpeqwRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterUnsignedHalfwords,
+    step(PsubuswRR, { V0, Op0, Op1 }), step(PxorRR, { V1, Op0, Op0 }), step(PcmpeqwRR, { V2, V0, V1 }),
+    step(PcmpeqdRR, { V3, Op0, Op0 }), step(PxorRR, { Res, V2, V3 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessUnsignedHalfwords,
+    step(PsubuswRR, { V0, Op1, Op0 }), step(PxorRR, { V1, Op0, Op0 }), step(PcmpeqwRR, { V2, V0, V1 }),
+    step(PcmpeqdRR, { V3, Op0, Op0 }), step(PxorRR, { Res, V2, V3 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterUnsignedWords,
+    splat32(V0, 0x8000'0000), step(PxorRR, { V1, Op0, V0 }), step(PxorRR, { V2, Op1, V0 }),
+    step(PcmpgtdRR, { Res, V1, V2 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessUnsignedWords,
+    splat32(V0, 0x8000'0000), step(PxorRR, { V1, Op0, V0 }), step(PxorRR, { V2, Op1, V0 }),
+    step(PcmpgtdRR, { Res, V2, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessEqualUnsignedWords,
+    splat32(V0, 0x8000'0000), step(PxorRR, { V1, Op0, V0 }), step(PxorRR, { V2, Op1, V0 }),
+    step(PcmpgtdRR, { V3, V1, V2 }), step(PcmpeqdRR, { V4, Op0, Op0 }), step(PxorRR, { Res, V3, V4 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterEqualUnsignedWords,
+    splat32(V0, 0x8000'0000), step(PxorRR, { V1, Op0, V0 }), step(PxorRR, { V2, Op1, V0 }),
+    step(PcmpgtdRR, { V3, V2, V1 }), step(PcmpeqdRR, { V4, Op0, Op0 }), step(PxorRR, { Res, V3, V4 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterEqualUnsignedWordsSse41,
+    step(PmaxudRR, { V0, Op0, Op1 }), step(PcmpeqdRR, { Res, V0, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessEqualUnsignedWordsSse41,
+    step(PminudRR, { V0, Op0, Op1 }), step(PcmpeqdRR, { Res, V0, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterUnsignedWordsSse41,
+    step(PminudRR, { V0, Op0, Op1 }), step(PcmpeqdRR, { V1, V0, Op0 }), step(PcmpeqdRR, { V2, Op0, Op0 }),
+    step(PxorRR, { Res, V1, V2 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessUnsignedWordsSse41,
+    step(PmaxudRR, { V0, Op0, Op1 }), step(PcmpeqdRR, { V1, V0, Op0 }), step(PcmpeqdRR, { V2, Op0, Op0 }),
+    step(PxorRR, { Res, V1, V2 }))
+// i64x2's: eq by pcmpeqq (SSE4.1), or both doublewords equal (SSE2); gt_s by pcmpgtq (SSE4.2), or without it
+// (SSE2) the high doublewords compared signed and the low ones unsigned, their sign bits flipped first (the
+// sign fix-up): a > b where the high ones are, or where they are equal and the low ones are, each spread over
+// its quadword. The rest are those, of the operands exchanged, or flipped.
+ISOLINE_X86_64_VECTOR_SEQUENCE(EqualDoublewordsSse41, step(PcmpeqqRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NotEqualDoublewordsSse41,
+    step(PcmpeqqRR, { V0, Op0, Op1 }), step(PcmpeqdRR, { V1, Op0, Op0 }), step(PxorRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(EqualDoublewords,
+    step(PcmpeqdRR, { V0, Op0, Op1 }), step(PshufdRRI, { V1, V0, imm(0xB1) }), step(PandRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(NotEqualDoublewords,
+    step(PcmpeqdRR, { V0, Op0, Op1 }), step(PshufdRRI, { V1, V0, imm(0xB1) }), step(PandRR, { V2, V0, V1 }),
+    step(PcmpeqdRR, { V3, Op0, Op0 }), step(PxorRR, { Res, V2, V3 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterSignedDoublewordsSse42, step(PcmpgtqRR, { Res, Op0, Op1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessSignedDoublewordsSse42, step(PcmpgtqRR, { Res, Op1, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessEqualSignedDoublewordsSse42,
+    step(PcmpgtqRR, { V0, Op0, Op1 }), step(PcmpeqdRR, { V1, Op0, Op0 }), step(PxorRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterEqualSignedDoublewordsSse42,
+    step(PcmpgtqRR, { V0, Op1, Op0 }), step(PcmpeqdRR, { V1, Op0, Op0 }), step(PxorRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterSignedDoublewords,
+    splat64(V0, 0x0000'0000'8000'0000), step(PxorRR, { V1, Op0, V0 }), step(PxorRR, { V2, Op1, V0 }),
+    step(PcmpgtdRR, { V3, V1, V2 }), step(PcmpeqdRR, { V4, V1, V2 }), step(PshufdRRI, { V5, V3, imm(0xA0) }),
+    step(PshufdRRI, { V6, V3, imm(0xF5) }), step(PshufdRRI, { V7, V4, imm(0xF5) }), step(PandRR, { V8, V7, V5 }),
+    step(PorRR, { Res, V6, V8 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessSignedDoublewords,
+    splat64(V0, 0x0000'0000'8000'0000), step(PxorRR, { V1, Op1, V0 }), step(PxorRR, { V2, Op0, V0 }),
+    step(PcmpgtdRR, { V3, V1, V2 }), step(PcmpeqdRR, { V4, V1, V2 }), step(PshufdRRI, { V5, V3, imm(0xA0) }),
+    step(PshufdRRI, { V6, V3, imm(0xF5) }), step(PshufdRRI, { V7, V4, imm(0xF5) }), step(PandRR, { V8, V7, V5 }),
+    step(PorRR, { Res, V6, V8 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(LessEqualSignedDoublewords,
+    splat64(V0, 0x0000'0000'8000'0000), step(PxorRR, { V1, Op0, V0 }), step(PxorRR, { V2, Op1, V0 }),
+    step(PcmpgtdRR, { V3, V1, V2 }), step(PcmpeqdRR, { V4, V1, V2 }), step(PshufdRRI, { V5, V3, imm(0xA0) }),
+    step(PshufdRRI, { V6, V3, imm(0xF5) }), step(PshufdRRI, { V7, V4, imm(0xF5) }), step(PandRR, { V8, V7, V5 }),
+    step(PorRR, { V9, V6, V8 }), step(PcmpeqdRR, { V10, Op0, Op0 }), step(PxorRR, { Res, V9, V10 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterEqualSignedDoublewords,
+    splat64(V0, 0x0000'0000'8000'0000), step(PxorRR, { V1, Op1, V0 }), step(PxorRR, { V2, Op0, V0 }),
+    step(PcmpgtdRR, { V3, V1, V2 }), step(PcmpeqdRR, { V4, V1, V2 }), step(PshufdRRI, { V5, V3, imm(0xA0) }),
+    step(PshufdRRI, { V6, V3, imm(0xF5) }), step(PshufdRRI, { V7, V4, imm(0xF5) }), step(PandRR, { V8, V7, V5 }),
+    step(PorRR, { V9, V6, V8 }), step(PcmpeqdRR, { V10, Op0, Op0 }), step(PxorRR, { Res, V9, V10 }))
+// extmul: both operands extended (as extend above), then multiplied; the halfwords' 32-bit products from the
+// low and high halves of each (pmullw, pmulh(u)w) interleaved; the words' by pmul(u)dq of the lanes spread to
+// the even positions, the signed one without pmuldq (SSE2) the unsigned product less each negative operand's
+// other operand, shifted up by 32.
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtmulLowSignedBytes,
+    step(PunpcklbwRR, { V0, Op0, Op0 }), step(PsrawRI, { V1, V0, imm(8) }), step(PunpcklbwRR, { V2, Op1, Op1 }),
+    step(PsrawRI, { V3, V2, imm(8) }), step(PmullwRR, { Res, V1, V3 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtmulHighSignedBytes,
+    step(PunpckhbwRR, { V0, Op0, Op0 }), step(PsrawRI, { V1, V0, imm(8) }), step(PunpckhbwRR, { V2, Op1, Op1 }),
+    step(PsrawRI, { V3, V2, imm(8) }), step(PmullwRR, { Res, V1, V3 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtmulLowUnsignedBytes,
+    step(PxorRR, { V0, Op0, Op0 }), step(PunpcklbwRR, { V1, Op0, V0 }), step(PunpcklbwRR, { V2, Op1, V0 }),
+    step(PmullwRR, { Res, V1, V2 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtmulHighUnsignedBytes,
+    step(PxorRR, { V0, Op0, Op0 }), step(PunpckhbwRR, { V1, Op0, V0 }), step(PunpckhbwRR, { V2, Op1, V0 }),
+    step(PmullwRR, { Res, V1, V2 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtmulLowSignedHalfwords,
+    step(PmullwRR, { V0, Op0, Op1 }), step(PmulhwRR, { V1, Op0, Op1 }), step(PunpcklwdRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtmulHighSignedHalfwords,
+    step(PmullwRR, { V0, Op0, Op1 }), step(PmulhwRR, { V1, Op0, Op1 }), step(PunpckhwdRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtmulLowUnsignedHalfwords,
+    step(PmullwRR, { V0, Op0, Op1 }), step(PmulhuwRR, { V1, Op0, Op1 }), step(PunpcklwdRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtmulHighUnsignedHalfwords,
+    step(PmullwRR, { V0, Op0, Op1 }), step(PmulhuwRR, { V1, Op0, Op1 }), step(PunpckhwdRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtmulLowUnsignedWords,
+    step(PshufdRRI, { V0, Op0, imm(0x50) }), step(PshufdRRI, { V1, Op1, imm(0x50) }),
+    step(PmuludqRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtmulHighUnsignedWords,
+    step(PshufdRRI, { V0, Op0, imm(0xFA) }), step(PshufdRRI, { V1, Op1, imm(0xFA) }),
+    step(PmuludqRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtmulLowSignedWordsSse41,
+    step(PshufdRRI, { V0, Op0, imm(0x50) }), step(PshufdRRI, { V1, Op1, imm(0x50) }),
+    step(PmuldqRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtmulHighSignedWordsSse41,
+    step(PshufdRRI, { V0, Op0, imm(0xFA) }), step(PshufdRRI, { V1, Op1, imm(0xFA) }),
+    step(PmuldqRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtmulLowSignedWords,
+    step(PshufdRRI, { V0, Op0, imm(0x50) }), step(PshufdRRI, { V1, Op1, imm(0x50) }),
+    step(PmuludqRR, { V2, V0, V1 }), step(PsradRI, { V3, V0, imm(31) }), step(PandRR, { V4, V3, V1 }),
+    step(PsradRI, { V5, V1, imm(31) }), step(PandRR, { V6, V5, V0 }), step(PadddRR, { V7, V4, V6 }),
+    step(PsllqRI, { V8, V7, imm(32) }), step(PsubqRR, { Res, V2, V8 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtmulHighSignedWords,
+    step(PshufdRRI, { V0, Op0, imm(0xFA) }), step(PshufdRRI, { V1, Op1, imm(0xFA) }),
+    step(PmuludqRR, { V2, V0, V1 }), step(PsradRI, { V3, V0, imm(31) }), step(PandRR, { V4, V3, V1 }),
+    step(PsradRI, { V5, V1, imm(31) }), step(PandRR, { V6, V5, V0 }), step(PadddRR, { V7, V4, V6 }),
+    step(PsllqRI, { V8, V7, imm(32) }), step(PsubqRR, { Res, V2, V8 }))
+// extadd_pairwise: pmaddubsw of ones (SSSE3: its first operand's bytes unsigned, its second's signed), or
+// each pair's two lanes extended and added (SSE2); the halfwords' by pmaddwd of ones, the unsigned ones biased
+// into the signed range and the bias added back.
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtaddPairwiseSignedBytesSsse3,
+    splat32(V0, 0x0101'0101), step(PmaddubswRR, { Res, V0, Op0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtaddPairwiseUnsignedBytesSsse3,
+    splat32(V0, 0x0101'0101), step(PmaddubswRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtaddPairwiseSignedBytes,
+    step(PsllwRI, { V0, Op0, imm(8) }), step(PsrawRI, { V1, V0, imm(8) }), step(PsrawRI, { V2, Op0, imm(8) }),
+    step(PaddwRR, { Res, V1, V2 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtaddPairwiseUnsignedBytes,
+    splat32(V0, 0x00FF'00FF), step(PandRR, { V1, Op0, V0 }), step(PsrlwRI, { V2, Op0, imm(8) }),
+    step(PaddwRR, { Res, V1, V2 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtaddPairwiseSignedHalfwords,
+    splat32(V0, 0x0001'0001), step(PmaddwdRR, { Res, Op0, V0 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ExtaddPairwiseUnsignedHalfwords,
+    splat32(V0, 0x8000'8000), step(PxorRR, { V1, Op0, V0 }), splat32(V2, 0x0001'0001),
+    step(PmaddwdRR, { V3, V1, V2 }), splat32(V4, 0x0001'0000), step(PadddRR, { Res, V3, V4 }))
+// i16x8.q15mulr_sat_s: pmulhrsw rounds alike (SSSE3) but for -1 * -1, which it leaves -1 where Wasm saturates:
+// that lane flipped. Without it (SSE2): each 32-bit product from its halves, rounded, shifted and packed with
+// signed saturation.
+ISOLINE_X86_64_VECTOR_SEQUENCE(Q15MultiplySsse3,
+    step(PmulhrswRR, { V0, Op0, Op1 }), splat32(V1, 0x8000'8000), step(PcmpeqwRR, { V2, V0, V1 }),
+    step(PxorRR, { Res, V0, V2 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(Q15Multiply,
+    step(PmullwRR, { V0, Op0, Op1 }), step(PmulhwRR, { V1, Op0, Op1 }), step(PunpcklwdRR, { V2, V0, V1 }),
+    step(PunpckhwdRR, { V3, V0, V1 }), splat32(V4, 0x4000), step(PadddRR, { V5, V2, V4 }),
+    step(PsradRI, { V6, V5, imm(15) }), step(PadddRR, { V7, V3, V4 }), step(PsradRI, { V8, V7, imm(15) }),
+    step(PackssdwRR, { Res, V6, V8 }))
+// Integer splats: the scalar into the low lane, then into every lane: by pshufb of a zero index (SSSE3), or by
+// interleaving and the word and doubleword shuffles (SSE2).
+ISOLINE_X86_64_VECTOR_SEQUENCE(SplatBytesSsse3,
+    step(MovdXR, { V0, Op0 }), step(PxorRR, { V1, V0, V0 }), step(PshufbRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SplatBytes,
+    step(MovdXR, { V0, Op0 }), step(PunpcklbwRR, { V1, V0, V0 }), step(PshuflwRRI, { V2, V1, imm(0) }),
+    step(PshufdRRI, { Res, V2, imm(0) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SplatHalfwords,
+    step(MovdXR, { V0, Op0 }), step(PshuflwRRI, { V1, V0, imm(0) }), step(PshufdRRI, { Res, V1, imm(0) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SplatWords, step(MovdXR, { V0, Op0 }), step(PshufdRRI, { Res, V0, imm(0) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(SplatDoublewords, step(MovqXR, { V0, Op0 }), step(PshufdRRI, { Res, V0, imm(0x44) }))
 
 // clang-format on

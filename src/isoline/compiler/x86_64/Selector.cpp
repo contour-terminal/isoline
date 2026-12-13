@@ -797,6 +797,10 @@ namespace
                     if (isAtFunctionEntry(index))
                         return Match {};
                     return std::nullopt;
+                case Pattern::StoredVector:
+                    if (operands.size() < 2 || _function.typeOf(operands[1]) != Type::V128)
+                        return std::nullopt;
+                    return Match {};
             }
             return std::nullopt; // uncovered(pattern-without-case)
         }
@@ -2827,12 +2831,14 @@ namespace
     }
 
     /// The vector sequence @p sequence of the instruction at @p index, in @p encoding (VectorSequences.hpp):
-    /// each step's form of its operands, the result and each temporary a V128-wide register of its own,
-    /// created as a step first names it. A two-address form (a legacy one, or a VEX or EVEX row's whose
-    /// destination is read) copies its first source into its destination first (movaps); a VEX one names all
-    /// three. A splat moves its constant through a General register into lane 0 and shuffles it into every
-    /// lane. In Evex (D23), k1 is the Immediate 1, a broadcast constant a slot of the function's pool, and a
-    /// step's instance asks its write mask and the broadcast of EVEX.
+    /// each step's form of its operands, the result (of the instruction's type: a V128, or an i32's General
+    /// register) and each temporary a register of its own, created as a step first names it. A two-address
+    /// form (a legacy one, or a VEX or EVEX row's whose destination is read) copies its first source into its
+    /// destination first (movaps, or mov of a General register); a VEX one names all three; a step of General
+    /// registers alone has no VEX form and is emitted as it is in every encoding. A splat moves its constant
+    /// through a General register into lane 0 and shuffles it into every lane. In Evex (D23), k1 is the
+    /// Immediate 1, a broadcast constant a slot of the function's pool, and a step's instance asks its write
+    /// mask and the broadcast of EVEX.
     void FunctionSelection::emitVectorSequence(VectorSequence sequence,
                                                VectorEncoding encoding,
                                                uint32_t index)
@@ -2849,11 +2855,20 @@ namespace
                 default: break;
             }
             auto& reg = created[std::to_underlying(slot)];
-            if (!reg)
+            if (reg)
+                return *reg;
+            if (slot == SequenceSlot::Result)
+                reg = _writer.create(_function.instruction(index).type);
+            else if (slot >= SequenceSlot::General0 && slot <= SequenceSlot::General2)
+                reg = _writer.general();
+            else
                 reg = _writer.wide();
             return *reg;
         };
         auto const formOf = [&](Mnemonic form) {
+            // A form of General registers alone has no VEX form (isWellFormed()): it is emitted as it is.
+            if (!vexFormOf(form) && !isVexOrEvexForm(form))
+                return form;
             auto const encoded = encodedFormOf(form, encoding);
             Require(encoded.has_value()); // isWellFormed(): every step's form has its VEX form, or is one
             return *encoded;
@@ -2903,8 +2918,10 @@ namespace
             {
                 // The destination is the first source, read and written: a copy of it first.
                 auto const destination = registerFor(step.operands[0].slot);
-                _writer.emit(encoding == VectorEncoding::Legacy ? Mnemonic::MovapsRR : Mnemonic::VmovapsRR,
-                             { _writer.def(destination), operandOf(sources[0]) });
+                auto copy = Mnemonic::Mov64RR;
+                if (_machine.registerClass(destination) == RegisterClass::Float)
+                    copy = encoding == VectorEncoding::Legacy ? Mnemonic::MovapsRR : Mnemonic::VmovapsRR;
+                _writer.emit(copy, { _writer.def(destination), operandOf(sources[0]) });
                 stepOperands[count++] = _writer.useDef(destination);
                 for (auto const& source: sources.subspan(1))
                     stepOperands[count++] = operandOf(source);
