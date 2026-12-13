@@ -86,10 +86,13 @@ enum class Pattern : uint8_t
     /// An i8x16.shuffle whose read lanes are all of one Shuffle's result, of no other use, earlier in the
     /// block: the two composed into one shuffle of that Shuffle's operands.
     ShuffleOfShuffle,
+    /// A function whose frame is only checked (intermediate::FrameAccounting::CheckedOnly): its leaveFrame
+    /// gives back nothing.
+    CheckedOnlyFrame,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::ShuffleOfShuffle;
+inline constexpr auto LastPattern = Pattern::CheckedOnlyFrame;
 
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t

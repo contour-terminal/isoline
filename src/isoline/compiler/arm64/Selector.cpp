@@ -29,6 +29,7 @@
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
+#include <isoline/compiler/intermediate/FrameAccounting.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/KnownBits.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
@@ -584,7 +585,8 @@ namespace
             _leader(function.blockCount(), 0, &_memory),
             _indexed(function.valueCount(), std::nullopt, &_memory),
             _checkedIndexUses(function.valueCount(), 0, &_memory),
-            _widened(function.valueCount(), std::nullopt, &_memory)
+            _widened(function.valueCount(), std::nullopt, &_memory),
+            _frameAccounting { intermediate::frameAccountingOf(function) }
         {
         }
 
@@ -601,7 +603,12 @@ namespace
             return countUses()
                 .and_then([this] { return decide(); })
                 .and_then([this] { return emit(); })
-                .transform([this] { return std::move(_machine); });
+                .transform([this] {
+                    // A frame only checked ran no other code (FrameAccounting::CheckedOnly): no call site.
+                    Require(_frameAccounting == intermediate::FrameAccounting::Charged
+                            || _machine.callSites().empty());
+                    return std::move(_machine);
+                });
         }
 
       private:
@@ -913,20 +920,7 @@ namespace
                         return shiftedOperandOf(index, operands[0], root->kind);
                     return std::nullopt;
                 }
-                case Pattern::MultiplyAccumulate: {
-                    for (auto const& root: MultiplyAccumulateTable)
-                    {
-                        if (root.root != instruction.operation)
-                            continue;
-                        auto const multiply = std::array { root.multiply };
-                        if (auto const second = foldable(index, operands[1], multiply))
-                            return Match { .folded = { second } };
-                        if (root.side == MultiplySide::Either)
-                            if (auto const first = foldable(index, operands[0], multiply))
-                                return Match { .folded = { first } };
-                    }
-                    return std::nullopt;
-                }
+                case Pattern::MultiplyAccumulate: return multiplyAccumulateOf(index, operands);
                 case Pattern::BitTestIntoBranch: {
                     auto const bitTest = bitTestOf(index, operands[0]);
                     if (!bitTest)
@@ -982,6 +976,10 @@ namespace
                         return std::nullopt;
                     return Match { .folded = { inner } };
                 }
+                case Pattern::CheckedOnlyFrame:
+                    if (_frameAccounting != intermediate::FrameAccounting::CheckedOnly)
+                        return std::nullopt;
+                    return Match {};
             }
             return std::nullopt; // uncovered(pattern-without-case)
         }
@@ -1044,6 +1042,26 @@ namespace
                                                                 EmitterKind::CompareImmediate,
                                                                 EmitterKind::Compare,
                                                                 EmitterKind::FloatCompare });
+
+        /// The match of a MultiplyAccumulate row at @p index, of @p operands: the single-use mul it folds,
+        /// the second operand where it may be (madd or msub), else the first of a commuting root (madd).
+        [[nodiscard]] std::optional<Match> multiplyAccumulateOf(uint32_t index,
+                                                                std::span<ValueId const> operands) const
+        {
+            auto const operation = _function.instruction(index).operation;
+            for (auto const& root: MultiplyAccumulateTable)
+            {
+                if (root.root != operation)
+                    continue;
+                auto const multiply = std::array { root.multiply };
+                if (auto const second = foldable(index, operands[1], multiply))
+                    return Match { .folded = { second } };
+                if (root.side == MultiplySide::Either)
+                    if (auto const first = foldable(index, operands[0], multiply))
+                        return Match { .folded = { first } };
+            }
+            return std::nullopt;
+        }
 
         /// The match of a row folding the comparison defining @p condition into @p user: the comparison, its
         /// own row, and the constant that row reads as an immediate.
@@ -1794,12 +1812,14 @@ namespace
                                  { conditionOperand(ConditionCode::NotEqual), code, use(operands[1]) });
         }
 
-        /// One count of FrameCountTable charged (@p sign Charge, trapping CallStackExhausted on a borrow) or
-        /// given back, by @p frameCost for the stack values.
+        /// One count of FrameCountTable charged (@p sign Charge, trapping CallStackExhausted on a borrow),
+        /// only checked (Check: the charge's subs and traps, its stp left out), or given back, by @p
+        /// frameCost for the stack values.
         enum class FrameSign : uint8_t
         {
             Release, ///< Given back: an add, which cannot overflow what was charged.
             Charge,  ///< Charged: a subs, trapping on a borrow.
+            Check,   ///< Checked: Charge's subs and traps, stored nowhere (FrameAccounting::CheckedOnly).
         };
 
         void adjustFrameCounts(uint64_t frameCost, FrameSign sign)
@@ -1818,7 +1838,7 @@ namespace
                 auto const amount = count.amount == FrameCountRow::Amount::One ? uint64_t { 1 } : frameCost;
                 auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(amount));
                 auto const adjusted = _writer.create(RegisterClass::General);
-                auto const discardedFlags = sign == FrameSign::Charge;
+                auto const discardedFlags = sign != FrameSign::Release;
                 if (amount <= Int64Maximum && encoded && encoded->sign == ImmediateSign::AsIs)
                     _writer.emit(discardedFlags ? forms.subtractImmediate : forms.addImmediate,
                                  { _writer.def(adjusted),
@@ -1836,13 +1856,15 @@ namespace
                                  { _writer.def(adjusted), _writer.use(value), _writer.use(constant) });
                 }
                 // A borrow clears C: lo.
-                if (sign == FrameSign::Charge)
+                if (sign != FrameSign::Release)
                     _writer.emitTrap(
                         Pseudo::TrapIf,
                         { conditionOperand(ConditionCode::CarryClear),
                           immediate(std::to_underlying(runtime::TrapCode::CallStackExhausted)) });
                 adjustedPair[slot] = adjusted;
             }
+            if (sign == FrameSign::Check)
+                return;
             _writer.emit(
                 Mnemonic::StpX,
                 { _writer.use(adjustedPair[0]), _writer.use(adjustedPair[1]), stateAt(FrameCountPair[0]) });
@@ -2948,7 +2970,9 @@ namespace
         /// Per value, its widening (widenedFor()) and the IR block it was made in; none before it is
         /// made.
         std::pmr::vector<std::optional<std::pair<uint32_t, VirtualRegister>>> _widened;
-        uint32_t _entryInstruction = 0;                 ///< Pseudo::Entry, in the entry block.
+        uint32_t _entryInstruction = 0; ///< Pseudo::Entry, in the entry block.
+        /// Whether the frame's counts are charged or only checked (intermediate::frameAccountingOf()).
+        intermediate::FrameAccounting _frameAccounting;
         std::optional<uint32_t> _entryCountdownLoad {}; ///< entryCountdownLoad(), which emitEntry() binds.
         uint64_t _handled = 0;                          ///< The work done, every phase's (poll()).
         uint64_t _nextPoll = CancellationInterval;      ///< The work at which poll() next asks.
@@ -3220,15 +3244,21 @@ namespace
                 return;
             case EmitterKind::EntryPoll: _machine.operands(_entryInstruction)[0] = immediate(1); return;
             case EmitterKind::EnterFrame:
-                adjustFrameCounts(immediatesOf(index)[0], FrameSign::Charge);
+                adjustFrameCounts(immediatesOf(index)[0],
+                                  _frameAccounting == intermediate::FrameAccounting::Charged
+                                      ? FrameSign::Charge
+                                      : FrameSign::Check);
                 return;
             case EmitterKind::EntryCharge: {
                 auto entry = _machine.operands(_entryInstruction);
-                entry[1] = immediate(1);
+                entry[1] = immediate(std::to_underlying(entryFrameOf(_frameAccounting)));
                 entry[2] = immediate(static_cast<int64_t>(immediatesOf(index)[0]));
             }
                 return;
             case EmitterKind::LeaveFrame:
+                // A frame only checked was never charged, and selects LeaveCheckedFrame: nothing to give
+                // back.
+                Require(_frameAccounting == intermediate::FrameAccounting::Charged);
                 adjustFrameCounts(immediatesOf(index)[0], FrameSign::Release);
                 return;
             case EmitterKind::Call: {
