@@ -1708,9 +1708,18 @@ namespace
             return folded.condition;
         }
 
-        /// The register views of table @p table of the instance.
+        /// The register views of table @p table of the instance: table 0's straight from the context
+        /// (InstanceContextField::Table0), any other's through the context's tables.
         [[nodiscard]] VirtualRegister tableViewOf(uint64_t table)
         {
+            if (table == 0)
+            {
+                auto const view = _writer.general();
+                _writer.emit(
+                    Mnemonic::Mov64RM,
+                    { _writer.def(view), at(Gpr::R14, layoutOf(InstanceContextField::Table0).offset) });
+                return view;
+            }
             auto const tables = _writer.general();
             _writer.emit(
                 Mnemonic::Mov64RM,

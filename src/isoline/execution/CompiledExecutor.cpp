@@ -231,7 +231,8 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
                                     .typeIds = instance.types.data(),
                                     .functions = instance.functions.data(),
                                     .moduleInstance = moduleInstance,
-                                    .tags = instance.tags.data() };
+                                    .tags = instance.tags.data(),
+                                    .table0 = prepared->tables.empty() ? nullptr : prepared->tables.front() };
     // The instance's own functions, past its imports, run its code.
     auto const& offsets = code->compiled().functionOffsets;
     auto const imported = instance.functions.size() - offsets.size();
