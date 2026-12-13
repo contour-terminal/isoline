@@ -91,6 +91,26 @@ binary::GlobalType const& ModuleIndex::globalType(uint32_t global) const noexcep
     return _module->globals[defined].type;
 }
 
+binary::Instruction const* ModuleIndex::constantInitializer(uint32_t global) const noexcept
+{
+    if (global < _importedGlobals.size())
+        return nullptr;
+    auto const defined = std::size_t { global } - _importedGlobals.size();
+    ISOLINE_INVARIANT(defined < _module->globals.size());
+    auto const& entry = _module->globals[defined];
+    if (entry.type.mutability != binary::Mutability::Const)
+        return nullptr;
+    // A constant expression ends in its End: one instruction before it.
+    auto const& init = entry.init;
+    if (init.size() != 2 || init[1].opcode != binary::Opcode::End)
+        return nullptr;
+    auto const operation = numericOperationOf(init[0].opcode);
+    if (!operation
+        || intermediate::operationRow(*operation).immediates != intermediate::ImmediateSchema::Value)
+        return nullptr;
+    return init.data();
+}
+
 binary::MemoryType const& ModuleIndex::memoryType(uint32_t memory) const noexcept
 {
     if (memory < _importedMemories.size())
@@ -824,6 +844,8 @@ namespace
                 _locals[instruction.a] = _stack.back();
                 return {};
             case Opcode::GlobalGet: {
+                if (auto const* constant = _input.index.constantInitializer(instruction.a))
+                    return numeric(*constant, *numericOperationOf(constant->opcode));
                 auto const type = irTypeOf(_input.index.globalType(instruction.a).type, _input.codeIndex);
                 if (!type)
                     return std::unexpected { type.error() };
