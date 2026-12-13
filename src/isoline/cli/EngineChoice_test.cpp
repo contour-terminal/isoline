@@ -411,16 +411,19 @@ TEST_CASE("EngineChoice.aRefusedHandlerSaysWhy")
 
 TEST_CASE("EngineChoice.nativeAcceptsAnObjectItsOwnHostMade")
 {
-    // An identity names only the CPU features a lowering reads (isoline#108): AVX-VNNI, which this CPU has,
-    // does not reach it. `--cpu-features native` on the host that made the object compares by those same
-    // features, so it is accepted there, not refused as a conflict with the probe's full set.
+    // An identity names only the CPU features a lowering reads (isoline#108): readByLowering() of the probe's
+    // set, AVX-VNNI included since its VEX dot rows (P5b D23). `--cpu-features native` on the host that made
+    // the object compares by those same features, so it is accepted there, not refused as a conflict with the
+    // probe's full set.
     auto fixture = isoline::cli::testing::ToolEnvironmentFixture { fakeCpu().with(
         isoline::compiler::machine::CpuFeature::AvxVnni) };
     auto const native = with(withEngine("compiled"), VerbOption::CpuFeatures, "native");
     auto const made = engineConfigFrom(native, FeatureChoice::All, TextLimits {}, fixture.environment);
     REQUIRE(made.has_value());
     auto const identity = api::identityOf(made->inputs);
-    REQUIRE_FALSE(identity.target.features.contains(isoline::compiler::machine::CpuFeature::AvxVnni));
+    REQUIRE(identity.target.features
+            == isoline::compiler::machine::readByLowering(
+                fakeCpu().with(isoline::compiler::machine::CpuFeature::AvxVnni)));
     auto const again =
         engineConfigFrom(identity,
                          FeatureChoice::All,

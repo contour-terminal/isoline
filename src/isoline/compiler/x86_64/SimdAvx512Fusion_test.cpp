@@ -43,6 +43,7 @@
 #include <isoline/text/TopLevel.hpp>
 
 using isoline::binary::Opcode;
+using isoline::compiler::machine::CpuFeature;
 using isoline::compiler::machine::CpuFeatures;
 using isoline::compiler::x86_64::BitwiseInput;
 using isoline::compiler::x86_64::BitwiseInputKind;
@@ -515,6 +516,22 @@ TEST_CASE("X86_64Simd.dotAccumulateFusesExactly")
                                     " (v128.xor (i32x4.add (local.get 3) (local.get 2)) (local.get 3))))",
                                     tierNamed("AVX-512 full").features);
     CHECK(reused->statistics.hitsOf(SelectionRowId::I32x4AddDotAvx512Vnni) == 0);
+    // AVX-VNNI's VEX vpdpwssd where AVX-VNNI is, with AVX-512 VNNI or without (D23: the VEX form is
+    // preferred, being shorter), on xmm0-15; neither row without a VNNI.
+    for (auto const& tier: { tierNamed("AVX2"), tierNamed("AVX-512"), tierNamed("AVX-512 full") })
+    {
+        INFO(tier.name << " with AVX-VNNI");
+        auto const vex = selectionAt(wat, tier.features.with(CpuFeature::AvxVnni));
+        auto const vexNames = namesOf(*vex->function);
+        CHECK(vex->statistics.hitsOf(SelectionRowId::I32x4AddDotAvxVnni) == 1);
+        CHECK(vex->statistics.hitsOf(SelectionRowId::I32x4AddDotAvx512Vnni) == 0);
+        CHECK(countOf(vexNames, Mnemonic::VpdpwssdVexRRR) == 1);
+        CHECK(countOf(vexNames, Mnemonic::VpdpwssdRRR) == 0);
+        CHECK(countOf(vexNames, Mnemonic::VpmaddwdRRR) == 0);
+    }
+    CHECK(selectionAt(wat, tierNamed("AVX2").features)->statistics.hitsOf(SelectionRowId::I32x4AddDotAvxVnni)
+          == 0);
+    CHECK(full->statistics.hitsOf(SelectionRowId::I32x4AddDotAvxVnni) == 0);
     // vpdpwssd, emulated, against the kernels of the pair it fuses, at the halfword edges.
     auto const edges = halfwordEdges();
     auto const dot = isoline::numerics::simdBinaryKernel(Opcode::I32x4DotI16x8S);
@@ -531,8 +548,9 @@ TEST_CASE("X86_64Simd.dotAccumulateFusesExactly")
 TEST_CASE("X86_64Simd.fusionsRunAsTheirKernels")
 {
     // Each fusion at every tier the host runs, against the unfused kernels on edges and random vectors: the
-    // AVX-512 tiers fuse, the others are the reference. Needs an x86-64 host (AVX-512 for the fused tiers, or
-    // Intel SDE: sde64 -icx); elsewhere every tier is compiled and none run.
+    // AVX-512 tiers fuse, and the dot-accumulate with AVX-VNNI's VEX vpdpwssd beside AVX2 or AVX-512 full,
+    // the others are the reference. Needs an x86-64 host (AVX-512 for the fused tiers, or Intel SDE: sde64
+    // -icx); elsewhere every tier is compiled and none run.
     auto const module = moduleOf(
         "(module"
         " (func (param v128 v128 v128) (result v128)"
@@ -568,7 +586,13 @@ TEST_CASE("X86_64Simd.fusionsRunAsTheirKernels")
             default: return binary(Opcode::I32x4Add)(binary(Opcode::I32x4DotI16x8S)(a, b), c);
         }
     };
-    atTiers(module, BothModes, [&](TierRun const& run) {
+    // SimdTierTable's tiers, and AVX2's and AVX-512 full's with AVX-VNNI, whose VEX vpdpwssd is no tier's.
+    auto tiers = std::vector<SimdTierRow> { SimdTierTable.begin(), SimdTierTable.end() };
+    tiers.push_back(SimdTierRow { .name = "AVX2 with AVX-VNNI",
+                                  .features = tierNamed("AVX2").features.with(CpuFeature::AvxVnni) });
+    tiers.push_back(SimdTierRow { .name = "AVX-512 full with AVX-VNNI",
+                                  .features = tierNamed("AVX-512 full").features.with(CpuFeature::AvxVnni) });
+    auto const runTier = [&](TierRun const& run) {
         for (auto const function: std::views::iota(0U, 4U))
             for (auto const a: vectors)
                 for (auto const b: vectors)
@@ -578,5 +602,6 @@ TEST_CASE("X86_64Simd.fusionsRunAsTheirKernels")
                     REQUIRE(result.has_value());
                     CHECK(std::get<V128>(result->front()).lanes == expectedOf(function, a, b, c).lanes);
                 }
-    });
+    };
+    atTiers(module, BothModes, runTier, {}, tiers);
 }

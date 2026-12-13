@@ -262,6 +262,20 @@ std::vector<Example> vectorExamples()
                       simd(V128Or) }));
     fusion("a dot-accumulate",
            code({ localGet(0), localGet(1), simd(I32x4DotI16x8S), localGet(2), simd(I32x4Add) }));
+    // AVX-VNNI's VEX rows (D23), which no tier holds: the dot-accumulate and the relaxed dot product's
+    // production row, at AVX2's with AVX-VNNI (no AVX-512 VNNI, whose rows would take the relaxed one).
+    auto vnni = isoline::compiler::x86_64::testing::simdSelection(
+        avx2->features.with(isoline::compiler::machine::CpuFeature::AvxVnni));
+    vnni.translation.mode = isoline::runtime::ExecutionMode::Production;
+    for (auto const& [name, body]:
+         { std::pair {
+               "a VEX dot-accumulate",
+               code({ localGet(0), localGet(1), simd(I32x4DotI16x8S), localGet(2), simd(I32x4Add) }) },
+           std::pair {
+               "a VEX relaxed dot product",
+               code({ localGet(0), localGet(1), localGet(2), simd(I32x4RelaxedDotI8x16I7x16AddS) }) } })
+        result.push_back(Example {
+            .name = name, .module = moduleOf(v128, v128, v128, code({ body, { 0x1A } })), .options = vnni });
     result.push_back(Example {
         .name = "a select of two vectors",
         .module = moduleOf(v128, v128, code({ localGet(0), localGet(1), localGet(2), { 0x1B, 0x1A } })),

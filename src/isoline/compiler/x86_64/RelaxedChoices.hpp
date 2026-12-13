@@ -17,8 +17,8 @@
 // range 0x80000000); the unsigned ones saturate (choice 0) below AVX-512, whose vcvttps2udq and vcvttpd2udq
 // give 0xFFFFFFFF there (choice 1, P5b D23); min and max are minps and maxps of the operands exchanged
 // (choice 1: the first operand for a NaN or zeros of both signs). AVX-512 VNNI's dot product sums pmaddubsw's
-// saturated pair sums by vpdpwssd, choice 1 as SSSE3's (never vpdpbusd's unsaturated choice 3: D23's
-// amendment).
+// saturated pair sums by vpdpwssd, and AVX-VNNI's by its VEX form, choice 1 as SSSE3's (never vpdpbusd's
+// unsaturated choice 3: D23's amendment).
 
 #include <array>
 #include <cstddef>
@@ -96,6 +96,7 @@ inline constexpr auto X64RelaxedChoiceTable = [] {
         { I16x8RelaxedDotI8x16I7x16SProductionSsse3, 1 },
         { I16x8RelaxedDotI8x16I7x16SProduction, 2 },
         { I32x4RelaxedDotI8x16I7x16AddSProductionAvx512Vnni, 1 },
+        { I32x4RelaxedDotI8x16I7x16AddSProductionAvxVnni, 1 },
         { I32x4RelaxedDotI8x16I7x16AddSProductionAvx, 1 },
         { I32x4RelaxedDotI8x16I7x16AddSProductionSsse3, 1 },
         { I32x4RelaxedDotI8x16I7x16AddSProduction, 2 },

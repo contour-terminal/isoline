@@ -379,26 +379,37 @@ TEST_CASE("Identity.aCompiledEnginesProposalsAreItsCompilersPart")
 
 TEST_CASE("Identity.unreadCpuFeaturesLeaveTheKeyAlone")
 {
-    // isoline#108: a CPU feature no lowering reads (AVX-VNNI, whose VEX forms no row takes) changes no
+    // isoline#108: a CPU feature no lowering reads (a LoweringUse::Unread row of CpuFeatureTable) changes no
     // generated code, so it is left out of a compiled engine's identity. Two hosts that differ only in it
-    // share an artifact, and one compiled where it is runs where it is not. A feature a lowering reads
-    // (SSE4.1; AVX-512 BW, VBMI and VNNI, and GFNI, since P5b Task 23b's rows) still keys and gates.
+    // share an artifact, and one compiled where it is runs where it is not. Since AVX-VNNI's VEX dot rows
+    // (P5b D23) no x86-64 feature is unread; every one a lowering reads (SSE4.1; AVX-512 BW, VBMI and VNNI,
+    // GFNI and AVX-VNNI) keys and gates.
     using isoline::compiler::machine::CpuFeature;
+    using isoline::compiler::machine::LoweringUse;
     auto const targetWith = [](CpuFeatures features) {
         return TargetDescription { .architecture = Architecture::X64,
                                    .abi = isoline::compiler::machine::OperatingSystemAbi::SystemV,
                                    .features = features };
     };
     auto const plain = CpuFeatures {}.with(CpuFeature::Sse41);
-    auto const wide = plain.with(CpuFeature::AvxVnni);
     auto const identityFor = [&](CpuFeatures features) {
         return identityOf(
             IdentityInputs { .engine = ExecutionEngine::Compiled, .target = targetWith(features) });
     };
-    CHECK(identityFor(wide) == identityFor(plain));
-    CHECK(identityFor(wide).target.features == plain);
-    for (auto const feature:
-         { CpuFeature::Avx512Bw, CpuFeature::Avx512Vbmi, CpuFeature::Avx512Vnni, CpuFeature::Gfni })
+    for (auto const& row: isoline::compiler::machine::CpuFeatureTable)
+    {
+        if (row.architecture != Architecture::X64 || plain.contains(row.feature))
+            continue;
+        CAPTURE(row.name);
+        auto const wide = identityFor(plain.with(row.feature));
+        CHECK((wide == identityFor(plain)) == (row.use == LoweringUse::Unread));
+        CHECK(wide.target.features.contains(row.feature) == (row.use == LoweringUse::Read));
+    }
+    for (auto const feature: { CpuFeature::Avx512Bw,
+                               CpuFeature::Avx512Vbmi,
+                               CpuFeature::Avx512Vnni,
+                               CpuFeature::Gfni,
+                               CpuFeature::AvxVnni })
     {
         CAPTURE(std::to_underlying(feature));
         CHECK(identityFor(plain.with(feature)).target.features.contains(feature));
@@ -410,11 +421,15 @@ TEST_CASE("Identity.unreadCpuFeaturesLeaveTheKeyAlone")
                                          .pageSize = 4096,
                                          .compiledFeatures = isoline::compiler::compiledFeatures() };
     };
-    CHECK(isoline::api::checkIdentityRunnableHere(identityFor(wide), hostWith(plain)).has_value());
     auto const lacking =
         isoline::api::checkIdentityRunnableHere(identityFor(plain), hostWith(CpuFeatures {}));
     REQUIRE_FALSE(lacking.has_value());
     CHECK(lacking.error().reason == isoline::api::PrecompiledRefusal::MissingCpuFeatures);
+    // AVX-VNNI's code needs AVX-VNNI where it runs.
+    auto const withVnni = identityFor(plain.with(CpuFeature::AvxVnni));
+    CHECK_FALSE(isoline::api::checkIdentityRunnableHere(withVnni, hostWith(plain)).has_value());
+    CHECK(isoline::api::checkIdentityRunnableHere(withVnni, hostWith(plain.with(CpuFeature::AvxVnni)))
+              .has_value());
 }
 
 TEST_CASE("Identity.speculationBarrierKeysTheCompiledEngine")

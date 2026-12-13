@@ -15,7 +15,7 @@
 //   RotateQuadwordsByConstant, DotAccumulate.
 // - Requires: the CPU features the row needs, a set (requirements::Ssse3, Sse41, Sse41Tier, Sse42, Avx, AvxSsse3,
 //   AvxSse41, AvxSse42, Avx2, Fma, Popcnt, Lzcnt, Bmi1, Bmi2, Avx512, Avx512Dq, Avx512Bitalg, Avx512Bw,
-//   Avx512Vnni, AvxGfni), or Baseline for none. A row applies when every feature of its set is the target's
+//   Avx512Vnni, AvxVnni, AvxGfni), or Baseline for none. A row applies when every feature of its set is the target's
 //   (D25). Every operation's last row is its baseline: Baseline and Any, which every gated or folding row falls
 //   back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -400,6 +400,7 @@ ISOLINE_SELECTION(I16x8RelaxedDotI8x16I7x16SProductionAvx,       I16x8RelaxedDot
 ISOLINE_SELECTION(I16x8RelaxedDotI8x16I7x16SProductionSsse3,     I16x8RelaxedDotI8x16I7x16SProduction,     Any, Ssse3,    1,  vectorSequence(DotBytesUnsigned))
 ISOLINE_SELECTION(I16x8RelaxedDotI8x16I7x16SProduction,          I16x8RelaxedDotI8x16I7x16SProduction,     Any, Baseline, 9,  vectorSequence(DotBytesSaturating))
 ISOLINE_SELECTION(I32x4RelaxedDotI8x16I7x16AddSProductionAvx512Vnni,   I32x4RelaxedDotI8x16I7x16AddSProduction,   Any, Avx512Vnni, 2,  evexSequence(DotBytesUnsignedAddVnni))
+ISOLINE_SELECTION(I32x4RelaxedDotI8x16I7x16AddSProductionAvxVnni,      I32x4RelaxedDotI8x16I7x16AddSProduction,   Any, AvxVnni,    3,  vexSequence(DotBytesUnsignedAddAvxVnni))
 ISOLINE_SELECTION(I32x4RelaxedDotI8x16I7x16AddSProductionAvx,    I32x4RelaxedDotI8x16I7x16AddSProduction,  Any, Avx,      4,  vexSequence(DotBytesUnsignedAdd))
 ISOLINE_SELECTION(I32x4RelaxedDotI8x16I7x16AddSProductionSsse3,  I32x4RelaxedDotI8x16I7x16AddSProduction,  Any, Ssse3,    4,  vectorSequence(DotBytesUnsignedAdd))
 ISOLINE_SELECTION(I32x4RelaxedDotI8x16I7x16AddSProduction,       I32x4RelaxedDotI8x16I7x16AddSProduction,  Any, Baseline, 12, vectorSequence(DotBytesSaturatingAdd))
@@ -729,6 +730,7 @@ ISOLINE_SELECTION(I32x4ShrSAvx,                      I32x4ShrS,                 
 ISOLINE_SELECTION(I32x4ShrS,                         I32x4ShrS,                 Any, Baseline, 3,  vectorSequence(ShiftRightSignedWords))
 ISOLINE_SELECTION(I32x4ShrUAvx,                      I32x4ShrU,                 Any, Avx,      3,  vexSequence(ShiftRightUnsignedWords))
 ISOLINE_SELECTION(I32x4ShrU,                         I32x4ShrU,                 Any, Baseline, 3,  vectorSequence(ShiftRightUnsignedWords))
+ISOLINE_SELECTION(I32x4AddDotAvxVnni,                   I32x4Add,                  DotAccumulate, AvxVnni,    1,  vexSequence(DotAccumulateHalfwordsAvxVnni))
 ISOLINE_SELECTION(I32x4AddDotAvx512Vnni,                I32x4Add,                  DotAccumulate, Avx512Vnni, 1,  evexSequence(DotAccumulateHalfwordsAvx512Vnni))
 ISOLINE_SELECTION(I32x4AddAvx,                       I32x4Add,                  Any, Avx,      1,  vexSequence(AddWords))
 ISOLINE_SELECTION(I32x4Add,                          I32x4Add,                  Any, Baseline, 1,  vectorSequence(AddWords))

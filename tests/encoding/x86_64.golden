@@ -237335,6 +237335,512 @@ c4 41 79 5a ff	vcvtpd2ps xmm15, xmm15	Vcvtpd2psRR
 62 62 3d 97 52 b9 05 00 00 00	vpdpwssd xmm31 {k7} {z}, xmm24, dword ptr [rcx + 5]{1to4}	VpdpwssdRRM
 62 62 2d 01 52 79 01	vpdpwssd xmm31 {k1}, xmm26, xmmword ptr [rcx + 16]	VpdpwssdRRM
 62 62 05 81 52 3d 08 00 00 00	vpdpwssd xmm31 {k1} {z}, xmm31, xmmword ptr [rip + 8]	VpdpwssdRRM
+c4 e2 79 50 c0	{vex} vpdpbusd xmm0, xmm0, xmm0	VpdpbusdVexRRR
+c4 e2 79 50 c7	{vex} vpdpbusd xmm0, xmm0, xmm7	VpdpbusdVexRRR
+c4 c2 79 50 c0	{vex} vpdpbusd xmm0, xmm0, xmm8	VpdpbusdVexRRR
+c4 c2 79 50 c2	{vex} vpdpbusd xmm0, xmm0, xmm10	VpdpbusdVexRRR
+c4 c2 79 50 c7	{vex} vpdpbusd xmm0, xmm0, xmm15	VpdpbusdVexRRR
+c4 e2 41 50 c0	{vex} vpdpbusd xmm0, xmm7, xmm0	VpdpbusdVexRRR
+c4 e2 41 50 c7	{vex} vpdpbusd xmm0, xmm7, xmm7	VpdpbusdVexRRR
+c4 c2 41 50 c0	{vex} vpdpbusd xmm0, xmm7, xmm8	VpdpbusdVexRRR
+c4 c2 41 50 c2	{vex} vpdpbusd xmm0, xmm7, xmm10	VpdpbusdVexRRR
+c4 c2 41 50 c7	{vex} vpdpbusd xmm0, xmm7, xmm15	VpdpbusdVexRRR
+c4 e2 39 50 c0	{vex} vpdpbusd xmm0, xmm8, xmm0	VpdpbusdVexRRR
+c4 e2 39 50 c7	{vex} vpdpbusd xmm0, xmm8, xmm7	VpdpbusdVexRRR
+c4 c2 39 50 c0	{vex} vpdpbusd xmm0, xmm8, xmm8	VpdpbusdVexRRR
+c4 c2 39 50 c2	{vex} vpdpbusd xmm0, xmm8, xmm10	VpdpbusdVexRRR
+c4 c2 39 50 c7	{vex} vpdpbusd xmm0, xmm8, xmm15	VpdpbusdVexRRR
+c4 e2 29 50 c0	{vex} vpdpbusd xmm0, xmm10, xmm0	VpdpbusdVexRRR
+c4 e2 29 50 c7	{vex} vpdpbusd xmm0, xmm10, xmm7	VpdpbusdVexRRR
+c4 c2 29 50 c0	{vex} vpdpbusd xmm0, xmm10, xmm8	VpdpbusdVexRRR
+c4 c2 29 50 c2	{vex} vpdpbusd xmm0, xmm10, xmm10	VpdpbusdVexRRR
+c4 c2 29 50 c7	{vex} vpdpbusd xmm0, xmm10, xmm15	VpdpbusdVexRRR
+c4 e2 01 50 c0	{vex} vpdpbusd xmm0, xmm15, xmm0	VpdpbusdVexRRR
+c4 e2 01 50 c7	{vex} vpdpbusd xmm0, xmm15, xmm7	VpdpbusdVexRRR
+c4 c2 01 50 c0	{vex} vpdpbusd xmm0, xmm15, xmm8	VpdpbusdVexRRR
+c4 c2 01 50 c2	{vex} vpdpbusd xmm0, xmm15, xmm10	VpdpbusdVexRRR
+c4 c2 01 50 c7	{vex} vpdpbusd xmm0, xmm15, xmm15	VpdpbusdVexRRR
+c4 e2 79 50 f8	{vex} vpdpbusd xmm7, xmm0, xmm0	VpdpbusdVexRRR
+c4 e2 79 50 ff	{vex} vpdpbusd xmm7, xmm0, xmm7	VpdpbusdVexRRR
+c4 c2 79 50 f8	{vex} vpdpbusd xmm7, xmm0, xmm8	VpdpbusdVexRRR
+c4 c2 79 50 fa	{vex} vpdpbusd xmm7, xmm0, xmm10	VpdpbusdVexRRR
+c4 c2 79 50 ff	{vex} vpdpbusd xmm7, xmm0, xmm15	VpdpbusdVexRRR
+c4 e2 41 50 f8	{vex} vpdpbusd xmm7, xmm7, xmm0	VpdpbusdVexRRR
+c4 e2 41 50 ff	{vex} vpdpbusd xmm7, xmm7, xmm7	VpdpbusdVexRRR
+c4 c2 41 50 f8	{vex} vpdpbusd xmm7, xmm7, xmm8	VpdpbusdVexRRR
+c4 c2 41 50 fa	{vex} vpdpbusd xmm7, xmm7, xmm10	VpdpbusdVexRRR
+c4 c2 41 50 ff	{vex} vpdpbusd xmm7, xmm7, xmm15	VpdpbusdVexRRR
+c4 e2 39 50 f8	{vex} vpdpbusd xmm7, xmm8, xmm0	VpdpbusdVexRRR
+c4 e2 39 50 ff	{vex} vpdpbusd xmm7, xmm8, xmm7	VpdpbusdVexRRR
+c4 c2 39 50 f8	{vex} vpdpbusd xmm7, xmm8, xmm8	VpdpbusdVexRRR
+c4 c2 39 50 fa	{vex} vpdpbusd xmm7, xmm8, xmm10	VpdpbusdVexRRR
+c4 c2 39 50 ff	{vex} vpdpbusd xmm7, xmm8, xmm15	VpdpbusdVexRRR
+c4 e2 29 50 f8	{vex} vpdpbusd xmm7, xmm10, xmm0	VpdpbusdVexRRR
+c4 e2 29 50 ff	{vex} vpdpbusd xmm7, xmm10, xmm7	VpdpbusdVexRRR
+c4 c2 29 50 f8	{vex} vpdpbusd xmm7, xmm10, xmm8	VpdpbusdVexRRR
+c4 c2 29 50 fa	{vex} vpdpbusd xmm7, xmm10, xmm10	VpdpbusdVexRRR
+c4 c2 29 50 ff	{vex} vpdpbusd xmm7, xmm10, xmm15	VpdpbusdVexRRR
+c4 e2 01 50 f8	{vex} vpdpbusd xmm7, xmm15, xmm0	VpdpbusdVexRRR
+c4 e2 01 50 ff	{vex} vpdpbusd xmm7, xmm15, xmm7	VpdpbusdVexRRR
+c4 c2 01 50 f8	{vex} vpdpbusd xmm7, xmm15, xmm8	VpdpbusdVexRRR
+c4 c2 01 50 fa	{vex} vpdpbusd xmm7, xmm15, xmm10	VpdpbusdVexRRR
+c4 c2 01 50 ff	{vex} vpdpbusd xmm7, xmm15, xmm15	VpdpbusdVexRRR
+c4 62 79 50 c0	{vex} vpdpbusd xmm8, xmm0, xmm0	VpdpbusdVexRRR
+c4 62 79 50 c7	{vex} vpdpbusd xmm8, xmm0, xmm7	VpdpbusdVexRRR
+c4 42 79 50 c0	{vex} vpdpbusd xmm8, xmm0, xmm8	VpdpbusdVexRRR
+c4 42 79 50 c2	{vex} vpdpbusd xmm8, xmm0, xmm10	VpdpbusdVexRRR
+c4 42 79 50 c7	{vex} vpdpbusd xmm8, xmm0, xmm15	VpdpbusdVexRRR
+c4 62 41 50 c0	{vex} vpdpbusd xmm8, xmm7, xmm0	VpdpbusdVexRRR
+c4 62 41 50 c7	{vex} vpdpbusd xmm8, xmm7, xmm7	VpdpbusdVexRRR
+c4 42 41 50 c0	{vex} vpdpbusd xmm8, xmm7, xmm8	VpdpbusdVexRRR
+c4 42 41 50 c2	{vex} vpdpbusd xmm8, xmm7, xmm10	VpdpbusdVexRRR
+c4 42 41 50 c7	{vex} vpdpbusd xmm8, xmm7, xmm15	VpdpbusdVexRRR
+c4 62 39 50 c0	{vex} vpdpbusd xmm8, xmm8, xmm0	VpdpbusdVexRRR
+c4 62 39 50 c7	{vex} vpdpbusd xmm8, xmm8, xmm7	VpdpbusdVexRRR
+c4 42 39 50 c0	{vex} vpdpbusd xmm8, xmm8, xmm8	VpdpbusdVexRRR
+c4 42 39 50 c2	{vex} vpdpbusd xmm8, xmm8, xmm10	VpdpbusdVexRRR
+c4 42 39 50 c7	{vex} vpdpbusd xmm8, xmm8, xmm15	VpdpbusdVexRRR
+c4 62 29 50 c0	{vex} vpdpbusd xmm8, xmm10, xmm0	VpdpbusdVexRRR
+c4 62 29 50 c7	{vex} vpdpbusd xmm8, xmm10, xmm7	VpdpbusdVexRRR
+c4 42 29 50 c0	{vex} vpdpbusd xmm8, xmm10, xmm8	VpdpbusdVexRRR
+c4 42 29 50 c2	{vex} vpdpbusd xmm8, xmm10, xmm10	VpdpbusdVexRRR
+c4 42 29 50 c7	{vex} vpdpbusd xmm8, xmm10, xmm15	VpdpbusdVexRRR
+c4 62 01 50 c0	{vex} vpdpbusd xmm8, xmm15, xmm0	VpdpbusdVexRRR
+c4 62 01 50 c7	{vex} vpdpbusd xmm8, xmm15, xmm7	VpdpbusdVexRRR
+c4 42 01 50 c0	{vex} vpdpbusd xmm8, xmm15, xmm8	VpdpbusdVexRRR
+c4 42 01 50 c2	{vex} vpdpbusd xmm8, xmm15, xmm10	VpdpbusdVexRRR
+c4 42 01 50 c7	{vex} vpdpbusd xmm8, xmm15, xmm15	VpdpbusdVexRRR
+c4 62 79 50 d0	{vex} vpdpbusd xmm10, xmm0, xmm0	VpdpbusdVexRRR
+c4 62 79 50 d7	{vex} vpdpbusd xmm10, xmm0, xmm7	VpdpbusdVexRRR
+c4 42 79 50 d0	{vex} vpdpbusd xmm10, xmm0, xmm8	VpdpbusdVexRRR
+c4 42 79 50 d2	{vex} vpdpbusd xmm10, xmm0, xmm10	VpdpbusdVexRRR
+c4 42 79 50 d7	{vex} vpdpbusd xmm10, xmm0, xmm15	VpdpbusdVexRRR
+c4 62 41 50 d0	{vex} vpdpbusd xmm10, xmm7, xmm0	VpdpbusdVexRRR
+c4 62 41 50 d7	{vex} vpdpbusd xmm10, xmm7, xmm7	VpdpbusdVexRRR
+c4 42 41 50 d0	{vex} vpdpbusd xmm10, xmm7, xmm8	VpdpbusdVexRRR
+c4 42 41 50 d2	{vex} vpdpbusd xmm10, xmm7, xmm10	VpdpbusdVexRRR
+c4 42 41 50 d7	{vex} vpdpbusd xmm10, xmm7, xmm15	VpdpbusdVexRRR
+c4 62 39 50 d0	{vex} vpdpbusd xmm10, xmm8, xmm0	VpdpbusdVexRRR
+c4 62 39 50 d7	{vex} vpdpbusd xmm10, xmm8, xmm7	VpdpbusdVexRRR
+c4 42 39 50 d0	{vex} vpdpbusd xmm10, xmm8, xmm8	VpdpbusdVexRRR
+c4 42 39 50 d2	{vex} vpdpbusd xmm10, xmm8, xmm10	VpdpbusdVexRRR
+c4 42 39 50 d7	{vex} vpdpbusd xmm10, xmm8, xmm15	VpdpbusdVexRRR
+c4 62 29 50 d0	{vex} vpdpbusd xmm10, xmm10, xmm0	VpdpbusdVexRRR
+c4 62 29 50 d7	{vex} vpdpbusd xmm10, xmm10, xmm7	VpdpbusdVexRRR
+c4 42 29 50 d0	{vex} vpdpbusd xmm10, xmm10, xmm8	VpdpbusdVexRRR
+c4 42 29 50 d2	{vex} vpdpbusd xmm10, xmm10, xmm10	VpdpbusdVexRRR
+c4 42 29 50 d7	{vex} vpdpbusd xmm10, xmm10, xmm15	VpdpbusdVexRRR
+c4 62 01 50 d0	{vex} vpdpbusd xmm10, xmm15, xmm0	VpdpbusdVexRRR
+c4 62 01 50 d7	{vex} vpdpbusd xmm10, xmm15, xmm7	VpdpbusdVexRRR
+c4 42 01 50 d0	{vex} vpdpbusd xmm10, xmm15, xmm8	VpdpbusdVexRRR
+c4 42 01 50 d2	{vex} vpdpbusd xmm10, xmm15, xmm10	VpdpbusdVexRRR
+c4 42 01 50 d7	{vex} vpdpbusd xmm10, xmm15, xmm15	VpdpbusdVexRRR
+c4 62 79 50 f8	{vex} vpdpbusd xmm15, xmm0, xmm0	VpdpbusdVexRRR
+c4 62 79 50 ff	{vex} vpdpbusd xmm15, xmm0, xmm7	VpdpbusdVexRRR
+c4 42 79 50 f8	{vex} vpdpbusd xmm15, xmm0, xmm8	VpdpbusdVexRRR
+c4 42 79 50 fa	{vex} vpdpbusd xmm15, xmm0, xmm10	VpdpbusdVexRRR
+c4 42 79 50 ff	{vex} vpdpbusd xmm15, xmm0, xmm15	VpdpbusdVexRRR
+c4 62 41 50 f8	{vex} vpdpbusd xmm15, xmm7, xmm0	VpdpbusdVexRRR
+c4 62 41 50 ff	{vex} vpdpbusd xmm15, xmm7, xmm7	VpdpbusdVexRRR
+c4 42 41 50 f8	{vex} vpdpbusd xmm15, xmm7, xmm8	VpdpbusdVexRRR
+c4 42 41 50 fa	{vex} vpdpbusd xmm15, xmm7, xmm10	VpdpbusdVexRRR
+c4 42 41 50 ff	{vex} vpdpbusd xmm15, xmm7, xmm15	VpdpbusdVexRRR
+c4 62 39 50 f8	{vex} vpdpbusd xmm15, xmm8, xmm0	VpdpbusdVexRRR
+c4 62 39 50 ff	{vex} vpdpbusd xmm15, xmm8, xmm7	VpdpbusdVexRRR
+c4 42 39 50 f8	{vex} vpdpbusd xmm15, xmm8, xmm8	VpdpbusdVexRRR
+c4 42 39 50 fa	{vex} vpdpbusd xmm15, xmm8, xmm10	VpdpbusdVexRRR
+c4 42 39 50 ff	{vex} vpdpbusd xmm15, xmm8, xmm15	VpdpbusdVexRRR
+c4 62 29 50 f8	{vex} vpdpbusd xmm15, xmm10, xmm0	VpdpbusdVexRRR
+c4 62 29 50 ff	{vex} vpdpbusd xmm15, xmm10, xmm7	VpdpbusdVexRRR
+c4 42 29 50 f8	{vex} vpdpbusd xmm15, xmm10, xmm8	VpdpbusdVexRRR
+c4 42 29 50 fa	{vex} vpdpbusd xmm15, xmm10, xmm10	VpdpbusdVexRRR
+c4 42 29 50 ff	{vex} vpdpbusd xmm15, xmm10, xmm15	VpdpbusdVexRRR
+c4 62 01 50 f8	{vex} vpdpbusd xmm15, xmm15, xmm0	VpdpbusdVexRRR
+c4 62 01 50 ff	{vex} vpdpbusd xmm15, xmm15, xmm7	VpdpbusdVexRRR
+c4 42 01 50 f8	{vex} vpdpbusd xmm15, xmm15, xmm8	VpdpbusdVexRRR
+c4 42 01 50 fa	{vex} vpdpbusd xmm15, xmm15, xmm10	VpdpbusdVexRRR
+c4 42 01 50 ff	{vex} vpdpbusd xmm15, xmm15, xmm15	VpdpbusdVexRRR
+c4 e2 79 50 00	{vex} vpdpbusd xmm0, xmm0, xmmword ptr [rax]	VpdpbusdVexRRM
+c4 e2 41 50 39	{vex} vpdpbusd xmm7, xmm7, xmmword ptr [rcx]	VpdpbusdVexRRM
+c4 62 39 50 02	{vex} vpdpbusd xmm8, xmm8, xmmword ptr [rdx]	VpdpbusdVexRRM
+c4 62 29 50 13	{vex} vpdpbusd xmm10, xmm10, xmmword ptr [rbx]	VpdpbusdVexRRM
+c4 62 01 50 3c 24	{vex} vpdpbusd xmm15, xmm15, xmmword ptr [rsp]	VpdpbusdVexRRM
+c4 e2 79 50 45 00	{vex} vpdpbusd xmm0, xmm0, xmmword ptr [rbp]	VpdpbusdVexRRM
+c4 e2 41 50 3e	{vex} vpdpbusd xmm7, xmm7, xmmword ptr [rsi]	VpdpbusdVexRRM
+c4 62 39 50 07	{vex} vpdpbusd xmm8, xmm8, xmmword ptr [rdi]	VpdpbusdVexRRM
+c4 42 29 50 10	{vex} vpdpbusd xmm10, xmm10, xmmword ptr [r8]	VpdpbusdVexRRM
+c4 42 01 50 39	{vex} vpdpbusd xmm15, xmm15, xmmword ptr [r9]	VpdpbusdVexRRM
+c4 c2 79 50 02	{vex} vpdpbusd xmm0, xmm0, xmmword ptr [r10]	VpdpbusdVexRRM
+c4 c2 41 50 3b	{vex} vpdpbusd xmm7, xmm7, xmmword ptr [r11]	VpdpbusdVexRRM
+c4 42 39 50 04 24	{vex} vpdpbusd xmm8, xmm8, xmmword ptr [r12]	VpdpbusdVexRRM
+c4 42 29 50 55 00	{vex} vpdpbusd xmm10, xmm10, xmmword ptr [r13]	VpdpbusdVexRRM
+c4 42 01 50 3e	{vex} vpdpbusd xmm15, xmm15, xmmword ptr [r14]	VpdpbusdVexRRM
+c4 c2 79 50 07	{vex} vpdpbusd xmm0, xmm0, xmmword ptr [r15]	VpdpbusdVexRRM
+c4 e2 41 50 79 08	{vex} vpdpbusd xmm7, xmm7, xmmword ptr [rcx + 8]	VpdpbusdVexRRM
+c4 42 39 50 45 80	{vex} vpdpbusd xmm8, xmm8, xmmword ptr [r13 - 128]	VpdpbusdVexRRM
+c4 62 29 50 54 24 7f	{vex} vpdpbusd xmm10, xmm10, xmmword ptr [rsp + 127]	VpdpbusdVexRRM
+c4 42 01 50 bc 24 80 00 00 00	{vex} vpdpbusd xmm15, xmm15, xmmword ptr [r12 + 128]	VpdpbusdVexRRM
+c4 e2 79 50 85 7f ff ff ff	{vex} vpdpbusd xmm0, xmm0, xmmword ptr [rbp - 129]	VpdpbusdVexRRM
+c4 c2 41 50 b9 ff ff ff 7f	{vex} vpdpbusd xmm7, xmm7, xmmword ptr [r9 + 2147483647]	VpdpbusdVexRRM
+c4 62 39 50 80 00 00 00 80	{vex} vpdpbusd xmm8, xmm8, xmmword ptr [rax - 2147483648]	VpdpbusdVexRRM
+c4 62 29 50 54 05 00	{vex} vpdpbusd xmm10, xmm10, xmmword ptr [rbp + rax]	VpdpbusdVexRRM
+c4 62 01 50 3c 4e	{vex} vpdpbusd xmm15, xmm15, xmmword ptr [rsi + 2*rcx]	VpdpbusdVexRRM
+c4 e2 79 50 04 97	{vex} vpdpbusd xmm0, xmm0, xmmword ptr [rdi + 4*rdx]	VpdpbusdVexRRM
+c4 c2 41 50 3c d8	{vex} vpdpbusd xmm7, xmm7, xmmword ptr [r8 + 8*rbx]	VpdpbusdVexRRM
+c4 42 39 50 04 2a	{vex} vpdpbusd xmm8, xmm8, xmmword ptr [r10 + rbp]	VpdpbusdVexRRM
+c4 42 29 50 14 73	{vex} vpdpbusd xmm10, xmm10, xmmword ptr [r11 + 2*rsi]	VpdpbusdVexRRM
+c4 42 01 50 3c bc	{vex} vpdpbusd xmm15, xmm15, xmmword ptr [r12 + 4*rdi]	VpdpbusdVexRRM
+c4 82 79 50 44 c5 00	{vex} vpdpbusd xmm0, xmm0, xmmword ptr [r13 + 8*r8]	VpdpbusdVexRRM
+c4 82 41 50 3c 0e	{vex} vpdpbusd xmm7, xmm7, xmmword ptr [r14 + r9]	VpdpbusdVexRRM
+c4 02 39 50 04 57	{vex} vpdpbusd xmm8, xmm8, xmmword ptr [r15 + 2*r10]	VpdpbusdVexRRM
+c4 22 29 50 14 98	{vex} vpdpbusd xmm10, xmm10, xmmword ptr [rax + 4*r11]	VpdpbusdVexRRM
+c4 22 01 50 3c e1	{vex} vpdpbusd xmm15, xmm15, xmmword ptr [rcx + 8*r12]	VpdpbusdVexRRM
+c4 a2 79 50 04 2a	{vex} vpdpbusd xmm0, xmm0, xmmword ptr [rdx + r13]	VpdpbusdVexRRM
+c4 a2 41 50 3c 73	{vex} vpdpbusd xmm7, xmm7, xmmword ptr [rbx + 2*r14]	VpdpbusdVexRRM
+c4 22 39 50 04 bc	{vex} vpdpbusd xmm8, xmm8, xmmword ptr [rsp + 4*r15]	VpdpbusdVexRRM
+c4 02 29 50 54 d1 08	{vex} vpdpbusd xmm10, xmm10, xmmword ptr [r9 + 8*r10 + 8]	VpdpbusdVexRRM
+c4 42 01 50 bc 44 7f ff ff ff	{vex} vpdpbusd xmm15, xmm15, xmmword ptr [r12 + 2*rax - 129]	VpdpbusdVexRRM
+c4 e2 79 50 05 00 00 00 00	{vex} vpdpbusd xmm0, xmm0, xmmword ptr [rip]	VpdpbusdVexRRM
+c4 e2 41 50 3d 08 00 00 00	{vex} vpdpbusd xmm7, xmm7, xmmword ptr [rip + 8]	VpdpbusdVexRRM
+c4 62 39 50 05 00 00 01 00	{vex} vpdpbusd xmm8, xmm8, xmmword ptr [rip + 65536]	VpdpbusdVexRRM
+c4 e2 79 50 01	{vex} vpdpbusd xmm0, xmm0, xmmword ptr [rcx]	VpdpbusdVexRRM
+c4 c2 79 50 04 24	{vex} vpdpbusd xmm0, xmm0, xmmword ptr [r12]	VpdpbusdVexRRM
+c4 c2 79 50 04 d8	{vex} vpdpbusd xmm0, xmm0, xmmword ptr [r8 + 8*rbx]	VpdpbusdVexRRM
+c4 a2 79 50 04 bc	{vex} vpdpbusd xmm0, xmm0, xmmword ptr [rsp + 4*r15]	VpdpbusdVexRRM
+c4 e2 41 50 07	{vex} vpdpbusd xmm0, xmm7, xmmword ptr [rdi]	VpdpbusdVexRRM
+c4 e2 41 50 85 7f ff ff ff	{vex} vpdpbusd xmm0, xmm7, xmmword ptr [rbp - 129]	VpdpbusdVexRRM
+c4 82 41 50 04 57	{vex} vpdpbusd xmm0, xmm7, xmmword ptr [r15 + 2*r10]	VpdpbusdVexRRM
+c4 e2 39 50 02	{vex} vpdpbusd xmm0, xmm8, xmmword ptr [rdx]	VpdpbusdVexRRM
+c4 c2 39 50 07	{vex} vpdpbusd xmm0, xmm8, xmmword ptr [r15]	VpdpbusdVexRRM
+c4 c2 39 50 04 2a	{vex} vpdpbusd xmm0, xmm8, xmmword ptr [r10 + rbp]	VpdpbusdVexRRM
+c4 e2 39 50 05 00 00 00 00	{vex} vpdpbusd xmm0, xmm8, xmmword ptr [rip]	VpdpbusdVexRRM
+c4 c2 29 50 02	{vex} vpdpbusd xmm0, xmm10, xmmword ptr [r10]	VpdpbusdVexRRM
+c4 e2 29 50 80 00 00 00 80	{vex} vpdpbusd xmm0, xmm10, xmmword ptr [rax - 2147483648]	VpdpbusdVexRRM
+c4 a2 29 50 04 2a	{vex} vpdpbusd xmm0, xmm10, xmmword ptr [rdx + r13]	VpdpbusdVexRRM
+c4 e2 01 50 45 00	{vex} vpdpbusd xmm0, xmm15, xmmword ptr [rbp]	VpdpbusdVexRRM
+c4 c2 01 50 45 80	{vex} vpdpbusd xmm0, xmm15, xmmword ptr [r13 - 128]	VpdpbusdVexRRM
+c4 82 01 50 44 c5 00	{vex} vpdpbusd xmm0, xmm15, xmmword ptr [r13 + 8*r8]	VpdpbusdVexRRM
+c4 e2 79 50 38	{vex} vpdpbusd xmm7, xmm0, xmmword ptr [rax]	VpdpbusdVexRRM
+c4 c2 79 50 3c 24	{vex} vpdpbusd xmm7, xmm0, xmmword ptr [r12]	VpdpbusdVexRRM
+c4 e2 79 50 3c 97	{vex} vpdpbusd xmm7, xmm0, xmmword ptr [rdi + 4*rdx]	VpdpbusdVexRRM
+c4 a2 79 50 3c bc	{vex} vpdpbusd xmm7, xmm0, xmmword ptr [rsp + 4*r15]	VpdpbusdVexRRM
+c4 e2 41 50 3f	{vex} vpdpbusd xmm7, xmm7, xmmword ptr [rdi]	VpdpbusdVexRRM
+c4 e2 41 50 bd 7f ff ff ff	{vex} vpdpbusd xmm7, xmm7, xmmword ptr [rbp - 129]	VpdpbusdVexRRM
+c4 82 41 50 3c 57	{vex} vpdpbusd xmm7, xmm7, xmmword ptr [r15 + 2*r10]	VpdpbusdVexRRM
+c4 e2 39 50 3a	{vex} vpdpbusd xmm7, xmm8, xmmword ptr [rdx]	VpdpbusdVexRRM
+c4 c2 39 50 3f	{vex} vpdpbusd xmm7, xmm8, xmmword ptr [r15]	VpdpbusdVexRRM
+c4 c2 39 50 3c 2a	{vex} vpdpbusd xmm7, xmm8, xmmword ptr [r10 + rbp]	VpdpbusdVexRRM
+c4 e2 39 50 3d 00 00 00 00	{vex} vpdpbusd xmm7, xmm8, xmmword ptr [rip]	VpdpbusdVexRRM
+c4 c2 29 50 3a	{vex} vpdpbusd xmm7, xmm10, xmmword ptr [r10]	VpdpbusdVexRRM
+c4 e2 29 50 b8 00 00 00 80	{vex} vpdpbusd xmm7, xmm10, xmmword ptr [rax - 2147483648]	VpdpbusdVexRRM
+c4 a2 29 50 3c 2a	{vex} vpdpbusd xmm7, xmm10, xmmword ptr [rdx + r13]	VpdpbusdVexRRM
+c4 e2 01 50 7d 00	{vex} vpdpbusd xmm7, xmm15, xmmword ptr [rbp]	VpdpbusdVexRRM
+c4 c2 01 50 7d 80	{vex} vpdpbusd xmm7, xmm15, xmmword ptr [r13 - 128]	VpdpbusdVexRRM
+c4 82 01 50 7c c5 00	{vex} vpdpbusd xmm7, xmm15, xmmword ptr [r13 + 8*r8]	VpdpbusdVexRRM
+c4 62 79 50 00	{vex} vpdpbusd xmm8, xmm0, xmmword ptr [rax]	VpdpbusdVexRRM
+c4 42 79 50 04 24	{vex} vpdpbusd xmm8, xmm0, xmmword ptr [r12]	VpdpbusdVexRRM
+c4 62 79 50 04 97	{vex} vpdpbusd xmm8, xmm0, xmmword ptr [rdi + 4*rdx]	VpdpbusdVexRRM
+c4 22 79 50 04 bc	{vex} vpdpbusd xmm8, xmm0, xmmword ptr [rsp + 4*r15]	VpdpbusdVexRRM
+c4 62 41 50 07	{vex} vpdpbusd xmm8, xmm7, xmmword ptr [rdi]	VpdpbusdVexRRM
+c4 62 41 50 85 7f ff ff ff	{vex} vpdpbusd xmm8, xmm7, xmmword ptr [rbp - 129]	VpdpbusdVexRRM
+c4 02 41 50 04 57	{vex} vpdpbusd xmm8, xmm7, xmmword ptr [r15 + 2*r10]	VpdpbusdVexRRM
+c4 62 39 50 03	{vex} vpdpbusd xmm8, xmm8, xmmword ptr [rbx]	VpdpbusdVexRRM
+c4 42 39 50 07	{vex} vpdpbusd xmm8, xmm8, xmmword ptr [r15]	VpdpbusdVexRRM
+c4 42 39 50 04 73	{vex} vpdpbusd xmm8, xmm8, xmmword ptr [r11 + 2*rsi]	VpdpbusdVexRRM
+c4 62 39 50 05 00 00 00 00	{vex} vpdpbusd xmm8, xmm8, xmmword ptr [rip]	VpdpbusdVexRRM
+c4 42 29 50 02	{vex} vpdpbusd xmm8, xmm10, xmmword ptr [r10]	VpdpbusdVexRRM
+c4 62 29 50 80 00 00 00 80	{vex} vpdpbusd xmm8, xmm10, xmmword ptr [rax - 2147483648]	VpdpbusdVexRRM
+c4 22 29 50 04 2a	{vex} vpdpbusd xmm8, xmm10, xmmword ptr [rdx + r13]	VpdpbusdVexRRM
+c4 62 01 50 45 00	{vex} vpdpbusd xmm8, xmm15, xmmword ptr [rbp]	VpdpbusdVexRRM
+c4 42 01 50 45 80	{vex} vpdpbusd xmm8, xmm15, xmmword ptr [r13 - 128]	VpdpbusdVexRRM
+c4 02 01 50 44 c5 00	{vex} vpdpbusd xmm8, xmm15, xmmword ptr [r13 + 8*r8]	VpdpbusdVexRRM
+c4 62 79 50 10	{vex} vpdpbusd xmm10, xmm0, xmmword ptr [rax]	VpdpbusdVexRRM
+c4 42 79 50 14 24	{vex} vpdpbusd xmm10, xmm0, xmmword ptr [r12]	VpdpbusdVexRRM
+c4 62 79 50 14 97	{vex} vpdpbusd xmm10, xmm0, xmmword ptr [rdi + 4*rdx]	VpdpbusdVexRRM
+c4 22 79 50 14 bc	{vex} vpdpbusd xmm10, xmm0, xmmword ptr [rsp + 4*r15]	VpdpbusdVexRRM
+c4 62 41 50 17	{vex} vpdpbusd xmm10, xmm7, xmmword ptr [rdi]	VpdpbusdVexRRM
+c4 62 41 50 95 7f ff ff ff	{vex} vpdpbusd xmm10, xmm7, xmmword ptr [rbp - 129]	VpdpbusdVexRRM
+c4 02 41 50 14 57	{vex} vpdpbusd xmm10, xmm7, xmmword ptr [r15 + 2*r10]	VpdpbusdVexRRM
+c4 62 39 50 12	{vex} vpdpbusd xmm10, xmm8, xmmword ptr [rdx]	VpdpbusdVexRRM
+c4 42 39 50 17	{vex} vpdpbusd xmm10, xmm8, xmmword ptr [r15]	VpdpbusdVexRRM
+c4 42 39 50 14 2a	{vex} vpdpbusd xmm10, xmm8, xmmword ptr [r10 + rbp]	VpdpbusdVexRRM
+c4 62 39 50 15 00 00 00 00	{vex} vpdpbusd xmm10, xmm8, xmmword ptr [rip]	VpdpbusdVexRRM
+c4 42 29 50 12	{vex} vpdpbusd xmm10, xmm10, xmmword ptr [r10]	VpdpbusdVexRRM
+c4 62 29 50 90 00 00 00 80	{vex} vpdpbusd xmm10, xmm10, xmmword ptr [rax - 2147483648]	VpdpbusdVexRRM
+c4 22 29 50 14 2a	{vex} vpdpbusd xmm10, xmm10, xmmword ptr [rdx + r13]	VpdpbusdVexRRM
+c4 62 01 50 55 00	{vex} vpdpbusd xmm10, xmm15, xmmword ptr [rbp]	VpdpbusdVexRRM
+c4 42 01 50 55 80	{vex} vpdpbusd xmm10, xmm15, xmmword ptr [r13 - 128]	VpdpbusdVexRRM
+c4 02 01 50 54 c5 00	{vex} vpdpbusd xmm10, xmm15, xmmword ptr [r13 + 8*r8]	VpdpbusdVexRRM
+c4 62 79 50 38	{vex} vpdpbusd xmm15, xmm0, xmmword ptr [rax]	VpdpbusdVexRRM
+c4 42 79 50 3c 24	{vex} vpdpbusd xmm15, xmm0, xmmword ptr [r12]	VpdpbusdVexRRM
+c4 62 79 50 3c 97	{vex} vpdpbusd xmm15, xmm0, xmmword ptr [rdi + 4*rdx]	VpdpbusdVexRRM
+c4 22 79 50 3c bc	{vex} vpdpbusd xmm15, xmm0, xmmword ptr [rsp + 4*r15]	VpdpbusdVexRRM
+c4 62 41 50 3f	{vex} vpdpbusd xmm15, xmm7, xmmword ptr [rdi]	VpdpbusdVexRRM
+c4 62 41 50 bd 7f ff ff ff	{vex} vpdpbusd xmm15, xmm7, xmmword ptr [rbp - 129]	VpdpbusdVexRRM
+c4 02 41 50 3c 57	{vex} vpdpbusd xmm15, xmm7, xmmword ptr [r15 + 2*r10]	VpdpbusdVexRRM
+c4 62 39 50 3a	{vex} vpdpbusd xmm15, xmm8, xmmword ptr [rdx]	VpdpbusdVexRRM
+c4 42 39 50 3f	{vex} vpdpbusd xmm15, xmm8, xmmword ptr [r15]	VpdpbusdVexRRM
+c4 42 39 50 3c 2a	{vex} vpdpbusd xmm15, xmm8, xmmword ptr [r10 + rbp]	VpdpbusdVexRRM
+c4 62 39 50 3d 00 00 00 00	{vex} vpdpbusd xmm15, xmm8, xmmword ptr [rip]	VpdpbusdVexRRM
+c4 42 29 50 3a	{vex} vpdpbusd xmm15, xmm10, xmmword ptr [r10]	VpdpbusdVexRRM
+c4 62 29 50 b8 00 00 00 80	{vex} vpdpbusd xmm15, xmm10, xmmword ptr [rax - 2147483648]	VpdpbusdVexRRM
+c4 22 29 50 3c 2a	{vex} vpdpbusd xmm15, xmm10, xmmword ptr [rdx + r13]	VpdpbusdVexRRM
+c4 62 01 50 7d 00	{vex} vpdpbusd xmm15, xmm15, xmmword ptr [rbp]	VpdpbusdVexRRM
+c4 42 01 50 7d 80	{vex} vpdpbusd xmm15, xmm15, xmmword ptr [r13 - 128]	VpdpbusdVexRRM
+c4 02 01 50 7c c5 00	{vex} vpdpbusd xmm15, xmm15, xmmword ptr [r13 + 8*r8]	VpdpbusdVexRRM
+c4 e2 79 52 c0	{vex} vpdpwssd xmm0, xmm0, xmm0	VpdpwssdVexRRR
+c4 e2 79 52 c7	{vex} vpdpwssd xmm0, xmm0, xmm7	VpdpwssdVexRRR
+c4 c2 79 52 c0	{vex} vpdpwssd xmm0, xmm0, xmm8	VpdpwssdVexRRR
+c4 c2 79 52 c2	{vex} vpdpwssd xmm0, xmm0, xmm10	VpdpwssdVexRRR
+c4 c2 79 52 c7	{vex} vpdpwssd xmm0, xmm0, xmm15	VpdpwssdVexRRR
+c4 e2 41 52 c0	{vex} vpdpwssd xmm0, xmm7, xmm0	VpdpwssdVexRRR
+c4 e2 41 52 c7	{vex} vpdpwssd xmm0, xmm7, xmm7	VpdpwssdVexRRR
+c4 c2 41 52 c0	{vex} vpdpwssd xmm0, xmm7, xmm8	VpdpwssdVexRRR
+c4 c2 41 52 c2	{vex} vpdpwssd xmm0, xmm7, xmm10	VpdpwssdVexRRR
+c4 c2 41 52 c7	{vex} vpdpwssd xmm0, xmm7, xmm15	VpdpwssdVexRRR
+c4 e2 39 52 c0	{vex} vpdpwssd xmm0, xmm8, xmm0	VpdpwssdVexRRR
+c4 e2 39 52 c7	{vex} vpdpwssd xmm0, xmm8, xmm7	VpdpwssdVexRRR
+c4 c2 39 52 c0	{vex} vpdpwssd xmm0, xmm8, xmm8	VpdpwssdVexRRR
+c4 c2 39 52 c2	{vex} vpdpwssd xmm0, xmm8, xmm10	VpdpwssdVexRRR
+c4 c2 39 52 c7	{vex} vpdpwssd xmm0, xmm8, xmm15	VpdpwssdVexRRR
+c4 e2 29 52 c0	{vex} vpdpwssd xmm0, xmm10, xmm0	VpdpwssdVexRRR
+c4 e2 29 52 c7	{vex} vpdpwssd xmm0, xmm10, xmm7	VpdpwssdVexRRR
+c4 c2 29 52 c0	{vex} vpdpwssd xmm0, xmm10, xmm8	VpdpwssdVexRRR
+c4 c2 29 52 c2	{vex} vpdpwssd xmm0, xmm10, xmm10	VpdpwssdVexRRR
+c4 c2 29 52 c7	{vex} vpdpwssd xmm0, xmm10, xmm15	VpdpwssdVexRRR
+c4 e2 01 52 c0	{vex} vpdpwssd xmm0, xmm15, xmm0	VpdpwssdVexRRR
+c4 e2 01 52 c7	{vex} vpdpwssd xmm0, xmm15, xmm7	VpdpwssdVexRRR
+c4 c2 01 52 c0	{vex} vpdpwssd xmm0, xmm15, xmm8	VpdpwssdVexRRR
+c4 c2 01 52 c2	{vex} vpdpwssd xmm0, xmm15, xmm10	VpdpwssdVexRRR
+c4 c2 01 52 c7	{vex} vpdpwssd xmm0, xmm15, xmm15	VpdpwssdVexRRR
+c4 e2 79 52 f8	{vex} vpdpwssd xmm7, xmm0, xmm0	VpdpwssdVexRRR
+c4 e2 79 52 ff	{vex} vpdpwssd xmm7, xmm0, xmm7	VpdpwssdVexRRR
+c4 c2 79 52 f8	{vex} vpdpwssd xmm7, xmm0, xmm8	VpdpwssdVexRRR
+c4 c2 79 52 fa	{vex} vpdpwssd xmm7, xmm0, xmm10	VpdpwssdVexRRR
+c4 c2 79 52 ff	{vex} vpdpwssd xmm7, xmm0, xmm15	VpdpwssdVexRRR
+c4 e2 41 52 f8	{vex} vpdpwssd xmm7, xmm7, xmm0	VpdpwssdVexRRR
+c4 e2 41 52 ff	{vex} vpdpwssd xmm7, xmm7, xmm7	VpdpwssdVexRRR
+c4 c2 41 52 f8	{vex} vpdpwssd xmm7, xmm7, xmm8	VpdpwssdVexRRR
+c4 c2 41 52 fa	{vex} vpdpwssd xmm7, xmm7, xmm10	VpdpwssdVexRRR
+c4 c2 41 52 ff	{vex} vpdpwssd xmm7, xmm7, xmm15	VpdpwssdVexRRR
+c4 e2 39 52 f8	{vex} vpdpwssd xmm7, xmm8, xmm0	VpdpwssdVexRRR
+c4 e2 39 52 ff	{vex} vpdpwssd xmm7, xmm8, xmm7	VpdpwssdVexRRR
+c4 c2 39 52 f8	{vex} vpdpwssd xmm7, xmm8, xmm8	VpdpwssdVexRRR
+c4 c2 39 52 fa	{vex} vpdpwssd xmm7, xmm8, xmm10	VpdpwssdVexRRR
+c4 c2 39 52 ff	{vex} vpdpwssd xmm7, xmm8, xmm15	VpdpwssdVexRRR
+c4 e2 29 52 f8	{vex} vpdpwssd xmm7, xmm10, xmm0	VpdpwssdVexRRR
+c4 e2 29 52 ff	{vex} vpdpwssd xmm7, xmm10, xmm7	VpdpwssdVexRRR
+c4 c2 29 52 f8	{vex} vpdpwssd xmm7, xmm10, xmm8	VpdpwssdVexRRR
+c4 c2 29 52 fa	{vex} vpdpwssd xmm7, xmm10, xmm10	VpdpwssdVexRRR
+c4 c2 29 52 ff	{vex} vpdpwssd xmm7, xmm10, xmm15	VpdpwssdVexRRR
+c4 e2 01 52 f8	{vex} vpdpwssd xmm7, xmm15, xmm0	VpdpwssdVexRRR
+c4 e2 01 52 ff	{vex} vpdpwssd xmm7, xmm15, xmm7	VpdpwssdVexRRR
+c4 c2 01 52 f8	{vex} vpdpwssd xmm7, xmm15, xmm8	VpdpwssdVexRRR
+c4 c2 01 52 fa	{vex} vpdpwssd xmm7, xmm15, xmm10	VpdpwssdVexRRR
+c4 c2 01 52 ff	{vex} vpdpwssd xmm7, xmm15, xmm15	VpdpwssdVexRRR
+c4 62 79 52 c0	{vex} vpdpwssd xmm8, xmm0, xmm0	VpdpwssdVexRRR
+c4 62 79 52 c7	{vex} vpdpwssd xmm8, xmm0, xmm7	VpdpwssdVexRRR
+c4 42 79 52 c0	{vex} vpdpwssd xmm8, xmm0, xmm8	VpdpwssdVexRRR
+c4 42 79 52 c2	{vex} vpdpwssd xmm8, xmm0, xmm10	VpdpwssdVexRRR
+c4 42 79 52 c7	{vex} vpdpwssd xmm8, xmm0, xmm15	VpdpwssdVexRRR
+c4 62 41 52 c0	{vex} vpdpwssd xmm8, xmm7, xmm0	VpdpwssdVexRRR
+c4 62 41 52 c7	{vex} vpdpwssd xmm8, xmm7, xmm7	VpdpwssdVexRRR
+c4 42 41 52 c0	{vex} vpdpwssd xmm8, xmm7, xmm8	VpdpwssdVexRRR
+c4 42 41 52 c2	{vex} vpdpwssd xmm8, xmm7, xmm10	VpdpwssdVexRRR
+c4 42 41 52 c7	{vex} vpdpwssd xmm8, xmm7, xmm15	VpdpwssdVexRRR
+c4 62 39 52 c0	{vex} vpdpwssd xmm8, xmm8, xmm0	VpdpwssdVexRRR
+c4 62 39 52 c7	{vex} vpdpwssd xmm8, xmm8, xmm7	VpdpwssdVexRRR
+c4 42 39 52 c0	{vex} vpdpwssd xmm8, xmm8, xmm8	VpdpwssdVexRRR
+c4 42 39 52 c2	{vex} vpdpwssd xmm8, xmm8, xmm10	VpdpwssdVexRRR
+c4 42 39 52 c7	{vex} vpdpwssd xmm8, xmm8, xmm15	VpdpwssdVexRRR
+c4 62 29 52 c0	{vex} vpdpwssd xmm8, xmm10, xmm0	VpdpwssdVexRRR
+c4 62 29 52 c7	{vex} vpdpwssd xmm8, xmm10, xmm7	VpdpwssdVexRRR
+c4 42 29 52 c0	{vex} vpdpwssd xmm8, xmm10, xmm8	VpdpwssdVexRRR
+c4 42 29 52 c2	{vex} vpdpwssd xmm8, xmm10, xmm10	VpdpwssdVexRRR
+c4 42 29 52 c7	{vex} vpdpwssd xmm8, xmm10, xmm15	VpdpwssdVexRRR
+c4 62 01 52 c0	{vex} vpdpwssd xmm8, xmm15, xmm0	VpdpwssdVexRRR
+c4 62 01 52 c7	{vex} vpdpwssd xmm8, xmm15, xmm7	VpdpwssdVexRRR
+c4 42 01 52 c0	{vex} vpdpwssd xmm8, xmm15, xmm8	VpdpwssdVexRRR
+c4 42 01 52 c2	{vex} vpdpwssd xmm8, xmm15, xmm10	VpdpwssdVexRRR
+c4 42 01 52 c7	{vex} vpdpwssd xmm8, xmm15, xmm15	VpdpwssdVexRRR
+c4 62 79 52 d0	{vex} vpdpwssd xmm10, xmm0, xmm0	VpdpwssdVexRRR
+c4 62 79 52 d7	{vex} vpdpwssd xmm10, xmm0, xmm7	VpdpwssdVexRRR
+c4 42 79 52 d0	{vex} vpdpwssd xmm10, xmm0, xmm8	VpdpwssdVexRRR
+c4 42 79 52 d2	{vex} vpdpwssd xmm10, xmm0, xmm10	VpdpwssdVexRRR
+c4 42 79 52 d7	{vex} vpdpwssd xmm10, xmm0, xmm15	VpdpwssdVexRRR
+c4 62 41 52 d0	{vex} vpdpwssd xmm10, xmm7, xmm0	VpdpwssdVexRRR
+c4 62 41 52 d7	{vex} vpdpwssd xmm10, xmm7, xmm7	VpdpwssdVexRRR
+c4 42 41 52 d0	{vex} vpdpwssd xmm10, xmm7, xmm8	VpdpwssdVexRRR
+c4 42 41 52 d2	{vex} vpdpwssd xmm10, xmm7, xmm10	VpdpwssdVexRRR
+c4 42 41 52 d7	{vex} vpdpwssd xmm10, xmm7, xmm15	VpdpwssdVexRRR
+c4 62 39 52 d0	{vex} vpdpwssd xmm10, xmm8, xmm0	VpdpwssdVexRRR
+c4 62 39 52 d7	{vex} vpdpwssd xmm10, xmm8, xmm7	VpdpwssdVexRRR
+c4 42 39 52 d0	{vex} vpdpwssd xmm10, xmm8, xmm8	VpdpwssdVexRRR
+c4 42 39 52 d2	{vex} vpdpwssd xmm10, xmm8, xmm10	VpdpwssdVexRRR
+c4 42 39 52 d7	{vex} vpdpwssd xmm10, xmm8, xmm15	VpdpwssdVexRRR
+c4 62 29 52 d0	{vex} vpdpwssd xmm10, xmm10, xmm0	VpdpwssdVexRRR
+c4 62 29 52 d7	{vex} vpdpwssd xmm10, xmm10, xmm7	VpdpwssdVexRRR
+c4 42 29 52 d0	{vex} vpdpwssd xmm10, xmm10, xmm8	VpdpwssdVexRRR
+c4 42 29 52 d2	{vex} vpdpwssd xmm10, xmm10, xmm10	VpdpwssdVexRRR
+c4 42 29 52 d7	{vex} vpdpwssd xmm10, xmm10, xmm15	VpdpwssdVexRRR
+c4 62 01 52 d0	{vex} vpdpwssd xmm10, xmm15, xmm0	VpdpwssdVexRRR
+c4 62 01 52 d7	{vex} vpdpwssd xmm10, xmm15, xmm7	VpdpwssdVexRRR
+c4 42 01 52 d0	{vex} vpdpwssd xmm10, xmm15, xmm8	VpdpwssdVexRRR
+c4 42 01 52 d2	{vex} vpdpwssd xmm10, xmm15, xmm10	VpdpwssdVexRRR
+c4 42 01 52 d7	{vex} vpdpwssd xmm10, xmm15, xmm15	VpdpwssdVexRRR
+c4 62 79 52 f8	{vex} vpdpwssd xmm15, xmm0, xmm0	VpdpwssdVexRRR
+c4 62 79 52 ff	{vex} vpdpwssd xmm15, xmm0, xmm7	VpdpwssdVexRRR
+c4 42 79 52 f8	{vex} vpdpwssd xmm15, xmm0, xmm8	VpdpwssdVexRRR
+c4 42 79 52 fa	{vex} vpdpwssd xmm15, xmm0, xmm10	VpdpwssdVexRRR
+c4 42 79 52 ff	{vex} vpdpwssd xmm15, xmm0, xmm15	VpdpwssdVexRRR
+c4 62 41 52 f8	{vex} vpdpwssd xmm15, xmm7, xmm0	VpdpwssdVexRRR
+c4 62 41 52 ff	{vex} vpdpwssd xmm15, xmm7, xmm7	VpdpwssdVexRRR
+c4 42 41 52 f8	{vex} vpdpwssd xmm15, xmm7, xmm8	VpdpwssdVexRRR
+c4 42 41 52 fa	{vex} vpdpwssd xmm15, xmm7, xmm10	VpdpwssdVexRRR
+c4 42 41 52 ff	{vex} vpdpwssd xmm15, xmm7, xmm15	VpdpwssdVexRRR
+c4 62 39 52 f8	{vex} vpdpwssd xmm15, xmm8, xmm0	VpdpwssdVexRRR
+c4 62 39 52 ff	{vex} vpdpwssd xmm15, xmm8, xmm7	VpdpwssdVexRRR
+c4 42 39 52 f8	{vex} vpdpwssd xmm15, xmm8, xmm8	VpdpwssdVexRRR
+c4 42 39 52 fa	{vex} vpdpwssd xmm15, xmm8, xmm10	VpdpwssdVexRRR
+c4 42 39 52 ff	{vex} vpdpwssd xmm15, xmm8, xmm15	VpdpwssdVexRRR
+c4 62 29 52 f8	{vex} vpdpwssd xmm15, xmm10, xmm0	VpdpwssdVexRRR
+c4 62 29 52 ff	{vex} vpdpwssd xmm15, xmm10, xmm7	VpdpwssdVexRRR
+c4 42 29 52 f8	{vex} vpdpwssd xmm15, xmm10, xmm8	VpdpwssdVexRRR
+c4 42 29 52 fa	{vex} vpdpwssd xmm15, xmm10, xmm10	VpdpwssdVexRRR
+c4 42 29 52 ff	{vex} vpdpwssd xmm15, xmm10, xmm15	VpdpwssdVexRRR
+c4 62 01 52 f8	{vex} vpdpwssd xmm15, xmm15, xmm0	VpdpwssdVexRRR
+c4 62 01 52 ff	{vex} vpdpwssd xmm15, xmm15, xmm7	VpdpwssdVexRRR
+c4 42 01 52 f8	{vex} vpdpwssd xmm15, xmm15, xmm8	VpdpwssdVexRRR
+c4 42 01 52 fa	{vex} vpdpwssd xmm15, xmm15, xmm10	VpdpwssdVexRRR
+c4 42 01 52 ff	{vex} vpdpwssd xmm15, xmm15, xmm15	VpdpwssdVexRRR
+c4 e2 79 52 00	{vex} vpdpwssd xmm0, xmm0, xmmword ptr [rax]	VpdpwssdVexRRM
+c4 e2 41 52 39	{vex} vpdpwssd xmm7, xmm7, xmmword ptr [rcx]	VpdpwssdVexRRM
+c4 62 39 52 02	{vex} vpdpwssd xmm8, xmm8, xmmword ptr [rdx]	VpdpwssdVexRRM
+c4 62 29 52 13	{vex} vpdpwssd xmm10, xmm10, xmmword ptr [rbx]	VpdpwssdVexRRM
+c4 62 01 52 3c 24	{vex} vpdpwssd xmm15, xmm15, xmmword ptr [rsp]	VpdpwssdVexRRM
+c4 e2 79 52 45 00	{vex} vpdpwssd xmm0, xmm0, xmmword ptr [rbp]	VpdpwssdVexRRM
+c4 e2 41 52 3e	{vex} vpdpwssd xmm7, xmm7, xmmword ptr [rsi]	VpdpwssdVexRRM
+c4 62 39 52 07	{vex} vpdpwssd xmm8, xmm8, xmmword ptr [rdi]	VpdpwssdVexRRM
+c4 42 29 52 10	{vex} vpdpwssd xmm10, xmm10, xmmword ptr [r8]	VpdpwssdVexRRM
+c4 42 01 52 39	{vex} vpdpwssd xmm15, xmm15, xmmword ptr [r9]	VpdpwssdVexRRM
+c4 c2 79 52 02	{vex} vpdpwssd xmm0, xmm0, xmmword ptr [r10]	VpdpwssdVexRRM
+c4 c2 41 52 3b	{vex} vpdpwssd xmm7, xmm7, xmmword ptr [r11]	VpdpwssdVexRRM
+c4 42 39 52 04 24	{vex} vpdpwssd xmm8, xmm8, xmmword ptr [r12]	VpdpwssdVexRRM
+c4 42 29 52 55 00	{vex} vpdpwssd xmm10, xmm10, xmmword ptr [r13]	VpdpwssdVexRRM
+c4 42 01 52 3e	{vex} vpdpwssd xmm15, xmm15, xmmword ptr [r14]	VpdpwssdVexRRM
+c4 c2 79 52 07	{vex} vpdpwssd xmm0, xmm0, xmmword ptr [r15]	VpdpwssdVexRRM
+c4 e2 41 52 79 08	{vex} vpdpwssd xmm7, xmm7, xmmword ptr [rcx + 8]	VpdpwssdVexRRM
+c4 42 39 52 45 80	{vex} vpdpwssd xmm8, xmm8, xmmword ptr [r13 - 128]	VpdpwssdVexRRM
+c4 62 29 52 54 24 7f	{vex} vpdpwssd xmm10, xmm10, xmmword ptr [rsp + 127]	VpdpwssdVexRRM
+c4 42 01 52 bc 24 80 00 00 00	{vex} vpdpwssd xmm15, xmm15, xmmword ptr [r12 + 128]	VpdpwssdVexRRM
+c4 e2 79 52 85 7f ff ff ff	{vex} vpdpwssd xmm0, xmm0, xmmword ptr [rbp - 129]	VpdpwssdVexRRM
+c4 c2 41 52 b9 ff ff ff 7f	{vex} vpdpwssd xmm7, xmm7, xmmword ptr [r9 + 2147483647]	VpdpwssdVexRRM
+c4 62 39 52 80 00 00 00 80	{vex} vpdpwssd xmm8, xmm8, xmmword ptr [rax - 2147483648]	VpdpwssdVexRRM
+c4 62 29 52 54 05 00	{vex} vpdpwssd xmm10, xmm10, xmmword ptr [rbp + rax]	VpdpwssdVexRRM
+c4 62 01 52 3c 4e	{vex} vpdpwssd xmm15, xmm15, xmmword ptr [rsi + 2*rcx]	VpdpwssdVexRRM
+c4 e2 79 52 04 97	{vex} vpdpwssd xmm0, xmm0, xmmword ptr [rdi + 4*rdx]	VpdpwssdVexRRM
+c4 c2 41 52 3c d8	{vex} vpdpwssd xmm7, xmm7, xmmword ptr [r8 + 8*rbx]	VpdpwssdVexRRM
+c4 42 39 52 04 2a	{vex} vpdpwssd xmm8, xmm8, xmmword ptr [r10 + rbp]	VpdpwssdVexRRM
+c4 42 29 52 14 73	{vex} vpdpwssd xmm10, xmm10, xmmword ptr [r11 + 2*rsi]	VpdpwssdVexRRM
+c4 42 01 52 3c bc	{vex} vpdpwssd xmm15, xmm15, xmmword ptr [r12 + 4*rdi]	VpdpwssdVexRRM
+c4 82 79 52 44 c5 00	{vex} vpdpwssd xmm0, xmm0, xmmword ptr [r13 + 8*r8]	VpdpwssdVexRRM
+c4 82 41 52 3c 0e	{vex} vpdpwssd xmm7, xmm7, xmmword ptr [r14 + r9]	VpdpwssdVexRRM
+c4 02 39 52 04 57	{vex} vpdpwssd xmm8, xmm8, xmmword ptr [r15 + 2*r10]	VpdpwssdVexRRM
+c4 22 29 52 14 98	{vex} vpdpwssd xmm10, xmm10, xmmword ptr [rax + 4*r11]	VpdpwssdVexRRM
+c4 22 01 52 3c e1	{vex} vpdpwssd xmm15, xmm15, xmmword ptr [rcx + 8*r12]	VpdpwssdVexRRM
+c4 a2 79 52 04 2a	{vex} vpdpwssd xmm0, xmm0, xmmword ptr [rdx + r13]	VpdpwssdVexRRM
+c4 a2 41 52 3c 73	{vex} vpdpwssd xmm7, xmm7, xmmword ptr [rbx + 2*r14]	VpdpwssdVexRRM
+c4 22 39 52 04 bc	{vex} vpdpwssd xmm8, xmm8, xmmword ptr [rsp + 4*r15]	VpdpwssdVexRRM
+c4 02 29 52 54 d1 08	{vex} vpdpwssd xmm10, xmm10, xmmword ptr [r9 + 8*r10 + 8]	VpdpwssdVexRRM
+c4 42 01 52 bc 44 7f ff ff ff	{vex} vpdpwssd xmm15, xmm15, xmmword ptr [r12 + 2*rax - 129]	VpdpwssdVexRRM
+c4 e2 79 52 05 00 00 00 00	{vex} vpdpwssd xmm0, xmm0, xmmword ptr [rip]	VpdpwssdVexRRM
+c4 e2 41 52 3d 08 00 00 00	{vex} vpdpwssd xmm7, xmm7, xmmword ptr [rip + 8]	VpdpwssdVexRRM
+c4 62 39 52 05 00 00 01 00	{vex} vpdpwssd xmm8, xmm8, xmmword ptr [rip + 65536]	VpdpwssdVexRRM
+c4 e2 79 52 01	{vex} vpdpwssd xmm0, xmm0, xmmword ptr [rcx]	VpdpwssdVexRRM
+c4 c2 79 52 04 24	{vex} vpdpwssd xmm0, xmm0, xmmword ptr [r12]	VpdpwssdVexRRM
+c4 c2 79 52 04 d8	{vex} vpdpwssd xmm0, xmm0, xmmword ptr [r8 + 8*rbx]	VpdpwssdVexRRM
+c4 a2 79 52 04 bc	{vex} vpdpwssd xmm0, xmm0, xmmword ptr [rsp + 4*r15]	VpdpwssdVexRRM
+c4 e2 41 52 07	{vex} vpdpwssd xmm0, xmm7, xmmword ptr [rdi]	VpdpwssdVexRRM
+c4 e2 41 52 85 7f ff ff ff	{vex} vpdpwssd xmm0, xmm7, xmmword ptr [rbp - 129]	VpdpwssdVexRRM
+c4 82 41 52 04 57	{vex} vpdpwssd xmm0, xmm7, xmmword ptr [r15 + 2*r10]	VpdpwssdVexRRM
+c4 e2 39 52 02	{vex} vpdpwssd xmm0, xmm8, xmmword ptr [rdx]	VpdpwssdVexRRM
+c4 c2 39 52 07	{vex} vpdpwssd xmm0, xmm8, xmmword ptr [r15]	VpdpwssdVexRRM
+c4 c2 39 52 04 2a	{vex} vpdpwssd xmm0, xmm8, xmmword ptr [r10 + rbp]	VpdpwssdVexRRM
+c4 e2 39 52 05 00 00 00 00	{vex} vpdpwssd xmm0, xmm8, xmmword ptr [rip]	VpdpwssdVexRRM
+c4 c2 29 52 02	{vex} vpdpwssd xmm0, xmm10, xmmword ptr [r10]	VpdpwssdVexRRM
+c4 e2 29 52 80 00 00 00 80	{vex} vpdpwssd xmm0, xmm10, xmmword ptr [rax - 2147483648]	VpdpwssdVexRRM
+c4 a2 29 52 04 2a	{vex} vpdpwssd xmm0, xmm10, xmmword ptr [rdx + r13]	VpdpwssdVexRRM
+c4 e2 01 52 45 00	{vex} vpdpwssd xmm0, xmm15, xmmword ptr [rbp]	VpdpwssdVexRRM
+c4 c2 01 52 45 80	{vex} vpdpwssd xmm0, xmm15, xmmword ptr [r13 - 128]	VpdpwssdVexRRM
+c4 82 01 52 44 c5 00	{vex} vpdpwssd xmm0, xmm15, xmmword ptr [r13 + 8*r8]	VpdpwssdVexRRM
+c4 e2 79 52 38	{vex} vpdpwssd xmm7, xmm0, xmmword ptr [rax]	VpdpwssdVexRRM
+c4 c2 79 52 3c 24	{vex} vpdpwssd xmm7, xmm0, xmmword ptr [r12]	VpdpwssdVexRRM
+c4 e2 79 52 3c 97	{vex} vpdpwssd xmm7, xmm0, xmmword ptr [rdi + 4*rdx]	VpdpwssdVexRRM
+c4 a2 79 52 3c bc	{vex} vpdpwssd xmm7, xmm0, xmmword ptr [rsp + 4*r15]	VpdpwssdVexRRM
+c4 e2 41 52 3f	{vex} vpdpwssd xmm7, xmm7, xmmword ptr [rdi]	VpdpwssdVexRRM
+c4 e2 41 52 bd 7f ff ff ff	{vex} vpdpwssd xmm7, xmm7, xmmword ptr [rbp - 129]	VpdpwssdVexRRM
+c4 82 41 52 3c 57	{vex} vpdpwssd xmm7, xmm7, xmmword ptr [r15 + 2*r10]	VpdpwssdVexRRM
+c4 e2 39 52 3a	{vex} vpdpwssd xmm7, xmm8, xmmword ptr [rdx]	VpdpwssdVexRRM
+c4 c2 39 52 3f	{vex} vpdpwssd xmm7, xmm8, xmmword ptr [r15]	VpdpwssdVexRRM
+c4 c2 39 52 3c 2a	{vex} vpdpwssd xmm7, xmm8, xmmword ptr [r10 + rbp]	VpdpwssdVexRRM
+c4 e2 39 52 3d 00 00 00 00	{vex} vpdpwssd xmm7, xmm8, xmmword ptr [rip]	VpdpwssdVexRRM
+c4 c2 29 52 3a	{vex} vpdpwssd xmm7, xmm10, xmmword ptr [r10]	VpdpwssdVexRRM
+c4 e2 29 52 b8 00 00 00 80	{vex} vpdpwssd xmm7, xmm10, xmmword ptr [rax - 2147483648]	VpdpwssdVexRRM
+c4 a2 29 52 3c 2a	{vex} vpdpwssd xmm7, xmm10, xmmword ptr [rdx + r13]	VpdpwssdVexRRM
+c4 e2 01 52 7d 00	{vex} vpdpwssd xmm7, xmm15, xmmword ptr [rbp]	VpdpwssdVexRRM
+c4 c2 01 52 7d 80	{vex} vpdpwssd xmm7, xmm15, xmmword ptr [r13 - 128]	VpdpwssdVexRRM
+c4 82 01 52 7c c5 00	{vex} vpdpwssd xmm7, xmm15, xmmword ptr [r13 + 8*r8]	VpdpwssdVexRRM
+c4 62 79 52 00	{vex} vpdpwssd xmm8, xmm0, xmmword ptr [rax]	VpdpwssdVexRRM
+c4 42 79 52 04 24	{vex} vpdpwssd xmm8, xmm0, xmmword ptr [r12]	VpdpwssdVexRRM
+c4 62 79 52 04 97	{vex} vpdpwssd xmm8, xmm0, xmmword ptr [rdi + 4*rdx]	VpdpwssdVexRRM
+c4 22 79 52 04 bc	{vex} vpdpwssd xmm8, xmm0, xmmword ptr [rsp + 4*r15]	VpdpwssdVexRRM
+c4 62 41 52 07	{vex} vpdpwssd xmm8, xmm7, xmmword ptr [rdi]	VpdpwssdVexRRM
+c4 62 41 52 85 7f ff ff ff	{vex} vpdpwssd xmm8, xmm7, xmmword ptr [rbp - 129]	VpdpwssdVexRRM
+c4 02 41 52 04 57	{vex} vpdpwssd xmm8, xmm7, xmmword ptr [r15 + 2*r10]	VpdpwssdVexRRM
+c4 62 39 52 03	{vex} vpdpwssd xmm8, xmm8, xmmword ptr [rbx]	VpdpwssdVexRRM
+c4 42 39 52 07	{vex} vpdpwssd xmm8, xmm8, xmmword ptr [r15]	VpdpwssdVexRRM
+c4 42 39 52 04 73	{vex} vpdpwssd xmm8, xmm8, xmmword ptr [r11 + 2*rsi]	VpdpwssdVexRRM
+c4 62 39 52 05 00 00 00 00	{vex} vpdpwssd xmm8, xmm8, xmmword ptr [rip]	VpdpwssdVexRRM
+c4 42 29 52 02	{vex} vpdpwssd xmm8, xmm10, xmmword ptr [r10]	VpdpwssdVexRRM
+c4 62 29 52 80 00 00 00 80	{vex} vpdpwssd xmm8, xmm10, xmmword ptr [rax - 2147483648]	VpdpwssdVexRRM
+c4 22 29 52 04 2a	{vex} vpdpwssd xmm8, xmm10, xmmword ptr [rdx + r13]	VpdpwssdVexRRM
+c4 62 01 52 45 00	{vex} vpdpwssd xmm8, xmm15, xmmword ptr [rbp]	VpdpwssdVexRRM
+c4 42 01 52 45 80	{vex} vpdpwssd xmm8, xmm15, xmmword ptr [r13 - 128]	VpdpwssdVexRRM
+c4 02 01 52 44 c5 00	{vex} vpdpwssd xmm8, xmm15, xmmword ptr [r13 + 8*r8]	VpdpwssdVexRRM
+c4 62 79 52 10	{vex} vpdpwssd xmm10, xmm0, xmmword ptr [rax]	VpdpwssdVexRRM
+c4 42 79 52 14 24	{vex} vpdpwssd xmm10, xmm0, xmmword ptr [r12]	VpdpwssdVexRRM
+c4 62 79 52 14 97	{vex} vpdpwssd xmm10, xmm0, xmmword ptr [rdi + 4*rdx]	VpdpwssdVexRRM
+c4 22 79 52 14 bc	{vex} vpdpwssd xmm10, xmm0, xmmword ptr [rsp + 4*r15]	VpdpwssdVexRRM
+c4 62 41 52 17	{vex} vpdpwssd xmm10, xmm7, xmmword ptr [rdi]	VpdpwssdVexRRM
+c4 62 41 52 95 7f ff ff ff	{vex} vpdpwssd xmm10, xmm7, xmmword ptr [rbp - 129]	VpdpwssdVexRRM
+c4 02 41 52 14 57	{vex} vpdpwssd xmm10, xmm7, xmmword ptr [r15 + 2*r10]	VpdpwssdVexRRM
+c4 62 39 52 12	{vex} vpdpwssd xmm10, xmm8, xmmword ptr [rdx]	VpdpwssdVexRRM
+c4 42 39 52 17	{vex} vpdpwssd xmm10, xmm8, xmmword ptr [r15]	VpdpwssdVexRRM
+c4 42 39 52 14 2a	{vex} vpdpwssd xmm10, xmm8, xmmword ptr [r10 + rbp]	VpdpwssdVexRRM
+c4 62 39 52 15 00 00 00 00	{vex} vpdpwssd xmm10, xmm8, xmmword ptr [rip]	VpdpwssdVexRRM
+c4 42 29 52 12	{vex} vpdpwssd xmm10, xmm10, xmmword ptr [r10]	VpdpwssdVexRRM
+c4 62 29 52 90 00 00 00 80	{vex} vpdpwssd xmm10, xmm10, xmmword ptr [rax - 2147483648]	VpdpwssdVexRRM
+c4 22 29 52 14 2a	{vex} vpdpwssd xmm10, xmm10, xmmword ptr [rdx + r13]	VpdpwssdVexRRM
+c4 62 01 52 55 00	{vex} vpdpwssd xmm10, xmm15, xmmword ptr [rbp]	VpdpwssdVexRRM
+c4 42 01 52 55 80	{vex} vpdpwssd xmm10, xmm15, xmmword ptr [r13 - 128]	VpdpwssdVexRRM
+c4 02 01 52 54 c5 00	{vex} vpdpwssd xmm10, xmm15, xmmword ptr [r13 + 8*r8]	VpdpwssdVexRRM
+c4 62 79 52 38	{vex} vpdpwssd xmm15, xmm0, xmmword ptr [rax]	VpdpwssdVexRRM
+c4 42 79 52 3c 24	{vex} vpdpwssd xmm15, xmm0, xmmword ptr [r12]	VpdpwssdVexRRM
+c4 62 79 52 3c 97	{vex} vpdpwssd xmm15, xmm0, xmmword ptr [rdi + 4*rdx]	VpdpwssdVexRRM
+c4 22 79 52 3c bc	{vex} vpdpwssd xmm15, xmm0, xmmword ptr [rsp + 4*r15]	VpdpwssdVexRRM
+c4 62 41 52 3f	{vex} vpdpwssd xmm15, xmm7, xmmword ptr [rdi]	VpdpwssdVexRRM
+c4 62 41 52 bd 7f ff ff ff	{vex} vpdpwssd xmm15, xmm7, xmmword ptr [rbp - 129]	VpdpwssdVexRRM
+c4 02 41 52 3c 57	{vex} vpdpwssd xmm15, xmm7, xmmword ptr [r15 + 2*r10]	VpdpwssdVexRRM
+c4 62 39 52 3a	{vex} vpdpwssd xmm15, xmm8, xmmword ptr [rdx]	VpdpwssdVexRRM
+c4 42 39 52 3f	{vex} vpdpwssd xmm15, xmm8, xmmword ptr [r15]	VpdpwssdVexRRM
+c4 42 39 52 3c 2a	{vex} vpdpwssd xmm15, xmm8, xmmword ptr [r10 + rbp]	VpdpwssdVexRRM
+c4 62 39 52 3d 00 00 00 00	{vex} vpdpwssd xmm15, xmm8, xmmword ptr [rip]	VpdpwssdVexRRM
+c4 42 29 52 3a	{vex} vpdpwssd xmm15, xmm10, xmmword ptr [r10]	VpdpwssdVexRRM
+c4 62 29 52 b8 00 00 00 80	{vex} vpdpwssd xmm15, xmm10, xmmword ptr [rax - 2147483648]	VpdpwssdVexRRM
+c4 22 29 52 3c 2a	{vex} vpdpwssd xmm15, xmm10, xmmword ptr [rdx + r13]	VpdpwssdVexRRM
+c4 62 01 52 7d 00	{vex} vpdpwssd xmm15, xmm15, xmmword ptr [rbp]	VpdpwssdVexRRM
+c4 42 01 52 7d 80	{vex} vpdpwssd xmm15, xmm15, xmmword ptr [r13 - 128]	VpdpwssdVexRRM
+c4 02 01 52 7c c5 00	{vex} vpdpwssd xmm15, xmm15, xmmword ptr [r13 + 8*r8]	VpdpwssdVexRRM
 62 f1 fd 08 6f c0	vmovdqa64 xmm0, xmm0	Vmovdqa64RR
 62 f1 fd 09 6f ff	vmovdqa64 xmm7 {k1}, xmm7	Vmovdqa64RR
 62 51 fd 0f 6f c0	vmovdqa64 xmm8 {k7}, xmm8	Vmovdqa64RR

@@ -308,10 +308,11 @@ TEST_CASE("CacheKey.lseInKey")
 
 TEST_CASE("CacheKey.unreadCpuFeaturesOutOfKey")
 {
-    // A CPU feature no lowering reads -- AVX-VNNI, whose VEX forms no row takes -- changes no code, so
-    // identityOf() leaves it out and the key with it (isoline#108): hosts that differ only in it share an
-    // entry. A feature a lowering reads (BMI2; AVX2 since P5b Task 23's vector loads; AVX-512 F, VL, DQ, BW,
-    // VBMI, BITALG and VNNI, and GFNI, since P5b Task 23b's rows) is other code, and another key.
+    // A CPU feature no lowering reads (a LoweringUse::Unread row) changes no code, so identityOf() leaves it
+    // out and the key with it (isoline#108): hosts that differ only in it share an entry. A feature a
+    // lowering reads (BMI2; AVX2 since P5b Task 23's vector loads; AVX-512 F, VL, DQ, BW, VBMI, BITALG and
+    // VNNI, and GFNI, since P5b Task 23b's rows; AVX-VNNI since its VEX dot rows, D23) is other code, and
+    // another key. No x86-64 feature is unread since then.
     using isoline::compiler::machine::CpuFeature;
     auto const keyFor = [](isoline::compiler::machine::CpuFeatures features) {
         return keyOf(isoline::api::identityOf(isoline::api::IdentityInputs {
@@ -321,8 +322,15 @@ TEST_CASE("CacheKey.unreadCpuFeaturesOutOfKey")
                         .features = features } }));
     };
     auto const plain = isoline::compiler::machine::CpuFeatures {}.with(CpuFeature::Sse41);
+    for (auto const& row: isoline::compiler::machine::CpuFeatureTable)
+        if (row.architecture == isoline::compiler::machine::Architecture::X64 && !plain.contains(row.feature))
+        {
+            CAPTURE(row.name);
+            CHECK((keyFor(plain.with(row.feature)) == keyFor(plain))
+                  == (row.use == isoline::compiler::machine::LoweringUse::Unread));
+        }
     auto const wide = plain.with(CpuFeature::AvxVnni);
-    CHECK(keyFor(wide) == keyFor(plain));
+    CHECK(keyFor(wide) != keyFor(plain));
     CHECK(keyFor(plain.with(CpuFeature::Bmi2)) != keyFor(plain));
     CHECK(keyFor(plain.with(CpuFeature::Avx2)) != keyFor(plain));
     for (auto const feature: { CpuFeature::Avx512F,
@@ -335,7 +343,7 @@ TEST_CASE("CacheKey.unreadCpuFeaturesOutOfKey")
                                CpuFeature::Gfni })
     {
         CAPTURE(std::to_underlying(feature));
-        CHECK(keyFor(wide.with(feature)) != keyFor(plain));
+        CHECK(keyFor(plain.with(feature)) != keyFor(plain));
     }
     // AVX selects the VEX rows of x86-64's vector code (P5b Task 22), so it keys the artifact.
     CHECK(keyFor(plain.with(CpuFeature::Avx)) != keyFor(plain));

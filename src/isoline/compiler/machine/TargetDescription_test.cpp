@@ -171,11 +171,11 @@ TEST_CASE("CpuFeatures.readByLoweringIsWhatSelectionRequires")
         CHECK(isoline::compiler::machine::readByLowering(every).contains(row.feature)
               == required.contains(row.feature));
     }
-    // The SIMD tiers' features no row requires yet are unread (AVX-VNNI: no row takes its VEX form); SSE4.1,
-    // LSE, those of the AVX-512 rows (F, VL, DQ, BW, VBMI, BITALG, VNNI: P5b Task 23b), GFNI's (D29), and
-    // SSSE3, AVX2 and FMA (P5b Task 23's shuffles, splats and relaxed rows) are read.
-    CHECK_FALSE(required.contains(CpuFeature::AvxVnni));
-    for (auto const feature: { CpuFeature::Avx512Bw,
+    // SSE4.1, LSE, those of the AVX-512 rows (F, VL, DQ, BW, VBMI, BITALG, VNNI: P5b Task 23b), GFNI's (D29),
+    // SSSE3, AVX2 and FMA (P5b Task 23's shuffles, splats and relaxed rows) and AVX-VNNI (its VEX dot rows,
+    // D23) are read.
+    for (auto const feature: { CpuFeature::AvxVnni,
+                               CpuFeature::Avx512Bw,
                                CpuFeature::Avx512Vbmi,
                                CpuFeature::Avx512Vnni,
                                CpuFeature::Avx512Bitalg,
