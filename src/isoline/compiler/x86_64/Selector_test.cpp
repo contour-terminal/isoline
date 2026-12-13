@@ -231,6 +231,30 @@ std::vector<Example> vectorExamples()
                                    isoline::binary::I32,
                                    code({ localGet(0), i32Const(11), opcodeBytes(opcode), { 0x1A } })),
                 .options = isoline::compiler::x86_64::testing::simdSelection(features) });
+    // Every shift by a constant count at SSE2's tier and AVX2's, without GFNI: their immediate rows.
+    auto const sse2 = std::ranges::find(isoline::compiler::x86_64::SimdTierTable,
+                                        std::string_view { "SSE2" },
+                                        &isoline::compiler::x86_64::SimdTierRow::name);
+    REQUIRE(sse2 != isoline::compiler::x86_64::SimdTierTable.end());
+    for (auto const opcode: { isoline::binary::Opcode::I8x16Shl,
+                              isoline::binary::Opcode::I8x16ShrS,
+                              isoline::binary::Opcode::I8x16ShrU,
+                              isoline::binary::Opcode::I16x8Shl,
+                              isoline::binary::Opcode::I16x8ShrS,
+                              isoline::binary::Opcode::I16x8ShrU,
+                              isoline::binary::Opcode::I32x4Shl,
+                              isoline::binary::Opcode::I32x4ShrS,
+                              isoline::binary::Opcode::I32x4ShrU,
+                              isoline::binary::Opcode::I64x2Shl,
+                              isoline::binary::Opcode::I64x2ShrS,
+                              isoline::binary::Opcode::I64x2ShrU })
+        for (auto const features: { sse2->features, avx2->features })
+            result.push_back(Example {
+                .name = std::format("{} by a constant, no GFNI", isoline::binary::opcodeInfo(opcode).text),
+                .module = moduleOf(isoline::binary::V128,
+                                   isoline::binary::I32,
+                                   code({ localGet(0), i32Const(11), opcodeBytes(opcode), { 0x1A } })),
+                .options = isoline::compiler::x86_64::testing::simdSelection(features) });
     // D23's fusions (P5b Task 23c), at AVX-512 full: a bitwise tree of two nodes under each root, the rotates
     // of either width, and the VNNI dot-accumulate.
     auto const v128 = isoline::binary::V128;

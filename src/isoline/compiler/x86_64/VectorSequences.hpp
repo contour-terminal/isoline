@@ -161,6 +161,9 @@ enum class SequenceStepKind : uint8_t
     /// operand, a constant its row's RhsConst32 pattern folds, modulo 8: byteShiftMatrixOf() in both
     /// quadwords, loaded from the module's pool as Pool's (gf2p8affineqb's, P5b Decision D29).
     ShiftMatrix,
+    /// The mask its constant (a ShiftMask) names of the operation's constant count, as ShiftMatrix's count:
+    /// shiftMaskOf() in both quadwords, loaded from the module's pool as Pool's.
+    ShiftMask,
 };
 
 /// Which shift of every byte a ShiftMatrix step's matrix computes.
@@ -194,6 +197,34 @@ enum class ByteShift : uint8_t
     return Identity;
 }
 
+/// Which mask of a constant count a ShiftMask step loads.
+enum class ShiftMask : uint8_t
+{
+    BytesLeft,          ///< i8x16.shl's: in every byte the bits a left shift by the count keeps.
+    BytesRightUnsigned, ///< i8x16.shr_u's: in every byte the bits a right shift by the count keeps.
+    QuadwordSign,       ///< i64x2.shr_s's: each quadword's sign bit shifted right by the count.
+};
+
+/// The quadword of the mask @p mask names, of the count @p count: a byte shift's bits that stay in their byte
+/// after a word shift by the count (count modulo 8), or the sign bit of a quadword after a logical shift
+/// right by it (count modulo 64), which i64x2.shr_s flips and subtracts.
+/// @param mask The mask.
+/// @param count The shift's count, taken modulo its lane's width.
+/// @return The mask, one quadword.
+[[nodiscard]] constexpr uint64_t shiftMaskOf(ShiftMask mask, uint64_t count) noexcept
+{
+    constexpr auto EveryByte = uint64_t { 0x0101'0101'0101'0101 };
+    constexpr auto Byte = uint64_t { 0xFF };
+    constexpr auto Sign = uint64_t { 0x8000'0000'0000'0000 };
+    switch (mask)
+    {
+        case ShiftMask::BytesLeft: return EveryByte * ((Byte << (count & 7U)) & Byte);
+        case ShiftMask::BytesRightUnsigned: return EveryByte * (Byte >> (count & 7U));
+        case ShiftMask::QuadwordSign: return Sign >> (count & 63U);
+    }
+    return 0;
+}
+
 /// The most operands a sequence step has: a destination, the source a two-address form's destination starts
 /// as, two sources and an immediate (vpternlogd's).
 inline constexpr auto MaximumSequenceOperands = std::size_t { 5 };
@@ -223,6 +254,21 @@ enum class VectorEncoding : uint8_t
     /// nothing of EVEX and names no register past xmm15 (D24).
     Evex,
 };
+
+/// A Count operand's value: the mask of its count in the low byte, what is added to the masked count in
+/// the byte above.
+[[nodiscard]] constexpr int64_t countOperandOf(uint8_t mask, uint8_t add) noexcept
+{
+    return int64_t { mask } | (int64_t { add } << 8U);
+}
+
+/// The immediate a Count operand of value @p value makes of the constant count @p count: the count masked,
+/// plus what the operand adds (countOperandOf()).
+[[nodiscard]] constexpr uint64_t countImmediateOf(int64_t value, uint64_t count) noexcept
+{
+    auto const packed = static_cast<uint64_t>(value);
+    return (count & (packed & 0xFFU)) + ((packed >> 8U) & 0xFFU);
+}
 
 /// The spelling of VectorSequences.def's steps.
 namespace sequences
@@ -286,10 +332,10 @@ namespace sequences
     }
 
     /// The immediate of the operation's second operand, a constant, and @p mask (a shift's count modulo its
-    /// lane's width).
-    constexpr SequenceOperand count(int64_t mask) noexcept
+    /// lane's width), plus @p add (i8x16.shr_s's word shift by 8 more): countOperandOf() packs both.
+    constexpr SequenceOperand count(uint8_t mask, uint8_t add = 0) noexcept
     {
-        return SequenceOperand { .slot = SequenceSlot::Count, .value = mask };
+        return SequenceOperand { .slot = SequenceSlot::Count, .value = countOperandOf(mask, add) };
     }
 
     /// The immediate the row's fusion pattern computes (SequenceSlot::Fused).
@@ -303,6 +349,16 @@ namespace sequences
                               .operands = { destination },
                               .count = 1,
                               .constant = std::to_underlying(shift) };
+    }
+
+    /// A ShiftMask step: the mask @p mask names of the operation's constant count in the temporary
+    /// @p destination.
+    constexpr SequenceStep shiftMask(SequenceOperand destination, ShiftMask mask) noexcept
+    {
+        return SequenceStep { .kind = SequenceStepKind::ShiftMask,
+                              .operands = { destination },
+                              .count = 1,
+                              .constant = std::to_underlying(mask) };
     }
 
     /// @p instruction with k1 as its write mask, merging: the lanes k1 leaves clear keep its destination's.
