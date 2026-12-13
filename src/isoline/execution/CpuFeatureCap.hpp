@@ -137,6 +137,33 @@ static_assert(
     return probed.without(probed.without(CpuFeatureCapTable[std::to_underlying(*cap)].keeps));
 }
 
+/// The x86-64 features @p cap keeps that @p probed lacks. A cap only masks (cappedFeaturesOf()), so on a CPU
+/// below it a run under the cap selects the code of the tier the CPU reaches, not the cap's own: what a
+/// tier-forced fuzz run must refuse rather than count as the cap's hours.
+/// @param probed What the CPU reports, uncapped (UncappedHostCpuFeatureProbe).
+/// @param cap The cap.
+/// @return The features missing; empty where @p probed reaches @p cap.
+[[nodiscard]] constexpr compiler::machine::CpuFeatures x64FeaturesMissingFor(
+    compiler::machine::CpuFeatures probed, CpuFeatureCap cap) noexcept
+{
+    auto const keeps = CpuFeatureCapTable[std::to_underlying(cap)].keeps;
+    auto const x64 = compiler::machine::featuresOf(compiler::machine::Architecture::X64);
+    return keeps.without(keeps.without(x64)).without(probed);
+}
+
+/// The highest cap the x86-64 features of @p probed reach: the tier an x86-64 CPU runs at uncapped, and the
+/// highest one a run on it can be capped to. Baseline for a CPU without x86-64's optional features.
+/// @param probed What the CPU reports, uncapped (UncappedHostCpuFeatureProbe).
+/// @return The last row of CpuFeatureCapTable that x64FeaturesMissingFor() finds nothing missing for.
+[[nodiscard]] constexpr CpuFeatureCap highestX64CapOf(compiler::machine::CpuFeatures probed) noexcept
+{
+    auto highest = CpuFeatureCap::Baseline;
+    for (auto const& row: CpuFeatureCapTable)
+        if (x64FeaturesMissingFor(probed, row.cap) == compiler::machine::CpuFeatures {})
+            highest = row.cap;
+    return highest;
+}
+
 /// A probe within a cap: another probe's features, each one the cap does not keep masked.
 class CappedCpuFeatureProbe final: public ICpuFeatureProbe
 {

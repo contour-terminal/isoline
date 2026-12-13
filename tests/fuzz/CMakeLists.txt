@@ -25,6 +25,12 @@ endforeach()
 # The module writer reads its input whole through core::platform's file system.
 target_link_libraries(isoline-fuzz-module PRIVATE core::platform)
 
+# isoline-fuzz-cpu: the CPU a campaign runs on and the CPU feature cap in force, which fuzz.yml logs before it
+# fuzzes, refusing a cap above the CPU (CheckCpuCap.cpp). A helper of CI's, not one of the tools above.
+add_executable(isoline-fuzz-cpu CheckCpuCap.cpp)
+target_link_libraries(isoline-fuzz-cpu PRIVATE isoline_fuzz)
+isoline_apply_target_policy(isoline-fuzz-cpu TEST)
+
 add_executable(isoline_fuzz_test FuzzRowOptions_test.cpp FuzzTargets_test.cpp FuzzTools_test.cpp ModuleGenerator_test.cpp
                OracleReplay_test.cpp)
 target_link_libraries(isoline_fuzz_test PRIVATE isoline_fuzz core::platform Catch2::Catch2WithMain)
