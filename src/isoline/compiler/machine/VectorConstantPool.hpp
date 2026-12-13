@@ -49,18 +49,22 @@ class VectorConstantPool
 
     /// Emits every constant into the buffer as data, 16-byte aligned, each at its label: the low half's eight
     /// bytes first, little-endian, as ldr q loads them. Nothing for an empty pool.
-    void emit()
+    /// @return Where the constants lie in the buffer, past the alignment pad: what an artifact records of the
+    ///         pool (CompiledCode::constantPoolOffset), empty for an empty pool.
+    DataRange emit()
     {
         if (_entries.empty())
-            return;
+            return {};
         while (_buffer->offset() % EntryBytes != 0)
             _buffer->emitData(0, 1);
+        auto const offset = _buffer->offset();
         for (auto const& entry: _entries)
         {
             _buffer->bind(entry.label);
             _buffer->emitData(entry.low, 8);
             _buffer->emitData(entry.high, 8);
         }
+        return DataRange { .offset = offset, .size = _buffer->offset() - offset };
     }
 
     /// The bytes and the alignment of one constant.

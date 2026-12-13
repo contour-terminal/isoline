@@ -1041,6 +1041,7 @@ if(ISOLINE_TESTING)
         "PollGate"
         "PollSiteTable"
         "PolledGrowth"
+        "PoolValidation"
         "PooledFiberStackAllocator"
         "Precompiled"
         "PrecompiledPlacement"

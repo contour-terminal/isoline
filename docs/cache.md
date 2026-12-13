@@ -165,8 +165,8 @@ of variable length is decoded before the MAC:
    module hash.
 
 **Versioning.** There is no migration and no forward compatibility: any change to the envelope, or to the
-payload's sections, bumps the format version (now `5`: `4` for the exception records' loader checks, `5` for
-P5b-a's `ContextReload` section; P5b Decision D19), the build identity already separates builds, and an object
+payload's sections, bumps the format version (now `6`: `4` for the exception records' loader checks, `5` for
+P5b-a's `ContextReload` section, `6` for P5b-c's `ConstantPool` section; P5b Decision D19), the build identity already separates builds, and an object
 of an unknown version is a miss.
 
 ## The payload
@@ -204,6 +204,7 @@ allocation), every enumerator is range-checked, and there is no recursion.
 | 21 | StackMapSlots |
 | 22 | WideValues |
 | 23 | ContextReload |
+| 24 | ConstantPool |
 <!-- /generated:payload-sections -->
 
 Each section is one member (or a pair of members) of the compiler's `CompiledCode`, named as the section is;
@@ -257,6 +258,13 @@ the records claim, as the rest of the structure checks do, and do not vouch for 
   body of its function past the prologue (`LandingPadOutsideFunction`), and each starting with the
   instruction its target row begins every pad with: `endbr64` on x86-64, and on arm64, word-aligned, `bti j`
   where the row pads and `ldr x27, [x29, #16]` where it does not (`LandingPadEntryMismatch`).
+
+`ConstantPool` (P5b D11) is where the module's vector constants lie in its code: the offset and the bytes of
+the one pool its functions reach (`ldr q` after `adrp` of its page on arm64, RIP-relative on x86-64), or two
+zeros for none. The structure checks hold it 16-byte aligned, a whole number of 16-byte constants, and inside
+one of the code's data ranges, so that no byte of it is decoded as an instruction (`PoolOutsideDataRange`).
+The CPU features the code was selected for are not a section: they are the identity's `target.features`,
+which the cache key hashes and a load holds within the host's (`PrecompiledRefused{MissingCpuFeatures}`).
 
 The checks take O(n log n) in the records: a binary search per site and map, no chain walked per site, no pad
 or slot read twice.

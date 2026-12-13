@@ -65,9 +65,14 @@ struct CompiledCode
     /// (machine::ITarget::entryAdapterAreaBytes()): what an entry into it checks against the native stack
     /// limit before it calls the trampoline.
     std::vector<uint64_t> adapterAreaBytes;
-    /// The runs of code that are data, not instructions (the jump tables), in offset order: what a
-    /// disassembler of it skips (CodeMap.hpp).
+    /// The runs of code that are data, not instructions (the jump tables, the vector constants), in offset
+    /// order: what a disassembler of it skips (CodeMap.hpp).
     std::vector<CodeRange> dataRanges;
+    /// Where the module's vector constants lie in code (machine::VectorConstantPool, P5b Decision D11):
+    /// 16-byte aligned, a whole number of 16-byte constants, inside one of dataRanges (D19); 0 with
+    /// constantPoolBytes 0 for none.
+    uint32_t constantPoolOffset = 0;
+    uint32_t constantPoolBytes = 0; ///< The vector constants' bytes; 0 for none.
     /// Every instruction whose memory operand may fault in a guard page (BoundsMode::GuardPages), sorted by
     /// codeOffset, unique, offsets into code: where the fault handler turns a fault into the site's trap.
     /// Empty in explicit mode.

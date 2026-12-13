@@ -377,6 +377,32 @@ TEST_CASE("CacheKey.avx512FeaturesChangeTheKey")
     CHECK(keys.insert(keyOf(full)).second);
 }
 
+TEST_CASE("CacheKey.cpuFeaturesChangeTheKey")
+{
+    // P5b Task 28 (D19, D25): an artifact is keyed by the CPU features its code was selected for. Every row
+    // of CpuFeatureTable a lowering reads is a key of its own, alone and on top of all the others of its
+    // architecture, through identityOf() as an engine derives it; every one it does not read keys nothing.
+    using isoline::compiler::machine::CpuFeatures;
+    using isoline::compiler::machine::CpuFeatureTable;
+    using isoline::compiler::machine::LoweringUse;
+    for (auto const& row: CpuFeatureTable)
+    {
+        CAPTURE(row.name);
+        auto const keyFor = [&](CpuFeatures features) {
+            return keyOf(isoline::api::identityOf(isoline::api::IdentityInputs {
+                .engine = isoline::api::ExecutionEngine::Compiled,
+                .target = { .architecture = row.architecture,
+                            .abi = isoline::compiler::machine::OperatingSystemAbi::SystemV,
+                            .features = features } }));
+        };
+        auto const alone = CpuFeatures {}.with(row.feature);
+        auto const others = isoline::compiler::machine::featuresOf(row.architecture).without(alone);
+        auto const changes = row.use == LoweringUse::Read;
+        CHECK((keyFor(alone) != keyFor(CpuFeatures {})) == changes);
+        CHECK((keyFor(others.with(row.feature)) != keyFor(others)) == changes);
+    }
+}
+
 TEST_CASE("CacheKey.sourceBuildKindAndKeyIdChangeTheKey")
 {
     auto const identity = baseIdentity();

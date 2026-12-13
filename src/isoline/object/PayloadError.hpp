@@ -70,10 +70,13 @@ enum class PayloadError : uint8_t
     /// x86-64; on arm64, word-aligned, bti j where the row pads and the context reload where it does not
     /// (P5b D15).
     LandingPadEntryMismatch,
+    /// The vector constants are not 16-byte aligned, not a whole number of 16-byte constants, or not inside
+    /// one of the code's data ranges (P5b D11, D19).
+    PoolOutsideDataRange,
 };
 
 /// The last PayloadError enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastPayloadError = PayloadError::LandingPadEntryMismatch;
+inline constexpr auto LastPayloadError = PayloadError::PoolOutsideDataRange;
 
 /// One row of PayloadErrorTable: an error and what it is called in diagnostics.
 struct PayloadErrorRow
@@ -115,6 +118,7 @@ inline constexpr auto PayloadErrorTable = std::to_array<PayloadErrorRow>({
     { .error = PayloadError::SlotOutsideSpillRange, .name = "SlotOutsideSpillRange" },
     { .error = PayloadError::FrameBodyInvalid, .name = "FrameBodyInvalid" },
     { .error = PayloadError::LandingPadEntryMismatch, .name = "LandingPadEntryMismatch" },
+    { .error = PayloadError::PoolOutsideDataRange, .name = "PoolOutsideDataRange" },
 });
 
 static_assert(meta::firstMisplacedRow<LastPayloadError>(PayloadErrorTable, &PayloadErrorRow::error)

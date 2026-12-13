@@ -244,7 +244,7 @@ namespace
             }
             _current = std::nullopt;
             // The vector constants the functions reach (P5b Decision D11), data after them.
-            constants.emit();
+            auto const pool = constants.emit();
             // The trampoline is a call target (CallTargetAlignment); the pad, like the leading one, never
             // runs.
             static constexpr auto Pad = std::array<uint8_t, CallTargetAlignment> {};
@@ -290,7 +290,8 @@ namespace
                               adapters,
                               std::move(adapterAreas),
                               unwindTableOffset,
-                              unwindTable.bytes.size());
+                              unwindTable.bytes.size(),
+                              pool);
             });
         }
 
@@ -320,7 +321,7 @@ namespace
         }
 
         /// The module's code once resolved, with its metadata: its unwind table @p unwindTableBytes at
-        /// @p unwindTableOffset of it (none when empty).
+        /// @p unwindTableOffset of it (none when empty), and its vector constants at @p pool.
         [[nodiscard]] CompiledCode codeOf(machine::CodeBuffer const& buffer,
                                           std::span<uint64_t const> functions,
                                           uint64_t trampoline,
@@ -328,7 +329,8 @@ namespace
                                           std::span<uint64_t const> adapters,
                                           std::vector<uint64_t> adapterAreas,
                                           uint64_t unwindTableOffset,
-                                          uint64_t unwindTableBytes) const
+                                          uint64_t unwindTableBytes,
+                                          machine::DataRange pool) const
         {
             // Bound by every target's trampoline (ITarget::emitEntryTrampoline()), and resolved with it.
             auto const trapExitOffset = buffer.labelOffset(trapExit);
@@ -353,6 +355,8 @@ namespace
                 .hostScratchValues = hostScratchValuesOf(module),
                 .adapterAreaBytes = std::move(adapterAreas),
                 .dataRanges = dataRangesOf(buffer),
+                .constantPoolOffset = narrowedOffset(pool.offset),
+                .constantPoolBytes = narrowedOffset(pool.size),
                 .faultSites = std::vector<FaultSite>(buffer.faultSites().begin(), buffer.faultSites().end()),
                 .frames = std::vector<FrameDescription>(buffer.frames().begin(), buffer.frames().end()),
                 .unwindRecords =
