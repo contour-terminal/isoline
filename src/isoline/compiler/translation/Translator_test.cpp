@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -1556,6 +1557,33 @@ std::size_t operationLine(std::vector<std::string_view> const& lines, std::strin
 }
 
 } // namespace
+
+TEST_CASE("Translator.immutableConstantGlobalsFold")
+{
+    // global.get of a defined, immutable global whose initializer is one numeric constant is that constant,
+    // and loads nothing; a mutable, imported or computed one still loads its cell.
+    constexpr auto Wat = std::string_view { R"((module
+  (import "host" "imported" (global $imported i32))
+  (global $base i32 (i32.const 256))
+  (global $wide i64 (i64.const -5))
+  (global $single f32 (f32.const 1.5))
+  (global $double f64 (f64.const 2.5))
+  (global $counter (mut i32) (i32.const 7))
+  (global $copied i32 (global.get $imported))
+  (func (result i32 i64 f32 f64 i32 i32)
+    (global.get $base) (global.get $wide) (global.get $single) (global.get $double) (global.get $counter)
+    (global.get $copied)))
+)" };
+    auto const text = translatedText(Wat)->text();
+    INFO(text);
+    CHECK(text.contains("= i32.const [value=256]\n"));
+    CHECK(text.contains(std::format("= i64.const [value={}]\n", static_cast<uint64_t>(int64_t { -5 }))));
+    CHECK(text.contains(std::format("= f32.const [value={}]\n", std::bit_cast<uint32_t>(1.5F))));
+    CHECK(text.contains(std::format("= f64.const [value={}]\n", std::bit_cast<uint64_t>(2.5))));
+    CHECK(text.contains("= load_global [global=5, type=i32]\n"));
+    CHECK(text.contains("= load_global [global=6, type=i32]\n"));
+    CHECK(countOf(text, "= load_global") == 2);
+}
 
 TEST_CASE("Translator.returnCallLeavesTheFrameFirst")
 {

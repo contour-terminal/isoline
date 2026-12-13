@@ -57,6 +57,13 @@ class ModuleIndex
     /// The type of global @p global of the global index space (Require: within it).
     [[nodiscard]] binary::GlobalType const& globalType(uint32_t global) const noexcept;
 
+    /// The constant instruction global @p global always holds, where the module fixes it: a defined,
+    /// immutable global whose initializer is one numeric constant (`i32.const`, `i64.const`, `f32.const`,
+    /// `f64.const`). global.get of it is that constant, as Wasmtime folds it, and loads nothing (Require:
+    /// within the index space).
+    /// @return The initializer's constant instruction; none for an imported, mutable or computed global.
+    [[nodiscard]] binary::Instruction const* constantInitializer(uint32_t global) const noexcept;
+
     /// How many memories the module has, imported and defined.
     [[nodiscard]] uint32_t memoryCount() const noexcept
     {
