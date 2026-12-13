@@ -23,6 +23,7 @@
 #include <isoline/component/binary/testing/Builder.hpp>
 #include <isoline/component/binary/testing/DecoderFixtures.hpp>
 #include <isoline/component/canonical/Layout.hpp>
+#include <isoline/component/testing/StagedFeatures.hpp>
 #include <isoline/component/text/Forms.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/Validator.hpp>
@@ -882,7 +883,14 @@ TEST_CASE("Validator.gatesRefusedAtValidation")
 
 TEST_CASE("Validator.canonRefusalsAreWasmToolsTexts")
 {
-    // Each gated built-in is refused in wasm-tools' words for its gate, the gate its row names.
+    // Each gated built-in is refused in wasm-tools' words for its gate, the gate its row names: a forward's
+    // once async, which it needs too, is admitted.
+    auto const admitting = [](std::optional<ComponentFeature> gate) {
+        return gate == ComponentFeature::Forward
+                   ? isoline::component::testing::admittingStaged(
+                         ComponentFeatureSet::defaults().with(ComponentFeature::Async))
+                   : ComponentFeatureSet::defaults();
+    };
     for (auto const& row: isoline::component::binary::CanonBuiltinTable)
     {
         if (!row.gate)
@@ -891,7 +899,7 @@ TEST_CASE("Validator.canonRefusalsAreWasmToolsTexts")
         auto builder = ComponentBuilder {};
         std::ignore = builder.canon(CanonDefinition {
             .builtin = row.builtin, .immediates = {}, .options = {}, .result = std::nullopt });
-        auto const refused = refusal(builder.pool());
+        auto const refused = refusal(builder.pool(), admitting(row.gate));
         CHECK(refused.disabled == row.gate);
         auto const expected = std::ranges::find(isoline::component::validate::CanonRefusalTable,
                                                 row.builtin,
@@ -910,7 +918,7 @@ TEST_CASE("Validator.canonRefusalsAreWasmToolsTexts")
     CHECK(textOf(CanonBuiltin::ThreadIndex)
           == "`thread.index` requires the component model threading feature");
     CHECK(textOf(CanonBuiltin::StreamForward)
-          == "`stream.forward` requires the component model forward feature");
+          == "`stream.forward` requires the component model async feature");
     CHECK(textOf(CanonBuiltin::ThreadAvailableParallelism)
           == "`thread.available_parallelism` requires the shared-everything-threads proposal");
     // A callback is no gated form (check_options gates `async` only): without `async` it is refused by
