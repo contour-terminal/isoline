@@ -1544,6 +1544,14 @@ set(isolineHostileCases
     "Hostile.specFunctionsStayWithinTheirReservation|900"
     # The weights CompileWeightsWithFeature holds, each measured as its column's weight is, with its feature.
     "Hostile.eachFeatureWeightStaysWithinItsWeight|1200"
+    # Hostile.everyVectorOpcodeStaysWithinItsWeight, one case per x86-64 SIMD tier above the baseline
+    # (x86_64::SimdTierTable): every SIMD opcode's probe within its class's weight at the tier.
+    "Hostile.everyVectorOpcodeStaysWithinItsWeight.SSSE3|1200"
+    "Hostile.everyVectorOpcodeStaysWithinItsWeight.SSE4.1|1200"
+    "Hostile.everyVectorOpcodeStaysWithinItsWeight.SSE4.2|1200"
+    "Hostile.everyVectorOpcodeStaysWithinItsWeight.AVX2|1200"
+    "Hostile.everyVectorOpcodeStaysWithinItsWeight.AVX-512|1200"
+    "Hostile.everyVectorOpcodeStaysWithinItsWeight.AVX-512_full|1200"
     # P5b-a's (P5b Task 8): compiled on every host, run where the host runs compiled code.
     "Hostile.tailCallChainsWithThousandArguments|600"
     "Hostile.fiftyThousandReferenceLocals|600"

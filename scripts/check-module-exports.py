@@ -94,8 +94,9 @@ EXIT_TOOL_ERROR = 2
 # P12's fibers and their Windows and ucontext backends (2026-12-11, measured without the vector IR): 1537.2 MB; with
 # the execution contexts as well (likewise): 1539.4 MB; with P5b Task 23b's AVX-512 rows and the EVEX tables (at
 # 36641652, on the reference machine): 2'223'023'808 B; with P5b Task 21's integer SIMD rows as well (on
-# 9530043d, likewise): 2'478'293'707 B.
-DUMP_SIZE_LIMIT_BYTES = 2560 * 1024 * 1024
+# 9530043d, likewise): 2'478'293'707 B; with P5b Tasks 23b and 23c's remaining rows and #303's SIMD compile weights
+# (on tree 7fd781c8, likewise): 2'697'868'858 B.
+DUMP_SIZE_LIMIT_BYTES = 2816 * 1024 * 1024
 
 # The last components that make a namespace internal wherever it is.
 ALWAYS_INTERNAL_LEAVES = ("testing", "detail")

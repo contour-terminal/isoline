@@ -248,13 +248,12 @@ std::vector<std::string> compilerConstantLines()
                 "CompileWeightsWithFeature {} ({}, {})",
                 isoline::compiler::CompileWeights[static_cast<std::size_t>(row.weightClass)].name,
                 isoline::compiler::CompileArchitectureNames[static_cast<std::size_t>(row.architecture)],
-                isoline::compiler::machine::CpuFeatureTable[static_cast<std::size_t>(row.feature)].name),
+                row.featuresName),
             .value = row.bytesPerUnit,
             .unit = "bytes per unit",
-            .rule =
-                std::format("the compile memory a unit of the class reserves on a target with the feature, "
-                            "measured on {}",
-                            row.measuredBy) });
+            .rule = std::format("the compile memory a unit of the class reserves on a target with the tier's "
+                                "features, measured on {}",
+                                row.measuredBy) });
     for (auto const [column, architecture]:
          core::views::enumerate(isoline::compiler::CompileArchitectureNames))
         constants.push_back(CompilerConstant {
