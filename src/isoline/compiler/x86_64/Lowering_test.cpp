@@ -34,6 +34,7 @@
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/compiler/registerallocation/ParallelMoves.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/testing/CanonicalEpilogue.hpp>
@@ -1870,6 +1871,109 @@ TEST_CASE("Lowering.allocatorMovesTakeTheirForms")
     CHECK(
         rows
         == Names { "Mov64RR", "Mov64RM", "Mov64MR", "Push64M", "Pop64M", "MovapsRR", "MovsdRM", "MovsdMR" });
+}
+
+TEST_CASE("Lowering.swapOfAVectorAndAFloatKeepsTheVectorWhole")
+{
+    // The parallel moves {v128 in A → B, f64 in B → A}, a cycle the allocator breaks through its scratch slot
+    // (sequentializeParallelMoves()), then encoded as the encoder expands each move (emitMove()): B must end
+    // with both halves of A's vector, and A with B's low half. The macOS session's arm64 differential fuzzer
+    // found the scratch saved at one value's width and restored at the other's, so that a vector's high half
+    // was lost. Here between xmm0 and xmm1 (legacy and VEX code), and between xmm16 and xmm17 in AVX-512
+    // code, where the Float file's upper half makes such swaps likelier (P5b D26).
+    using isoline::compiler::machine::Location;
+    using isoline::compiler::machine::LocationKind;
+    using isoline::compiler::machine::Move;
+    using isoline::compiler::machine::ValueWidth;
+    struct Swap
+    {
+        x64::Xmm a;                   ///< Holds the vector.
+        x64::Xmm b;                   ///< Holds the double.
+        x64::VectorEncoding encoding; ///< The code's.
+    };
+    for (auto const& swap:
+         std::to_array<Swap>({ { x64::Xmm::Xmm0, x64::Xmm::Xmm1, x64::VectorEncoding::Legacy },
+                               { x64::Xmm::Xmm0, x64::Xmm::Xmm1, x64::VectorEncoding::Vex },
+                               { x64::Xmm::Xmm16, x64::Xmm::Xmm17, x64::VectorEncoding::Evex } }))
+    {
+        INFO("xmm" << static_cast<int>(swap.a) << ", xmm" << static_cast<int>(swap.b) << ", encoding "
+                   << static_cast<int>(swap.encoding));
+        auto const a = x64::physical(swap.a);
+        auto const b = x64::physical(swap.b);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const vectorMove =
+            Move { .from = Location::of(a, ValueWidth::Vector), .to = Location::of(b, ValueWidth::Vector) };
+        auto const floatMove =
+            Move { .from = Location::of(b, ValueWidth::Word), .to = Location::of(a, ValueWidth::Word) };
+        auto const scratch = Location::slot(isoline::compiler::machine::RegisterClass::General, 16);
+        // Both orders: the cycle is broken at its lowest-indexed move, so each value is the saved one once.
+        for (auto const& parallel:
+             { std::array { vectorMove, floatMove }, std::array { floatMove, vectorMove } })
+        {
+            INFO("the vector's move first: " << (parallel[0].from.width == ValueWidth::Vector));
+            auto const sequential =
+                isoline::compiler::registerallocation::sequentializeParallelMoves(parallel, scratch, memory);
+            // Each place as two 8-byte halves; a move copies its width's bytes, a Word the low half.
+            auto places = std::map<std::pair<LocationKind, uint32_t>, std::array<uint64_t, 2>> {};
+            auto const key = [](Location const& location) {
+                return std::pair { location.kind, location.index };
+            };
+            places[key(Location::of(a))] = { 0xA0, 0xA1 };
+            places[key(Location::of(b))] = { 0xB0, 0xB1 };
+            for (auto const& move: sequential)
+            {
+                auto const from = places[key(move.from)];
+                auto& to = places[key(move.to)];
+                to[0] = from[0];
+                if (move.from.width == ValueWidth::Vector && move.to.width == ValueWidth::Vector)
+                    to[1] = from[1];
+            }
+            CHECK(places[key(Location::of(b))] == std::array<uint64_t, 2> { 0xA0, 0xA1 });
+            CHECK(places[key(Location::of(a))][0] == 0xB0);
+            // Encoded: every move takes its width's form, so the vector's round trip moves 16 bytes each way.
+            auto harness = EncodeHarness { FrameLayout { .totalBytes = 48, .spillBytes = 32 } };
+            auto const instruction =
+                harness.function.append(harness.block, x64::opcodeOf(x64::Pseudo::Return), ReturnOperands);
+            harness.function.setMovesBefore(instruction, sequential);
+            REQUIRE(x64::encodeFunction(harness.function,
+                                        FrameLayout { .totalBytes = 48, .spillBytes = 32 },
+                                        systemV(),
+                                        swap.encoding,
+                                        harness.labels,
+                                        harness.buffer,
+                                        running,
+                                        &harness.trace,
+                                        harness.memory)
+                        .has_value());
+            auto const rows = harness.names();
+            INFO(joined(rows));
+            auto const sixteenByte = [](std::string_view name) {
+                return name.contains("movups") || name.contains("Movups") || name.contains("movaps")
+                       || name.contains("Movaps");
+            };
+            // The scratch is saved and restored at one width, at least the widest its readers need: whichever
+            // value the cycle saves comes back whole (8 bytes for the double, 16 for the vector).
+            auto saved = std::vector<ValueWidth> {};
+            auto restored = std::vector<ValueWidth> {};
+            for (auto const& move: sequential)
+            {
+                if (move.to.samePlace(scratch))
+                {
+                    saved.push_back(move.to.width);
+                    // At least as wide as any parallel move reads the saved place.
+                    for (auto const& reader: parallel)
+                        if (reader.from.samePlace(move.from))
+                            CHECK(isoline::compiler::machine::bytesOf(move.to.width)
+                                  >= isoline::compiler::machine::bytesOf(reader.from.width));
+                }
+                if (move.from.samePlace(scratch))
+                    restored.push_back(move.from.width);
+            }
+            CHECK(saved == restored);
+            // The vector's own move is 16 bytes, encoded.
+            CHECK(std::ranges::count_if(rows, sixteenByte) >= 1);
+        }
+    }
 }
 
 TEST_CASE("Lowering.selfCopiesOfAWholeRegisterAreNotEncoded")
