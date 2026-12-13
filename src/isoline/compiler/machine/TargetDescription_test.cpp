@@ -111,7 +111,7 @@ TEST_CASE("CpuFeatures.tableIsComplete")
     // One row per CpuFeature, at its enumerator's index (also static_asserted), each named once. Features are
     // only ever appended: an artifact's identity hashes the set's bits (EngineIdentity::cpuFeatures), so a
     // feature inserted before another would move its bit. P5b appends SSSE3 and FMA after P5's and P21b's
-    // rows (D10).
+    // rows (D10), the AVX-512 extensions after them (D25), and GFNI last (D29).
     constexpr auto Expected = std::to_array<std::pair<std::string_view, Architecture>>({
         { "SSE4.1", Architecture::X64 },       { "SSE4.2", Architecture::X64 },
         { "POPCNT", Architecture::X64 },       { "LZCNT", Architecture::X64 },
@@ -123,6 +123,7 @@ TEST_CASE("CpuFeatures.tableIsComplete")
         { "SSSE3", Architecture::X64 },        { "FMA", Architecture::X64 },
         { "AVX512DQ", Architecture::X64 },     { "AVX512VBMI", Architecture::X64 },
         { "AVX512BITALG", Architecture::X64 }, { "AVX512VNNI", Architecture::X64 },
+        { "GFNI", Architecture::X64 },
     });
     CHECK(CpuFeatureTable.size() == CpuFeatureCount);
     REQUIRE(CpuFeatureTable.size() == Expected.size());
@@ -169,7 +170,7 @@ TEST_CASE("CpuFeatures.readByLoweringIsWhatSelectionRequires")
     // The SIMD tiers' features no row requires yet are unread; SSE4.1, LSE, those of the AVX-512 rows (F, VL,
     // DQ, BITALG: P5b Task 23b), and SSSE3, AVX2 and FMA (P5b Task 23's shuffles, splats and relaxed rows)
     // are read.
-    for (auto const feature: { CpuFeature::Avx512Bw, CpuFeature::AvxVnni })
+    for (auto const feature: { CpuFeature::Avx512Bw, CpuFeature::AvxVnni, CpuFeature::Gfni })
     {
         CAPTURE(std::to_underlying(feature));
         CHECK_FALSE(required.contains(feature));
@@ -211,6 +212,8 @@ TEST_CASE("CpuFeatures.implicationsAreClosed")
     }
     CHECK(impliedBy(CpuFeature::Avx2) == CpuFeatures {}.with(CpuFeature::Avx));
     CHECK(impliedBy(CpuFeature::Avx512F) == CpuFeatures {});
+    // D29: GFNI's legacy form is SSE's; its VEX and EVEX forms' AVX or AVX-512 VL is the row's to require.
+    CHECK(impliedBy(CpuFeature::Gfni) == CpuFeatures {});
     for (auto const& tier: isoline::compiler::x86_64::SimdTierTable)
     {
         CAPTURE(tier.name);

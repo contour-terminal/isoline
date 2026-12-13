@@ -67,6 +67,9 @@ constexpr auto Avx512Extensions =
 /// AVX-512 and AVX-VNNI: what a Zen 5 has beyond GitHub's hosted x64 runners.
 constexpr auto BeyondHosted = Avx512Base.with(Avx512Extensions).with(CpuFeature::AvxVnni);
 
+/// GFNI: no SIMD tier holds it until its byte-shift rows do (P5b D29), so every cap masks it.
+constexpr auto Untiered = CpuFeatures {}.with(CpuFeature::Gfni);
+
 /// What cpuFeatureCapNamed() answers for a name it knows, or for no name: @p cap.
 [[nodiscard]] std::expected<std::optional<CpuFeatureCap>, CpuFeatureCapError> named(
     std::optional<CpuFeatureCap> cap)
@@ -87,9 +90,10 @@ TEST_CASE("CpuFeatureCap.rowsAreTheHostedTiers")
         { CpuFeatureCap::Ssse3, CpuFeatures {}.with(Ssse3) },
         { CpuFeatureCap::Sse41, CpuFeatures {}.with(Ssse3).with(Sse41) },
         { CpuFeatureCap::Sse42, CpuFeatures {}.with(Ssse3).with(Sse41).with(Sse42).with(Popcnt) },
-        { CpuFeatureCap::Avx2, x64.without(BeyondHosted) },
-        { CpuFeatureCap::Avx512, x64.without(BeyondHosted).with(Avx512Base) },
-        { CpuFeatureCap::Avx512Full, x64.without(BeyondHosted).with(Avx512Base).with(Avx512Extensions) },
+        { CpuFeatureCap::Avx2, x64.without(BeyondHosted).without(Untiered) },
+        { CpuFeatureCap::Avx512, x64.without(BeyondHosted).without(Untiered).with(Avx512Base) },
+        { CpuFeatureCap::Avx512Full,
+          x64.without(BeyondHosted).without(Untiered).with(Avx512Base).with(Avx512Extensions) },
     });
     REQUIRE(expected.size() == CpuFeatureCapTable.size());
     for (auto const& [cap, x64Part]: expected)
@@ -130,9 +134,10 @@ TEST_CASE("CpuFeatureCap.capsAProbe")
     CHECK(CappedCpuFeatureProbe { sse, CpuFeatureCap::Ssse3 }.features()
           == CpuFeatures {}.with(CpuFeature::Lse));
     CHECK(CappedCpuFeatureProbe { sse, CpuFeatureCap::Baseline }.features() == CpuFeatures {});
-    // A Zen 5 capped to AVX2 is a hosted runner: no AVX-512, no AVX-VNNI, and the rest kept.
+    // A Zen 5 capped to AVX2 is a hosted runner: no AVX-512, no AVX-VNNI, and the rest kept but GFNI, which
+    // no tier holds yet.
     auto const zen5 = featuresOf(Architecture::X64);
-    CHECK(cappedFeaturesOf(zen5, CpuFeatureCap::Avx2) == zen5.without(BeyondHosted));
+    CHECK(cappedFeaturesOf(zen5, CpuFeatureCap::Avx2) == zen5.without(BeyondHosted).without(Untiered));
 }
 
 TEST_CASE("CpuFeatureCap.namedByTheEnvironment")

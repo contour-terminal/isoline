@@ -194,6 +194,7 @@ TEST_CASE("CpuFeatureProbe.consistentWithCpuid")
     auto const leaf81 = extended >= 0x8000'0001 ? cpuid(0x8000'0001, 0) : CpuidRegisters {};
     CHECK(features.contains(CpuFeature::Lzcnt) == bitOf(leaf81[2], 5));
     CHECK(features.contains(CpuFeature::Ssse3) == bitOf(leaf1[2], 9));
+    CHECK(features.contains(CpuFeature::Gfni) == bitOf(leaf7[2], 8));
     // x86-64's baseline is SSE2; no CPU this runs on lacks SSE4.1's predecessor, so the probe saw a real
     // CPUID.
     CHECK(bitOf(cpuid(1, 0)[3], 26));
@@ -375,6 +376,27 @@ TEST_CASE("CpuFeatureProbe.avx512NeedsOpmaskAndZmmState")
         CHECK(isoline::compiler::machine::missingImplications(
                   cpuidFeaturesOf(cpuOf(ebx, Leaf7Ecx), []() noexcept { return Full; }))
               == CpuFeatures {});
+}
+
+TEST_CASE("CpuFeatureProbe.gfniNeedsNoExtendedState")
+{
+    // D29: GFNI is leaf 7's ECX bit 8, and its legacy encoding uses the SSE registers only, so it is reported
+    // with no OSXSAVE and no XCR0 to read, and beside neither AVX nor AVX-512 (a row that wants its VEX or
+    // EVEX form requires those itself). Its neighbours' bits, AVX-512 VBMI2 (6) and VAES (9), are no feature.
+    constexpr auto GfniBit = 1U << 8U;
+    auto const cpuOf = [](uint32_t leaf1Ecx, uint32_t leaf7Ecx) {
+        return FakeCpu {}
+            .with(0, 0, { 7, 0, 0, 0 })
+            .with(1, 0, { 0, 0, leaf1Ecx, 0 })
+            .with(7, 0, { 0, 0, leaf7Ecx, 0 });
+    };
+    auto const gfni = CpuFeatures {}.with(CpuFeature::Gfni);
+    CHECK(cpuidFeaturesOf(cpuOf(0, GfniBit), NoXgetbv {}) == gfni);
+    CHECK(cpuidFeaturesOf(cpuOf(0, (1U << 6U) | (1U << 9U)), NoXgetbv {}) == CpuFeatures {});
+    // An operating system that saves no AVX state leaves GFNI as it is.
+    constexpr auto Avx = (1U << 28U) | Osxsave;
+    CHECK(cpuidFeaturesOf(cpuOf(Avx, GfniBit), []() noexcept { return uint64_t { 0b0000'0011 }; }) == gfni);
+    CHECK(isoline::compiler::machine::missingImplications(gfni) == CpuFeatures {});
 }
 
 TEST_CASE("CpuFeatureProbe.readsTheArm64Rows")
