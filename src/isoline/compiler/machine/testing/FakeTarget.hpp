@@ -53,10 +53,13 @@ enum class FakeOpcode : uint8_t
     PassArguments,        ///< Reads two Uses fixed to g0 and g1: a call's argument registers.
     PassArgumentsSwapped, ///< PassArguments with its operands the other way round: g1, then g0.
     ConstantFloat,        ///< Def (Float) ← immediate.
+    /// Reads a Use (Float) in the first sixteen registers (RegisterSubset::Low16): x86-64's vptest, whose
+    /// encoding names no register past xmm15 (P5b D26).
+    TestFloat,
 };
 
 /// The last FakeOpcode enumerator.
-inline constexpr auto LastFakeOpcode = FakeOpcode::ConstantFloat;
+inline constexpr auto LastFakeOpcode = FakeOpcode::TestFloat;
 
 /// FakeTarget's General registers.
 inline constexpr auto FakeGeneralRegisters = std::to_array<PhysicalRegister>({
@@ -259,6 +262,8 @@ namespace fake
         OperandConstraint { .role = OperandRole::Def, .registerClass = RegisterClass::Float },
         general(OperandRole::Use),
     });
+    inline constexpr auto TestFloat = std::to_array({ OperandConstraint {
+        .role = OperandRole::Use, .registerClass = RegisterClass::Float, .subset = RegisterSubset::Low16 } });
 } // namespace fake
 
 /// One FakeOpcode's constraints.
@@ -294,6 +299,7 @@ struct FakeConstraints
         { .opcode = FakeOpcode::PassArguments, .operands = fake::PassArguments },
         { .opcode = FakeOpcode::PassArgumentsSwapped, .operands = fake::PassArgumentsSwapped },
         { .opcode = FakeOpcode::ConstantFloat, .operands = fake::ConstantFloat },
+        { .opcode = FakeOpcode::TestFloat, .operands = fake::TestFloat },
     });
 
     /// Whether Table holds one row per FakeOpcode, at its enumerator's index, over a file whose General

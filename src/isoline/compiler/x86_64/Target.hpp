@@ -98,12 +98,18 @@ class X64Target final: public machine::ITarget
 
   private:
     X64Target(machine::TargetDescription description, machine::Convention host) noexcept:
-        _description { description }, _host { host }
+        _description { description },
+        _host { host },
+        _floats { allocatableFloat(description.features) },
+        _encoding { vectorEncodingFor(description.features) }
     {
     }
 
     machine::TargetDescription _description;
     machine::Convention _host;
+    /// The Float registers it allocates: xmm0 to xmm15, and xmm16 to xmm31 under UpperVectorFeatures (D26).
+    std::span<machine::PhysicalRegister const> _floats;
+    VectorEncoding _encoding; ///< How its XMM instructions are encoded, which their constraints follow.
 };
 
 } // namespace isoline::compiler::x86_64

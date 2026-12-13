@@ -74,6 +74,8 @@ constexpr auto PermittedFeatureTests = std::to_array<PermittedFeatureTest>({
           "the selector's static check that each vector-sequence row requires what its encoding needs" },
     { .path = "src/isoline/compiler/x86_64/VectorSequences.hpp",
       .reason = "VectorEncodingTable: the requirement set of each XMM encoding, the last one met chosen" },
+    { .path = "src/isoline/compiler/x86_64/Registers.hpp",
+      .reason = "FloatFileTable: the requirement set of each Float file, the last one met chosen (P5b D26)" },
     { .path = "src/isoline/compiler/x86_64/SimdTierTable.hpp",
       .reason = "SimdTierTable: the tiers tests mask the probe to, never consulted by selection" },
     { .path = "src/isoline/compiler/x86_64/ShufflePatterns.hpp",

@@ -582,11 +582,16 @@ class Writer
     mutable RecentZeroExtensions _highHalves {};
 };
 
-/// What the call and poll sequences need of the target beyond the function: its conventions.
+/// What the call and poll sequences need of the target beyond the function: its conventions, and the Float
+/// registers they clobber or keep of (the target's allocatable ones).
 struct CallConventions
 {
     machine::ConventionRow const& internal; ///< Between compiled functions.
     machine::ConventionRow const& host;     ///< The runtime stubs'.
+    /// The Float registers the allocator assigns (allocatableFloat() of the target's features): what a
+    /// poll's slow path keeps of those its host call clobbers, xmm16 to xmm31 among them where they are
+    /// allocated (P5b D26).
+    std::span<machine::PhysicalRegister const> floats;
 };
 
 // --- Selection-time sequences -----------------------------------------------------------------------------
@@ -1448,7 +1453,8 @@ void enterFrame(FunctionEmitter& emitter);
 [[nodiscard]] uint64_t entryPathBytes(CallConventions const& conventions, std::pmr::memory_resource& memory);
 
 /// The registers a poll's slow path keeps around its host call: every allocatable register the host
-/// convention clobbers that the Safepoint convention preserves (all but PollScratch), General then Float.
+/// convention clobbers that the Safepoint convention preserves (all but PollScratch), General then Float
+/// (the Float ones of @p conventions' floats).
 /// @param conventions The function's conventions.
 /// @param memory What the list allocates from.
 /// @return The registers.

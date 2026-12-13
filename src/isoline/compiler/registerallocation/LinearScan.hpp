@@ -25,8 +25,11 @@
 // after for a definition, copied out of there; physical register operands take their register from definition
 // to last read, and a clobber set (ClobberOperand) takes each of its registers at the instruction. So a call,
 // which clobbers every register its convention does not preserve, moves every value live across it to its
-// stack slot. A tied operand (UseDef) reads and writes one location by construction. An
-// Early definition starts in the gap before its instruction, where it overlaps the uses.
+// stack slot. An operand whose row takes only part of its class (RegisterSubset: x86-64's Low16 at a row
+// without an EVEX form, P5b D26) bars the registers outside the part from its value from the gap before the
+// instruction on: a value that lives in one is copied into one inside it there, as into a fixed register, and
+// a value free to live in either takes one inside it. A tied operand (UseDef) reads and writes one location
+// by construction. An Early definition starts in the gap before its instruction, where it overlaps the uses.
 //
 // The moves of one gap are parallel and are sequentialized (sequentializeParallelMoves()) through one scratch
 // slot, in phases: the moves of an edge into a block with one predecessor; where children change place, and

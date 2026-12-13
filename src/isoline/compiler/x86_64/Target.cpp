@@ -86,6 +86,37 @@ namespace
             return PseudoConstraints<Windows64Convention>::Table;
         return PseudoConstraints<SystemVConvention>::Table;
     }
+
+    /// Every encoding row's constraints in code of VectorEncoding::Evex (P5b D26): an Assembler of it emits a
+    /// legacy form as its VEX form of the same operands (D10), so that form's EVEX column, not the legacy
+    /// row's, decides whether an XMM operand may be one of xmm16 to xmm31 (movaps's may, as vmovaps has an
+    /// EVEX form; addsd's, two-address, may not).
+    constexpr auto EvexMnemonicConstraintTable = [] {
+        auto table = MnemonicConstraintTable;
+        for (auto const& row: VexFormTable)
+            if (auto const vex = sameShapeVexFormOf(row.legacy))
+                table[static_cast<std::size_t>(row.legacy)] =
+                    constraintsOf(encodingRow(row.legacy), encodingRow(*vex));
+        return table;
+    }();
+
+    /// The encoding rows' constraints in code of each VectorEncoding, in enumerator order. Legacy and Vex
+    /// code names no register past xmm15 (the Float file is AllocatableFloat below UpperVectorFeatures), so a
+    /// row's own constraints serve it.
+    constexpr auto MnemonicConstraintTables =
+        std::to_array<std::array<MnemonicConstraints, MnemonicCount> const*>({
+            &MnemonicConstraintTable,
+            &MnemonicConstraintTable,
+            &EvexMnemonicConstraintTable,
+        });
+
+    static_assert(MnemonicConstraintTables.size() == static_cast<std::size_t>(LastVectorEncoding) + 1,
+                  "MnemonicConstraintTables must hold one table per VectorEncoding");
+
+    // xmm16 to xmm31 are allocated only where an Assembler emits EVEX (D26).
+    static_assert(UpperVectorFeatures.containsAll(
+                      VectorEncodingTable[static_cast<std::size_t>(VectorEncoding::Evex)].requirement),
+                  "UpperVectorFeatures must imply the Evex encoding's features");
 } // namespace
 
 std::string_view nameOf(Pseudo pseudo) noexcept
@@ -143,7 +174,7 @@ std::span<machine::PhysicalRegister const> X64Target::allocatable(
 {
     if (registerClass == machine::RegisterClass::General)
         return AllocatableGeneral;
-    return AllocatableFloat;
+    return _floats;
 }
 
 namespace
@@ -170,7 +201,11 @@ machine::RegisterSet X64Target::unallocatedClobbers() const noexcept
 std::span<machine::OperandConstraint const> X64Target::constraints(uint16_t machineOpcode) const
 {
     if (auto const mnemonic = mnemonicOf(machineOpcode))
-        return constraintsOf(*mnemonic);
+    {
+        auto const& table = *MnemonicConstraintTables[static_cast<std::size_t>(_encoding)];
+        auto const& rows = table[static_cast<std::size_t>(*mnemonic)];
+        return std::span { rows.rows }.first(rows.count);
+    }
     auto const pseudo = pseudoOf(machineOpcode);
     Require(pseudo.has_value());
     return pseudoRowsOf(_host)[static_cast<std::size_t>(*pseudo)];
@@ -184,7 +219,9 @@ bool X64Target::copiesRegister(uint16_t machineOpcode) const noexcept
 
 CallConventions X64Target::conventions() const noexcept
 {
-    return CallConventions { .internal = WasmInternalConvention, .host = x86_64::conventionRow(_host) };
+    return CallConventions { .internal = WasmInternalConvention,
+                             .host = x86_64::conventionRow(_host),
+                             .floats = _floats };
 }
 
 std::expected<machine::MachineFunction, CompileError> X64Target::select(
@@ -219,9 +256,10 @@ namespace
     void emitMove(Assembler& assembler, machine::Move const& move)
     {
         // A V128 moves its 16 bytes (P5b D4): movaps between registers, movups to and from its slot, and two
-        // words' push and pop between slots.
+        // words' push and pop between slots. One of xmm16 to xmm31 takes the slot forms with an EVEX one
+        // (D26); movaps between registers is vmovaps, which has one, in the only code that allocates them.
         Require(move.from.width == move.to.width);
-        auto const& slotMove = slotMoveOf(slotClassOf(move.from.width, move.from.registerClass));
+        auto const slotClass = slotClassOf(move.from.width, move.from.registerClass);
         auto const isFloat = move.from.registerClass == machine::RegisterClass::Float;
         auto const registerOperand = [](machine::Location const& location) {
             return machine::MachineOperand { machine::RegisterOperand {
@@ -240,9 +278,11 @@ namespace
                            { registerOperand(move.to), registerOperand(move.from) });
         }
         else if (toRegister)
-            assembler.emit(slotMove.load, { registerOperand(move.to), slotOperand(move.from) });
+            assembler.emit(slotLoadOf(slotClass, move.to.physicalRegister()),
+                           { registerOperand(move.to), slotOperand(move.from) });
         else if (fromRegister)
-            assembler.emit(slotMove.store, { slotOperand(move.to), registerOperand(move.from) });
+            assembler.emit(slotStoreOf(slotClass, move.from.physicalRegister()),
+                           { slotOperand(move.to), registerOperand(move.from) });
         else
         {
             // Without a register of the function's: push reads its operand before rsp moves, pop writes its

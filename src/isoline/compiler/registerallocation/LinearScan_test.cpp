@@ -154,6 +154,12 @@ class Builder
         return append(block, FakeOpcode::CopyFloat, { def(_function, result), use(_function, source) });
     }
 
+    /// Reads @p value in one of the first sixteen Float registers: x86-64's vptest (P5b D26).
+    uint32_t testFloat(BlockId block, VirtualRegister value)
+    {
+        return append(block, FakeOpcode::TestFloat, { use(_function, value) });
+    }
+
     /// Stores @p value at [@p displacement]: a stack argument, or the host call's scratch.
     uint32_t store(BlockId block, VirtualRegister value, int32_t displacement = 0)
     {
@@ -3129,5 +3135,115 @@ TEST_CASE("LinearScan.vectorLeavesAPartlyPreservedRegisterAcrossACall")
         auto const narrow =
             allocateAndCheck(acrossACall(isoline::compiler::machine::ValueWidth::Word), memory, target);
         CHECK(narrow.frame->calleeSaved.contains(isoline::compiler::machine::testing::FakeFloatRegisters[1]));
+    }
+}
+
+namespace
+{
+
+/// A Float register past RegisterSubset::Low16's sixteen: x86-64's xmm16 (P5b D26).
+inline constexpr auto UpperFloat = PhysicalRegister { .registerClass = RegisterClass::Float, .number = 16 };
+
+/// The two-register file's Float registers f0 and f16, in that order of preference: one inside Low16, one
+/// outside it.
+inline constexpr auto LowThenUpperFloats = std::to_array<PhysicalRegister>(
+    { isoline::compiler::machine::testing::FakeFloatRegisters[0], UpperFloat });
+
+/// The same two, f16 preferred.
+inline constexpr auto UpperThenLowFloats = std::to_array<PhysicalRegister>(
+    { UpperFloat, isoline::compiler::machine::testing::FakeFloatRegisters[0] });
+
+/// The two-register file with LowThenUpperFloats as its Float registers.
+inline constexpr auto LowThenUpperFile = [] {
+    auto file = isoline::compiler::machine::testing::TwoRegisterFile;
+    file.floats = LowThenUpperFloats;
+    return file;
+}();
+
+/// The two-register file with UpperThenLowFloats as its Float registers.
+inline constexpr auto UpperThenLowFile = [] {
+    auto file = isoline::compiler::machine::testing::TwoRegisterFile;
+    file.floats = UpperThenLowFloats;
+    return file;
+}();
+
+} // namespace
+
+TEST_CASE("LinearScan.low16ConstraintIsHonoured")
+{
+    // P5b D26: an operand of a row without an EVEX form (vptest) takes one of the first sixteen registers,
+    // never xmm16 to xmm31, on a file of one register inside RegisterSubset::Low16 (f0) and one past it
+    // (f16).
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    SECTION("preferred or not, the upper register never reaches the operand")
+    {
+        // A value read only by the test, on a file that prefers f16: it takes f0 from its definition.
+        auto const target = isoline::compiler::machine::testing::BasicFakeTarget<UpperThenLowFile> {};
+        auto test = uint32_t { 0 };
+        auto value = VirtualRegister {};
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const block = f.createBlock(Hotness::Normal);
+                value = b.floating();
+                b.constantFloat(block, value, 1);
+                test = b.testFloat(block, value);
+                auto const result = b.general();
+                b.constant(block, result);
+                b.ret(block, result);
+            },
+            memory,
+            target);
+        CHECK(nameOf(allocation.after, test, 0).number == 0);
+        CHECK(nameOf(allocation.after, 0, 0).number == 0); // defined there: no copy
+        CHECK(allMoves(allocation.after).empty());
+    }
+    SECTION("a value that lives high is copied into a low register at the use")
+    {
+        // a takes f0 and lives past the test; b, defined while a holds f0, lives in f16 until the gap before
+        // the test, where it is copied into f0 (a leaving it for its slot), as a fixed operand's value is.
+        auto const target = isoline::compiler::machine::testing::BasicFakeTarget<LowThenUpperFile> {};
+        auto test = uint32_t { 0 };
+        auto definition = uint32_t { 0 };
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const block = f.createBlock(Hotness::Normal);
+                auto const a = b.floating();
+                b.constantFloat(block, a, 1);
+                auto const value = b.floating();
+                definition = b.constantFloat(block, value, 2);
+                b.constant(block, b.general(), 3);
+                test = b.testFloat(block, value);
+                b.copyFloat(block, b.floating(), a);
+                auto const result = b.general();
+                b.constant(block, result);
+                b.ret(block, result);
+            },
+            memory,
+            target);
+        CHECK(nameOf(allocation.after, definition, 0).physicalRegister() == UpperFloat);
+        CHECK(nameOf(allocation.after, test, 0).number < 16);
+        auto const intoLow = std::ranges::count_if(allocation.after.movesBefore(test), [](Move const& move) {
+            return move.from.kind == LocationKind::Register && move.from.physicalRegister() == UpperFloat
+                   && move.to.kind == LocationKind::Register && move.to.physicalRegister().number < 16;
+        });
+        CHECK(intoLow == 1);
+    }
+    SECTION("the verifier refuses the upper register at the operand")
+    {
+        // The allocation's check, by the machine verifier: the test naming f16 breaks its row.
+        auto const target = isoline::compiler::machine::testing::BasicFakeTarget<LowThenUpperFile> {};
+        auto function = MachineFunction { memory };
+        auto const block = function.createBlock(Hotness::Normal);
+        auto const operand = std::to_array<MachineOperand>({ physical(UpperFloat, OperandRole::Use) });
+        std::ignore = function.append(block, opcodeOf(FakeOpcode::TestFloat), operand);
+        CHECK_FALSE(isoline::compiler::machine::verifyAllocatedMachineFunction(function, target).has_value());
+        auto const low = std::to_array<MachineOperand>(
+            { physical(isoline::compiler::machine::testing::FakeFloatRegisters[0], OperandRole::Use) });
+        auto lowFunction = MachineFunction { memory };
+        std::ignore = lowFunction.append(
+            lowFunction.createBlock(Hotness::Normal), opcodeOf(FakeOpcode::TestFloat), low);
+        CHECK(isoline::compiler::machine::verifyAllocatedMachineFunction(lowFunction, target).has_value());
     }
 }
