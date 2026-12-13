@@ -5,13 +5,14 @@
 // matches a shuffle's indices against every row the target's features run, over both operand orders and the
 // row's parameter (pshufd's, pshuflw's, shufps's and pblendw's immediate, palignr's byte offset); the cheapest
 // match wins, ties going to the earlier row. pshufb matches every shuffle of one operand (SSSE3), pshufb of
-// each operand and por every shuffle (SSSE3), and the SSE2 fallback, each word through General registers
+// each operand and por every shuffle (SSSE3), vpermi2b every shuffle (AVX-512 VBMI), and the SSE2 fallback, each word through General registers
 // (pextrw, pinsrw), every shuffle on every x86-64.
 //
 //   ISOLINE_X86_64_SHUFFLE_PATTERN(Name, Shape, LaneBytes, Requires, Form, Cost)
 //
-// - Requires: the CPU features the row needs (requirements::Ssse3, Sse41), or Baseline.
-// - Form: its instruction's legacy form (its VEX form under AVX).
+// - Requires: the CPU features the row needs (requirements::Ssse3, Sse41, Avx512Vbmi), or Baseline.
+// - Form: its instruction's legacy form (its VEX form under AVX), or an EVEX row's (vpermi2b, P5b D23: after
+//   every cheaper pattern, a two-operand shuffle's one pool constant where TableTwo needs two).
 //
 // The file has no include guard; each includer defines ISOLINE_X86_64_SHUFFLE_PATTERN.
 //
@@ -36,6 +37,7 @@ ISOLINE_X86_64_SHUFFLE_PATTERN(AlignRight,           AlignRight,         1,  Sss
 ISOLINE_X86_64_SHUFFLE_PATTERN(BlendWords,           BlendWords,         2,  Sse41,    PblendwRRI,   1)
 ISOLINE_X86_64_SHUFFLE_PATTERN(TableOne,             TableOne,           1,  Ssse3,    PshufbRR,     2)
 ISOLINE_X86_64_SHUFFLE_PATTERN(TableTwo,             TableTwo,           1,  Ssse3,    PshufbRR,     5)
+ISOLINE_X86_64_SHUFFLE_PATTERN(PermuteTwo,           PermuteTwo,         1,  Avx512Vbmi, Vpermi2bRRR, 2)
 ISOLINE_X86_64_SHUFFLE_PATTERN(Words,                Words,              2,  Baseline, PinsrwRRI,    40)
 
 // clang-format on

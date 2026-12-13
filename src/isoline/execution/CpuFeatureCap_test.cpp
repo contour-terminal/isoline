@@ -67,7 +67,8 @@ constexpr auto Avx512Extensions =
 /// AVX-512 and AVX-VNNI: what a Zen 5 has beyond GitHub's hosted x64 runners.
 constexpr auto BeyondHosted = Avx512Base.with(Avx512Extensions).with(CpuFeature::AvxVnni);
 
-/// GFNI: no SIMD tier holds it until its byte-shift rows do (P5b D29), so every cap masks it.
+/// GFNI: no SIMD tier holds it (its byte-shift rows, P5b D29, are selected beside the tiers), so every cap
+/// masks it.
 constexpr auto Untiered = CpuFeatures {}.with(CpuFeature::Gfni);
 
 /// What cpuFeatureCapNamed() answers for a name it knows, or for no name: @p cap.

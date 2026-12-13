@@ -43,7 +43,9 @@ enum class ShuffleShape : uint8_t
     BlendWords,
     TableOne, ///< Any shuffle of one operand's bytes: pshufb by a pool constant.
     TableTwo, ///< Any shuffle: pshufb of each operand by a pool constant (0x80 for the other's), then por.
-    Words,    ///< Any shuffle, SSE2's: each word through General registers (pextrw, pinsrw).
+    /// Any shuffle: vpermi2b of both operands by a pool constant of its indices, which it overwrites (VBMI).
+    PermuteTwo,
+    Words, ///< Any shuffle, SSE2's: each word through General registers (pextrw, pinsrw).
 };
 
 /// The Requires column's spelling.
@@ -52,6 +54,11 @@ namespace shuffleRequirements
     inline constexpr auto Baseline = machine::CpuFeatures {};                               ///< Every x86-64.
     inline constexpr auto Ssse3 = machine::CpuFeatures {}.with(machine::CpuFeature::Ssse3); ///< SSSE3.
     inline constexpr auto Sse41 = machine::CpuFeatures {}.with(machine::CpuFeature::Sse41); ///< SSE4.1.
+    /// AVX-512 F, VL and VBMI: vpermi2b of XMM registers (P5b D23).
+    inline constexpr auto Avx512Vbmi = machine::CpuFeatures {}
+                                           .with(machine::CpuFeature::Avx512F)
+                                           .with(machine::CpuFeature::Avx512Vl)
+                                           .with(machine::CpuFeature::Avx512Vbmi);
 } // namespace shuffleRequirements
 
 /// A shuffle pattern: one enumerator per row of ShufflePatterns.def, in its order.
@@ -264,6 +271,7 @@ namespace detail
                     return ShuffleMatch { .pattern = row.pattern, .first = operand, .second = operand };
             return std::nullopt;
         case ShuffleShape::TableTwo:
+        case ShuffleShape::PermuteTwo:
         case ShuffleShape::Words: return ShuffleMatch { .pattern = row.pattern, .first = 0, .second = 1 };
         default: break;
     }
@@ -301,6 +309,16 @@ namespace detail
             best = std::pair { *match, row.cost };
     }
     return best ? best->first : ShuffleMatch {};
+}
+
+/// The vpermi2b indices of @p lanes: each lane's index as it is, bit 4 selecting the second operand; two
+/// 64-bit halves, the low first.
+[[nodiscard]] constexpr std::array<uint64_t, 2> permuteIndicesOf(ShuffleLanes const& lanes) noexcept
+{
+    auto halves = std::array<uint64_t, 2> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { 16 }))
+        halves[index / 8] |= uint64_t { lanes[index] & 31U } << (8U * (index % 8));
+    return halves;
 }
 
 /// The pshufb indices of @p lanes's bytes of operand @p operand: each lane's byte of it, 0x80 (a zero) for a

@@ -73,6 +73,17 @@ struct IntegerCases
     std::string wat = moduleTextOf(cases); ///< One function of each, in order.
 };
 
+/// A function of each shift by a constant count that a row folds: i8x16's three and i64x2.shr_s.
+constexpr auto ConstantShiftsText =
+    std::string_view { "(module"
+                       " (func (param v128) (result v128) (i8x16.shl (local.get 0) (i32.const 11)))"
+                       " (func (param v128) (result v128) (i8x16.shr_s (local.get 0) (i32.const 3)))"
+                       " (func (param v128) (result v128) (i8x16.shr_u (local.get 0) (i32.const 7)))"
+                       " (func (param v128) (result v128) (i64x2.shr_s (local.get 0) (i32.const 65))))" };
+
+/// How many functions ConstantShiftsText has.
+constexpr auto ConstantShiftCount = std::size_t { 4 };
+
 /// The module of @p wat, encoded (it must compile).
 [[nodiscard]] std::vector<std::byte> bytesOf(std::string_view wat)
 {
@@ -103,12 +114,20 @@ TEST_CASE("X86_64Simd.everyIntegerRowExercised")
     auto const integers = IntegerCases {};
     auto const bytes = bytesOf(integers.wat);
     auto hits = std::vector<uint64_t>(SelectionRowCount, 0);
+    // The shifts by a constant count too (their RhsConst32 rows: vpsraq's immediate, GFNI's byte shifts), at
+    // every tier with GFNI, which none holds (D29).
+    auto const constantShifts = bytesOf(ConstantShiftsText);
     for (auto const& tier: SimdTierTable)
         for (auto const mode: { ExecutionMode::Deterministic, ExecutionMode::Production })
-            selectEvery(bytes, integers.cases.size(), tier.features, mode, [&](Selected const& selected) {
+        {
+            auto const count = [&](Selected const& selected) {
                 for (auto const& row: SelectionTable)
                     hits[static_cast<std::size_t>(row.row)] += selected.statistics.hitsOf(row.row);
-            });
+            };
+            selectEvery(bytes, integers.cases.size(), tier.features, mode, count);
+            selectEvery(
+                constantShifts, ConstantShiftCount, tier.features.with(CpuFeature::Gfni), mode, count);
+        }
     auto rows = 0U;
     for (auto const& row: SelectionTable)
     {

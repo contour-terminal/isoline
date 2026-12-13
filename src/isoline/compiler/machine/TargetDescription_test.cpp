@@ -11,6 +11,7 @@
 #include <isoline/compiler/arm64/Selector.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
+#include <isoline/compiler/x86_64/ShufflePatterns.hpp>
 #include <isoline/compiler/x86_64/SimdTierTable.hpp>
 
 using isoline::compiler::machine::Architecture;
@@ -155,6 +156,9 @@ TEST_CASE("CpuFeatures.readByLoweringIsWhatSelectionRequires")
     };
     for (auto const& row: isoline::compiler::x86_64::SelectionTable)
         add(row.requirement);
+    // i8x16.shuffle's row selects among ShufflePatternTable's rows by their own Requires sets (D12).
+    for (auto const& row: isoline::compiler::x86_64::ShufflePatternTable)
+        add(row.requirement);
     for (auto const& row: isoline::compiler::arm64::SelectionTable)
         add(row.requirement);
     auto every = CpuFeatures {};
@@ -167,13 +171,19 @@ TEST_CASE("CpuFeatures.readByLoweringIsWhatSelectionRequires")
         CHECK(isoline::compiler::machine::readByLowering(every).contains(row.feature)
               == required.contains(row.feature));
     }
-    // The SIMD tiers' features no row requires yet are unread; SSE4.1, LSE, those of the AVX-512 rows (F, VL,
-    // DQ, BITALG: P5b Task 23b), and SSSE3, AVX2 and FMA (P5b Task 23's shuffles, splats and relaxed rows)
-    // are read.
-    for (auto const feature: { CpuFeature::Avx512Bw, CpuFeature::AvxVnni, CpuFeature::Gfni })
+    // The SIMD tiers' features no row requires yet are unread (AVX-VNNI: no row takes its VEX form); SSE4.1,
+    // LSE, those of the AVX-512 rows (F, VL, DQ, BW, VBMI, BITALG, VNNI: P5b Task 23b), GFNI's (D29), and
+    // SSSE3, AVX2 and FMA (P5b Task 23's shuffles, splats and relaxed rows) are read.
+    CHECK_FALSE(required.contains(CpuFeature::AvxVnni));
+    for (auto const feature: { CpuFeature::Avx512Bw,
+                               CpuFeature::Avx512Vbmi,
+                               CpuFeature::Avx512Vnni,
+                               CpuFeature::Avx512Bitalg,
+                               CpuFeature::Avx512Dq,
+                               CpuFeature::Gfni })
     {
         CAPTURE(std::to_underlying(feature));
-        CHECK_FALSE(required.contains(feature));
+        CHECK(required.contains(feature));
     }
     CHECK(required.contains(CpuFeature::Sse41));
     CHECK(required.contains(CpuFeature::Lse));
