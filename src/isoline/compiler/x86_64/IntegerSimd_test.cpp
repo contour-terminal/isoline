@@ -13,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <optional>
 #include <span>
 #include <string>
@@ -21,6 +22,7 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -32,14 +34,18 @@
 #include <isoline/compiler/x86_64/testing/SimdTiers.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SimdCases.hpp>
+#include <isoline/numerics/SimdKernels.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/Value.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
+using isoline::binary::Opcode;
 using isoline::compiler::intermediate::Operation;
 using isoline::compiler::machine::CpuFeature;
 using isoline::compiler::x86_64::EmitterKind;
 using isoline::compiler::x86_64::SelectionRowCount;
+using isoline::compiler::x86_64::SelectionRowId;
 using isoline::compiler::x86_64::SelectionTable;
 using isoline::compiler::x86_64::SimdTierTable;
 using isoline::compiler::x86_64::testing::atEveryTier;
@@ -55,6 +61,7 @@ using isoline::execution::testing::simd::moduleTextOf;
 using isoline::execution::testing::simd::runCasesOn;
 using isoline::execution::testing::simd::VectorCase;
 using isoline::runtime::ExecutionMode;
+using isoline::runtime::V128;
 
 namespace
 {
@@ -73,16 +80,59 @@ struct IntegerCases
     std::string wat = moduleTextOf(cases); ///< One function of each, in order.
 };
 
-/// A function of each shift by a constant count that a row folds: i8x16's three and i64x2.shr_s.
-constexpr auto ConstantShiftsText =
-    std::string_view { "(module"
-                       " (func (param v128) (result v128) (i8x16.shl (local.get 0) (i32.const 11)))"
-                       " (func (param v128) (result v128) (i8x16.shr_s (local.get 0) (i32.const 3)))"
-                       " (func (param v128) (result v128) (i8x16.shr_u (local.get 0) (i32.const 7)))"
-                       " (func (param v128) (result v128) (i64x2.shr_s (local.get 0) (i32.const 65))))" };
+/// One shift by a constant count, which a RhsConst32 row folds into an immediate: its operation, and the row
+/// that selects it at the SSE2 tier and at AVX2's (without GFNI, whose byte shift rows come first, D29).
+struct ConstantShift
+{
+    Opcode opcode;         ///< The shift.
+    SelectionRowId legacy; ///< Its row at the SSE2 tier.
+    SelectionRowId vex;    ///< Its row at the AVX2 tier.
+};
 
-/// How many functions ConstantShiftsText has.
-constexpr auto ConstantShiftCount = std::size_t { 4 };
+/// Every shift by a constant count: an immediate shift of its lanes (psllw, pslld, psllq, psraw, psrad,
+/// psrlw, psrld, psrlq), a byte shift a word one and a mask of the pool, i8x16.shr_s the words of its
+/// bytes, i64x2.shr_s the logical shift and its sign of the pool.
+constexpr auto ConstantShifts = std::to_array<ConstantShift>({
+    { Opcode::I8x16Shl, SelectionRowId::I8x16ShlImmediate, SelectionRowId::I8x16ShlImmediateAvx },
+    { Opcode::I8x16ShrS, SelectionRowId::I8x16ShrSImmediate, SelectionRowId::I8x16ShrSImmediateAvx },
+    { Opcode::I8x16ShrU, SelectionRowId::I8x16ShrUImmediate, SelectionRowId::I8x16ShrUImmediateAvx },
+    { Opcode::I16x8Shl, SelectionRowId::I16x8ShlImmediate, SelectionRowId::I16x8ShlImmediateAvx },
+    { Opcode::I16x8ShrS, SelectionRowId::I16x8ShrSImmediate, SelectionRowId::I16x8ShrSImmediateAvx },
+    { Opcode::I16x8ShrU, SelectionRowId::I16x8ShrUImmediate, SelectionRowId::I16x8ShrUImmediateAvx },
+    { Opcode::I32x4Shl, SelectionRowId::I32x4ShlImmediate, SelectionRowId::I32x4ShlImmediateAvx },
+    { Opcode::I32x4ShrS, SelectionRowId::I32x4ShrSImmediate, SelectionRowId::I32x4ShrSImmediateAvx },
+    { Opcode::I32x4ShrU, SelectionRowId::I32x4ShrUImmediate, SelectionRowId::I32x4ShrUImmediateAvx },
+    { Opcode::I64x2Shl, SelectionRowId::I64x2ShlImmediate, SelectionRowId::I64x2ShlImmediateAvx },
+    { Opcode::I64x2ShrS, SelectionRowId::I64x2ShrSImmediate, SelectionRowId::I64x2ShrSImmediateAvx },
+    { Opcode::I64x2ShrU, SelectionRowId::I64x2ShrUImmediate, SelectionRowId::I64x2ShrUImmediateAvx },
+});
+
+/// The counts each constant shift is run by: zero, each lane width's edges and past them, a negative one.
+constexpr auto ShiftCounts =
+    std::to_array<int32_t>({ 0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, -1 });
+
+/// A module of a function of each of @p shifts by each of @p counts, shift by shift.
+[[nodiscard]] std::string constantShiftsTextOf(std::span<ConstantShift const> shifts,
+                                               std::span<int32_t const> counts)
+{
+    auto text = std::string { "(module" };
+    for (auto const& shift: shifts)
+        for (auto const count: counts)
+            text += std::format(" (func (param v128) (result v128) ({} (local.get 0) (i32.const {})))",
+                                isoline::binary::opcodeInfo(shift.opcode).text,
+                                count);
+    return text + ')';
+}
+
+/// A module of a function of each shift by a constant count that a row folds, by a count past every lane's
+/// width.
+[[nodiscard]] std::string constantShiftsText()
+{
+    return constantShiftsTextOf(ConstantShifts, std::to_array<int32_t>({ 65 }));
+}
+
+/// How many functions constantShiftsText() has.
+constexpr auto ConstantShiftCount = ConstantShifts.size();
 
 /// A function of each AVX-512 fusion (P5b Task 23c, D23), whose rows no single operation selects: a bitwise
 /// tree under each of its roots, a rotate of each width, the VNNI dot-accumulate.
@@ -138,10 +188,10 @@ TEST_CASE("X86_64Simd.everyIntegerRowExercised")
     auto const integers = IntegerCases {};
     auto const bytes = bytesOf(integers.wat);
     auto hits = std::vector<uint64_t>(SelectionRowCount, 0);
-    // The shifts by a constant count too (their RhsConst32 rows: vpsraq's immediate, GFNI's byte shifts), at
-    // every tier with GFNI, which none holds (D29); and the AVX-512 fusions (D23), at every tier, and with
-    // AVX-VNNI, which none holds either, for its VEX dot-accumulate.
-    auto const constantShifts = bytesOf(ConstantShiftsText);
+    // The shifts by a constant count too (their RhsConst32 rows: the immediate shifts, vpsraq's, GFNI's byte
+    // shifts), at every tier and with GFNI, which none holds (D29); and the AVX-512 fusions (D23), at every
+    // tier, and with AVX-VNNI, which none holds either, for its VEX dot-accumulate.
+    auto const constantShifts = bytesOf(constantShiftsText());
     auto const fusions = bytesOf(FusionsText);
     for (auto const& tier: SimdTierTable)
         for (auto const mode: { ExecutionMode::Deterministic, ExecutionMode::Production })
@@ -151,6 +201,7 @@ TEST_CASE("X86_64Simd.everyIntegerRowExercised")
                     hits[static_cast<std::size_t>(row.row)] += selected.statistics.hitsOf(row.row);
             };
             selectEvery(bytes, integers.cases.size(), tier.features, mode, count);
+            selectEvery(constantShifts, ConstantShiftCount, tier.features, mode, count);
             selectEvery(
                 constantShifts, ConstantShiftCount, tier.features.with(CpuFeature::Gfni), mode, count);
             selectEvery(fusions, FusionCount, tier.features, mode, count);
@@ -215,4 +266,54 @@ TEST_CASE("X86_64Simd.vectorStoreOfAnIntegerResultCompiles")
             UNSCOPED_INFO("refused: " << isoline::compiler::describe(code.error()));
         CHECK(code.has_value());
     }
+}
+
+TEST_CASE("X86_64Simd.constantShiftsTakeAnImmediate")
+{
+    // A shift by a constant count selects its RhsConst32 row at the SSE2 and the AVX2 tier: the count an
+    // immediate, masked at selection, where the register rows move it into an XMM register first (blake3's
+    // rotations, P5b-c's gate). Without GFNI, whose byte shift rows precede them (D29).
+    auto const bytes = bytesOf(constantShiftsText());
+    for (auto const& tier: SimdTierTable)
+    {
+        if (tier.name != "SSE2" && tier.name != "AVX2")
+            continue;
+        auto shifts = ConstantShifts.begin();
+        selectEvery(bytes,
+                    ConstantShiftCount,
+                    tier.features,
+                    ExecutionMode::Production,
+                    [&](Selected const& selected) {
+                        auto const& shift = *shifts++;
+                        INFO(tier.name << ": " << isoline::binary::opcodeInfo(shift.opcode).text);
+                        CHECK(selected.statistics.hitsOf(tier.name == "SSE2" ? shift.legacy : shift.vex)
+                              == 1);
+                    });
+    }
+}
+
+TEST_CASE("X86_64Simd.constantShiftsMatchTheKernelsAtEveryTier")
+{
+    // Each shift by a constant count, executed at every tier in both modes, against its kernel on vectors of
+    // edges: every count from zero past each lane's width, a negative one too (Wasm's count modulo the
+    // width, which the rows fold at selection).
+    auto const text = constantShiftsTextOf(ConstantShifts, ShiftCounts);
+    auto const vectors = isoline::execution::testing::simd::vectorsOfEdges();
+    atEveryTier(text, [&](CompiledInstance& instance, ExecutionMode) {
+        auto function = uint32_t { 0 };
+        for (auto const& shift: ConstantShifts)
+            for (auto const count: ShiftCounts)
+            {
+                INFO(isoline::binary::opcodeInfo(shift.opcode).text << " by " << count);
+                auto const kernel = isoline::numerics::simdShiftKernel(shift.opcode);
+                for (auto const vector: vectors)
+                {
+                    auto const arguments = std::array { isoline::runtime::Value { vector } };
+                    auto const result = instance.call(function, arguments);
+                    REQUIRE(result.has_value());
+                    CHECK(std::get<V128>(result->front()) == kernel(vector, static_cast<uint32_t>(count)));
+                }
+                ++function;
+            }
+    });
 }

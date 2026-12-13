@@ -513,6 +513,40 @@ ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightSignedBytes,
     step(And32RI8, { G0, Op1, imm(7) }), step(Add32RI8, { G1, G0, imm(8) }), step(MovdXR, { V0, G1 }),
     step(PunpcklbwRR, { V1, Op0, Op0 }), step(PsrawRR, { V2, V1, V0 }), step(PunpckhbwRR, { V3, Op0, Op0 }),
     step(PsrawRR, { V4, V3, V0 }), step(PacksswbRR, { Res, V2, V4 }))
+// The byte shifts by a register with SSSE3: the mask of a byte's kept bits made of all ones (pcmpeqb),
+// shifted as a word by the count, its low byte (shl) or high byte (shr_u) the kept bits of a byte, put in every byte
+// by pshufb (of zeros, or of a pool constant of ones).
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftLeftBytesSsse3,
+    step(And32RI8, { G0, Op1, imm(7) }), step(MovdXR, { V0, G0 }), step(PcmpeqbRR, { V1, Op0, Op0 }),
+    step(PsllwRR, { V2, V1, V0 }), step(PxorRR, { V3, Op0, Op0 }), step(PshufbRR, { V4, V2, V3 }),
+    step(PsllwRR, { V5, Op0, V0 }), step(PandRR, { Res, V5, V4 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightUnsignedBytesSsse3,
+    step(And32RI8, { G0, Op1, imm(7) }), step(MovdXR, { V0, G0 }), step(PcmpeqbRR, { V1, Op0, Op0 }),
+    step(PsrlwRR, { V2, V1, V0 }), poolBytes(V3, 1), step(PshufbRR, { V4, V2, V3 }),
+    step(PsrlwRR, { V5, Op0, V0 }), step(PandRR, { Res, V5, V4 }))
+// Shifts by a constant count (a RhsConst32 row's): the count an immediate, masked at selection. Byte shifts
+// the word shift, each byte cut to the bits that stayed in it by a pool mask (shiftMaskOf()); i8x16.shr_s
+// each byte interleaved with itself into a word, shifted by 8 more than the count and packed back;
+// i64x2.shr_s without psraq the logical shift, its shifted sign bit (a pool constant) flipped and subtracted.
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftLeftHalfwordsImmediate,          step(PsllwRI, { Res, Op0, count(15) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightSignedHalfwordsImmediate,   step(PsrawRI, { Res, Op0, count(15) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightUnsignedHalfwordsImmediate, step(PsrlwRI, { Res, Op0, count(15) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftLeftWordsImmediate,              step(PslldRI, { Res, Op0, count(31) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightSignedWordsImmediate,       step(PsradRI, { Res, Op0, count(31) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightUnsignedWordsImmediate,     step(PsrldRI, { Res, Op0, count(31) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftLeftDoublewordsImmediate,        step(PsllqRI, { Res, Op0, count(63) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightUnsignedDoublewordsImmediate, step(PsrlqRI, { Res, Op0, count(63) }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightSignedDoublewordsImmediate,
+    step(PsrlqRI, { V0, Op0, count(63) }), shiftMask(V1, ShiftMask::QuadwordSign),
+    step(PxorRR, { V2, V0, V1 }), step(PsubqRR, { Res, V2, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftLeftBytesImmediate,
+    step(PsllwRI, { V0, Op0, count(7) }), shiftMask(V1, ShiftMask::BytesLeft), step(PandRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightUnsignedBytesImmediate,
+    step(PsrlwRI, { V0, Op0, count(7) }), shiftMask(V1, ShiftMask::BytesRightUnsigned),
+    step(PandRR, { Res, V0, V1 }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightSignedBytesImmediate,
+    step(PunpcklbwRR, { V0, Op0, Op0 }), step(PsrawRI, { V1, V0, count(7, 8) }),
+    step(PunpckhbwRR, { V2, Op0, Op0 }), step(PsrawRI, { V3, V2, count(7, 8) }), step(PacksswbRR, { Res, V1, V3 }))
 // Lane arithmetic of one instruction each.
 ISOLINE_X86_64_VECTOR_SEQUENCE(AddBytes, step(PaddbRR, { Res, Op0, Op1 }))
 ISOLINE_X86_64_VECTOR_SEQUENCE(AddHalfwords, step(PaddwRR, { Res, Op0, Op1 }))
