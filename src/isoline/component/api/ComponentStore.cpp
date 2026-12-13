@@ -467,8 +467,8 @@ bool ComponentFunction::operator==(ComponentFunction const& other) const noexcep
                    [](runtime::LiftedRef mine, runtime::LiftedRef theirs) {
                        return mine.index == theirs.index;
                    },
-                   [](std::shared_ptr<runtime::IHostCallee> const& mine,
-                      std::shared_ptr<runtime::IHostCallee> const& theirs) { return mine == theirs; },
+                   []<typename Callee>(std::shared_ptr<Callee> const& mine,
+                                       std::shared_ptr<Callee> const& theirs) { return mine == theirs; },
                    [](auto const&, auto const&) { return false; },
                },
                _function,

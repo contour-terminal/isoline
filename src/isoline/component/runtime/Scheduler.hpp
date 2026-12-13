@@ -258,13 +258,21 @@ class Scheduler
     [[nodiscard]] std::expected<RunOutcome, CallError> runUntil(ReadyPredicate done);
 
     /// Resumes the ready threads of @p instance until @p done holds: a synchronous wait that may not run
-    /// another instance's threads, wherever its caller is (D10). It runs the host completions posted before
-    /// it looks, and waits for an outstanding one, as runUntil() does.
+    /// another instance's threads, wherever its caller is (D10), and a call's loop nested under host code
+    /// (D12). It runs the host completions posted before it looks, and waits for an outstanding host call
+    /// made from the instance's side (IHostCompletions::outstandingOf()), as runUntil() waits for any.
     /// @param instance The instance.
     /// @param done What to run until.
-    /// @return Nothing; BlockSync when no thread of it is ready while @p done does not hold and no host
-    ///         completion is outstanding; or a thread's or a completion's error, or Interrupted.
+    /// @return Nothing; BlockSync when no thread of it is ready while @p done does not hold and none of its
+    ///         host calls is outstanding; or a thread's or a completion's error, or Interrupted.
     [[nodiscard]] std::expected<void, CallError> runInstanceUntil(uint32_t instance, ReadyPredicate done);
+
+    /// runInstanceUntil() resuming no thread: the loop of a host callee's call nested under host code (D12),
+    /// which has no instance of its own to run.
+    /// @param instance The caller's instance, whose host calls it waits for.
+    /// @param done What to run until.
+    /// @return As runInstanceUntil()'s.
+    [[nodiscard]] std::expected<void, CallError> runHostCallsUntil(uint32_t instance, ReadyPredicate done);
 
     /// The first waiting thread that is ready, in FIFO order.
     /// @param instance Only threads of this instance's tasks that entered it (Thread::index()), if given.
@@ -288,6 +296,22 @@ class Scheduler
 
   private:
     friend class Thread;
+
+    /// Which threads runOnlyUntil() resumes.
+    enum class Resumes : uint8_t
+    {
+        Nothing,         ///< None: it only runs host completions.
+        InstanceThreads, ///< The ready threads of its instance.
+    };
+
+    /// runInstanceUntil() and runHostCallsUntil().
+    /// @param instance The instance whose host calls it waits for, and whose threads it may resume.
+    /// @param resumes Whether it resumes them.
+    /// @param done What to run until.
+    /// @return As runInstanceUntil()'s.
+    [[nodiscard]] std::expected<void, CallError> runOnlyUntil(uint32_t instance,
+                                                              Resumes resumes,
+                                                              ReadyPredicate done);
 
     /// Whether the scheduler unwinds: a block then returns Unwound without suspending.
     enum class Unwinding : uint8_t

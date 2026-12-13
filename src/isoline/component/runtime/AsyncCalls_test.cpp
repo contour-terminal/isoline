@@ -989,7 +989,7 @@ class RecordingCaller final: public isoline::component::runtime::ITaskCaller
     {
     }
 
-    void taskBegun(isoline::component::runtime::CancelHandle /*handle*/) noexcept override {}
+    void callBegun(isoline::component::runtime::CancelHandle /*handle*/) noexcept override {}
 
     [[nodiscard]] std::expected<isoline::component::runtime::PassedValues, CallError> start() override
     {
@@ -1037,7 +1037,7 @@ class RecordedCall
         auto started = isoline::component::runtime::liftCall(
             store, isoline::component::runtime::testing::liftedExport(store, instance, name), _caller);
         REQUIRE(started.has_value());
-        _task = started->task;
+        _task = std::get<isoline::component::runtime::TaskId>(started->callee);
     }
 
     /// @return The call's task, while it lives.

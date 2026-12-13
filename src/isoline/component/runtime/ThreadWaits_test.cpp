@@ -85,7 +85,7 @@ enum class Resolution : uint8_t
 class FakeCaller final: public ITaskCaller
 {
   public:
-    void taskBegun(CancelHandle /*handle*/) noexcept override {}
+    void callBegun(CancelHandle /*handle*/) noexcept override {}
 
     [[nodiscard]] std::expected<PassedValues, CallError> start() override
     {
@@ -337,8 +337,8 @@ TEST_CASE("Waitables.subtaskKeepsItsCancellation")
     auto subtask = Subtask {};
     CHECK_FALSE(subtask.onCancel().has_value());
     CHECK_FALSE(subtask.cancellationRequested());
-    subtask.bindCancel(CancelHandle { .task = TaskId { 7 } });
-    CHECK(subtask.onCancel() == CancelHandle { .task = TaskId { 7 } });
+    subtask.bindCancel(CancelHandle { .callee = TaskId { 7 } });
+    CHECK(subtask.onCancel() == CancelHandle { .callee = TaskId { 7 } });
     subtask.markCancellationRequested();
     CHECK(subtask.cancellationRequested());
 }

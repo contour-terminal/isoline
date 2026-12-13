@@ -4,12 +4,15 @@
 // who gets the owns among them back when they never arrive.
 
 #include <cstdint>
+#include <expected>
 #include <functional>
+#include <memory>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include <isoline/component/canonical/LiftLower.hpp>
+#include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 
@@ -108,6 +111,14 @@ class PassedValues
     /// Precondition (checked): the call owns them.
     /// @return The values.
     [[nodiscard]] canonical::Values take() noexcept;
+
+    /// Hands values of its own to a receiver that has their owns from now on, and keeps them past the call:
+    /// the values themselves, or a copy of lent ones.
+    /// @param budget What a copy is charged to.
+    /// @return The values; or LiveValueBytes, undelivered.
+    /// @throws std::bad_alloc When the host cannot allocate what the budget allowed.
+    [[nodiscard]] std::expected<canonical::Values, canonical::Trap> keep(
+        std::shared_ptr<canonical::LiveBytesBudget> const& budget) &&;
 
   private:
     explicit PassedValues(canonical::Values values) noexcept: _values { std::move(values) } {}

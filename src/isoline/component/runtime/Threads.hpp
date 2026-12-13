@@ -179,27 +179,38 @@ struct Seatless
 /// step, on a worker fiber per core call (D1), or nothing, on its caller's stack (Seatless).
 using ThreadBody = std::variant<ThreadEntry, ThreadStep, Seatless>;
 
-/// What a caller cancels a call through (definitions.py's OnCancel, as data): the task it names.
+/// Names an asynchronous host call of a store (HostCallTable): never reused.
+struct HostCallId
+{
+    uint64_t value = 0; ///< Its number; 0 for none.
+
+    /// Two ids are equal when their numbers are.
+    bool operator==(HostCallId const&) const = default;
+};
+
+/// What a caller reaches the call it made through (definitions.py's OnCancel, as data): it asks for its
+/// cancellation (requestCancellation()) and detaches itself when it goes (detachCaller()). It names the call
+/// by id, so one that ended is simply not found.
 struct CancelHandle
 {
-    TaskId task {}; ///< The callee's task.
+    std::variant<TaskId, HostCallId> callee {}; ///< A lifted callee's task, or a host callee's call.
 
-    /// Two handles are equal when they name one task.
+    /// Two handles are equal when they name one call.
     bool operator==(CancelHandle const&) const = default;
 };
 
-/// Who made a task's call (definitions.py's on_start and on_resolve): it supplies the arguments and takes
-/// the results. Owned by whoever made the call, and outlives the task's use of it.
+/// Who made a call that may outlive the frames that made it, a lifted function's task's or an asynchronous
+/// host call's (definitions.py's on_start and on_resolve): it supplies the arguments and takes the results.
+/// Owned by whoever made the call, and outlives the callee's use of it, which detachCaller() ends.
 class ITaskCaller
 {
   public:
     virtual ~ITaskCaller() = default;
 
-    /// The callee's task began with this as its caller, before the callee runs (definitions.py's OnCancel,
-    /// as the caller gets it): one whose frames hold it detaches the task when it goes
-    /// (Task::detachCaller()).
-    /// @param handle The task's cancel handle.
-    virtual void taskBegun(CancelHandle handle) noexcept = 0;
+    /// The call began with this as its caller, before the callee runs (definitions.py's OnCancel, as the
+    /// caller gets it): one whose frames hold it detaches itself when it goes (detachCaller()).
+    /// @param handle The call's cancel handle.
+    virtual void callBegun(CancelHandle handle) noexcept = 0;
 
     /// definitions.py's on_start: the arguments, one root per parameter of the callee's type; the owns among
     /// them go back to who passed them if the callee never takes them (PassedValues).

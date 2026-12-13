@@ -162,7 +162,7 @@ using OnResolve = CallbackRef<std::expected<void, CallError>(PassedValues)>;
 /// Calls a lifted function as the caller @p caller asks (definitions.py's canon_lift, 2056-2125): the
 /// asynchronous half's entry, which async lowers, sync lowers of a callee that may block, and canonLift()
 /// share. Locked down: CannotEnter. A call that runsInline() runs at once, as canonLift() runs it. Any
-/// other starts a Task, which ends with its last thread, tells @p caller (ITaskCaller::taskBegun()), and
+/// other starts a Task, which ends with its last thread, tells @p caller (ITaskCaller::callBegun()), and
 /// makes its implicit thread, which it resumes: the thread enters (backpressure, the exclusive lock, the
 /// instance's thread table), takes the arguments from @p caller (Task::start()), lowers them, and calls the
 /// core function: synchronously (then returns the results through Task::returnResult() and runs
@@ -180,7 +180,49 @@ using OnResolve = CallbackRef<std::expected<void, CallError>(PassedValues)>;
                                                               LiftedFunction const& function,
                                                               ITaskCaller& caller) noexcept;
 
-/// Requests the cancellation of the call @p handle names (definitions.py's Task.request_cancellation,
+/// Starts an asynchronous host callee for the caller @p caller (P12 D11), as liftCall() calls a lifted
+/// function. Locked down: CannotEnter. It opens the call's record first (LiveValueBytes when the store's
+/// budget refuses it, the caller not asked for its arguments and the host not called), tells @p caller the
+/// call began (ITaskCaller::callBegun()), takes the arguments from it and starts the host. What the host
+/// settled by the time it returned is delivered before this returns; anything later, by the store's loops.
+/// @param store The store.
+/// @param callee The host's function.
+/// @param resultSide The types the results are built in: the caller's.
+/// @param resultType The caller's view of the function's type.
+/// @param caller Who made the call: what it reports to, until it resolves or detachCaller().
+/// @return The call's handle; or the trap or host failure it ended in. Locking the store down is the
+///         caller's.
+[[nodiscard]] std::expected<CancelHandle, CallError> startHostCall(
+    ComponentStore& store,
+    std::shared_ptr<IAsyncHostCallee> const& callee,
+    InstanceSide const& resultSide,
+    types::FunctionTypeId resultType,
+    ITaskCaller& caller) noexcept;
+
+/// The results a host function's @p produce builds, checked of their types and by @p callee
+/// (IHostFunctionPolicy::checkResults()), which takes their owns from the host.
+/// @param store The store, re-checked after @p produce, which is host code.
+/// @param callee The host function.
+/// @param side The types they are built in.
+/// @param type The caller's view of the function's type.
+/// @param produce Builds them.
+/// @return They, the host's until delivered; or the host's failure, or LiveValueBytes.
+[[nodiscard]] std::expected<PassedValues, CallError> hostResults(
+    ComponentStore& store,
+    IHostFunctionPolicy& callee,
+    InstanceSide const& side,
+    types::FunctionTypeId type,
+    CallbackRef<std::expected<void, isoline::api::HostFailure>(canonical::ValueBuilder&)> produce);
+
+/// Tells the call @p handle names that its caller goes: it is resolved by nobody then, and nothing of its
+/// caller is read again. Nothing for a call that ended.
+/// @param store The store.
+/// @param handle The call's handle.
+void detachCaller(ComponentStore& store, CancelHandle handle) noexcept;
+
+/// Requests the cancellation of the call @p handle names. An asynchronous host call's callback
+/// (HostCompletion::onCancel()) runs now, and what the host settled the call with by then is delivered. For a
+/// lifted callee (definitions.py's Task.request_cancellation,
 /// 467-476): a task not yet started (waiting to enter its instance) has its implicit thread resumed at once,
 /// which delivers the cancellation and resolves it cancelled; a started one keeps the cancellation pending,
 /// and its implicit thread is resumed only when it blocks cancellable and is ready, which only the callback
@@ -320,7 +362,8 @@ class DirectPlan
                                                      canonical::CoreSignature const& signature);
 
 /// Calls any component function: canonLift() for a lifted one; for a host one, its IHostCallee with the
-/// arguments as @p onStart supplies them and results built in @p resultArena's types.
+/// arguments as @p onStart supplies them and results built in @p resultSide's types; for an asynchronous host
+/// one, startHostCall(), and then the wait for it as canonLift() waits for an async-typed callee.
 /// @param store The store.
 /// @param function The function.
 /// @param resultSide The types the results are built in, for a host function: the caller's.
@@ -689,6 +732,10 @@ class LoweredFunction final: public isoline::api::IHostFunction
     [[nodiscard]] std::expected<void, CallError> runConcurrentAsync(std::span<isoline::api::Value const> args,
                                                                     std::span<isoline::api::Value> results);
 
+    /// Calls the callee for @p caller, which may not have resolved once it returns: the Concurrent mode's
+    /// dispatch. A synchronous host callee resolves it at once.
+    [[nodiscard]] std::expected<void, CallError> callConcurrently(ITaskCaller& caller);
+
     /// How a lowering calls @p callee, decided once: Concurrent for an async type or `async`, or a lifted
     /// callee whose instance may block; else Direct when @p direct is a typed route, else Inline.
     [[nodiscard]] static LoweringMode modeOf(ComponentStore& store,
@@ -706,6 +753,7 @@ class LoweredFunction final: public isoline::api::IHostFunction
                                                      ResolvedOptions const& options,
                                                      ComponentFunction const& callee) noexcept
     {
+        // An asynchronous host callee has an async type, which keeps a task (needsTaskOf()).
         auto const* const host = std::get_if<std::shared_ptr<IHostCallee>>(&callee);
         auto const& info = (*caller.arena)[type];
         if (host == nullptr || needsTaskOf(info) == NeedsTask::Yes

@@ -22,7 +22,7 @@ class CompletionQueue;
 
 /// The live value bytes each outstanding host call's record is charged (CompletionRecord), whatever its size,
 /// so that the store's maxLiveValueBytes caps the host calls a guest can keep waiting at once.
-inline constexpr uint64_t HostCallBytes = 256;
+inline constexpr uint64_t HostCallBytes = 512;
 
 /// What a completion does once drained: run on the store's thread by CompletionQueue::drain(), once per
 /// drain its record was posted for.
@@ -150,6 +150,12 @@ class IHostCompletions
     /// The host calls and ends a completion may still arrive for, read after a drain.
     /// @return Their count.
     [[nodiscard]] virtual uint32_t outstanding() const noexcept = 0;
+
+    /// The host calls made from @p instance's side that a completion may still arrive for, read after a
+    /// drain: what alone can make one of its threads ready.
+    /// @param instance The instance.
+    /// @return Their count.
+    [[nodiscard]] virtual uint32_t outstandingOf(uint32_t instance) const noexcept = 0;
 
     /// Parks the store's thread until a completion is posted or released (at once when one was, or with
     /// nothing outstanding), or the store is interrupted. It may return spuriously: the loop drains, and

@@ -2,6 +2,8 @@
 #include <isoline/component/runtime/PassedValues.hpp>
 
 #include <cstddef>
+#include <expected>
+#include <memory>
 #include <ranges>
 #include <utility>
 #include <variant>
@@ -45,6 +47,19 @@ canonical::Values PassedValues::take() noexcept
     ISOLINE_PRECONDITION(owned != nullptr);
     _store = nullptr;
     return std::move(*owned);
+}
+
+std::expected<canonical::Values, canonical::Trap> PassedValues::keep(
+    std::shared_ptr<canonical::LiveBytesBudget> const& budget) &&
+{
+    if (std::holds_alternative<canonical::Values>(_values))
+        return take();
+    auto copied = values().copyTo(budget);
+    if (!copied)
+        return std::unexpected { canonical::trapOf(canonical::TrapCode::LiveValueBytes,
+                                                   copied.error().limit) };
+    delivered();
+    return std::move(*copied);
 }
 
 void PassedValues::giveBack() noexcept

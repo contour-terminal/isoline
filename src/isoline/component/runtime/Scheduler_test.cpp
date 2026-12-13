@@ -868,6 +868,31 @@ TEST_CASE("Scheduler.loopsEndWhenTheHostLetsGo")
     CHECK(completions.waits == 2);
 }
 
+TEST_CASE("Scheduler.instanceLoopWaitsOnlyForItsOwnHostCalls")
+{
+    // The sync-callee loop (D10) resumes only its instance's threads, and another instance's host call can
+    // make only that instance's threads ready: with nothing else outstanding, the loop is BlockSync at once.
+    // Its own instance's call it waits for, as runUntil() waits for any.
+    auto harness = SchedulerHarness {};
+    auto& completions = harness.completions();
+    completions.open = 1;
+    completions.foreign = 1;
+    completions.onWait = [&]() -> std::expected<void, CallError> {
+        if (completions.waits > 1)
+            return std::unexpected { CallError { trapOf(TrapCode::Interrupted) } };
+        --completions.open;
+        --completions.foreign;
+        return {};
+    };
+    auto const never = isoline::component::runtime::Subtask {};
+    auto const done = SubtaskResolved { .subtask = &never };
+    auto const instance = GENERATE(0U, 1U);
+    auto const ran = harness.scheduler().runInstanceUntil(instance, done);
+    REQUIRE_FALSE(ran.has_value());
+    CHECK(std::get<Trap>(ran.error()).code == TrapCode::BlockSync);
+    CHECK(completions.waits == instance);
+}
+
 TEST_CASE("Scheduler.loopsEndAtACompletionsFailureAndAnInterrupt")
 {
     auto harness = SchedulerHarness {};

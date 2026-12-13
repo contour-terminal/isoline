@@ -503,7 +503,7 @@ forbids `tick` at nesting > 0 (`definitions.py:557`), and Wasmtime rejects a nes
 - `tick`/`runUntil` from inside a host function is refused with a named `ComponentCallError`.
 
 *As built (Task 7.2), the work a drain runs* (a result producer, a deferred turn) is host code as a host function is,
-and keeps these rules: it may call an export, whose loop drains in turn. Wasmtime 51 refuses that
+and keeps these rules: it may call an export, whose loop (its callee instance's, as above) drains in turn. Wasmtime 51 refuses that
 (`check_event_loop_not_running`, `concurrent.rs:1818`; a host future calls the guest through `call_concurrent`, which
 only queues the call), but it can tell its embedder so in the type of the call; here the embedder's `call` is one
 entry point (D2), and whether an export it calls runs a loop is the guest's choice, so a check would let a guest end
@@ -515,7 +515,9 @@ the process, and a refusal would fail a call a host function may make. What nest
 - **termination**: a drain runs what was posted when it began, and polls the interrupt between two works, as nothing
   else does there; the guest code a work calls charges the entry's step budget;
 - **deadlock detection**: a settled host call's record is released before its results are built, so that a loop nested
-  under its producer does not wait for a call that only the frames below it could end.
+  under its producer does not wait for a call that only the frames below it could end; and a nested loop, which is
+  its callee instance's (a host callee's runs no thread), waits only for the host calls made from that instance's
+  side: another's could ready only threads it does not run, so with none of its own outstanding it is BlockSync.
 
 ### D13: Cancellation follows the reference; dropping a store unwinds its fibers
 

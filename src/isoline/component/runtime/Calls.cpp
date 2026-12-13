@@ -206,29 +206,13 @@ namespace
         auto started = onStart();
         if (!started)
             return std::unexpected { std::move(started.error()) };
-        auto const& type = (*resultSide.arena)[resultType];
-        auto builder = canonical::ValueBuilder { *resultSide.arena, resultTypes(type), store.liveBytes() };
         // The owns among the arguments are the callee's from here on, however its call ends.
         started->delivered();
-        if (auto called = callee.call(store, started->values(), builder); !called)
-            return std::unexpected { CallError { called.error() } };
-        if (auto checked = recheckStore(store); !checked)
-            return checked;
-        auto built = builder.finish();
-        if (!built)
-        {
-            if (built.error().code == canonical::ValueErrorCode::Budget)
-                return std::unexpected { CallError {
-                    trapOf(TrapCode::LiveValueBytes, store.liveBytes()->limit()) } };
-            return std::unexpected { CallError {
-                isoline::api::HostFailure { .kind = isoline::api::HostFailureKind::ResultMismatch,
-                                            .code = 0,
-                                            .mismatch = std::nullopt } } };
-        }
-        if (auto checked = callee.checkResults(store, *built); !checked)
-            return std::unexpected { CallError { checked.error() } };
-        // checkResults() took their owns from the host: a lowering that fails gives them back.
-        return onResolve(PassedValues { store, std::move(*built), type.handles, OwnHolder::Host });
+        auto run = [&](canonical::ValueBuilder& builder) {
+            return callee.call(store, started->values(), builder);
+        };
+        // A lowering of the results that fails gives their owns back to the host (PassedValues).
+        return hostResults(store, callee, resultSide, resultType, run).and_then(onResolve);
     }
 
     /// The codes a callback-lifted core function and its callback return, in the low four bits
@@ -252,7 +236,7 @@ namespace
 
     /// The caller of a call whose frames hold it (definitions.py's on_start and on_resolve): a canon_lift's
     /// waiting caller, or a synchronous canon_lower, whose Subtask the two callables resolve. Going away, it
-    /// detaches the callee's task (Review Focus B1): a caller whose frames unwind is never resolved after.
+    /// detaches itself from the call (Review Focus B1): a caller whose frames unwind is never resolved after.
     class StackCaller final: public ITaskCaller
     {
       public:
@@ -266,12 +250,11 @@ namespace
         StackCaller& operator=(StackCaller&&) = delete;
         ~StackCaller() override
         {
-            if (_task)
-                if (auto* task = _store->resources().tasks().find(*_task))
-                    task->detachCaller();
+            if (_callee)
+                detachCaller(*_store, *_callee);
         }
 
-        void taskBegun(CancelHandle handle) noexcept override { _task = handle.task; }
+        void callBegun(CancelHandle handle) noexcept override { _callee = handle; }
 
         [[nodiscard]] std::expected<PassedValues, CallError> start() override { return _onStart(); }
 
@@ -287,7 +270,7 @@ namespace
         ComponentStore* _store;
         OnStart _onStart;
         OnResolve _onResolve;
-        std::optional<TaskId> _task {}; ///< The callee's task, once it began: detached when this goes.
+        std::optional<CancelHandle> _callee {}; ///< The call, once it began: detached when this goes.
     };
 
     /// An implicit thread's place in its instance while it runs (definitions.py's enter_implicit_thread's
@@ -729,9 +712,10 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<CancelHandle, CallError> liftCall(Compon
                                  : TaskExclusivity::Exclusive;
     auto& tasks = store.resources().tasks();
     auto& task = tasks.begin(function.side.instance, exclusivity, caller, function);
-    auto const handle = CancelHandle { .task = task.id() };
+    auto const id = task.id();
+    auto const handle = CancelHandle { .callee = id };
     // Before anything runs: a caller whose frames go detaches the task, however the call ends.
-    caller.taskBegun(handle);
+    caller.callBegun(handle);
     auto thread = [&] {
         if (!options.callback)
             return store.scheduler().createThread(
@@ -745,8 +729,8 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<CancelHandle, CallError> liftCall(Compon
     if (!thread)
     {
         // A refused thread leaves nothing behind: the task ended with its thread if one was made.
-        if (tasks.find(handle.task) != nullptr)
-            tasks.end(handle.task);
+        if (tasks.find(id) != nullptr)
+            tasks.end(id);
         return std::unexpected { CallError { std::move(thread.error()) } };
     }
     task.bindImplicitThread(thread->get());
@@ -756,18 +740,111 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<CancelHandle, CallError> liftCall(Compon
         return std::unexpected { std::move(resumed.error()) };
     // D10's sync-callee loop: the callee instance's ready threads run until the task resolves.
     if ((*function.side.arena)[function.type].asyncness == binary::Asyncness::Sync)
-        if (auto ran = store.scheduler().runInstanceUntil(
-                function.side.instance, TaskResolved { .tasks = &tasks, .task = handle.task });
+        if (auto ran = store.scheduler().runInstanceUntil(function.side.instance,
+                                                          TaskResolved { .tasks = &tasks, .task = id });
             !ran)
             return std::unexpected { std::move(ran.error()) };
     return handle;
+}
+
+std::expected<CancelHandle, CallError> startHostCall(ComponentStore& store,
+                                                     std::shared_ptr<IAsyncHostCallee> const& callee,
+                                                     InstanceSide const& resultSide,
+                                                     types::FunctionTypeId resultType,
+                                                     ITaskCaller& caller) noexcept
+{
+    if (store.state() == StoreState::LockedDown)
+        return std::unexpected { CallError { trapOf(TrapCode::CannotEnter) } };
+    ISOLINE_PRECONDITION(callee != nullptr);
+    auto const active = ActiveCall { store };
+    // The record first: a call the store has no room for leaves its arguments with the caller.
+    auto begun = store.hostCalls().begin(callee, resultSide, resultType, caller);
+    if (!begun)
+        return std::unexpected { CallError { std::move(begun.error()) } };
+    auto const& call = *begun;
+    auto const handle = CancelHandle { .callee = call->id() };
+    caller.callBegun(handle);
+    auto outcome = [&]() -> std::expected<void, CallError> {
+        auto started = caller.start();
+        if (!started)
+            return std::unexpected { std::move(started.error()) };
+        // on_start is the caller's code: an embedder's may have called into the store and swallowed a trap.
+        if (auto checked = recheckStore(store); !checked)
+            return checked;
+        auto args = std::move(*started).keep(store.liveBytes());
+        if (!args)
+            return std::unexpected { CallError { std::move(args.error()) } };
+        if (auto ran = callee->start(store, std::move(*args), call->hostEnd()); !ran)
+            return std::unexpected { CallError { ran.error() } };
+        // What the host settled meanwhile, on this thread or another, is delivered now.
+        return call->deliverSettlement(store);
+    }();
+    if (!outcome)
+    {
+        // The host may keep its end, and settle it later: nothing hears it.
+        store.hostCalls().end(call->id());
+        return std::unexpected { std::move(outcome.error()) };
+    }
+    return handle;
+}
+
+std::expected<PassedValues, CallError> hostResults(
+    ComponentStore& store,
+    IHostFunctionPolicy& callee,
+    InstanceSide const& side,
+    types::FunctionTypeId type,
+    CallbackRef<std::expected<void, isoline::api::HostFailure>(canonical::ValueBuilder&)> produce)
+{
+    auto const& function = (*side.arena)[type];
+    auto builder = canonical::ValueBuilder { *side.arena, resultTypes(function), store.liveBytes() };
+    if (auto produced = produce(builder); !produced)
+        return std::unexpected { CallError { produced.error() } };
+    if (auto checked = recheckStore(store); !checked)
+        return std::unexpected { std::move(checked.error()) };
+    auto built = builder.finish();
+    if (!built)
+    {
+        if (built.error().code == canonical::ValueErrorCode::Budget)
+            return std::unexpected { CallError {
+                trapOf(TrapCode::LiveValueBytes, store.liveBytes()->limit()) } };
+        return std::unexpected { CallError { isoline::api::HostFailure {
+            .kind = isoline::api::HostFailureKind::ResultMismatch, .code = 0, .mismatch = std::nullopt } } };
+    }
+    // It takes their owns from the host, whose they are again unless they are delivered.
+    if (auto checked = callee.checkResults(store, *built); !checked)
+        return std::unexpected { CallError { checked.error() } };
+    return PassedValues { store, std::move(*built), function.handles, OwnHolder::Host };
+}
+
+void detachCaller(ComponentStore& store, CancelHandle handle) noexcept
+{
+    std::visit(core::Overloaded {
+                   [&](TaskId id) {
+                       if (auto* const task = store.resources().tasks().find(id))
+                           task->detachCaller();
+                   },
+                   [&](HostCallId id) {
+                       if (auto const call = store.hostCalls().find(id))
+                           call->detachCaller();
+                   },
+               },
+               handle.callee);
 }
 
 // A switch site (scripts/check-thread-local.py): it resumes the callee's implicit thread.
 ISOLINE_FIBER_SWITCH_SITE std::expected<void, CallError> requestCancellation(ComponentStore& store,
                                                                              CancelHandle handle) noexcept
 {
-    auto* const task = store.resources().tasks().find(handle.task);
+    if (auto const* const hostCall = std::get_if<HostCallId>(&handle.callee))
+    {
+        // Held here: the callback is host code, under which the call may end.
+        auto const call = store.hostCalls().find(*hostCall);
+        if (call == nullptr)
+            return {};
+        call->settlement().requestCancel();
+        return call->deliverSettlement(store);
+    }
+    auto* const task = store.resources().tasks().find(std::get<TaskId>(handle.callee));
     if (task == nullptr || (task->state() != Task::State::Initial && task->state() != Task::State::Started))
         return {};
     auto const initial = task->state() == Task::State::Initial;
@@ -781,6 +858,62 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<void, CallError> requestCancellation(Com
         return {};
     return store.scheduler().resume(*thread);
 }
+
+namespace
+{
+
+    /// Makes a call with @p begin for a caller that waits for it, and waits: the embedder, a host function,
+    /// or a resource destructor's drop. On a fiber its innermost thread waits; on the host's stack the
+    /// store's top-level loop runs (reconciliation item 10), Deadlock when nothing can change; nested under
+    /// another entry there (host code: a host function, a loop's work), only @p nested runs, as
+    /// definitions.py ticks only at nesting depth 0 (D12). The caller counts as an entry (ActiveCall), and
+    /// holds the invocation.
+    /// @param begin `std::expected<CancelHandle, CallError>(ITaskCaller&)`: makes the call.
+    /// @param nested `std::expected<void, CallError>(ReadyPredicate)`: the callee's own loop.
+    template <typename Begin, typename Nested>
+    [[nodiscard]] std::expected<void, CallError> callAndWait(
+        ComponentStore& store, OnStart onStart, OnResolve onResolve, Begin begin, Nested nested)
+    {
+        auto subtask = Subtask {};
+        auto resolve = [&](PassedValues values) -> std::expected<void, CallError> {
+            if (auto resolved = onResolve(std::move(values)); !resolved)
+                return resolved;
+            subtask.resolve(Subtask::State::Returned, {});
+            return {};
+        };
+        auto caller = StackCaller { store, onStart, resolve };
+        if (auto begun = begin(caller); !begun)
+            return std::unexpected { std::move(begun.error()) };
+        if (!subtask.resolved())
+        {
+            auto const done = SubtaskResolved { .subtask = &subtask };
+            // On a fiber its innermost thread waits: the fiber's own, or a seatless one, which refuses
+            // (BlockSync). On the host's stack, under an inline call's seatless thread too (its host import
+            // re-entering the store), the scheduler runs, as the direct route, which keeps none, does: the
+            // store's top-level loop for the outermost entry, the callee's own under any other.
+            if (store.scheduler().currentThread() != nullptr)
+            {
+                if (auto waited = store.currentThread()->waitUntil(done, Cancellable::No); !waited)
+                    return std::unexpected { CallError { std::move(waited.error()) } };
+            }
+            else if (store.activeCalls() > 1)
+            {
+                if (auto ran = nested(done); !ran)
+                    return ran;
+            }
+            else
+            {
+                auto ran = store.scheduler().runUntil(done);
+                if (!ran)
+                    return std::unexpected { std::move(ran.error()) };
+                if (*ran == RunOutcome::Idle)
+                    return std::unexpected { CallError { trapOf(TrapCode::Deadlock) } };
+            }
+        }
+        return recheckStore(store);
+    }
+
+} // namespace
 
 std::expected<void, CallError> canonLift(ComponentStore& store,
                                          LiftedFunction const& function,
@@ -797,38 +930,14 @@ std::expected<void, CallError> canonLift(ComponentStore& store,
         auto const active = ActiveCall { store };
         if (runsInline(store, function))
             return liftedCall(store, function, onStart, onResolve);
-        auto subtask = Subtask {};
-        auto resolve = [&](PassedValues values) -> std::expected<void, CallError> {
-            if (auto resolved = onResolve(std::move(values)); !resolved)
-                return resolved;
-            subtask.resolve(Subtask::State::Returned, {});
-            return {};
-        };
-        auto caller = StackCaller { store, onStart, resolve };
-        if (auto lifted = liftCall(store, function, caller); !lifted)
-            return std::unexpected { std::move(lifted.error()) };
-        if (!subtask.resolved())
-        {
-            auto const done = SubtaskResolved { .subtask = &subtask };
-            // On a fiber its innermost thread waits: the fiber's own, or a seatless one, which refuses
-            // (BlockSync). On the host's stack, under an inline call's seatless thread too (its host import
-            // re-entering the store), the scheduler runs, as the direct route, which keeps none, does.
-            if (store.scheduler().currentThread() != nullptr)
-            {
-                if (auto waited = store.currentThread()->waitUntil(done, Cancellable::No); !waited)
-                    return std::unexpected { CallError { std::move(waited.error()) } };
-            }
-            else
-            {
-                // Reconciliation item 10: an async-typed callee called from the host runs to resolution.
-                auto ran = store.scheduler().runUntil(done);
-                if (!ran)
-                    return std::unexpected { std::move(ran.error()) };
-                if (*ran == RunOutcome::Idle)
-                    return std::unexpected { CallError { trapOf(TrapCode::Deadlock) } };
-            }
-        }
-        return recheckStore(store);
+        return callAndWait(
+            store,
+            onStart,
+            onResolve,
+            [&](ITaskCaller& caller) { return liftCall(store, function, caller); },
+            [&](ReadyPredicate done) {
+                return store.scheduler().runInstanceUntil(function.side.instance, done);
+            });
     }();
     if (!outcome)
     {
@@ -958,11 +1067,30 @@ std::expected<void, CallError> callComponentFunction(ComponentStore& store,
         return canonLift(store, store.lifted(*lifted), onStart, onResolve);
     if (store.state() == StoreState::LockedDown)
         return std::unexpected { CallError { trapOf(TrapCode::CannotEnter) } };
-    auto const& callee = std::get<std::shared_ptr<IHostCallee>>(function);
-    ISOLINE_PRECONDITION(callee != nullptr);
-    auto outcome = [&] {
+    // noexcept as the function is: the precondition below is checked in noexcept code only (GCC's contracts).
+    auto outcome = [&]() noexcept -> std::expected<void, CallError> {
         auto const active = ActiveCall { store };
-        return hostCall(store, *callee, resultSide, resultType, onStart, onResolve);
+        if (auto const* const callee = std::get_if<std::shared_ptr<IHostCallee>>(&function))
+        {
+            ISOLINE_PRECONDITION(*callee != nullptr);
+            return hostCall(store, **callee, resultSide, resultType, onStart, onResolve);
+        }
+        // The threads its wait runs charge a running step budget (D6), as a lifted callee's do.
+        auto const scope = store.coreStore().openInvocation();
+        return callAndWait(
+            store,
+            onStart,
+            onResolve,
+            [&](ITaskCaller& caller) {
+                return startHostCall(store,
+                                     std::get<std::shared_ptr<IAsyncHostCallee>>(function),
+                                     resultSide,
+                                     resultType,
+                                     caller);
+            },
+            [&](ReadyPredicate done) {
+                return store.scheduler().runHostCallsUntil(resultSide.instance, done);
+            });
     }();
     if (!outcome)
     {
@@ -1105,10 +1233,12 @@ std::shared_ptr<canonical::LiveBytesBudget> LoweredFunction::argumentBudget() co
 {
     // A host callee with a cap of its own lifts its arguments into a budget of that cap within the
     // store's; every other callee, into the store's.
-    auto const* const host = std::get_if<std::shared_ptr<IHostCallee>>(&_callee);
-    if (host == nullptr)
-        return _store->liveBytes();
-    auto const cap = (*host)->maxArgumentBytes();
+    auto const cap =
+        std::visit(core::Overloaded {
+                       [](LiftedRef) -> std::optional<uint64_t> { return std::nullopt; },
+                       [](auto const& host) -> std::optional<uint64_t> { return host->maxArgumentBytes(); },
+                   },
+                   _callee);
     if (!cap)
         return _store->liveBytes();
     return std::make_shared<canonical::LiveBytesBudget>(*cap, _store->liveBytes());
@@ -1263,14 +1393,8 @@ std::expected<void, CallError> LoweredFunction::runConcurrentSync(std::span<isol
         [&](Subtask& subtask, OnStart start, OnResolve resolve) -> std::expected<void, CallError> {
             // definitions.py's canon_lower, synchronous: the stack Subtask is the callee's caller.
             auto taskCaller = StackCaller { *_store, start, resolve };
-            if (auto const* lifted = std::get_if<LiftedRef>(&_callee))
-            {
-                if (auto called = liftCall(*_store, _store->lifted(*lifted), taskCaller); !called)
-                    return std::unexpected { std::move(called.error()) };
-            }
-            else if (auto called = callComponentFunction(*_store, _callee, _caller, _type, start, resolve);
-                     !called)
-                return called;
+            if (auto called = callConcurrently(taskCaller); !called)
+                return std::unexpected { std::move(called.error()) };
             if (subtask.resolved())
                 return recheckStore(*_store);
             // D10: it waits on its own fiber. A call on its caller's stack may not block (a start function,
@@ -1285,6 +1409,30 @@ std::expected<void, CallError> LoweredFunction::runConcurrentSync(std::span<isol
                 return std::unexpected { CallError { std::move(waited.error()) } };
             return recheckStore(*_store);
         });
+}
+
+std::expected<void, CallError> LoweredFunction::callConcurrently(ITaskCaller& caller)
+{
+    auto const begun = [](CancelHandle) {
+    };
+    return std::visit(core::Overloaded {
+                          [&](LiftedRef lifted) {
+                              return liftCall(*_store, _store->lifted(lifted), caller).transform(begun);
+                          },
+                          [&](std::shared_ptr<IHostCallee> const&) {
+                              auto start = [&] {
+                                  return caller.start();
+                              };
+                              auto resolve = [&](PassedValues values) {
+                                  return caller.resolve(std::move(values));
+                              };
+                              return callComponentFunction(*_store, _callee, _caller, _type, start, resolve);
+                          },
+                          [&](std::shared_ptr<IAsyncHostCallee> const& callee) {
+                              return startHostCall(*_store, callee, _caller, _type, caller).transform(begun);
+                          },
+                      },
+                      _callee);
 }
 
 /// The Subtask of an asynchronous canon_lower (definitions.py's canon_lower with `async`, 2149-2214): the
@@ -1303,7 +1451,7 @@ class AsyncLowerSubtask final: public Subtask, public ITaskCaller
         std::ranges::copy(args, _args.begin());
     }
 
-    void taskBegun(CancelHandle handle) noexcept override { bindCancel(handle); }
+    void callBegun(CancelHandle handle) noexcept override { bindCancel(handle); }
 
     [[nodiscard]] std::expected<PassedValues, CallError> start() override
     {
@@ -1418,23 +1566,10 @@ std::expected<void, CallError> LoweredFunction::runConcurrentAsync(std::span<iso
     auto const release = [&] {
         subtask.deliverResolve(_store->resources().instances());
         if (auto const handle = subtask.onCancel())
-            if (auto* task = _store->resources().tasks().find(handle->task))
-                task->detachCaller();
+            detachCaller(*_store, *handle);
         _store->waitables().destroy(subtask);
     };
-    auto called = std::expected<void, CallError> {};
-    if (auto const* lifted = std::get_if<LiftedRef>(&_callee))
-        called = liftCall(*_store, _store->lifted(*lifted), subtask).transform([](CancelHandle) {});
-    else
-    {
-        auto start = [&] {
-            return subtask.start();
-        };
-        auto resolve = [&](PassedValues values) {
-            return subtask.resolve(std::move(values));
-        };
-        called = callComponentFunction(*_store, _callee, _caller, _type, start, resolve);
-    }
+    auto called = callConcurrently(subtask);
     if (!called)
     {
         release();
