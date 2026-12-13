@@ -1538,6 +1538,7 @@ namespace
                 case EmitterKind::Fence:
                 case EmitterKind::SharedMemorySize:
                 case EmitterKind::SwappedBinary:
+                case EmitterKind::VectorShiftImmediate:
                 case EmitterKind::VectorSequence:
                 case EmitterKind::CanonicalizeNanVector:
                 case EmitterKind::VectorConstant:
@@ -2992,6 +2993,17 @@ namespace
             }
                 return;
             case EmitterKind::RotateImmediate: emitRotateImmediate(index, emitter, operands, width); return;
+            case EmitterKind::VectorShiftImmediate: {
+                // Wasm takes the count modulo the lane's bits; sshr and ushr encode 1 … bits, so a count of 0
+                // is the alternate, shl #0.
+                auto const bits = uint64_t { emitter.parameter };
+                auto const count = *constantOf(operands[1]) & (bits - 1);
+                _writer.emit(count == 0 ? emitter.alternate : emitter.form,
+                             { _writer.def(resultOf(index)),
+                               use(operands[0]),
+                               immediate(static_cast<int64_t>(count)) });
+            }
+                return;
             case EmitterKind::RotateLeft: {
                 // rotl by k is rotr by -k: rorv takes the amount modulo the width, as Wasm does.
                 auto const negated = _writer.create(RegisterClass::General);

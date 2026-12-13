@@ -179,6 +179,10 @@ enum class EmitterKind : uint8_t
     /// cell.
     CaughtValue,
     SwappedBinary, ///< Three registers, the operands exchanged: form (cmgt b, a for a.lt_s).
+    /// A vector shift by a constant count (RhsShiftImmediate): form (shl, sshr or ushr) by the count masked
+    /// to the lane's bits, the parameter; a count of 0 the alternate (shl #0, a copy), as sshr and ushr
+    /// encode 1 … lane bits alone.
+    VectorShiftImmediate,
     /// A vector sequence (VectorSequences.def), the parameter its VectorSequence.
     VectorSequence,
     /// canonicalizeNanVector of the lane type its immediate names: the CanonicalizeNanSingles or
@@ -247,7 +251,7 @@ struct Emission
     Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
     ConditionCode condition = ConditionCode::Equal; ///< A comparison's condition: when its result is 1.
     uint8_t parameter = 0; ///< A ShiftDirection, an extension's top bit, a DivisionOverflow, a
-                           ///< DivisionResult, an AccessAddress or an AtomicInstructions.
+                           ///< DivisionResult, an AccessAddress, an AtomicInstructions or a lane's bits.
 
     /// Whether both emit alike.
     [[nodiscard]] constexpr bool operator==(Emission const&) const noexcept = default;
@@ -338,6 +342,14 @@ namespace emitters
     constexpr Emission swapped(Mnemonic form) noexcept
     {
         return Emission { .kind = EmitterKind::SwappedBinary, .form = form };
+    }
+
+    /// A VectorShiftImmediate of @p form, or of @p zero for a count of 0, in lanes of @p laneBits.
+    constexpr Emission vectorShiftImmediate(Mnemonic form, Mnemonic zero, uint8_t laneBits) noexcept
+    {
+        return Emission {
+            .kind = EmitterKind::VectorShiftImmediate, .form = form, .alternate = zero, .parameter = laneBits
+        };
     }
 
     /// The vector sequence @p sequence.
