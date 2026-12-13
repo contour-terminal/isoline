@@ -84,6 +84,30 @@ constexpr auto ConstantShiftsText =
 /// How many functions ConstantShiftsText has.
 constexpr auto ConstantShiftCount = std::size_t { 4 };
 
+/// A function of each AVX-512 fusion (P5b Task 23c, D23), whose rows no single operation selects: a bitwise
+/// tree under each of its roots, a rotate of each width, the VNNI dot-accumulate.
+constexpr auto FusionsText = std::string_view {
+    "(module"
+    " (func (param v128 v128 v128) (result v128) (v128.not (v128.xor (local.get 0) (local.get 1))))"
+    " (func (param v128 v128 v128) (result v128) (v128.and (v128.or (local.get 0) (local.get 1)) (local.get "
+    "2)))"
+    " (func (param v128 v128 v128) (result v128) (v128.andnot (v128.or (local.get 0) (local.get 1)) "
+    "(local.get 2)))"
+    " (func (param v128 v128 v128) (result v128) (v128.or (v128.and (local.get 0) (local.get 1)) (local.get "
+    "2)))"
+    " (func (param v128 v128 v128) (result v128) (v128.xor (v128.and (local.get 0) (local.get 1)) (local.get "
+    "2)))"
+    " (func (param v128 v128 v128) (result v128)"
+    "  (v128.or (i32x4.shl (local.get 0) (i32.const 7)) (i32x4.shr_u (local.get 0) (i32.const 25))))"
+    " (func (param v128 v128 v128) (result v128)"
+    "  (v128.or (i64x2.shl (local.get 0) (i32.const 12)) (i64x2.shr_u (local.get 0) (i32.const 52))))"
+    " (func (param v128 v128 v128) (result v128)"
+    "  (i32x4.add (i32x4.dot_i16x8_s (local.get 0) (local.get 1)) (local.get 2))))"
+};
+
+/// How many functions FusionsText has.
+constexpr auto FusionCount = std::size_t { 8 };
+
 /// The module of @p wat, encoded (it must compile).
 [[nodiscard]] std::vector<std::byte> bytesOf(std::string_view wat)
 {
@@ -115,8 +139,9 @@ TEST_CASE("X86_64Simd.everyIntegerRowExercised")
     auto const bytes = bytesOf(integers.wat);
     auto hits = std::vector<uint64_t>(SelectionRowCount, 0);
     // The shifts by a constant count too (their RhsConst32 rows: vpsraq's immediate, GFNI's byte shifts), at
-    // every tier with GFNI, which none holds (D29).
+    // every tier with GFNI, which none holds (D29); and the AVX-512 fusions (D23), at every tier.
     auto const constantShifts = bytesOf(ConstantShiftsText);
+    auto const fusions = bytesOf(FusionsText);
     for (auto const& tier: SimdTierTable)
         for (auto const mode: { ExecutionMode::Deterministic, ExecutionMode::Production })
         {
@@ -127,6 +152,7 @@ TEST_CASE("X86_64Simd.everyIntegerRowExercised")
             selectEvery(bytes, integers.cases.size(), tier.features, mode, count);
             selectEvery(
                 constantShifts, ConstantShiftCount, tier.features.with(CpuFeature::Gfni), mode, count);
+            selectEvery(fusions, FusionCount, tier.features, mode, count);
         }
     auto rows = 0U;
     for (auto const& row: SelectionTable)

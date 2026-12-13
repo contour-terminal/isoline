@@ -55,6 +55,9 @@ namespace
     {
         std::optional<MachineOperand> access {}; ///< The access's memory operand; none for no access.
         uint8_t lane = 0;                        ///< The instruction's lane.
+        /// A fusion row's Op0–Op2, its pattern's operands (D23); none for the instruction's own.
+        std::optional<std::array<ValueId, MaxBitwiseLeaves>> operands {};
+        uint8_t fused = 0; ///< A fusion row's Fused immediate.
     };
 
     /// An operand that an operation reads only as an access's address: a guard's address may fold into it,
@@ -682,6 +685,195 @@ namespace
             return std::nullopt;
         }
 
+        /// What a fusion pattern (isFusionPattern()) makes of its root (P5b Decision D23): the operands its
+        /// row's sequence reads as Op0–Op2, the immediate it reads as Fused, and the instructions and
+        /// constants it folds.
+        struct Fusion
+        {
+            std::array<ValueId, MaxBitwiseLeaves> operands {}; ///< Op0, Op1 and Op2.
+            uint8_t immediate = 0;                             ///< Fused.
+            /// The interior instructions it emits: a tree's interior nodes, a rotate's shifts, the dot.
+            std::array<std::optional<uint32_t>, MaxBitwiseNodes - 1> folded {};
+            std::array<std::optional<ValueId>, 2> counts {}; ///< A rotate's shift counts, read as immediates.
+        };
+
+        /// The instruction defining @p value that a fusion at @p user may fold: one whose value has that one
+        /// use, earlier in @p user's block. Each operation a fusion folds is Pure: it moves to its user.
+        [[nodiscard]] std::optional<uint32_t> foldableDefinitionOf(ValueId value,
+                                                                   uint32_t user) const noexcept
+        {
+            auto const definition = definitionOf(value);
+            if (!definition || _uses[std::to_underlying(value)] != 1
+                || _blockOf[*definition] != _blockOf[user])
+                return std::nullopt;
+            return definition;
+        }
+
+        /// The bitwise tree rooted at @p root (Pattern::BitwiseTree3): grown breadth first from the root,
+        /// iteratively and to at most MaxBitwiseNodes nodes, each operand a foldable bitwise node
+        /// (foldableDefinitionOf()) taken where the tree's distinct leaves stay at most three; leaves
+        /// numbered in first-use order of the nodes in evaluation order. None without an interior node.
+        [[nodiscard]] std::optional<Fusion> bitwiseTreeOf(uint32_t root) const noexcept
+        {
+            auto nodes = std::array<uint32_t, MaxBitwiseNodes> { root };
+            auto count = std::size_t { 1 };
+            auto const members = [&] {
+                return std::span { nodes.data(), count };
+            };
+            // The operands of node @p node its arity reads.
+            auto const operationOf = [this](uint32_t node) noexcept {
+                auto const operation = bitwiseOperationOf(_function.instruction(node).operation);
+                ISOLINE_INVARIANT(operation.has_value()); // only bitwise nodes join the tree
+                return *operation;
+            };
+            auto const operandsOfNode = [&](uint32_t node) {
+                auto const arity = BitwiseOperationTable[static_cast<std::size_t>(operationOf(node))].arity;
+                return _function.operands(_function.instruction(node).operands).first(arity);
+            };
+            // The node of the tree defining @p value, by its position in nodes.
+            auto const memberDefining = [&](ValueId value) -> std::optional<std::size_t> {
+                auto const definition = definitionOf(value);
+                if (!definition)
+                    return std::nullopt;
+                auto const found = std::ranges::find(members(), *definition);
+                if (found == members().end())
+                    return std::nullopt;
+                return static_cast<std::size_t>(std::distance(members().begin(), found));
+            };
+            // The tree's distinct leaves, in first-use order of the nodes in evaluation order (the last
+            // found first: breadth-first order reversed).
+            auto const leavesOf = [&] {
+                auto leaves = std::array<ValueId, MaxBitwiseNodes + 1> {};
+                auto leafCount = std::size_t { 0 };
+                for (auto const node: members() | std::views::reverse)
+                    for (auto const value: operandsOfNode(node))
+                    {
+                        if (memberDefining(value)
+                            || std::ranges::contains(std::span { leaves.data(), leafCount }, value))
+                            continue;
+                        if (leafCount == leaves.size())
+                            return std::pair { leaves, leafCount + 1 };
+                        leaves[leafCount++] = value;
+                    }
+                return std::pair { leaves, leafCount };
+            };
+            for (auto const position: std::views::iota(std::size_t { 0 }, MaxBitwiseNodes))
+            {
+                if (position >= count)
+                    break;
+                for (auto const value: operandsOfNode(nodes[position]))
+                {
+                    if (count == MaxBitwiseNodes)
+                        break;
+                    auto const definition = foldableDefinitionOf(value, root);
+                    if (!definition || !bitwiseOperationOf(_function.instruction(*definition).operation))
+                        continue;
+                    nodes[count++] = *definition;
+                    if (leavesOf().second > MaxBitwiseLeaves)
+                        --count;
+                }
+            }
+            if (count < 2)
+                return std::nullopt;
+            auto const [leaves, leafCount] = leavesOf();
+            auto fusion = Fusion {};
+            for (auto const index: std::views::iota(std::size_t { 0 }, MaxBitwiseLeaves))
+                fusion.operands[index] = leaves[index < leafCount ? index : 0];
+            auto tree = BitwiseTree { .count = static_cast<uint8_t>(count) };
+            for (auto const [order, node]: core::views::enumerate(members() | std::views::reverse))
+            {
+                auto& treeNode = tree.nodes[static_cast<std::size_t>(order)];
+                treeNode.operation = operationOf(node);
+                for (auto const [side, value]: core::views::enumerate(operandsOfNode(node)))
+                {
+                    auto& input = treeNode.inputs[static_cast<std::size_t>(side)];
+                    if (auto const member = memberDefining(value))
+                    {
+                        input = BitwiseInput { .kind = BitwiseInputKind::Node,
+                                               .index = static_cast<uint8_t>(count - 1 - *member) };
+                        continue;
+                    }
+                    auto const known = std::span { leaves.data(), leafCount };
+                    input = BitwiseInput {
+                        .kind = BitwiseInputKind::Leaf,
+                        .index = static_cast<uint8_t>(std::ranges::find(known, value) - known.begin()),
+                    };
+                }
+            }
+            fusion.immediate = ternaryLogicImmediate(tree);
+            for (auto const [slot, node]: core::views::enumerate(members().subspan(1)))
+                fusion.folded[static_cast<std::size_t>(slot)] = node;
+            return fusion;
+        }
+
+        /// The rotate of @p pattern's VectorRotateTable row the or at @p root is: or(shl(x, c), shr_u(x, d)),
+        /// in either order, each shift foldable (foldableDefinitionOf()) and of one x, its counts constants
+        /// that, each modulo the width, sum to it. Op0 is x, Fused c modulo the width.
+        [[nodiscard]] std::optional<Fusion> rotateOf(Pattern pattern, uint32_t root) const noexcept
+        {
+            auto const found = std::ranges::find(VectorRotateTable, pattern, &VectorRotateRow::pattern);
+            ISOLINE_INVARIANT(found != VectorRotateTable.end()); // a rotate pattern has its row
+            auto const& row = *found;
+            auto const operands = _function.operands(_function.instruction(root).operands);
+            if (operands.size() != 2)
+                return std::nullopt; // uncovered(binary-operation-of-two-operands)
+            auto const mask = uint64_t { row.width } - 1U;
+            for (auto const position: { std::size_t { 0 }, std::size_t { 1 } })
+            {
+                auto const left = foldableDefinitionOf(operands[position], root);
+                auto const right = foldableDefinitionOf(operands[1 - position], root);
+                if (!left || !right || _function.instruction(*left).operation != row.shiftLeft
+                    || _function.instruction(*right).operation != row.shiftRight)
+                    continue;
+                auto const shifted = _function.operands(_function.instruction(*left).operands);
+                auto const other = _function.operands(_function.instruction(*right).operands);
+                auto const leftCount = constantOf(shifted[1]);
+                auto const rightCount = constantOf(other[1]);
+                if (shifted[0] != other[0] || !leftCount || !rightCount
+                    || (*leftCount & mask) + (*rightCount & mask) != row.width)
+                    continue;
+                return Fusion { .operands = { shifted[0], shifted[0], shifted[0] },
+                                .immediate = static_cast<uint8_t>(*leftCount & mask),
+                                .folded = { left, right },
+                                .counts = { shifted[1], other[1] } };
+            }
+            return std::nullopt;
+        }
+
+        /// The dot-accumulate the add at @p root is (Pattern::DotAccumulate): an operand, the first tried
+        /// first, that a foldable i32x4.dot_i16x8_s (foldableDefinitionOf()) defines. Op0 and Op1 are the
+        /// dot's operands, Op2 the add's other.
+        [[nodiscard]] std::optional<Fusion> dotAccumulateOf(uint32_t root) const noexcept
+        {
+            auto const operands = _function.operands(_function.instruction(root).operands);
+            if (operands.size() != 2)
+                return std::nullopt; // uncovered(binary-operation-of-two-operands)
+            for (auto const position: { std::size_t { 0 }, std::size_t { 1 } })
+            {
+                auto const dot = foldableDefinitionOf(operands[position], root);
+                if (!dot || _function.instruction(*dot).operation != Operation::I32x4DotI16x8S)
+                    continue;
+                auto const factors = _function.operands(_function.instruction(*dot).operands);
+                return Fusion { .operands = { factors[0], factors[1], operands[1 - position] },
+                                .folded = { dot } };
+            }
+            return std::nullopt;
+        }
+
+        /// What the fusion pattern @p pattern makes of the instruction at @p index; none where it does not
+        /// match, or @p pattern is no fusion's.
+        [[nodiscard]] std::optional<Fusion> fusionOf(Pattern pattern, uint32_t index) const noexcept
+        {
+            switch (pattern)
+            {
+                case Pattern::BitwiseTree3: return bitwiseTreeOf(index);
+                case Pattern::RotateWordsByConstant:
+                case Pattern::RotateQuadwordsByConstant: return rotateOf(pattern, index);
+                case Pattern::DotAccumulate: return dotAccumulateOf(index);
+                default: return std::nullopt;
+            }
+        }
+
         /// The instruction a pattern folds into @p index, and the constant it reads as an immediate.
         struct Match
         {
@@ -692,6 +884,10 @@ namespace
             std::array<std::optional<uint32_t>, 3> widenings {};
             /// NarrowMemoryCopy's: its memories, read as immediates.
             std::array<std::optional<ValueId>, 2> memories {};
+            /// A fusion's (Fusion): the interior instructions it emits, and the constants it reads as
+            /// immediates.
+            std::array<std::optional<uint32_t>, MaxBitwiseNodes - 1> fused {};
+            std::array<std::optional<ValueId>, 2> fusedCounts {}; ///< @copydoc fused
         };
 
         /// What a Narrow…Copy or Narrow…Fill pattern folds into the call of stub @p stub with @p operands:
@@ -755,6 +951,13 @@ namespace
                 case Pattern::AndOfNot:
                     if (auto const folded = foldedNotOf(index))
                         return Match { .folded = folded->complement, .immediate = folded->ones };
+                    return std::nullopt;
+                case Pattern::BitwiseTree3:
+                case Pattern::RotateWordsByConstant:
+                case Pattern::RotateQuadwordsByConstant:
+                case Pattern::DotAccumulate:
+                    if (auto const fusion = fusionOf(pattern, index))
+                        return Match { .fused = fusion->folded, .fusedCounts = fusion->counts };
                     return std::nullopt;
                 case Pattern::RhsSingleUseLoad:
                     if (auto const load = foldableLoad(index, operands[1], instruction.type))
@@ -864,6 +1067,26 @@ namespace
             return _features.containsAll(row.requirement);
         }
 
+        /// Notes what @p match folds: its instructions emitted by its row, its constants read as immediates.
+        void fold(Match const& match)
+        {
+            auto const foldInstruction = [this](std::optional<uint32_t> instruction) {
+                if (instruction)
+                    _coverage[*instruction] = Coverage::Folded;
+            };
+            auto const foldConstant = [this](std::optional<ValueId> value) {
+                if (value)
+                    ++_foldedUses[std::to_underlying(*value)];
+            };
+            foldInstruction(match.folded);
+            foldInstruction(match.foldedLoad);
+            foldConstant(match.immediate);
+            std::ranges::for_each(match.widenings, foldInstruction);
+            std::ranges::for_each(match.memories, foldConstant);
+            std::ranges::for_each(match.fused, foldInstruction);
+            std::ranges::for_each(match.fusedCounts, foldConstant);
+        }
+
         /// Bottom-up, per block: each instruction's row, and what it folds.
         [[nodiscard]] std::expected<void, CompileError> decide()
         {
@@ -887,18 +1110,7 @@ namespace
                         if (!match)
                             continue;
                         _rows[index] = rowIndex;
-                        if (match->folded)
-                            _coverage[*match->folded] = Coverage::Folded;
-                        if (match->foldedLoad)
-                            _coverage[*match->foldedLoad] = Coverage::Folded;
-                        if (match->immediate)
-                            ++_foldedUses[std::to_underlying(*match->immediate)];
-                        for (auto const widening: match->widenings)
-                            if (widening)
-                                _coverage[*widening] = Coverage::Folded;
-                        for (auto const memory: match->memories)
-                            if (memory)
-                                ++_foldedUses[std::to_underlying(*memory)];
+                        fold(*match);
                         break;
                     }
                     Require(_rows[index] != intermediate::Unnumbered); // every operation has a baseline row
@@ -2113,8 +2325,19 @@ namespace
             }
                 return;
             case EmitterKind::Sequence: emitSequence(static_cast<Sequence>(emitter.parameter), index); return;
-            case EmitterKind::VectorSequence:
-                emitVectorSequence(static_cast<VectorSequence>(emitter.parameter), emitter.encoding, index);
+            case EmitterKind::VectorSequence: {
+                // A fusion row's sequence reads its pattern's operands and immediate (D23).
+                auto context = SequenceContext {};
+                if (isFusionPattern(row.pattern))
+                {
+                    auto const fusion = fusionOf(row.pattern, index);
+                    Require(fusion.has_value()); // the pattern matched it
+                    context.operands = fusion->operands;
+                    context.fused = fusion->immediate;
+                }
+                emitVectorSequence(
+                    static_cast<VectorSequence>(emitter.parameter), emitter.encoding, index, context);
+            }
                 return;
             case EmitterKind::CanonicalizeNanVector:
                 emitVectorSequence(static_cast<Type>(immediates[0]) == Type::F32
@@ -2889,13 +3112,17 @@ namespace
     {
         auto const operands = operandsOf(index);
         auto created = std::array<std::optional<VirtualRegister>, SequenceRegisterSlots> {};
+        // Operand @p position: the instruction's, or a fusion's (SequenceContext::operands).
+        auto const operandAt = [&](std::size_t position) {
+            return context.operands ? (*context.operands)[position] : operands[position];
+        };
         // The register of a slot read: an operand's own, or the one its definition created.
         auto const registerFor = [&](SequenceSlot slot) {
             switch (slot)
             {
-                case SequenceSlot::Operand0: return registerOf(operands[0]);
-                case SequenceSlot::Operand1: return registerOf(operands[1]);
-                case SequenceSlot::Operand2: return registerOf(operands[2]);
+                case SequenceSlot::Operand0: return registerOf(operandAt(0));
+                case SequenceSlot::Operand1: return registerOf(operandAt(1));
+                case SequenceSlot::Operand2: return registerOf(operandAt(2));
                 default: break;
             }
             auto const& reg = created[std::to_underlying(slot)];
@@ -2961,6 +3188,7 @@ namespace
                         return immediate(LaneImmediate::unpacked(operand.value).of(context.lane));
                     case SequenceSlot::Count:
                         return immediate(static_cast<int64_t>(countOf(static_cast<uint64_t>(operand.value))));
+                    case SequenceSlot::Fused: return immediate(context.fused);
                     case SequenceSlot::Mask1: return immediate(std::to_underlying(Opmask::K1));
                     case SequenceSlot::Constant:
                         options.broadcast = EmbeddedBroadcast::Element;

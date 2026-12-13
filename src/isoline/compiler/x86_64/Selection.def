@@ -10,7 +10,9 @@
 // - RootOperation: the intermediate::Operation it selects.
 // - Pattern: what it asks of the operands (Pattern): Any, RhsConst32, RhsNonZeroConst, StoredConst,
 //   RhsSingleUseLoad, AddressAddConst, ScaledIndexAdd, CompareIntoBranch, CompareIntoSelect, NarrowMemoryCopy,
-//   NarrowSharedMemoryCopy, UnusedResultConst, UnusedResult, StoredReadModifyWriteConst, StoredReadModifyWrite.
+//   NarrowSharedMemoryCopy, UnusedResultConst, UnusedResult, StoredReadModifyWriteConst, StoredReadModifyWrite;
+//   and D23's fusions (Task 23c), each ahead of the rows it replaces: BitwiseTree3, RotateWordsByConstant,
+//   RotateQuadwordsByConstant, DotAccumulate.
 // - Requires: the CPU features the row needs, a set (requirements::Ssse3, Sse41, Sse41Tier, Sse42, Avx, AvxSsse3,
 //   AvxSse41, AvxSse42, Avx2, Fma, Popcnt, Lzcnt, Bmi1, Bmi2, Avx512, Avx512Dq, Avx512Bitalg, Avx512Bw,
 //   Avx512Vnni, AvxGfni), or Baseline for none. A row applies when every feature of its set is the target's
@@ -520,15 +522,22 @@ ISOLINE_SELECTION(F64x2LeAvx,                        F64x2Le,                   
 ISOLINE_SELECTION(F64x2Le,                           F64x2Le,                   Any, Baseline, 1,  vectorSequence(LessEqualDoubles))
 ISOLINE_SELECTION(F64x2GeAvx,                        F64x2Ge,                   Any, Avx,      1,  vexSequence(GreaterEqualDoubles))
 ISOLINE_SELECTION(F64x2Ge,                           F64x2Ge,                   Any, Baseline, 1,  vectorSequence(GreaterEqualDoubles))
+ISOLINE_SELECTION(V128NotTernaryLogicAvx512,             V128Not,                   BitwiseTree3, Avx512, 1,  evexSequence(TernaryLogicAvx512))
 ISOLINE_SELECTION(V128NotAvx512,                       V128Not,                   Any, Avx512,      1,  evexSequence(NotAvx512))
 ISOLINE_SELECTION(V128NotAvx,                        V128Not,                   Any, Avx,      2,  vexSequence(Not))
 ISOLINE_SELECTION(V128Not,                           V128Not,                   Any, Baseline, 2,  vectorSequence(Not))
+ISOLINE_SELECTION(V128AndTernaryLogicAvx512,             V128And,                   BitwiseTree3, Avx512, 1,  evexSequence(TernaryLogicAvx512))
 ISOLINE_SELECTION(V128AndAvx,                        V128And,                   Any, Avx,      1,  vexSequence(And))
 ISOLINE_SELECTION(V128And,                           V128And,                   Any, Baseline, 1,  vectorSequence(And))
+ISOLINE_SELECTION(V128AndnotTernaryLogicAvx512,          V128Andnot,                BitwiseTree3, Avx512, 1,  evexSequence(TernaryLogicAvx512))
 ISOLINE_SELECTION(V128AndnotAvx,                     V128Andnot,                Any, Avx,      1,  vexSequence(BitwiseAndNot))
 ISOLINE_SELECTION(V128Andnot,                        V128Andnot,                Any, Baseline, 1,  vectorSequence(BitwiseAndNot))
+ISOLINE_SELECTION(V128OrRotateWordsAvx512,               V128Or,                    RotateWordsByConstant, Avx512, 1,  evexSequence(RotateLeftWordsAvx512))
+ISOLINE_SELECTION(V128OrRotateQuadwordsAvx512,           V128Or,                    RotateQuadwordsByConstant, Avx512, 1,  evexSequence(RotateLeftQuadwordsAvx512))
+ISOLINE_SELECTION(V128OrTernaryLogicAvx512,              V128Or,                    BitwiseTree3, Avx512, 1,  evexSequence(TernaryLogicAvx512))
 ISOLINE_SELECTION(V128OrAvx,                         V128Or,                    Any, Avx,      1,  vexSequence(Or))
 ISOLINE_SELECTION(V128Or,                            V128Or,                    Any, Baseline, 1,  vectorSequence(Or))
+ISOLINE_SELECTION(V128XorTernaryLogicAvx512,             V128Xor,                   BitwiseTree3, Avx512, 1,  evexSequence(TernaryLogicAvx512))
 ISOLINE_SELECTION(V128XorAvx,                        V128Xor,                   Any, Avx,      1,  vexSequence(Xor))
 ISOLINE_SELECTION(V128Xor,                           V128Xor,                   Any, Baseline, 1,  vectorSequence(Xor))
 ISOLINE_SELECTION(V128BitselectAvx512,                 V128Bitselect,             Any, Avx512,      1,  evexSequence(BitselectAvx512))
@@ -720,6 +729,7 @@ ISOLINE_SELECTION(I32x4ShrSAvx,                      I32x4ShrS,                 
 ISOLINE_SELECTION(I32x4ShrS,                         I32x4ShrS,                 Any, Baseline, 3,  vectorSequence(ShiftRightSignedWords))
 ISOLINE_SELECTION(I32x4ShrUAvx,                      I32x4ShrU,                 Any, Avx,      3,  vexSequence(ShiftRightUnsignedWords))
 ISOLINE_SELECTION(I32x4ShrU,                         I32x4ShrU,                 Any, Baseline, 3,  vectorSequence(ShiftRightUnsignedWords))
+ISOLINE_SELECTION(I32x4AddDotAvx512Vnni,                I32x4Add,                  DotAccumulate, Avx512Vnni, 1,  evexSequence(DotAccumulateHalfwordsAvx512Vnni))
 ISOLINE_SELECTION(I32x4AddAvx,                       I32x4Add,                  Any, Avx,      1,  vexSequence(AddWords))
 ISOLINE_SELECTION(I32x4Add,                          I32x4Add,                  Any, Baseline, 1,  vectorSequence(AddWords))
 ISOLINE_SELECTION(I32x4SubAvx,                       I32x4Sub,                  Any, Avx,      1,  vexSequence(SubtractWords))

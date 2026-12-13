@@ -11,7 +11,8 @@
 // result), Op0, Op1 and Op2 (the operation's operands, Op0 the lowest on the stack), V0 … V19 (temporary
 // vectors), G0 … G2 (temporary General registers), Mem (the access), imm(n) and lane(…) (an immediate of the
 // instruction's lane: LaneImmediate), count(mask) (a RhsConst32 row's constant second operand, masked) and
-// shiftMatrix(V, shift) (GFNI's matrix of a byte shift by it); an AVX-512 row's (evexSequence()) also K1 (the opmask k1),
+// shiftMatrix(V, shift) (GFNI's matrix of a byte shift by it), Fused (the immediate a fusion row's pattern
+// computes, whose Op0–Op2 are that pattern's operands); an AVX-512 row's (evexSequence()) also K1 (the opmask k1),
 // broadcast(value) (a pool constant in every lane) and masked(step) (k1 its write mask), and its forms may be
 // VEX and EVEX rows' (a two-address one written after the source its destination starts as). cmpps's
 // predicates: 0 eq, 1 lt, 2 le, 3 unord, 4 neq (vcmpps's also 0x1D ge_oq); roundps's modes (RoundingMode,
@@ -290,6 +291,15 @@ ISOLINE_X86_64_VECTOR_SEQUENCE(LessEqualQuadwordsAvx512,
     step(VpcmpgtqRRR, { V0, Op0, Op1 }), step(VpternlogqRRRI, { Res, V0, V0, V0, imm(0x55) }))
 ISOLINE_X86_64_VECTOR_SEQUENCE(GreaterEqualQuadwordsAvx512,
     step(VpcmpgtqRRR, { V0, Op1, Op0 }), step(VpternlogqRRRI, { Res, V0, V0, V0, imm(0x55) }))
+// D23's fusion rows (Task 23c), their Op0–Op2 the fusion pattern's operands and Fused its immediate: a bitwise
+// tree of at most three leaves by one vpternlogd, its leaves in first-use order A (the destination's first
+// value), B and C and its immediate their truth table (ternaryLogicImmediate()); a rotate by vprold or vprolq,
+// the shl's count its immediate; i32x4.add of i32x4.dot_i16x8_s(a, b) and c by vpdpwssd, which wraps as paddd
+// does (exact: the pair sum is computed without saturation and added to c modulo 2^32).
+ISOLINE_X86_64_VECTOR_SEQUENCE(TernaryLogicAvx512, step(VpternlogdRRRI, { Res, Op0, Op1, Op2, Fused }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(RotateLeftWordsAvx512, step(VproldRRI, { Res, Op0, Fused }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(RotateLeftQuadwordsAvx512, step(VprolqRRI, { Res, Op0, Fused }))
+ISOLINE_X86_64_VECTOR_SEQUENCE(DotAccumulateHalfwordsAvx512Vnni, step(VpdpwssdRRR, { Res, Op2, Op0, Op1 }))
 // i64x2.shr_s by vpsraq: the count masked to 63 and moved into an XMM register (as every shift by a register
 // is), or a constant count its immediate (Count, the RhsConst32 row's).
 ISOLINE_X86_64_VECTOR_SEQUENCE(ShiftRightSignedQuadwordsAvx512,
