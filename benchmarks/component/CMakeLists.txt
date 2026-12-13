@@ -44,7 +44,7 @@ if(ISOLINE_TESTING)
                          PASS_REGULAR_EXPRESSION "the component did not load")
     # The instructions per call baseline-instructions.json pins, and the bar, measured under callgrind
     # (measure.py check): a tree not built Release, a cross build and a machine without valgrind skip it, and
-    # a tree of another compiler skips only the pinned counts. Its self-test
+    # a tree for another processor or of another compiler skips only the pinned counts. Its self-test
     # needs only Python. The interpreter is named by its path, as tests/CMakeLists.txt's Python tests do.
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)

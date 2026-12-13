@@ -3,7 +3,9 @@
 """Self-test of measure.py's pinned counts (`check`): which cells moved, when a tree is skipped, and what a tree
 names as its compiler and build type."""
 
+import contextlib
 import importlib.util
+import io
 import pathlib
 import tempfile
 import unittest
@@ -15,7 +17,7 @@ SPEC.loader.exec_module(measure)
 
 
 def baselineOf(cells, tolerance=0.002, compiler="Clang 22"):
-    return {"compiler": compiler, "releaseFlags": "-O3 -DNDEBUG", "tolerance": tolerance,
+    return {"architecture": "aarch64", "compiler": compiler, "releaseFlags": "-O3 -DNDEBUG", "tolerance": tolerance,
             "bar": {"path": "typed", "over": "hand-written", "limit": 0.99}, "instructions": cells}
 
 
@@ -48,15 +50,17 @@ SKIPS = [
     ("Release", None, False, True),
 ]
 
-# (compiler, Release flags, pins skipped): the pinned counts are Clang 22's at -O3 -DNDEBUG; any other compiler
-# or flags still check the bar.
+# (compiler, Release flags, processor, pins skipped): the pinned counts are Clang 22's at -O3 -DNDEBUG for
+# aarch64; any other compiler, flags or processor still check the bar.
 PINS = [
-    ("Clang 22", "-O3 -DNDEBUG", False),
-    ("Clang 21", "-O3 -DNDEBUG", True),
-    ("GNU 22", "-O3 -DNDEBUG", True),
-    ("MSVC 19", "-O3 -DNDEBUG", True),
-    ("Clang 22", "-O2", True),
-    ("Clang 22", "", True),
+    ("Clang 22", "-O3 -DNDEBUG", "aarch64", False),
+    ("Clang 21", "-O3 -DNDEBUG", "aarch64", True),
+    ("GNU 22", "-O3 -DNDEBUG", "aarch64", True),
+    ("MSVC 19", "-O3 -DNDEBUG", "aarch64", True),
+    ("Clang 22", "-O2", "aarch64", True),
+    ("Clang 22", "", "aarch64", True),
+    ("Clang 22", "-O3 -DNDEBUG", "x86_64", True),
+    ("Clang 22", "-O3 -DNDEBUG", "", True),
 ]
 
 
@@ -120,11 +124,34 @@ class SkipTest(unittest.TestCase):
                 reason = measure.skipReason(buildType, valgrind, cross)
                 self.assertEqual(reason is not None, skipped, reason)
 
-    def testOnlyThePinsAreTheBaselinesCompilerAndFlags(self):
-        for compiler, releaseFlags, skipped in PINS:
-            with self.subTest(compiler=compiler, releaseFlags=releaseFlags):
-                reason = measure.pinsSkipReason(baselineOf({}), compiler, releaseFlags)
+    def testOnlyThePinsAreTheBaselinesCompilerFlagsAndProcessor(self):
+        for compiler, releaseFlags, architecture, skipped in PINS:
+            with self.subTest(compiler=compiler, releaseFlags=releaseFlags, architecture=architecture):
+                reason = measure.pinsSkipReason(baselineOf({}), compiler, releaseFlags, architecture)
                 self.assertEqual(reason is not None, skipped, reason)
+
+    def testABaselineWithoutAProcessorIsRefused(self):
+        # A --baseline file from before the key: a refusal that names the key, not a KeyError.
+        old = baselineOf({})
+        del old["architecture"]
+        with self.assertRaisesRegex(measure.Refused, "names no architecture"):
+            measure.pinsSkipReason(old, "Clang 22", "-O3 -DNDEBUG", "aarch64")
+
+    def testACheckRefusesSuchABaselineBeforeMeasuring(self):
+        old = baselineOf({})
+        del old["architecture"]
+        with tempfile.TemporaryDirectory() as scratch:
+            path = pathlib.Path(scratch) / "baseline.json"
+            path.write_text(measure.json.dumps(old))
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                status = measure.main(["check", "--tree", scratch, "--baseline", str(path)])
+        self.assertEqual(status, 1)
+        self.assertIn("names no architecture", stderr.getvalue())
+
+    def testTheCommittedBaselineNamesItsProcessor(self):
+        baseline = measure.json.loads(measure.DEFAULT_BASELINE.read_text())
+        self.assertEqual(baseline["architecture"], "aarch64")
 
 
 PATHS = ["typed", "dynamic", "hand-written"]
@@ -157,7 +184,8 @@ class TreeTest(unittest.TestCase):
         (directory / "CMakeFiles" / "4.1.2").mkdir(parents=True)
         (directory / "CMakeFiles" / "4.1.2" / "CMakeCXXCompiler.cmake").write_text(compilerFile)
         (directory / "CMakeFiles" / "4.1.2" / "CMakeSystem.cmake").write_text(
-            f'set(CMAKE_SYSTEM_NAME "Linux")\nset(CMAKE_CROSSCOMPILING "{cross}")\n')
+            f'set(CMAKE_SYSTEM_NAME "Linux")\nset(CMAKE_SYSTEM_PROCESSOR "x86_64")\n'
+            f'set(CMAKE_CROSSCOMPILING "{cross}")\n')
         (directory / "CMakeCache.txt").write_text(cache)
         return directory
 
@@ -167,6 +195,7 @@ class TreeTest(unittest.TestCase):
                          "CMAKE_AR:FILEPATH=/usr/bin/ar\nCMAKE_BUILD_TYPE:STRING=Release\n")
         self.assertEqual(measure.compilerOf(tree), "Clang 22")
         self.assertEqual(measure.buildTypeOf(tree), "Release")
+        self.assertEqual(measure.architectureOf(tree), "x86_64")
         self.assertFalse(measure.crossCompiled(tree))
 
     def testCrossBuild(self):
@@ -184,6 +213,13 @@ class TreeTest(unittest.TestCase):
         tree = self.tree("", "")
         with self.assertRaises(measure.Refused):
             measure.compilerOf(tree)
+
+    def testNoProcessorIsRefused(self):
+        tree = self.tree("", "")
+        (tree / "CMakeFiles" / "4.1.2" / "CMakeSystem.cmake").write_text('set(CMAKE_SYSTEM_NAME "Linux")\n')
+        with self.assertRaises(measure.Refused):
+            measure.architectureOf(tree)
+
 
 
 if __name__ == "__main__":

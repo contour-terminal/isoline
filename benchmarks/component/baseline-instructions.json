@@ -1,4 +1,5 @@
 {
+  "architecture": "aarch64",
   "compiler": "Clang 22",
   "releaseFlags": "-O3 -DNDEBUG",
   "tolerance": 0.002,
