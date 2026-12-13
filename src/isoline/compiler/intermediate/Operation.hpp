@@ -352,6 +352,18 @@ enum class Extension : uint8_t
 /// The last Extension enumerator, for the range of an Extension immediate.
 inline constexpr auto LastExtension = Extension::Sign;
 
+/// What is known of a reference's nullness where checkFunctionReference reads it: its `nullness` immediate.
+enum class Nullness : uint8_t
+{
+    MaybeNull, ///< Nothing: the check tests the kind byte and traps on a null.
+    /// Not null: every path to the check passed a br_on_null's fall-through or a ref.as_non_null of the same
+    /// value, so its trap never fires and need not be emitted.
+    NonNull,
+};
+
+/// The last Nullness enumerator, for the range of a Nullness immediate.
+inline constexpr auto LastNullness = Nullness::NonNull;
+
 /// What a vector load does with the bytes it reads (P5b Task 18): the loadVector's `vector_load` immediate,
 /// one enumerator per form of binary::VectorShape a load takes, by width and extension.
 enum class VectorLoad : uint8_t
@@ -451,11 +463,12 @@ enum class ImmediateField : uint8_t
     /// The innermost try_table around a safepoint, by its index among its function's handler records;
     /// NoHandler for none (ExceptionSite::innermostHandler).
     Handler,
-    Cell, ///< Which ExecutionState::hostScratch cell a caught value is read from (caughtValue).
+    Cell,     ///< Which ExecutionState::hostScratch cell a caught value is read from (caughtValue).
+    Nullness, ///< A Nullness: what is known of checkFunctionReference's reference.
 };
 
 /// The last ImmediateField enumerator, for checking ImmediateFieldTable's size.
-inline constexpr auto LastImmediateField = ImmediateField::Cell;
+inline constexpr auto LastImmediateField = ImmediateField::Nullness;
 
 /// One immediate field: its name in the Printer's text, and the values it may hold.
 struct ImmediateFieldRow
@@ -608,6 +621,10 @@ inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
       .name = "cell",
       .values = ImmediateValues::UpTo,
       .maximum = detail::IndexMaximum },
+    { .field = ImmediateField::Nullness,
+      .name = "nullness",
+      .values = ImmediateValues::UpTo,
+      .maximum = std::to_underlying(LastNullness) },
 });
 
 /// The immediate layouts of Operations.def's ImmediateSchema column: the rows of ImmediateSchemaTable.
@@ -661,12 +678,13 @@ enum class ImmediateSchema : uint8_t
     /// may unwind to in its own function, in unwind order (P5b Decisions D15 and D16). throwReference's, and
     /// what a call of SafepointCallTable appends to its own immediates where it is a safepoint.
     SafepointSite,
-    ThrowSite,   ///< {tag}, then SafepointSite's fields and exception edges: throw.
-    CaughtValue, ///< {cell, type}: caughtValue.
+    ThrowSite,              ///< {tag}, then SafepointSite's fields and exception edges: throw.
+    CaughtValue,            ///< {cell, type}: caughtValue.
+    FunctionReferenceCheck, ///< {trap, nullness}: checkFunctionReference.
 };
 
 /// The last ImmediateSchema enumerator, for checking ImmediateSchemaTable's size.
-inline constexpr auto LastImmediateSchema = ImmediateSchema::CaughtValue;
+inline constexpr auto LastImmediateSchema = ImmediateSchema::FunctionReferenceCheck;
 
 /// Which type a memory access's `size` immediate is checked against: an access is at most as wide as its
 /// type, a float access is as wide as its type, and only a narrower load extends with a sign.
@@ -751,6 +769,7 @@ namespace detail
     /// the site (P5b Decision D15).
     inline constexpr auto ExceptionEdgeFields = TargetFields;
     inline constexpr auto CaughtValueFields = std::to_array({ Cell, Type });
+    inline constexpr auto FunctionReferenceCheckFields = std::to_array({ Trap, Nullness });
 } // namespace detail
 
 /// Every immediate layout, in ImmediateSchema order.
@@ -841,6 +860,9 @@ inline constexpr auto ImmediateSchemaTable = std::to_array<ImmediateSchemaRow>({
       .fixed = detail::CaughtValueFields,
       .repeated = detail::NoFields,
       .types = WasmTypes },
+    { .schema = ImmediateSchema::FunctionReferenceCheck,
+      .fixed = detail::FunctionReferenceCheckFields,
+      .repeated = detail::NoFields },
 });
 
 /// Every operation of the intermediate representation, generated from Operations.def. Two bytes: P5b's

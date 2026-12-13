@@ -256,6 +256,18 @@ namespace
         /// A loop's: per BackEdgePoll, the cold block its landing pads jump to, which polls once and jumps to
         /// the header (Translation::exceptionBackEdge()); none until a safepoint's pad needs it.
         std::array<uint32_t, BackEdgePollCount> exceptionBackEdges { Unnumbered, Unnumbered };
+        /// Which stretch of its code the path is in: new for each construct and for an if's else arm, so that
+        /// a NonNullProof made in it holds only while the stretch lasts.
+        uint32_t scope = 0;
+    };
+
+    /// Where translation proved a value not null (a br_on_null's fall-through, a ref.as_non_null): what the
+    /// code after it, up to the end of its construct or an if's else, may take for granted. Unproved where
+    /// depth is Unnumbered.
+    struct NonNullProof
+    {
+        uint32_t depth = Unnumbered; ///< The innermost construct open where it was made, by its index.
+        uint32_t scope = 0;          ///< That construct's scope then.
     };
 
     /// One exception edge of the safepoint being emitted: its landing pad, the try_table it unwinds to, and
@@ -441,6 +453,13 @@ namespace
         [[nodiscard]] Outcome branchOnNull(uint32_t index, uint32_t depth);
         /// br_on_non_null to the label @p depth deep, of the instruction at @p index (for its branch hint).
         [[nodiscard]] Outcome branchOnNonNull(uint32_t index, uint32_t depth);
+        /// Notes that @p reference is not null from here to the end of the innermost construct's scope,
+        /// unless a wider proof of it already holds.
+        void proveNonNull(ValueId reference);
+        /// What translation proved of @p reference here: NonNull where a proof of it holds.
+        [[nodiscard]] intermediate::Nullness nullnessOf(ValueId reference) const noexcept;
+        /// A scope not given out before (Frame::scope).
+        [[nodiscard]] uint32_t nextScope() noexcept { return ++_lastScope; }
         void select(binary::Instruction const& instruction);
 
         // --- memories, tables, indirect calls
@@ -630,6 +649,8 @@ namespace
         binary::FuncType const* _callee = nullptr; ///< The type of the call being translated.
         Reach _reach = Reach::Reachable;
         uint32_t _nextOrdinal = 0;
+        uint32_t _lastScope = 0;                 ///< The last Frame::scope given out.
+        std::pmr::vector<NonNullProof> _nonNull; ///< Per value, its proof; up to the last value proved.
         uint32_t _tableStamp = 0;
         uint32_t _stamp = 0;
         uint64_t _branchArguments = 0; ///< Charged against CompileLimits::maxBranchArguments.
@@ -692,7 +713,8 @@ namespace
         _contextCount { input.index.memoryCount() > 0 ? static_cast<uint32_t>(MemoryContextValues) : 1U },
         _storedCountdown {},
         _sites { input.exceptionSites == ExceptionSites::AtEveryCall ? ExceptionSites::AtEveryCall
-                                                                     : input.index.exceptionSites() }
+                                                                     : input.index.exceptionSites() },
+        _nonNull(&memory)
     {
         // The hints of this function: a run of the module's, which are ordered by function.
         auto const& hints = _module.branchHints;
@@ -807,6 +829,7 @@ namespace
                              .bodyIndex = 0,
                              .typesBegin = 0,
                              .resultCount = static_cast<uint32_t>(_type.results.size()) };
+        frame.scope = nextScope();
         if (auto pushed = pushTypes(_type.results); !pushed)
             return pushed;
         _frames.push_back(frame);
@@ -910,6 +933,7 @@ namespace
             case Opcode::RefAsNonNull:
                 trapIf(emitValue(Operation::RefIsNull, Type::I32, std::array { _stack.back() }),
                        runtime::TrapCode::NullReference);
+                proveNonNull(_stack.back());
                 return {};
             case Opcode::BrOnNull: return branchOnNull(index, instruction.a);
             case Opcode::BrOnNonNull: return branchOnNonNull(index, instruction.a);
@@ -2002,8 +2026,9 @@ namespace
                                                     CallFormRow const& form)
     {
         // The reference's order, before the callee's FunctionEntry poll: a null reference traps
-        // NullFunctionReference. Nothing else is checked: the validator typed the reference, and the store
-        // issued its address (P5b Decision D8).
+        // NullFunctionReference, which a reference proved not null here never does (nullnessOf()). Nothing
+        // else is checked: the validator typed the reference, and the store issued its address (P5b Decision
+        // D8).
         auto const typeIndex = instruction.a;
         auto const& type = _module.types[typeIndex];
         if (auto typed = calleeTypes(type); !typed)
@@ -2017,7 +2042,8 @@ namespace
         auto const row = emitValue(Operation::CheckFunctionReference,
                                    Type::Pointer,
                                    std::array { reference },
-                                   std::array { immediateOf(runtime::TrapCode::NullFunctionReference) });
+                                   std::array { immediateOf(runtime::TrapCode::NullFunctionReference),
+                                                immediateOf(nullnessOf(reference)) });
         auto const arguments = static_cast<uint32_t>(type.params.size());
         _arguments.clear();
         _arguments.push_back(row);
@@ -2033,7 +2059,31 @@ namespace
         _stack.push_back(emitValue(Operation::RefIsNull, Type::I32, std::array { reference }));
         auto outcome = branchIf(index, depth);
         _stack.push_back(reference);
+        proveNonNull(reference);
         return outcome;
+    }
+
+    void Translation::proveNonNull(ValueId reference)
+    {
+        if (nullnessOf(reference) == intermediate::Nullness::NonNull)
+            return;
+        auto const slot = std::size_t { std::to_underlying(reference) };
+        if (_nonNull.size() <= slot)
+            _nonNull.resize(slot + 1);
+        _nonNull[slot] = NonNullProof { .depth = static_cast<uint32_t>(_frames.size() - 1),
+                                        .scope = _frames.back().scope };
+    }
+
+    intermediate::Nullness Translation::nullnessOf(ValueId reference) const noexcept
+    {
+        // A proof holds while the construct it was made in is open and in the same scope: its end, or an if's
+        // else, is a point that paths without the proof reach.
+        auto const slot = std::size_t { std::to_underlying(reference) };
+        if (slot >= _nonNull.size())
+            return intermediate::Nullness::MaybeNull;
+        auto const& proof = _nonNull[slot];
+        auto const holds = proof.depth < _frames.size() && _frames[proof.depth].scope == proof.scope;
+        return holds ? intermediate::Nullness::NonNull : intermediate::Nullness::MaybeNull;
     }
 
     Translation::Outcome Translation::branchOnNonNull(uint32_t index, uint32_t depth)
@@ -2130,6 +2180,7 @@ namespace
                              .paramCount = static_cast<uint32_t>(params.size()),
                              .resultCount = static_cast<uint32_t>(results.size()),
                              .modifiedBegin = static_cast<uint32_t>(_modified.size()) };
+        frame.scope = nextScope();
         if (auto pushed = pushTypes(params); !pushed)
             return pushed; // uncovered(unrepresentable-value-unproduced)
         if (auto pushed = pushTypes(results); !pushed)
@@ -2242,6 +2293,7 @@ namespace
             _context[value] = snapshot[frame.paramCount + value];
         _storedCountdown = frame.storedAtEntry;
         frame.elseArm = ElseArm::Begun;
+        frame.scope = nextScope(); // the then arm's proofs do not reach the else arm
         switchTo(BlockId { frame.elseBlock });
         _reach = Reach::Reachable;
     }

@@ -262,8 +262,10 @@ ISOLINE_OPERATION(TypeId, "type_id", None, I32, ReadsContext, TypeIndex)
 // issued, always below its dispatch rows, so the address is never compared to trap; under
 // SpectreGuard::Enabled an address at or past the rows' capacity, which only a misspeculated path forms,
 // selects 0. The validator typed the reference, so no TypeId is compared either (P5b Decision D8). It is
-// the root guard of every use of a dispatch row (GuardedUseTable), loadTableRow's included.
-ISOLINE_OPERATION(CheckFunctionReference, "check_function_reference", Ref, Pointer, MayTrap, Trap)
+// the root guard of every use of a dispatch row (GuardedUseTable), loadTableRow's included. Its `nullness`
+// NonNull says translation proved the reference not null where it is read (a br_on_null's fall-through, a
+// ref.as_non_null), so a backend may omit the test.
+ISOLINE_OPERATION(CheckFunctionReference, "check_function_reference", Ref, Pointer, MayTrap, FunctionReferenceCheck)
 
 // References: a Ref is one 64-bit word, kind | heap.kind << 8 | address << 32.
 ISOLINE_OPERATION(RefNull, "ref.null", None, Ref, Pure, Heap)

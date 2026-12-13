@@ -1285,9 +1285,9 @@ TEST_CASE("Translator.callRefChecksNullOnly")
     auto const text = translated->text();
     INFO(text);
     CHECK(countOf(text, "check_function_reference") == 1);
-    CHECK(countOf(
-              text,
-              std::format("[trap={}]", std::to_underlying(isoline::runtime::TrapCode::NullFunctionReference)))
+    CHECK(countOf(text,
+                  std::format("[trap={}, nullness=0]",
+                              std::to_underlying(isoline::runtime::TrapCode::NullFunctionReference)))
           == 1);
     CHECK(countOf(text, "call_reference") == 1);
     CHECK(countOf(text, "type_id") == 0);
@@ -2118,4 +2118,69 @@ TEST_CASE("Translator.everyVectorInstructionTranslates")
         std::ignore = vectorText(wat, ExecutionMode::Production);
     }
     CHECK(plain == 218);
+}
+
+TEST_CASE("Translator.callRefOmitsTheNullTestOfAProvedReference")
+{
+    // A reference br_on_null fell through with, or ref.as_non_null passed, is not null for the rest of the
+    // construct it was proved in (Nullness::NonNull), and only there: an if's else arm and the code after a
+    // block are reached by paths that never proved it (Nullness::MaybeNull).
+    struct Case
+    {
+        std::string_view name;     ///< What it is.
+        std::string_view body;     ///< The function's body.
+        std::vector<int> nullness; ///< Each check_function_reference's, in order.
+    };
+    auto const cases = std::to_array<Case>({
+        { "not proved", "(call_ref $unary (local.get $x) (local.get $f))", { 0 } },
+        { "ref.as_non_null", "(call_ref $unary (local.get $x) (ref.as_non_null (local.get $f)))", { 1 } },
+        { "br_on_null's fall-through",
+          "(block $null (return (call_ref $unary (local.get $x) (br_on_null $null (local.get $f))))) "
+          "(i32.const -1)",
+          { 1 } },
+        { "a proof before the call, the local read again",
+          "(drop (ref.as_non_null (local.get $f))) (call_ref $unary (local.get $x) (local.get $f))",
+          { 1 } },
+        { "a proof in the then arm reaches neither the else arm nor the code after the if",
+          "(drop (if (result i32) (local.get $x)"
+          " (then (call_ref $unary (local.get $x) (ref.as_non_null (local.get $f))))"
+          " (else (call_ref $unary (local.get $x) (local.get $f)))))"
+          " (call_ref $unary (local.get $x) (local.get $f))",
+          { 1, 0, 0 } },
+        { "a proof in a block does not reach past its end",
+          "(block $skip (br_if $skip (local.get $x)) (drop (ref.as_non_null (local.get $f))))"
+          " (call_ref $unary (local.get $x) (local.get $f))",
+          { 0 } },
+        { "a proof before a loop holds in it",
+          "(drop (ref.as_non_null (local.get $f)))"
+          " (loop $again (br_if $again (call_ref $unary (local.get $x) (local.get $f)))) (i32.const 0)",
+          { 1 } },
+        { "a proof inside a construct, the call after it in the same construct",
+          "(block (result i32) (drop (ref.as_non_null (local.get $f)))"
+          " (call_ref $unary (local.get $x) (local.get $f)))",
+          { 1 } },
+    });
+    for (auto const& [name, body, nullness]: cases)
+    {
+        INFO(name);
+        auto const wat = std::format(R"((module
+  (type $unary (func (param i32) (result i32)))
+  (func (param $f (ref null $unary)) (param $x i32) (result i32) {}))
+)",
+                                     body);
+        auto const translated = translatedText(wat);
+        auto const text = translated->text();
+        INFO(text);
+        auto found = std::vector<int> {};
+        for (auto const line: text | std::views::split('\n'))
+        {
+            auto const view = std::string_view { line.begin(), line.end() };
+            if (!view.contains("check_function_reference"))
+                continue;
+            auto const at = view.find("nullness=");
+            REQUIRE(at != std::string_view::npos);
+            found.push_back(view[at + 9] - '0');
+        }
+        CHECK(found == nullness);
+    }
 }

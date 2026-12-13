@@ -1930,20 +1930,24 @@ TEST_CASE("Optimization.passesKeepEveryGuard")
         });
     }
     for (auto const& edge: DispatchGuardEdges)
-    {
-        INFO("dispatch edge reference " << edge.reference << " capacity " << edge.capacity);
-        checkEveryPass([&](Fixture& fixture) {
-            auto const reference = fixture.builder.addParameter(fixture.entry, Type::Ref);
-            auto const row = fixture.builder.emit(
-                Operation::CheckFunctionReference,
-                std::array { Type::Pointer },
-                std::array { reference },
-                std::array { uint64_t { std::to_underlying(TrapCode::NullFunctionReference) } })[0];
-            std::ignore = fixture.builder.emit(
-                Operation::LoadDispatchType, std::array { Type::I32 }, std::array { row });
-            fixture.builder.ret({});
-        });
-    }
+        for (auto const nullness: { isoline::compiler::intermediate::Nullness::MaybeNull,
+                                    isoline::compiler::intermediate::Nullness::NonNull })
+        {
+            INFO("dispatch edge reference " << edge.reference << " capacity " << edge.capacity << " nullness "
+                                            << static_cast<int>(nullness));
+            checkEveryPass([&](Fixture& fixture) {
+                auto const reference = fixture.builder.addParameter(fixture.entry, Type::Ref);
+                auto const row = fixture.builder.emit(
+                    Operation::CheckFunctionReference,
+                    std::array { Type::Pointer },
+                    std::array { reference },
+                    std::array { uint64_t { std::to_underlying(TrapCode::NullFunctionReference) },
+                                 uint64_t { std::to_underlying(nullness) } })[0];
+                std::ignore = fixture.builder.emit(
+                    Operation::LoadDispatchType, std::array { Type::I32 }, std::array { row });
+                fixture.builder.ret({});
+            });
+        }
 }
 
 TEST_CASE("Optimization.everyCompiledOpcodeSurvivesThePasses")
