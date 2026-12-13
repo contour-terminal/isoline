@@ -167,6 +167,7 @@ inline constexpr auto CpuidFeatureTable = std::to_array<CpuidFeatureRow>({
       OsState::Zmm,
       BesideAvx512F },
     { compiler::machine::CpuFeature::Avx512Vnni, 7, 0, CpuidRegister::Ecx, 11, OsState::Zmm, BesideAvx512F },
+    { compiler::machine::CpuFeature::Gfni, 7, 0, CpuidRegister::Ecx, 8, OsState::None, {} },
 });
 
 static_assert(
