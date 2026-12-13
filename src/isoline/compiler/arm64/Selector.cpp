@@ -983,6 +983,10 @@ namespace
                     if (_frameAccounting != intermediate::FrameAccounting::CheckedOnly)
                         return std::nullopt;
                     return Match {};
+                case Pattern::ZeroSecondHigh:
+                    if (constantOf(operands[3]) != uint64_t { 0 })
+                        return std::nullopt;
+                    return Match { .immediates = { operands[3] } };
             }
             return std::nullopt; // uncovered(pattern-without-case)
         }
@@ -1646,6 +1650,22 @@ namespace
                     // uncovered-end(flags-of-a-non-comparison)
             }
             return emitter.condition;
+        }
+
+        /// Emits a CarryChain row at @p index (i64.add128, i64.sub128): the low halves' flag-setting form,
+        /// then the high halves' carrying one. The high halves are read after the low result is written: each
+        /// is a use of the second instruction, so the allocator keeps it out of the low result's register. A
+        /// second high half of constant 0 (ZeroSecondHigh: a 64-bit addend widened) is xzr.
+        void emitCarryChain(uint32_t index, Emission const& emitter, std::span<ValueId const> operands)
+        {
+            auto const halves =
+                std::array { _writer.create(RegisterClass::General), _writer.create(RegisterClass::General) };
+            _writer.emit(emitter.form, { _writer.def(halves[0]), use(operands[0]), use(operands[2]) });
+            auto const high = _table[_rows[index]].pattern == Pattern::ZeroSecondHigh
+                                  ? zeroRegister(machine::OperandRole::Use)
+                                  : use(operands[3]);
+            _writer.emit(emitter.alternate, { _writer.def(halves[1]), use(operands[1]), high });
+            defineAll(index, halves);
         }
 
         /// Emits a multiply-accumulate row at @p index: the folded mul is the second operand where it may be
@@ -3081,17 +3101,7 @@ namespace
                                use(operands[1]),
                                zeroRegister(machine::OperandRole::Use) });
                 return;
-            case EmitterKind::CarryChain: {
-                // The high halves are read after the low result is written: each is a use of the second
-                // instruction, so the allocator keeps it out of the low result's register.
-                auto const halves = std::array { _writer.create(RegisterClass::General),
-                                                 _writer.create(RegisterClass::General) };
-                _writer.emit(emitter.form, { _writer.def(halves[0]), use(operands[0]), use(operands[2]) });
-                _writer.emit(emitter.alternate,
-                             { _writer.def(halves[1]), use(operands[1]), use(operands[3]) });
-                defineAll(index, halves);
-            }
-                return;
+            case EmitterKind::CarryChain: emitCarryChain(index, emitter, operands); return;
             case EmitterKind::WideProduct: {
                 // Both factors are read again by the high half's instruction, so the low result's register
                 // holds neither.

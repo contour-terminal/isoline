@@ -14,7 +14,7 @@
 //   entry's poll or charge, which the prologue runs before the frame), RegisterOffsetAccess (an unclamped
 //   access at offset 0), GuardPageAccess (an access of a guard-page address), ShuffleOfShuffle (a shuffle of
 //   a single-use shuffle, composed into one), CheckedOnlyFrame (a function whose frame is checked, never
-//   charged).
+//   charged), ZeroSecondHigh (a 128-bit add's or sub's second high half 0).
 // - Requires: the CPU features the row needs (Cssc, Lse), or Baseline. Every operation's last row is its baseline:
 //   Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -229,7 +229,9 @@ ISOLINE_ARM64_SELECTION(I64TruncSatF32S,    I64TruncSatF32S,   Any,             
 ISOLINE_ARM64_SELECTION(I64TruncSatF32U,    I64TruncSatF32U,   Any,                    Baseline, 1,  of(Unary, FcvtzuXS))
 ISOLINE_ARM64_SELECTION(I64TruncSatF64S,    I64TruncSatF64S,   Any,                    Baseline, 1,  of(Unary, FcvtzsXD))
 ISOLINE_ARM64_SELECTION(I64TruncSatF64U,    I64TruncSatF64U,   Any,                    Baseline, 1,  of(Unary, FcvtzuXD))
+ISOLINE_ARM64_SELECTION(I64Add128ZeroHigh,  I64Add128,         ZeroSecondHigh,         Baseline, 2,  pair(CarryChain, AddsX, AdcX))
 ISOLINE_ARM64_SELECTION(I64Add128,          I64Add128,         Any,                    Baseline, 2,  pair(CarryChain, AddsX, AdcX))
+ISOLINE_ARM64_SELECTION(I64Sub128ZeroHigh,  I64Sub128,         ZeroSecondHigh,         Baseline, 2,  pair(CarryChain, SubsX, SbcX))
 ISOLINE_ARM64_SELECTION(I64Sub128,          I64Sub128,         Any,                    Baseline, 2,  pair(CarryChain, SubsX, SbcX))
 ISOLINE_ARM64_SELECTION(I64MulWideS,        I64MulWideS,       Any,                    Baseline, 2,  pair(WideProduct, MaddX, SmulhX))
 ISOLINE_ARM64_SELECTION(I64MulWideU,        I64MulWideU,       Any,                    Baseline, 2,  pair(WideProduct, MaddX, UmulhX))

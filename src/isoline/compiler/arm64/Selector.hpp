@@ -89,10 +89,13 @@ enum class Pattern : uint8_t
     /// A function whose frame is only checked (intermediate::FrameAccounting::CheckedOnly): its leaveFrame
     /// gives back nothing.
     CheckedOnlyFrame,
+    /// A 128-bit add's or sub's second high half (its fourth operand) a constant 0: adc or sbc of xzr, as a
+    /// 64-bit addend widened is.
+    ZeroSecondHigh,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::CheckedOnlyFrame;
+inline constexpr auto LastPattern = Pattern::ZeroSecondHigh;
 
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
