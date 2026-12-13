@@ -2194,6 +2194,17 @@ namespace
             return loadField(_writer, contextPointer(field), entry * sizeof(void*), sizeof(void*));
         }
 
+        /// The view of table @p table: table 0's straight from the context (InstanceContextField::Table0),
+        /// any other's through the context's tables.
+        [[nodiscard]] VirtualRegister tableViewOf(uint64_t table)
+        {
+            if (table != 0)
+                return pointerAt(InstanceContextField::Tables, table);
+            auto const view = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::LdrX, { _writer.def(view), contextAt(InstanceContextField::Table0) });
+            return view;
+        }
+
         /// The bias of memory pointer @p pointer: the size of the checkMemory at the root of its guardAddress
         /// chain, 0 for an inBoundsAddress (Lowering.hpp: an access reaches its address by −bias).
         [[nodiscard]] uint64_t pointerBiasOf(ValueId pointer) const
@@ -3481,7 +3492,7 @@ namespace
                 return;
             case EmitterKind::CheckTable: {
                 auto const immediates = immediatesOf(index);
-                auto const view = pointerAt(InstanceContextField::Tables, immediates[0]);
+                auto const view = tableViewOf(immediates[0]);
                 auto const fieldOf = [&](TableViewField field) {
                     return loadField(_writer, view, layoutOf(field).offset, layoutOf(field).size);
                 };
@@ -3512,7 +3523,7 @@ namespace
             case EmitterKind::TableSize:
                 define(index,
                        loadField(_writer,
-                                 pointerAt(InstanceContextField::Tables, immediatesOf(index)[0]),
+                                 tableViewOf(immediatesOf(index)[0]),
                                  layoutOf(TableViewField::Size).offset,
                                  layoutOf(TableViewField::Size).size));
                 return;

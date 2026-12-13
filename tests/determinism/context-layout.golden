@@ -47,6 +47,7 @@ InstanceContext typeIds 32 8
 InstanceContext functions 40 8
 InstanceContext moduleInstance 48 4
 InstanceContext tags 56 8
+InstanceContext table0 64 8
 MemoryView base 0 8
 MemoryView bytes 8 8
 TableView data 0 8

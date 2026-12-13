@@ -42,6 +42,8 @@
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
 
 namespace
 {
@@ -1892,6 +1894,41 @@ TEST_CASE("Selector.contextLoadsShareMemoryZerosView")
                     ++views;
     INFO(joined(namesOf(function)));
     CHECK(views == 2);
+}
+
+TEST_CASE("Selector.tableZerosViewIsOneLoadFromTheContext")
+{
+    // Table 0's view is the context's table0 (r14 + InstanceContextField::Table0), one load, as memory 0's is
+    // memory0; another table's is two, the context's tables, then its entry.
+    constexpr auto Wat = std::string_view { R"((module
+  (type $t (func (param i32) (result i32)))
+  (table $first 2 funcref)
+  (table $second 2 funcref)
+  (func (param i32 i32) (result i32)
+    (i32.add (call_indirect $first (type $t) (local.get 0) (local.get 1)) (table.size $second))))
+)" };
+    auto const bytes = isoline::text::compileText(Wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const selected = selectOf(*bytes);
+    auto const& function = *selected->function;
+    auto const instanceContext = isoline::compiler::machine::RegisterName::of(
+        isoline::compiler::x86_64::physical(isoline::compiler::x86_64::Gpr::R14));
+    auto const countOf = [&](isoline::compiler::InstanceContextField field) {
+        auto const displacement = static_cast<int64_t>(isoline::compiler::layoutOf(field).offset);
+        auto count = 0;
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+            for (auto const index: function.instructions(isoline::compiler::machine::BlockId { block }))
+                for (auto const& operand: function.operands(index))
+                    if (auto const* address =
+                            std::get_if<isoline::compiler::machine::MemoryOperand>(&operand);
+                        address != nullptr && address->base == instanceContext
+                        && address->displacement == displacement)
+                        ++count;
+        return count;
+    };
+    INFO(joined(namesOf(function)));
+    CHECK(countOf(isoline::compiler::InstanceContextField::Table0) == 1); // call_indirect's table 0
+    CHECK(countOf(isoline::compiler::InstanceContextField::Tables) == 1); // table.size's table 1
 }
 
 TEST_CASE("Selector.pollsWhileItsMachineFunctionGrows")

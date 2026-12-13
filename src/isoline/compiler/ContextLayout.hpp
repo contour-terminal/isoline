@@ -172,6 +172,10 @@ struct InstanceContext
     /// Every tag's address, by tag index: what a throw allocates by, and what the unwinder matches a catch
     /// clause's tag through, each frame through its own instance's (P5b D15).
     runtime::TagAddr const* tags = nullptr;
+    /// Table 0's view, as `tables[0]` holds it; null without a table. A table access of table 0, which
+    /// call_indirect's most often is, reads its view one load from the context instead of two, as memory 0's
+    /// accesses read memory0.
+    runtime::TableView const* table0 = nullptr;
 };
 
 /// A runtime routine generated code calls (callStub's `stub` immediate), by its row in the execution
@@ -396,10 +400,11 @@ enum class InstanceContextField : uint8_t
     Functions,
     ModuleInstance,
     Tags,
+    Table0,
 };
 
 /// The last InstanceContextField enumerator.
-inline constexpr auto LastInstanceContextField = InstanceContextField::Tags;
+inline constexpr auto LastInstanceContextField = InstanceContextField::Table0;
 
 /// A field of runtime::MemoryView, in declaration order.
 enum class MemoryViewField : uint8_t
@@ -696,6 +701,11 @@ inline constexpr auto InstanceContextLayout = std::to_array<ContextLayoutRow<Ins
       .offset = offsetof(InstanceContext, tags),
       .size = sizeof(decltype(InstanceContext::tags)),
       .alignment = alignof(decltype(InstanceContext::tags)) },
+    { .field = InstanceContextField::Table0,
+      .name = "table0",
+      .offset = offsetof(InstanceContext, table0),
+      .size = sizeof(decltype(InstanceContext::table0)),
+      .alignment = alignof(decltype(InstanceContext::table0)) },
 });
 
 /// runtime::MemoryView's fields: what memoryBase, memoryBound and memory 0's context values load.
