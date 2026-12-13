@@ -210,7 +210,8 @@ it would report the wrong trap, past a write it would leave the write undone at 
 **Frame descriptions.** Every function, adapter, out-of-line slow path and the trampoline records one
 `compiler::FrameDescription` and its `UnwindRecord`s in prologue order (`CodeBuffer::recordFrame`,
 `recordUnwind`). One x86-64 prologue shape serves every ABI: `push rbp; mov rbp, rsp`, the callee-saved
-pushes, one `sub rsp`, and canonical `lea rsp, [rbp - k]; pop …; ret` epilogues, so that Windows can describe
+pushes, one `sub rsp`, and canonical `add rsp, k; pop …; ret` epilogues (no `add` where nothing was allocated;
+not `lea rsp, [rbp - n]`, which costs a call-bound guest on Zen 5, #248), so that Windows can describe
 every frame. A frame is a code range, not a function: an out-of-line slow path is a range of its own. Windows
 targets encode the descriptions as unwind tables in the code buffer, sealed and registered with the code;
 POSIX registers none, since every walker there follows the frame-pointer chain.

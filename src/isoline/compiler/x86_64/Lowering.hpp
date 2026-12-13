@@ -1422,6 +1422,15 @@ struct StackAllocation
 /// @param cursor The page the loop touches: another register free here, which it clobbers.
 void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter, Gpr cursor);
 
+/// Releases the @p allocated bytes a frame's prologue allocated below its pushes, rsp at the bottom of the
+/// frame's body: `add rsp, allocated`, nothing where it allocated none; the first instruction of the
+/// canonical epilogue, the pops after it. rsp goes back from itself, not from the frame pointer: an rsp
+/// written from rbp just before the pops and the ret that read through it cost a call-bound guest up to 15 %
+/// on Zen 5 (#248). Only an allocation no imm32 holds goes back from the frame pointer, by `lea rsp, [rbp −
+/// framePointerAbove]`.
+/// @param framePointerAbove The bytes from the pushes' bottom up to the frame pointer.
+void releaseStack(Assembler& assembler, uint64_t allocated, int64_t framePointerAbove);
+
 /// The prologue, one shape for every host ABI (P7 Task 4: one Windows' unwind codes can describe): push rbp
 /// and mov rbp, rsp; the entry's steps the Entry pseudo-instruction asks for, in the reference's order (the
 /// FunctionEntry poll, the call depth, the stack values); the native stack check
@@ -1463,8 +1472,9 @@ inline constexpr auto StubStackBudgetBytes = machine::stubStackBudgetBytes(machi
 /// through the pre-frame pending exit, the arguments restored, back to the prologue.
 void entrySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
-/// The epilogue, the canonical one an unwinder recognizes and the only way out of a body: lea rsp, [rbp − 8n]
-/// back to the n pushes, the pops in reverse, pop rbp, ret.
+/// The epilogue, the canonical one an unwinder recognizes and the only way out of a body: add rsp, k back to
+/// the n pushes over the k bytes the prologue allocated below them (nothing where it allocated none; lea rsp,
+/// [rbp − 8n] where k needs more than an imm32), the pops in reverse, pop rbp, ret.
 /// @param popped The function's own stack-argument bytes, which `ret imm16` pops (P5b Decision D7).
 void leaveFrame(FunctionEmitter& emitter, uint32_t popped);
 
