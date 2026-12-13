@@ -568,7 +568,10 @@ namespace
             _ranges { ranges },
             _statistics { statistics },
             _memory { context.memory },
-            _machine { context.memory, context.contextReload },
+            _machine { context.memory,
+                       context.contextReload,
+                       context.config.spectre == SpectreGuard::Disabled ? SpeculationBarrier::None
+                                                                        : context.config.speculationBarrier },
             _writer { _machine, machine::BlockId { 0 } },
             _definition(function.valueCount(), intermediate::Unnumbered, &_memory),
             _uses(function.valueCount(), 0, &_memory),

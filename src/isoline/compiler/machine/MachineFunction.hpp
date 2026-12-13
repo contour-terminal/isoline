@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <isoline/compiler/BoundsMode.hpp>
+#include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
@@ -456,8 +457,12 @@ class MachineFunction
     ///                      slot and reload it after every call (P5b Decision D7): its frame then has the
     ///                      slot (FrameLayout::contextSlotBytes). None, P5's frame, unless the module says
     ///                      so.
+    /// @param speculationBarrier The compile's speculation policy, as its clamps take it (None under
+    ///                           SpectreGuard::Disabled): what the target's lowering reads beyond the
+    ///                           selected instructions (arm64's entry into a dispatch row's context).
     explicit MachineFunction(std::pmr::memory_resource& memory,
-                             ContextReload contextReload = ContextReload::None);
+                             ContextReload contextReload = ContextReload::None,
+                             SpeculationBarrier speculationBarrier = SpeculationBarrier::None);
 
     /// An empty function whose frame keeps the context slot as @p contextSlot says, whether or not it reloads
     /// the context after every call: what a function that keeps the slot without the context-reload row is
@@ -466,7 +471,11 @@ class MachineFunction
     /// @param memory What its containers allocate from.
     /// @param contextReload Whether it reloads its InstanceContext after every call.
     /// @param contextSlot Whether its frame keeps the context slot.
-    MachineFunction(std::pmr::memory_resource& memory, ContextReload contextReload, ContextSlot contextSlot);
+    /// @param speculationBarrier The compile's speculation policy (as the constructor above takes it).
+    MachineFunction(std::pmr::memory_resource& memory,
+                    ContextReload contextReload,
+                    ContextSlot contextSlot,
+                    SpeculationBarrier speculationBarrier = SpeculationBarrier::None);
 
     MachineFunction(MachineFunction&&) noexcept = default;
     MachineFunction(MachineFunction const&) = delete;
@@ -614,6 +623,9 @@ class MachineFunction
     /// module's ContextReload, fixed at construction).
     [[nodiscard]] ContextReload contextReload() const noexcept { return _contextReload; }
 
+    /// The compile's speculation policy, None under SpectreGuard::Disabled (fixed at construction).
+    [[nodiscard]] SpeculationBarrier speculationBarrier() const noexcept { return _speculationBarrier; }
+
     /// The bytes of the function's frame's context slot (FrameLayout::contextSlotBytes): ContextSlotBytes
     /// where it keeps the slot, whether or not it reloads the context (fixed at construction).
     [[nodiscard]] uint64_t contextSlotBytes() const noexcept { return contextSlotBytesOf(_contextSlot); }
@@ -644,6 +656,7 @@ class MachineFunction
     std::pmr::memory_resource* _memory;
     ContextReload _contextReload;
     ContextSlot _contextSlot;
+    SpeculationBarrier _speculationBarrier;
     std::pmr::vector<MachineSafepoint> _safepoints;
     std::pmr::vector<uint32_t> _rootCells; ///< Per virtual register, its root cell; empty before allocation.
     std::pmr::vector<RegisterClass> _registerClasses;
