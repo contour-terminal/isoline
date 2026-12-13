@@ -338,7 +338,7 @@ ISOLINE_ARM64_SELECTION(I32x4RelaxedDotI8x16I7x16AddSProduction, I32x4RelaxedDot
 
 // SimdOperations.def's operations, in its order (P5b Task 25): integer and float SIMD, each one instruction
 // (of(), swapped() for a comparison NEON spells with its operands exchanged) or a VectorSequences.def
-// sequence. Relaxed SIMD's are Task 26's.
+// sequence. Relaxed SIMD's production rows are above (Task 26).
 ISOLINE_ARM64_SELECTION(I8x16Swizzle,                  I8x16Swizzle,                  Any, Baseline, 1, of(Binary, TblOneRegister))
 ISOLINE_ARM64_SELECTION(I8x16Splat,                    I8x16Splat,                    Any, Baseline, 1, of(Unary, DupGeneralSixteenBytes))
 ISOLINE_ARM64_SELECTION(I16x8Splat,                    I16x8Splat,                    Any, Baseline, 1, of(Unary, DupGeneralEightHalfwords))

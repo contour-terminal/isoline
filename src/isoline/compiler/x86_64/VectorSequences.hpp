@@ -796,12 +796,6 @@ static_assert(
     return encoding;
 }
 
-/// Whether @p row names what only the Evex encoding emits (minimumEncodingOf()).
-[[nodiscard]] constexpr bool needsEvexEncoding(VectorSequenceRow const& row) noexcept
-{
-    return minimumEncodingOf(row) == VectorEncoding::Evex;
-}
-
 /// Whether @p row may be emitted in @p encoding: one at least its minimumEncodingOf().
 [[nodiscard]] constexpr bool isEmittableIn(VectorSequenceRow const& row, VectorEncoding encoding) noexcept
 {

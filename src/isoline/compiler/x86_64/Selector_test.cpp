@@ -1685,8 +1685,8 @@ TEST_CASE("X86_64Selector.anAlignedSlotTakesOnlyAProvenAlignment")
 {
     // A legacy SSE packed operand (M128A) raises #GP at an address not 16-byte aligned, so the machine
     // verifier takes there only a memory operand whose alignment is proven: not a computed address, and not a
-    // constant-pool slot while slots are 8-byte aligned (ConstantSlotBytes; Task 21 aligns V128's to 16). The
-    // same operand stands in the unaligned move's M128 slot, and in the VEX form's.
+    // constant-pool slot, which is 8-byte aligned (ConstantSlotBytes; a V128 constant is the module's
+    // pool's). The same operand stands in the unaligned move's M128 slot, and in the VEX form's.
     using isoline::compiler::machine::ConstantOperand;
     using isoline::compiler::machine::MachineFunction;
     using isoline::compiler::machine::MachineOperand;
