@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <ranges>
 #include <utility>
 
@@ -172,9 +173,20 @@ std::pmr::vector<Move> sequentializeParallelMoves(std::span<Move const> moves,
             });
             auto const& broken = pending[chosen];
             auto const saved = places.of(broken.to);
-            result.push_back(Move { .from = broken.to, .to = as(scratch, broken.to) });
-            for (auto const reader: std::span { readerList }.subspan(
-                     readerBegin[saved], readerBegin[saved + 1] - readerBegin[saved]))
+            auto const savedReaders = std::span { readerList }.subspan(
+                readerBegin[saved], readerBegin[saved + 1] - readerBegin[saved]);
+            // The save keeps the value the place holds now, as its readers read it: of their class and the
+            // widest of their widths, not of the value the broken move brings there. A v128 in v0 that an
+            // f64 replaces is saved whole, or its reader's restore reads stale bytes into its high lanes.
+            auto held = std::optional<Location> {};
+            for (auto const reader: savedReaders)
+                if (done[reader] == 0 && source[reader] == saved
+                    && (!held
+                        || machine::bytesOf(pending[reader].from.width) > machine::bytesOf(held->width)))
+                    held = pending[reader].from;
+            Require(held.has_value()); // in a cycle, the place has a pending reader
+            result.push_back(Move { .from = *held, .to = as(scratch, *held) });
+            for (auto const reader: savedReaders)
                 if (done[reader] == 0 && source[reader] == saved)
                 {
                     source[reader] = scratchPlace;
