@@ -780,23 +780,24 @@ TEST_CASE("Engine.compiledLoadsAndRuns")
 
 TEST_CASE("Engine.compiledLoadsAndRunsWithAnUnreadCpuFeature")
 {
-    // An engine named a CPU feature no lowering reads -- FMA, here, which only relaxed SIMD's fused rows will
-    // read -- compiles for its identity's target, of the features a lowering reads (isoline#108). Its
-    // target and its compile configuration both come from that identity: one built from the named features
-    // instead disagreed with the configuration, and the compiler aborted (Compiler.cpp's precondition). The
-    // module it loads runs, and is the module an engine named only the read features loads.
-    using isoline::compiler::machine::CpuFeature;
+    // An engine named a CPU feature no lowering reads compiles for its identity's target, of the features a
+    // lowering reads (isoline#108). Its target and its compile configuration both come from that identity:
+    // one built from the named features instead disagreed with the configuration, and the compiler aborted
+    // (Compiler.cpp's precondition). The module it loads runs, and is the module an engine named only the
+    // read features loads. Since AVX-VNNI's rows (P5b Task 23b), every x86-64 feature the probe knows is
+    // read, so the case runs only where a future feature is still unread.
     if (isoline::HostArchitecture != isoline::compiler::machine::Architecture::X64)
         SKIP("not an x86-64 host: every arm64 feature is one a lowering reads");
     if (!hostRunsCompiledCode())
         SKIP("this host runs no compiled code");
     auto const probed = isoline::api::HostCpuFeatureProbe {}.features();
-    if (!probed.contains(CpuFeature::Fma))
-        SKIP("this CPU has no FMA");
+    auto const read = isoline::compiler::machine::readByLowering(probed);
+    if (read == probed)
+        SKIP("every feature this CPU has is one a lowering reads");
     auto named = compiledConfig();
     named.cpuFeatures = probed;
     auto readOnly = named;
-    readOnly.cpuFeatures = isoline::compiler::machine::readByLowering(probed);
+    readOnly.cpuFeatures = read;
     REQUIRE(named.cpuFeatures != readOnly.cpuFeatures);
     CHECK(named.identity() == readOnly.identity());
     auto const engine = Engine { named };

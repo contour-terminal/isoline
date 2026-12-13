@@ -716,13 +716,14 @@ TEST_CASE("ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2")
     // NaN as the CPU made it, agrees exactly with the reference on every observable (results, globals,
     // memory, the host's arguments) of the modules canonicalizeLeavesNoNaNPayloads observes: lane 2's exact
     // comparison, within the same work budget. A case of its own, as it compiles every module, and split into
-    // ctest entries by seed (seedsOfThisEntry()), which together compare every one.
+    // ctest entries by seed (seedsOfThisEntry()), which together compare every one. The reference computes
+    // each relaxed SIMD operator's choice of that code (P5b Decision D14), as lane 2 compares it.
     if (!differential::hasCompiledEngine())
         return;
     auto const limits = GeneratorLimits { .nans = fuzz::NanPolicy::Canonicalize };
     constexpr auto CompiledSeeds = uint32_t { 1'000 };
     auto const participants = std::vector<differential::Participant> {
-        differential::referenceParticipant(),
+        differential::referenceParticipant(differential::compiledRelaxedPolicy()),
         differential::compiledParticipant(runtime::ExecutionMode::Production,
                                           execution::HostCpuFeatureProbe {}.features())
     };
@@ -1260,7 +1261,12 @@ TEST_CASE("Differential.guardOutOfBoundsAgrees", "[guardpages]")
     for (auto const& row: fuzz::DifferentialLanes)
     {
         auto const mode = differential::modeOf(row.lane);
-        auto participants = std::vector { differential::referenceParticipant(),
+        // Lane 2's reference computes the relaxed choices of the compiled engine's Production code (P5b
+        // Decision D14); lane 1's the deterministic profile, as Deterministic code does.
+        auto const relaxed = row.lane == differential::Lane::Production
+                                 ? differential::compiledRelaxedPolicy()
+                                 : numerics::RelaxedChoicePolicy::deterministic();
+        auto participants = std::vector { differential::referenceParticipant(relaxed),
                                           differential::compiledParticipant(mode, features) };
         auto faults = std::vector<std::shared_ptr<std::atomic<uint64_t>>> {};
         for (auto const& layout: runtime::MemoryLayoutTable)
@@ -1368,9 +1374,14 @@ struct RelaxedRun
     auto run = RelaxedRun { .operators = relaxedOperatorsOf((*loaded)->module()), .verdict = std::nullopt };
     if (run.operators.empty())
         return run;
+    // The rotated reference is compared with the first at the first's choices (Participant::relaxed): whether
+    // they agree is the question, not a difference the runner expects.
+    auto rotated = differential::referenceParticipant(rotatedPolicy(index));
+    rotated.name = "reference.rotated";
+    rotated.relaxed = numerics::RelaxedChoicePolicy::wasmtimeDeterministic();
     auto participants = std::vector<differential::Participant> {
         differential::referenceParticipant(numerics::RelaxedChoicePolicy::wasmtimeDeterministic()),
-        differential::referenceParticipant(rotatedPolicy(index)),
+        std::move(rotated),
     };
     auto const budget =
         differential::laneLimitsFor(**loaded, participants.size(), differential::thisBuild().slowdown);
