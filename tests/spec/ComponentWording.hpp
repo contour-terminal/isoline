@@ -85,6 +85,11 @@ inline constexpr auto ComponentWording = std::to_array<WordingRow>({
     { .stage = Stage::Execute,
       .pattern = "^deadlock detected: event loop cannot make further progress$",
       .wording = "wasm trap: deadlock detected: event loop cannot make further progress" },
+    // A core trap the reference suite's async/builtin-trap-poisons-instance.wast asserts as Wasmtime's
+    // Display of it (wasmtime/src/runtime/trap.rs), "wasm trap: " and the trap's text.
+    { .stage = Stage::Execute,
+      .pattern = "^wasm `unreachable` instruction executed$",
+      .wording = "wasm trap: wasm `unreachable` instruction executed" },
     // A link failure: component/matching.rs, which names an expected function `function` and every
     // other sort by its own name, and component/linker.rs for a missing definition.
     { .stage = Stage::Link,
