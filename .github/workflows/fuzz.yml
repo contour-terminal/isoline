@@ -70,6 +70,11 @@ on:
         description: "Each process's resident-memory limit (-rss_limit_mb); a single allocation stays limited to 2048"
         type: number
         default: 2048
+      cap:
+        description: "The CPU feature cap every process runs under (ISOLINE_CPU_FEATURE_CAP, a row of CpuFeatureCapTable); none for the runner's own CPU. A cap above the runner's CPU fails the run"
+        type: choice
+        options: [none, baseline, ssse3, sse4.1, sse4.2, avx2, avx512, avx512-full]
+        default: none
 
 permissions:
   contents: read
@@ -83,6 +88,12 @@ jobs:
     name: libFuzzer (${{ inputs.trees || 'all' }}, ${{ inputs.runner || 'ubuntu-24.04-arm' }})
     runs-on: ${{ inputs.runner || 'ubuntu-24.04-arm' }}
     timeout-minutes: ${{ inputs.timeout-minutes || 360 }}
+    env:
+      # A dispatched campaign's cap (its cap input; empty, uncapped, for none and for every other trigger): every
+      # process of the job selects its code by the CPU within it (src/isoline/execution/CpuFeatureCap.hpp), so a
+      # run on an AVX-512 runner can fuzz the AVX2 or SSE tiers' code (P5b D21, D27). The fuzz presets inherit
+      # ISOLINE_TESTING, so ISOLINE_TEST_CPU_FEATURE_CAP is on in each of their trees; the cap step checks it.
+      ISOLINE_CPU_FEATURE_CAP: ${{ inputs.cap != 'none' && inputs.cap || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Plan the runs
@@ -149,6 +160,7 @@ jobs:
           printf 'fuzzing %s\n' "${selected[@]%%|*}"
           artifact="fuzz-findings-$RUNNER"
           if [ "$TREES" != all ]; then artifact+="-${TREES//,/+}"; fi
+          if [ -n "$ISOLINE_CPU_FEATURE_CAP" ]; then artifact+="-cap-$ISOLINE_CPU_FEATURE_CAP"; fi
           {
             echo "trees=$treesNeeded"
             echo "wasmtime-threads-runner=$wasmtimeThreadsRunner"
@@ -237,6 +249,33 @@ jobs:
           cmake --preset clang-fuzz-tsan -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
             -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON
           cmake --build --preset clang-fuzz-tsan
+      - name: Check the CPU feature cap
+        # What the runs select their code by, before they start: isoline-fuzz-cpu (tests/fuzz/CheckCpuCap.cpp),
+        # built in the first tree the plan needs, prints the CPU's features as the probe reports them, the highest
+        # cap they reach, the cap in force and the features under it, into the log, the job's summary and the
+        # artifact (cpu.txt), so that a campaign's record counts its hours by tier. A cap only masks: on a CPU
+        # below it the probe would quietly report the CPU's own tier, so the tool fails the job on a cap above the
+        # CPU (avx512 on a runner without AVX-512), on an x86-64 tier on arm64, and on a cap the build ignores.
+        env:
+          TREES: ${{ steps.plan.outputs.trees }}
+        run: |
+          set -euo pipefail
+          trees="${TREES#,}"
+          tree="${trees%%,*}"
+          cmake --build --preset "$tree" --target isoline-fuzz-cpu
+          mkdir -p out/fuzz
+          if out/"$tree"/tests/fuzz/isoline-fuzz-cpu > out/fuzz/cpu.txt 2> out/fuzz/cpu-error.txt; then status=0; else status=$?; fi
+          cat out/fuzz/cpu.txt out/fuzz/cpu-error.txt
+          {
+            echo "### CPU feature cap: ${ISOLINE_CPU_FEATURE_CAP:-none}"
+            echo '```'
+            cat out/fuzz/cpu.txt out/fuzz/cpu-error.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::$(head -n 1 out/fuzz/cpu-error.txt)"
+            exit 1
+          fi
       - name: Fuzz
         # From the committed inputs (tests/fuzz/regressions/<target>) and the generated seeds, every process of
         # every planned run on the runner's cores, one process per core at a time: a process waits for a core, so
@@ -335,6 +374,7 @@ jobs:
           name: ${{ steps.plan.outputs.artifact }}-${{ github.run_attempt }}
           path: |
             out/fuzz/*.log
+            out/fuzz/cpu.txt
             out/fuzz/*-crash-*
             out/fuzz/*-timeout-*
             out/fuzz/*-oom-*

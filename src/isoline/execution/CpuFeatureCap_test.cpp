@@ -141,6 +141,41 @@ TEST_CASE("CpuFeatureCap.capsAProbe")
     CHECK(cappedFeaturesOf(zen5, CpuFeatureCap::Avx2) == zen5.without(BeyondHosted).without(Untiered));
 }
 
+TEST_CASE("CpuFeatureCap.capAboveTheCpuIsFound")
+{
+    using enum CpuFeature;
+    auto const x64 = featuresOf(Architecture::X64);
+    auto const arm64 = featuresOf(Architecture::Arm64);
+    auto const hosted = x64.without(BeyondHosted);
+    auto const icelake = hosted.with(Avx512Base);
+    // Each CPU and the highest cap it reaches: a Zen 5 every one, a hosted runner AVX2, an AVX-512 CPU
+    // without the full tier's extensions AVX-512, and an arm64 CPU, with no x86-64 feature, the baseline.
+    auto const cpus = std::to_array<std::pair<CpuFeatures, CpuFeatureCap>>({
+        { x64, CpuFeatureCap::Avx512Full },
+        { hosted, CpuFeatureCap::Avx2 },
+        { icelake, CpuFeatureCap::Avx512 },
+        { CpuFeatures {}.with(Ssse3).with(Sse41), CpuFeatureCap::Sse41 },
+        { arm64, CpuFeatureCap::Baseline },
+        { CpuFeatures {}, CpuFeatureCap::Baseline },
+    });
+    for (auto const& [cpu, highest]: cpus)
+    {
+        CAPTURE(isoline::compiler::x86_64::namesOf(cpu));
+        CHECK(isoline::execution::highestX64CapOf(cpu) == highest);
+        for (auto const& row: CpuFeatureCapTable)
+        {
+            CAPTURE(row.name);
+            auto const missing = isoline::execution::x64FeaturesMissingFor(cpu, row.cap);
+            CHECK((missing == CpuFeatures {}) == (row.cap <= highest));
+            CHECK(x64.containsAll(missing));
+            CHECK(cpu.without(missing) == cpu);
+        }
+    }
+    // A hosted runner asked for AVX-512 lacks exactly the AVX-512 tier's features.
+    CHECK(isoline::execution::x64FeaturesMissingFor(hosted, CpuFeatureCap::Avx512) == Avx512Base);
+    CHECK(isoline::execution::x64FeaturesMissingFor(icelake, CpuFeatureCap::Avx512Full) == Avx512Extensions);
+}
+
 TEST_CASE("CpuFeatureCap.namedByTheEnvironment")
 {
     SECTION("unset or empty: no cap")
