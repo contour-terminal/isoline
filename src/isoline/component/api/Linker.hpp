@@ -16,8 +16,10 @@
 #include <vector>
 
 #include <isoline/api/Module.hpp>
+#include <isoline/component/api/AsyncHost.hpp>
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/component/binary/Component.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 
@@ -52,6 +54,10 @@ struct FunctionTypeSpec
     /// an embedder caps what an extension passes to one host call. None: the store's cap alone. No part of
     /// the type: an import matches whatever it is.
     std::optional<uint64_t> maxCallBytes {};
+    /// Whether the function is async-typed (P12 D11): an asynchronous host function's type is
+    /// (Linker::defineAsyncFunction()), a synchronous one's is not (Linker::defineFunction()). Part of the
+    /// type: an import matches it as the component model relates asyncness.
+    binary::Asyncness asyncness = binary::Asyncness::Sync;
 };
 
 /// Why a Linker refused a definition.
@@ -68,10 +74,13 @@ enum class LinkerErrorCode : uint8_t
     InvalidResourceName,  ///< A host resource type's name is not UTF-8.
     UntypedComponent,     ///< The component's own type could not be measured within its caps.
     TypeLimit,            ///< The linker's arena refused the type at one of its caps (detail: which).
+    /// The function's body is not of its type's asyncness: an IAsyncHostComponentFunction implements an async
+    /// type, an IHostComponentFunction a sync one (detail: the type's asyncness).
+    AsyncnessMismatch,
 };
 
 /// The last LinkerErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastLinkerErrorCode = LinkerErrorCode::TypeLimit;
+inline constexpr auto LastLinkerErrorCode = LinkerErrorCode::AsyncnessMismatch;
 
 /// One row of LinkerErrorTable: a code and its text, a std::format string of the path and the detail.
 struct LinkerErrorRow
@@ -91,6 +100,7 @@ inline constexpr auto LinkerErrorTable = std::to_array<LinkerErrorRow>({
     { .code = LinkerErrorCode::InvalidResourceName, .text = "`{0}` names a resource type not in UTF-8{1}" },
     { .code = LinkerErrorCode::UntypedComponent, .text = "`{0}` is a component of no measured type{1}" },
     { .code = LinkerErrorCode::TypeLimit, .text = "`{0}` passes the linker's type caps: {1}" },
+    { .code = LinkerErrorCode::AsyncnessMismatch, .text = "`{0}` has a body not of its {1} type" },
 });
 
 static_assert(
@@ -226,6 +236,21 @@ class Linker
     [[nodiscard]] std::expected<void, LinkerError> defineFunction(
         std::string path, FunctionTypeSpec const& type, std::shared_ptr<IHostComponentFunction> function);
 
+    /// Defines an asynchronous host function at @p path (P12 D11): one that may complete later, from any
+    /// thread. A guest's sync lower of it blocks the guest's thread until it completes, an async lower
+    /// returns a subtask; the function sees no difference. As Wasmtime 51's func_wrap_concurrent, which
+    /// covers its func_wrap_async too.
+    /// @param path Its path.
+    /// @param type Its type, as defineFunction()'s, and async (FunctionTypeSpec::asyncness);
+    /// LinkerError::AsyncnessMismatch otherwise.
+    /// @param function Its body; not null (checked).
+    /// @return Nothing, or the refusal.
+    /// @throws std::bad_alloc When the definition cannot be stored.
+    [[nodiscard]] std::expected<void, LinkerError> defineAsyncFunction(
+        std::string path,
+        FunctionTypeSpec const& type,
+        std::shared_ptr<IAsyncHostComponentFunction> function);
+
     /// Defines a host resource type at @p path.
     /// @param path Its path.
     /// @param type The type; copies of one share its identity, so two paths defined with one type are one
@@ -280,10 +305,14 @@ class Linker
   private:
     friend class ComponentStore;
 
+    /// A host function's body: synchronous or asynchronous, as its type's asyncness says.
+    using FunctionBody =
+        std::variant<std::shared_ptr<IHostComponentFunction>, std::shared_ptr<IAsyncHostComponentFunction>>;
+
     struct FunctionDefinition
     {
         types::FunctionTypeId type;
-        std::shared_ptr<IHostComponentFunction> function;
+        FunctionBody function;
         ParameterNames names = ParameterNames::Named;
         std::optional<uint64_t> maxCallBytes {};
     };
@@ -330,10 +359,12 @@ class Linker
     {
         return instance._instance;
     }
-    [[nodiscard]] static std::shared_ptr<runtime::IHostCallee> hostCallee(
-        StoreState& store,
-        std::shared_ptr<IHostComponentFunction> const& function,
-        std::optional<uint64_t> maxCallBytes);
+    [[nodiscard]] static runtime::ResolvedValue hostCallee(StoreState& store,
+                                                           FunctionBody const& function,
+                                                           std::optional<uint64_t> maxCallBytes);
+    [[nodiscard]] std::expected<void, LinkerError> defineBody(std::string path,
+                                                              FunctionTypeSpec const& type,
+                                                              FunctionBody function);
     [[nodiscard]] std::expected<std::vector<std::string>, LinkerError> checkPath(
         std::string const& path) const;
     [[nodiscard]] std::expected<void, LinkerError> define(std::string path, Definition definition);

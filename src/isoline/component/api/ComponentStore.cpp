@@ -26,12 +26,20 @@
 #include <vector>
 
 #include <isoline/component/api/Linker.hpp>
+#include <isoline/component/api/StoreDetail.hpp>
 #include <isoline/component/runtime/Calls.hpp>
 #include <isoline/component/validate/Subtyping.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::component::api
 {
+
+using detail::checkArguments;
+using detail::fromRuntime;
+using detail::hold;
+using detail::isBusyState;
+using detail::pendingOr;
+using detail::release;
 
 namespace
 {
@@ -46,24 +54,6 @@ namespace
             case isoline::api::HostFailureKind::ArgumentMismatch: return "arguments not of their types";
         }
         return "host failure"; // uncovered(exhaustive-switch)
-    }
-
-    /// The call error a runtime call failed with: a trap (Interrupted for the interrupter, R13) or a host
-    /// failure.
-    [[nodiscard]] ComponentCallError fromRuntime(runtime::CallError error)
-    {
-        return std::visit(core::Overloaded {
-                              [](canonical::Trap trap) {
-                                  auto const failure = trap.code == canonical::TrapCode::Interrupted
-                                                           ? ComponentCallFailure::Interrupted
-                                                           : ComponentCallFailure::Trap;
-                                  return callError(failure, std::move(trap));
-                              },
-                              [](isoline::api::HostFailure failure) {
-                                  return callError(ComponentCallFailure::HostFailure, failure);
-                              },
-                          },
-                          std::move(error));
     }
 
     [[nodiscard]] ComponentCallError argumentMismatch(canonical::ValueErrorCode code,
@@ -105,6 +95,170 @@ namespace
         for (auto const& own: owns)
             ++state.hostOwns[HostOwnKey { own.type.value, own.rep }];
         state.hostOwnCount += owns.size();
+    }
+
+    /// The runtime's view of a linker's host function in one store.
+    class LinkedFunction final: public runtime::IHostCallee, public runtime::IDirectHostCallee
+    {
+      public:
+        LinkedFunction(StoreState& state,
+                       std::shared_ptr<IHostComponentFunction> function,
+                       std::optional<uint64_t> maxCallBytes) noexcept:
+            _state { &state },
+            _function { std::move(function) },
+            _direct { _function->direct() },
+            _maxCallBytes { maxCallBytes }
+        {
+        }
+
+        [[nodiscard]] std::optional<uint64_t> maxArgumentBytes() const noexcept override
+        {
+            return _maxCallBytes;
+        }
+
+        [[nodiscard]] std::expected<void, isoline::api::HostFailure> call(
+            runtime::ComponentStore&,
+            canonical::Values const& args,
+            canonical::ValueBuilder& results) noexcept override
+        {
+            // The store's ComponentStore cannot move while a call runs on a thread (checked there); it can
+            // while a call is blocked on a fiber, so context.store() names where the store is now. The owns
+            // lifted into the arguments left the guest's table: the host holds them (R12).
+            if (auto held = detail::holdArguments(*_state, args); !held)
+                return held;
+            auto context = HostComponentContext { *_state->owner };
+            return _function->call(context, args, results);
+        }
+
+        [[nodiscard]] runtime::IDirectHostCallee* directFor(
+            types::TypeArena const& arena, types::FunctionTypeInfo const& type) noexcept override
+        {
+            return _direct != nullptr && _direct->takes(arena, type) ? this : nullptr;
+        }
+
+        [[nodiscard]] std::expected<void, runtime::CallError> call(
+            runtime::DirectHostCall& call) noexcept override
+        {
+            // directFor() gave this route only for a function that has one.
+            auto context = HostComponentContext { *_state->owner };
+            return _direct->call(context, call);
+        }
+
+        [[nodiscard]] std::expected<void, isoline::api::HostFailure> checkResults(
+            runtime::ComponentStore&, canonical::Values const& results) noexcept override
+        {
+            return detail::releaseResults(*_state, results);
+        }
+
+      private:
+        StoreState* _state;
+        std::shared_ptr<IHostComponentFunction> _function;
+        /// The function's direct route (IHostComponentFunction::direct()), asked once; null for none.
+        IDirectHostComponentFunction* _direct;
+        std::optional<uint64_t> _maxCallBytes; ///< Its FunctionTypeSpec::maxCallBytes.
+    };
+
+    /// Whether the borrow @p value the host passes names a live resource: one of a host-implemented type (its
+    /// representation is the host's business), or of a guest-implemented one while the host holds an own of
+    /// it. A borrow kept past its own's drop, or one built by hand, would hand the guest a representation it
+    /// freed. The host is never lent a borrow of a guest-implemented type: a host function's types name only
+    /// the linker's resources, which a store binds to host-implemented types.
+    [[nodiscard]] bool isLiveBorrow(StoreState const& state,
+                                    runtime::ComponentStore& store,
+                                    ResourceValue const& value)
+    {
+        return std::holds_alternative<runtime::HostImplementor>(store.resources().types()[value.type])
+               || hostHoldsIn(state, value) > 0;
+    }
+
+    /// Whether every handle of @p args is of the runtime resource type its type names in @p side: what
+    /// lowering would trap on (WrongResource) otherwise; and every borrow of a guest-implemented type
+    /// alive (isLiveBorrow()). Values whose types hold no handle are skipped.
+    [[nodiscard]] std::expected<void, ComponentCallError> checkHandles(StoreState const& state,
+                                                                       runtime::ComponentStore& store,
+                                                                       runtime::InstanceSide const& side,
+                                                                       canonical::Values const& args)
+    {
+        auto const& arena = *side.arena;
+        auto pending = std::vector<std::pair<std::size_t, canonical::ValueView>> {};
+        for (auto const root: std::views::iota(std::size_t { 0 }, args.rootCount()))
+            pending.emplace_back(root, args.root(root));
+        while (!pending.empty())
+        {
+            auto const [root, view] = pending.back();
+            pending.pop_back();
+            auto const& type = arena[view.type()];
+            if (type.handles == types::HandleContent::None)
+                continue;
+            if (type.kind == types::ValueKind::Own || type.kind == types::ValueKind::Borrow)
+            {
+                auto const value = view.resource();
+                auto const expected = (*side.bindings)[*type.resource];
+                if (!store.resources().types().contains(value.type) || value.type != expected)
+                    return std::unexpected { argumentMismatch(
+                        canonical::ValueErrorCode::TypeMismatch,
+                        std::format("[{}]", root),
+                        std::format("a handle of resource type {}, where {} is expected",
+                                    value.type.value,
+                                    expected.value)) };
+                if (type.kind == types::ValueKind::Borrow && !isLiveBorrow(state, store, value))
+                    return std::unexpected { argumentMismatch(
+                        canonical::ValueErrorCode::TypeMismatch,
+                        std::format("[{}]", root),
+                        std::format("a borrow of resource {} of type {}, which the host holds no own of",
+                                    value.rep,
+                                    value.type.value)) };
+                continue;
+            }
+            for (auto const child: view.children())
+                pending.emplace_back(root, child);
+        }
+        return {};
+    }
+
+    /// The type of the function a component exports at @p path (ComponentInstance::function()'s paths),
+    /// in its arena: what a host function it re-exports is called as.
+    [[nodiscard]] types::FunctionTypeId exportedFunctionType(validate::ValidatedComponent const& validated,
+                                                             std::string_view path)
+    {
+        auto const& arena = validated.types;
+        Require(validated.typeId.has_value()); // an instance's component has its type
+        auto const* exports = &arena[*validated.typeId].exports;
+        auto type = std::optional<types::ExternType> {};
+        for (auto const segment: std::views::split(path, PathSeparator))
+        {
+            if (type)
+                exports = &arena[std::get<types::InstanceTypeId>(*type)].exports;
+            auto const name = std::string_view { segment.begin(), segment.end() };
+            auto const found = std::ranges::find_if(
+                *exports, [name](types::NamedExtern const& entry) { return entry.name.str() == name; });
+            Require(found != exports->end()); // the instance exports what its type does
+            type = found->type;
+        }
+        return std::get<types::FunctionTypeId>(*type);
+    }
+
+} // namespace
+
+namespace detail
+{
+
+    /// The call error a runtime call failed with: a trap (Interrupted for the interrupter, R13) or a host
+    /// failure.
+    ComponentCallError fromRuntime(runtime::CallError error)
+    {
+        return std::visit(core::Overloaded {
+                              [](canonical::Trap trap) {
+                                  auto const failure = trap.code == canonical::TrapCode::Interrupted
+                                                           ? ComponentCallFailure::Interrupted
+                                                           : ComponentCallFailure::Trap;
+                                  return callError(failure, std::move(trap));
+                              },
+                              [](isoline::api::HostFailure failure) {
+                                  return callError(ComponentCallFailure::HostFailure, failure);
+                              },
+                          },
+                          std::move(error));
     }
 
     /// The host holds @p owns now: each is counted in the store's table, within maxHostOwns and the
@@ -174,139 +328,6 @@ namespace
         return pending;
     }
 
-    /// The runtime's view of a linker's host function in one store.
-    class LinkedFunction final: public runtime::IHostCallee, public runtime::IDirectHostCallee
-    {
-      public:
-        LinkedFunction(StoreState& state,
-                       std::shared_ptr<IHostComponentFunction> function,
-                       std::optional<uint64_t> maxCallBytes) noexcept:
-            _state { &state },
-            _function { std::move(function) },
-            _direct { _function->direct() },
-            _maxCallBytes { maxCallBytes }
-        {
-        }
-
-        [[nodiscard]] std::optional<uint64_t> maxArgumentBytes() const noexcept override
-        {
-            return _maxCallBytes;
-        }
-
-        [[nodiscard]] std::expected<void, isoline::api::HostFailure> call(
-            runtime::ComponentStore&,
-            canonical::Values const& args,
-            canonical::ValueBuilder& results) noexcept override
-        {
-            // The store's ComponentStore cannot move while a call runs on a thread (checked there); it can
-            // while a call is blocked on a fiber, so context.store() names where the store is now. The owns
-            // lifted into the arguments left the guest's table: the host holds them (R12).
-            auto const owns = runtime::ownsOf(args);
-            if (auto held = hold(*_state, owns); !held)
-            {
-                // The owns left the guest's table and the host cannot hold them: the store destroys the host
-                // resources among them as it locks down (D13), and the call fails ResourceExhausted.
-                _state->runtime.resources().adoptOrphans(owns);
-                _state->pendingFailure =
-                    callError(ComponentCallFailure::ResourceExhausted, std::move(held.error()));
-                return std::unexpected { pendingMarker() };
-            }
-            auto context = HostComponentContext { *_state->owner };
-            return _function->call(context, args, results);
-        }
-
-        [[nodiscard]] runtime::IDirectHostCallee* directFor(
-            types::TypeArena const& arena, types::FunctionTypeInfo const& type) noexcept override
-        {
-            return _direct != nullptr && _direct->takes(arena, type) ? this : nullptr;
-        }
-
-        [[nodiscard]] std::expected<void, runtime::CallError> call(
-            runtime::DirectHostCall& call) noexcept override
-        {
-            // directFor() gave this route only for a function that has one.
-            auto context = HostComponentContext { *_state->owner };
-            return _direct->call(context, call);
-        }
-
-        [[nodiscard]] std::expected<void, isoline::api::HostFailure> checkResults(
-            runtime::ComponentStore&, canonical::Values const& results) noexcept override
-        {
-            // The owns returned go to the guest: the host must hold each, and holds it no more.
-            if (!release(*_state, runtime::ownsOf(results)))
-                return std::unexpected { isoline::api::HostFailure {
-                    .kind = isoline::api::HostFailureKind::ArgumentMismatch,
-                    .code = 0,
-                    .mismatch = std::nullopt } };
-            return {};
-        }
-
-      private:
-        StoreState* _state;
-        std::shared_ptr<IHostComponentFunction> _function;
-        /// The function's direct route (IHostComponentFunction::direct()), asked once; null for none.
-        IDirectHostComponentFunction* _direct;
-        std::optional<uint64_t> _maxCallBytes; ///< Its FunctionTypeSpec::maxCallBytes.
-    };
-
-    /// Whether the borrow @p value the host passes names a live resource: one of a host-implemented type (its
-    /// representation is the host's business), or of a guest-implemented one while the host holds an own of
-    /// it. A borrow kept past its own's drop, or one built by hand, would hand the guest a representation it
-    /// freed. The host is never lent a borrow of a guest-implemented type: a host function's types name only
-    /// the linker's resources, which a store binds to host-implemented types.
-    [[nodiscard]] bool isLiveBorrow(StoreState const& state,
-                                    runtime::ComponentStore& store,
-                                    ResourceValue const& value)
-    {
-        return std::holds_alternative<runtime::HostImplementor>(store.resources().types()[value.type])
-               || hostHoldsIn(state, value) > 0;
-    }
-
-    /// Whether every handle of @p args is of the runtime resource type its type names in @p side: what
-    /// lowering would trap on (WrongResource) otherwise; and every borrow of a guest-implemented type
-    /// alive (isLiveBorrow()). Values whose types hold no handle are skipped.
-    [[nodiscard]] std::expected<void, ComponentCallError> checkHandles(StoreState const& state,
-                                                                       runtime::ComponentStore& store,
-                                                                       runtime::InstanceSide const& side,
-                                                                       canonical::Values const& args)
-    {
-        auto const& arena = *side.arena;
-        auto pending = std::vector<std::pair<std::size_t, canonical::ValueView>> {};
-        for (auto const root: std::views::iota(std::size_t { 0 }, args.rootCount()))
-            pending.emplace_back(root, args.root(root));
-        while (!pending.empty())
-        {
-            auto const [root, view] = pending.back();
-            pending.pop_back();
-            auto const& type = arena[view.type()];
-            if (type.handles == types::HandleContent::None)
-                continue;
-            if (type.kind == types::ValueKind::Own || type.kind == types::ValueKind::Borrow)
-            {
-                auto const value = view.resource();
-                auto const expected = (*side.bindings)[*type.resource];
-                if (!store.resources().types().contains(value.type) || value.type != expected)
-                    return std::unexpected { argumentMismatch(
-                        canonical::ValueErrorCode::TypeMismatch,
-                        std::format("[{}]", root),
-                        std::format("a handle of resource type {}, where {} is expected",
-                                    value.type.value,
-                                    expected.value)) };
-                if (type.kind == types::ValueKind::Borrow && !isLiveBorrow(state, store, value))
-                    return std::unexpected { argumentMismatch(
-                        canonical::ValueErrorCode::TypeMismatch,
-                        std::format("[{}]", root),
-                        std::format("a borrow of resource {} of type {}, which the host holds no own of",
-                                    value.rep,
-                                    value.type.value)) };
-                continue;
-            }
-            for (auto const child: view.children())
-                pending.emplace_back(root, child);
-        }
-        return {};
-    }
-
     /// Whether @p args fit the parameters of @p type in @p side: its arena, one root per parameter, each of
     /// the parameter's type, every handle of its resource type.
     [[nodiscard]] std::expected<void, ComponentCallError> checkArguments(StoreState const& state,
@@ -341,29 +362,34 @@ namespace
         return checkHandles(state, store, side, args);
     }
 
-    /// The type of the function a component exports at @p path (ComponentInstance::function()'s paths),
-    /// in its arena: what a host function it re-exports is called as.
-    [[nodiscard]] types::FunctionTypeId exportedFunctionType(validate::ValidatedComponent const& validated,
-                                                             std::string_view path)
+    std::expected<void, isoline::api::HostFailure> holdArguments(StoreState& state,
+                                                                 canonical::Values const& args)
     {
-        auto const& arena = validated.types;
-        Require(validated.typeId.has_value()); // an instance's component has its type
-        auto const* exports = &arena[*validated.typeId].exports;
-        auto type = std::optional<types::ExternType> {};
-        for (auto const segment: std::views::split(path, PathSeparator))
+        auto const owns = runtime::ownsOf(args);
+        if (auto held = hold(state, owns); !held)
         {
-            if (type)
-                exports = &arena[std::get<types::InstanceTypeId>(*type)].exports;
-            auto const name = std::string_view { segment.begin(), segment.end() };
-            auto const found = std::ranges::find_if(
-                *exports, [name](types::NamedExtern const& entry) { return entry.name.str() == name; });
-            Require(found != exports->end()); // the instance exports what its type does
-            type = found->type;
+            // The owns left the guest's table and the host cannot hold them: the store destroys the host
+            // resources among them as it locks down (D13), and the call fails ResourceExhausted.
+            state.runtime.resources().adoptOrphans(owns);
+            state.pendingFailure =
+                callError(ComponentCallFailure::ResourceExhausted, std::move(held.error()));
+            return std::unexpected { pendingMarker() };
         }
-        return std::get<types::FunctionTypeId>(*type);
+        return {};
     }
 
-} // namespace
+    std::expected<void, isoline::api::HostFailure> releaseResults(StoreState& state,
+                                                                  canonical::Values const& results)
+    {
+        if (!release(state, runtime::ownsOf(results)))
+            return std::unexpected { isoline::api::HostFailure {
+                .kind = isoline::api::HostFailureKind::ArgumentMismatch,
+                .code = 0,
+                .mismatch = std::nullopt } };
+        return {};
+    }
+
+} // namespace detail
 
 std::string ComponentCallError::message() const
 {
@@ -685,6 +711,11 @@ uint32_t hostHoldsIn(StoreState const& state, ResourceValue const& own) noexcept
     return held == state.hostOwns.end() ? 0 : held->second;
 }
 
+std::size_t ComponentStore::pendingCallCount() const noexcept
+{
+    return _state == nullptr ? 0 : _state->pendingCalls.size();
+}
+
 uint32_t ComponentStore::hostHolds(ResourceValue const& own) const noexcept
 {
     return _state == nullptr ? 0 : hostHoldsIn(*_state, own);
@@ -723,6 +754,9 @@ StoreState::~StoreState()
     // as at a lockdown. A store its lockdown released has nothing left to do here.
     runtime.lockDown();
     runtime.unwindIfLockedDown();
+    // The embedder's calls go next, with what they still hold in flight (their arguments, their untaken
+    // results): its owns go back to who passed them, the host's into the table destroyed below.
+    std::exchange(pendingCalls, {}).clear();
     // The owns the host still holds are destroyed once each, as a guest table's were: a host type's
     // destructor runs, and no guest code (R12, D6). The table is moved out first, so nothing a destructor
     // does reaches the nodes the loop walks.
@@ -758,16 +792,11 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
     _state->owner = this;
 }
 
-namespace
+bool detail::isBusyState(StoreState const& state) noexcept
 {
-    /// Whether a call or an instantiation of @p state runs, or its lockdown's release: what forbids moving
-    /// its store.
-    [[nodiscard]] bool isBusyState(StoreState const& state) noexcept
-    {
-        // A call on one of its fibers counts in no activeCalls(): the thread running is what tells it.
-        return state.runtime.activeCalls() != 0 || state.runtime.currentThread() != nullptr;
-    }
-} // namespace
+    // A call on one of its fibers counts in no activeCalls(): the thread running is what tells it.
+    return state.runtime.activeCalls() != 0 || state.runtime.currentThread() != nullptr;
+}
 
 ComponentStore::ComponentStore(ComponentStore&& other) noexcept
 {
