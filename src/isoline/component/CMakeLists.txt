@@ -40,6 +40,7 @@ target_sources(isoline_component
         runtime/Threads.cpp
         runtime/Scheduler.cpp
         validate/Validator.cpp
+        api/AsyncHost.cpp
         api/Component.cpp
         api/ComponentStore.cpp
         api/Linker.cpp
@@ -83,6 +84,7 @@ target_sources(isoline_component
             runtime/Threads.hpp
             runtime/Scheduler.hpp
             validate/Validator.hpp
+            api/AsyncHost.hpp
             api/Component.hpp
             api/CallError.hpp
             api/ComponentStore.hpp
@@ -188,6 +190,13 @@ if(ISOLINE_TESTING)
     isoline_add_contract_test(NAME isoline_component_contract_completion_cancelled_unasked SPELLING contract
                               CHECK "[^\n]*CancelRequested[^\n]*"
                               COMMAND isoline_component_test "HostCalls.cancelledUnaskedIsAContractViolation")
+    # The same two through the API's asynchronous host functions (api/AsyncHost.hpp).
+    isoline_add_contract_test(NAME isoline_component_contract_async_host_settled_twice SPELLING contract
+                              CHECK "!hasAll[(]before, Claimed[)]"
+                              COMMAND isoline_component_test "AsyncHost.secondSettleIsAContractViolation")
+    isoline_add_contract_test(NAME isoline_component_contract_async_host_cancelled_unasked SPELLING contract
+                              CHECK "[^\n]*CancelRequested[^\n]*"
+                              COMMAND isoline_component_test "AsyncHost.cancelledWithoutRequestIsAContractViolation")
     # A wait attached while not Queued (CompletionQueue::attach()): a contract violation.
     isoline_add_contract_test(NAME isoline_component_contract_completions_attach_not_queued SPELLING contract
                               CHECK "[^\n]*== WaitState::Queued"

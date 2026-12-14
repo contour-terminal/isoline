@@ -98,7 +98,10 @@ enum class TrapCode : uint8_t
     SubtaskDelivered,      ///< `subtask.cancel` of a subtask whose resolution was delivered.
     CancelRequested,       ///< `subtask.cancel` of a subtask whose cancellation was requested already.
     UnknownThread,         ///< A thread built-in named an index its instance's thread table does not hold.
-    Core,                  ///< A core trap (Trap::core), its message the core's.
+    /// The host ran out of memory for an asynchronous host call's records (not deterministic, like
+    /// FiberUnavailable). A trap, unlike the core API's HostMemoryExhausted refusal: it locks the store down.
+    HostCallOutOfMemory,
+    Core, ///< A core trap (Trap::core), its message the core's.
 };
 
 /// The last TrapCode enumerator; it must name whichever enumerator is listed last above.
@@ -216,6 +219,7 @@ inline constexpr auto TrapCodeTable = std::to_array<TrapCodeRow>({
     { .code = TrapCode::SubtaskDelivered, .format = "subtask has already delivered its resolution" },
     { .code = TrapCode::CancelRequested, .format = "subtask cancellation was already requested" },
     { .code = TrapCode::UnknownThread, .format = "unknown thread index {}" },
+    { .code = TrapCode::HostCallOutOfMemory, .format = "out of host memory for an asynchronous host call" },
     { .code = TrapCode::Core, .format = "{}" },
 });
 

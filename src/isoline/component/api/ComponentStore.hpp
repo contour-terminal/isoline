@@ -6,18 +6,21 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <variant>
 
 #include <isoline/Inline.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/component/api/AsyncHost.hpp>
 #include <isoline/component/api/CallError.hpp>
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/canonical/Trap.hpp>
@@ -117,6 +120,20 @@ class HostComponentContext
     /// @return As ComponentStore::drop().
     [[nodiscard]] std::expected<void, ComponentCallError> drop(ResourceValue value) const noexcept;
 
+    /// Runs @p work on the store's thread in the next turn of its loop, before any thread that turn resumes
+    /// (ComponentStore::tick(); a waiting call's loop drains too): what a host function, or a work deferred
+    /// before, needs of the store after it returned. The work counts as outstanding until it ran, so a loop
+    /// waits for it rather than deadlock, and it runs as a host function does: it may call into the store,
+    /// not run its loop, and fails as a host function fails, with a HostFailure that locks the store down
+    /// (the loop's turn returns it, ComponentCallFailure::HostFailure). It never runs once the store locked
+    /// down, or is gone. The store's thread only.
+    /// @param work What to run; it must not throw.
+    /// @return Nothing; or CannotEnter when the store is locked down, LiveValueBytes when its budget has no
+    ///         room for the work's record (HostCallBytes): nothing is deferred.
+    /// @throws std::bad_alloc When the work cannot be stored: nothing is deferred.
+    [[nodiscard]] std::expected<void, canonical::Trap> deferToNextTurn(
+        std::function<std::expected<void, isoline::api::HostFailure>(HostComponentContext&)> work) const;
+
   private:
     StoreState* _state; ///< The store's state, which stays where it is as the store moves.
 };
@@ -210,6 +227,7 @@ class ComponentFunction
 
   private:
     friend class ComponentInstance;
+    friend class ComponentStore;
 
     ComponentFunction(uint64_t serial,
                       std::weak_ptr<void const> alive,
@@ -443,6 +461,8 @@ using InstantiateComponentError = std::variant<isoline::api::EngineMismatch,
                                                ForeignInstance,
                                                runtime::InstantiationFailure>;
 
+class PendingRecord;
+
 /// The store-side state every handle of a ComponentStore reaches: the runtime store, at a fixed address
 /// for the store's life however the ComponentStore moves.
 struct StoreState final: runtime::IHostOwnSink
@@ -486,6 +506,11 @@ struct StoreState final: runtime::IHostOwnSink
     /// A failure a host callee recorded for the call to return in place of the HostFailure it reported:
     /// ResourceExhausted when the owns lifted to it could not be held.
     std::optional<ComponentCallError> pendingFailure {};
+    /// The calls the embedder started and still holds a PendingCall of, by id (ComponentStore::callAsync()):
+    /// what each keeps (its arguments until taken, its results until taken) ends with the store, after its
+    /// threads unwound and before the owns the host holds are destroyed.
+    std::unordered_map<uint64_t, std::shared_ptr<PendingRecord>> pendingCalls {};
+    uint64_t nextPendingCall = 1; ///< The next call's id: never reused, so a stale handle finds nothing.
 };
 
 /// How many owns of @p own's resource the host holds in @p state.
@@ -581,6 +606,49 @@ class ComponentStore
     /// it is a precondition violation, which a C wrapper refuses as an error value instead.
     [[nodiscard]] bool isBusy() const noexcept;
 
+    /// Starts a call of @p function and returns before it resolves (P12 D12, definitions.py's Store.invoke):
+    /// the store's loop (tick(), runUntil(), or a waiting call's) runs it on. It refuses what
+    /// ComponentInstance::call() refuses, with nothing changed, and keeps a copy of @p args, which it lends
+    /// (charged to maxLiveValueBytes; NoRoomForArguments, nothing changed, when the budget has no room for
+    /// it); the owns among them pass to the callee as call()'s do. The callee runs as far as it can at once:
+    /// a synchronous one to its end (definitions.py's sync-callee loop), an asynchronous one until it blocks.
+    /// Allowed from inside a host function, as the reference allows it: the outer loop runs the call once the
+    /// host function returned.
+    /// @param function A function of this store.
+    /// @param args One root per parameter, built in the function's arena (ComponentInstance::argumentsFor()).
+    /// @return The call; or its refusal; or the failure of what ran at once, which locks the store down.
+    [[nodiscard]] std::expected<PendingCall, ComponentCallError> callAsync(
+        ComponentFunction const& function, canonical::Values const& args) noexcept;
+
+    /// One turn of the store's loop (definitions.py's Store.tick): runs the host's completions and deferred
+    /// work posted so far, then resumes one ready thread. It never waits. Only the outermost caller runs the
+    /// loop: from inside the store (a host function, a completion's work) it is refused (LoopReentered), as
+    /// the reference ticks only at nesting depth 0. Contour's model, one store per extension driven from its
+    /// own event loop, calls it whenever the extension's completions may have arrived.
+    /// @return Ran when it resumed a thread; AwaitingHost when none is ready and a host call or deferred work
+    ///         is outstanding; Idle when nothing can change; or LockedDown, LoopReentered, StoreDeleted; or a
+    ///         thread's or a completion's failure, which locks the store down.
+    [[nodiscard]] std::expected<TickResult, ComponentCallError> tick() noexcept;
+
+    /// Runs the store's loop until @p call resolved, waiting for the host's completions while no thread is
+    /// ready (through the waiter of the store's wait environment, which its interrupter ends). With nothing
+    /// ready and nothing outstanding it returns Idle, the call still running, and does not trap (as
+    /// Wasmtime's run_concurrent returns pending): ComponentInstance::call() traps `deadlock detected` there
+    /// instead. Refused from inside the store, as tick() is.
+    /// @param call A call of this store.
+    /// @return Done once it resolved (returned or cancelled), at once if it had; Idle; or LockedDown when the
+    ///         store locked down before it resolved, ForeignFunction for a call of another store or of none,
+    ///         LoopReentered, StoreDeleted; or Interrupted, or a thread's or a completion's failure, which
+    ///         lock the store down.
+    [[nodiscard]] std::expected<RunOutcome, ComponentCallError> runUntil(PendingCall const& call) noexcept;
+
+    /// How many calls the store keeps a record of: the started ones whose PendingCall the embedder still
+    /// holds, and the dropped ones whose guest task has not resolved yet. A record ends with its call's
+    /// resolution once nobody holds the handle, so a store whose calls all resolved and were let go of holds
+    /// none.
+    /// @return The count; 0 once the store is gone.
+    [[nodiscard]] std::size_t pendingCallCount() const noexcept;
+
     /// The runtime store, for what the api does not cover.
     /// @return It (checked: the store is not gone).
     [[nodiscard]] runtime::ComponentStore& runtime() noexcept
@@ -599,6 +667,12 @@ class ComponentStore
     [[nodiscard]] static std::shared_ptr<runtime::IHostCallee> hostCallee(
         StoreState& state,
         std::shared_ptr<IHostComponentFunction> function,
+        std::optional<uint64_t> maxCallBytes);
+
+    /// hostCallee() for an asynchronous host function.
+    [[nodiscard]] static std::shared_ptr<runtime::IAsyncHostCallee> asyncHostCallee(
+        StoreState& state,
+        std::shared_ptr<IAsyncHostComponentFunction> function,
         std::optional<uint64_t> maxCallBytes);
 
     std::unique_ptr<StoreState> _state;

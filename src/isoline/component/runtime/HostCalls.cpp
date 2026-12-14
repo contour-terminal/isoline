@@ -8,6 +8,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <new>
 #include <optional>
 #include <tuple>
 #include <utility>
@@ -133,11 +134,6 @@ HostCall::HostCall(HostCallId id,
 {
 }
 
-std::shared_ptr<HostCompletion> HostCall::hostEnd() const
-{
-    return std::make_shared<HostCompletion>(_settlement);
-}
-
 std::expected<void, CallError> HostCall::complete(ComponentStore& store) noexcept
 {
     _settlement->runDueCallback();
@@ -205,8 +201,22 @@ std::expected<std::shared_ptr<HostCall>, canonical::Trap> HostCallTable::begin(
     auto record = _completions->open(call);
     if (!record)
         return std::unexpected { std::move(record.error()) };
-    call->_settlement = std::make_shared<HostSettlement>(*std::move(record));
-    _calls.emplace(_next++, call);
+    try
+    {
+        // Every allocation of the call here, its host end's too: none is left for when the host starts.
+        call->_settlement = std::make_shared<HostSettlement>(*record);
+        call->_hostEnd = std::make_shared<HostCompletion>(call->_settlement);
+        _calls.emplace(_next, call);
+    }
+    // uncovered-begin(host-memory)
+    catch (std::bad_alloc const&)
+    {
+        call->_hostEnd.reset();
+        record->release();
+        throw;
+    }
+    // uncovered-end(host-memory)
+    ++_next;
     return call;
 }
 

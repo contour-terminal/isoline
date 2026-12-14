@@ -686,6 +686,19 @@ constexpr auto CallFailureMappings = std::to_array<CallFailureMapping>({
     { .failure = ComponentCallFailure::ResourceExhausted,
       .trap = std::nullopt,
       .error = ExtensionError::Trapped },
+    // The host's own misuse of the loop or of a PendingCall: nothing ran, but the host has no better word.
+    { .failure = ComponentCallFailure::LoopReentered,
+      .trap = std::nullopt,
+      .error = ExtensionError::Trapped },
+    { .failure = ComponentCallFailure::NotResolved, .trap = std::nullopt, .error = ExtensionError::Trapped },
+    // The host cancels only a call it stopped waiting for.
+    { .failure = ComponentCallFailure::Cancelled,
+      .trap = std::nullopt,
+      .error = ExtensionError::DeadlineExceeded },
+    // Its arguments past the store's maxLiveValueBytes, Contour's maxRenderBytes.
+    { .failure = ComponentCallFailure::NoRoomForArguments,
+      .trap = std::nullopt,
+      .error = ExtensionError::OutputTooLarge },
 });
 
 /// What the extension host makes of a failed call: its row's ExtensionError.

@@ -106,6 +106,8 @@ TEST_CASE("Trap.asyncRows")
     CHECK(trapOf(TrapCode::FiberUnavailable, "out of memory").message()
           == "fiber stack unavailable: out of memory");
     CHECK(trapOf(TrapCode::Unwound).message() == "thread unwound by its store");
+    CHECK(trapOf(TrapCode::HostCallOutOfMemory).message()
+          == "out of host memory for an asynchronous host call");
     CHECK(trapOf(TrapCode::WaitableSyncAndAsync).message()
           == "waitable cannot be used synchronously while added to a waitable set");
     CHECK(trapOf(TrapCode::DropSetWithWaiters).message() == "cannot drop waitable set with waiters");

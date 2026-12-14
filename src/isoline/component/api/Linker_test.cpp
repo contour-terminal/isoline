@@ -977,3 +977,71 @@ TEST_CASE("Linker.moduleTypesCheckedAtLink")
     CHECK(detailFor(R"((import "env" "g" (global i32)) (export "e" (tag (param i64))))")
               .starts_with("type mismatch in export `e`"));
 }
+
+namespace
+{
+
+/// An asynchronous host function that is never called: what the linker checks is its type.
+class UncalledAsyncFunction final: public isoline::component::api::IAsyncHostComponentFunction
+{
+  public:
+    [[nodiscard]] std::expected<void, isoline::api::HostFailure> start(
+        HostComponentContext&,
+        isoline::component::canonical::Values,
+        std::shared_ptr<isoline::component::api::IHostCompletion>) noexcept override
+    {
+        return std::unexpected { isoline::api::HostFailure {
+            .kind = isoline::api::HostFailureKind::Embedder, .code = 0, .mismatch = std::nullopt } };
+    }
+};
+
+} // namespace
+
+TEST_CASE("Linker.defineAsyncFunctionNeedsAsyncType")
+{
+    auto linker = Linker { ComponentConfig {} };
+    auto const u32 = primitive(linker, ValueKind::U32);
+    auto spec = functionSpec({ u32 }, u32);
+    auto const refusedAsync =
+        linker.defineAsyncFunction("f", spec, std::make_shared<UncalledAsyncFunction>());
+    REQUIRE_FALSE(refusedAsync.has_value());
+    CHECK(refusedAsync.error().code == LinkerErrorCode::AsyncnessMismatch);
+    CHECK(refusedAsync.error().message() == "`f` has a body not of its sync type");
+    spec.asyncness = isoline::component::binary::Asyncness::Async;
+    auto const refusedSync = linker.defineFunction("f", spec, constantFunction(1));
+    REQUIRE_FALSE(refusedSync.has_value());
+    CHECK(refusedSync.error().code == LinkerErrorCode::AsyncnessMismatch);
+    CHECK(refusedSync.error().message() == "`f` has a body not of its async type");
+    CHECK(linker.defineAsyncFunction("f", spec, std::make_shared<UncalledAsyncFunction>()).has_value());
+}
+
+TEST_CASE("Linker.syncImportNeverBindsAsyncHost")
+{
+    auto harness = ApiHarness {};
+    auto store = harness.store();
+    auto builder = ComponentBuilder {};
+    std::ignore = builder.import(
+        "f",
+        ExternDesc { .sort = Sort::Func,
+                     .index = functionType(builder, { PrimitiveValueType::U32 }, PrimitiveValueType::U32) });
+    auto const component = harness.load(builder.build());
+    auto linker = Linker { ComponentConfig {} };
+    auto const u32 = primitive(linker, ValueKind::U32);
+    auto spec = functionSpec({ u32 }, u32);
+    spec.asyncness = isoline::component::binary::Asyncness::Async;
+    SECTION("named")
+    {
+    }
+    SECTION("unnamed")
+    {
+        spec.names = ParameterNames::Unnamed;
+    }
+    require(linker.defineAsyncFunction("f", spec, std::make_shared<UncalledAsyncFunction>()));
+    auto const refused = store.instantiate(component, linker);
+    REQUIRE_FALSE(refused.has_value());
+    auto const* mismatch = std::get_if<ImportTypeMismatch>(&refused.error());
+    REQUIRE(mismatch != nullptr);
+    CHECK(mismatch->name == "f");
+    CHECK(mismatch->detail.contains("expected async function, found sync function"));
+    CHECK_FALSE(store.isLockedDown());
+}
