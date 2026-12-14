@@ -793,6 +793,14 @@ TEST_CASE("Contract.interruptStopsCompiledLoops", "[threading]")
   (func $odd (param i32) (result i32) (local i64 i64) (return_call $even (i32.add (local.get 0) (i32.const 1))))
   (func (drop (call $even (i32.const 0))))))",
           Production },
+        // Of equal frame costs: the tail entries the calls take (machine::TailEntryKind::Equal) leave the
+        // frame counts be, and test the flag all the same.
+        { "a chain of equal-cost direct tail calls",
+          R"((module
+  (func $even (param i32) (result i32) (local i64) (return_call $odd (i32.add (local.get 0) (i32.const 1))))
+  (func $odd (param i32) (result i32) (local i64) (return_call $even (i32.add (local.get 0) (i32.const 1))))
+  (func (drop (call $even (i32.const 0))))))",
+          Production },
         { "a Production loop that calls a leaf which loops",
           "(module (func $leaf (local i32) (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const "
           "1))))))"
@@ -936,6 +944,104 @@ TEST_CASE("Contract.directTailCallsChargeAsTheReference")
                 }
             }
         }
+}
+
+TEST_CASE("Contract.equalCostTailCallsChargeAsTheReference")
+{
+    // A direct return_call between functions of equal frame costs enters its callee's Equal tail entry
+    // (arm64), which leaves the frame counts as they are where no poll would stop: release and charge of the
+    // same cost cancel, and cannot borrow. A leaf callee of the same cost ($leaf, only checked) is given the
+    // caller's frame back and checks its own. The chain mixes equal costs ($p and $q, $p and $leaf) with
+    // unequal ones ($q to $big, charging; $big to $p, releasing), under non-tail recursion that charged the
+    // frames below. Every step limit, every stack-values limit, both modes: the outcome, the steps and the
+    // frames charged afterwards are the reference's, and the store runs on after a trap.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Wat = std::string_view { R"((module
+  (func $leaf (param i32) (result i32) (local i64 i64) (i32.add (local.get 0) (i32.const 1)))
+  (func $p (param i32) (result i32) (local i64)
+    (if (result i32) (i32.eqz (local.get 0)) (then (return_call $leaf (i32.const 1)))
+      (else (return_call $q (i32.sub (local.get 0) (i32.const 1))))))
+  (func $q (param i32) (result i32) (local i64)
+    (if (result i32) (i32.eqz (i32.and (local.get 0) (i32.const 3))) (then (return_call $big (local.get 0)))
+      (else (return_call $p (local.get 0)))))
+  (func $big (param i32) (result i32) (local i64 i64 i64 i64 i64 i64)
+    (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 9))
+      (else (return_call $p (i32.sub (local.get 0) (i32.const 1))))))
+  (func $outer (param i32 i32) (result i32)
+    (if (result i32) (i32.eqz (local.get 1)) (then (return_call $p (local.get 0)))
+      (else (i32.add (call $outer (local.get 0) (i32.sub (local.get 1) (i32.const 1))) (i32.const 1))))))
+)" };
+    constexpr auto Outer = uint32_t { 4 };
+    // The costs the chain means to pass: $leaf's, $p's and $q's equal, $big's more.
+    auto const module = moduleOf(Wat);
+    CAPTURE(module->frameCost(0), module->frameCost(1), module->frameCost(2), module->frameCost(3));
+    REQUIRE(module->frameCost(0) == module->frameCost(1));
+    REQUIRE(module->frameCost(1) == module->frameCost(2));
+    REQUIRE(module->frameCost(3) > module->frameCost(2));
+    for (auto const mode: { Deterministic, Production })
+        for (auto const chain: { 0, 1, 2, 5, 9 })
+        {
+            CAPTURE(static_cast<int>(mode), chain);
+            auto const arguments = std::vector { i32(chain), i32(3) };
+            auto const unlimited = runReference(moduleOf(Wat), Outer, arguments);
+            REQUIRE(unlimited.outcome.has_value());
+            for (auto const maxSteps: std::views::iota(uint64_t { 1 }, unlimited.steps + 2))
+            {
+                CAPTURE(maxSteps);
+                auto limits = HarnessLimits;
+                limits.maxSteps = maxSteps;
+                auto const options = InstanceOptions { .limits = limits };
+                auto const reference = runReference(moduleOf(Wat), Outer, arguments, options);
+                auto instance = compiled(Wat, options, mode);
+                CHECK(instance->call(Outer, arguments) == reference.outcome);
+                CHECK(instance->store().used(Limit::Steps) == reference.steps);
+                CHECK(instance->store().chargedStackValues() == 0);
+            }
+            for (auto const maxStackValues: std::views::iota(uint64_t { 1 }, uint64_t { 60 }))
+            {
+                CAPTURE(maxStackValues);
+                auto limits = HarnessLimits;
+                limits.maxStackValues = maxStackValues;
+                auto const options = InstanceOptions { .limits = limits };
+                auto const reference = runReference(moduleOf(Wat), Outer, arguments, options);
+                auto instance = compiled(Wat, options, mode);
+                CHECK(instance->call(Outer, arguments) == reference.outcome);
+                CHECK(instance->store().used(Limit::Steps) == reference.steps);
+                CHECK(instance->store().chargedStackValues() == 0);
+                CHECK(instance->call(0, std::vector { i32(5) })
+                      == runReference(moduleOf(Wat), 0, std::vector { i32(5) }, options).outcome);
+            }
+        }
+}
+
+TEST_CASE("Contract.anExceptionUnwindsThroughAnEqualEnteredFrame")
+{
+    // A callee entered at its Equal tail entry (its caller's frame cost the same) throws: the unwinder walks
+    // its frame to the catching caller, as the reference does, and every frame is given back.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Wat = std::string_view { R"((module
+  (tag $e (param i32))
+  (func $thrower (param i32) (result i32) (local i64 i64) (throw $e (local.get 0)))
+  (func $middle (param i32) (result i32) (local i64)
+    (return_call $thrower (i32.add (local.get 0) (i32.const 1))))
+  (func (param i32) (result i32)
+    (block $caught (result i32)
+      (try_table (catch $e $caught) (return (call $middle (local.get 0))))
+      (unreachable))))
+)" };
+    REQUIRE(moduleOf(Wat)->frameCost(0) == moduleOf(Wat)->frameCost(1));
+    for (auto const mode: { Deterministic, Production })
+    {
+        CAPTURE(static_cast<int>(mode));
+        auto const arguments = std::vector { i32(41) };
+        auto const reference = runReference(moduleOf(Wat), 2, arguments);
+        auto instance = compiled(Wat, {}, mode);
+        CHECK(instance->call(2, arguments) == reference.outcome);
+        CHECK(instance->store().used(Limit::Steps) == reference.steps);
+        CHECK(instance->store().chargedStackValues() == 0);
+    }
 }
 
 TEST_CASE("Contract.aTailCallHandsItsCountdownOverAsTheReferenceCounts")

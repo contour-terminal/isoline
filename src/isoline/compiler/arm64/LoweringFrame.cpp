@@ -1616,9 +1616,16 @@ void FunctionLowering::tailCall(IAssembler& assembler, uint32_t instruction, Pse
     else if (toTailEntry)
     {
         auto const callee = static_cast<uint64_t>(immediateOf(operands[2]));
-        kind = *pending >= callee ? machine::TailEntryKind::Releasing : machine::TailEntryKind::Charging;
-        auto const difference = *pending >= callee ? *pending - callee : callee - *pending;
-        expandConstant(assembler, EntryCountdown, difference, OperandWidth::X64, *_memory);
+        if (*pending == callee)
+            kind = machine::TailEntryKind::Equal;
+        else if (*pending < callee)
+            kind = machine::TailEntryKind::Charging;
+        if (kind != machine::TailEntryKind::Equal)
+            expandConstant(assembler,
+                           EntryCountdown,
+                           *pending > callee ? *pending - callee : callee - *pending,
+                           OperandWidth::X64,
+                           *_memory);
     }
     transferSaves(assembler,
                   _shape.saves,
@@ -1895,13 +1902,13 @@ void FunctionLowering::releasePendingFrame(IAssembler& assembler,
     // FrameCountPair, in x12 and x13, which nothing passes at an entry and a tail call reads no more. The
     // cost is the constant @p cost, or, at a tail entry of @p kind, this function's cost and x15's
     // difference: their sum where the caller's frame cost more (Releasing), x15 less where it cost less
-    // (Charging), made in x14.
+    // (Charging), this function's alone where they cost the same (Equal), made in x14.
     constexpr auto Values = GeneralRegister::X12;
     constexpr auto Depth = GeneralRegister::X13;
     constexpr auto Cost = GeneralRegister::X14;
     auto const pair = stateAt(FrameCountPair[0]);
     expandConstant(assembler, Cost, cost.value_or(_entry.cost), OperandWidth::X64, *_memory);
-    if (!cost)
+    if (!cost && kind != machine::TailEntryKind::Equal)
         emit(assembler,
              kind == machine::TailEntryKind::Releasing ? Mnemonic::AddX : Mnemonic::SubX,
              { reg(Cost), reg(Cost), reg(EntryCountdown) });
@@ -1917,17 +1924,18 @@ void FunctionLowering::tailEntry(IAssembler& assembler)
     // caller's frame still charged, x30 its caller's caller's, authenticated, x15 the difference of the two
     // frames' costs, never negative, and x14 the caller's live step countdown, which the execution state
     // holds too (TailCountdown): one entry per machine::TailEntryKind, which the caller chose by which frame
-    // costs more. Each signs x30 again (paciasp against this same sp, after a first word that is no landing
-    // pad) under a frame description of the entry's own. Then, where no poll would stop and the frame fits,
-    // D7's release and this function's charge as one: the stack values given the difference back (Releasing)
-    // or charged it (Charging, a borrow taking the slow path), the depth as it is, stored once by one
-    // instruction on the counts' path; the countdown taken as the poll takes it, from x14 rather than loaded
-    // back from the state the caller stored it to, into x15 as the body expects, and stored; on to the native
-    // check. A frame only checked (a leaf) is given the caller's whole cost back and the call back to the
-    // depth, and tests that its own fits. Every other case (an interrupt pending, the countdown at 0, a
-    // borrow) and a function whose entry is not of that shape first releases the caller's frame, then enters
-    // at the poll: D7's exact sequence, so that every trap and every poll's slow path sees what the
-    // reference's tail call leaves.
+    // costs more, or that they cost the same (Equal: no x15, and a charged frame's counts neither loaded nor
+    // stored, its release and charge cancelling). Each signs x30 again (paciasp against this same sp, after a
+    // first word that is no landing pad) under a frame description of the entry's own. Then, where no poll
+    // would stop and the frame fits, D7's release and this function's charge as one: the stack values given
+    // the difference back (Releasing) or charged it (Charging, a borrow taking the slow path) or left be
+    // (Equal), the depth as it is, stored once by one instruction on the counts' path; the countdown taken as
+    // the poll takes it, from x14 rather than loaded back from the state the caller stored it to, into x15 as
+    // the body expects, and stored; on to the native check. A frame only checked (a leaf) is given the
+    // caller's whole cost back and the call back to the depth, and tests that its own fits. Every other case
+    // (an interrupt pending, the countdown at 0, a borrow) and a function whose entry is not of that shape
+    // first releases the caller's frame, then enters at the poll: D7's exact sequence, so that every trap and
+    // every poll's slow path sees what the reference's tail call leaves.
     for (auto const [index, label]: core::views::enumerate(_labels->ownTailEntries))
         tailEntryOf(assembler, static_cast<machine::TailEntryKind>(index), label);
 }
@@ -1951,8 +1959,6 @@ void FunctionLowering::tailEntryOf(IAssembler& assembler,
     auto const slow = assembler.label();
     constexpr auto Countdown = GeneralRegister::X14;
     static_assert(physical(Countdown) == TailCountdown);
-    constexpr auto Values = GeneralRegister::X12;
-    constexpr auto Depth = GeneralRegister::X13;
     auto const fused =
         _entry.polls && _entry.frame != EntryFrame::None && _entry.cost < (uint64_t { 1 } << 24);
     if (fused)
@@ -1960,50 +1966,10 @@ void FunctionLowering::tailEntryOf(IAssembler& assembler,
         emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
         branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slow);
         branch(assembler, Mnemonic::CbzX, { reg(Countdown), label() }, slow);
-        auto const pair = stateAt(FrameCountPair[0]);
-        emit(assembler, Mnemonic::LdpX, { reg(Values), reg(Depth), pair });
-        auto const releasing = kind == machine::TailEntryKind::Releasing;
-        if (_entry.frame == EntryFrame::Charge)
-        {
-            // The difference alone moves the values: one add, or one subs whose borrow is the charge's.
-            if (releasing)
-                emit(assembler, Mnemonic::AddX, { reg(Values), reg(Values), reg(EntryCountdown) });
-            else
-            {
-                emit(assembler, Mnemonic::SubsX, { reg(Values), reg(Values), reg(EntryCountdown) });
-                branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, slow);
-            }
-        }
-        else
-        {
-            // A checked frame: the caller's whole cost back (this one's and the difference, or this one's
-            // less it), the call back to the depth, and this one's cost tested against the result.
-            emit(assembler,
-                 releasing ? Mnemonic::AddX : Mnemonic::SubX,
-                 { reg(Values), reg(Values), reg(EntryCountdown) });
-            for (auto const& [shift, part]:
-                 { std::pair { 1, _entry.cost >> 12 }, std::pair { 0, _entry.cost & 0xFFF } })
-                if (part != 0)
-                    emit(assembler,
-                         Mnemonic::AddImmediateX,
-                         { reg(Values),
-                           reg(Values),
-                           immediate(static_cast<int64_t>(part)),
-                           immediate(shift) });
-            emit(assembler, Mnemonic::AddImmediateW, { reg(Depth), reg(Depth), immediate(1), immediate(0) });
-            moveGeneral(assembler, Scratch, Values);
-            for (auto const& [shift, part]:
-                 { std::pair { 1, _entry.cost >> 12 }, std::pair { 0, _entry.cost & 0xFFF } })
-            {
-                if (part == 0)
-                    continue;
-                emit(assembler,
-                     Mnemonic::SubsImmediateX,
-                     { reg(Scratch), reg(Scratch), immediate(static_cast<int64_t>(part)), immediate(shift) });
-                branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, slow);
-            }
-        }
-        emit(assembler, Mnemonic::StpX, { reg(Values), reg(Depth), pair });
+        // A charged frame entered from one of the same cost (Equal) leaves the counts as they are: the
+        // release and the charge cancel, the depth's one call and the stack values alike, and cannot borrow.
+        if (_entry.frame != EntryFrame::Charge || kind != machine::TailEntryKind::Equal)
+            moveTailEnteredCounts(assembler, kind, slow);
         emit(assembler,
              Mnemonic::SubImmediateX,
              { reg(EntryCountdown), reg(Countdown), immediate(1), immediate(0) });
@@ -2013,6 +1979,59 @@ void FunctionLowering::tailEntryOf(IAssembler& assembler,
     assembler.bind(slow);
     releasePendingFrame(assembler, std::nullopt, kind);
     branch(assembler, Mnemonic::B, { label() }, _entry.afterSigning);
+}
+
+void FunctionLowering::moveTailEnteredCounts(IAssembler& assembler,
+                                             machine::TailEntryKind kind,
+                                             LocalLabel slow) const
+{
+    // The fused tail entry's move of the frame counts (tailEntryOf()), by one ldp and one stp in x12 and x13:
+    // D7's release of the caller's frame with this one's charge, x15 their difference (none where Equal).
+    constexpr auto Values = GeneralRegister::X12;
+    constexpr auto Depth = GeneralRegister::X13;
+    auto const pair = stateAt(FrameCountPair[0]);
+    emit(assembler, Mnemonic::LdpX, { reg(Values), reg(Depth), pair });
+    auto const releasing = kind == machine::TailEntryKind::Releasing;
+    if (_entry.frame == EntryFrame::Charge)
+    {
+        // The difference alone moves the values: one add, or one subs whose borrow is the charge's.
+        if (releasing)
+            emit(assembler, Mnemonic::AddX, { reg(Values), reg(Values), reg(EntryCountdown) });
+        else
+        {
+            emit(assembler, Mnemonic::SubsX, { reg(Values), reg(Values), reg(EntryCountdown) });
+            branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, slow);
+        }
+    }
+    else
+    {
+        // A checked frame: the caller's whole cost back (this one's and the difference, this one's less it,
+        // or this one's alone where they are equal), the call back to the depth, and this one's cost tested
+        // against the result, as its entry's check does.
+        if (kind != machine::TailEntryKind::Equal)
+            emit(assembler,
+                 releasing ? Mnemonic::AddX : Mnemonic::SubX,
+                 { reg(Values), reg(Values), reg(EntryCountdown) });
+        for (auto const& [shift, part]:
+             { std::pair { 1, _entry.cost >> 12 }, std::pair { 0, _entry.cost & 0xFFF } })
+            if (part != 0)
+                emit(assembler,
+                     Mnemonic::AddImmediateX,
+                     { reg(Values), reg(Values), immediate(static_cast<int64_t>(part)), immediate(shift) });
+        emit(assembler, Mnemonic::AddImmediateW, { reg(Depth), reg(Depth), immediate(1), immediate(0) });
+        moveGeneral(assembler, Scratch, Values);
+        for (auto const& [shift, part]:
+             { std::pair { 1, _entry.cost >> 12 }, std::pair { 0, _entry.cost & 0xFFF } })
+        {
+            if (part == 0)
+                continue;
+            emit(assembler,
+                 Mnemonic::SubsImmediateX,
+                 { reg(Scratch), reg(Scratch), immediate(static_cast<int64_t>(part)), immediate(shift) });
+            branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, slow);
+        }
+    }
+    emit(assembler, Mnemonic::StpX, { reg(Values), reg(Depth), pair });
 }
 
 BodyExtent emitFunction(machine::MachineFunction const& function,

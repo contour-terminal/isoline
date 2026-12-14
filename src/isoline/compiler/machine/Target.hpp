@@ -81,15 +81,20 @@ struct SelectionContext
 /// module's compile binds them as it emits the functions and the trampoline.
 /// Which of a function's tail entries a direct tail call enters, by how the caller's frame cost compares
 /// with the callee's, which the caller knows statically: the difference in x15 is then never negative, and
-/// the entry adds or subtracts it with one instruction, never testing its sign.
+/// the entry adds or subtracts it with one instruction, never testing its sign; or, where they are equal, it
+/// leaves the frame counts as they are.
 enum class TailEntryKind : uint8_t
 {
-    Releasing, ///< The caller's frame costs at least the callee's: x15 their difference, given back.
+    Releasing, ///< The caller's frame costs more than the callee's: x15 their difference, given back.
     Charging,  ///< The callee's costs more: x15 the difference, charged, a borrow taking the slow path.
+    /// The two cost the same stack values (ValidatedModule::frameCost, which each entry charges) and, as
+    /// every frame does, one call of the depth: the release and the charge cancel and cannot borrow, so that
+    /// the counts are neither loaded nor stored. x15 is not set.
+    Equal,
 };
 
 /// How many tail entries each function has: one per TailEntryKind.
-inline constexpr auto TailEntryKinds = std::size_t { std::to_underlying(TailEntryKind::Charging) } + 1;
+inline constexpr auto TailEntryKinds = std::size_t { std::to_underlying(TailEntryKind::Equal) } + 1;
 
 struct ModuleLabels
 {
