@@ -1643,7 +1643,7 @@ TEST_CASE("Arm64Selector.anIndexAWInstructionWroteIsNotZeroExtendedAgain")
         auto const selected = selectOf(isoline::compiler::arm64::testing::bytesOf(row.wat), options);
         auto const names = namesOf(*selected->function);
         INFO(joined(names));
-        CHECK(static_cast<std::size_t>(std::ranges::count(names, std::string_view { "OrrW" })) == row.moves);
+        CHECK(std::cmp_equal(std::ranges::count(names, std::string_view { "OrrW" }), row.moves));
     }
 }
 
