@@ -10,7 +10,7 @@
             "lane": "lane 1",
             "budgetCpuHours": 100,
             "what": "reference x compiled x86-64, lane 1, all tiers, for P5b-b's features (exception handling)",
-            "cpuHoursDoneCI": 180.0,
+            "cpuHoursDoneCI": 275.0,
             "cpuHoursDoneCIOnFinalTree": 80.0,
             "localPending": 40
         },
@@ -19,7 +19,7 @@
             "lane": "lane 2",
             "budgetCpuHours": 100,
             "what": "reference x compiled x86-64, lane 2, all tiers",
-            "cpuHoursDoneCI": 155.0,
+            "cpuHoursDoneCI": 250.0,
             "cpuHoursDoneCIOnFinalTree": 60.0,
             "localPending": 50
         },
@@ -28,7 +28,7 @@
             "lane": "lane 1",
             "budgetCpuHours": 100,
             "what": "reference x compiled arm64, lane 1, native arm64 runners",
-            "cpuHoursDoneCI": 100.0,
+            "cpuHoursDoneCI": 245.0,
             "cpuHoursDoneCIOnFinalTree": 40.0,
             "localExtraCpuHours": 24.0
         },
@@ -37,7 +37,7 @@
             "lane": "compile",
             "budgetCpuHours": 10,
             "what": "isoline_compile_fuzzer",
-            "cpuHoursDoneCI": 20.0,
+            "cpuHoursDoneCI": 30.0,
             "cpuHoursDoneCIOnFinalTree": 0,
             "localCpuHours": 10.1
         }
@@ -63,7 +63,8 @@
             "corpusBefore": null,
             "corpusAfter": null,
             "findings": [],
-            "fixesInTree": null
+            "fixesInTree": null,
+            "replays": []
         },
         {
             "name": "multi-arm64-native.01",
@@ -85,7 +86,8 @@
             "corpusBefore": null,
             "corpusAfter": null,
             "findings": [],
-            "fixesInTree": []
+            "fixesInTree": [],
+            "replays": []
         },
         {
             "name": "push-default-arm64-native.01",
@@ -107,7 +109,8 @@
             "corpusBefore": null,
             "corpusAfter": null,
             "findings": [],
-            "fixesInTree": []
+            "fixesInTree": [],
+            "replays": []
         },
         {
             "name": "push-default-arm64-native.02",
@@ -131,7 +134,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "multi-x86-64-uncapped.02",
@@ -155,7 +159,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "multi-x86-64-uncapped.03",
@@ -179,7 +184,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "multi-x86-64-uncapped.04",
@@ -203,7 +209,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "multi-x86-64-uncapped.05",
@@ -227,7 +234,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "multi-x86-64-uncapped.06",
@@ -251,7 +259,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "compile-x86-64-uncapped.01",
@@ -275,7 +284,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "multi-arm64-native.02",
@@ -299,7 +309,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane1-x86-64-uncapped.01",
@@ -323,7 +334,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-uncapped.01",
@@ -354,7 +366,8 @@
             "cpuHoursUpperBound": 6.19,
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane1-x86-64-uncapped.02",
@@ -378,7 +391,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-uncapped.02",
@@ -409,6 +423,30 @@
             "cpuHoursUpperBound": 6.2,
             "fixesInTree": [
                 "#322"
+            ],
+            "replays": [
+                {
+                    "input": "crash-042e276e",
+                    "lane": "production",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": "clean on master 833b5e75 (Rosetta x86-64 build, clang-fuzz-asan; no AVX-512 there)",
+                    "coveredBy": "unattributed on evidence: probably #326/#328 (inferred)",
+                    "result": "does not reproduce on master"
+                },
+                {
+                    "input": "crash-bd7923fa",
+                    "lane": "production",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": "clean on master 833b5e75 (Rosetta x86-64 build, clang-fuzz-asan; no AVX-512 there)",
+                    "coveredBy": "unattributed on evidence: probably #326/#328 (inferred)",
+                    "result": "does not reproduce on master"
+                },
+                {
+                    "input": "crash-2bfcc49e",
+                    "lane": "production",
+                    "result": "not replayed: the run was cancelled, no artifact, and the log does not carry the input",
+                    "coveredBy": "probably #326/#328: its log shows the production-lane globals divergence (inferred)"
+                }
             ]
         },
         {
@@ -433,7 +471,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-uncapped.03",
@@ -458,7 +497,8 @@
             "cpuHoursUpperBound": 6.17,
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane1-x86-64-uncapped.04",
@@ -482,7 +522,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-uncapped.04",
@@ -507,7 +548,8 @@
             "cpuHoursUpperBound": 5.65,
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane1-x86-64-uncapped.05",
@@ -531,7 +573,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-uncapped.05",
@@ -556,7 +599,8 @@
             "cpuHoursUpperBound": 5.28,
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "compile-x86-64-uncapped.02",
@@ -580,7 +624,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane1-arm64-native.01",
@@ -604,7 +649,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-arm64-native.01",
@@ -629,7 +675,8 @@
             "cpuHoursUpperBound": 4.22,
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane1-arm64-native.02",
@@ -653,7 +700,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-arm64-native.02",
@@ -683,6 +731,24 @@
             "cpuHoursUpperBound": 3.64,
             "fixesInTree": [
                 "#322"
+            ],
+            "replays": [
+                {
+                    "input": "crash-127bb983",
+                    "lane": "production",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": null,
+                    "coveredBy": "unattributed on evidence: probably #325 (inferred)",
+                    "result": "does not reproduce on master"
+                },
+                {
+                    "input": "crash-d2d6bb61",
+                    "lane": "production",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": null,
+                    "coveredBy": "unattributed on evidence: probably #325 (inferred)",
+                    "result": "does not reproduce on master"
+                }
             ]
         },
         {
@@ -707,7 +773,8 @@
             "findings": [],
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-arm64-native.03",
@@ -737,7 +804,8 @@
             "cpuHoursUpperBound": 3.57,
             "fixesInTree": [
                 "#322"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "push-default-arm64-native.03",
@@ -762,7 +830,8 @@
             "fixesInTree": [
                 "#322",
                 "#326/#328"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-uncapped.06",
@@ -787,7 +856,8 @@
             "fixesInTree": [
                 "#322",
                 "#326/#328"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-uncapped.07",
@@ -818,7 +888,8 @@
             "fixesInTree": [
                 "#322",
                 "#326/#328"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-uncapped.08",
@@ -843,7 +914,8 @@
             "fixesInTree": [
                 "#322",
                 "#326/#328"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-uncapped.09",
@@ -868,7 +940,8 @@
             "fixesInTree": [
                 "#322",
                 "#326/#328"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-uncapped.10",
@@ -893,7 +966,8 @@
             "fixesInTree": [
                 "#322",
                 "#326/#328"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-arm64-native.04",
@@ -918,7 +992,8 @@
             "fixesInTree": [
                 "#322",
                 "#326/#328"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-arm64-native.05",
@@ -943,7 +1018,8 @@
             "fixesInTree": [
                 "#322",
                 "#326/#328"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-arm64-native.06",
@@ -968,7 +1044,8 @@
             "fixesInTree": [
                 "#322",
                 "#326/#328"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-uncapped.11",
@@ -993,7 +1070,8 @@
             "fixesInTree": [
                 "#322",
                 "#326/#328"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "push-default-arm64-native.04",
@@ -1020,7 +1098,8 @@
                 "#326/#328",
                 "#325",
                 "#335"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane1-x86-64-baseline.01",
@@ -1047,7 +1126,8 @@
                 "#326/#328",
                 "#325",
                 "#335"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane1-x86-64-sse4.1.01",
@@ -1074,7 +1154,8 @@
                 "#326/#328",
                 "#325",
                 "#335"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane1-x86-64-avx2.01",
@@ -1101,7 +1182,8 @@
                 "#326/#328",
                 "#325",
                 "#335"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane1-x86-64-avx2.02",
@@ -1128,7 +1210,8 @@
                 "#326/#328",
                 "#325",
                 "#335"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-avx2.01",
@@ -1155,7 +1238,8 @@
                 "#326/#328",
                 "#325",
                 "#335"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-avx2.02",
@@ -1182,7 +1266,8 @@
                 "#326/#328",
                 "#325",
                 "#335"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-avx2.03",
@@ -1209,7 +1294,8 @@
                 "#326/#328",
                 "#325",
                 "#335"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane1-arm64-native.04",
@@ -1236,7 +1322,8 @@
                 "#326/#328",
                 "#325",
                 "#335"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane1-arm64-native.05",
@@ -1263,7 +1350,8 @@
                 "#326/#328",
                 "#325",
                 "#335"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-avx2.04",
@@ -1290,7 +1378,8 @@
                 "#326/#328",
                 "#325",
                 "#335"
-            ]
+            ],
+            "replays": []
         },
         {
             "name": "lane2-x86-64-avx2.05",
@@ -1317,6 +1406,626 @@
                 "#326/#328",
                 "#325",
                 "#335"
+            ],
+            "replays": []
+        },
+        {
+            "name": "lane1-x86-64-uncapped.master.48948956344",
+            "workflow": "fuzz.yml",
+            "runId": 48948956344,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48948956344",
+            "branch": "master",
+            "commit": "69b8d373",
+            "runner": "ubuntu-24.04",
+            "run": "differential",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended green",
+            "cpuHours": 20.0,
+            "execs": 1311137,
+            "findings": [],
+            "arch": "x86-64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": []
+        },
+        {
+            "name": "lane1-arm64-native.master.48948958912",
+            "workflow": "fuzz.yml",
+            "runId": 48948958912,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48948958912",
+            "branch": "master",
+            "commit": "69b8d373",
+            "runner": "ubuntu-24.04-arm",
+            "run": "differential",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended on a finding: processes crashed",
+            "cpuHours": 0.0,
+            "execs": 765628,
+            "findings": [],
+            "arch": "arm64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": [
+                {
+                    "input": "crash-6ac2aa30",
+                    "lane": "deterministic",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": null,
+                    "coveredBy": "#264",
+                    "result": "does not reproduce on master",
+                    "note": "ParallelMoves.cpp:127 precondition (writer[destination] == None), arm64 #264 double root store"
+                },
+                {
+                    "input": "crash-96bb03d1",
+                    "lane": "deterministic",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": null,
+                    "coveredBy": "#264",
+                    "result": "does not reproduce on master",
+                    "note": "ParallelMoves.cpp:127 precondition (writer[destination] == None), arm64 #264 double root store"
+                },
+                {
+                    "input": "crash-a04efed7",
+                    "lane": "deterministic",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": null,
+                    "coveredBy": "#264",
+                    "result": "does not reproduce on master",
+                    "note": "ParallelMoves.cpp:127 precondition (writer[destination] == None), arm64 #264 double root store"
+                },
+                {
+                    "input": "crash-cb6a5d42",
+                    "lane": "deterministic",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": null,
+                    "coveredBy": "#264",
+                    "result": "does not reproduce on master",
+                    "note": "ParallelMoves.cpp:127 precondition (writer[destination] == None), arm64 #264 double root store"
+                }
+            ]
+        },
+        {
+            "name": "lane1-x86-64-uncapped.master.48948961653",
+            "workflow": "fuzz.yml",
+            "runId": 48948961653,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48948961653",
+            "branch": "master",
+            "commit": "69b8d373",
+            "runner": "ubuntu-24.04",
+            "run": "differential",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended green",
+            "cpuHours": 20.0,
+            "execs": 713220,
+            "findings": [],
+            "arch": "x86-64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": []
+        },
+        {
+            "name": "lane1-arm64-native.master.48948963980",
+            "workflow": "fuzz.yml",
+            "runId": 48948963980,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48948963980",
+            "branch": "master",
+            "commit": "69b8d373",
+            "runner": "ubuntu-24.04-arm",
+            "run": "differential",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended green",
+            "cpuHours": 20.0,
+            "execs": 1043789,
+            "findings": [],
+            "arch": "arm64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": []
+        },
+        {
+            "name": "lane1-x86-64-uncapped.master.48948966137",
+            "workflow": "fuzz.yml",
+            "runId": 48948966137,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48948966137",
+            "branch": "master",
+            "commit": "69b8d373",
+            "runner": "ubuntu-24.04",
+            "run": "differential",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended green",
+            "cpuHours": 20.0,
+            "execs": 944328,
+            "findings": [],
+            "arch": "x86-64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": []
+        },
+        {
+            "name": "lane1-arm64-native.master.48948968428",
+            "workflow": "fuzz.yml",
+            "runId": 48948968428,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48948968428",
+            "branch": "master",
+            "commit": "69b8d373",
+            "runner": "ubuntu-24.04-arm",
+            "run": "differential",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended on a finding: processes crashed",
+            "cpuHours": 0.0,
+            "execs": 1483083,
+            "findings": [],
+            "arch": "arm64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": [
+                {
+                    "input": "crash-aa6e20f6",
+                    "lane": "deterministic",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": null,
+                    "coveredBy": "#264",
+                    "result": "does not reproduce on master",
+                    "note": "ParallelMoves.cpp:127 precondition (writer[destination] == None), arm64 #264 double root store"
+                },
+                {
+                    "input": "crash-ce7c8bbc",
+                    "lane": "deterministic",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": null,
+                    "coveredBy": "#264",
+                    "result": "does not reproduce on master",
+                    "note": "ParallelMoves.cpp:127 precondition (writer[destination] == None), arm64 #264 double root store"
+                },
+                {
+                    "input": "crash-d307a750",
+                    "lane": "deterministic",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": null,
+                    "coveredBy": "#264",
+                    "result": "does not reproduce on master",
+                    "note": "ParallelMoves.cpp:127 precondition (writer[destination] == None), arm64 #264 double root store"
+                },
+                {
+                    "input": "crash-f6302387",
+                    "lane": "deterministic",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": null,
+                    "coveredBy": "#264",
+                    "result": "does not reproduce on master",
+                    "note": "ParallelMoves.cpp:127 precondition (writer[destination] == None), arm64 #264 double root store"
+                }
+            ]
+        },
+        {
+            "name": "lane1-x86-64-uncapped.master.48948970603",
+            "workflow": "fuzz.yml",
+            "runId": 48948970603,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48948970603",
+            "branch": "master",
+            "commit": "69b8d373",
+            "runner": "ubuntu-24.04",
+            "run": "differential",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended green",
+            "cpuHours": 20.0,
+            "execs": 687657,
+            "findings": [],
+            "arch": "x86-64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": []
+        },
+        {
+            "name": "lane1-arm64-native.master.48948972586",
+            "workflow": "fuzz.yml",
+            "runId": 48948972586,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48948972586",
+            "branch": "master",
+            "commit": "69b8d373",
+            "runner": "ubuntu-24.04-arm",
+            "run": "differential",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended on a finding: processes crashed",
+            "cpuHours": 15.0,
+            "execs": 1187190,
+            "findings": [],
+            "arch": "arm64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": [
+                {
+                    "input": "crash-72a74cac",
+                    "lane": "deterministic",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": null,
+                    "coveredBy": "#264",
+                    "result": "does not reproduce on master",
+                    "note": "ParallelMoves.cpp:127 precondition (writer[destination] == None), arm64 #264 double root store"
+                }
+            ]
+        },
+        {
+            "name": "lane1-x86-64-uncapped.master.48948974674",
+            "workflow": "fuzz.yml",
+            "runId": 48948974674,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48948974674",
+            "branch": "master",
+            "commit": "69b8d373",
+            "runner": "ubuntu-24.04",
+            "run": "differential",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended on a finding: processes crashed",
+            "cpuHours": 15.0,
+            "execs": 1315721,
+            "findings": [],
+            "arch": "x86-64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": [
+                {
+                    "input": "crash-a4bd9d5e",
+                    "lane": "deterministic",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": "clean on master 833b5e75 (Rosetta x86-64 build, clang-fuzz-asan; no AVX-512 there)",
+                    "coveredBy": "#284 (per #89; #280 may have fixed it first)",
+                    "result": "does not reproduce on master"
+                }
+            ]
+        },
+        {
+            "name": "lane1-arm64-native.master.48948977179",
+            "workflow": "fuzz.yml",
+            "runId": 48948977179,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48948977179",
+            "branch": "master",
+            "commit": "69b8d373",
+            "runner": "ubuntu-24.04-arm",
+            "run": "differential",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended green",
+            "cpuHours": 20.0,
+            "execs": 1247565,
+            "findings": [],
+            "arch": "arm64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": []
+        },
+        {
+            "name": "compile-x86-64-uncapped.master.48948979511",
+            "workflow": "fuzz.yml",
+            "runId": 48948979511,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48948979511",
+            "branch": "master",
+            "commit": "69b8d373",
+            "runner": "ubuntu-24.04",
+            "run": "compile",
+            "processes": 4,
+            "secondsPerProcess": 9000,
+            "status": "ended on a finding: processes crashed",
+            "cpuHours": 0.0,
+            "execs": 74425,
+            "findings": [],
+            "arch": "x86-64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": [
+                {
+                    "input": "crash-2b834b9b",
+                    "lane": "compile",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": "clean on master 833b5e75 (Rosetta x86-64 build, clang-fuzz-asan; no AVX-512 there)",
+                    "coveredBy": "#264",
+                    "result": "does not reproduce on master",
+                    "note": "ParallelMoves.cpp:127 precondition (writer[destination] == None), the compile fuzzer"
+                },
+                {
+                    "input": "crash-4aa2826d",
+                    "lane": "compile",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": "clean on master 833b5e75 (Rosetta x86-64 build, clang-fuzz-asan; no AVX-512 there)",
+                    "coveredBy": "#264",
+                    "result": "does not reproduce on master",
+                    "note": "ParallelMoves.cpp:127 precondition (writer[destination] == None), the compile fuzzer"
+                },
+                {
+                    "input": "crash-79f8480e",
+                    "lane": "compile",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": "clean on master 833b5e75 (Rosetta x86-64 build, clang-fuzz-asan; no AVX-512 there)",
+                    "coveredBy": "#264",
+                    "result": "does not reproduce on master",
+                    "note": "ParallelMoves.cpp:127 precondition (writer[destination] == None), the compile fuzzer"
+                },
+                {
+                    "input": "crash-b6e40b32",
+                    "lane": "compile",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": "clean on master 833b5e75 (Rosetta x86-64 build, clang-fuzz-asan; no AVX-512 there)",
+                    "coveredBy": "#264",
+                    "result": "does not reproduce on master",
+                    "note": "ParallelMoves.cpp:127 precondition (writer[destination] == None), the compile fuzzer"
+                }
+            ]
+        },
+        {
+            "name": "compile-x86-64-uncapped.master.48960277882",
+            "workflow": "fuzz.yml",
+            "runId": 48960277882,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48960277882",
+            "branch": "master",
+            "commit": "4a55240e",
+            "runner": "ubuntu-24.04",
+            "run": "compile",
+            "processes": 4,
+            "secondsPerProcess": 9000,
+            "status": "ended green",
+            "cpuHours": 10.0,
+            "execs": 1041985,
+            "findings": [],
+            "arch": "x86-64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": []
+        },
+        {
+            "name": "lane2-x86-64-uncapped.master.48960280946",
+            "workflow": "fuzz.yml",
+            "runId": 48960280946,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48960280946",
+            "branch": "master",
+            "commit": "4a55240e",
+            "runner": "ubuntu-24.04",
+            "run": "differential-production",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended green",
+            "cpuHours": 20.0,
+            "execs": 564446,
+            "findings": [],
+            "arch": "x86-64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": []
+        },
+        {
+            "name": "lane2-x86-64-uncapped.master.48960283397",
+            "workflow": "fuzz.yml",
+            "runId": 48960283397,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48960283397",
+            "branch": "master",
+            "commit": "4a55240e",
+            "runner": "ubuntu-24.04",
+            "run": "differential-production",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended on a finding: processes crashed",
+            "cpuHours": 15.0,
+            "execs": 1113352,
+            "findings": [],
+            "arch": "x86-64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": [
+                {
+                    "input": "crash-362b8779",
+                    "lane": "production",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": "clean on master 833b5e75 (Rosetta x86-64 build, clang-fuzz-asan; no AVX-512 there)",
+                    "coveredBy": "#284 (same class as #335)",
+                    "result": "does not reproduce on master"
+                }
+            ]
+        },
+        {
+            "name": "lane2-x86-64-uncapped.master.48960285863",
+            "workflow": "fuzz.yml",
+            "runId": 48960285863,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48960285863",
+            "branch": "master",
+            "commit": "4a55240e",
+            "runner": "ubuntu-24.04",
+            "run": "differential-production",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended green",
+            "cpuHours": 20.0,
+            "execs": 725121,
+            "findings": [],
+            "arch": "x86-64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": []
+        },
+        {
+            "name": "lane2-x86-64-uncapped.master.48960288364",
+            "workflow": "fuzz.yml",
+            "runId": 48960288364,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48960288364",
+            "branch": "master",
+            "commit": "4a55240e",
+            "runner": "ubuntu-24.04",
+            "run": "differential-production",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended green",
+            "cpuHours": 20.0,
+            "execs": 770625,
+            "findings": [],
+            "arch": "x86-64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": []
+        },
+        {
+            "name": "lane2-x86-64-uncapped.master.48960290825",
+            "workflow": "fuzz.yml",
+            "runId": 48960290825,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48960290825",
+            "branch": "master",
+            "commit": "4a55240e",
+            "runner": "ubuntu-24.04",
+            "run": "differential-production",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended green",
+            "cpuHours": 20.0,
+            "execs": 1101113,
+            "findings": [],
+            "arch": "x86-64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": []
+        },
+        {
+            "name": "lane1-arm64-native.master.48976162535",
+            "workflow": "fuzz.yml",
+            "runId": 48976162535,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48976162535",
+            "branch": "master",
+            "commit": "b9536f14",
+            "runner": "ubuntu-24.04-arm",
+            "run": "differential",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended green",
+            "cpuHours": 20.0,
+            "execs": 982372,
+            "findings": [],
+            "arch": "arm64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": []
+        },
+        {
+            "name": "lane1-arm64-native.master.48976164856",
+            "workflow": "fuzz.yml",
+            "runId": 48976164856,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48976164856",
+            "branch": "master",
+            "commit": "b9536f14",
+            "runner": "ubuntu-24.04-arm",
+            "run": "differential",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended on a finding: processes crashed",
+            "cpuHours": 15.0,
+            "execs": 1686765,
+            "findings": [],
+            "arch": "arm64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": [
+                {
+                    "input": "crash-3b4995a5",
+                    "lane": "deterministic",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": null,
+                    "coveredBy": "#284 (same class as #335)",
+                    "result": "does not reproduce on master"
+                }
+            ]
+        },
+        {
+            "name": "lane1-arm64-native.master.48976167211",
+            "workflow": "fuzz.yml",
+            "runId": 48976167211,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48976167211",
+            "branch": "master",
+            "commit": "b9536f14",
+            "runner": "ubuntu-24.04-arm",
+            "run": "differential",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended green",
+            "cpuHours": 20.0,
+            "execs": 1683725,
+            "findings": [],
+            "arch": "arm64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": []
+        },
+        {
+            "name": "lane1-arm64-native.master.48976170701",
+            "workflow": "fuzz.yml",
+            "runId": 48976170701,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48976170701",
+            "branch": "master",
+            "commit": "b9536f14",
+            "runner": "ubuntu-24.04-arm",
+            "run": "differential",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended green",
+            "cpuHours": 20.0,
+            "execs": 1147258,
+            "findings": [],
+            "arch": "arm64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": []
+        },
+        {
+            "name": "lane1-arm64-native.master.48976173094",
+            "workflow": "fuzz.yml",
+            "runId": 48976173094,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48976173094",
+            "branch": "master",
+            "commit": "b9536f14",
+            "runner": "ubuntu-24.04-arm",
+            "run": "differential",
+            "processes": 4,
+            "secondsPerProcess": 18000,
+            "status": "ended on a finding: processes crashed",
+            "cpuHours": 15.0,
+            "execs": 1022433,
+            "findings": [],
+            "arch": "arm64",
+            "cpuFeatureCap": null,
+            "event": "workflow_dispatch",
+            "note": "dispatched on master 2026-12-12 (the P5b-b campaign, per the lead); hours counted are those of processes that finished",
+            "replays": [
+                {
+                    "input": "crash-eda63f6c",
+                    "lane": "deterministic",
+                    "replayedArm64Native": "clean on master 833b5e75 (arm64, LLVM 22, clang-fuzz-asan)",
+                    "replayedX8664": null,
+                    "coveredBy": "#284 (same class as #335)",
+                    "result": "does not reproduce on master"
+                }
             ]
         },
         {
@@ -1477,370 +2186,19 @@
             "note": "to be filled in from the desktop"
         }
     ],
-    "masterDispatchedRuns": {
-        "note": "workflow_dispatch runs on master on 2026-12-12 at commits that contain the exception-handling merge (2786a470); no forced tier, 5 h x 4 processes each. Attribution to this gate unconfirmed; their hours are NOT in the gates' cpuHoursDone fields.",
-        "totalsCpuHours": {
-            "differential x86-64": 95.0,
-            "differential arm64": 145.0,
-            "differential-production x86-64": 95.0,
-            "compile x86-64": 10.0
-        },
-        "runs": [
-            {
-                "name": "master-differential-x86-64-48948956344",
-                "workflow": "fuzz.yml",
-                "runId": 48948956344,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48948956344",
-                "branch": "master",
-                "commit": "69b8d373",
-                "runner": "ubuntu-24.04",
-                "run": "differential",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended green",
-                "cpuHours": 20.0,
-                "execs": 1311137,
-                "findings": []
-            },
-            {
-                "name": "master-differential-arm64-48948958912",
-                "workflow": "fuzz.yml",
-                "runId": 48948958912,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48948958912",
-                "branch": "master",
-                "commit": "69b8d373",
-                "runner": "ubuntu-24.04-arm",
-                "run": "differential",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended on a finding or a build failure: differential.1, differential.2, differential.3, differential.4",
-                "cpuHours": 0.0,
-                "execs": 765628,
-                "findings": []
-            },
-            {
-                "name": "master-differential-x86-64-48948961653",
-                "workflow": "fuzz.yml",
-                "runId": 48948961653,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48948961653",
-                "branch": "master",
-                "commit": "69b8d373",
-                "runner": "ubuntu-24.04",
-                "run": "differential",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended green",
-                "cpuHours": 20.0,
-                "execs": 713220,
-                "findings": []
-            },
-            {
-                "name": "master-differential-arm64-48948963980",
-                "workflow": "fuzz.yml",
-                "runId": 48948963980,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48948963980",
-                "branch": "master",
-                "commit": "69b8d373",
-                "runner": "ubuntu-24.04-arm",
-                "run": "differential",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended green",
-                "cpuHours": 20.0,
-                "execs": 1043789,
-                "findings": []
-            },
-            {
-                "name": "master-differential-x86-64-48948966137",
-                "workflow": "fuzz.yml",
-                "runId": 48948966137,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48948966137",
-                "branch": "master",
-                "commit": "69b8d373",
-                "runner": "ubuntu-24.04",
-                "run": "differential",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended green",
-                "cpuHours": 20.0,
-                "execs": 944328,
-                "findings": []
-            },
-            {
-                "name": "master-differential-arm64-48948968428",
-                "workflow": "fuzz.yml",
-                "runId": 48948968428,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48948968428",
-                "branch": "master",
-                "commit": "69b8d373",
-                "runner": "ubuntu-24.04-arm",
-                "run": "differential",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended on a finding or a build failure: differential.1, differential.2, differential.3, differential.4",
-                "cpuHours": 0.0,
-                "execs": 1483083,
-                "findings": []
-            },
-            {
-                "name": "master-differential-x86-64-48948970603",
-                "workflow": "fuzz.yml",
-                "runId": 48948970603,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48948970603",
-                "branch": "master",
-                "commit": "69b8d373",
-                "runner": "ubuntu-24.04",
-                "run": "differential",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended green",
-                "cpuHours": 20.0,
-                "execs": 687657,
-                "findings": []
-            },
-            {
-                "name": "master-differential-arm64-48948972586",
-                "workflow": "fuzz.yml",
-                "runId": 48948972586,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48948972586",
-                "branch": "master",
-                "commit": "69b8d373",
-                "runner": "ubuntu-24.04-arm",
-                "run": "differential",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended on a finding or a build failure: differential.2",
-                "cpuHours": 15.0,
-                "execs": 1187190,
-                "findings": []
-            },
-            {
-                "name": "master-differential-x86-64-48948974674",
-                "workflow": "fuzz.yml",
-                "runId": 48948974674,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48948974674",
-                "branch": "master",
-                "commit": "69b8d373",
-                "runner": "ubuntu-24.04",
-                "run": "differential",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended on a finding or a build failure: differential.3",
-                "cpuHours": 15.0,
-                "execs": 1315721,
-                "findings": []
-            },
-            {
-                "name": "master-differential-arm64-48948977179",
-                "workflow": "fuzz.yml",
-                "runId": 48948977179,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48948977179",
-                "branch": "master",
-                "commit": "69b8d373",
-                "runner": "ubuntu-24.04-arm",
-                "run": "differential",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended green",
-                "cpuHours": 20.0,
-                "execs": 1247565,
-                "findings": []
-            },
-            {
-                "name": "master-compile-x86-64-48948979511",
-                "workflow": "fuzz.yml",
-                "runId": 48948979511,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48948979511",
-                "branch": "master",
-                "commit": "69b8d373",
-                "runner": "ubuntu-24.04",
-                "run": "compile",
-                "processes": 4,
-                "secondsPerProcess": 9000,
-                "status": "ended on a finding or a build failure: compile.1, compile.2, compile.3, compile.4",
-                "cpuHours": 0.0,
-                "execs": 74425,
-                "findings": []
-            },
-            {
-                "name": "master-compile-x86-64-48960277882",
-                "workflow": "fuzz.yml",
-                "runId": 48960277882,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48960277882",
-                "branch": "master",
-                "commit": "4a55240e",
-                "runner": "ubuntu-24.04",
-                "run": "compile",
-                "processes": 4,
-                "secondsPerProcess": 9000,
-                "status": "ended green",
-                "cpuHours": 10.0,
-                "execs": 1041985,
-                "findings": []
-            },
-            {
-                "name": "master-differential-production-x86-64-48960280946",
-                "workflow": "fuzz.yml",
-                "runId": 48960280946,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48960280946",
-                "branch": "master",
-                "commit": "4a55240e",
-                "runner": "ubuntu-24.04",
-                "run": "differential-production",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended green",
-                "cpuHours": 20.0,
-                "execs": 564446,
-                "findings": []
-            },
-            {
-                "name": "master-differential-production-x86-64-48960283397",
-                "workflow": "fuzz.yml",
-                "runId": 48960283397,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48960283397",
-                "branch": "master",
-                "commit": "4a55240e",
-                "runner": "ubuntu-24.04",
-                "run": "differential-production",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended on a finding or a build failure: differential-production.4",
-                "cpuHours": 15.0,
-                "execs": 1113352,
-                "findings": []
-            },
-            {
-                "name": "master-differential-production-x86-64-48960285863",
-                "workflow": "fuzz.yml",
-                "runId": 48960285863,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48960285863",
-                "branch": "master",
-                "commit": "4a55240e",
-                "runner": "ubuntu-24.04",
-                "run": "differential-production",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended green",
-                "cpuHours": 20.0,
-                "execs": 725121,
-                "findings": []
-            },
-            {
-                "name": "master-differential-production-x86-64-48960288364",
-                "workflow": "fuzz.yml",
-                "runId": 48960288364,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48960288364",
-                "branch": "master",
-                "commit": "4a55240e",
-                "runner": "ubuntu-24.04",
-                "run": "differential-production",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended green",
-                "cpuHours": 20.0,
-                "execs": 770625,
-                "findings": []
-            },
-            {
-                "name": "master-differential-production-x86-64-48960290825",
-                "workflow": "fuzz.yml",
-                "runId": 48960290825,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48960290825",
-                "branch": "master",
-                "commit": "4a55240e",
-                "runner": "ubuntu-24.04",
-                "run": "differential-production",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended green",
-                "cpuHours": 20.0,
-                "execs": 1101113,
-                "findings": []
-            },
-            {
-                "name": "master-differential-arm64-48976162535",
-                "workflow": "fuzz.yml",
-                "runId": 48976162535,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48976162535",
-                "branch": "master",
-                "commit": "b9536f14",
-                "runner": "ubuntu-24.04-arm",
-                "run": "differential",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended green",
-                "cpuHours": 20.0,
-                "execs": 982372,
-                "findings": []
-            },
-            {
-                "name": "master-differential-arm64-48976164856",
-                "workflow": "fuzz.yml",
-                "runId": 48976164856,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48976164856",
-                "branch": "master",
-                "commit": "b9536f14",
-                "runner": "ubuntu-24.04-arm",
-                "run": "differential",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended on a finding or a build failure: differential.4",
-                "cpuHours": 15.0,
-                "execs": 1686765,
-                "findings": []
-            },
-            {
-                "name": "master-differential-arm64-48976167211",
-                "workflow": "fuzz.yml",
-                "runId": 48976167211,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48976167211",
-                "branch": "master",
-                "commit": "b9536f14",
-                "runner": "ubuntu-24.04-arm",
-                "run": "differential",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended green",
-                "cpuHours": 20.0,
-                "execs": 1683725,
-                "findings": []
-            },
-            {
-                "name": "master-differential-arm64-48976170701",
-                "workflow": "fuzz.yml",
-                "runId": 48976170701,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48976170701",
-                "branch": "master",
-                "commit": "b9536f14",
-                "runner": "ubuntu-24.04-arm",
-                "run": "differential",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended green",
-                "cpuHours": 20.0,
-                "execs": 1147258,
-                "findings": []
-            },
-            {
-                "name": "master-differential-arm64-48976173094",
-                "workflow": "fuzz.yml",
-                "runId": 48976173094,
-                "url": "https://github.com/contour-terminal/isoline/actions/runs/48976173094",
-                "branch": "master",
-                "commit": "b9536f14",
-                "runner": "ubuntu-24.04-arm",
-                "run": "differential",
-                "processes": 4,
-                "secondsPerProcess": 18000,
-                "status": "ended on a finding or a build failure: differential.2",
-                "cpuHours": 15.0,
-                "execs": 1022433,
-                "findings": []
-            }
-        ]
-    },
     "findings": [
+        {
+            "id": "arm64-and-compile-parallelmoves-double-root-store",
+            "pr": "#264",
+            "status": "closed: fixed, merged before 2026-12-12 evening",
+            "note": "ParallelMoves.cpp:127 precondition 'writer[destination] == None' (a double root store): the arm64 crashes of master runs 48948958912, 48948968428, 48948972586 and the 4 compile-fuzzer crashes of 48948979511; all 13 inputs replay clean on master 833b5e75"
+        },
+        {
+            "id": "compiled-refused-to-lower",
+            "pr": "#284 (per issue #89; #280 may have fixed wave 1 first); the same class as #335",
+            "status": "closed: fixed, merged",
+            "note": "'reference lowered, compiled refused to lower': x86-64 runs 48948974674 (lane 1) and 48960283397 (lane 2), arm64 runs 48976164856 and 48976173094 (lane 1); all four inputs replay clean on master 833b5e75 (the x86-64 ones under Rosetta, no AVX-512)"
+        },
         {
             "id": "arm64-parallelmoves-v128-f64-swap",
             "pr": "#322",
@@ -1867,8 +2225,30 @@
             "note": "x86-64 'refused to lower': a live-through exnref root stored again on a block edge; hit by CI run 49141987994 (crash-769104fd) and by master-dispatched lane-1 runs 48976164856 and 48976173094 (arm64, 'compiled.deterministic ... refused to lower'). A P5b-b finding, listed in both records"
         }
     ],
-    "findingsOpen": "Not matched to a finding: x86-64 run 49129398023 (production lane, deadly signal, crash-bd7923fa, no divergence text), arm64 run 49129428481's first crash (127bb983), and the master-dispatched failures other than the two named under #335. Each needs a replay on the final tree before the gate can say 'no open finding'.",
+    "findingsOpen": "Replay on master 833b5e75 of every failure input of the shared runs (21 recovered inputs; 17 differential inputs on arm64 natively, the x86-64 ones also under a Rosetta x86-64 build, 4 compile inputs both ways): none reproduces, none is 'new'. Not matched by the logs to a known finding, only by lane and commit: x86-64 run 49129398023's crash-bd7923fa and crash-042e276e (deadly signal, no message; probably #326/#328) and arm64 run 49129428481's crash-127bb983 (probably #325); 49129398023's third crash 2bfcc49e (globals divergence, probably #326/#328) could not be recovered (cancelled run, no artifact). Residual risk: the Rosetta build runs no AVX-512 tier, so x86-64 AVX-512-only paths are covered by the desktop's local runs.",
     "sharedRunIds": [
+        48948956344,
+        48948958912,
+        48948961653,
+        48948963980,
+        48948966137,
+        48948968428,
+        48948970603,
+        48948972586,
+        48948974674,
+        48948977179,
+        48948979511,
+        48960277882,
+        48960280946,
+        48960283397,
+        48960285863,
+        48960288364,
+        48960290825,
+        48976162535,
+        48976164856,
+        48976167211,
+        48976170701,
+        48976173094,
         49122998743,
         49123226500,
         49123226684,
@@ -1920,7 +2300,7 @@
         49199237906,
         49199240930
     ],
-    "notes": "CPU-hours are the sum of each process's 'Done N runs in S second(s)' line (processes x seconds / 3600); a process that crashed or was cancelled has no such line and counts 0 (cpuHoursUpperBound is processes x the Fuzz step's elapsed time, an upper bound only). Runs that failed in the build (apt could not install LLVM 22), were refused by the plan step, or were cancelled before fuzzing count 0. execs sums the per-process executed-unit counts of the processes that finished; corpusBefore/After are null: the corpora are not uploaded and only the findings and logs are. Commits: 5518d68 has the ParallelMoves fix (#322) only; 9d8f914 adds the relaxed-reference fixes (#326, #328); 8ef9471f (tip of fuzz/p5b-c-desktop) adds the UBSan entry fix (#325) and the exnref-root fix (the branch's 816fc642; master's #335). Hours before 8ef9471f ran on trees that still had a finding; cpuHoursDoneCIOnFinalTree counts only 8ef9471f runs. Runs without a cap (5518d68 and 9d8f914 on x86-64) ran on whatever tier the runner hardware gave and are credited to no forced tier. Master-dispatched runs of 2026-12-12 (after the exception-handling merge 2786a470) are listed apart in masterDispatchedRuns: whether they belong to this gate is the lead's call.",
+    "notes": "CPU-hours are the sum of each process's 'Done N runs in S second(s)' line (processes x seconds / 3600); a process that crashed or was cancelled has no such line and counts 0 (cpuHoursUpperBound is processes x the Fuzz step's elapsed time, an upper bound only). Runs that failed in the build (apt could not install LLVM 22), were refused by the plan step, or were cancelled before fuzzing count 0. execs sums the per-process executed-unit counts of the processes that finished; corpusBefore/After are null: the corpora are not uploaded and only the findings and logs are. Commits: 5518d68 has the ParallelMoves fix (#322) only; 9d8f914 adds the relaxed-reference fixes (#326, #328); 8ef9471f (tip of fuzz/p5b-c-desktop) adds the UBSan entry fix (#325) and the exnref-root fix (the branch's 816fc642; master's #335). Hours before 8ef9471f ran on trees that still had a finding; cpuHoursDoneCIOnFinalTree counts only 8ef9471f runs. Runs without a cap (5518d68 and 9d8f914 on x86-64) ran on whatever tier the runner hardware gave and are credited to no forced tier. The 22 master-dispatched runs of 2026-12-12 (commits 69b8d373, 4a55240e, b9536f14, after the exception-handling merge) are runs of this campaign; they ran with no forced tier and are credited to no tier. The policy on counting hours from before a fix is the owner's: every gate records cpuHoursDoneCI (all hours) and cpuHoursDoneCIOnFinalTree (only runs on 8ef9471f, the tree with every fix listed in findings; none of the master runs qualifies). Each run lists its replays.",
     "exceptionCoverage": null,
     "exceptionCoverageNote": "try_table / throw / throw_ref / exnref counts in the corpora: evidence to come from the desktop (the CI corpora are not uploaded)."
 }
