@@ -92,10 +92,13 @@ enum class Pattern : uint8_t
     /// A 128-bit add's or sub's second high half (its fourth operand) a constant 0: adc or sbc of xzr, as a
     /// 64-bit addend widened is.
     ZeroSecondHigh,
+    /// A leaveFrame right before a return_call of a function of the module: the release is the callee's tail
+    /// entry's to make (Pseudo::TailCallDirect's pending release), together with its own charge.
+    IntoDirectTailCall,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::ZeroSecondHigh;
+inline constexpr auto LastPattern = Pattern::IntoDirectTailCall;
 
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t

@@ -326,6 +326,10 @@ static_assert(
 /// convention has one, then its clobber set (one ClobberOperand naming the convention, forEachClobbered()),
 /// then one per result register of its convention (General, then Float when the call returns floats), an
 /// Immediate where the call has no result in it.
+/// TailCallDirect's second operand where its function's frame was released before it (a tail call the
+/// selector did not fold its leaveFrame into): the callee is entered at its entry, not its tail entry.
+inline constexpr auto NoPendingRelease = int64_t { -1 };
+
 struct CallLayout
 {
     std::size_t lead = 0;          ///< How many leading operands (the target, the row, the address).
@@ -470,7 +474,9 @@ namespace pseudoRows
         return layout;
     }
 
-    inline constexpr auto TailDirectLayout = wasmTailCall(1);     ///< TailCallDirect's: the code index.
+    /// TailCallDirect's: the code index, then the caller's frame cost whose release it leaves to the callee's
+    /// tail entry (NoPendingRelease where the frame was released before it).
+    inline constexpr auto TailDirectLayout = wasmTailCall(2);
     inline constexpr auto TailDispatchedLayout = wasmTailCall(2); ///< TailCallDispatched's: row, address.
     /// CallStub's: the stub, the host's General argument registers, its clobbers, its General results
     /// (StubResult in x0:x1).
@@ -541,7 +547,7 @@ namespace pseudoRows
     // A tail call's rows end in one that is not read: its trailing Immediates (the stack arguments' bytes,
     // a dispatched one's types) follow the clobber set, whose row takes nothing else.
     inline constexpr auto TailCallDirect = detail::callRows<TailDirectLayout.size() + 1>(
-        TailDirectLayout, std::array { detail::NotRead }, Internal);
+        TailDirectLayout, std::array { detail::NotRead, detail::NotRead }, Internal);
     inline constexpr auto TailCallDispatched = detail::callRows<TailDispatchedLayout.size() + 1>(
         TailDispatchedLayout,
         std::array { detail::fixedTo(OperandRole::Use, DispatchRowRegister),

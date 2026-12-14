@@ -14,7 +14,8 @@
 //   entry's poll or charge, which the prologue runs before the frame), RegisterOffsetAccess (an unclamped
 //   access at offset 0), GuardPageAccess (an access of a guard-page address), ShuffleOfShuffle (a shuffle of
 //   a single-use shuffle, composed into one), CheckedOnlyFrame (a function whose frame is checked, never
-//   charged), ZeroSecondHigh (a 128-bit add's or sub's second high half 0).
+//   charged), ZeroSecondHigh (a 128-bit add's or sub's second high half 0),
+//   IntoDirectTailCall (a leaveFrame its block's return_call of the module leaves to the callee).
 // - Requires: the CPU features the row needs (Cssc, Lse), or Baseline. Every operation's last row is its baseline:
 //   Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -286,6 +287,7 @@ ISOLINE_ARM64_SELECTION(PollStored,         PollStored,        Any,             
 ISOLINE_ARM64_SELECTION(EnterFrameAtEntry,  EnterFrame,        FunctionEntry,          Baseline, 0,  special(EntryCharge))
 ISOLINE_ARM64_SELECTION(EnterFrame,         EnterFrame,        Any,                    Baseline, 8,  special(EnterFrame))
 ISOLINE_ARM64_SELECTION(LeaveCheckedFrame,  LeaveFrame,        CheckedOnlyFrame,       Baseline, 0,  nothing())
+ISOLINE_ARM64_SELECTION(LeaveFrameIntoTailCall, LeaveFrame,      IntoDirectTailCall,     Baseline, 0,  nothing())
 ISOLINE_ARM64_SELECTION(LeaveFrame,         LeaveFrame,        Any,                    Baseline, 6,  special(LeaveFrame))
 ISOLINE_ARM64_SELECTION(Call,               Call,              Any,                    Baseline, 1,  special(Call))
 ISOLINE_ARM64_SELECTION(CallIndirect,       CallIndirect,      Any,                    Baseline, 12, special(CallIndirect))

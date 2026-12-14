@@ -878,10 +878,15 @@ void FunctionLowering::prologue(IAssembler& assembler)
     // return address against the caller's sp, before anything moves it. The function's range starts here;
     // the checks before the frame record are prologue instructions that leave the frame alone.
     enterCallTarget(assembler, _hardening);
+    _entry = EntryShape { .afterSigning = assembler.label(), .nativeCheck = assembler.label() };
+    assembler.bind(_entry.afterSigning);
     auto const instructions = _function->instructions(machine::BlockId { 0 });
     if (!instructions.empty() && _function->instruction(instructions[0]).opcode == opcodeOf(Pseudo::Entry))
     {
         auto const operands = _function->operands(instructions[0]);
+        _entry.polls = immediateOf(operands[0]) != 0;
+        _entry.frame = static_cast<EntryFrame>(immediateOf(operands[1]));
+        _entry.cost = static_cast<uint64_t>(immediateOf(operands[2]));
         // The callee's entry in the reference's order: the FunctionEntry poll, the call depth, the stack
         // values, and only then the native stack (P5 Decision "Native stack limit"). Until the frame is
         // allocated they run on the StubReserveBytes every caller's native check kept free below its own.
@@ -890,6 +895,7 @@ void FunctionLowering::prologue(IAssembler& assembler)
         if (auto const frame = static_cast<EntryFrame>(immediateOf(operands[1])); frame != EntryFrame::None)
             entryCharge(assembler, static_cast<uint64_t>(immediateOf(operands[2])), frame);
     }
+    assembler.bind(_entry.nativeCheck);
     nativeStackCheck(assembler);
     buildFrame(assembler);
     _prologueTrapSites = _trapSites.size();
@@ -1593,6 +1599,18 @@ void FunctionLowering::tailCall(IAssembler& assembler, uint32_t instruction, Pse
     }
     else if (operands.size() > pseudoRows::TailDirectLayout.size())
         outgoing = static_cast<uint64_t>(immediateOf(operands[pseudoRows::TailDirectLayout.size()]));
+    // A direct tail call whose leaveFrame the selector left pending (TailCallDirect's second operand): its
+    // cost into x15 for the callee's tail entry to release with its own charge, or, where the module has no
+    // tail entries (a lowering outside a module's compile), released here as D7's leaveFrame would have.
+    auto pending = std::optional<uint64_t> {};
+    if (!dispatched)
+        if (auto const release = immediateOf(operands[1]); release != NoPendingRelease)
+            pending = static_cast<uint64_t>(release);
+    auto const toTailEntry = pending && !_labels->tailEntries.empty();
+    if (pending && !toTailEntry)
+        releasePendingFrame(assembler, pending);
+    else if (toTailEntry)
+        expandConstant(assembler, EntryCountdown, *pending, OperandWidth::X64, *_memory);
     transferSaves(assembler,
                   _shape.saves,
                   GeneralRegister::FramePointer,
@@ -1651,7 +1669,11 @@ void FunctionLowering::tailCall(IAssembler& assembler, uint32_t instruction, Pse
         auto const codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
         Require(codeIndex < _labels->functions.size());
         _directTailBranches.push_back(assembler.offset());
-        branch(assembler, Mnemonic::B, { label() }, localOf(_labels->functions[codeIndex]));
+        Require(!toTailEntry || codeIndex < _labels->tailEntries.size());
+        branch(assembler,
+               Mnemonic::B,
+               { label() },
+               localOf(toTailEntry ? _labels->tailEntries[codeIndex] : _labels->functions[codeIndex]));
     }
     // What follows is the function's again, entered with its frame built.
     assembler.recordFrame(_hardening.signing);
@@ -1840,15 +1862,111 @@ void FunctionLowering::finish(IAssembler& assembler)
         assembler.bind(*_pendingExit);
         branch(assembler, Mnemonic::B, { label() }, localOf(_labels->trapExit));
     }
-    if (entryPoll == _deferred.end())
+    if (entryPoll != _deferred.end())
+    {
+        // The FunctionEntry poll's slow path runs before the function's frame is built, under a frame record
+        // of
+        // its own, which only its own description can say (the function's would restore registers not yet
+        // saved). Last, so that the function's range ends where it starts; left open, so that whatever
+        // follows before the next frame lies in a range too. It signs nothing itself: the lr it saves is the
+        // one the function's entry signed, and no OS row that signs registers a table (OsHardeningTable).
+        assembler.recordFrame(ReturnAddressSigning::None);
+        entrySlowPath(assembler, *entryPoll);
+    }
+    tailEntry(assembler);
+}
+
+void FunctionLowering::releasePendingFrame(IAssembler& assembler, std::optional<uint64_t> cost)
+{
+    // D7's leaveFrame of a tail caller whose release was left pending (Pseudo::TailCallDirect's second
+    // operand): its cost back to the stack values, by the constant @p cost or else from x15 where the tail
+    // entry finds it, and one call back to the depth; one ldp and one stp of FrameCountPair, in x12 and x13,
+    // which nothing passes at an entry and a tail call reads no more.
+    constexpr auto Values = GeneralRegister::X12;
+    constexpr auto Depth = GeneralRegister::X13;
+    auto const pair = stateAt(FrameCountPair[0]);
+    emit(assembler, Mnemonic::LdpX, { reg(Values), reg(Depth), pair });
+    if (cost)
+    {
+        expandConstant(assembler, GeneralRegister::X14, *cost, OperandWidth::X64, *_memory);
+        emit(assembler, Mnemonic::AddX, { reg(Values), reg(Values), reg(GeneralRegister::X14) });
+    }
+    else
+        emit(assembler, Mnemonic::AddX, { reg(Values), reg(Values), reg(EntryCountdown) });
+    emit(assembler, Mnemonic::AddImmediateW, { reg(Depth), reg(Depth), immediate(1), immediate(0) });
+    emit(assembler, Mnemonic::StpX, { reg(Values), reg(Depth), pair });
+}
+
+void FunctionLowering::tailEntry(IAssembler& assembler)
+{
+    // Where a direct return_call of the module enters this function (ModuleLabels::tailEntry), its caller's
+    // frame still charged, its cost in x15, and x30 its caller's caller's, authenticated: x30 signed again
+    // (paciasp against this same sp, after a first word that is no landing pad), under a frame description of
+    // the entry's own.
+    // Then, where no poll would stop and the frame fits, D7's release and this function's charge as one:
+    // the stack values given the caller's cost back and this function's taken, the depth left as it is (the
+    // release's call back, the charge's taken), stored once; the countdown taken as the poll takes it, into
+    // x15 as the body expects; on to the native check. Every other case (an interrupt pending, the countdown
+    // at 0, a borrow) and a function whose entry is not of that shape first releases the caller's frame, then
+    // enters at the poll: D7's exact sequence, so that every trap and every poll's slow path sees what the
+    // reference's tail call leaves.
+    if (!_labels->tailEntry)
         return;
-    // The FunctionEntry poll's slow path runs before the function's frame is built, under a frame record of
-    // its own, which only its own description can say (the function's would restore registers not yet
-    // saved). Last, so that the function's range ends where it starts; left open, so that whatever follows
-    // before the next frame lies in a range too. It signs nothing itself: the lr it saves is the one the
-    // function's entry signed, and no OS row that signs registers a table (OsHardeningTable).
-    assembler.recordFrame(ReturnAddressSigning::None);
-    entrySlowPath(assembler, *entryPoll);
+    assembler.bind(localOf(*_labels->tailEntry));
+    // Its first word is a load, never a landing pad (bti c, nor paciasp, which BTI takes for one): only the
+    // direct b of a tail call reaches it, and under BTI an indirect branch here faults rather than entering
+    // with x15 not a caller's cost. The return address is signed right after it, against the same sp.
+    assembler.recordFrame(_hardening.signing);
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
+    if (auto const sign = returnAddressSigningOf(_hardening))
+    {
+        emit(assembler, *sign, {});
+        assembler.recordUnwind(UnwindOperation::SignReturnAddress, 0, 0);
+    }
+    auto const slow = assembler.label();
+    constexpr auto Countdown = GeneralRegister::X14;
+    constexpr auto Values = GeneralRegister::X12;
+    constexpr auto Depth = GeneralRegister::X13;
+    auto const fused =
+        _entry.polls && _entry.frame != EntryFrame::None && _entry.cost < (uint64_t { 1 } << 24);
+    if (fused)
+    {
+        emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
+        branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slow);
+        emit(assembler, Mnemonic::LdrX, { reg(Countdown), stateAt(ExecutionStateField::StepsLeft) });
+        branch(assembler, Mnemonic::CbzX, { reg(Countdown), label() }, slow);
+        auto const pair = stateAt(FrameCountPair[0]);
+        emit(assembler, Mnemonic::LdpX, { reg(Values), reg(Depth), pair });
+        emit(assembler, Mnemonic::AddX, { reg(Values), reg(Values), reg(EntryCountdown) });
+        // A charged frame takes its cost from the released values; a checked one only tests that they hold it
+        // (into the scratch register), giving the release's call back to the depth.
+        auto const charged = _entry.frame == EntryFrame::Charge;
+        if (!charged)
+        {
+            emit(assembler, Mnemonic::AddImmediateW, { reg(Depth), reg(Depth), immediate(1), immediate(0) });
+            moveGeneral(assembler, Scratch, Values);
+        }
+        auto const taken = charged ? Values : Scratch;
+        for (auto const& [shift, part]:
+             { std::pair { 1, _entry.cost >> 12 }, std::pair { 0, _entry.cost & 0xFFF } })
+        {
+            if (part == 0)
+                continue;
+            emit(assembler,
+                 Mnemonic::SubsImmediateX,
+                 { reg(taken), reg(taken), immediate(static_cast<int64_t>(part)), immediate(shift) });
+            branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, slow);
+        }
+        emit(assembler, Mnemonic::StpX, { reg(Values), reg(Depth), pair });
+        emit(assembler,
+             Mnemonic::SubImmediateX,
+             { reg(EntryCountdown), reg(Countdown), immediate(1), immediate(0) });
+        emit(assembler, Mnemonic::StrX, { reg(EntryCountdown), stateAt(ExecutionStateField::StepsLeft) });
+        branch(assembler, Mnemonic::B, { label() }, _entry.nativeCheck);
+    }
+    assembler.bind(slow);
+    releasePendingFrame(assembler, std::nullopt);
+    branch(assembler, Mnemonic::B, { label() }, _entry.afterSigning);
 }
 
 BodyExtent emitFunction(machine::MachineFunction const& function,

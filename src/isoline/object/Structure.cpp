@@ -433,18 +433,28 @@ namespace
         return 1 + (2 * static_cast<uint64_t>(tailCalls));
     }
 
+    /// Whether @p subject's backend gives every function a tail entry (machine::TailEntries): one more frame
+    /// past its own, last, which runs at its entry's state and so signs as its entry does.
+    [[nodiscard]] bool hasTailEntries(StructureSubject const& subject) noexcept
+    {
+        auto const* const row = compiler::machine::targetRowOf(subject.target.architecture);
+        return row != nullptr && row->tailEntries == compiler::machine::TailEntries::EveryFunction;
+    }
+
     /// Whether every frame of @p code starts an entry or is one a function opens past its own: the compiler
     /// opens one frame per function, per adapter and for the trampoline, and past a function's own, within
     /// its range, the slow path of a FunctionEntry poll (unsigned, last) and its tail calls' ranges
-    /// (extraFramesOf()), each signed as the target's ABI allows (checkFrame()). No adapter and not the
-    /// trampoline has one, and none lies before the first entry. Each entry starting a frame is
-    /// allStartFrames()'s to say.
+    /// (extraFramesOf()), and its tail entry where the backend has them (hasTailEntries()), each signed as
+    /// the target's ABI allows (checkFrame()). No adapter and not the trampoline has one, and none lies
+    /// before the first entry. Each entry starting a frame is allStartFrames()'s to say.
     [[nodiscard]] bool onlyEntriesAndFunctionFramesStart(StructureSubject const& subject) noexcept
     {
         auto const& code = subject.code;
         auto const& bodies = subject.module.module().code;
         auto allowed = uint64_t { 0 }; // past a function's own frame, before the next entry's
-        auto tailCalls = false;        // whether that function holds a tail call
+        auto tailCalls = false;        // whether that function holds a tail call, whose ranges may sign
+        auto const tailEntries = hasTailEntries(subject);
+        auto signedLast = false; // a signing frame no tail call explains seen: the tail entry, which is last
         for (auto const& frame: code.frames)
         {
             auto const function = std::ranges::lower_bound(code.functionOffsets, frame.functionOffset);
@@ -456,10 +466,20 @@ namespace
                 auto const index = static_cast<std::size_t>(function - code.functionOffsets.begin());
                 allowed = isFunction && index < bodies.size() ? extraFramesOf(bodies[index]) : 0;
                 tailCalls = allowed > 1;
+                if (isFunction && tailEntries)
+                    ++allowed;
+                signedLast = false;
                 continue;
             }
-            if (allowed == 0 || (!tailCalls && frame.signing != ReturnAddressSigning::None))
+            // Past a signing frame no tail call explains (the tail entry), no frame of the function follows.
+            if (allowed == 0 || signedLast)
                 return false;
+            if (!tailCalls && frame.signing != ReturnAddressSigning::None)
+            {
+                if (!tailEntries)
+                    return false;
+                signedLast = true;
+            }
             --allowed;
         }
         return true;

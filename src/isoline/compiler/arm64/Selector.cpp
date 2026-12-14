@@ -1011,6 +1011,10 @@ namespace
                     if (_frameAccounting != intermediate::FrameAccounting::CheckedOnly)
                         return std::nullopt;
                     return Match {};
+                case Pattern::IntoDirectTailCall:
+                    if (!directTailCallAfter(index))
+                        return std::nullopt;
+                    return Match {};
                 case Pattern::ZeroSecondHigh:
                     if (constantOf(operands[3]) != uint64_t { 0 })
                         return std::nullopt;
@@ -2948,6 +2952,35 @@ namespace
         /// where its end would be an add of it (takesAWidenedIndex()) and its index is that of another check,
         /// the index zero-extended once in its block (a W move), each check of it there then an X add of its
         /// span to that.
+        /// The return_call of a function of the module right after the instruction at @p index in its block,
+        /// if one is: what a leaveFrame there leaves its release to (Pattern::IntoDirectTailCall).
+        [[nodiscard]] std::optional<uint32_t> directTailCallAfter(uint32_t index) const noexcept
+        {
+            auto const instructions = std::span { _function.block(BlockId { _blockOf[index] }).instructions };
+            auto const position = _position[index];
+            if (position + 1 >= instructions.size())
+                return std::nullopt;
+            auto const next = instructions[position + 1];
+            if (_function.instruction(next).operation != Operation::ReturnCall
+                || immediatesOf(next)[0] < _context.importedFunctions)
+                return std::nullopt;
+            return next;
+        }
+
+        /// The frame cost a direct tail call at @p index leaves its callee's tail entry to release: the
+        /// leaveFrame right before it, where it selected LeaveFrameIntoTailCall; NoPendingRelease else.
+        [[nodiscard]] int64_t pendingReleaseOf(uint32_t index) const noexcept
+        {
+            auto const position = _position[index];
+            if (position == 0)
+                return NoPendingRelease;
+            auto const previous = _function.block(BlockId { _blockOf[index] }).instructions[position - 1];
+            if (_function.instruction(previous).operation != Operation::LeaveFrame
+                || _table[_rows[previous]].pattern != Pattern::IntoDirectTailCall)
+                return NoPendingRelease;
+            return static_cast<int64_t>(immediatesOf(previous)[0]);
+        }
+
         /// @p memory's declared minimum in bytes, if the context names it.
         [[nodiscard]] std::optional<uint64_t> memoryMinimumOf(uint64_t memory) const noexcept
         {
@@ -3448,7 +3481,8 @@ namespace
                     return;
                 }
                 auto const lead =
-                    std::array { immediate(static_cast<int64_t>(function - _context.importedFunctions)) };
+                    std::array { immediate(static_cast<int64_t>(function - _context.importedFunctions)),
+                                 immediate(pendingReleaseOf(index)) };
                 emitTailCall(CallShape { .pseudo = Pseudo::TailCallDirect,
                                          .layout = pseudoRows::TailDirectLayout,
                                          .convention = _internal,

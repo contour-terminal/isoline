@@ -82,7 +82,14 @@ struct SelectionContext
 struct ModuleLabels
 {
     std::span<CodeLabel const> functions {}; ///< Per code index, the label of the function's entry.
-    CodeLabel trapExit {};                   ///< The trampoline's trap exit.
+    /// Per code index, the label of the function's tail entry, where a direct return_call of the module
+    /// enters it with its caller's frame release pending (arm64's tail entry); empty where the compile has
+    /// none, which every direct tail call then enters at the entry.
+    std::span<CodeLabel const> tailEntries {};
+    /// The tail entry the function being encoded binds (tailEntries's of its code index); none outside a
+    /// module's compile.
+    std::optional<CodeLabel> tailEntry {};
+    CodeLabel trapExit {}; ///< The trampoline's trap exit.
     /// The module's vector constants (P5b Decision D11), which the Compiler emits after its functions; none
     /// for a module the encoding of which reaches no pool (a test's of no vector constant).
     VectorConstantPool* vectorConstants = nullptr;

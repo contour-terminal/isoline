@@ -44,6 +44,14 @@ enum class GuardPageOffer : uint8_t
 /// One compiled backend: the architecture it generates code for, its published frame rule, whether the
 /// engine offers it, whether it generates guard-page code, the registers its code pins, and the factory of
 /// its target.
+/// Whether a backend's functions have tail entries (ModuleLabels::tailEntries), where a direct return_call of
+/// the module enters with its caller's frame release pending.
+enum class TailEntries : uint8_t
+{
+    None,          ///< None: every direct tail call releases its frame and enters at the entry.
+    EveryFunction, ///< Each function binds one, which every direct tail call of the module enters at.
+};
+
 struct TargetRow
 {
     Architecture architecture = Architecture::X64;        ///< The architecture.
@@ -56,6 +64,7 @@ struct TargetRow
     /// temporaries (addresses, bounds checks, an atomic's expansion) take beyond the values the optimizer
     /// sees (loopRegisterBudgetOf()).
     uint8_t loopRegisterMargin = 0;
+    TailEntries tailEntries = TailEntries::None; ///< Whether its functions have tail entries.
     /// The backend's target for @p description, whose architecture is the row's.
     TargetOutcome (*create)(TargetDescription const& description) = nullptr;
 };

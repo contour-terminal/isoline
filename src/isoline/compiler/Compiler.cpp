@@ -70,7 +70,8 @@ namespace
             minimums { optimization::memoryMinimumBytesOf(module, arena) },
             pageSizes { optimization::memoryPageSizeLog2sOf(module, arena) },
             buffer { arena },
-            labels { &arena }
+            labels { &arena },
+            tailEntries { &arena }
         {
         }
 
@@ -79,6 +80,8 @@ namespace
         std::pmr::vector<uint8_t> pageSizes;
         machine::CodeBuffer buffer;
         std::pmr::vector<machine::CodeLabel> labels;
+        /// Per code index, the label of the function's tail entry (machine::ModuleLabels::tailEntries).
+        std::pmr::vector<machine::CodeLabel> tailEntries;
     };
 
     /// The arena's refusal as the compile's error, at @p function.
@@ -213,8 +216,16 @@ namespace
             state.labels.reserve(functionCount);
             for ([[maybe_unused]] auto const function: std::views::iota(uint32_t { 0 }, functionCount))
                 state.labels.push_back(buffer.createLabel());
+            if (auto const* const row = machine::targetRowOf(_config.target.architecture);
+                row != nullptr && row->tailEntries == machine::TailEntries::EveryFunction)
+            {
+                state.tailEntries.reserve(functionCount);
+                for ([[maybe_unused]] auto const function: std::views::iota(uint32_t { 0 }, functionCount))
+                    state.tailEntries.push_back(buffer.createLabel());
+            }
             auto constants = machine::VectorConstantPool { buffer, _arena };
             auto const labels = machine::ModuleLabels { .functions = state.labels,
+                                                        .tailEntries = state.tailEntries,
                                                         .trapExit = buffer.createLabel(),
                                                         .vectorConstants = &constants };
             // Never executed: zeros, which no target needs to decode.
@@ -450,7 +461,10 @@ namespace
                         auto const recorded =
                             RecordedSoFar { .returnAddresses = state.buffer.returnAddresses().size(),
                                             .landingPads = state.buffer.landingPads().size() };
-                        return _target.encode(function.function, frame, labels, state.buffer, _interruption)
+                        auto own = labels;
+                        if (!state.tailEntries.empty())
+                            own.tailEntry = state.tailEntries[codeIndex];
+                        return _target.encode(function.function, frame, own, state.buffer, _interruption)
                             .and_then([&] {
                                 return placeSafepoints(
                                     function, frame, state.buffer, codeIndex, frames, recorded);

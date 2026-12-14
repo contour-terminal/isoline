@@ -137,12 +137,50 @@ struct Disassembly
 }
 
 /// The function of code index @p codeIndex of @p code: up to the next function, or to the trampoline.
-[[nodiscard]] Disassembly functionOf(CompiledCode const& code, uint32_t codeIndex)
+/// The word of @p code at @p offset.
+[[nodiscard]] uint32_t codeWordAt(CompiledCode const& code, std::size_t offset)
+{
+    auto word = uint32_t { 0 };
+    for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { 4 }))
+        word |= std::to_integer<uint32_t>(code.code[offset + index]) << (8 * index);
+    return word;
+}
+
+/// Where function @p codeIndex's tail entry (FunctionLowering::tailEntry()) begins: the last range of its
+/// code whose first word, past the call target's hardening, loads the interrupt flag's address into x16 or
+/// the frame counts' pair into x12 and x13; its code's end where it has none.
+[[nodiscard]] std::size_t tailEntryOffsetOf(CompiledCode const& code, uint32_t codeIndex)
 {
     auto const begin = code.functionOffsets[codeIndex];
     auto const end = codeIndex + 1 < code.functionOffsets.size() ? code.functionOffsets[codeIndex + 1]
                                                                  : code.trampolineOffset;
-    return disassembled(code, begin, end);
+    auto const flag =
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::InterruptFlag).offset;
+    auto const pair =
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::StackValuesLeft).offset;
+    auto const loadFlag = uint32_t { 0xF940'0000U } | static_cast<uint32_t>(flag / 8) << 10 | 28U << 5 | 16U;
+    auto const loadPair =
+        uint32_t { 0xA940'0000U } | static_cast<uint32_t>(pair / 8) << 15 | 13U << 10 | 28U << 5 | 12U;
+    auto found = std::size_t { end };
+    for (auto const& frame: code.frames)
+    {
+        auto offset = std::size_t { frame.functionOffset };
+        if (offset <= begin || offset >= end)
+            continue;
+        while (offset + 4 <= end
+               && (codeWordAt(code, offset) == 0xD503'245FU || codeWordAt(code, offset) == 0xD503'233FU))
+            offset += 4;
+        if (offset + 4 <= end
+            && (codeWordAt(code, offset) == loadFlag || codeWordAt(code, offset) == loadPair))
+            found = frame.functionOffset;
+    }
+    return found;
+}
+
+/// Function @p codeIndex of @p code: its entry, body and out-of-line paths, up to its tail entry.
+[[nodiscard]] Disassembly functionOf(CompiledCode const& code, uint32_t codeIndex)
+{
+    return disassembled(code, code.functionOffsets[codeIndex], tailEntryOffsetOf(code, codeIndex));
 }
 
 /// The trampoline of @p code: up to the first adapter.

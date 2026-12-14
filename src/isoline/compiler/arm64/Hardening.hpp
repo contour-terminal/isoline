@@ -272,6 +272,11 @@ static_assert(
 /// @return It; none where the row places nothing.
 [[nodiscard]] std::optional<Mnemonic> placementOf(OsHardeningRow const& row, HardeningSite site) noexcept;
 
+/// The instruction @p row's signing scheme signs a frame's return address with at its entry (paciasp),
+/// without its landing-pad policy's: what a function's tail entry runs, which no indirect branch may reach.
+/// @return It; none where the row does not sign.
+[[nodiscard]] std::optional<Mnemonic> returnAddressSigningOf(OsHardeningRow const& row) noexcept;
+
 /// Checks @p code against @p row (Require: each target's and label's offset is a word of @p code). Under
 /// LandingPads::Bti every indirect-branch target starts with a pad that accepts its branch (paciasp counts as
 /// bti c). Under a signing scheme every call target, each a frame's entry, starts with the scheme's signing

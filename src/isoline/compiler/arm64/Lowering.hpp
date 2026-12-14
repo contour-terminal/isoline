@@ -490,6 +490,8 @@ class FunctionLowering final: public IPseudoExpander
     void poll(IAssembler& assembler, uint32_t instruction, std::optional<PollRegisters> registers);
     void pollSlowPath(IAssembler& assembler, OutOfLinePath const& path);
     void entrySlowPath(IAssembler& assembler, OutOfLinePath const& path);
+    void tailEntry(IAssembler& assembler);
+    void releasePendingFrame(IAssembler& assembler, std::optional<uint64_t> cost);
     void trapSite(IAssembler& assembler,
                   runtime::TrapCode code,
                   std::optional<machine::PhysicalRegister> subject,
@@ -527,6 +529,17 @@ class FunctionLowering final: public IPseudoExpander
     std::optional<LocalLabel> _unwoundExit {}; ///< unwoundExit(), once named.
     std::size_t _prologueTrapSites = 0;        ///< The trap sites the prologue named, which every body keeps.
     std::size_t _prologueDeferred = 0;         ///< The paths the prologue deferred, which every body keeps.
+    /// What the prologue's entry did, which the tail entry (tailEntry()) repeats: whether it polled, how it
+    /// accounted for the frame and at what cost, and where its poll and its native check begin.
+    struct EntryShape
+    {
+        bool polls = false;                  ///< Whether it runs the FunctionEntry poll.
+        EntryFrame frame = EntryFrame::None; ///< How it accounts for the frame.
+        uint64_t cost = 0;                   ///< The frame's cost in stack values.
+        LocalLabel afterSigning {};          ///< Right after the call target's hardening: the poll.
+        LocalLabel nativeCheck {};           ///< The native stack check, after the frame's accounting.
+    };
+    EntryShape _entry {};
 };
 
 /// Calls runtime stub @p stub under the host convention from encode time: the execution state, the instance

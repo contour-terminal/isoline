@@ -1769,8 +1769,9 @@ TEST_CASE("Structure.acceptsCompilerOutput")
 TEST_CASE("Structure.tailCallFramesAreBounded")
 {
     // P5b Decisions D7 and D19: past its own frame, a function opens one frame for its entry poll's slow path
-    // and two per tail call it holds (arm64's restored and resumed ranges, x86-64's link-only one), so the
-    // loader admits up to that many, signed as the ABI allows, and refuses one more.
+    // and two per tail call it holds (arm64's restored and resumed ranges, x86-64's link-only one), and on
+    // arm64 its tail entry, so the loader admits up to that many, signed as the ABI allows, and refuses one
+    // more.
     constexpr auto Wat = std::string_view { R"((module
   (func $g (param i32) (result i32) (local.get 0))
   (func $f (param i32) (result i32)
@@ -1794,7 +1795,8 @@ TEST_CASE("Structure.tailCallFramesAreBounded")
                 });
             return static_cast<std::size_t>(entry - code.frames.begin());
         };
-        constexpr auto Bound = std::size_t { 3 }; // one poll frame, two for the one tail call
+        // One poll frame, two for the one tail call, and arm64's tail entry (machine::TailEntries).
+        auto const bound = std::size_t { architecture == Architecture::Arm64 ? 4U : 3U };
         // A frame of no records split off the end of the function's own, its records where they were.
         auto const splitOwn = [&] {
             splitFrameAfter(code, own, code.frames[own].functionBytes - 1, ReturnAddressSigning::None);
@@ -1803,8 +1805,8 @@ TEST_CASE("Structure.tailCallFramesAreBounded")
                 if (record.function > own)
                     ++record.function;
         };
-        REQUIRE(next() - own - 1 <= Bound);
-        while (next() - own - 1 < Bound)
+        REQUIRE(next() - own - 1 <= bound);
+        while (next() - own - 1 < bound)
         {
             splitOwn();
             CHECK(firstRefusingRule(code, *sample.module, target).empty());
