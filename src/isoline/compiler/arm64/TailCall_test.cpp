@@ -583,6 +583,48 @@ TEST_CASE("Arm64TailCall.directTailCallsEnterAtTheTailEntry")
     }
 }
 
+TEST_CASE("Arm64TailCall.equalCostTailCallsEnterAtTheEqualEntry")
+{
+    // A direct return_call between functions of equal frame costs (here the same signature and locals) gives
+    // back what the callee charges: the depth's one call and the stack values' cost alike. Its caller sets no
+    // x15 (no movz x15 before its b), and the tail entry it lands on (machine::TailEntryKind::Equal) leaves
+    // the frame counts as they are on its fast path: no ldp nor stp of them but its slow path's, which
+    // releases the caller's frame and enters at the poll. It still tests the interrupt flag (its first word,
+    // then cbz x14) and stores the countdown it leaves.
+    constexpr auto Wat = std::string_view { R"((module
+  (func $p (param i32) (result i32) (local i64)
+    (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 1))
+      (else (return_call $q (i32.sub (local.get 0) (i32.const 1))))))
+  (func $q (param i32) (result i32) (local i64)
+    (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 2))
+      (else (return_call $p (i32.sub (local.get 0) (i32.const 1)))))))
+)" };
+    auto const pair =
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::StackValuesLeft).offset;
+    auto const pairWord = [&](uint32_t form) {
+        return form | static_cast<uint32_t>(pair / 8) << 15 | 13U << 10 | 28U << 5 | 12U;
+    };
+    // str x15, [x28, #StepsLeft]: ldr's word without its load bit.
+    auto const storeCountdown =
+        loadFromState(isoline::compiler::ExecutionStateField::StepsLeft, 15) & ~(1U << 22);
+    for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
+    {
+        CAPTURE(std::to_underlying(abi));
+        auto const words = wordsOf(codeFor(Wat, abi));
+        auto const entries = tailEntriesOf(words);
+        CHECK(entries.size() == 2); // $p to $q and $q to $p
+        for (auto const& entry: entries)
+        {
+            auto const before = std::views::iota(entry.branch >= 8 ? entry.branch - 8 : 0, entry.branch);
+            CHECK_FALSE(std::ranges::any_of(
+                before, [&](std::size_t at) { return (words[at] & 0xFF80'001FU) == 0xD280'000FU; }));
+            CHECK(countIn(words, entry, pairWord(0xA940'0000U)) == 1); // the slow path's ldp alone
+            CHECK(countIn(words, entry, pairWord(0xA900'0000U)) == 1); // and stp
+            CHECK(countIn(words, entry, storeCountdown) == 1);
+        }
+    }
+}
+
 TEST_CASE("MachineVerifier.noScratchWriteBeforeTheTailBranch")
 {
     // P5b Decision D7: x16 and x17 are the expansions' scratch, so a tail call's target is moved into x16

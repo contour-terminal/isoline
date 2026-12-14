@@ -2907,3 +2907,48 @@ TEST_CASE("Arm64Selector.selectsByItsOwnTable")
     auto const full = selectOf(moduleOf(I32, I32, body));
     CHECK(contains(namesOf(*full->function), "AddImmediateW"));
 }
+
+TEST_CASE("Arm64Selector.aDirectTailCallCarriesTheCostsTheEntriesCharge")
+{
+    // A direct tail call's caller and callee costs (TailCallDirect's second and third operands), which pick
+    // the callee's tail entry (machine::TailEntryKind::Equal where they are equal), are the stack values each
+    // function's own entry charges (Pseudo::Entry's third operand): the same ValidatedModule::frameCost. The
+    // call depth the entries charge is one call each, which a tail call's release and charge always cancel.
+    // Equal costs ($a and $b, of the same signature, locals and body shape) and unequal ones alike.
+    constexpr auto Wat = std::string_view { R"((module
+  (func $a (param i32) (result i32) (local i64)
+    (if (result i32) (i32.eqz (local.get 0)) (then (return_call $c (i32.const 1)))
+      (else (return_call $b (i32.sub (local.get 0) (i32.const 1))))))
+  (func $b (param i32) (result i32) (local i64)
+    (if (result i32) (i32.eqz (local.get 0)) (then (return_call $c (i32.const 2)))
+      (else (return_call $a (i32.sub (local.get 0) (i32.const 1))))))
+  (func $c (param i32) (result i32) (local i64 i64 i64 i64)
+    (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 3))
+      (else (return_call $a (i32.const 0))))))
+)" };
+    auto const costOf = [&](uint32_t codeIndex) {
+        auto options = SelectionOptions { .frame = FrameRewrite::None };
+        options.translation.codeIndex = codeIndex;
+        auto const selected = selectOf(isoline::compiler::arm64::testing::bytesOf(Wat), options);
+        auto const instructions = instructionsOf(*selected->function);
+        auto const entries = named(instructions, "Entry");
+        REQUIRE(entries.size() == 1);
+        auto calls = std::vector<std::pair<int64_t, int64_t>> {};
+        for (auto const& call: named(instructions, "TailCallDirect"))
+            calls.emplace_back(immediateAt(call, 1), immediateAt(call, 2));
+        return std::pair { immediateAt(entries[0], 2), calls };
+    };
+    auto const [a, fromA] = costOf(0);
+    auto const [b, fromB] = costOf(1);
+    auto const [c, fromC] = costOf(2);
+    CHECK(a == b);
+    CHECK(a < c);
+    // $a's calls of $c and $b, $b's of $c and $a, $c's of $a: caller's cost, then callee's.
+    CHECK(fromA.size() == 2);
+    CHECK(std::ranges::contains(fromA, std::pair { a, c }));
+    CHECK(std::ranges::contains(fromA, std::pair { a, b }));
+    CHECK(fromB.size() == 2);
+    CHECK(std::ranges::contains(fromB, std::pair { b, c }));
+    CHECK(std::ranges::contains(fromB, std::pair { b, a }));
+    CHECK(fromC == std::vector { std::pair { c, a } });
+}
