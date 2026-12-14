@@ -1391,6 +1391,33 @@ TEST_CASE("Arm64Selector.tableZerosViewIsOneLoadFromTheContext")
     CHECK(countOf(isoline::compiler::InstanceContextField::Tables) == 1); // table.size's table 1
 }
 
+TEST_CASE("Arm64Selector.aWrappedSingleBitTestBranchesOnTheBit")
+{
+    // A branch on i32.wrap_i64 of a single-bit i64.and below bit 32 tests that bit of the and's operand
+    // (BranchBitTest: tbnz), the and and the wrap folded; a bit at or past 32, which the wrap drops, does
+    // not.
+    struct Row
+    {
+        uint64_t mask;
+        bool folds;
+    };
+    for (auto const& row:
+         std::to_array<Row>({ { 2, true }, { uint64_t { 1 } << 31, true }, { uint64_t { 1 } << 40, false } }))
+    {
+        auto const wat = std::format(R"((module (func (param i64) (result i32)
+  (if (result i32) (i32.wrap_i64 (i64.and (local.get 0) (i64.const {}))) (then (i32.const 1)) (else (i32.const 0))))))",
+                                     row.mask);
+        CAPTURE(row.mask);
+        auto const selected = selectOf(isoline::compiler::arm64::testing::bytesOf(wat), SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK((selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::BranchBitTest) == 1)
+              == row.folds);
+        CHECK(contains(names, "Tbnz") == row.folds);
+        CHECK(contains(names, "AndImmediateX") != row.folds);
+    }
+}
+
 TEST_CASE("Arm64Selector.everyRowIsExercised")
 {
     auto hits = std::vector<uint64_t>(SelectionRowCount, 0);
