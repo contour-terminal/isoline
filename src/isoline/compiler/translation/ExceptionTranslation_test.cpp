@@ -3,6 +3,7 @@
 // landing pads, handler records and the edge cap.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -14,6 +15,7 @@
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <isoline/Features.hpp>
@@ -37,6 +39,7 @@
 #include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -283,6 +286,57 @@ TEST_CASE("Translator.landingArgumentsAreTheLocalsAtTheSite")
     CHECK(ir.typeOf(parameters[0]) == Type::I32);
     CHECK(ir.typeOf(parameters[1]) == Type::I64);
     CHECK(ir.typeOf(parameters[2]) == Type::Ref);
+}
+
+TEST_CASE("Translator.landingPadsToALoopShareOneBackEdgePoll")
+{
+    // Three calls inside a try_table whose two clauses catch to the loop around it: six landing pads, each a
+    // back edge. Each pad jumps to one cold block of the loop that polls at LoopBackEdge, once, and jumps on
+    // to the header, rather than polling itself: a poll's out-of-line slow path keeps every caller-saved
+    // register, so a poll per pad made the code grow with calls times clauses (a fuzz finding refused
+    // ArtifactTooLarge). In both modes, each taken edge still charges its one step.
+    auto const mode =
+        GENERATE(isoline::runtime::ExecutionMode::Production, isoline::runtime::ExecutionMode::Deterministic);
+    auto const function = translated(R"((module
+  (import "m" "f" (func $f))
+  (tag $e (param i32))
+  (func (param i32) (local i64 v128)
+    (local.get 0)
+    (loop $l (param i32)
+      (local.set 1 (i64.extend_i32_u))
+      (try_table (catch $e $l) (catch $e $l)
+        (call $f)
+        (call $f)
+        (call $f))
+      (unreachable))))
+)",
+                                     0,
+                                     Options { .mode = mode });
+    auto const& ir = *function->function;
+    INFO(print(ir));
+    auto const header = BlockId { 1 };
+    auto shared = std::optional<BlockId> {};
+    auto pads = 0;
+    for (auto const& site: sitesOf(ir))
+        for (auto const& target: ir.targets(ir.instruction(site.index)))
+        {
+            ++pads;
+            auto const successors = ir.successors(target.block);
+            REQUIRE(successors.size() == 1);
+            CHECK(successors[0] != header);
+            if (!shared)
+                shared = successors[0];
+            CHECK(successors[0] == *shared);
+        }
+    CHECK(pads == 6);
+    REQUIRE(shared.has_value());
+    CHECK(ir.successors(*shared).size() == 1);
+    CHECK(ir.successors(*shared)[0] == header);
+    auto const polls = instructionsOf(ir, Operation::Poll);
+    REQUIRE(polls.size() == 1);
+    CHECK(blockOf(ir, polls[0]) == *shared);
+    CHECK(ir.immediates(ir.instruction(polls[0]).immediates)[0]
+          == std::to_underlying(isoline::runtime::PollSite::LoopBackEdge));
 }
 
 TEST_CASE("Translator.exnrefRootsAtEverySafepoint")

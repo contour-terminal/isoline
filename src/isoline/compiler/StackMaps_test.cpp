@@ -31,6 +31,7 @@
 #include <isoline/compiler/machine/testing/FakeTarget.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
+#include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
@@ -545,6 +546,48 @@ TEST_CASE("StackMaps.rootLiveIntoACallBlockIsStoredAtItsDefinitionAlone")
              { isoline::runtime::ExecutionMode::Production, isoline::runtime::ExecutionMode::Deterministic })
         {
             auto const config = isoline::execution::testing::configFor(architecture, mode, {});
+            auto const target = isoline::compiler::machine::createTarget(config.target);
+            REQUIRE(target.has_value());
+            auto arena =
+                isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
+            auto const cancellation = isoline::compiler::CompileCancellation {};
+            auto const compiled =
+                isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module);
+            INFO((compiled ? std::string { "compiled" } : isoline::compiler::describe(compiled.error())));
+            CHECK(compiled.has_value());
+        }
+    }
+}
+
+TEST_CASE("StackMaps.landingPadsToALoopStayWithinTheirCap")
+{
+    // Forty calls inside a try_table whose four clauses catch to the loop around it: 160 landing pads, each a
+    // back edge. They share one poll of the loop (Translator.landingPadsToALoopShareOneBackEdgePoll); with a
+    // poll and its slow path each, the code outgrew its cap on every target and x86-64 tier, the AVX-512 ones
+    // furthest, as the slow path keeps xmm16 to xmm31 there too: the live fuzzer's AVX-512 finding, refused
+    // ArtifactTooLarge where the reference lowered it. On x86-64 at every SIMD tier, and on arm64.
+    auto file = std::ifstream { std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "differential"
+                                / "exceptions" / "landing-pads-to-a-loop.wat" };
+    REQUIRE(file.good());
+    auto const wat =
+        std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+    auto const module = isoline::execution::testing::moduleOf(wat);
+    // arm64's baseline, then every x86-64 tier.
+    auto targets = std::vector<isoline::compiler::x86_64::SimdTierRow> { { "arm64", {} } };
+    targets.insert(targets.end(),
+                   isoline::compiler::x86_64::SimdTierTable.begin(),
+                   isoline::compiler::x86_64::SimdTierTable.end());
+    for (auto const& [name, features]: targets)
+    {
+        auto const architecture = name == "arm64" ? isoline::compiler::machine::Architecture::Arm64
+                                                  : isoline::compiler::machine::Architecture::X64;
+        if (isoline::compiler::refusesModules(isoline::Feature::ExceptionHandling, architecture))
+            continue;
+        INFO(name);
+        for (auto const mode:
+             { isoline::runtime::ExecutionMode::Production, isoline::runtime::ExecutionMode::Deterministic })
+        {
+            auto const config = isoline::execution::testing::configFor(architecture, mode, features);
             auto const target = isoline::compiler::machine::createTarget(config.target);
             REQUIRE(target.has_value());
             auto arena =
