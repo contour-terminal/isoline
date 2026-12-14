@@ -162,6 +162,7 @@ TEST_CASE("ErrorDetails.LimitIsPinned", "[c-api]")
                     { 11, runtime::Limit::Types },
                     { 12, runtime::Limit::Tags },
                     { 13, runtime::Limit::Steps },
+                    { 14, runtime::Limit::Functions },
                 }));
 }
 

@@ -91,10 +91,12 @@ inline constexpr auto RefWordAddressShift = 32U;
 /// What a guard's index is compared against.
 enum class GuardBound : uint8_t
 {
-    None,         ///< Nothing: guardAddress and clampAddress compare nothing, their dominating check did.
-    MemoryBytes,  ///< The memory's bound operand: its size in bytes.
-    TableSize,    ///< The table's size (runtime::TableView::size).
-    DispatchRows, ///< The store's dispatch rows (runtime::DispatchView::rows).
+    None,        ///< Nothing: guardAddress and clampAddress compare nothing, their dominating check did.
+    MemoryBytes, ///< The memory's bound operand: its size in bytes.
+    TableSize,   ///< The table's size (runtime::TableView::size).
+    /// The capacity of the store's dispatch rows (ExecutionState::dispatchCapacity), compared only for the
+    /// select: an address the store issued lies below it, so nothing traps.
+    DispatchCapacity,
     /// The memory's declared minimum in bytes, statically: inBoundsAddress compares nothing at run time, and
     /// the verifier holds its offset + size to the minimum it is given.
     MemoryMinimum,
@@ -116,9 +118,8 @@ enum class EndOverflow : uint8_t
 /// UndefinedElement: the element index.
 enum class GuardSubject : uint8_t
 {
-    None,          ///< Nothing.
-    GuardedIndex,  ///< Its guarded index operand: checkTable's.
-    SecondOperand, ///< Its second operand: checkDispatch's, the element index the reference came from.
+    None,         ///< Nothing.
+    GuardedIndex, ///< Its guarded index operand: checkTable's.
 };
 
 /// Where a guard-page guard's index comes from under SpectreGuard::Enabled, the select that keeps a
@@ -259,18 +260,19 @@ inline constexpr auto GuardTable = std::to_array<GuardRow>({
       .subject = GuardSubject::GuardedIndex,
       .serves = Operation::CheckTable,
       .baseOperand = NoBaseOperand },
+    // call_indirect's: it never traps, as the store issued the non-null reference's address, which so lies
+    // below its dispatch rows; its select clamps the row all the same.
     { .operation = Operation::CheckDispatch,
       .indexOperand = 0,
-      .bound = GuardBound::DispatchRows,
+      .bound = GuardBound::DispatchCapacity,
       .overflow = EndOverflow::Impossible,
-      .subject = GuardSubject::SecondOperand,
+      .subject = GuardSubject::None,
       .serves = Operation::CheckDispatch,
       .baseOperand = NoBaseOperand },
-    // call_ref's: it traps on a null reference, never on its address, which the store issued and so lies
-    // below its dispatch rows; its select clamps the address all the same (P5b Decision D8).
+    // call_ref's: it traps on a null reference, never on its address, as checkDispatch (P5b Decision D8).
     { .operation = Operation::CheckFunctionReference,
       .indexOperand = 0,
-      .bound = GuardBound::DispatchRows,
+      .bound = GuardBound::DispatchCapacity,
       .overflow = EndOverflow::Impossible,
       .subject = GuardSubject::None,
       .serves = Operation::CheckDispatch,
@@ -364,8 +366,9 @@ static_assert(
         {
             auto const isGuard =
                 row.result == ResultRule::Pointer
-                && (row.effect == Effect::MayTrap || row.operation == Operation::GuardAddress
-                    || row.operation == Operation::InBoundsAddress || row.operation == Operation::ClampAddress
+                && (row.effect == Effect::MayTrap || row.operation == Operation::CheckDispatch
+                    || row.operation == Operation::GuardAddress || row.operation == Operation::InBoundsAddress
+                    || row.operation == Operation::ClampAddress
                     || strategyGuardRowOf(row.operation).has_value());
             if (isGuard != guardRowOf(row.operation).has_value())
                 return false;
@@ -629,16 +632,17 @@ static_assert(
     return index;
 }
 
-/// What checkDispatch computes: the function address whose row its guarded address points at; none where
-/// it traps, which is where its select leaves 0.
+/// What checkDispatch computes under SpectreGuard::Enabled: the function address whose row its guarded
+/// address points at; none at or past the capacity, which only a misspeculated path forms, where its select
+/// leaves 0. It never traps.
 /// @param reference The non-null Ref's word: its address is bits 32 to 63.
-/// @param rows The store's dispatch rows.
-/// @return The address when it is below rows.
+/// @param capacity The capacity of the store's dispatch rows.
+/// @return The address when it is below capacity.
 [[nodiscard]] constexpr std::optional<uint64_t> guardFunctionAddress(uint64_t reference,
-                                                                     uint64_t rows) noexcept
+                                                                     uint64_t capacity) noexcept
 {
     auto const address = reference >> RefWordAddressShift;
-    if (address >= rows)
+    if (address >= capacity)
         return std::nullopt;
     return address;
 }

@@ -894,37 +894,33 @@ struct TableCheck
 struct DispatchCheck
 {
     machine::VirtualRegister reference {}; ///< The non-null Ref's word.
-    machine::VirtualRegister index {};     ///< The element index it came from: the trap's subject.
-    intermediate::Type indexType = intermediate::Type::I32;  ///< The index's type.
-    machine::VirtualRegister view {};                        ///< The store's DispatchView.
-    runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap.
-    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the address and the pointer are clamped.
+    machine::VirtualRegister rows {};      ///< The store's dispatch rows (ExecutionState::dispatchRows).
+    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the row is clamped.
 };
 
-/// checkDispatch: the reference's address against the view's rows (`jae trap`, naming the element index),
-/// then its row's address through its chunk. Under SpectreGuard::Enabled the address is clamped to 0 before
-/// the chunk is loaded, and the row's address replaced by 0 where it traps.
+/// checkDispatch: the row of the reference's address (word >> 32), rows + address × 24. The address is never
+/// compared to trap, as the store issued it; under SpectreGuard::Enabled it is compared against the rows'
+/// capacity (ExecutionState::dispatchCapacity), and at or past it `cmovae` replaces the row's address by 0.
 [[nodiscard]] machine::VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check);
 
 /// One checkFunctionReference's operands.
 struct FunctionReferenceCheck
 {
     machine::VirtualRegister reference {};                   ///< The Ref's word, null or not.
-    machine::VirtualRegister view {};                        ///< The store's DispatchView.
+    machine::VirtualRegister rows {};                        ///< The store's dispatch rows.
     runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap of a null reference.
-    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the address and the pointer are clamped.
+    SpectreGuard spectre = SpectreGuard::Enabled;            ///< Whether the row is clamped.
 };
 
-/// checkFunctionReference: a null reference's kind byte traps (`test; je trap`), then its row's address
-/// through its chunk. The address is never compared to trap, as the store issued it (P5b Decision D8); under
-/// SpectreGuard::Enabled checkDispatch's selects clamp it all the same: where it is not below the view's
-/// rows, the chunk is loaded for address 0, and the row's address is 0.
+/// checkFunctionReference: a null reference's kind byte traps (`test; je trap`), then checkDispatch's row
+/// (P5b Decision D8).
 [[nodiscard]] machine::VirtualRegister checkFunctionReference(Writer const& writer,
                                                               FunctionReferenceCheck const& check);
 
-/// The dispatch row of function address @p address (a valid one) in @p view: its chunk, then the row in it.
+/// The dispatch row of function address @p address (a valid one, zero-extended) in @p rows: rows + address ×
+/// sizeof(FunctionDispatch), as `lea t, [a + a*2]; lea row, [rows + t*8]`.
 [[nodiscard]] machine::VirtualRegister dispatchRowOf(Writer const& writer,
-                                                     machine::VirtualRegister view,
+                                                     machine::VirtualRegister rows,
                                                      machine::VirtualRegister address);
 
 /// Where a table element's fields lie: the immediates of loadTableElement and storeTableElement.

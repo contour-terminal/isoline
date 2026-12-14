@@ -40,10 +40,11 @@ enum class Limit : uint8_t
     /// The steps of the outermost invocation on the thread's own stack (a fiber's invocations charge the host
     /// entry that resumed them); past it, StepLimitExceeded.
     Steps,
+    Functions, ///< The functions of the store, host functions and module instances' alike.
 };
 
 /// The last Limit enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastLimit = Limit::Steps;
+inline constexpr auto LastLimit = Limit::Functions;
 
 /// The limits a store keeps to, fixed at its construction: everything a guest may claim of the host's
 /// stack and memory. Every count and size here caps the whole store, all its instances together, so
@@ -140,6 +141,13 @@ struct StoreLimits
     /// past its forwarder (Store::bindForwarder()) is called without the forwarder's poll at entry, so each
     /// of its calls takes one step fewer than the same call through the forwarder. The default is no limit.
     uint64_t maxSteps = std::numeric_limits<uint64_t>::max();
+
+    /// How many functions the store may hold: the host functions defined in it and every instance's own.
+    /// Instantiation checks an instance's against what is left before it changes the store, as it checks
+    /// the types. A store whose code calls through dispatch rows (the compiled engine's) reserves address
+    /// space for this many at its creation (runtime::DispatchRowTable): 24 bytes each, 96 MiB by default,
+    /// committed only as functions are added, a page per 170 of them.
+    uint32_t maxFunctionInstances = 4'194'304;
 };
 
 /// The static stack cost of a host function's frame, charged against StoreLimits::maxStackValues
@@ -291,6 +299,11 @@ inline constexpr auto LimitTable = std::to_array<LimitRow>({
       .unit = "steps",
       .field = "maxSteps",
       .value = [](StoreLimits const& limits) noexcept -> uint64_t { return limits.maxSteps; } },
+    { .limit = Limit::Functions,
+      .name = "functions",
+      .unit = "functions",
+      .field = "maxFunctionInstances",
+      .value = [](StoreLimits const& limits) noexcept -> uint64_t { return limits.maxFunctionInstances; } },
 });
 
 static_assert(meta::firstMisplacedRow<LastLimit>(LimitTable, &LimitRow::limit) == meta::NoMisplacedRow,
@@ -365,10 +378,10 @@ struct LimitExceeded
     return std::format("{} limit exceeded", LimitTable[static_cast<std::size_t>(exceeded.limit)].name);
 }
 
-/// Why the store could not allocate a memory or a table, beyond a limit it caps.
+/// Why the store could not allocate a memory, a table or a function's dispatch row, beyond a limit it caps.
 struct AllocationFailure
 {
-    binary::ExternKind kind; ///< Memory or Table.
+    binary::ExternKind kind; ///< Memory, Table or Func.
     Refusal reason;          ///< Why.
 
     /// Equal when both name the same kind and reason.
@@ -544,8 +557,8 @@ static_assert(std::to_underlying(LastRefusal) < std::numeric_limits<uint8_t>::ma
               "every Refusal and MaximumClamp, plus one, fits a GrowthRecord's byte");
 
 /// What one instantiation will claim of the store's limits beyond the instance itself: its defined
-/// (not imported) memories and tables, their declared minimum sizes, the types it interns anew and
-/// its tags.
+/// (not imported) memories and tables, their declared minimum sizes, the types it interns anew, its tags
+/// and its functions.
 struct InstanceDemand
 {
     std::size_t memories = 0;   ///< The memories it defines.
@@ -554,9 +567,10 @@ struct InstanceDemand
     uint64_t tableElements = 0; ///< Their minimum elements together, saturated at 2^64 - 1.
     uint64_t typeUnits = 0;     ///< The type units of the types the store does not hold yet.
     std::size_t tags = 0;       ///< The tags it defines.
+    std::size_t functions = 0;  ///< The functions it defines.
 };
 
-/// Why the store did not allocate a memory or a table: a limit it caps, or another refusal.
+/// Why the store did not allocate a memory, a table or a function: a limit it caps, or another refusal.
 using AllocationError = std::variant<LimitExceeded, AllocationFailure>;
 
 } // namespace isoline::runtime

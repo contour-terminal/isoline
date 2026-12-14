@@ -33,6 +33,7 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
+#include <isoline/runtime/testing/DispatchRows.hpp>
 #include <isoline/runtime/testing/MovingMemory.hpp>
 #include <isoline/runtime/testing/ProvidedMemory.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -54,7 +55,6 @@ using isoline::binary::testing::ModuleBuilder;
 using isoline::binary::testing::tableGrow;
 using isoline::binary::testing::unreachable;
 using isoline::runtime::Abrupt;
-using isoline::runtime::DispatchRows;
 using isoline::runtime::ExternValue;
 using isoline::runtime::FuncAddr;
 using isoline::runtime::HeapMemoryAllocator;
@@ -624,31 +624,30 @@ TEST_CASE("Views.followEveryExecutionPath")
 
 TEST_CASE("Views.dispatchFollowsAnInstantiationInAHostCall")
 {
-    // A host function that instantiates a module mid-call adds dispatch rows past a chunk, which moves the
-    // chunks' array: the store's one DispatchView, at the address it had, shows every row once the host
-    // function is back, and before, with each new row's type.
+    // A host function that instantiates a module mid-call adds dispatch rows across many pages: the store's
+    // rows, at the address they had, show every row once the host function is back, and before, with each
+    // new row's type.
     auto allocator = HeapMemoryAllocator {};
     auto store = Store { StoreLimits {},
-                         StoreServices { .allocator = allocator, .dispatchRows = DispatchRows::Kept } };
+                         StoreServices { .allocator = allocator,
+                                         .dispatchRows = isoline::runtime::testing::keptDispatchRows() } };
     auto interpreter = isoline::reference::ReferenceInterpreter {};
-    constexpr auto Functions = isoline::runtime::DispatchChunkRows + 10;
+    constexpr auto Functions = uint32_t { 4'096 + 10 };
     auto many = ModuleBuilder {};
     many.type(FuncType {});
     for ([[maybe_unused]] auto const index: std::views::iota(0U, Functions))
         many.function(0, {}, {});
     auto const manyModule = validated(many);
 
-    auto const rowsAreCurrent = [&store] {
-        auto const& view = store.dispatchView();
-        if (view.rows != store.functionCount())
+    auto const* const rows = store.dispatchRows();
+    REQUIRE(rows != nullptr);
+    auto const rowsAreCurrent = [&store, rows] {
+        if (store.dispatchRows() != rows)
             return false;
-        for (auto const address: std::views::iota(FuncAddr { 0 }, view.rows))
-        {
-            auto const& row = view.chunks[address / isoline::runtime::DispatchChunkRows]
-                                         [address % isoline::runtime::DispatchChunkRows];
-            if (row.typeId != store.function(address).typeId)
+        for (auto const address:
+             std::views::iota(FuncAddr { 0 }, static_cast<FuncAddr>(store.functionCount())))
+            if (rows[address].typeId != store.function(address).typeId || rows[address].address != address)
                 return false;
-        }
         return true;
     };
     auto currentInHost = false;
@@ -672,18 +671,14 @@ TEST_CASE("Views.dispatchFollowsAnInstantiationInAHostCall")
         validated(caller),
         std::vector { ExternValue { .kind = ExternKind::Func, .address = *host } });
     REQUIRE(address.has_value());
-    auto const* const view = &store.dispatchView();
-    auto const chunksBefore = view->chunks;
-    REQUIRE(view->rows == 2);
+    REQUIRE(store.functionCount() == 2);
 
     auto const outcome = isoline::runtime::invokeChecked(
                              store, interpreter, store.moduleInstance(*address).functions.at(1), {}, {})
                              .outcome;
     CHECK(outcome.has_value());
     CHECK(currentInHost);
-    CHECK(&store.dispatchView() == view);
-    CHECK(view->rows == 2 + Functions);
-    CHECK(view->chunks != chunksBefore);
+    CHECK(store.functionCount() == 2 + Functions);
     CHECK(rowsAreCurrent());
 }
 

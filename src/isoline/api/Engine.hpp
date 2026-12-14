@@ -587,6 +587,14 @@ class Engine
         return _sharedMemoryAllocator;
     }
 
+    /// The address space of this engine: EngineConfig::virtualMemory, or the system's where it names none.
+    /// What its stores reserve their dispatch rows in (runtime::DispatchRowTable).
+    /// @return It; never null.
+    [[nodiscard]] std::shared_ptr<platform::IVirtualMemory> const& virtualMemory() const noexcept
+    {
+        return _virtualMemory;
+    }
+
   private:
     /// The module of @p bytes: its size checked, then decoded and validated with the engine's features and
     /// decode limits. What load(), precompile() and loadPrecompiled() share.

@@ -71,6 +71,7 @@
 #include <isoline/runtime/ReservedMemoryAllocator.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/DispatchRows.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
@@ -344,7 +345,8 @@ namespace
             runtime::StoreServices { .allocator = allocator,
                                      .guardPageLayout = participant.guardPageLayout,
                                      .pollObserver = mode == ObservationMode::Observed ? &observer : nullptr,
-                                     .dispatchRows = participant.dispatchRows }
+                                     .dispatchRows = runtime::testing::dispatchRowsOf(
+                                         participant.dispatchRows, limits.maxFunctionInstances) }
         };
         observer.attach(store.interrupter());
         auto host = RecordingHost {};

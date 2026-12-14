@@ -205,6 +205,9 @@ enum class StoreError : uint8_t
     StackBoundsUnavailable,
     /// The compiled engine has no backend for this host (compiler::machine::targetRows()).
     NoBackendForHost,
+    /// The host refused the address space of the store's dispatch rows (runtime::DispatchRowTable), which a
+    /// store of the compiled engine reserves for StoreLimits::maxFunctionInstances functions at its creation.
+    HostMemory,
 };
 
 /// How Store::create() takes a store's maxNestedInvocations against the creating thread's stack.
@@ -495,7 +498,8 @@ class Store
     /// Precondition (checked): the store's executor can be made, which only the compiled engine may
     /// refuse: Store::create() refuses every such store with a value, so an embedder whose limits or
     /// threads it does not control calls that instead. Precondition (checked): @p options asks for no fit
-    /// (StackFit::AsGiven), as only Store::create() fits a store to its thread.
+    /// (StackFit::AsGiven), as only Store::create() fits a store to its thread; and the host reserves the
+    /// store's dispatch rows (Store::create() refuses HostMemory where it does not).
     /// @param engine The engine: its configuration (limits, identity, guard size) is copied, so it may
     ///               be destroyed before the store.
     /// @param allocator Allocates every linear memory of the store; must outlive it.
@@ -912,7 +916,7 @@ class Store
 
     /// Adds @p pending's function, unless its entry holds it already.
     /// @return Its address; LimitExceeded of Types when its type is new and over the store's budget.
-    [[nodiscard]] std::expected<FuncAddr, LimitExceeded> commitHost(PendingHost& pending) noexcept;
+    [[nodiscard]] std::expected<FuncAddr, runtime::AllocationError> commitHost(PendingHost& pending) noexcept;
 
     /// The shared memories the store imported (Imports::define() of a SharedMemory), by memory: empty while
     /// an instantiation has reserved the entry and not yet imported it. A memory is imported once, however
@@ -1010,12 +1014,14 @@ class Store
     /// @return The error.
     [[nodiscard]] CallError callError(Abrupt const& abrupt, GrowthRecord const& refusedGrowth) noexcept;
 
-    /// A store whose executor @p executor is: what create() and the constructor make.
+    /// A store whose executor @p executor is, and whose dispatch rows @p dispatchRows are (none where its
+    /// engine keeps none, runtime::DispatchRows): what create() and the constructor make.
     Store(Engine const& engine,
           IMemoryAllocator& allocator,
           StoreOptions const& options,
           std::shared_ptr<execution::IStackBounds const> stackBounds,
-          std::unique_ptr<runtime::ICodeExecutor> executor);
+          std::unique_ptr<runtime::ICodeExecutor> executor,
+          std::optional<runtime::DispatchRowTable> dispatchRows);
 
     EngineIdentity _identity;           ///< The identity of the engine it was made for.
     std::shared_ptr<StoreId const> _id; ///< Its identity; shared with the Imports that name it.

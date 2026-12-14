@@ -31,6 +31,7 @@
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/ReservedMemoryAllocator.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/testing/DispatchRows.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -317,11 +318,12 @@ CompiledInstance::CompiledInstance(std::shared_ptr<validate::ValidatedModule con
     _options { std::move(options) },
     _allocator { allocatorOf(_code->compiled().config, _virtualMemory) },
     _store { _options.limits,
-             runtime::StoreServices { .allocator = *_allocator,
-                                      .guardPageLayout = guardPageLayoutOf(_code->compiled().config),
-                                      .pollObserver = _options.observer,
-                                      .roundingMode = roundingModeOf(_options),
-                                      .dispatchRows = runtime::DispatchRows::Kept } }
+             runtime::StoreServices {
+                 .allocator = *_allocator,
+                 .guardPageLayout = guardPageLayoutOf(_code->compiled().config),
+                 .pollObserver = _options.observer,
+                 .roundingMode = roundingModeOf(_options),
+                 .dispatchRows = runtime::testing::keptDispatchRows(_options.limits.maxFunctionInstances) } }
 {
     auto const& bounds = _options.bounds != nullptr ? *_options.bounds : _threadBounds;
     auto const* const row = compiler::machine::targetRowOf(_code->compiled().config.target.architecture);

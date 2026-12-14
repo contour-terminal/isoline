@@ -23,7 +23,6 @@
 #include <isoline/runtime/Store.hpp>
 
 using isoline::compiler::ContextLayoutRow;
-using isoline::compiler::DispatchViewLayout;
 using isoline::compiler::ExecutionState;
 using isoline::compiler::ExecutionStateLayout;
 using isoline::compiler::FunctionDispatchLayout;
@@ -123,15 +122,12 @@ TEST_CASE("ContextLayout.rowsCoverEveryMember")
         CHECK(&layoutOf(row.field) == &row);
     for (auto const& row: FunctionDispatchLayout)
         CHECK(&layoutOf(row.field) == &row);
-    for (auto const& row: DispatchViewLayout)
-        CHECK(&layoutOf(row.field) == &row);
     for (auto const& row: RefFieldLayout)
         CHECK(&layoutOf(row.field) == &row);
     // The store's views and rows generated code reads by offset (ledger carry to T13).
     CHECK(rowsCoverEveryMember<isoline::runtime::MemoryView>(MemoryViewLayout));
     CHECK(rowsCoverEveryMember<isoline::runtime::TableView>(TableViewLayout));
     CHECK(rowsCoverEveryMember<isoline::runtime::FunctionDispatch>(FunctionDispatchLayout));
-    CHECK(rowsCoverEveryMember<isoline::runtime::DispatchView>(DispatchViewLayout));
 
     // The predicate fails each way a table can be wrong.
     STATIC_CHECK(memberCount<Probe>() == 3);
@@ -174,7 +170,6 @@ TEST_CASE("ContextLayout.matchesTheGolden")
     render(rendered, "MemoryView", MemoryViewLayout);
     render(rendered, "TableView", TableViewLayout);
     render(rendered, "FunctionDispatch", FunctionDispatchLayout);
-    render(rendered, "DispatchView", DispatchViewLayout);
     render(rendered, "Ref", RefFieldLayout);
     for (auto const& row: isoline::compiler::ContextSlotTable)
     {

@@ -68,6 +68,18 @@ like an `I64`. It is exact with typed function references too (P5b Decision D3):
 depends only on its kind and a null's only on its hierarchy (its bottom), so `heap.typeIndex` is always 0.
 Table elements are read and written field by field through the published `RefLayout`.
 
+A function's dispatch row (`runtime::FunctionDispatch`: code, context, `TypeId` and its own function address,
+24 bytes) lies at `dispatchRows + address × 24`: the store reserves its rows once
+(`runtime::DispatchRowTable`, `StoreLimits::maxFunctionInstances` of them) and commits them as functions are added, so
+they never move, and `ExecutionState::dispatchRows` and `dispatchCapacity` are fixed for the store's life. A
+row's address is two instructions from the Ref word's (`lea t, [a + a*2]; lea row, [rows + t*8]`, arm64's
+`add t, a, a, lsl #1; add row, rows, t, lsl #3`). `call_indirect`'s `checkDispatch` never traps: its element
+was null-checked (`UninitializedElement`), and a non-null element's address is one the store issued. Under
+`SpectreGuard::Enabled` the address is compared against the capacity, and at or past it, which only a
+misspeculated path forms, the row's address is replaced by 0. A call through a row loads its code and context;
+a host row's (code null) path reads the function address it passes to `CallHost` from the row, so no address
+travels beside the row, and a clamped row of 0 makes that load fault.
+
 `call_ref` (P5b Decision D8) is `checkFunctionReference`, which traps `NullFunctionReference` on a null
 reference and returns its dispatch row's guarded address, then `callReference` through that row, as
 `call_indirect`'s call. No `TypeId` is compared, as the validator typed the reference, and the address is never
@@ -740,7 +752,7 @@ holds it), and `throw` and `throw_ref` are terminators. The edge count per funct
 Each (site, clause) gets a landing pad of its own, a split edge block: it reads the caught values with
 `caught_value` from `ExecutionState::hostScratch` (the payload one value per cell where the clause catches by tag,
 then the exnref in the next cell, `exceptionReferenceCell()`, where it hands it), reloads the context values the
-function reads (memory base and bound, table views, the dispatch view), polls `PollSite::LoopBackEdge` where the
+function reads (memory base and bound, table views), polls `PollSite::LoopBackEdge` where the
 clause's label is a `loop` (as the reference's branch does), and jumps to the label as a branch from outside the
 `try_table`. The IR verifier refuses a pad that reads the edge call's results and a `caught_value` outside a pad.
 
@@ -1417,7 +1429,7 @@ speculationBarrier`, part of the engine identity and so of the cache key). The s
 - **Without the guard** the sequence is the same without `csel` and `csdb`. A check of offset 0 whose one
   access is in its block leaves the address to that access: `[xBase, wIndex, uxtw]`.
 - **Tables** clamp the element pointer, `data + index << 4`, with `csel …, lo[; csdb]`. **Dispatch rows**
-  clamp the function address before the chunk walk and the row after it. **br_table** clamps its index to
+  clamp the row's address, `rows + address × 24`, with `cmp xAddress, xCapacity; csel …, lo[; csdb]`. **br_table** clamps its index to
   the default entry (Task 9).
 
 A memory pointer's register therefore holds the end of the access its root check covered, and each access

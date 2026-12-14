@@ -1672,8 +1672,9 @@ namespace
                                                    CallFormRow const& form)
     {
         // The reference's order, all before the callee's FunctionEntry poll: the element (UndefinedElement
-        // past the table's end), a null one (UninitializedElement), its dispatch row (UndefinedElement past
-        // the store's rows), its type (IndirectCallTypeMismatch). Both element traps name the index.
+        // past the table's end), a null one (UninitializedElement), its type (IndirectCallTypeMismatch),
+        // read from its dispatch row. Both element traps name the index; a non-null element's row exists, as
+        // the store issued its address.
         auto const typeIndex = instruction.a;
         auto const table = instruction.b;
         auto const& type = _module.types[typeIndex];
@@ -1694,10 +1695,7 @@ namespace
         emitEffect(Operation::TrapIfSubject,
                    std::array { isNull, index },
                    std::array { immediateOf(runtime::TrapCode::UninitializedElement) });
-        auto const row = emitValue(Operation::CheckDispatch,
-                                   Type::Pointer,
-                                   std::array { reference, index },
-                                   std::array { immediateOf(runtime::TrapCode::UndefinedElement) });
+        auto const row = emitValue(Operation::CheckDispatch, Type::Pointer, std::array { reference });
         auto const actual = emitValue(Operation::LoadDispatchType, Type::I32, std::array { row });
         auto const expected =
             emitValue(Operation::TypeId, Type::I32, {}, std::array { uint64_t { typeIndex } });

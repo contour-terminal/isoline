@@ -247,11 +247,12 @@ ISOLINE_OPERATION(LoadTableElement, "load_table_element", Pointer, Ref, ReadsMem
 ISOLINE_OPERATION(StoreTableElement, "store_table_element", StoreReference, None, WritesMemory, TableElement)
 ISOLINE_OPERATION(TableSize, "table_size", None, I64, ReadsContext, Table)
 
-// Indirect calls. checkDispatch(reference, index) traps with its `trap` code (UndefinedElement, naming
-// the element index as its subject) unless the function address of the non-null reference is below the
-// store's dispatch rows, and returns the guarded address of its row (guardFunctionAddress());
-// loadDispatchType reads the row's TypeId, typeId the TypeId of a type of the module.
-ISOLINE_OPERATION(CheckDispatch, "check_dispatch", RefIndex, Pointer, MayTrap, Trap)
+// Indirect calls. checkDispatch(reference) returns the guarded address of the dispatch row of the non-null
+// reference's function (guardFunctionAddress()): store-issued, its address lies below the store's functions,
+// so it never traps; under SpectreGuard::Enabled an address at or past the rows' capacity, which only a
+// misspeculated path forms, selects 0. The rows never move, so it is pure. loadDispatchType reads the row's
+// TypeId, typeId the TypeId of a type of the module.
+ISOLINE_OPERATION(CheckDispatch, "check_dispatch", Ref, Pointer, Pure, None)
 ISOLINE_OPERATION(LoadDispatchType, "load_dispatch_type", Pointer, I32, ReadsMemory, None)
 ISOLINE_OPERATION(TypeId, "type_id", None, I32, ReadsContext, TypeIndex)
 // call_ref's callee. checkFunctionReference(reference) traps with its `trap` code (NullFunctionReference)

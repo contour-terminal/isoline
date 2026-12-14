@@ -553,6 +553,7 @@ runtime/Store.cpp | append | 1 | allocates (std::bad_alloc reaches the P17 bound
 runtime/Store.cpp | MemoryInstance::MemoryInstance | 2 | a throwing interface
 runtime/Store.cpp | Store::Store | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::internType | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/Store.cpp | Store::addFunction | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addHostFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addModuleFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addMemory | 3 | allocates (std::bad_alloc reaches the P17 boundary)

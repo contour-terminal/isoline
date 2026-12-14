@@ -698,7 +698,8 @@ when the thread's stack cannot hold `maxNestedInvocations` nestings of an interp
 per nesting, `runtime::nestedInvocationBytes()`), or when a Deterministic compiled store's grant does not
 cover `requiredNativeStack()` of its limits or exceeds what the thread has left; `StackBoundsUnavailable`
 when the compiled engine cannot learn where the thread's stack ends (an interpreter's store is then not
-checked); `NoBackendForHost` for the compiled engine on a host without a backend. An embedder whose limits
+checked); `NoBackendForHost` for the compiled engine on a host without a backend; `HostMemory` when the host
+refuses the address space of a compiled store's dispatch rows (`maxFunctionInstances`). An embedder whose limits
 come from its input calls it. Mind a small main thread: Windows gives its main thread 1 MiB, which the default
 `maxNestedInvocations` of 100 does not fit on a debug or MSVC build's interpreters (13 KB a nesting), so
 `Store::create` refuses default limits there with `NativeStackTooSmall`. Ask it to fit them instead:
@@ -756,6 +757,7 @@ instantiation would exceed refuses it with `LimitExceeded`. The defaults:
 - `maxTypes` (types): 1000000 type units
 - `maxTags` (tags): 1000000 tags
 - `maxSteps` (steps): unlimited
+- `maxFunctionInstances` (functions): 4194304 functions
 <!-- limits:end -->
 
 The block is generated from `runtime::LimitTable` and `StoreLimits {}`; `PublishedLimits.docsMatchTables`
@@ -766,6 +768,17 @@ counts the steps each poll site charges (below); every outermost call and every 
 instantiation outside any `InvocationScope` starts a fresh budget, while one made inside a scope shares
 the scope's, its start function included, and an instantiation a host function makes shares the budget
 of the call that reached it. The default is no limit.
+
+`maxFunctionInstances` caps the host functions a store defines and every instance's own together; an
+instantiation past what is left is refused `LimitExceeded{Functions}` before it changes the store, and a
+host function past it likewise. A store of the compiled engine reserves address space for that many
+dispatch rows when it is made (24 bytes a function: 96 MiB by default, through `EngineConfig::virtualMemory`),
+and commits it a page at a time as functions are added; `Store::create()` refuses `StoreError::HostMemory`
+where the host will not reserve it, and a page the host will not commit refuses the instantiation or host
+function that needed it `AllocationFailure{Func, HostMemory}`, before the store changes. The reservation is
+never clamped to the host, so the limit means the same everywhere; it counts against an address-space limit
+(`RLIMIT_AS`) whole, so a process of many compiled stores under such a limit lowers `maxFunctionInstances`. A
+store of an interpreter reserves nothing.
 
 `LoadLimits` bound loading: `maxModuleBytes` (64 MiB), and the decode limits of
 `binary::DecodeLimits` (function body size, locals, operand height and the rest), so that what loading

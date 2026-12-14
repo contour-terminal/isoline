@@ -771,9 +771,9 @@ TEST_CASE("Arm64Memory.tableElementsByField")
 TEST_CASE("Arm64Memory.callIndirectChecksInTheReferenceOrder")
 {
     // P5's order: the table check, the null check, the dispatch rows, the type; the element traps naming the
-    // index, the element's pointer clamped, and the dispatch row clamped twice (its address before the chunk
-    // walk, its row after). The function address is no operand of the call: its host-call path reads it from
-    // the clamped row.
+    // index, the element's pointer clamped, and the dispatch row clamped once, against the rows' capacity,
+    // without a trap of its own. The function address is no operand of the call: its host-call path reads it
+    // from the clamped row.
     auto const selection = selectionOf(R"((module (type $t (func (param i32))) (table 2 funcref)
   (func (param i32) (call_indirect (type $t) (local.get 0) (local.get 0)))))");
     auto traps = std::vector<std::pair<std::string_view, TrapCode>> {};
@@ -783,13 +783,12 @@ TEST_CASE("Arm64Memory.callIndirectChecksInTheReferenceOrder")
     auto const expected = std::vector<std::pair<std::string_view, TrapCode>> {
         { "TrapIfSubject", TrapCode::UndefinedElement },
         { "TrapIfSubject", TrapCode::UninitializedElement },
-        { "TrapIfSubject", TrapCode::UndefinedElement },
         { "TrapIf", TrapCode::IndirectCallTypeMismatch },
     };
     CHECK(traps == expected);
     auto const names = namesOf(*selection.selected->function);
     INFO(joined(names));
-    CHECK(std::ranges::count(names, std::string_view { "CselX" }) == 3);
+    CHECK(std::ranges::count(names, std::string_view { "CselX" }) == 2);
     CHECK_FALSE(std::ranges::contains(names, std::string_view { "Csdb" }));
     CHECK(positionOf(selection.instructions, "CallDispatched")
           > positionOf(selection.instructions, "TrapIf"));
@@ -816,7 +815,7 @@ TEST_CASE("Arm64Memory.speculationBarrierOnlyWhereAskedFor")
              { "dispatch",
                "(module (type $t (func)) (table 2 funcref)"
                " (func (param i32) (call_indirect (type $t) (local.get 0))))",
-               3 },
+               2 },
          }))
         for (auto const barrier: { SpeculationBarrier::None, SpeculationBarrier::AfterClamp })
         {
@@ -1314,67 +1313,45 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
     }
     SECTION("checkDispatch")
     {
-        constexpr auto View = uint64_t { 0x3000'0000 };
-        constexpr auto Chunks = uint64_t { 0x4000'0000 };
-        auto const chunkOf = [](uint64_t chunk) {
-            return uint64_t { 0x5000'0000 } + (chunk << 24U);
-        };
+        // No trap, whatever the address: the store issued it. Under SpectreGuard::Enabled an address at or
+        // past the capacity, which only a misspeculated path forms, leaves a row of 0 (and the host-call
+        // path's function address, which it reads from the row, a load of [20], which faults); without the
+        // guard, the row of the address.
+        constexpr auto Rows = uint64_t { 0x3000'0000 };
         for (auto const& edge: isoline::compiler::intermediate::testing::DispatchGuardEdges)
             for (auto const spectre: SpectreModes)
             {
-                INFO("reference " << edge.reference << " rows " << edge.rows);
+                INFO("reference " << edge.reference << " capacity " << edge.capacity);
                 auto scratch = Scratch {};
-                auto const reference =
-                    scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
-                auto const index = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
-                auto const view = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
-                auto const pointer =
-                    arm64::checkDispatch(scratch.writer,
-                                         arm64::DispatchCheck { .reference = reference,
-                                                                .index = index,
-                                                                .indexType = Type::I32,
-                                                                .view = view,
-                                                                .code = TrapCode::UndefinedElement,
-                                                                .spectre = spectre,
-                                                                .barrier = barrier });
-                auto const rowsAt =
-                    View + isoline::compiler::layoutOf(isoline::compiler::DispatchViewField::Rows).offset;
-                auto const chunksAt =
-                    View + isoline::compiler::layoutOf(isoline::compiler::DispatchViewField::Chunks).offset;
-                auto const read = [&](uint64_t address, uint32_t /*bytes*/) -> uint64_t {
-                    if (address == rowsAt)
-                        return edge.rows;
-                    if (address == chunksAt)
-                        return Chunks;
-                    REQUIRE(address >= Chunks);
-                    REQUIRE((address - Chunks) % 8 == 0);
-                    return chunkOf((address - Chunks) / 8);
+                auto const general = [&] {
+                    return scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
                 };
+                auto const reference = general();
+                auto const rows = general();
+                auto const capacity = general();
+                auto const pointer = arm64::checkDispatch(scratch.writer,
+                                                          arm64::DispatchCheck { .reference = reference,
+                                                                                 .rows = rows,
+                                                                                 .capacity = capacity,
+                                                                                 .spectre = spectre,
+                                                                                 .barrier = barrier });
                 auto const evaluation = evaluate(scratch.function,
                                                  scratch.block,
                                                  { { std::to_underlying(reference), edge.reference },
-                                                   { std::to_underlying(index), 0xFFFF'FFFF'0000'0007U },
-                                                   { std::to_underlying(view), View } },
-                                                 read);
+                                                   { std::to_underlying(rows), Rows },
+                                                   { std::to_underlying(capacity), edge.capacity } });
                 CHECK(evaluation.misunderstood == 0);
-                if (edge.outcome == EdgeOutcome::Traps)
-                {
-                    CHECK(evaluation.trap == TrapCode::UndefinedElement);
-                    CHECK(evaluation.subject == 7);
-                    // Misspeculated past the trap, the row is 0: the host-call path's function address, which
-                    // it reads from the row (FunctionDispatch::address), is then a load of [20], which
-                    // faults.
-                    if (spectre == SpectreGuard::Enabled)
-                        CHECK(evaluation.valueOf(pointer) == 0);
-                }
+                CHECK_FALSE(evaluation.trap.has_value());
+                auto const rowOf = [](uint64_t function) {
+                    return Rows + (function * sizeof(isoline::runtime::FunctionDispatch));
+                };
+                if (edge.outcome == EdgeOutcome::Fits)
+                    CHECK(evaluation.valueOf(pointer) == rowOf(edge.fits));
+                else if (spectre == SpectreGuard::Enabled)
+                    CHECK(evaluation.valueOf(pointer) == 0);
                 else
-                {
-                    CHECK_FALSE(evaluation.trap.has_value());
-                    auto const row = edge.fits % isoline::runtime::DispatchChunkRows;
                     CHECK(evaluation.valueOf(pointer)
-                          == chunkOf(edge.fits / isoline::runtime::DispatchChunkRows)
-                                 + (row * sizeof(isoline::runtime::FunctionDispatch)));
-                }
+                          == rowOf(edge.reference >> isoline::compiler::intermediate::RefWordAddressShift));
             }
     }
 }
@@ -1411,80 +1388,56 @@ TEST_CASE("Arm64Memory.fieldsPastTheScaledReach")
 TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectreOnArm64")
 {
     // checkFunctionReference (P5b Decision D8): a null reference traps NullFunctionReference, a non-null one
-    // is never compared to trap, and under SpectreGuard::Enabled an address past the rows, which only a
-    // misspeculated path forms, reaches the chunk of address 0 and leaves a row address of 0, as
-    // checkDispatch's selects do (DispatchGuardEdges: the same edges, past the rows no trap).
-    constexpr auto View = uint64_t { 0x3000'0000 };
-    constexpr auto Chunks = uint64_t { 0x4000'0000 };
+    // is never compared to trap, and under SpectreGuard::Enabled an address at or past the rows' capacity,
+    // which only a misspeculated path forms, leaves a row of 0, as checkDispatch's select does
+    // (DispatchGuardEdges: the same edges), with or without the csdb after it.
+    constexpr auto Rows = uint64_t { 0x3000'0000 };
     constexpr auto FunctionKind = uint64_t { 1 };
-    auto const chunkOf = [](uint64_t chunk) {
-        return uint64_t { 0x5000'0000 } + (chunk << 24U);
-    };
-    auto const rowOf = [&](uint64_t address) {
-        return chunkOf(address / isoline::runtime::DispatchChunkRows)
-               + ((address % isoline::runtime::DispatchChunkRows)
-                  * sizeof(isoline::runtime::FunctionDispatch));
-    };
     for (auto const& edge: isoline::compiler::intermediate::testing::DispatchGuardEdges)
         for (auto const spectre: SpectreModes)
-            for (auto const isNull: { false, true })
-            {
-                auto const address = edge.reference >> isoline::compiler::intermediate::RefWordAddressShift;
-                auto const word =
-                    isNull ? (address << isoline::compiler::intermediate::RefWordAddressShift)
-                           : isoline::compiler::intermediate::testing::refWordOf(address, FunctionKind);
-                INFO("address " << address << " rows " << edge.rows << " null " << isNull << " spectre "
-                                << static_cast<int>(spectre));
-                auto scratch = Scratch {};
-                auto const reference =
-                    scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
-                auto const view = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
-                auto const pointer = arm64::checkFunctionReference(
-                    scratch.writer,
-                    arm64::FunctionReferenceCheck { .reference = reference,
-                                                    .view = view,
-                                                    .code = TrapCode::NullFunctionReference,
-                                                    .spectre = spectre });
-                auto const rowsAt =
-                    View + isoline::compiler::layoutOf(isoline::compiler::DispatchViewField::Rows).offset;
-                auto const chunksAt =
-                    View + isoline::compiler::layoutOf(isoline::compiler::DispatchViewField::Chunks).offset;
-                auto chunkLoads = std::vector<uint64_t> {};
-                auto const read = [&](uint64_t at, uint32_t /*bytes*/) -> uint64_t {
-                    if (at == rowsAt)
-                        return edge.rows;
-                    if (at == chunksAt)
-                        return Chunks;
-                    REQUIRE(at >= Chunks);
-                    REQUIRE((at - Chunks) % 8 == 0);
-                    chunkLoads.push_back((at - Chunks) / 8);
-                    return chunkOf((at - Chunks) / 8);
-                };
-                auto const evaluation =
-                    evaluate(scratch.function,
-                             scratch.block,
-                             { { std::to_underlying(reference), word }, { std::to_underlying(view), View } },
-                             read);
-                CHECK(evaluation.misunderstood == 0);
-                CHECK_FALSE(evaluation.subject.has_value());
-                if (isNull)
-                    CHECK(evaluation.trap == TrapCode::NullFunctionReference);
-                else
-                    CHECK_FALSE(evaluation.trap.has_value());
-                REQUIRE(chunkLoads.size() == 1);
-                if (address < edge.rows)
+            for (auto const barrier: { SpeculationBarrier::None, SpeculationBarrier::AfterClamp })
+                for (auto const isNull: { false, true })
                 {
-                    CHECK(chunkLoads.front() == address / isoline::runtime::DispatchChunkRows);
-                    CHECK(evaluation.valueOf(pointer) == rowOf(address));
+                    auto const address =
+                        edge.reference >> isoline::compiler::intermediate::RefWordAddressShift;
+                    auto const word =
+                        isNull ? (address << isoline::compiler::intermediate::RefWordAddressShift)
+                               : isoline::compiler::intermediate::testing::refWordOf(address, FunctionKind);
+                    INFO("address " << address << " capacity " << edge.capacity << " null " << isNull
+                                    << " spectre " << static_cast<int>(spectre) << " barrier "
+                                    << static_cast<int>(barrier));
+                    auto scratch = Scratch {};
+                    auto const general = [&] {
+                        return scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
+                    };
+                    auto const reference = general();
+                    auto const rows = general();
+                    auto const capacity = general();
+                    auto const pointer = arm64::checkFunctionReference(
+                        scratch.writer,
+                        arm64::FunctionReferenceCheck { .reference = reference,
+                                                        .rows = rows,
+                                                        .capacity = capacity,
+                                                        .code = TrapCode::NullFunctionReference,
+                                                        .spectre = spectre,
+                                                        .barrier = barrier });
+                    auto const evaluation = evaluate(scratch.function,
+                                                     scratch.block,
+                                                     { { std::to_underlying(reference), word },
+                                                       { std::to_underlying(rows), Rows },
+                                                       { std::to_underlying(capacity), edge.capacity } });
+                    CHECK(evaluation.misunderstood == 0);
+                    CHECK_FALSE(evaluation.subject.has_value());
+                    if (isNull)
+                        CHECK(evaluation.trap == TrapCode::NullFunctionReference);
+                    else
+                        CHECK_FALSE(evaluation.trap.has_value());
+                    auto const row = Rows + (address * sizeof(isoline::runtime::FunctionDispatch));
+                    if (address < edge.capacity || spectre == SpectreGuard::Disabled)
+                        CHECK(evaluation.valueOf(pointer) == row);
+                    else
+                        CHECK(evaluation.valueOf(pointer) == 0);
                 }
-                else if (spectre == SpectreGuard::Enabled)
-                {
-                    CHECK(chunkLoads.front() == 0);
-                    CHECK(evaluation.valueOf(pointer) == 0);
-                }
-                else
-                    CHECK(evaluation.valueOf(pointer) == rowOf(address));
-            }
 }
 
 TEST_CASE("Arm64Simd.clampCoversTheElementAddress")

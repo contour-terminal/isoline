@@ -295,7 +295,7 @@ Store::Store(StoreLimits limits, StoreServices services):
     _interrupter { std::make_shared<Interrupter>(_waitEnvironment->interruptWake()) },
     _interrupt { _interrupter.get() },
     _limits { limits },
-    _dispatchRows { services.dispatchRows },
+    _dispatchRows { std::move(services.dispatchRows) },
     _threadContext { *this },
     _context { &_threadContext }
 {
@@ -358,13 +358,15 @@ TypeId Store::typeCount() const noexcept
     return static_cast<TypeId>(_types.size());
 }
 
-std::expected<FuncAddr, LimitExceeded> Store::addHostFunction(binary::FuncType type,
-                                                              std::shared_ptr<IHostFunction> function)
+std::expected<FuncAddr, AllocationError> Store::addHostFunction(binary::FuncType type,
+                                                                std::shared_ptr<IHostFunction> function)
 {
     requireUnobserved();
     Require(function != nullptr);
     if (!findType(type) && typeUnits(type) > _limits.maxTypes - used(Limit::Types))
         return std::unexpected { LimitExceeded { .limit = Limit::Types } };
+    if (auto room = reserveFunctions(1); !room)
+        return std::unexpected { room.error() };
     auto const typeId = internType(std::move(type));
     return addFunction(FunctionInstance {
         .typeId = typeId, .moduleInstance = 0, .codeIndex = 0, .host = std::move(function) });
@@ -377,25 +379,35 @@ FuncAddr Store::addModuleFunction(TypeId typeId, uint32_t moduleInstance, uint32
         .typeId = typeId, .moduleInstance = moduleInstance, .codeIndex = codeIndex, .host = {} });
 }
 
+std::expected<void, AllocationError> Store::reserveFunctions(uint64_t count) noexcept
+{
+    requireUnobserved();
+    // The store holds maxFunctionInstances at most, so the difference does not wrap.
+    if (count > _limits.maxFunctionInstances - used(Limit::Functions))
+        return std::unexpected { LimitExceeded { .limit = Limit::Functions } };
+    if (!_dispatchRows)
+        return {};
+    // Within maxFunctionInstances, a uint32_t.
+    return _dispatchRows->commit(static_cast<uint32_t>(used(Limit::Functions) + count))
+        .transform_error([](Refusal reason) {
+            return AllocationError { AllocationFailure { .kind = binary::ExternKind::Func,
+                                                         .reason = reason } };
+        });
+}
+
 FuncAddr Store::addFunction(FunctionInstance function)
 {
     requireUnobserved();
-    if (_dispatchRows == DispatchRows::Omitted)
+    Require(_functions.size() < _limits.maxFunctionInstances);
+    if (!_dispatchRows)
         return append(_functions, std::move(function));
-    // The chunk comes first, so that running out of memory for it adds no function without a row.
-    auto const rows = _dispatchView.rows;
-    if (rows / DispatchChunkRows == _dispatchChunks.size())
-    {
-        _dispatchChunkRows.reserve(_dispatchChunks.size() + 1);
-        _dispatchChunks.push_back(std::make_unique<std::array<FunctionDispatch, DispatchChunkRows>>());
-        _dispatchChunkRows.push_back(_dispatchChunks.back()->data());
-        _dispatchView.chunks = _dispatchChunkRows.data();
-    }
+    Require(_functions.size() < _dispatchRows->committed());
     auto const typeId = function.typeId;
     auto const address = append(_functions, std::move(function));
-    _dispatchChunkRows[address / DispatchChunkRows][address % DispatchChunkRows] =
-        FunctionDispatch { .code = nullptr, .context = nullptr, .typeId = typeId, .address = address };
-    _dispatchView.rows = address + 1;
+    // The row's page is committed and zeroed, its object begun here.
+    std::construct_at(
+        _dispatchRows->rows() + address,
+        FunctionDispatch { .code = nullptr, .context = nullptr, .typeId = typeId, .address = address });
     return address;
 }
 
@@ -405,12 +417,12 @@ void Store::bindDispatch(FuncAddr address,
                          void const* context) noexcept
 {
     requireUnobserved();
-    ISOLINE_PRECONDITION(_dispatchRows == DispatchRows::Kept);
-    ISOLINE_PRECONDITION(address < _dispatchView.rows);
+    ISOLINE_PRECONDITION(_dispatchRows.has_value());
+    ISOLINE_PRECONDITION(address < _functions.size());
     auto const& functions = _functions;
     ISOLINE_PRECONDITION(!functions[address].isHost());
     ISOLINE_PRECONDITION(functions[address].moduleInstance == moduleInstance);
-    auto& row = _dispatchChunkRows[address / DispatchChunkRows][address % DispatchChunkRows];
+    auto& row = _dispatchRows->rows()[address];
     row.code = code;
     row.context = context;
 }
@@ -765,6 +777,7 @@ std::expected<void, LimitExceeded> Store::checkInstanceDemand(InstanceDemand con
         { .limit = Limit::Instances, .demand = 1 },
         { .limit = Limit::Types, .demand = demand.typeUnits },
         { .limit = Limit::Tags, .demand = demand.tags },
+        { .limit = Limit::Functions, .demand = demand.functions },
     });
     for (auto const& claim: claims)
     {
@@ -818,6 +831,8 @@ uint64_t Store::used(Limit limit) const noexcept
           .held = [](Store const& store) noexcept -> uint64_t { return store._tags.size(); } },
         { .limit = Limit::Steps,
           .held = [](Store const& store) noexcept -> uint64_t { return store._steps; } },
+        { .limit = Limit::Functions,
+          .held = [](Store const& store) noexcept -> uint64_t { return store._functions.size(); } },
     });
     static_assert(meta::firstMisplacedRow<LastLimit>(Usages, &Usage::limit) == meta::NoMisplacedRow,
                   "Usages must hold one row per Limit, at the index of its enumerator");

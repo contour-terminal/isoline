@@ -1834,6 +1834,16 @@ namespace
             return view;
         }
 
+        /// The store's dispatch rows, through the execution state: fixed for the store's life.
+        [[nodiscard]] VirtualRegister dispatchRows()
+        {
+            auto const rows = _writer.general();
+            _writer.emit(
+                Mnemonic::Mov64RM,
+                { _writer.def(rows), at(Gpr::R15, layoutOf(ExecutionStateField::DispatchRows).offset) });
+            return rows;
+        }
+
         /// The field @p field of a record @p record points at, at 64 or 32 bits.
         [[nodiscard]] VirtualRegister fieldOf(VirtualRegister record, std::size_t offset, IntegerWidth width)
         {
@@ -2840,32 +2850,21 @@ namespace
         auto const spectre = _context.config.spectre;
         switch (row.emitter.kind)
         {
-            case EmitterKind::CheckDispatch: {
-                auto const view = _writer.general();
-                _writer.emit(
-                    Mnemonic::Mov64RM,
-                    { _writer.def(view), at(Gpr::R15, layoutOf(ExecutionStateField::Dispatch).offset) });
-                auto const check = DispatchCheck { .reference = registerOf(operands[0]),
-                                                   .index = registerOf(operands[1]),
-                                                   .indexType = _function.typeOf(operands[1]),
-                                                   .view = view,
-                                                   .code = static_cast<runtime::TrapCode>(immediates[0]),
-                                                   .spectre = spectre };
-                define(index, checkDispatch(_writer, check));
-            }
+            case EmitterKind::CheckDispatch:
+                define(index,
+                       checkDispatch(_writer,
+                                     DispatchCheck { .reference = registerOf(operands[0]),
+                                                     .rows = dispatchRows(),
+                                                     .spectre = spectre }));
                 return;
-            case EmitterKind::CheckFunctionReference: {
-                auto const view = _writer.general();
-                _writer.emit(
-                    Mnemonic::Mov64RM,
-                    { _writer.def(view), at(Gpr::R15, layoutOf(ExecutionStateField::Dispatch).offset) });
-                auto const check =
-                    FunctionReferenceCheck { .reference = registerOf(operands[0]),
-                                             .view = view,
-                                             .code = static_cast<runtime::TrapCode>(immediates[0]),
-                                             .spectre = spectre };
-                define(index, checkFunctionReference(_writer, check));
-            }
+            case EmitterKind::CheckFunctionReference:
+                define(index,
+                       checkFunctionReference(
+                           _writer,
+                           FunctionReferenceCheck { .reference = registerOf(operands[0]),
+                                                    .rows = dispatchRows(),
+                                                    .code = static_cast<runtime::TrapCode>(immediates[0]),
+                                                    .spectre = spectre }));
                 return;
             case EmitterKind::LoadDispatchType:
                 define(index,

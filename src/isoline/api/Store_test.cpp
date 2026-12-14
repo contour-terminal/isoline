@@ -2289,8 +2289,10 @@ TEST_CASE("Store.compiledStoresKeepDispatchRows", "[api]")
     REQUIRE(module.has_value());
     auto store = Store { engine, allocator };
     REQUIRE(store.instantiate(*module, Imports {}).has_value());
-    auto const rows = isoline::api::testing::runtimeOf(store).dispatchView().rows;
-    CHECK((rows > 0) == (row.engine == ExecutionEngine::Compiled));
+    auto const& runtime = isoline::api::testing::runtimeOf(store);
+    CHECK((runtime.dispatchRows() != nullptr) == (row.engine == ExecutionEngine::Compiled));
+    CHECK(runtime.dispatchCapacity()
+          == (row.engine == ExecutionEngine::Compiled ? StoreLimits {}.maxFunctionInstances : 0));
 }
 
 TEST_CASE("Contract.Store.constructorRefusesAStackFit", "[.contract]")

@@ -282,8 +282,9 @@ TEST_CASE("MemoryTranslation.everyStubRowCallsItsStub")
 TEST_CASE("MemoryTranslation.callIndirectCheckOrder")
 {
     // call_indirect, in the reference's order: the element (UndefinedElement), a null element
-    // (UninitializedElement, naming the index), the dispatch row (UndefinedElement, naming the index), the
-    // type (IndirectCallTypeMismatch), then the call of the row, all before the callee's entry. The countdown
+    // (UninitializedElement, naming the index), the dispatch row (which never traps: the element's address is
+    // one the store issued), the type (IndirectCallTypeMismatch), then the call of the row, all before the
+    // callee's entry. The countdown
     // stored at the first trap site is the call's: no second store.
     auto builder = ModuleBuilder {};
     builder.type(FuncType { .params = { I64 }, .results = { I32 } });
@@ -313,9 +314,9 @@ TEST_CASE("MemoryTranslation.callIndirectCheckOrder")
     CHECK(operandsOf(function, nullTrap)[1] == index);
     CHECK(immediatesOf(function, nullTrap)[0] == immediateOf(TrapCode::UninitializedElement));
     auto const dispatch = first + 4;
+    CHECK(operandsOf(function, dispatch).size() == 1);
     CHECK(operandsOf(function, dispatch)[0] == resultOf(function, first + 1));
-    CHECK(operandsOf(function, dispatch)[1] == index);
-    CHECK(immediatesOf(function, dispatch)[0] == immediateOf(TrapCode::UndefinedElement));
+    CHECK(immediatesOf(function, dispatch).empty());
     CHECK(immediatesOf(function, first + 6)[0] == 0);
     CHECK(immediatesOf(function, first + 8)[0] == immediateOf(TrapCode::IndirectCallTypeMismatch));
     auto const call = first + 9;
