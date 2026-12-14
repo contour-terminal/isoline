@@ -79,16 +79,28 @@ struct SelectionContext
 /// by code index, for a direct call's rel32, and the entry trampoline's trap exit, which every trap site
 /// jumps to (P5 Decision "Traps never skip a C++ frame"). The labels belong to the module's CodeBuffer; the
 /// module's compile binds them as it emits the functions and the trampoline.
+/// Which of a function's tail entries a direct tail call enters, by how the caller's frame cost compares
+/// with the callee's, which the caller knows statically: the difference in x15 is then never negative, and
+/// the entry adds or subtracts it with one instruction, never testing its sign.
+enum class TailEntryKind : uint8_t
+{
+    Releasing, ///< The caller's frame costs at least the callee's: x15 their difference, given back.
+    Charging,  ///< The callee's costs more: x15 the difference, charged, a borrow taking the slow path.
+};
+
+/// How many tail entries each function has: one per TailEntryKind.
+inline constexpr auto TailEntryKinds = std::size_t { std::to_underlying(TailEntryKind::Charging) } + 1;
+
 struct ModuleLabels
 {
     std::span<CodeLabel const> functions {}; ///< Per code index, the label of the function's entry.
-    /// Per code index, the label of the function's tail entry, where a direct return_call of the module
-    /// enters it with its caller's frame release pending (arm64's tail entry); empty where the compile has
-    /// none, which every direct tail call then enters at the entry.
+    /// Per code index, TailEntryKinds labels, in TailEntryKind order: the function's tail entries, where a
+    /// direct return_call of the module enters it with its caller's frame release pending (arm64's); empty
+    /// where the compile has none, which every direct tail call then enters at the entry.
     std::span<CodeLabel const> tailEntries {};
-    /// The tail entry the function being encoded binds (tailEntries's of its code index); none outside a
+    /// The tail entries the function being encoded binds (tailEntries's of its code index); empty outside a
     /// module's compile.
-    std::optional<CodeLabel> tailEntry {};
+    std::span<CodeLabel const> ownTailEntries {};
     CodeLabel trapExit {}; ///< The trampoline's trap exit.
     /// The module's vector constants (P5b Decision D11), which the Compiler emits after its functions; none
     /// for a module the encoding of which reaches no pool (a test's of no vector constant).
