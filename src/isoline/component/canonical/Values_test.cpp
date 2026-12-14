@@ -471,10 +471,15 @@ TEST_CASE("Values.builderRejectsMismatch")
           .steps = [](ValueBuilder& builder) { builder.begin(2).scalar(1).scalar(2); },
           .code = ValueErrorCode::Unbalanced,
           .path = "[0][2]" },
-        { .name = "a stream",
+        { .name = "a stream from a compound",
           .roots = { stream },
           .steps = [](ValueBuilder& builder) { builder.begin(0); },
-          .code = ValueErrorCode::Unsupported,
+          .code = ValueErrorCode::TypeMismatch,
+          .path = "[0]" },
+        { .name = "a scalar from an end",
+          .roots = { u32 },
+          .steps = [](ValueBuilder& builder) { builder.endValue({ .slot = 1, .generation = 1 }); },
+          .code = ValueErrorCode::TypeMismatch,
           .path = "[0]" },
         { .name = "an error context",
           .roots = { errorContext },
@@ -1680,4 +1685,29 @@ TEST_CASE("Values.handleNodeStaysTwentyFourBytes")
     auto const values = build(types, { own }, [&](ValueBuilder& builder) { builder.resource(resource); });
     CHECK(values.root(0).resource() == resource);
     CHECK(values.root(0).resource().rep == 0x1'0000'0002);
+}
+
+TEST_CASE("Values.streamAndFutureEnds")
+{
+    // A stream's and a future's value is its end's place in the store's table, the generation included: two
+    // values are equal when they name one end.
+    using isoline::component::canonical::EndValue;
+    auto types = Types {};
+    auto const u8 = types.arena().primitive(ValueKind::U8);
+    auto const stream = types.wrap(ValueKind::Stream, { u8 });
+    auto const future = types.wrap(ValueKind::Future, {});
+    auto const steps = [](uint32_t generation) {
+        return [generation](ValueBuilder& builder) {
+            builder.endValue({ .slot = 7, .generation = 1 })
+                .endValue({ .slot = 0xffff'ffff, .generation = generation });
+        };
+    };
+    auto const values = build(types, { stream, future }, steps(0xffff'fffe));
+    CHECK(values.root(0).endValue() == EndValue { .slot = 7, .generation = 1 });
+    CHECK(values.root(1).endValue() == EndValue { .slot = 0xffff'ffff, .generation = 0xffff'fffe });
+    CHECK(values.root(0).childCount() == 0);
+    CHECK(toText(types.arena(), values.root(0)) == "(stream 7 1)");
+    CHECK(toText(types.arena(), values.root(1)) == "(future 4294967295 4294967294)");
+    CHECK(equal(values.root(1), build(types, { stream, future }, steps(0xffff'fffe)).root(1)));
+    CHECK_FALSE(equal(values.root(1), build(types, { stream, future }, steps(1)).root(1)));
 }

@@ -569,6 +569,18 @@ struct ResourceValue
     bool operator==(ResourceValue const&) const = default;
 };
 
+/// A stream's or a future's value: the readable end that passes, by its place in its store's table of ends
+/// (runtime::EndTable). The generation tells an end from a later one in its slot, so a value kept past its
+/// end names nothing.
+struct EndValue
+{
+    uint32_t slot = 0;       ///< The slot.
+    uint32_t generation = 0; ///< The slot's generation when the end was made; never 0 for an end.
+
+    /// Values compare by slot, then generation.
+    auto operator<=>(EndValue const&) const = default;
+};
+
 /// How a value of a kind is built and stored.
 enum class ValueShape : uint8_t
 {
@@ -582,7 +594,8 @@ enum class ValueShape : uint8_t
     Flags,       ///< A bitmask of its labels.
     Map,         ///< Entries: a key child, then a value child, per entry.
     Handle,      ///< An own or a borrow.
-    Unsupported, ///< A stream, a future or an error context: no value before P12.
+    End,         ///< A stream or a future: the readable end that passes.
+    Unsupported, ///< An error context: no value before P12 builds them.
 };
 
 /// How a scalar's bits are read.
@@ -638,8 +651,8 @@ inline constexpr auto ValueShapeTable = std::to_array<ValueShapeRow>({
     { .kind = types::ValueKind::Map, .shape = ValueShape::Map, .rule = ScalarRule::None, .bytes = 0, .firstPayloadCase = 0, .form = "map.const" },
     { .kind = types::ValueKind::Own, .shape = ValueShape::Handle, .rule = ScalarRule::None, .bytes = 0, .firstPayloadCase = 0, .form = "own" },
     { .kind = types::ValueKind::Borrow, .shape = ValueShape::Handle, .rule = ScalarRule::None, .bytes = 0, .firstPayloadCase = 0, .form = "borrow" },
-    { .kind = types::ValueKind::Stream, .shape = ValueShape::Unsupported, .rule = ScalarRule::None, .bytes = 0, .firstPayloadCase = 0, .form = {} },
-    { .kind = types::ValueKind::Future, .shape = ValueShape::Unsupported, .rule = ScalarRule::None, .bytes = 0, .firstPayloadCase = 0, .form = {} },
+    { .kind = types::ValueKind::Stream, .shape = ValueShape::End, .rule = ScalarRule::None, .bytes = 0, .firstPayloadCase = 0, .form = "stream" },
+    { .kind = types::ValueKind::Future, .shape = ValueShape::End, .rule = ScalarRule::None, .bytes = 0, .firstPayloadCase = 0, .form = "future" },
     // clang-format on
 });
 
@@ -685,14 +698,15 @@ inline constexpr auto CaseForms = std::to_array<CaseFormRow>({
 /// What payload holds, by ValueShape: a scalar's bits at its width, zero-extended (a float's bit
 /// pattern); a string's or a list's ValueRange index; a record's or a tuple's field count; a case
 /// index; a flags bitmask; a map's entry count; a handle's representation, 64 bits wide for a
-/// `(rep i64)` resource. aux holds a handle's ResourceTypeIndex, and is 0 for every other shape.
+/// `(rep i64)` resource; an end's slot. aux holds a handle's ResourceTypeIndex or an end's generation, and
+/// is 0 for every other shape.
 struct ValueNode
 {
     types::TypeId type {};                          ///< Its type, in its Values' arena.
     types::ValueKind kind = types::ValueKind::Bool; ///< Its type's kind.
     uint64_t payload = 0;                           ///< What its shape holds (see above).
     uint32_t subtreeSize = 1;                       ///< It and its descendants.
-    uint32_t aux = 0;                               ///< A handle's ResourceTypeIndex; else 0.
+    uint32_t aux = 0; ///< A handle's ResourceTypeIndex, an end's generation; else 0.
 
     /// Two nodes are equal when every member is.
     bool operator==(ValueNode const&) const = default;
@@ -728,7 +742,7 @@ enum class ValueErrorCode : uint8_t
     Unbalanced,   ///< begin() and end() do not pair, or a compound or the roots have too many or too few
                   ///< values.
     Budget,       ///< The live-bytes budget refused the storage.
-    Unsupported,  ///< A stream, future or error-context value, which P11 does not build.
+    Unsupported,  ///< An error-context value, which is not built before P12 implements them.
     TooLarge,     ///< More than 2^32 - 1 nodes, or a string of 2^32 bytes or more.
     TooManyFlags, ///< A flags value of a type of more than MaxFlagLabels labels, which no 32-bit
                   ///< flags value holds: validation refuses such a type, but an embedder may intern one.
@@ -861,6 +875,10 @@ class ValueView
     /// A handle.
     /// @return It (checked: an own or a borrow).
     [[nodiscard]] ResourceValue resource() const;
+
+    /// A stream's or a future's end.
+    /// @return It (checked: a stream or a future).
+    [[nodiscard]] EndValue endValue() const;
 
   private:
     friend class Values;
@@ -1004,6 +1022,7 @@ enum class BuildStep : uint8_t
     String,   ///< string().
     Begin,    ///< begin(): a compound.
     Resource, ///< resource(): a handle.
+    EndValue, ///< endValue(): a stream's or a future's end.
 };
 
 /// Builds Values, one step per value in pre-order, checked against the root types as it goes (R9):
@@ -1093,6 +1112,12 @@ class ValueBuilder
     /// @throws std::bad_alloc When the host cannot allocate what the budget allowed.
     ValueBuilder& resource(ResourceValue value);
 
+    /// A stream's or a future's end; named apart from end(), which closes a compound.
+    /// @param value It: whether it is an end of the type's elements is checked where it is lowered.
+    /// @return The builder.
+    /// @throws std::bad_alloc When the host cannot allocate what the budget allowed.
+    ValueBuilder& endValue(EndValue value);
+
     /// The first step refused.
     /// @return It, or empty while every step succeeded.
     [[nodiscard]] std::optional<ValueError> const& error() const noexcept { return _error; }
@@ -1149,6 +1174,7 @@ class ValueBuilder
     [[nodiscard]] std::expected<void, ValueError> buildBegin(uint32_t caseIndexOrCount);
     [[nodiscard]] std::expected<void, ValueError> buildEnd();
     [[nodiscard]] std::expected<void, ValueError> buildResource(ResourceValue value);
+    [[nodiscard]] std::expected<void, ValueError> buildEndValue(EndValue value);
     [[nodiscard]] std::expected<void, ValueError> pushNode(ValueNode node, uint64_t reserveAfter);
     [[nodiscard]] std::expected<void, ValueError> unbalancedAtFinish() const;
     template <typename T>

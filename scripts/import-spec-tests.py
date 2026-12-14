@@ -1277,6 +1277,7 @@ STAGED_FILES = (
     ("component-wasm-tools", "async/stackful"),
     ("component-wasm-tools", "async/threading"),
     ("component-wasm-tools", "async/threading-and-memory64"),
+    ("component-wasm-tools", "map"),
     ("component-wasm-tools", "naming"),
 )
 

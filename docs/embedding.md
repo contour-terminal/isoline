@@ -837,7 +837,11 @@ A component store (`component::runtime::ComponentStore`) holds every core instan
 instance in one core `Store`, of its engine's limits, allocator and interrupter. Instantiating runs the
 component's plans on an explicit stack, so nesting takes no host stack, and counts each component
 instance (`maxComponentInstances`), core instance (`maxCoreInstances`) and plan step, a frame's slots
-included (`maxInstantiationSteps`), before what it counts is created. All core instantiations of one
+included (`maxInstantiationSteps`), before what it counts is created. For the functions that pass a
+`stream` or a `future` it also gives each type those ends carry its identity in the store, which calls
+then compare: a step per type, inner type and label (and per 64 bytes of a longer label), an interrupt
+poll every 1024 of them, and the host bytes of the identities held in `maxLiveValueBytes` until the store
+goes. All core instantiations of one
 `instantiate` share one invocation, so one step budget, start functions included. A refusal before the
 first step (a store already instantiating or calling, code of another engine, imports that do not fit,
 no instance left) changes nothing; **any failure after it locks the store down**, as does any failure of
@@ -1313,9 +1317,13 @@ after a lockdown costs an instantiation, not a load (nor, with a cache behind th
    sees it. A host function such a thread runs in gets `Unwound` from the call it made into the store, and can
    only return: every call is refused by then, and what it returns is dropped.
 2. Their tasks end, unresolved, and the borrows lent to them with it.
-3. Every host resource a guest handle table holds, or that the host could not hold, is destroyed once by its
+3. Every copy pending through a stream or a future ends, unreported, and its buffer goes. What a writer
+   offered and no reader took is still the writer's: an own among it is in its handle table, so step 4 destroys
+   it.
+4. Every host resource a guest handle table holds, or that the host could not hold, is destroyed once by its
    host type's destructor. No guest destructor runs.
-4. The handle tables are emptied and the waitables destroyed.
+5. The handle tables are emptied, then every end of a stream or a future is destroyed, those a failed call
+   lifted and did not deliver among them, and the waitables and waitable sets with them.
 
 So the threads (`maxThreads`), the handle slots and the live value bytes of all that are free again. The store
 is busy (`isBusy()`) until it is done: a host destructor it runs may not move or destroy the store.

@@ -306,13 +306,14 @@ class SharedName
     std::shared_ptr<std::string const> _text;
 };
 
-/// The handles a value type holds somewhere inside it: a bitmask of the two handle kinds, since a
-/// type may hold both.
+/// The handles a value type holds somewhere inside it: a bitmask of the handle kinds, since a type may hold
+/// several.
 enum class HandleContent : uint8_t
 {
-    None = 0b00,   ///< No handle.
-    Own = 0b01,    ///< An `own` somewhere.
-    Borrow = 0b10, ///< A `borrow` somewhere.
+    None = 0b000,   ///< No handle.
+    Own = 0b001,    ///< An `own` somewhere.
+    Borrow = 0b010, ///< A `borrow` somewhere.
+    End = 0b100,    ///< A `stream` or a `future` somewhere, whose payload's handles count too.
 };
 
 /// The handles of either operand.
@@ -376,6 +377,11 @@ struct DefinedType
     /// Two types are equal when every field is; the computed ones follow from the others.
     bool operator==(DefinedType const&) const = default;
 };
+
+/// The payload of a stream or future type: its one child, or none, its children then empty (DefinedType).
+/// @param type A stream or a future type (checked).
+/// @return The payload's type, if any.
+[[nodiscard]] std::optional<TypeId> payloadOf(DefinedType const& type) noexcept;
 
 /// Any entry of a component's type index space: a value type, a function, component or instance
 /// type, or a resource type.

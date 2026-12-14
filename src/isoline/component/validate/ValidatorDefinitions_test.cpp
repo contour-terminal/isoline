@@ -2719,25 +2719,6 @@ TEST_CASE("ValidatorDefinitions.asyncCanon")
     CHECK(coreFunctionType(validatedUnder(taskReturning(none, {}), stagedAsync()), 6) == FuncType {});
 }
 
-TEST_CASE("ValidatorDefinitions.stagedBuiltinsWithoutRules")
-{
-    // A built-in of a staged gate whose rules have not landed yet: a set admitting staged features is told
-    // so, not that the feature it admits is disabled; any other set is refused as the gate refuses it.
-    using isoline::component::validate::ValidationErrorCode;
-    auto builder = ComponentBuilder {};
-    std::ignore = builder.canon(isoline::component::binary::CanonDefinition {
-        .builtin = isoline::component::binary::CanonBuiltin::StreamDropReadable,
-        .immediates = { 0 },
-        .options = {},
-        .result = std::nullopt });
-    CHECK(refusalUnder(builder.pool(), stagedAsync()).second
-          == "`stream.drop-readable` is staged and not validated yet");
-    CHECK(
-        refusalUnder(builder.pool(), ComponentFeatureSet::wasi03())
-        == std::pair { ValidationErrorCode::FeatureDisabled,
-                       std::string { "`stream.drop-readable` requires the component model async feature" } });
-}
-
 TEST_CASE("ValidatorDefinitions.wasiOnlyStillRefusesAsync")
 {
     // Without staged features admitted, async stays refused where wasm-tools gates it: the async function
@@ -2898,4 +2879,306 @@ TEST_CASE("ValidatorDefinitions.asyncBuiltins")
           == std::pair {
               ValidationErrorCode::FeatureDisabled,
               std::string { "`thread.new-indirect` requires the component model threading feature" } });
+}
+
+namespace
+{
+/// A component defining `type $t` as @p type and the core function (canon @p builtin) over it, after the
+/// exports of a library: memories "m" and, 64-bit, "m64", and the `realloc`s "r" and "r64".
+[[nodiscard]] std::string endBuiltin(std::string_view type, std::string_view builtin)
+{
+    return std::format(R"((component
+      (core module $libc
+        (memory (export "m") 1)
+        (memory (export "m64") i64 1)
+        (func (export "r") (param i32 i32 i32 i32) (result i32) unreachable)
+        (func (export "r64") (param i64 i64 i64 i64) (result i64) unreachable))
+      (core instance $libc (instantiate $libc))
+      (type $t {})
+      (core func $f (canon {}))))",
+                       type,
+                       builtin);
+}
+
+/// The refusal of @p text under @p features.
+[[nodiscard]] std::pair<isoline::component::validate::ValidationErrorCode, std::string> endRefusal(
+    std::string_view text, ComponentFeatureSet features)
+{
+    return refusalUnder(poolOfText(text), features);
+}
+
+/// The core type of @p text's last core function under @p features.
+[[nodiscard]] FuncType lastCoreType(std::string_view text, ComponentFeatureSet features)
+{
+    auto const component = validatedUnder(poolOfText(text), features);
+    REQUIRE(component.has_value());
+    auto const& functions = (*component)->scopes.front().coreFunctions;
+    REQUIRE_FALSE(functions.empty());
+    return (*component)->types[functions.back()];
+}
+} // namespace
+
+TEST_CASE("Validator.streamPayloadRules")
+{
+    // create_defined_type's Future and Stream arms (wasmparser 0.263.0 component.rs:4120-4178): no payload
+    // holds a borrow, at any depth, and no stream is one of `char`, under whatever name.
+    using isoline::component::validate::ValidationErrorCode;
+    auto const ofResource = [](std::string_view types) {
+        return std::format("(component (type $r (resource (rep i32))) {})", types);
+    };
+    auto const charStream =
+        std::pair { ValidationErrorCode::StreamOfChar,
+                    std::string {
+                        "`stream<char>` is not valid at this time, use `stream<u8>` with a defined by "
+                        "encoding instead for now" } };
+    CHECK(endRefusal("(component (type (stream char)))", stagedAsync()) == charStream);
+    CHECK(endRefusal("(component (type $t char) (type (stream $t)))", stagedAsync()) == charStream);
+    CHECK(endRefusal("(component (type (func (param \"x\" (stream char)))))", stagedAsync()) == charStream);
+
+    for (auto const word: { "stream", "future" })
+    {
+        CAPTURE(word);
+        auto const borrow = std::pair { ValidationErrorCode::BorrowInPayload,
+                                        std::format("`{}` payload cannot contain a `borrow` type", word) };
+        for (auto const* const payload:
+             { "(borrow $r)",
+               "(list (borrow $r))",
+               "(tuple u32 (option (result (borrow $r))))",
+               R"((record (field "a" (variant (case "b") (case "c" (list (borrow $r)))))))" })
+        {
+            CAPTURE(payload);
+            CHECK(endRefusal(ofResource(std::format("(type ({} {}))", word, payload)), stagedAsync())
+                  == borrow);
+        }
+        for (auto const* const payload: { "",
+                                          "(own $r)",
+                                          "string",
+                                          "(list char)",
+                                          "(stream (own $r))",
+                                          "(future (option (stream u8)))" })
+        {
+            CAPTURE(payload);
+            CHECK(validatedUnder(poolOfText(ofResource(std::format("(type ({} {}))", word, payload))),
+                                 stagedAsync())
+                      .has_value());
+        }
+        // A map's value holds no handle, and an end is one.
+        CHECK(endRefusal(std::format("(component (type (map u8 (list ({} u8)))))", word), stagedAsync())
+              == std::pair { ValidationErrorCode::HandleInMapValue,
+                             std::string { "map value type cannot contain a handle" } });
+        // Unadmitted, the gate refuses the type first.
+        CHECK(endRefusal(std::format("(component (type ({} char)))", word), ComponentFeatureSet::wasi03())
+              == std::pair { ValidationErrorCode::FeatureDisabled,
+                             std::format("`{}` requires the component model async feature", word) });
+    }
+    CHECK(validatedUnder(poolOfText("(component (type (future char)))"), stagedAsync()).has_value());
+}
+
+TEST_CASE("Validator.absentPayloadIsATypeOfItsOwn")
+{
+    // component_defined_type's Stream and Future arms (wasmparser 0.263.0 component_types.rs:4233-4418): a
+    // type with a payload and one without are unrelated, whichever side has it.
+    auto const passing = [](std::string_view expected, std::string_view actual) {
+        return std::format(R"((component
+          (component $C (import "f" (func (param "s" ({})))))
+          (import "g" (func $g (param "s" ({}))))
+          (instance (instantiate $C (with "f" (func $g))))))",
+                           expected,
+                           actual);
+    };
+    for (auto const* const word: { "stream", "future" })
+    {
+        CAPTURE(word);
+        auto const of = std::format("{} u8", word);
+        auto const context = std::string { "type mismatch for import `f`\ntype mismatch in function "
+                                           "parameter `s`\n" };
+        CHECK(endRefusal(passing(word, of), stagedAsync()).second
+              == std::format("{}expected {} type to not be present", context, word));
+        CHECK(endRefusal(passing(of, word), stagedAsync()).second
+              == std::format("{}expected {} type, but found none", context, word));
+        for (auto const& same: { std::string { word }, of })
+            CHECK(validatedUnder(poolOfText(passing(same, same)), stagedAsync()).has_value());
+        // Nested, where the pair is a child of other types.
+        CHECK(endRefusal(passing(std::format("{0} ({0})", word), std::format("{0} ({0} u8)", word)),
+                         stagedAsync())
+                  .second.ends_with(std::format("expected {} type to not be present", word)));
+        // One definition interned once, with no children, as the arena documents it.
+        auto const component = validatedUnder(
+            poolOfText(std::format("(component (type ({0})) (type (tuple ({0}))))", word)), stagedAsync());
+        REQUIRE(component.has_value());
+        auto const type =
+            std::get<isoline::component::types::TypeId>((*component)->scopes.front().types.front().type);
+        CHECK((*component)->types[type].children.empty());
+    }
+}
+
+TEST_CASE("Validator.streamBuiltinSignatures")
+{
+    // The stream and future built-ins' core types (wasmparser 0.263.0 component.rs:1641-2070).
+    using isoline::binary::I64;
+    using isoline::component::ComponentFeature;
+    using isoline::component::validate::ValidationErrorCode;
+    auto const features = stagedThreading().with(ComponentFeature::Memory64);
+    struct Row
+    {
+        std::string_view type;
+        std::string_view builtin;
+        FuncType signature;
+    };
+    auto const rows = std::vector<Row> {
+        { "(stream u8)", "stream.new $t", { .params = {}, .results = { I64 } } },
+        { "(future u8)", "future.new $t", { .params = {}, .results = { I64 } } },
+        { "(stream u8)",
+          "stream.read $t async (memory (core memory $libc \"m\"))",
+          { .params = { I32, I32, I32 }, .results = { I32 } } },
+        { "(stream u8)",
+          "stream.read $t async (memory (core memory $libc \"m64\"))",
+          { .params = { I32, I64, I64 }, .results = { I64 } } },
+        { "(stream string)",
+          R"(stream.read $t async (memory (core memory $libc "m")) (realloc (core func $libc "r")))",
+          { .params = { I32, I32, I32 }, .results = { I32 } } },
+        { "(stream string)",
+          "stream.write $t async (memory (core memory $libc \"m\"))",
+          { .params = { I32, I32, I32 }, .results = { I32 } } },
+        { "(stream string)",
+          "stream.write $t (memory (core memory $libc \"m64\"))",
+          { .params = { I32, I64, I64 }, .results = { I64 } } },
+        // An end is a handle: no pointer, so no realloc.
+        { "(stream (stream u8))",
+          "stream.read $t async (memory (core memory $libc \"m\"))",
+          { .params = { I32, I32, I32 }, .results = { I32 } } },
+        { "(stream)", "stream.read $t async", { .params = { I32, I32, I32 }, .results = { I32 } } },
+        { "(future u8)",
+          "future.read $t async (memory (core memory $libc \"m\"))",
+          { .params = { I32, I32 }, .results = { I32 } } },
+        { "(future u8)",
+          "future.read $t async (memory (core memory $libc \"m64\"))",
+          { .params = { I32, I64 }, .results = { I32 } } },
+        { "(future string)",
+          "future.write $t (memory (core memory $libc \"m64\"))",
+          { .params = { I32, I64 }, .results = { I32 } } },
+        { "(future)", "future.write $t async", { .params = { I32, I32 }, .results = { I32 } } },
+        { "(stream u8)", "stream.cancel-read $t", { .params = { I32 }, .results = { I32 } } },
+        { "(stream u8)", "stream.cancel-write $t async", { .params = { I32 }, .results = { I32 } } },
+        { "(future u8)", "future.cancel-read $t async", { .params = { I32 }, .results = { I32 } } },
+        { "(future u8)", "future.cancel-write $t", { .params = { I32 }, .results = { I32 } } },
+        { "(stream u8)", "stream.drop-readable $t", { .params = { I32 }, .results = {} } },
+        { "(stream u8)", "stream.drop-writable $t", { .params = { I32 }, .results = {} } },
+        { "(future u8)", "future.drop-readable $t", { .params = { I32 }, .results = {} } },
+        { "(future u8)", "future.drop-writable $t", { .params = { I32 }, .results = {} } },
+    };
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.type, row.builtin);
+        CHECK(lastCoreType(endBuiltin(row.type, row.builtin), features) == row.signature);
+    }
+
+    // Each names a type of its own family.
+    for (auto const* const operation:
+         { "new", "read", "write", "cancel-read", "cancel-write", "drop-readable", "drop-writable" })
+    {
+        CAPTURE(operation);
+        for (auto const* const other: { "(future u8)", "string" })
+            CHECK(endRefusal(endBuiltin(other, std::format("stream.{} $t", operation)), features)
+                  == std::pair { ValidationErrorCode::StreamTypeRequired,
+                                 std::format("`stream.{}` requires a stream type", operation) });
+        CHECK(endRefusal(endBuiltin("(stream u8)", std::format("future.{} $t", operation)), features)
+              == std::pair { ValidationErrorCode::FutureTypeRequired,
+                             std::format("`future.{}` requires a future type", operation) });
+    }
+    CHECK(endRefusal(endBuiltin("(func)", "stream.new $t"), features).first
+          == ValidationErrorCode::NotDefinedType);
+    CHECK(endRefusal(endBuiltin("(stream u8)", "stream.new 9"), features).second
+          == "unknown type 9: type index out of bounds");
+
+    // A payload needs the memory; a read of one that holds a pointer also the realloc, a write not.
+    for (auto const* const read: { "stream.read $t async", "future.read $t async" })
+    {
+        auto const* const type =
+            std::string_view { read }.starts_with("stream") ? "(stream string)" : "(future string)";
+        CHECK(endRefusal(endBuiltin(type, read), features).first == ValidationErrorCode::MemoryRequired);
+        CHECK(
+            endRefusal(endBuiltin(type, std::format("{} (memory (core memory $libc \"m\"))", read)), features)
+                .first
+            == ValidationErrorCode::ReallocRequired);
+    }
+    CHECK(endRefusal(endBuiltin("(stream u8)", "stream.write $t async"), features).first
+          == ValidationErrorCode::MemoryRequired);
+    // They lower: no callback, which is checked after the realloc.
+    CHECK(endRefusal(endBuiltin("(stream)", "stream.read $t async (callback (core func $libc \"r\"))"),
+                     features)
+              .first
+          == ValidationErrorCode::CallbackInLower);
+    CHECK(endRefusal(endBuiltin("(stream string)",
+                                "stream.read $t async (memory (core memory $libc \"m\")) "
+                                "(callback (core func $libc \"r\"))"),
+                     features)
+              .first
+          == ValidationErrorCode::ReallocRequired);
+}
+
+TEST_CASE("Validator.forwardRequiresStream")
+{
+    using isoline::component::ComponentFeature;
+    using isoline::component::validate::ValidationErrorCode;
+    auto const features = stagedAsync().with(ComponentFeature::Forward);
+    auto const joins = FuncType { .params = { I32, I32 }, .results = {} };
+    CHECK(lastCoreType(endBuiltin("(stream u8)", "stream.forward $t"), features) == joins);
+    CHECK(lastCoreType(endBuiltin("(future u8)", "future.forward $t"), features) == joins);
+    CHECK(endRefusal(endBuiltin("(future u8)", "stream.forward $t"), features)
+          == std::pair { ValidationErrorCode::StreamTypeRequired,
+                         std::string { "`stream.forward` requires a stream type" } });
+    CHECK(endRefusal(endBuiltin("(stream u8)", "future.forward $t"), features)
+          == std::pair { ValidationErrorCode::FutureTypeRequired,
+                         std::string { "`future.forward` requires a future type" } });
+    CHECK(endRefusal(endBuiltin("(stream u8)", "stream.forward $t"), stagedAsync())
+          == std::pair { ValidationErrorCode::FeatureDisabled,
+                         std::string { "`stream.forward` requires the component model forward feature" } });
+    // The async gate first: a type there is no stream without is refused by neither.
+    auto const forwardAlone = isoline::component::testing::admittingStaged(
+        ComponentFeatureSet::defaults().with(ComponentFeature::Forward));
+    for (auto const* const word: { "stream", "future" })
+        for (auto const without: std::array { ComponentFeatureSet::wasi03(), forwardAlone })
+            CHECK(endRefusal(endBuiltin("string", std::format("{}.forward $t", word)), without)
+                  == std::pair {
+                      ValidationErrorCode::FeatureDisabled,
+                      std::format("`{}.forward` requires the component model async feature", word) });
+}
+
+TEST_CASE("Validator.cancelAsyncNeedsMoreAsyncBuiltins")
+{
+    // 🚝: an `async` cancel and a read or a write without `async`, the gate before the cancel's type and
+    // after the copy's.
+    using isoline::component::validate::ValidationErrorCode;
+    auto const gated = [](std::string_view form, std::string_view name) {
+        return std::pair {
+            ValidationErrorCode::FeatureDisabled,
+            std::format("{} `{}` requires the component model more async builtins feature", form, name)
+        };
+    };
+    for (auto const* const family: { "stream", "future" })
+        for (auto const* const way: { "read", "write" })
+        {
+            CAPTURE(family, way);
+            auto const cancel = std::format("{}.cancel-{}", family, way);
+            auto const copy = std::format("{}.{}", family, way);
+            auto const type = std::format("({})", family);
+            CHECK(endRefusal(endBuiltin(type, cancel + " $t async"), stagedAsync())
+                  == gated("async", cancel));
+            CHECK(endRefusal(endBuiltin("string", cancel + " $t async"), stagedAsync())
+                  == gated("async", cancel));
+            CHECK(validatedUnder(poolOfText(endBuiltin(type, cancel + " $t")), stagedAsync()).has_value());
+            CHECK(endRefusal(endBuiltin(type, copy + " $t"), stagedAsync()) == gated("synchronous", copy));
+            CHECK(endRefusal(endBuiltin("string", copy + " $t"), stagedAsync()).first
+                  == (std::string_view { family } == "stream" ? ValidationErrorCode::StreamTypeRequired
+                                                              : ValidationErrorCode::FutureTypeRequired));
+            // The options are checked before the gate, the memory a payload needs after it.
+            CHECK(endRefusal(endBuiltin(type, copy + " $t string-encoding=utf8 string-encoding=utf8"),
+                             stagedAsync())
+                      .first
+                  == ValidationErrorCode::EncodingConflict);
+            CHECK(endRefusal(endBuiltin(std::format("({} u8)", family), copy + " $t"), stagedAsync())
+                  == gated("synchronous", copy));
+            CHECK(validatedUnder(poolOfText(endBuiltin(type, copy + " $t")), stagedThreading()).has_value());
+        }
 }

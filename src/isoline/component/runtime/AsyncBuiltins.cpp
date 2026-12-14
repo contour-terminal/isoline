@@ -332,7 +332,8 @@ std::expected<void, CallError> deliverTaskReturn(ComponentStore& store,
     Require(function != nullptr);
     auto const& type = (*function->side.arena)[function->type];
     auto& resources = store.resources();
-    auto handles = ResourceOperations { resources, binding.instance, *binding.side.bindings, task.id() };
+    auto handles =
+        ResourceOperations { resources, store.ends(), binding.instance, *binding.side.bindings, task.id() };
     auto memory = std::optional<GuestMemory> {};
     if (binding.options.memory)
         memory.emplace(store,

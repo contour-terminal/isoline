@@ -301,7 +301,6 @@ component-wasm-tools indices: 1 × gated 🧵
 component-wasm-tools instance-type: 2 × core feature cut threads
 component-wasm-tools instantiate: 1 × core feature cut threads
 component-wasm-tools legacy-indices: 8 × legacy text indices
-component-wasm-tools map: 3 × async (P12)
 component-wasm-tools map: 1 × gated 📝
 component-wasm-tools max-value-size: 1 × async (P12)
 component-wasm-tools memory64/async: 6 × async (P12)

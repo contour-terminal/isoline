@@ -347,12 +347,6 @@ void Scheduler::unwindAll() noexcept
     _unwinding = Unwinding::No;
 }
 
-void Scheduler::unwindIfLockedDown(StoreState state) noexcept
-{
-    if (state == StoreState::LockedDown)
-        unwindAll();
-}
-
 void Scheduler::startWaiting(Thread& thread) noexcept
 {
     thread._waitPrevious = _waitLast;

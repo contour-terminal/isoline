@@ -127,6 +127,23 @@ namespace
         return limits;
     }
 
+    /// The failure of an instantiation whose guest code, or whose poll, ended as @p error: a trap, or the
+    /// host's failure.
+    [[nodiscard]] std::unexpected<InstantiationFailure> failedAs(CallError error)
+    {
+        return std::visit(
+            core::Overloaded {
+                [](Trap& trap) { return fail(InstantiationFailureKind::Trap, std::move(trap)); },
+                [](isoline::api::HostFailure failure) {
+                    return fail(InstantiationFailureKind::HostFailure, failure);
+                },
+            },
+            error);
+    }
+
+    /// The steps of identifying element types between two polls: a BulkPollBytes of their labels.
+    constexpr auto IdentificationStepsPerPoll = uint64_t { isoline::api::BulkPollBytes / LabelBytesPerStep };
+
     /// The system's fiber stacks and what they are made of: systemFiberStacks()'s one instance.
     struct SystemFiberStackSource
     {
@@ -165,7 +182,8 @@ struct ComponentStore::Instantiation
     ComponentStore& store;
     std::vector<SlotValue> imports {}; ///< ResolvedImports::values, converted.
     std::vector<Pending> stack {};
-    uint64_t steps = 0; ///< Steps and slots charged against maxInstantiationSteps.
+    uint64_t steps = 0;               ///< Steps and slots charged against maxInstantiationSteps.
+    uint64_t identificationSteps = 0; ///< Those of identifyEnds() since its last poll.
 
     /// Charges @p count steps, before what they count is done.
     [[nodiscard]] std::expected<void, InstantiationFailure> charge(uint64_t count)
@@ -175,6 +193,62 @@ struct ComponentStore::Instantiation
             return fail(InstantiationFailureKind::LimitExceeded, ComponentLimit::InstantiationSteps);
         steps += count;
         return {};
+    }
+
+    /// Charges the identification of element types as steps, and polls the store as it goes.
+    class IdentificationMeter final: public IIdentificationMeter
+    {
+      public:
+        /// @param instantiation The instantiation it charges; outlives it.
+        explicit IdentificationMeter(Instantiation& instantiation) noexcept: _in { &instantiation } {}
+
+        [[nodiscard]] std::expected<void, InstantiationFailure> charge(uint64_t count) override
+        {
+            if (auto charged = _in->charge(count); !charged)
+                return charged;
+            _in->identificationSteps += count;
+            while (_in->identificationSteps >= IdentificationStepsPerPoll)
+            {
+                _in->identificationSteps -= IdentificationStepsPerPoll;
+                auto const polled = _in->store._store->poll(
+                    isoline::api::BulkGranule { .bytes = isoline::api::BulkPollBytes });
+                if (!polled)
+                    return failedAs(fromCallError(polled.error(), _in->store._pendingTrap));
+            }
+            return {};
+        }
+
+      private:
+        Instantiation* _in;
+    };
+
+    /// Identifies what the ends inside @p type carry, so that a call only compares identities.
+    [[nodiscard]] std::expected<void, InstantiationFailure> identifyEnds(Frame& frame, types::TypeId type)
+    {
+        auto const& arena = frame.component.code->validated->types;
+        if (!types::holds(arena[type].handles, types::HandleContent::End))
+            return {};
+        auto meter = IdentificationMeter { *this };
+        return store._elementTypes.identify(arena, type, store._bindings[frame.instance], meter);
+    }
+
+    /// identifyEnds() of each parameter of @p type and its result; one test for a type that holds no end.
+    [[nodiscard]] std::expected<void, InstantiationFailure> identifyEnds(Frame& frame,
+                                                                         types::FunctionTypeId type)
+    {
+        auto const& function = frame.component.code->validated->types[type];
+        if (!types::holds(function.handles, types::HandleContent::End))
+            return {};
+        // The walk over the parameters is a step each, one more for the result, before it begins: a function
+        // type may have many parameters, and a component may lift it as often as it likes.
+        auto meter = IdentificationMeter { *this };
+        if (auto charged = meter.charge(function.params.size() + 1); !charged)
+            return std::unexpected { std::move(charged.error()) };
+        for (auto const& param: function.params)
+            if (auto identified = identifyEnds(frame, param.second); !identified)
+                return identified;
+        return function.result ? identifyEnds(frame, *function.result)
+                               : std::expected<void, InstantiationFailure> {};
     }
 
     /// The plan @p frame runs.
@@ -456,14 +530,7 @@ struct ComponentStore::Instantiation
         {
             // A start function's failure is a component trap (or the host's failure), as a call's is.
             if (auto const* call = std::get_if<isoline::api::CallError>(&instance.error()))
-                return std::visit(
-                    core::Overloaded {
-                        [](Trap trap) { return fail(InstantiationFailureKind::Trap, std::move(trap)); },
-                        [](isoline::api::HostFailure failure) {
-                            return fail(InstantiationFailureKind::HostFailure, failure);
-                        },
-                    },
-                    fromCallError(*call, store._pendingTrap));
+                return failedAs(fromCallError(*call, store._pendingTrap));
             return fail(InstantiationFailureKind::CoreInstantiation, std::move(instance.error()));
         }
         // Defence in depth, as after a call's callee (Calls.cpp): a start function that succeeded left
@@ -523,6 +590,8 @@ struct ComponentStore::Instantiation
         auto const* callee = std::get_if<ComponentFunction>(&slot(frame, binary::Sort::Func, step.function));
         if (callee == nullptr)
             return fail(InstantiationFailureKind::ImportMismatch); // uncovered(validated-slot)
+        if (auto identified = identifyEnds(frame, step.type); !identified)
+            return identified;
         auto const side = sideOf(frame);
         auto options = resolve(frame, step.options);
         auto const abi = options.abiOptions();
@@ -536,6 +605,8 @@ struct ComponentStore::Instantiation
 
     [[nodiscard]] std::expected<void, InstantiationFailure> run(Frame& frame, LiftFunction const& step)
     {
+        if (auto identified = identifyEnds(frame, step.type); !identified)
+            return identified;
         auto core = std::get<isoline::api::Function>(slot(frame, binary::Sort::CoreFunc, step.coreFunction));
         store._lifted.push_back(LiftedFunction { .side = sideOf(frame),
                                                  .core = std::move(core),
@@ -739,6 +810,8 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
     _resources { _limits },
     _liveBytes { std::make_shared<canonical::LiveBytesBudget>(_limits.maxLiveValueBytes) },
     _waitables { *_liveBytes },
+    _elementTypes { *_liveBytes },
+    _ends { *_liveBytes },
     _fiberBudget { config.fiberStacks != nullptr ? *config.fiberStacks : systemFiberStacks(),
                    _limits.maxFiberStackBytes,
                    _limits.fiberHostReserveBytes },
@@ -758,14 +831,7 @@ ComponentStore::~ComponentStore()
     // D13 and reconciliation item 9: no guest code runs again, every suspended thread's frames end, and only
     // then go the records they may still name.
     lockDown();
-    {
-        // A thread blocked inside a guest call resumes on its fiber's context with invocations in progress,
-        // which charge a running step budget (P12 D6): the unwind holds one, as a host entry would.
-        auto const scope = _store->openInvocation();
-        _scheduler.unwindAll();
-    }
-    // The calls of the unwound threads end with them, unresolved.
-    _resources.tasks().endAll();
+    releaseRecords();
     // The host calls' records go with the tasks; a completion posting after this does nothing.
     _completions->close();
     _liveBytes->release(_hostNameBytes);
@@ -775,20 +841,29 @@ void ComponentStore::unwindIfLockedDown() noexcept
 {
     if (_state != StoreState::LockedDown || _hostActiveCalls != 0 || _scheduler.currentThread() != nullptr)
         return;
-    // An entry of its own until everything is released: a host destructor it runs finds the store busy.
-    auto const active = ActiveCall { *this };
     // The entry that saw the trap took it: the unwind runs no guest code, so nothing may raise another.
     ISOLINE_PRECONDITION(!_pendingTrap.isPending());
-    {
-        // As the store's end does: the unwound threads' invocations charge a running step budget (P12 D6).
-        auto const scope = _store->openInvocation();
-        _scheduler.unwindIfLockedDown(_state);
-    }
+    // The store's end then finds nothing more to release.
+    releaseRecords();
     ISOLINE_INVARIANT(!_pendingTrap.isPending());
-    // The calls of the unwound threads end with them, unresolved; then go the records they named, as at the
-    // store's end (reconciliation item 9's order), which then finds nothing more to release.
+}
+
+void ComponentStore::releaseRecords() noexcept
+{
+    ISOLINE_PRECONDITION(_state == StoreState::LockedDown);
+    // An entry of its own until everything is released: a host destructor it runs finds the store busy.
+    auto const active = ActiveCall { *this };
+    {
+        // A thread blocked inside a guest call resumes on its fiber's context with invocations in progress,
+        // which charge a running step budget (P12 D6): the unwind holds one, as a host entry would.
+        auto const scope = _store->openInvocation();
+        _scheduler.unwindAll();
+    }
+    // The calls of the unwound threads end with them, unresolved; then go the records they named.
     _resources.tasks().endAll();
+    _ends.endCopies();
     _resources.releaseHandles();
+    _ends.destroyAll();
     _waitables.destroyAll();
 }
 

@@ -271,6 +271,9 @@ namespace
                     | shapeBit(ValueShape::FixedList) | shapeBit(ValueShape::Cases)
                     | shapeBit(ValueShape::Map) },
         { .step = BuildStep::Resource, .text = "a handle", .shapes = shapeBit(ValueShape::Handle) },
+        { .step = BuildStep::EndValue,
+          .text = "a stream or future end",
+          .shapes = shapeBit(ValueShape::End) },
     });
 
     static_assert(
@@ -325,6 +328,7 @@ namespace
             case ValueShape::Enum: return lhs.caseIndex() == rhs.caseIndex();
             case ValueShape::Flags: return lhs.flagBits() == rhs.flagBits();
             case ValueShape::Handle: return lhs.resource() == rhs.resource();
+            case ValueShape::End: return lhs.endValue() == rhs.endValue();
             case ValueShape::Fields:
             case ValueShape::List:
             case ValueShape::FixedList:
@@ -400,6 +404,11 @@ namespace
             case ValueShape::Handle: {
                 auto const resource = value.resource();
                 text += std::format("{} {} {}", row.form, resource.type.value, resource.rep);
+                return;
+            }
+            case ValueShape::End: {
+                auto const end = value.endValue();
+                text += std::format("{} {} {}", row.form, end.slot, end.generation);
                 return;
             }
             case ValueShape::Fields:
@@ -619,6 +628,7 @@ std::size_t ValueView::childCount() const noexcept
         case ValueShape::Enum:
         case ValueShape::Flags:
         case ValueShape::Handle:
+        case ValueShape::End:
         case ValueShape::Unsupported: break;
     }
     return 0;
@@ -693,6 +703,12 @@ ResourceValue ValueView::resource() const
     return ResourceValue { .type = ResourceTypeIndex { node().aux },
                            .rep = node().payload,
                            .ownership = ownershipOf(kind()) };
+}
+
+EndValue ValueView::endValue() const
+{
+    Require(_form == ViewForm::Node && shapeRow().shape == ValueShape::End);
+    return EndValue { .slot = static_cast<uint32_t>(node().payload), .generation = node().aux };
 }
 
 ValueView ChildIterator::operator*() const noexcept
@@ -796,6 +812,11 @@ ValueBuilder& ValueBuilder::end()
 ValueBuilder& ValueBuilder::resource(ResourceValue value)
 {
     return step([&] { return buildResource(value); });
+}
+
+ValueBuilder& ValueBuilder::endValue(EndValue value)
+{
+    return step([&] { return buildEndValue(value); });
 }
 
 std::expected<Values, ValueError> ValueBuilder::finish()
@@ -1127,6 +1148,21 @@ std::expected<void, ValueError> ValueBuilder::buildResource(ResourceValue value)
     if (auto pushed = pushNode(
             ValueNode {
                 .type = slot->type, .kind = slot->kind, .payload = value.rep, .aux = value.type.value },
+            0);
+        !pushed)
+        return pushed;
+    completed();
+    return {};
+}
+
+std::expected<void, ValueError> ValueBuilder::buildEndValue(EndValue value)
+{
+    auto const slot = slotFor(BuildStep::EndValue);
+    if (!slot)
+        return std::unexpected { slot.error() };
+    if (auto pushed = pushNode(
+            ValueNode {
+                .type = slot->type, .kind = slot->kind, .payload = value.slot, .aux = value.generation },
             0);
         !pushed)
         return pushed;

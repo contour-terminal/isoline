@@ -145,6 +145,8 @@ TEST_CASE("Trap.asyncRows")
     CHECK(trapOf(TrapCode::LiftDroppedStream).message()
           == "cannot lift stream after being notified that the writable end dropped");
     CHECK(trapOf(TrapCode::LiftDoneFuture).message() == "cannot lift future after previous read succeeded");
+    CHECK(trapOf(TrapCode::LowerWrongEnd, "future").message()
+          == "cannot lower future: it is gone, held by an instance, or of another type");
     CHECK(trapOf(TrapCode::LiftInWaitableSet, "stream").message()
           == "cannot lift stream while it's in a waitable set");
     CHECK(trapOf(TrapCode::ForwardBusy, "future").message() == "cannot forward busy future");

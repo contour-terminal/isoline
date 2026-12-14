@@ -103,6 +103,7 @@ component/canonical/Values.cpp | ValueView::caseIndex | 1 | a throwing interface
 component/canonical/Values.cpp | ValueView::payload | 1 | a throwing interface
 component/canonical/Values.cpp | ValueView::flagBits | 1 | a throwing interface
 component/canonical/Values.cpp | ValueView::resource | 1 | a throwing interface
+component/canonical/Values.cpp | ValueView::endValue | 1 | a throwing interface
 component/canonical/Values.cpp | ValueBuilder::ValueBuilder | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/canonical/Values.cpp | ValueBuilder::step | 1 | a throwing interface
 component/canonical/Values.cpp | ValueBuilder::finish | 1 | a throwing interface
@@ -141,9 +142,11 @@ component/runtime/ComponentStore.cpp | ComponentStore::run | 11 | a throwing int
 component/runtime/ComponentStore.cpp | ComponentStore::callGuestDestructor | 2 | a throwing interface
 component/runtime/ComponentStore.cpp | checkedLimits | 1 | calls a function that may throw
 component/runtime/HandleTable.cpp | HandleTable::add | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Resources.cpp | ResourceBindings::bindElementType | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Resources.cpp | ResourceOperations::liftOwn | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Resources.cpp | ResourceOperations::liftBorrow | 1 | a throwing interface
 component/runtime/Resources.cpp | ResourceOperations::lowerBorrow | 2 | a throwing interface
+component/runtime/Resources.cpp | ResourceOperations::liftEnd | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Scheduler.cpp | Scheduler::resumeWith | 1 | a throwing interface
 component/runtime/Scheduler.cpp | Scheduler::tick | 1 | a throwing interface
 component/runtime/Scheduler.cpp | Scheduler::seat | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -154,6 +157,7 @@ component/runtime/Streams.cpp | copyBytes | 1 | calls a function that may throw
 component/runtime/Streams.cpp | makeGuestBuffer | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Streams.cpp | copyElements | 1 | calls a function that may throw
 component/runtime/Streams.cpp | End::admitCopy | 1 | calls a function that may throw
+component/runtime/Streams.cpp | End::admitLift | 1 | calls a function that may throw
 component/runtime/Streams.cpp | End::copyAdmitted | 1 | calls a function that may throw
 component/runtime/Streams.cpp | End::copyLinked | 3 | calls a function that may throw
 component/runtime/Streams.cpp | End::forward | 2 | calls a function that may throw
@@ -178,7 +182,7 @@ component/runtime/Waitables.cpp | Waitable::beginSyncWait | 1 | a throwing inter
 component/runtime/Waitables.cpp | WaitableSet::takePendingEvent | 1 | a throwing interface
 component/text/ComponentReader.cpp | Reading::resolve | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 component/text/ComponentReader.cpp | Reading::emit | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-component/types/TypeArena.cpp | TypeArena::intern | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+component/types/TypeArena.cpp | TypeArena::intern | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 component/types/TypeArena.cpp | TypeArena::add | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/types/TypeArena.cpp | TypeArena::substituteNamed | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/CoreTypes.cpp | ModuleTypeReader::rewrite | 1 | a throwing interface
@@ -203,8 +207,9 @@ component/validate/Validator.cpp | ComponentValidator::itemEntity | 2 | a throwi
 component/validate/Validator.cpp | ComponentValidator::implements | 1 | a throwing interface
 component/validate/Validator.cpp | ComponentValidator::alias | 1 | a throwing interface
 component/validate/Validator.cpp | ComponentValidator::outerAlias | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-component/validate/Validator.cpp | ComponentValidator::canon | 4 | allocates (std::bad_alloc reaches the P17 boundary)
+component/validate/Validator.cpp | ComponentValidator::canon | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/Validator.cpp | ComponentValidator::context | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/validate/Validator.cpp | ComponentValidator::streamBuiltin | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/Validator.cpp | ComponentValidator::eventBuiltin | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/Validator.cpp | ComponentValidator::threadNewIndirect | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/validate/Validator.cpp | loadCoreModule | 1 | allocates (std::bad_alloc reaches the P17 boundary)

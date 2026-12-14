@@ -1026,7 +1026,7 @@ class StagedFilesTest(unittest.TestCase):
     def testStagedFileRunsWithStagedGates(self):
         gates = self.gates()
         self.assertEqual([gate.name for gate in gates if gate.staged()],
-                         ["cm-async", "cm-more-async-builtins", "cm-async-stackful", "cm-threading"])
+                         ["cm-async", "cm-more-async-builtins", "cm-async-stackful", "cm-threading", "cm-forward"])
         self.assertIsInstance(importer.STAGED_FILES, tuple)
         for source, path in importer.STAGED_FILES:
             self.assertIsInstance(source, str)

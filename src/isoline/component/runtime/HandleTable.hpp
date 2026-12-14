@@ -77,11 +77,12 @@ enum class WaitableKind : uint8_t
     WritableFuture,
 };
 
-/// A waitable's handle: its kind, and the waitable, which the store's WaitableStore owns.
+/// A waitable's handle: its kind, and the waitable, which the handle does not own: the store's WaitableStore
+/// owns a subtask, its EndTable (Streams.hpp) an end of a stream or a future.
 struct WaitableEntry
 {
     WaitableKind kind = WaitableKind::Subtask; ///< Which waitable it is.
-    Waitable* waitable = nullptr;              ///< It; owned by the store's WaitableStore.
+    Waitable* waitable = nullptr;              ///< It; its owner outlives the handle.
 
     /// Two entries are equal when they name the same waitable as the same kind.
     bool operator==(WaitableEntry const&) const = default;

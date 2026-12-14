@@ -131,6 +131,7 @@ namespace
     /// Lifts values out of a guest with @p lift: the lift-side twin of deliver(). liftOwn() takes each own
     /// out of the guest's table as it goes, so when a later value fails the owns lifted before it are in
     /// no table: they go back to the guest (ComponentStore::undeliver()), whose trap locks the store down.
+    /// The ends lifted before it stay in the store's table, which that lockdown empties.
     template <typename Lift>
     [[nodiscard]] auto liftFrom(ComponentStore& store, ResourceOperations& handles, Lift lift)
     {
@@ -182,7 +183,8 @@ namespace
             TaskInProgress::begin(resources.tasks(), store.scheduler(), store.instanceState(side.instance));
         if (!task)
             return std::unexpected { CallError { task.error() } };
-        auto handles = ResourceOperations { resources, side.instance, *side.bindings, task->id() };
+        auto handles =
+            ResourceOperations { resources, store.ends(), side.instance, *side.bindings, task->id() };
         auto memory =
             memoryOf(store, function.options, store.instanceState(side.instance), MemoryViewing::None);
         auto context = canonical::LiftContext { .arena = *side.arena,
@@ -424,7 +426,9 @@ namespace
     {
       public:
         CalleeContext(ComponentStore& store, LiftedFunction const& function, Task const& task):
-            handles { store.resources(), function.side.instance, *function.side.bindings, task.id() },
+            handles {
+                store.resources(), store.ends(), function.side.instance, *function.side.bindings, task.id()
+            },
             memory { memoryOf(
                 store, function.options, store.instanceState(function.side.instance), MemoryViewing::None) },
             context { .arena = *function.side.arena,
@@ -984,6 +988,22 @@ std::expected<uint32_t, Trap> NoHandleOps::lowerBorrow(types::ResourceTypeId,
     ISOLINE_PRECONDITION(false);
     return std::unexpected { trapOf(TrapCode::CannotEnter) };
 }
+
+std::expected<canonical::EndValue, Trap> NoHandleOps::liftEnd(types::TypeArena const&,
+                                                              types::TypeId,
+                                                              uint32_t) noexcept
+{
+    ISOLINE_PRECONDITION(false);
+    return std::unexpected { trapOf(TrapCode::CannotEnter) };
+}
+
+std::expected<uint32_t, Trap> NoHandleOps::lowerEnd(types::TypeArena const&,
+                                                    types::TypeId,
+                                                    canonical::EndValue) noexcept
+{
+    ISOLINE_PRECONDITION(false);
+    return std::unexpected { trapOf(TrapCode::CannotEnter) };
+}
 // uncovered-end(no-handles)
 
 std::expected<void, CallError> callComponentFunction(ComponentStore& store,
@@ -1224,7 +1244,8 @@ std::expected<void, CallError> LoweredFunction::runValues(std::span<isoline::api
     auto& caller = _store->instanceState(_caller.instance);
     auto const& type = (*_caller.arena)[_type];
     auto lends = SubtaskInProgress { resources.instances() };
-    auto handles = ResourceOperations { resources, _caller.instance, *_caller.bindings, &lends.subtask };
+    auto handles =
+        ResourceOperations { resources, _store->ends(), _caller.instance, *_caller.bindings, &lends.subtask };
     auto memory = memoryOf(*_store, _options, caller, MemoryViewing::None);
     auto const budget = argumentBudget();
     auto context = canonical::LiftContext { .arena = *_caller.arena,
@@ -1353,7 +1374,8 @@ class AsyncLowerSubtask final: public Subtask, public ITaskCaller
         auto& store = *_lower->_store;
         auto const& side = _lower->_caller;
         auto const& type = (*side.arena)[_lower->_type];
-        auto handles = ResourceOperations { store.resources(), side.instance, *side.bindings, this };
+        auto handles =
+            ResourceOperations { store.resources(), store.ends(), side.instance, *side.bindings, this };
         auto memory =
             memoryOf(store, _lower->_options, store.instanceState(side.instance), MemoryViewing::None);
         auto const budget = _lower->argumentBudget();
@@ -1384,7 +1406,8 @@ class AsyncLowerSubtask final: public Subtask, public ITaskCaller
         auto& store = *_lower->_store;
         auto const& side = _lower->_caller;
         auto const& type = (*side.arena)[_lower->_type];
-        auto handles = ResourceOperations { store.resources(), side.instance, *side.bindings, this };
+        auto handles =
+            ResourceOperations { store.resources(), store.ends(), side.instance, *side.bindings, this };
         auto memory =
             memoryOf(store, _lower->_options, store.instanceState(side.instance), MemoryViewing::None);
         auto context = contextOf(handles, memory, store.liveBytes());

@@ -23,6 +23,7 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/ComponentPlan.hpp>
+#include <isoline/component/runtime/ElementTypes.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
 #include <isoline/component/runtime/Threads.hpp>
 #include <isoline/component/types/TypeArena.hpp>
@@ -233,8 +234,9 @@ class InstanceTables
     std::deque<ComponentInstanceState> _instances {};
 };
 
-/// Which runtime resource type each resource of a side's arena stands for, in one component instance:
-/// a resource its definitions created, or the one an import supplied.
+/// What the types of a side's arena stand for in one component instance: the runtime resource type of each
+/// resource, one its definitions created or the one an import supplied; and the identity of each type a
+/// stream or a future of one of its functions passes (ElementTypeTable).
 class ResourceBindings
 {
   public:
@@ -252,8 +254,28 @@ class ResourceBindings
     /// @return Its runtime type.
     [[nodiscard]] ResourceTypeIndex operator[](types::ResourceTypeId resource) const noexcept;
 
+    /// Binds the value type @p type to its identity in the store.
+    /// @param type A value type of the side's arena, not bound yet (checked).
+    /// @param id Its identity.
+    /// @throws std::bad_alloc When it cannot be stored.
+    void bindElementType(types::TypeId type, ElementTypeId id);
+
+    /// @param type A value type of the side's arena.
+    /// @return Whether bindElementType() gave it an identity.
+    [[nodiscard]] bool isElementTypeBound(types::TypeId type) const noexcept
+    {
+        return _elementTypes.contains(type);
+    }
+
+    /// The identity of @p type in the store.
+    /// @param type A bound value type (checked: instantiation identifies every type an end of a function
+    ///        passes, before the function can be called).
+    /// @return Its identity.
+    [[nodiscard]] ElementTypeId elementTypeOf(types::TypeId type) const noexcept;
+
   private:
     std::map<types::ResourceTypeId, ResourceTypeIndex> _types {};
+    std::map<types::TypeId, ElementTypeId> _elementTypes {};
 };
 
 /// The resource state of one store: the handle budget, every instance's table, the runtime resource
@@ -364,28 +386,37 @@ class ResourceStore
                                                               uint32_t instance,
                                                               uint32_t index);
 
+class End;
+class EndTable;
+
 /// The scope a side's borrows belong to (definitions.py's LiftLowerContext.borrow_scope): the Task of
 /// the call a callee is entered by, where borrows are lowered; the Subtask of the call a caller makes,
 /// where borrows are lifted; none where no borrow may pass (a `realloc`, a result).
 using BorrowScope = std::variant<std::monostate, TaskId, Subtask*>;
 
 /// The handle operations of one side of a canonical call, on its instance's table (definitions.py's
-/// lift_own, lift_borrow, lower_own and lower_borrow). Every check precedes every change: a trap leaves
-/// the table as it was (definitions.py removes before it checks, which nothing can observe once the
-/// trap locked the store down, but which would free a lent handle's slot).
+/// lift_own, lift_borrow, lower_own, lower_borrow, lift_async_value and lower_async_value). Every check
+/// precedes every change: a trap leaves the table as it was (definitions.py removes before it checks, which
+/// nothing can observe once the trap locked the store down, but which would free a lent handle's slot).
 class ResourceOperations final: public canonical::HandleOps
 {
   public:
     /// The operations of @p instance's side.
     /// @param resources The store's resource state.
+    /// @param ends The store's stream and future ends.
     /// @param instance The side's component instance.
     /// @param bindings The runtime type each resource of the side's arena stands for in it.
     /// @param scope Where the side's borrows belong.
     ResourceOperations(ResourceStore& resources,
+                       EndTable& ends,
                        uint32_t instance,
                        ResourceBindings const& bindings,
                        BorrowScope scope) noexcept:
-        _resources { &resources }, _instance { instance }, _bindings { &bindings }, _scope { scope }
+        _resources { &resources },
+        _ends { &ends },
+        _instance { instance },
+        _bindings { &bindings },
+        _scope { scope }
     {
     }
 
@@ -403,8 +434,16 @@ class ResourceOperations final: public canonical::HandleOps
     [[nodiscard]] std::expected<uint32_t, Trap> lowerBorrow(types::ResourceTypeId type,
                                                             ResourceValue value) override;
 
-    /// Undoes a lowering that failed: removes every own handle lowerOwn() added to the side's table, so
-    /// the owns stay with whoever passed them (nothing is destroyed). Only for a lowering no guest code
+    [[nodiscard]] std::expected<canonical::EndValue, Trap> liftEnd(types::TypeArena const& arena,
+                                                                   types::TypeId type,
+                                                                   uint32_t index) override;
+    [[nodiscard]] std::expected<uint32_t, Trap> lowerEnd(types::TypeArena const& arena,
+                                                         types::TypeId type,
+                                                         canonical::EndValue value) override;
+
+    /// Undoes a lowering that failed: removes every own handle lowerOwn() and every end's handle
+    /// lowerEnd() added to the side's table, so the owns and the ends, which no instance holds again, stay
+    /// with whoever passed them (nothing is destroyed). Only for a lowering no guest code
     /// has seen the result of: a `realloc` during it may not leave, so it changed no handle.
     void rollBackLoweredOwns() noexcept;
 
@@ -418,6 +457,13 @@ class ResourceOperations final: public canonical::HandleOps
     }
 
   private:
+    /// An end lowerEnd() gave the side's instance.
+    struct LoweredEnd
+    {
+        uint32_t index;    ///< Its handle index there.
+        runtime::End* end; ///< It; the store's table owns it.
+    };
+
     /// The handle table of the side's instance.
     [[nodiscard]] HandleTable& table() noexcept;
 
@@ -426,10 +472,12 @@ class ResourceOperations final: public canonical::HandleOps
                                                                       ResourceValue value) const;
 
     ResourceStore* _resources;
+    EndTable* _ends;
     uint32_t _instance;
     ResourceBindings const* _bindings;
     BorrowScope _scope;
     std::vector<uint32_t> _loweredOwns {};     ///< The own handles lowerOwn() added, by index.
+    std::vector<LoweredEnd> _loweredEnds {};   ///< The ends lowerEnd() added.
     std::vector<ResourceValue> _liftedOwns {}; ///< The owns liftOwn() took out of the table.
 };
 

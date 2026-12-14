@@ -261,18 +261,13 @@ class Scheduler
     /// @return It; null for none.
     [[nodiscard]] Thread* firstReady(std::optional<uint32_t> instance) const noexcept;
 
-    /// Unwinds every live thread, in the order they were made, until none lives: a store's teardown (D13).
+    /// Unwinds every live thread, in the order they were made, until none lives: a store's release, once it
+    /// is locked down and its outermost host entry returned, or at its end (D13).
     /// Each started one with a fiber is resumed with ResumeSignal::Unwind, so its block returns Unwound and
-    /// its frames end; a fresh one, and a parked worker-fiber thread, which has no frames, is released.
+    /// its frames end; a fresh one, and a parked worker-fiber thread, which has no frames, is released. Each
+    /// thread's outcome is dropped, as the entry already reported the trap that locked the store down.
     /// Precondition (checked): on the host's stack.
     void unwindAll() noexcept;
-
-    /// Unwinds every blocked thread once the store is locked down (D13), as unwindAll() does: called by each
-    /// outermost host entry as it returns, never from a fiber (ComponentStore::unwindIfLockedDown()). Each
-    /// thread's outcome is dropped, as the entry already reported the trap that locked the store down.
-    /// @param state The store's state: nothing happens unless it is StoreState::LockedDown.
-    /// Precondition (checked): on the host's stack.
-    void unwindIfLockedDown(StoreState state) noexcept;
 
     /// Whether the scheduler unwinds its threads (unwindAll()): a block then returns Unwound at once.
     /// @return Whether it does.

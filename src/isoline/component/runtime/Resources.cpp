@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
 #include <limits>
 #include <ranges>
@@ -20,7 +21,9 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
+#include <isoline/component/runtime/Streams.hpp>
 #include <isoline/component/runtime/Waitables.hpp>
+#include <isoline/component/types/TypeArena.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::component::runtime
@@ -79,6 +82,19 @@ ResourceTypeIndex ResourceBindings::operator[](types::ResourceTypeId resource) c
 {
     auto const found = _types.find(resource);
     ISOLINE_PRECONDITION(found != _types.end());
+    return found->second;
+}
+
+void ResourceBindings::bindElementType(types::TypeId type, ElementTypeId id)
+{
+    auto const bound = _elementTypes.emplace(type, id);
+    Require(bound.second);
+}
+
+ElementTypeId ResourceBindings::elementTypeOf(types::TypeId type) const noexcept
+{
+    auto const found = _elementTypes.find(type);
+    ISOLINE_PRECONDITION(found != _elementTypes.end());
     return found->second;
 }
 
@@ -246,11 +262,84 @@ std::expected<uint32_t, Trap> ResourceOperations::lowerOwn(types::ResourceTypeId
     return added;
 }
 
+namespace
+{
+    /// What a stream's or a future's value is in the canonical ABI: a readable end, and its elements.
+    struct ReadableEndType
+    {
+        WaitableKind kind = WaitableKind::ReadableStream; ///< That, or ReadableFuture.
+        ElementType elements {};                          ///< What it reads.
+    };
+
+    /// What a value of the stream or future type @p type of @p arena is, in the instance of @p bindings.
+    [[nodiscard]] ReadableEndType readableEndOf(types::TypeArena const& arena,
+                                                types::TypeId type,
+                                                ResourceBindings const& bindings) noexcept
+    {
+        return ReadableEndType { .kind = arena[type].kind == types::ValueKind::Stream
+                                             ? WaitableKind::ReadableStream
+                                             : WaitableKind::ReadableFuture,
+                                 .elements = elementsOf(arena, type, bindings) };
+    }
+} // namespace
+
+std::expected<canonical::EndValue, Trap> ResourceOperations::liftEnd(types::TypeArena const& arena,
+                                                                     types::TypeId type,
+                                                                     uint32_t index)
+{
+    auto const wanted = readableEndOf(arena, type, *_bindings);
+    auto const found = waitableAt(_resources->instances(), _instance, index, wanted.kind);
+    if (!found)
+        return std::unexpected { found.error() };
+    auto& end = static_cast<End&>(**found);
+    if (end.elementType().identity != wanted.elements.identity)
+    {
+        auto const word = WaitableKindWords[static_cast<std::size_t>(wanted.kind)];
+        return std::unexpected { trapOf(
+            TrapCode::WrongHandleType, index, word, std::format("a {} of other elements", word)) };
+    }
+    if (auto const admitted = end.admitLift(); !admitted)
+        return std::unexpected { admitted.error() };
+    auto const removed = table().remove(index);
+    Require(removed.has_value());
+    end.release();
+    return end.ref();
+}
+
+std::expected<uint32_t, Trap> ResourceOperations::lowerEnd(types::TypeArena const& arena,
+                                                           types::TypeId type,
+                                                           canonical::EndValue value)
+{
+    auto const wanted = readableEndOf(arena, type, *_bindings);
+    auto* const end = _ends->find(value);
+    // definitions.py asserts all of it: between two guests validation and the lift made it so.
+    if (end == nullptr || end->kind() != wanted.kind || end->owner().has_value()
+        || end->state() != EndState::Idle || end->elementType().identity != wanted.elements.identity)
+        return std::unexpected { trapOf(TrapCode::LowerWrongEnd, endKindRow(wanted.kind).familyWord) };
+    // Recorded first, so that nothing can fail once the table holds it.
+    _loweredEnds.push_back(LoweredEnd { .index = 0, .end = end });
+    auto added = table().add(WaitableEntry { .kind = wanted.kind, .waitable = end });
+    if (!added)
+    {
+        _loweredEnds.pop_back();
+        return added;
+    }
+    _loweredEnds.back().index = *added;
+    end->rekey(_instance, *added, wanted.elements);
+    return added;
+}
+
 void ResourceOperations::rollBackLoweredOwns() noexcept
 {
     for (auto const index: _loweredOwns)
         std::ignore = table().remove(index);
     _loweredOwns.clear();
+    for (auto const& lowered: _loweredEnds)
+    {
+        std::ignore = table().remove(lowered.index);
+        lowered.end->release();
+    }
+    _loweredEnds.clear();
 }
 
 std::expected<uint32_t, Trap> ResourceOperations::lowerBorrow(types::ResourceTypeId type, ResourceValue value)

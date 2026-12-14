@@ -37,6 +37,7 @@ using isoline::api::F64;
 using isoline::api::I32;
 using isoline::api::I64;
 using isoline::api::Value;
+using isoline::component::canonical::EndValue;
 using isoline::component::canonical::equal;
 using isoline::component::canonical::LiftContext;
 using isoline::component::canonical::liftFlat;
@@ -998,8 +999,8 @@ TEST_CASE("LiftLower.pollsAcrossCalls")
 TEST_CASE("LiftLower.neverAborts")
 {
     // Whatever core values a guest passes, a lift of a string, list, map, stream, future or error
-    // context returns values or a trap: no input reaches an abort. Streams, futures and error contexts
-    // have no handle before P12 (validation refuses their types), so any index is unknown.
+    // context returns values or a trap: no input reaches an abort. This side holds no stream's and no
+    // future's end, and error contexts have no handle yet, so any index of one is unknown.
     auto side = Side { FakeGuestMemoryOptions { .size = 4096 } };
     auto const string = side.primitive(ValueKind::String);
     auto const u8 = side.primitive(ValueKind::U8);
@@ -1316,4 +1317,116 @@ TEST_CASE("LiftLower.memory64StringAbove4GiB")
     CHECK(flat == std::vector<Value> { I64 { (uint64_t { 1 } << 32U) + 16 }, I64 { 3 } });
     REQUIRE_FALSE(memory.writes().empty());
     CHECK(memory.writes().back().address == (uint64_t { 1 } << 32U) + 16);
+}
+
+TEST_CASE("LiftLower.streamEndCrossesThroughHandleOps")
+{
+    // lift_stream and lower_stream: a stream's value is a handle index on the guest's side and its end's
+    // place in the store's table between the sides, here as a flat root and a record's flat fields.
+    auto side = Side {};
+    auto const u8 = side.primitive(ValueKind::U8);
+    auto const stream = side.compound(ValueKind::Stream, { u8 });
+    auto const future = side.compound(ValueKind::Future, {});
+    auto const first = EndValue { .slot = 7, .generation = 1 };
+    auto const second = EndValue { .slot = 8, .generation = 5 };
+    std::ignore = side.handles().putEnd({ .slot = 1, .generation = 1 });
+    std::ignore = side.handles().putEnd({ .slot = 2, .generation = 1 });
+    REQUIRE(side.handles().putEnd(first) == 3);
+    REQUIRE(side.handles().putEnd(second) == 4);
+
+    auto const pair = side.record({ "s", "f" }, { stream, future });
+    auto context = side.context();
+    auto const values = lifted(context, { stream, pair }, { I32 { 3 }, I32 { 4 }, I32 { 1 } });
+    CHECK(values.root(0).endValue() == first);
+    CHECK((*values.root(1).children().begin()).endValue() == second);
+    using EndOperation = isoline::component::canonical::testing::FakeHandleOps::EndOperation;
+    CHECK(side.handles().endLifts()
+          == std::vector { EndOperation { .type = stream, .index = 3 },
+                           EndOperation { .type = stream, .index = 4 },
+                           EndOperation { .type = future, .index = 1 } });
+    CHECK_FALSE(side.handles().endAt(3).has_value());
+
+    // Lowering hands each end to the table and passes the index it got.
+    CHECK(lowered(context, { stream, pair }, values)
+          == std::vector<Value> { I32 { 5 }, I32 { 6 }, I32 { 7 } });
+    CHECK(side.handles().endAt(5) == first);
+    CHECK(side.handles().endLowers().back() == EndOperation { .type = future, .index = 7 });
+
+    // A trap of either operation ends the lift or the lowering.
+    auto const gone = isoline::component::canonical::liftFlat(
+        context, std::vector { stream }, std::vector<Value> { I32 { 3 } }, 16);
+    CHECK(trapIn(gone) == trapOf(TrapCode::UnknownHandle, 3));
+    side.handles().refuseLowering(trapOf(TrapCode::Handles, 9));
+    auto const roots = rootsOf(values);
+    CHECK(trapIn(isoline::component::canonical::lowerFlat(
+              context, std::vector { stream, pair }, roots, 16, std::nullopt))
+          == trapOf(TrapCode::Handles, 9));
+}
+
+TEST_CASE("LiftLower.streamEndsCrossThroughMemory")
+{
+    // The same ends as four bytes of memory each: a list's elements, fields at their offsets, and parameters
+    // past the flat sixteen, spilled.
+    using EndOperation = isoline::component::canonical::testing::FakeHandleOps::EndOperation;
+    constexpr auto Spilled = uint32_t { 17 };
+    auto side = Side {};
+    auto const stream = side.compound(ValueKind::Stream, { side.primitive(ValueKind::U8) });
+    auto const endNumber = [](uint32_t index) {
+        return EndValue { .slot = 100 + index, .generation = 3 };
+    };
+    auto const first = side.handles().putEnd(endNumber(0));
+    for (auto const index: std::views::iota(1U, Spilled))
+        std::ignore = side.handles().putEnd(endNumber(index));
+    // @p count handle indices from @p index on, as memory holds them.
+    auto const handles = [](uint32_t index, uint32_t count) {
+        auto bytes = std::vector<std::byte>(std::size_t { 4 } * count);
+        for (auto const at: std::views::iota(0U, count))
+            bytes[std::size_t { 4 } * at] = static_cast<std::byte>(index + at);
+        return bytes;
+    };
+    auto const memoryAt = [&](uint64_t address, std::size_t size) {
+        auto const bytes = side.memory().bytes().subspan(static_cast<std::size_t>(address), size);
+        return std::vector<std::byte>(bytes.begin(), bytes.end());
+    };
+    SECTION("a list's elements")
+    {
+        auto const list = side.compound(ValueKind::List, { stream });
+        auto context = side.context();
+        side.memory().put(64, handles(first, 3));
+        auto const values = lifted(context, { list }, { I32 { 64 }, I32 { 3 } });
+        REQUIRE(values.root(0).childCount() == 3);
+        CHECK((*values.root(0).children().begin()).endValue() == endNumber(0));
+        CHECK(values.root(0).child(2).endValue() == endNumber(2));
+        CHECK(side.handles().endLifts().back() == EndOperation { .type = stream, .index = first + 2 });
+        CHECK_FALSE(side.handles().endAt(first + 2).has_value());
+
+        auto const flat = lowered(context, { list }, values);
+        REQUIRE(flat.size() == 2);
+        CHECK(memoryAt(std::get<I32>(flat[0]).bits, 12) == handles(first + Spilled, 3));
+        CHECK(side.handles().endAt(first + Spilled + 2) == endNumber(2));
+    }
+    SECTION("a record's field behind another")
+    {
+        auto const record = side.record({ "n", "s" }, { side.primitive(ValueKind::U8), stream });
+        auto context = side.context();
+        side.memory().put(64, handles(first, 2));
+        auto const values = load(context, std::vector { record }, 64);
+        REQUIRE(values.has_value());
+        CHECK(values->root(0).child(1).endValue() == endNumber(1));
+        REQUIRE(store(context, record, values->root(0), 96).has_value());
+        CHECK(memoryAt(100, 4) == handles(first + Spilled, 1));
+    }
+    SECTION("spilled parameters")
+    {
+        auto const types = std::vector<TypeId>(Spilled, stream);
+        auto context = side.context();
+        side.memory().put(64, handles(first, Spilled));
+        auto const values = lifted(context, types, { I32 { 64 } });
+        CHECK(values.root(0).endValue() == endNumber(0));
+        CHECK(values.root(Spilled - 1).endValue() == endNumber(Spilled - 1));
+        auto const flat = lowered(context, types, values);
+        REQUIRE(flat.size() == 1);
+        CHECK(memoryAt(std::get<I32>(flat[0]).bits, std::size_t { 4 } * Spilled)
+              == handles(first + Spilled, Spilled));
+    }
 }

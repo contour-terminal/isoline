@@ -101,7 +101,8 @@ TEST_CASE("Features.p11Support")
                 case ComponentFeature::Async:
                 case ComponentFeature::StackfulAsync:
                 case ComponentFeature::Threading:
-                case ComponentFeature::MoreAsyncBuiltins: return Implementation::Staged;
+                case ComponentFeature::MoreAsyncBuiltins:
+                case ComponentFeature::Forward: return Implementation::Staged;
                 default: return Implementation::Refused;
             }
         }();

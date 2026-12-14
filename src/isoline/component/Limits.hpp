@@ -34,10 +34,12 @@ struct ComponentLimits
     /// 88 + 24 = 112 bytes with libstdc++ on x86-64, so the defaults bound the pool at about
     /// 1'000'000 x 112 x 2 = 224 MB beyond 2 x 256 MiB. The sizes differ with libc++ and the MSVC STL.
     uint32_t maxDecodedItems = 1'000'000;
-    uint32_t maxNameBytes = 100'000;            ///< Bytes of one name.
-    uint32_t maxCoreInstances = 10'000;         ///< Per ComponentStore.
-    uint32_t maxComponentInstances = 10'000;    ///< Per ComponentStore.
-    uint32_t maxInstantiationSteps = 1'000'000; ///< Plan steps executed by one instantiate().
+    uint32_t maxNameBytes = 100'000;         ///< Bytes of one name.
+    uint32_t maxCoreInstances = 10'000;      ///< Per ComponentStore.
+    uint32_t maxComponentInstances = 10'000; ///< Per ComponentStore.
+    /// Plan steps executed by one instantiate(), and the types, inner types and labels it identifies for the
+    /// functions that pass a stream or a future (runtime::ElementTypeTable).
+    uint32_t maxInstantiationSteps = 1'000'000;
     /// Runtime resource types per ComponentStore (generative); also the resource types one validation
     /// mints.
     uint32_t maxResourceTypes = 100'000;
@@ -46,7 +48,8 @@ struct ComponentLimits
     /// 2^28 - 1.
     uint32_t maxHandles = 1'000'000;
     /// Per ComponentStore: the host bytes of every live Values, and of what a typed call lifts while it runs,
-    /// counted as a Values would hold it (api/TypedAbi.hpp's NodeBytes).
+    /// counted as a Values would hold it (api/TypedAbi.hpp's NodeBytes); and what the store keeps for its
+    /// life, such as the identities of its streams' and futures' element types.
     uint64_t maxLiveValueBytes = uint64_t { 256 } << 20;
     /// Steps of one validate::TypeRelation: one per pair of types it compares and per name it looks
     /// up or compares, plus one per validate::SubtypingBytesPerStep bytes of the names compared. Its memo

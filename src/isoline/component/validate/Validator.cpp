@@ -65,12 +65,6 @@ namespace
     /// 0.263.0 src/limits.rs:78.
     constexpr auto MaxFixedListElements = uint32_t { 1'073'741'824 };
 
-    // A stream's or future's payload rules (no `borrow`, no `stream<char>`) are still missing: staged
-    // admission reaches the types from tests and the spec runner, so P12's 6b adds them before any staged
-    // stream or future file runs, and flips this assertion with them.
-    static_assert(componentFeatureRow(ComponentFeature::Async).p11 != Implementation::Implemented,
-                  "implementing async needs the stream and future payload rules here");
-
     /// The labels of one type, or the names of one scope's imports or exports, so far, for the
     /// uniqueness rule: each by its canonical form, mapped to its first spelling, which a conflict
     /// names. Ordered, not hashed, so no crafted set of labels makes the check quadratic.
@@ -367,6 +361,77 @@ namespace
         { .builtin = binary::CanonBuiltin::ThreadYieldThenResume, .params = 1, .results = 1 },
         { .builtin = binary::CanonBuiltin::ThreadSuspendThenPromote, .params = 1, .results = 1 },
         { .builtin = binary::CanonBuiltin::ThreadYieldThenPromote, .params = 1, .results = 1 },
+    });
+
+    /// What a stream or future built-in does, which its rules and its core type follow from.
+    enum class EndOperation : uint8_t
+    {
+        New,     ///< Makes both ends: [] -> [i64], an i32 handle in each half.
+        Read,    ///< A copy into memory, which lowers the elements there.
+        Write,   ///< A copy out of memory, which lifts them.
+        Cancel,  ///< Cancels a copy: [i32] -> [i32].
+        Drop,    ///< Drops an end: [i32] -> [].
+        Forward, ///< Joins a readable end to a writable one: [i32 i32] -> [].
+    };
+
+    /// A stream or future built-in: whose ends it takes and what it does.
+    struct StreamBuiltinRule
+    {
+        binary::CanonBuiltin builtin; ///< The built-in.
+        ValueKind kind;               ///< Stream or Future: what its type index must name.
+        EndOperation operation;       ///< What it does.
+    };
+
+    /// The stream and future built-ins (wasm-tools 1.263.0, component.rs:1641-2070).
+    constexpr auto StreamBuiltinTable = std::to_array<StreamBuiltinRule>({
+        { .builtin = binary::CanonBuiltin::StreamNew,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::New },
+        { .builtin = binary::CanonBuiltin::StreamRead,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::Read },
+        { .builtin = binary::CanonBuiltin::StreamWrite,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::Write },
+        { .builtin = binary::CanonBuiltin::StreamCancelRead,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::Cancel },
+        { .builtin = binary::CanonBuiltin::StreamCancelWrite,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::Cancel },
+        { .builtin = binary::CanonBuiltin::StreamDropReadable,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::Drop },
+        { .builtin = binary::CanonBuiltin::StreamDropWritable,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::Drop },
+        { .builtin = binary::CanonBuiltin::StreamForward,
+          .kind = ValueKind::Stream,
+          .operation = EndOperation::Forward },
+        { .builtin = binary::CanonBuiltin::FutureNew,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::New },
+        { .builtin = binary::CanonBuiltin::FutureRead,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::Read },
+        { .builtin = binary::CanonBuiltin::FutureWrite,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::Write },
+        { .builtin = binary::CanonBuiltin::FutureCancelRead,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::Cancel },
+        { .builtin = binary::CanonBuiltin::FutureCancelWrite,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::Cancel },
+        { .builtin = binary::CanonBuiltin::FutureDropReadable,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::Drop },
+        { .builtin = binary::CanonBuiltin::FutureDropWritable,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::Drop },
+        { .builtin = binary::CanonBuiltin::FutureForward,
+          .kind = ValueKind::Future,
+          .operation = EndOperation::Forward },
     });
 
     /// The representations a resource may have (component.rs:620-633): every other core value type
@@ -667,6 +732,10 @@ namespace
                                               std::vector<std::optional<binary::ValueTypeRef>> const& refs,
                                               uint32_t nominal,
                                               DefinitionPosition position);
+        [[nodiscard]] Result<TypeId> endOf(ValueKind kind,
+                                           std::optional<binary::ValueTypeRef> const& element,
+                                           uint32_t nominal,
+                                           DefinitionPosition position);
         [[nodiscard]] Result<TypeId> map(binary::MapType const& type,
                                          uint32_t nominal,
                                          DefinitionPosition position);
@@ -807,6 +876,17 @@ namespace
                                               DefinitionPosition position);
         [[nodiscard]] std::optional<Result<void>> plainBuiltin(binary::CanonDefinition const& canon,
                                                                DefinitionPosition position);
+        [[nodiscard]] Result<void> streamBuiltin(binary::CanonDefinition const& canon,
+                                                 std::string_view name,
+                                                 DefinitionPosition position);
+        [[nodiscard]] Result<void> streamCopy(binary::CanonDefinition const& canon,
+                                              StreamBuiltinRule const& rule,
+                                              std::optional<TypeId> element,
+                                              std::string_view name,
+                                              DefinitionPosition position);
+        [[nodiscard]] Result<void> admitNamed(GatedForm form,
+                                              std::string_view name,
+                                              DefinitionPosition position) const;
         [[nodiscard]] Result<void> context(binary::CanonDefinition const& canon,
                                            std::string_view name,
                                            DefinitionPosition position);
@@ -1437,15 +1517,9 @@ namespace
                 else if constexpr (std::is_same_v<Alternative, binary::BorrowType>)
                     return handle(ValueKind::Borrow, alternative.resource, nominal, position);
                 else if constexpr (std::is_same_v<Alternative, binary::StreamType>)
-                    // uncovered-begin(async): no test declares a stream or future until 6b adds the payload
-                    // rules.
-                    return elements(ValueKind::Stream, { alternative.element }, nominal, position);
-                // uncovered-end(async)
+                    return endOf(ValueKind::Stream, alternative.element, nominal, position);
                 else if constexpr (std::is_same_v<Alternative, binary::FutureType>)
-                    // uncovered-begin(async): no test declares a stream or future until 6b adds the payload
-                    // rules.
-                    return elements(ValueKind::Future, { alternative.element }, nominal, position);
-                // uncovered-end(async)
+                    return endOf(ValueKind::Future, alternative.element, nominal, position);
                 else
                 {
                     static_assert(std::is_same_v<Alternative, binary::MapType>,
@@ -1594,12 +1668,41 @@ namespace
                       position);
     }
 
+    Result<TypeId> ComponentValidator::endOf(ValueKind kind,
+                                             std::optional<binary::ValueTypeRef> const& element,
+                                             uint32_t nominal,
+                                             DefinitionPosition position)
+    {
+        // create_defined_type's Future and Stream arms (component.rs:4120-4178): a stream's payload is not
+        // `char`, and neither's holds a borrow, which no call would bound.
+        if (element)
+        {
+            auto const payload = valueType(*element, position);
+            if (!payload)
+                return payload;
+            auto const& held = _arena[*payload];
+            if (kind == ValueKind::Stream && held.kind == ValueKind::Char)
+                return std::unexpected { plainError(ValidationErrorCode::StreamOfChar, position) };
+            if (types::holds(held.handles, types::HandleContent::Borrow))
+                return std::unexpected { namedError(ValidationErrorCode::BorrowInPayload,
+                                                    std::string { types::valueKindRow(kind).text },
+                                                    {},
+                                                    position) };
+        }
+        // Without a payload it has no child, rather than an absent one: the arena's one form of it.
+        return elements(kind,
+                        element ? std::vector { element }
+                                : std::vector<std::optional<binary::ValueTypeRef>> {},
+                        nominal,
+                        position);
+    }
+
     Result<TypeId> ComponentValidator::map(binary::MapType const& type,
                                            uint32_t nominal,
                                            DefinitionPosition position)
     {
         // create_defined_type's Map arm (component.rs:4006-4058): the key must be a `keytype`, and the
-        // value may hold no handle, as bindings may drop the values of duplicate keys.
+        // value may hold no handle, an end among them, as bindings may drop the values of duplicate keys.
         auto const key = valueType(type.key, position);
         if (!key)
             return key;
@@ -1608,7 +1711,9 @@ namespace
         auto const value = valueType(type.value, position);
         if (!value)
             return value;
-        if (types::holds(_arena[*value].handles, types::HandleContent::Own | types::HandleContent::Borrow))
+        if (types::holds(_arena[*value].handles,
+                         types::HandleContent::Own | types::HandleContent::Borrow
+                             | types::HandleContent::End))
             return std::unexpected { plainError(ValidationErrorCode::HandleInMapValue, position) };
         return elements(ValueKind::Map, { type.key, type.value }, nominal, position);
     }
@@ -3519,6 +3624,11 @@ namespace
         auto const row =
             std::ranges::find(binary::CanonBuiltinTable, canon.builtin, &binary::CanonBuiltinRow::builtin);
         Require(row != binary::CanonBuiltinTable.end());
+        // A forward's feature comes on top of async, whose refusal is the first (component.rs:
+        // stream_forward).
+        if (row->gate == ComponentFeature::Forward)
+            if (auto admitted = admitNamed(GatedForm::ForwardBuiltin, row->text, position); !admitted)
+                return admitted;
         if (row->gate)
         {
             auto const refusal =
@@ -3651,12 +3761,9 @@ namespace
         }
         if (auto plain = plainBuiltin(canon, position))
             return *plain;
-        // Every other built-in is gated by a feature Isoline refuses, refused above, or stages and the set
-        // admits: one whose rules have not landed yet is refused as such, not as a disabled feature.
-        Require(row->gate.has_value());
-        return std::unexpected { ValidationError { .code = ValidationErrorCode::StagedWithoutRules,
-                                                   .position = position,
-                                                   .name = std::string { row->text } } };
+        // Every other built-in Isoline implements or stages is a stream's or a future's; one of a feature it
+        // refuses was refused above.
+        return streamBuiltin(canon, row->text, position);
     }
 
     Result<void> ComponentValidator::taskReturn(binary::CanonDefinition const& canon,
@@ -3709,6 +3816,96 @@ namespace
             isoline::binary::FuncType { .params = std::vector(plain->params, isoline::binary::I32),
                                         .results = std::vector(plain->results, isoline::binary::I32) },
             position);
+    }
+
+    Result<void> ComponentValidator::admitNamed(GatedForm form,
+                                                std::string_view name,
+                                                DefinitionPosition position) const
+    {
+        auto const& gate = gatedFormRow(form);
+        return admit(gate.feature, std::vformat(gate.text, std::make_format_args(name)), position);
+    }
+
+    Result<void> ComponentValidator::streamBuiltin(binary::CanonDefinition const& canon,
+                                                   std::string_view name,
+                                                   DefinitionPosition position)
+    {
+        // stream_* and future_* (component.rs:1641-2070): an `async` cancel's gate, the type, then for a
+        // read or a write its options (streamCopy()).
+        auto const rule = std::ranges::find(StreamBuiltinTable, canon.builtin, &StreamBuiltinRule::builtin);
+        Require(rule != StreamBuiltinTable.end() && !canon.immediates.empty());
+        if (rule->operation == EndOperation::Cancel && canon.immediates.back() != 0)
+            if (auto admitted = admitNamed(GatedForm::AsyncCancelOption, name, position); !admitted)
+                return admitted;
+        auto const entry = typeAt(canon.immediates.front(), position);
+        if (!entry)
+            return std::unexpected { entry.error() };
+        auto const* const type = std::get_if<TypeId>(&*entry);
+        if (type == nullptr)
+            return std::unexpected { indexError(
+                ValidationErrorCode::NotDefinedType, canon.immediates.front(), position) };
+        auto const& defined = _arena[*type];
+        if (defined.kind != rule->kind)
+            return std::unexpected { namedError(rule->kind == ValueKind::Stream
+                                                    ? ValidationErrorCode::StreamTypeRequired
+                                                    : ValidationErrorCode::FutureTypeRequired,
+                                                std::string { name },
+                                                {},
+                                                position) };
+        using isoline::binary::FuncType;
+        using isoline::binary::I32;
+        switch (rule->operation)
+        {
+            case EndOperation::New:
+                return pushCoreFunction(FuncType { .params = {}, .results = { isoline::binary::I64 } },
+                                        position);
+            case EndOperation::Read:
+            case EndOperation::Write:
+                return streamCopy(canon, *rule, types::payloadOf(defined), name, position);
+            case EndOperation::Cancel:
+                return pushCoreFunction(FuncType { .params = { I32 }, .results = { I32 } }, position);
+            case EndOperation::Drop:
+                return pushCoreFunction(FuncType { .params = { I32 }, .results = {} }, position);
+            case EndOperation::Forward: break;
+        }
+        return pushCoreFunction(FuncType { .params = { I32, I32 }, .results = {} }, position);
+    }
+
+    Result<void> ComponentValidator::streamCopy(binary::CanonDefinition const& canon,
+                                                StreamBuiltinRule const& rule,
+                                                std::optional<TypeId> element,
+                                                std::string_view name,
+                                                DefinitionPosition position)
+    {
+        // stream_read, stream_write, future_read and future_write (component.rs:1658-1737, 1872-1951): the
+        // options, the gate of a synchronous copy, the memory a payload needs and the realloc one holding
+        // a pointer needs where it is lowered. [i32 p p] -> [p] for a stream, which counts elements, and
+        // [i32 p] -> [i32] for a future, p the memory's pointer type.
+        auto const checked = options(canon.options, position);
+        if (!checked)
+            return std::unexpected { checked.error() };
+        if (checked->async != canonical::AsyncOption::Async)
+            if (auto admitted = admitNamed(GatedForm::SyncCopyOption, name, position); !admitted)
+                return admitted;
+        if (element)
+        {
+            if (!checked->memory)
+                return std::unexpected { plainError(ValidationErrorCode::MemoryRequired, position) };
+            layOutCopies();
+            if (rule.operation == EndOperation::Read && !checked->realloc
+                && _layouts[*element].pointers == canonical::PointerContent::Held)
+                return std::unexpected { plainError(ValidationErrorCode::ReallocRequired, position) };
+        }
+        return checkLower(*checked, position).and_then([&] {
+            using isoline::binary::I32;
+            auto const pointer = coreValueOf(canonical::pointerTypeRow(checked->pointer).flat);
+            return pushCoreFunction(
+                rule.kind == ValueKind::Stream
+                    ? isoline::binary::FuncType { .params = { I32, pointer, pointer },
+                                                  .results = { pointer } }
+                    : isoline::binary::FuncType { .params = { I32, pointer }, .results = { I32 } },
+                position);
+        });
     }
 
     Result<void> ComponentValidator::context(binary::CanonDefinition const& canon,

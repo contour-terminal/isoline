@@ -141,7 +141,7 @@ component-wasm-tools legacy-indices                                            8
 component-wasm-tools link                                                      0 all cm-map,cm-implements
 component-wasm-tools lots-of-aliases                                           0 all cm-map,cm-implements
 component-wasm-tools lower                                                     0 all cm-map,cm-implements
-component-wasm-tools map                                                       4 all cm-map,cm-implements
+component-wasm-tools map                                                       1 all cm-async,cm-map,cm-implements
 component-wasm-tools max-value-size                                            1 all cm-map,cm-implements,cm-fixed-length-lists
 component-wasm-tools memory64                                                  0 all cm-map,cm-implements
 component-wasm-tools memory64/async                                            8 all cm-map,cm-implements,cm64

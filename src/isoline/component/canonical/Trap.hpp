@@ -85,8 +85,9 @@ enum class TrapCode : uint8_t
     LiftDroppedStream,        ///< A stream end lifted after it was told its writable end dropped.
     LiftDoneFuture,           ///< A future end lifted after it read its value.
     LiftInWaitableSet,        ///< A stream or future end lifted while it is in a waitable set.
-    ForwardBusy,              ///< A stream or future end forwarded while it copies.
-    ForwardInWaitableSet,     ///< A stream or future end forwarded while it is in a waitable set.
+    LowerWrongEnd, ///< A host's stream or future value that is no idle, unheld end of the type lowered.
+    ForwardBusy,   ///< A stream or future end forwarded while it copies.
+    ForwardInWaitableSet,        ///< A stream or future end forwarded while it is in a waitable set.
     ForwardAfterWritableDropped, ///< A stream forwarded after it was told its writable end dropped.
     ForwardAfterReadableDropped, ///< A stream forwarded after it was told its readable end dropped.
     CancelWithoutCopy,           ///< A copy cancelled on an end that has none in progress.
@@ -197,6 +198,10 @@ inline constexpr auto TrapCodeTable = std::to_array<TrapCodeRow>({
       .format = "cannot lift stream after being notified that the writable end dropped" },
     { .code = TrapCode::LiftDoneFuture, .format = "cannot lift future after previous read succeeded" },
     { .code = TrapCode::LiftInWaitableSet, .format = "cannot lift {} while it's in a waitable set" },
+    // Isoline's own: only a host's value reaches it (Wasmtime 51 checks one in host_reader_take() and
+    // typecheck_lowered_transmit()).
+    { .code = TrapCode::LowerWrongEnd,
+      .format = "cannot lower {}: it is gone, held by an instance, or of another type" },
     { .code = TrapCode::ForwardBusy, .format = "cannot forward busy {}" },
     { .code = TrapCode::ForwardInWaitableSet, .format = "cannot forward {} while it's in a waitable set" },
     { .code = TrapCode::ForwardAfterWritableDropped,

@@ -468,6 +468,10 @@ class NoHandleOps final: public canonical::HandleOps
         types::ResourceTypeId type, canonical::ResourceValue value) noexcept override;
     [[nodiscard]] std::expected<uint32_t, canonical::Trap> lowerBorrow(
         types::ResourceTypeId type, canonical::ResourceValue value) noexcept override;
+    [[nodiscard]] std::expected<canonical::EndValue, canonical::Trap> liftEnd(
+        types::TypeArena const& arena, types::TypeId type, uint32_t index) noexcept override;
+    [[nodiscard]] std::expected<uint32_t, canonical::Trap> lowerEnd(
+        types::TypeArena const& arena, types::TypeId type, canonical::EndValue value) noexcept override;
 };
 
 /// One direct call in progress (D7's typed route), whose caller lowers the arguments and lifts the results

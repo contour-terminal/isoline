@@ -135,7 +135,8 @@ class SetWaitScope
 /// list and its pending members in an index keyed by join serial, whose node each waitable allocates once,
 /// at its first join (which may throw std::bad_alloc), and keeps for its life, so that leaving, joining
 /// again and becoming pending never allocate. The store's
-/// WaitableStore owns every waitable; a handle table names it by pointer (WaitableEntry).
+/// WaitableStore owns a subtask, its EndTable an end of a stream or a future; a handle table names either by
+/// pointer (WaitableEntry).
 class Waitable
 {
   public:

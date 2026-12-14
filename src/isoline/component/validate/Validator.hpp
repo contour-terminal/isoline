@@ -136,11 +136,14 @@ enum class ValidationErrorCode : uint8_t
     ThreadStartResults,
     ThreadTable,
     CoreFeatureDisabled,
-    StagedWithoutRules,
+    BorrowInPayload,
+    StreamOfChar,
+    StreamTypeRequired,
+    FutureTypeRequired,
 };
 
 /// The last ValidationErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastValidationErrorCode = ValidationErrorCode::StagedWithoutRules;
+inline constexpr auto LastValidationErrorCode = ValidationErrorCode::FutureTypeRequired;
 
 /// How a validation error's message is built from its row's text and the error's fields.
 enum class ValidationErrorDetail : uint8_t
@@ -453,10 +456,20 @@ inline constexpr auto ValidationErrorMessages = std::to_array<ValidationErrorRow
     { .code = ValidationErrorCode::CoreFeatureDisabled,
       .text = "core feature not enabled",
       .detail = ValidationErrorDetail::CoreGate },
-    // Isoline's own: a built-in of a staged feature (Implementation::Staged) the set admits, whose rules have
-    // not landed yet; the name is the built-in's text-format name.
-    { .code = ValidationErrorCode::StagedWithoutRules,
-      .text = "`{0}` is staged and not validated yet",
+    // A stream's and a future's payload (create_defined_type, component.rs:4120-4178); the name is the
+    // type's keyword.
+    { .code = ValidationErrorCode::BorrowInPayload,
+      .text = "`{0}` payload cannot contain a `borrow` type",
+      .detail = ValidationErrorDetail::Named },
+    { .code = ValidationErrorCode::StreamOfChar,
+      .text = "`stream<char>` is not valid at this time, use `stream<u8>` with a defined by encoding instead "
+              "for now" },
+    // The stream and future built-ins (component.rs:1641-2070): the name is the built-in's.
+    { .code = ValidationErrorCode::StreamTypeRequired,
+      .text = "`{0}` requires a stream type",
+      .detail = ValidationErrorDetail::Named },
+    { .code = ValidationErrorCode::FutureTypeRequired,
+      .text = "`{0}` requires a future type",
       .detail = ValidationErrorDetail::Named },
 });
 
@@ -580,6 +593,9 @@ enum class GatedForm : uint8_t
     Context64,
     AsyncSubtaskCancel,
     Table64,
+    AsyncCancelOption,
+    SyncCopyOption,
+    ForwardBuiltin,
 };
 
 /// One row of GatedFormTable: a gated form, its feature, and wasm-tools' refusal of it at that site.
@@ -648,6 +664,18 @@ inline constexpr auto GatedFormTable = std::to_array<GatedFormRow>({
     { .form = GatedForm::Table64, // 2243
       .feature = ComponentFeature::Memory64,
       .text = "64-bit tables require the component model 64-bit feature" },
+    // The `async` of stream.cancel-* and future.cancel-*; formatted with the built-in's name.
+    { .form = GatedForm::AsyncCancelOption, // 1775
+      .feature = ComponentFeature::MoreAsyncBuiltins,
+      .text = "async `{}` requires the component model more async builtins feature" },
+    // A stream.read, stream.write, future.read or future.write without `async`; formatted likewise.
+    { .form = GatedForm::SyncCopyOption, // 1678
+      .feature = ComponentFeature::MoreAsyncBuiltins,
+      .text = "synchronous `{}` requires the component model more async builtins feature" },
+    // stream.forward and future.forward without async, which their types need; with the built-in's name.
+    { .form = GatedForm::ForwardBuiltin,
+      .feature = ComponentFeature::Async,
+      .text = "`{}` requires the component model async feature" },
 });
 
 static_assert(
@@ -659,7 +687,7 @@ static_assert(
                 return false;
             ++index;
         }
-        return index == static_cast<std::size_t>(GatedForm::Table64) + 1;
+        return index == static_cast<std::size_t>(GatedForm::ForwardBuiltin) + 1;
     }(),
     "GatedFormTable must hold one row per GatedForm, at the index of its enumerator");
 
