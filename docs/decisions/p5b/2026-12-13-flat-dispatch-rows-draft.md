@@ -429,3 +429,61 @@ the largest diff, a mechanical sweep. T4 is the one that moves the threaded cell
    reaches 1.00 alone; arm64 needs every cut. **Decision: T1..T4**, with finding 4's safeguards.
 7. **Cache:** `ObjectFormatVersion` is 6 and needs no bump; every codegen step regenerates the five cross-host
    determinism goldens.
+
+## 8. T3 site checklist (on 9d789f5e + T2)
+
+`TableInstance` stores `RefSlot {word, row}`; `elements()` becomes a read view of `Ref` (`element(i)`, `size()`),
+and every write goes through the store, the slot's only writer: `Store::setElement(table, i, Ref)`,
+`fillElements`, `copyElements` and `growTable` fill `row` (`rows + address` for a non-null func of a store with
+rows, null otherwise). Lines are 9d789f5e + T2's.
+
+**Writers (each gets a mutation test, then a `call_indirect` through the slot):**
+
+- [ ] `runtime/Store.cpp:1045–1047` `growTable` (`growElements(instance._elements, …)`): the init value's slot.
+- [ ] `runtime/Store.cpp:254/259/267/275` `TableInstance` construct/move: the slots and `viewOf()`; `addTable`'s
+      init value.
+- [ ] `runtime/Instantiate.cpp:453` defined tables' initial values (`fillInitializedTables`).
+- [ ] `runtime/Instantiate.cpp:552` active element segments (review finding 4).
+- [ ] `execution/RuntimeStubs.cpp:610` table.fill, `:630–632` table.copy, `:653` table.init, `:672` table.get,
+      `:685` table.set: the stubs on imported tables (finding 4); get reads, set writes.
+- [ ] `interpreter/Operations.hpp:1077` fill, `:1090–1092` copy, `:1107` init, `:1203` table.set.
+- [ ] `reference/ReferenceInterpreter.cpp:1038` table.set, `:1066` fill, `:1080–1082` copy, `:1100` init.
+- [ ] `api/Store.cpp:804` the embedder's `setTable` (after `checkValues`; canonicalise a non-null host Ref's heap
+      from its kind first, finding 3).
+- [ ] `runtime/copyItems`/`fillItems` (`runtime/Bulk*`): templated over the item, so slots move whole; one
+      instantiation for `RefSlot`, the Ref-valued source of `table.init` converted per item through the store.
+- [ ] Compiled `storeRef` (both backends): word in one store, then `row = kind ? rows + clamp(addr)*24 : 0`, the
+      address clamped against `dispatchCapacity` (finding 1, `cmovae`/`csel[, csdb]`), with an edge-row test.
+
+**Readers (word → `Ref` through `refOf`, or `element(i)`):**
+
+- [ ] `api/Store.cpp:777` size, `:784` table get, `:799` bound, `:829` type.
+- [ ] `c/detail/Convert.cpp:124`, `c/detail/Vector.hpp:265/292`: these are `wasm_*_vec` arrays, not tables —
+      check, likely untouched.
+- [ ] `interpreter/Interpreter.cpp:817/821` call_indirect, `interpreter/Operations.hpp:1178` size, `:1197/1201`
+      table.get.
+- [ ] `reference/ReferenceInterpreter.cpp:446/448` call_indirect, `:1025/1027` table.get, `:1045` size.
+- [ ] `runtime/Instantiate.cpp:70` limits; `runtime/Store.cpp:664` the exception sweep's `scan` (a slot's word),
+      `:944` release, `:984` forwarders.
+- [ ] `tests/differential/DifferentialRunner.cpp:247` observation of tables: compares `Ref`s, and gains the
+      `row == rowOf(word)` sweep over every table after each run (finding 4).
+- [ ] Compiled `loadRef` (both backends): one 8-byte load of `RefSlot::word`.
+
+**Layout:** `runtime/RawValue.hpp` (`RefLayoutOf`, 4), `compiler/ContextLayout.hpp` (`RefFieldLayout`, `RefLayout`,
+`TableViewField::Data`; 12), `compiler/intermediate/Operation.hpp` (4, the TableElement immediates),
+`compiler/intermediate/Guards.hpp` (1), `compiler/translation/Translator.cpp` (1, `tableElementImmediates`), the
+selectors (x86-64 1, arm64 1, plus `arm64/Lowering.hpp` 1); `tests/determinism/context-layout.golden`
+(`Ref …` lines become `RefSlot word 0 8`, `RefSlot row 8 8`); `TableView::data` becomes `RefSlot*`.
+
+**Tests that index tables directly:** `runtime/Instantiate_test.cpp` (7), `reference/ReferenceInterpreter_test.cpp`
+(5), `runtime/Store_test.cpp` (3), `tests/differential/DifferentialRunner_test.cpp` (2),
+`interpreter/NullNormalization_test.cpp` (2), `execution/CompiledExecutor_test.cpp` (2), `runtime/Views_test.cpp`,
+`interpreter/Tables_test.cpp`, `execution/RuntimeStubs_test.cpp` (1 each).
+
+**Boundary (finding 3):** `runtime/ValueCheck.cpp:58–86` `checkReference` reads no non-null heap; canonicalise
+there or in `api/Store.cpp`'s entry points (`setTable`, `call` arguments, global sets, host results), with a test
+that a host Ref with a non-zero `heap.typeIndex` comes back canonical.
+
+**T4 then:** `LoadTableRow(slot) → Pointer` with the null trap on it, replacing `loadTableElement` +
+`refIsNull` + `checkDispatch` in `Translator.cpp:1683`'s `call_indirect`; the slot pointer is already clamped by
+`checkTable`, so no new clamp. arm64 goldens in all three Spectre/barrier combinations.
