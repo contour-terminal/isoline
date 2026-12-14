@@ -989,11 +989,33 @@ class SelfHostedTest(unittest.TestCase):
             if job not in capped:
                 with self.subTest(job=job):
                     self.assertNotIn("ISOLINE_CPU_FEATURE_CAP", fields["text"])
+        # And in no other workflow but fuzz.yml, whose dispatched campaigns force a tier (test_aFuzzCampaignCapsTheCpuByItsCapInputAlone).
         for workflow in sorted(WORKFLOWS.glob("*.yml")):
-            if workflow.name != "build.yml":
+            if workflow.name not in ("build.yml", "fuzz.yml"):
                 with self.subTest(workflow=workflow.name):
                     self.assertNotIn("ISOLINE_CPU_FEATURE_CAP", workflow.read_text(encoding="utf-8"))
         self.assertIn("linux-avx512-sde", jobs)
+
+    def test_aFuzzCampaignCapsTheCpuByItsCapInputAlone(self):
+        # fuzz.yml's dispatch takes a cap (P5b D21, D27: hours per x86-64 tier): none, or a row of CpuFeatureCapTable,
+        # every row offered so that the choice cannot drift from the table. The job sets ISOLINE_CPU_FEATURE_CAP from
+        # that input alone, empty for none and for every other trigger, and no other line of it sets the variable.
+        text = (WORKFLOWS / "fuzz.yml").read_text(encoding="utf-8")
+        dispatch = text.split("\n  workflow_dispatch:\n", 1)[1].split("\npermissions:", 1)[0]
+        cap = re.search(r"\n      cap:\n((?:        .*\n)+)", dispatch)
+        self.assertIsNotNone(cap, "fuzz.yml's dispatch has no cap input")
+        options = re.search(r"\n        options: \[(.*)\]\n", "\n" + cap.group(1))
+        self.assertEqual([option.strip() for option in options.group(1).split(",")], ["none", *cpuFeatureCapNames()])
+        self.assertIn("\n        default: none\n", "\n" + cap.group(1))
+        setters = [line.strip() for line in text.splitlines()
+                   if "ISOLINE_CPU_FEATURE_CAP" in line and not line.strip().startswith("#")
+                   and re.match(r"\s*ISOLINE_CPU_FEATURE_CAP\s*[:=]", line)]
+        self.assertEqual(setters, ["ISOLINE_CPU_FEATURE_CAP: ${{ inputs.cap != 'none' && inputs.cap || '' }}"])
+        header = workflowJobs("fuzz.yml")["fuzz"]["text"].split("\n    steps:\n")[0] + "\n"
+        self.assertRegex(header, r"\n    env:\n(?:      .*\n)*      ISOLINE_CPU_FEATURE_CAP: ")
+        # Before it fuzzes, the job checks the cap against the runner's CPU, and keeps what it found.
+        self.assertIn("isoline-fuzz-cpu", text)
+        self.assertIn("out/fuzz/cpu.txt", text)
 
     def test_aRunThatSavesAStoreKeepsTheShardedJobsHosted(self):
         # The stores in the Actions cache are what a hosted run (a fork's, or any with the switch off) compiles
