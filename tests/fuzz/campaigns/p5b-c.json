@@ -46,7 +46,7 @@
             "cpuHoursCounted": 0,
             "cpuHoursOnFixedTreeInfo": 0,
             "cpuHoursPendingFix": 53.0,
-            "status": "OPEN: the desktop ran about 53 h, with the AVX-512 finding; those hours count once the finding is fixed on master and replays green, and lane 2 AVX-512 is re-run on the fixed tree"
+            "status": "the first 53 h on the desktop hit the AVX-512 finding (fixed by #341; they count under the owner ruling once it replays green, to be confirmed); lane 2 AVX-512 hours on the fixed tree are running until about 23:30 (14 processes, no findings so far)"
         },
         {
             "run": "lane2-x86-64-avx2",
@@ -2272,6 +2272,22 @@
             "note": "about 40 CPU-hours (6 processes x 6.67 h); the per-cap split, exact hours and execs are to be filled in from the desktop"
         },
         {
+            "name": "lane2-x86-64-avx512.fixed-tree.local",
+            "workflow": null,
+            "runId": null,
+            "url": null,
+            "host": "Zen 5 9950X3D local",
+            "local": true,
+            "status": "running until about 23:30",
+            "cpuFeatureCap": "avx512 and avx512-full",
+            "run": "differential-production",
+            "processes": 14,
+            "cpuHours": null,
+            "execs": null,
+            "findings": [],
+            "note": "lane 2 AVX-512 hours on the tree with #341; no findings so far. Deviations: timeouts from runner and agent CPU contention, and relaunched processes seeded from the run's own corpus; to be filled in from the desktop"
+        },
+        {
             "name": "lane2-x86-64-avx512.local",
             "workflow": null,
             "runId": null,
@@ -2290,8 +2306,8 @@
             "findings": [
                 {
                     "ref": "avx512-refused-to-lower",
-                    "status": "OPEN",
-                    "note": "'compiled.production refused to lower, reference lowered'; 2 findings, reproducing at avx512 and avx512-full but not at avx2; being fixed on branch fix/fuzz-avx512-refused-to-lower",
+                    "status": "closed: fixed by #341",
+                    "note": "'compiled.production refused to lower, reference lowered'; 2 findings, reproducing at avx512 and avx512-full but not at avx2",
                     "evidenceFiles": "PLACEHOLDER: file names to follow from the desktop"
                 }
             ],
@@ -2301,9 +2317,9 @@
     "findings": [
         {
             "id": "avx512-refused-to-lower",
-            "pr": "branch fix/fuzz-avx512-refused-to-lower (no PR yet)",
-            "status": "OPEN: new AVX-512-tier finding, 2026-12-14; fix in progress; lane 2 AVX-512 hours to be re-run on the fixed tree",
-            "note": "desktop Zen 5 local, lane 2 (production): 'compiled.production refused to lower, reference lowered'; reproduces at the avx512 and avx512-full caps, not at avx2; evidence files: PLACEHOLDER (to follow from the desktop)"
+            "pr": "#341",
+            "status": "closed: fixed and merged 2026-12-14 (regressions 8 and 9); lane 2 AVX-512 hours are being re-run on the fixed tree",
+            "note": "root cause: per-pad back-edge polls made code grow with calls x clauses, so modules hit ArtifactTooLarge at every tier, and AVX-512's larger slow path crossed the cap first; the fix is one cold shared back-edge block per loop, in translation, arch-neutral. It involves exception pads, so it is listed in both records. desktop Zen 5 local, lane 2 (production): 'compiled.production refused to lower, reference lowered'; reproduced at the avx512 and avx512-full caps, not at avx2; evidence files: PLACEHOLDER (to follow from the desktop)"
         },
         {
             "id": "arm64-and-compile-parallelmoves-double-root-store",
@@ -2343,7 +2359,7 @@
             "note": "x86-64 'refused to lower': a live-through exnref root stored again on a block edge; hit by CI run 49141987994 (crash-769104fd) and by master-dispatched lane-1 runs 48976164856 and 48976173094 (arm64, 'compiled.deterministic ... refused to lower'). A P5b-b finding, listed in both records"
         }
     ],
-    "findingsOpen": "OPEN: the AVX-512 refused-to-lower finding of the desktop's lane 2 (see findings). Replay on master 833b5e75 of every failure input of the shared runs (21 recovered inputs; 17 differential inputs on arm64 natively, the x86-64 ones also under a Rosetta x86-64 build, 4 compile inputs both ways): none reproduces, none is 'new'. Not matched by the logs to a known finding, only by lane and commit: x86-64 run 49129398023's crash-bd7923fa and crash-042e276e (deadly signal, no message; probably #326/#328) and arm64 run 49129428481's crash-127bb983 (probably #325); 49129398023's third crash 2bfcc49e (globals divergence, probably #326/#328) is lost (run cancelled), not reproducible; its class is covered by the other inputs of run 49129398023, which replay clean. Residual risk: the Rosetta build runs no AVX-512 tier, so x86-64 AVX-512-only paths are covered by the desktop's local runs.",
+    "findingsOpen": "No open finding is known: the AVX-512 refused-to-lower finding of the desktop's lane 2 is fixed by #341 (see findings). Replay on master 833b5e75 of every failure input of the shared runs (21 recovered inputs; 17 differential inputs on arm64 natively, the x86-64 ones also under a Rosetta x86-64 build, 4 compile inputs both ways): none reproduces, none is 'new'. Not matched by the logs to a known finding, only by lane and commit: x86-64 run 49129398023's crash-bd7923fa and crash-042e276e (deadly signal, no message; probably #326/#328) and arm64 run 49129428481's crash-127bb983 (probably #325); 49129398023's third crash 2bfcc49e (globals divergence, probably #326/#328) is lost (run cancelled), not reproducible; its class is covered by the other inputs of run 49129398023, which replay clean. Residual risk: the Rosetta build runs no AVX-512 tier, so x86-64 AVX-512-only paths are covered by the desktop's local runs.",
     "sharedRunIds": [
         48948956344,
         48948958912,
