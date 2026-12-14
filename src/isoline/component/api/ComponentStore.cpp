@@ -162,10 +162,12 @@ namespace
                                            .mismatch = std::nullopt };
     }
 
-    /// @p error, or the failure a host callee of the call recorded instead (StoreState::pendingFailure).
+    /// @p error, or the failure a host callee of the call recorded instead (StoreState::pendingFailure). A
+    /// call that ends as the store unwinds leaves it alone: it is of the call whose failure locked the store
+    /// down, which takes it once the unwind is done (D13).
     [[nodiscard]] ComponentCallError pendingOr(StoreState& state, ComponentCallError error)
     {
-        if (!state.pendingFailure)
+        if (!state.pendingFailure || state.runtime.scheduler().isUnwinding())
             return error;
         auto pending = std::move(*state.pendingFailure);
         state.pendingFailure.reset();
@@ -196,13 +198,14 @@ namespace
             canonical::Values const& args,
             canonical::ValueBuilder& results) noexcept override
         {
-            // The store's ComponentStore cannot move while a call runs (checked there). The owns lifted
-            // into the arguments left the guest's table: the host holds them (R12).
+            // The store's ComponentStore cannot move while a call runs on a thread (checked there); it can
+            // while a call is blocked on a fiber, so context.store() names where the store is now. The owns
+            // lifted into the arguments left the guest's table: the host holds them (R12).
             auto const owns = runtime::ownsOf(args);
             if (auto held = hold(*_state, owns); !held)
             {
                 // The owns left the guest's table and the host cannot hold them: the store destroys the host
-                // resources among them at its end, and the call fails ResourceExhausted.
+                // resources among them as it locks down (D13), and the call fails ResourceExhausted.
                 _state->runtime.resources().adoptOrphans(owns);
                 _state->pendingFailure =
                     callError(ComponentCallFailure::ResourceExhausted, std::move(held.error()));
@@ -393,15 +396,25 @@ HostResourceType::HostResourceType(std::string name, std::shared_ptr<IHostResour
 {
 }
 
+HostComponentContext::HostComponentContext(ComponentStore& store) noexcept: _state { store._state.get() }
+{
+    ISOLINE_PRECONDITION(_state != nullptr);
+}
+
+ComponentStore& HostComponentContext::store() noexcept
+{
+    return *_state->owner;
+}
+
 std::expected<ResourceValue, canonical::Trap> HostComponentContext::newOwn(HostResourceType const& type,
                                                                            uint32_t rep) const
 {
-    return _store->hostResource(type, rep, canonical::Ownership::Own);
+    return _state->owner->hostResource(type, rep, canonical::Ownership::Own);
 }
 
 std::expected<void, ComponentCallError> HostComponentContext::drop(ResourceValue value) const noexcept
 {
-    return _store->drop(value);
+    return _state->owner->drop(value);
 }
 
 types::FunctionTypeInfo const* ComponentFunction::type() const noexcept
@@ -555,12 +568,13 @@ std::expected<canonical::Values, ComponentCallError> ComponentInstance::call(
         !called)
         return std::unexpected { pendingOr(*state, fromRuntime(std::move(called.error()))) };
     // The owns returned left the guest's table: the host holds them (R12), or, past its caps, the store
-    // destroys their host resources at its end and locks down, as the row says.
+    // locks down, as the row says, and destroys their host resources with the records it releases (D13).
     auto const returned = runtime::ownsOf(*results);
     if (auto held = hold(*state, returned); !held)
     {
         store.resources().adoptOrphans(returned);
         store.lockDown();
+        store.unwindIfLockedDown();
         return std::unexpected { callError(ComponentCallFailure::ResourceExhausted,
                                            std::move(held.error())) };
     }
@@ -602,6 +616,9 @@ ComponentCallError ComponentInstance::directFailure(runtime::CallError error) co
 {
     auto* const state = live();
     ISOLINE_INVARIANT(state != nullptr); // the call ran in it
+    // The call locked the store down and is no longer counted: the outermost entry unwinds the threads left
+    // blocked (D13). Here, on the cold side of the caller's one test of the outcome (D19).
+    state->runtime.unwindIfLockedDown();
     return pendingOr(*state, fromRuntime(std::move(error)));
 }
 
@@ -688,7 +705,12 @@ StoreState::~StoreState()
     // reaches refuses (StoreDeleted); the ComponentStore no longer names this state, so the store refuses
     // too.
     alive.reset();
-    // The owns the host still holds are destroyed once each, as a guest table's are: a host type's
+    // A call that returned may have left threads blocked, some in a host function's frames, which may name
+    // any record here: they unwind first, while all of it lives, and the guests' records go with them (D13),
+    // as at a lockdown. A store its lockdown released has nothing left to do here.
+    runtime.lockDown();
+    runtime.unwindIfLockedDown();
+    // The owns the host still holds are destroyed once each, as a guest table's were: a host type's
     // destructor runs, and no guest code (R12, D6). The table is moved out first, so nothing a destructor
     // does reaches the nodes the loop walks.
     auto const held = std::exchange(hostOwns, {});
@@ -725,12 +747,12 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
 
 namespace
 {
-    /// Whether a call or an instantiation of @p state runs: what forbids moving its store.
+    /// Whether a call or an instantiation of @p state runs, or its lockdown's release: what forbids moving
+    /// its store.
     [[nodiscard]] bool isBusyState(StoreState const& state) noexcept
     {
         // A call on one of its fibers counts in no activeCalls(): the thread running is what tells it.
-        return state.runtime.activeCalls() != 0 || state.runtime.currentThread() != nullptr
-               || state.runtime.state() == runtime::StoreState::Instantiating;
+        return state.runtime.activeCalls() != 0 || state.runtime.currentThread() != nullptr;
     }
 } // namespace
 
@@ -833,8 +855,11 @@ std::expected<ComponentInstance, InstantiateComponentError> ComponentStore::inst
         if (resolution.refusal)
             return std::unexpected { std::move(*resolution.refusal) };
         auto root = _state->runtime.instantiate(component.code(), resolution.imports);
-        // A host callee's ResourceExhausted during a start function is the instantiation's failure.
-        _state->pendingFailure.reset();
+        // A host callee's ResourceExhausted during a start function is the instantiation's failure. One
+        // pending while the store is busy is another entry's: that of the call this instantiation was refused
+        // in, or of the one whose lockdown ran the host destructor that asked for it.
+        if (!isBusyState(*_state))
+            _state->pendingFailure.reset();
         if (!root)
             return std::unexpected { InstantiateComponentError { std::move(root.error()) } };
         return ComponentInstance { *_state, _state->serial, *root, component };
@@ -899,7 +924,10 @@ std::expected<void, ComponentCallError> ComponentStore::drop(ResourceValue value
                     auto error =
                         pendingOr(*_state, fromRuntime(runtime::CallError { std::move(destroyed.error()) }));
                     if (componentCallFailureRow(error.failure).effect == StoreEffect::LocksDown)
+                    {
                         store.lockDown();
+                        store.unwindIfLockedDown();
+                    }
                     return std::unexpected { std::move(error) };
                 }
                 return {};

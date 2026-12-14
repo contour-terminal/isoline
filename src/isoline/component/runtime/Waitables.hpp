@@ -416,8 +416,12 @@ class WaitableStore
     WaitableStore& operator=(WaitableStore const&) = delete;
     WaitableStore(WaitableStore&&) = delete;
     WaitableStore& operator=(WaitableStore&&) = delete;
-    /// Destroys every waitable, then every set, releasing their bytes.
+    /// Destroys every waitable, then every set, releasing their bytes (destroyAll()).
     ~WaitableStore();
+
+    /// Destroys every waitable, then every set, releasing their bytes: a store's end, or a locked-down
+    /// store's records once its threads unwound (D13). Precondition (checked): no thread waits on any.
+    void destroyAll() noexcept;
 
     /// Makes a waitable of type @p T, charging sizeof(T) first.
     /// @param args What T's constructor takes.

@@ -24,6 +24,14 @@
 namespace isoline::component::runtime
 {
 
+/// Whether a ComponentStore may still run guest code (D6, Component Invariant #1).
+enum class StoreState : uint8_t
+{
+    Live,          ///< It may.
+    Instantiating, ///< It may, and an instantiate() runs: a nested one is refused (Reentrant).
+    LockedDown,    ///< A trap ended a call or an instantiation: no guest code of it runs again.
+};
+
 /// Whether a tick found a thread to run.
 enum class TickOutcome : uint8_t
 {
@@ -181,9 +189,9 @@ class Scheduler
     [[nodiscard]] Thread* currentThread() const noexcept { return _current; }
 
     /// The thread whose code runs now (definitions.py's current_thread()): the innermost on the current
-    /// stack. A call on its caller's stack (an inline call, a guest destructor, a `realloc`) runs under a
-    /// seatless thread of its own (TaskInProgress), innermost while it runs, so it is never mistaken for the
-    /// thread whose stack it borrows.
+    /// stack. A call on its caller's stack (an inline call, a guest destructor, a `realloc`, a core start
+    /// function) runs under a seatless thread of its own (TaskInProgress), innermost while it runs, so it is
+    /// never mistaken for the thread whose stack it borrows.
     /// @return It; the current thread when no such call runs on its stack; null on the host's stack outside
     ///         one.
     [[nodiscard]] Thread* innermostThread() const noexcept;
@@ -259,6 +267,17 @@ class Scheduler
     /// Precondition (checked): on the host's stack.
     void unwindAll() noexcept;
 
+    /// Unwinds every blocked thread once the store is locked down (D13), as unwindAll() does: called by each
+    /// outermost host entry as it returns, never from a fiber (ComponentStore::unwindIfLockedDown()). Each
+    /// thread's outcome is dropped, as the entry already reported the trap that locked the store down.
+    /// @param state The store's state: nothing happens unless it is StoreState::LockedDown.
+    /// Precondition (checked): on the host's stack.
+    void unwindIfLockedDown(StoreState state) noexcept;
+
+    /// Whether the scheduler unwinds its threads (unwindAll()): a block then returns Unwound at once.
+    /// @return Whether it does.
+    [[nodiscard]] bool isUnwinding() const noexcept { return _unwinding == Unwinding::Yes; }
+
     /// @return The live threads.
     [[nodiscard]] std::size_t liveThreads() const noexcept { return _threads.size(); }
 
@@ -328,15 +347,16 @@ class Scheduler
     uint64_t _random; ///< The seeded generator's state.
 };
 
-/// A call on its caller's stack in progress while it lives (an inline call, a guest destructor, a `realloc`):
-/// its Task, begun on construction and ended (returned or trapped) on destruction, and its seatless thread
-/// (Seatless), registered in its instance's thread table with its context slots [0,0] (definitions.py's
-/// implicit thread of the call, Wasmtime 51's GuestThread). While it lives, the thread is the innermost of
-/// the stack the call runs on (Scheduler::innermostThread()), and its task the current one: the call borrows
-/// its caller's stack, never its caller's thread or task. Its task has no function, so a `task.return` under
-/// it traps (TaskSynchronous): a sync-lifted export's, and a guest destructor's, which definitions.py's
-/// canon_resource_drop lifts synchronously. A thread its task made (a destructor's `thread.new-indirect`)
-/// outlives it, and the task ends with the last of them (TaskTable::endWhenThreadless()).
+/// A call on its caller's stack in progress while it lives (an inline call, a guest destructor, a `realloc`,
+/// a core start function): its Task, begun on construction and ended (returned or trapped) on destruction,
+/// and its seatless thread (Seatless), registered in its instance's thread table with its context slots [0,0]
+/// (definitions.py's implicit thread of the call, Wasmtime 51's GuestThread). While it lives, the thread is
+/// the innermost of the stack the call runs on (Scheduler::innermostThread()), and its task the current one:
+/// the call borrows its caller's stack, never its caller's thread or task. Its task has no function, so a
+/// `task.return` under it traps (TaskSynchronous): a sync-lifted export's, a start function's, and a guest
+/// destructor's, which definitions.py's canon_resource_drop lifts synchronously. A thread its task made (a
+/// destructor's `thread.new-indirect`) outlives it, and the task ends with the last of them
+/// (TaskTable::endWhenThreadless()).
 class TaskInProgress
 {
     /// The key of the constructor, which only begin() and beginIn() make, once they made room for the thread:

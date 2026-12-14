@@ -9,6 +9,7 @@
 #include <expected>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -39,11 +40,13 @@
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
+using isoline::component::api::Component;
 using isoline::component::api::ComponentCallDetail;
 using isoline::component::api::ComponentCallError;
 using isoline::component::api::ComponentCallFailure;
 using isoline::component::api::ComponentCallFailureTable;
 using isoline::component::api::ComponentConfig;
+using isoline::component::api::ComponentInstance;
 using isoline::component::api::ComponentStore;
 using isoline::component::api::FunctionTypeSpec;
 using isoline::component::api::HostComponentContext;
@@ -90,6 +93,9 @@ using isoline::component::canonical::TrapCode;
 using isoline::component::canonical::ValueBuilder;
 using isoline::component::canonical::ValueErrorCode;
 using isoline::component::canonical::Values;
+using isoline::component::runtime::IHostResourceDestructor;
+using isoline::component::runtime::InstantiationFailure;
+using isoline::component::runtime::InstantiationFailureKind;
 using isoline::component::runtime::TaskExclusivity;
 using isoline::component::runtime::Thread;
 using isoline::component::runtime::testing::coreModule;
@@ -98,6 +104,7 @@ using isoline::component::runtime::testing::embedderFailure;
 using isoline::component::runtime::testing::functionType;
 using isoline::component::runtime::testing::option;
 using isoline::component::runtime::testing::RecordingDestructor;
+using isoline::component::runtime::testing::stagedOptions;
 using isoline::component::types::DefinedType;
 using isoline::component::types::ValueKind;
 using isoline::runtime::testing::ReportedContractChecks;
@@ -576,10 +583,13 @@ TEST_CASE("HostResources.guestResourceToHost")
     {
         auto const bad = callWith(instance, "make-bad");
         REQUIRE(bad.has_value());
+        auto const& handles = store.runtime().resources().budget();
+        CHECK(handles.used() != 0); // the slot the owns made went through
         auto const dropped = store.drop(bad->root(0).resource());
         REQUIRE_FALSE(dropped.has_value());
         CHECK(dropped.error().failure == ComponentCallFailure::Trap);
         CHECK(store.isLockedDown());
+        CHECK(handles.used() == 0); // the drop is the outermost entry: the store gave back its handles
     }
     SECTION("a guest destructor does not run in a locked-down store")
     {
@@ -1471,8 +1481,8 @@ TEST_CASE("HostResources.failedLoweringKeepsTheOwn")
     }
     SECTION("a callee that traps once it holds the own")
     {
-        // The own was passed: the guest's table holds it, so the host does not, and the store's end
-        // destroys it once.
+        // The own was passed: the guest's table holds it, so the host does not, and the lockdown destroys
+        // it once (D13).
         auto linker = Linker { ComponentConfig {} };
         require(linker.defineResource("r", type));
         {
@@ -1484,7 +1494,7 @@ TEST_CASE("HostResources.failedLoweringKeepsTheOwn")
             auto const dropped = store.drop(*own);
             REQUIRE_FALSE(dropped.has_value());
             CHECK(dropped.error().failure == ComponentCallFailure::ArgumentMismatch);
-            CHECK(destructor->destroyed.empty());
+            CHECK(destructor->destroyed == std::vector<uint32_t> { 9 });
         }
         CHECK(destructor->destroyed == std::vector<uint32_t> { 9 });
     }
@@ -1618,7 +1628,7 @@ TEST_CASE("HostResources.failedLoweringKeepsTheOwn")
 TEST_CASE("HostResources.guestToGuestOwnIsNoHosts")
 {
     // An own B returns to A that cannot be lowered into A goes back to B, whose trap locked the store
-    // down: the store's end destroys it, once, and the host, which never held it, cannot drop it.
+    // down: the lockdown destroys it, once (D13), and the host, which never held it, cannot drop it.
     auto harness = ApiHarness {};
     auto const destructor = std::make_shared<RecordingDestructor>();
     auto const type = HostResourceType { "r", destructor };
@@ -1649,7 +1659,7 @@ TEST_CASE("HostResources.guestToGuestOwnIsNoHosts")
             store.drop(ResourceValue { .type = own->type, .rep = 20, .ownership = Ownership::Own });
         REQUIRE_FALSE(dropped.has_value());
         CHECK(dropped.error().failure == ComponentCallFailure::ArgumentMismatch);
-        CHECK(destructor->destroyed.empty());
+        CHECK(destructor->destroyed == std::vector<uint32_t> { 20 });
     }
     CHECK(destructor->destroyed == std::vector<uint32_t> { 20 });
 }
@@ -1658,7 +1668,7 @@ TEST_CASE("HostResources.failedResultLiftKeepsTheOwn")
 {
     // give() -> tuple<own<r>, string> returns make's own and a string out of bounds: the lift to the host
     // fails after it took the own, which goes back to the guest, whose trap locks the store down. The
-    // host never held it, and the store's end destroys it, once.
+    // host never held it, and the lockdown destroys it, once (D13).
     auto harness = ApiHarness {};
     auto builder = ComponentBuilder {};
     auto const r =
@@ -1719,7 +1729,7 @@ TEST_CASE("HostResources.failedResultLiftKeepsTheOwn")
             store.drop(ResourceValue { .type = held->type, .rep = 40, .ownership = Ownership::Own });
         REQUIRE_FALSE(dropped.has_value());
         CHECK(dropped.error().failure == ComponentCallFailure::ArgumentMismatch);
-        CHECK(destructor->destroyed.empty());
+        CHECK(destructor->destroyed == std::vector<uint32_t> { 40 });
     }
     CHECK(destructor->destroyed == std::vector<uint32_t> { 40 });
 }
@@ -2142,4 +2152,395 @@ TEST_CASE("ComponentStore.memory64ListArgument")
     CHECK(u32Of(instance.call(*sum, *built)) == 6);
     CHECK(u32Of(callWith(instance, "calls")) == 1);
     CHECK(u32Of(callWith(instance, "size")) == 3);
+}
+
+namespace
+{
+
+/// A host destructor that runs @p onDestroy, if any, for each representation it destroys.
+class CallbackDestructor final: public IHostResourceDestructor
+{
+  public:
+    void destroy(uint32_t rep) noexcept override
+    {
+        destroyed.push_back(rep);
+        if (onDestroy)
+            onDestroy();
+    }
+
+    std::function<void()> onDestroy {}; ///< What a destruction runs.
+    std::vector<uint32_t> destroyed {}; ///< Each representation destroyed, in order.
+};
+
+/// A store, at most one host-held own, with an instance whose guest table keeps owns of the host resource
+/// `r`: `make` makes one and `take` is given one, which the host forgets. Its exports: `trap` makes one, then
+/// traps; `hoard` makes two and gives each to `take`, whose second the host may not hold; `pair` makes three
+/// and returns two.
+struct KeeperRig
+{
+    KeeperRig()
+    {
+        auto const type = HostResourceType { "r", destructor };
+        require(linker.defineResource("r", type));
+        auto const own = linker.ownType(type);
+        REQUIRE(own.has_value());
+        require(linker.defineFunction("make",
+                                      functionSpec({}, *own),
+                                      hostFunction([this, type](HostComponentContext& context,
+                                                                Values const&,
+                                                                ValueBuilder& results) -> HostResult {
+                                          auto fresh = context.newOwn(type, ++made);
+                                          if (!fresh)
+                                              return std::unexpected { embedderFailure() };
+                                          results.resource(*fresh);
+                                          return {};
+                                      })));
+        require(linker.defineFunction(
+            "take",
+            FunctionTypeSpec { .params = { { "x", *own } }, .result = std::nullopt },
+            hostFunction(
+                [](HostComponentContext&, Values const&, ValueBuilder&) -> HostResult { return {}; })));
+        store.emplace(harness.store(isoline::component::ComponentLimits { .maxHostOwns = 1 }));
+        instance.emplace(instanceOf(store->instantiate(component, linker)));
+    }
+
+    ApiHarness harness {};
+    Component component = harness.load(componentText(R"((component
+      (import "r" (type $r (sub resource)))
+      (import "make" (func $make (result (own $r))))
+      (import "take" (func $take (param "x" (own $r))))
+      (core func $make-core (canon lower (func $make)))
+      (core func $take-core (canon lower (func $take)))
+      (core module $m
+        (import "" "make" (func $make (result i32)))
+        (import "" "take" (func $take (param i32)))
+        (memory (export "mem") 1)
+        (func (export "trap") (drop (call $make)) unreachable)
+        (func (export "pair") (result i32)
+          (drop (call $make))
+          (i32.store (i32.const 16) (call $make))
+          (i32.store (i32.const 20) (call $make))
+          (i32.const 16))
+        (func (export "hoard") (local $first i32) (local $second i32)
+          (local.set $first (call $make))
+          (local.set $second (call $make))
+          (call $take (local.get $first))
+          (call $take (local.get $second))))
+      (core instance $i (instantiate $m (with "" (instance
+        (export "make" (func $make-core))
+        (export "take" (func $take-core))))))
+      (func (export "trap") (canon lift (core func $i "trap")))
+      (func (export "hoard") (canon lift (core func $i "hoard")))
+      (func (export "pair") (result (tuple (own $r) (own $r)))
+        (canon lift (core func $i "pair") (memory (core memory $i "mem"))))))"));
+    std::shared_ptr<CallbackDestructor> destructor = std::make_shared<CallbackDestructor>();
+    Linker linker { ComponentConfig {} };
+    uint32_t made = 0; ///< The representation made last.
+    std::optional<ComponentStore> store {};
+    std::optional<ComponentInstance> instance {};
+};
+
+} // namespace
+
+TEST_CASE("ComponentStore.destroyedWhileReleasingIsAContractViolation", "[.contract]")
+{
+    // Destroying the store from a host destructor its lockdown runs ends the process (ISOLINE_PRECONDITION),
+    // rather than free the records the release is walking. Hidden: CTest runs it alone and expects the report
+    // (isoline_component_contract_store_destroyed_while_releasing).
+    ReportedContractChecks const checks;
+    auto rig = KeeperRig {};
+    rig.destructor->onDestroy = [&] {
+        rig.store.reset();
+    };
+    std::ignore = callWith(*rig.instance, "trap");
+    std::puts("contract-test: the check let the call through");
+    FAIL("the store was destroyed mid-release without a contract violation");
+}
+
+namespace
+{
+
+/// A store, at most one host-held own, of an instance that leaves a thread blocked inside the host function
+/// `host`: called on a fiber, `host` calls the instance's async-typed export `never`, which waits forever,
+/// and runs @ref onUnwound once that call failed. Its exports: `leave` makes an own of the host resource `r`,
+/// which the guest keeps, lets a thread block in `host` and returns; `trap` traps; `overflow` does as `leave`
+/// does, then hands the host two owns, whose second it may not hold.
+struct BlockedInHostRig
+{
+    BlockedInHostRig()
+    {
+        require(linker.defineResource("r", type));
+        auto const own = linker.ownType(type);
+        REQUIRE(own.has_value());
+        require(linker.defineFunction(
+            "make",
+            functionSpec({}, *own),
+            hostFunction(
+                [this](HostComponentContext& context, Values const&, ValueBuilder& results) -> HostResult {
+                    auto fresh = context.newOwn(type, ++made);
+                    if (!fresh)
+                        return std::unexpected { embedderFailure() };
+                    results.resource(*fresh);
+                    return {};
+                })));
+        require(linker.defineFunction(
+            "take",
+            FunctionTypeSpec { .params = { { "x", *own } }, .result = std::nullopt },
+            hostFunction(
+                [](HostComponentContext&, Values const&, ValueBuilder&) -> HostResult { return {}; })));
+        require(linker.defineFunction(
+            "host",
+            functionSpec({}, std::nullopt),
+            hostFunction([this](HostComponentContext& context, Values const&, ValueBuilder&) -> HostResult {
+                nested.emplace(failureOf(callWith(*instance, "never")));
+                events.emplace_back("host unwound");
+                if (onUnwound)
+                    onUnwound(context);
+                return std::unexpected { embedderFailure() };
+            })));
+        destructor->onDestroy = [this] {
+            events.push_back(std::format("destroyed {}", destructor->destroyed.back()));
+        };
+        store = std::make_unique<ComponentStore>(
+            harness.store(isoline::component::ComponentLimits { .maxHostOwns = 1 }));
+        instance.emplace(instanceOf(store->instantiate(component, linker)));
+    }
+
+    BlockedInHostRig(BlockedInHostRig const&) = delete;
+    BlockedInHostRig(BlockedInHostRig&&) = delete;
+    BlockedInHostRig& operator=(BlockedInHostRig const&) = delete;
+    BlockedInHostRig& operator=(BlockedInHostRig&&) = delete;
+    /// The store goes while what its unwound frames and host destructors reach lives.
+    ~BlockedInHostRig() { store.reset(); }
+
+    /// Calls `leave` (REQUIREd to return), which leaves a thread blocked in `host`.
+    void leaveBlocked()
+    {
+        REQUIRE(callWith(*instance, "leave").has_value());
+        REQUIRE(store->runtime().scheduler().liveThreads() == 2); // host's and never's
+        REQUIRE_FALSE(nested.has_value());
+        CHECK_FALSE(store->isBusy());
+    }
+
+    ApiHarness harness {};
+    Component component = harness.load(
+        componentText(R"((component
+      (import "r" (type $r (sub resource)))
+      (import "make" (func $make (result (own $r))))
+      (import "take" (func $take (param "x" (own $r))))
+      (import "host" (func $host))
+      (component $G
+        (import "host" (func $host))
+        (core module $libc (memory (export "mem") 1))
+        (core instance $libc (instantiate $libc))
+        (alias core export $libc "mem" (core memory $mem))
+        (core func $host (canon lower (func $host)))
+        (core func $set-new (canon waitable-set.new))
+        (core func $wait (canon waitable-set.wait (memory $mem)))
+        (core module $m
+          (import "" "host" (func $host))
+          (import "" "set-new" (func $set-new (result i32)))
+          (import "" "wait" (func $wait (param i32 i32) (result i32)))
+          (func (export "call-host") (call $host))
+          (func (export "never") (drop (call $wait (call $set-new) (i32.const 0)))))
+        (core instance $i (instantiate $m (with "" (instance
+          (export "host" (func $host))
+          (export "set-new" (func $set-new))
+          (export "wait" (func $wait))))))
+        (func (export "call-host") async (canon lift (core func $i "call-host") async))
+        (func (export "never") async (canon lift (core func $i "never") async)))
+      (instance $g (instantiate $G (with "host" (func $host))))
+      (core func $make (canon lower (func $make)))
+      (core func $take (canon lower (func $take)))
+      (core func $call-host (canon lower (func $g "call-host") async))
+      (core module $m
+        (import "" "make" (func $make (result i32)))
+        (import "" "take" (func $take (param i32)))
+        (import "" "call-host" (func $call-host (result i32)))
+        (func $leave (export "leave") (drop (call $make)) (drop (call $call-host)))
+        (func (export "trap") unreachable)
+        (func (export "overflow") (local $first i32) (local $second i32)
+          (call $leave)
+          (local.set $first (call $make))
+          (local.set $second (call $make))
+          (call $take (local.get $first))
+          (call $take (local.get $second))))
+      (core instance $i (instantiate $m (with "" (instance
+        (export "make" (func $make))
+        (export "take" (func $take))
+        (export "call-host" (func $call-host))))))
+      (func (export "leave") (canon lift (core func $i "leave")))
+      (func (export "trap") (canon lift (core func $i "trap")))
+      (func (export "overflow") (canon lift (core func $i "overflow")))
+      (export "never" (func $g "never"))))"),
+        ComponentConfig { .features = stagedOptions(isoline::api::ExecutionEngine::Reference).features });
+    std::shared_ptr<CallbackDestructor> destructor = std::make_shared<CallbackDestructor>();
+    HostResourceType type { "r", destructor };
+    Linker linker { ComponentConfig {} };
+    uint32_t made = 0;                                       ///< The representation made last.
+    std::optional<ComponentCallError> nested {};             ///< Why host's call of `never` failed.
+    std::function<void(HostComponentContext&)> onUnwound {}; ///< What host runs after that.
+    std::vector<std::string> events {};                      ///< The unwound frame and each destruction.
+    std::unique_ptr<ComponentStore> store {};                ///< The store.
+    std::optional<ComponentInstance> instance {};            ///< Its instance.
+};
+
+} // namespace
+
+TEST_CASE("ComponentStore.dropWithBlockedThreads")
+{
+    // A store that never locked down is destroyed with a thread blocked in a host function's frame. The
+    // frame ends first, then go the owns it might name, the guest's and the host's, once each. The store
+    // and its handles refuse what the frame and the host destructors call (StoreDeleted).
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = BlockedInHostRig {};
+    rig.leaveBlocked();
+    auto const held = rig.store->hostResource(rig.type, 9, Ownership::Own);
+    REQUIRE(held.has_value());
+
+    auto refusals = std::vector<ComponentCallFailure> {};
+    auto& store = *rig.store;
+    auto const function = lookup(*rig.instance, "trap");
+    REQUIRE(function.has_value());
+    auto const arguments = rig.instance->argumentsFor(*function).value().finish();
+    REQUIRE(arguments.has_value());
+    auto const callBack = [&] {
+        refusals.push_back(failureOf(rig.instance->call(*function, *arguments)).failure);
+    };
+    rig.onUnwound = [&](HostComponentContext& context) {
+        auto const dropped = context.drop(*held);
+        REQUIRE_FALSE(dropped.has_value());
+        refusals.push_back(dropped.error().failure);
+        callBack();
+    };
+    rig.destructor->onDestroy = [&, record = rig.destructor->onDestroy] {
+        record();
+        auto const fresh = store.hostResource(rig.type, 10, Ownership::Own);
+        REQUIRE_FALSE(fresh.has_value());
+        CHECK(fresh.error().code == TrapCode::StoreDeleted);
+        callBack();
+    };
+    rig.store.reset();
+
+    REQUIRE(rig.nested.has_value());
+    CHECK(std::get<Trap>(rig.nested->detail).code == TrapCode::Unwound);
+    CHECK(refusals == std::vector(4, ComponentCallFailure::StoreDeleted));
+    CHECK(rig.events == std::vector<std::string> { "host unwound", "destroyed 1", "destroyed 9" });
+    rig.destructor->onDestroy = {};
+}
+
+TEST_CASE("ComponentStore.moveAfterLockdown")
+{
+    // A store whose lockdown unwound a thread is not busy and may move: it stays locked down, its instance
+    // refuses calls, and its end destroys nothing again.
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = BlockedInHostRig {};
+    rig.leaveBlocked();
+    CHECK(trapOf(callWith(*rig.instance, "trap")) == TrapCode::Core);
+    CHECK(rig.events == std::vector<std::string> { "host unwound", "destroyed 1" });
+    CHECK_FALSE(rig.store->isBusy());
+
+    rig.store = std::make_unique<ComponentStore>(std::move(*rig.store));
+    CHECK(rig.store->isLockedDown());
+    CHECK(rig.store->runtime().scheduler().liveThreads() == 0);
+    CHECK(failureOf(callWith(*rig.instance, "trap")).failure == ComponentCallFailure::LockedDown);
+    rig.store.reset();
+    CHECK(rig.destructor->destroyed == std::vector<uint32_t> { 1 });
+}
+
+TEST_CASE("ComponentStore.movedWithBlockedThreads")
+{
+    // A store moves with a thread blocked in a host function: the function's context names the store where
+    // it is now, not the ComponentStore the call began in, which is gone.
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = BlockedInHostRig {};
+    rig.leaveBlocked();
+    auto const held = rig.store->hostResource(rig.type, 9, Ownership::Own);
+    REQUIRE(held.has_value());
+    rig.store = std::make_unique<ComponentStore>(std::move(*rig.store));
+
+    auto named = static_cast<ComponentStore const*>(nullptr);
+    auto dropped = false;
+    rig.onUnwound = [&](HostComponentContext& context) {
+        named = &context.store();
+        dropped = context.drop(*held).has_value(); // a host own is dropped in a locked-down store too
+    };
+    CHECK(trapOf(callWith(*rig.instance, "trap")) == TrapCode::Core);
+    CHECK(named == rig.store.get());
+    CHECK(dropped);
+    CHECK(rig.events == std::vector<std::string> { "host unwound", "destroyed 9", "destroyed 1" });
+}
+
+TEST_CASE("ComponentStore.moveAssignedOverBlockedThreads")
+{
+    // A store with a thread blocked in a host function is assigned another's state. The old state's frames
+    // and owns end at the assignment, while the store names no state (what they call on it is refused,
+    // StoreDeleted); the state that takes its place is the other's, whose instance works through the store.
+    isoline::fiber::testing::requireFiberBackends();
+    auto incoming = BlockedInHostRig {}; // declared first: it outlives the state it hands over
+    auto rig = BlockedInHostRig {};
+    rig.leaveBlocked();
+
+    auto refused = std::optional<TrapCode> {};
+    rig.destructor->onDestroy = [&, record = rig.destructor->onDestroy] {
+        record();
+        auto const fresh = rig.store->hostResource(rig.type, 10, Ownership::Own);
+        refused = fresh.has_value() ? std::optional<TrapCode> {} : std::optional { fresh.error().code };
+    };
+    *rig.store = std::move(*incoming.store);
+
+    CHECK(rig.events == std::vector<std::string> { "host unwound", "destroyed 1" });
+    CHECK(refused == std::optional { TrapCode::StoreDeleted });
+    CHECK(rig.store->runtime().scheduler().liveThreads() == 0);
+    CHECK_FALSE(rig.store->isLockedDown());
+    CHECK(trapOf(callWith(*incoming.instance, "trap")) == TrapCode::Core);
+    CHECK(rig.store->isLockedDown());
+    CHECK(incoming.events.empty());
+    rig.destructor->onDestroy = {};
+}
+
+TEST_CASE("ComponentStore.unwoundCallLeavesTheFailuresReason")
+{
+    // The outer call fails as the host may not hold an own. Its lockdown unwinds the call a host function
+    // has in progress on a fiber, which fails Unwound: the reason is the outer call's.
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = BlockedInHostRig {};
+    auto const error = failureOf(callWith(*rig.instance, "overflow"));
+    CHECK(error.failure == ComponentCallFailure::ResourceExhausted);
+    REQUIRE(rig.nested.has_value());
+    REQUIRE(rig.nested->failure == ComponentCallFailure::Trap);
+    CHECK(std::get<Trap>(rig.nested->detail).code == TrapCode::Unwound);
+}
+
+TEST_CASE("ComponentStore.returnedOwnsPastTheCapLockDown")
+{
+    // A call that succeeds returns two owns where the host may hold one: it fails, and the store gives back
+    // what it held at once, the own the guest kept and the two nobody may hold.
+    auto rig = KeeperRig {};
+    auto const error = failureOf(callWith(*rig.instance, "pair"));
+    CHECK(error.failure == ComponentCallFailure::ResourceExhausted);
+    CHECK(rig.store->isLockedDown());
+    CHECK(rig.store->runtime().resources().budget().used() == 0);
+    CHECK(std::ranges::is_permutation(rig.destructor->destroyed, std::vector<uint32_t> { 1, 2, 3 }));
+    rig.store.reset();
+    CHECK(rig.destructor->destroyed.size() == 3);
+}
+
+TEST_CASE("ComponentStore.releaseKeepsTheFailuresReason")
+{
+    // The lockdown's release runs a host destructor that tries to instantiate: refused, as inside any call,
+    // and the call still reports why it failed.
+    auto rig = KeeperRig {};
+    auto refused = std::vector<InstantiationFailureKind> {};
+    rig.destructor->onDestroy = [&] {
+        auto const instantiated = rig.store->instantiate(rig.component, rig.linker);
+        if (!instantiated)
+            if (auto const* failure = std::get_if<InstantiationFailure>(&instantiated.error()))
+                refused.push_back(failure->kind);
+    };
+    auto const error = failureOf(callWith(*rig.instance, "hoard"));
+    CHECK(error.failure == ComponentCallFailure::ResourceExhausted);
+    CHECK(refused == std::vector { InstantiationFailureKind::Reentrant });
+    CHECK(rig.destructor->destroyed == std::vector<uint32_t> { 2 });
+    rig.destructor->onDestroy = {}; // the store's end destroys the own the host holds
 }

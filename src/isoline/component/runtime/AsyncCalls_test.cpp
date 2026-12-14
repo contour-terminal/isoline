@@ -44,6 +44,7 @@ using isoline::component::ComponentFeatureSet;
 using isoline::component::canonical::TrapCode;
 using isoline::component::canonical::ValueBuilder;
 using isoline::component::canonical::Values;
+using isoline::component::runtime::ActiveCall;
 using isoline::component::runtime::CallError;
 using isoline::component::runtime::ComponentStore;
 using isoline::component::runtime::FiberPolicy;
@@ -287,8 +288,8 @@ TEST_CASE("AsyncCalls.syncCalleeThatBlocksTrapsBlockSync")
     auto const outcome = call(*harness.store, instance, "f");
     CHECK(trapCodeOf(outcome) == TrapCode::BlockSync);
     CHECK(harness.store->state() == StoreState::LockedDown);
-    // f's thread, blocked in its lower, and g's, waiting on its set: both live until the store goes.
-    CHECK(harness.store->scheduler().liveThreads() == 2);
+    // f's thread, blocked in its lower, and g's, waiting on its set: both unwound at the lockdown (D13).
+    CHECK(harness.store->scheduler().liveThreads() == 0);
 }
 
 TEST_CASE("AsyncCalls.asyncExportWithNothingReadyTrapsDeadlock")
@@ -505,9 +506,9 @@ TEST_CASE("AsyncCalls.forceFibersRunsSyncSuite")
 TEST_CASE("AsyncCalls.unwoundCallerNeverResolved")
 {
     // Review Focus B1: f blocks in its sync lower of g, whose stack Subtask is g's caller. A second thread of
-    // g's task, started in g's call and waiting for what never comes, outlives f in the store's teardown,
-    // which unwinds threads in the order they were made: f's frames end first, and once they did, g's task
-    // has no caller left to resolve into.
+    // g's task, started in g's call and waiting for what never comes, outlives f in the unwind at the
+    // lockdown (D13), which unwinds threads in the order they were made: f's frames end first, and once they
+    // did, g's task has no caller left to resolve into.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
     auto const never = isoline::component::runtime::Subtask {};
@@ -534,7 +535,8 @@ TEST_CASE("AsyncCalls.unwoundCallerNeverResolved")
     auto harness = asyncHarness(SyncCallerOfNeverResolving, engine);
     auto const instance = harness.instance(importsOf({ setNewAndSpawn }));
     REQUIRE(trapCodeOf(call(*harness.store, instance, "f")) == TrapCode::BlockSync);
-    REQUIRE(harness.store->scheduler().liveThreads() == 3);
+    // The lockdown unwound all three (D13).
+    REQUIRE(harness.store->scheduler().liveThreads() == 0);
     harness.store.reset();
     CHECK(callerAttached == false);
 }
@@ -560,13 +562,20 @@ TEST_CASE("AsyncCalls.threadCapRefusalLeaksNothing")
         holder, [](isoline::component::runtime::Thread&) -> std::expected<void, CallError> { return {}; });
     REQUIRE(held.has_value());
     auto const charged = store.liveBytes()->live();
-    CHECK(trapCodeOf(call(store, instance, "f")) == TrapCode::Threads);
-    CHECK(store.liveBytes()->live() == charged);
-    CHECK(store.resources().tasks().size() == tasks + 1);
-    CHECK(store.instanceState(instance).threads.size() == 0);
-    CHECK(store.scheduler().liveThreads() == 1);
-    // The held thread never ran; the store's teardown releases it.
-    harness.store.reset();
+    {
+        // Under an entry in progress, as in a host function that swallows the failure: the lockdown releases
+        // nothing yet (D13), so what the refusal itself left behind shows.
+        auto const outer = ActiveCall { store };
+        CHECK(trapCodeOf(call(store, instance, "f")) == TrapCode::Threads);
+        CHECK(store.liveBytes()->live() == charged);
+        CHECK(store.resources().tasks().size() == tasks + 1);
+        CHECK(store.instanceState(instance).threads.size() == 0);
+        CHECK(store.scheduler().liveThreads() == 1);
+    }
+    // The outermost entry releases the held thread, which never ran, and ends its task.
+    store.unwindIfLockedDown();
+    CHECK(store.resources().tasks().size() == 0);
+    CHECK(store.scheduler().liveThreads() == 0);
 }
 
 namespace
@@ -851,6 +860,8 @@ TEST_CASE("AsyncCalls.asyncLowerRefusalReleasesSubtask")
     auto harness = Harness { componentOfText(ReturnsAgainFromCallback), options };
     auto const instance = harness.instance();
     auto const charged = harness.store->liveBytes()->live();
+    // Under an entry in progress, so the lockdown's release (D13) does not give the bytes back instead.
+    auto const outer = ActiveCall { *harness.store };
     CHECK(trapCodeOf(call(*harness.store, instance, "f")) == TrapCode::Threads);
     CHECK(harness.store->liveBytes()->live() == charged);
 }
@@ -867,10 +878,16 @@ TEST_CASE("AsyncCalls.failedCallDetachesItsTask")
     // Task ids are serial: f's is the next after this one.
     auto const before = tasks.begin(instance, isoline::component::runtime::TaskExclusivity::Shared).id();
     tasks.end(before);
-    REQUIRE(trapCodeOf(call(*harness.store, instance, "f")) == TrapCode::BlockSync);
-    auto const* f = tasks.find(isoline::component::runtime::TaskId { before.value + 1 });
-    REQUIRE(f != nullptr);
-    CHECK_FALSE(f->hasCaller());
+    {
+        // Under an entry in progress, so the lockdown does not yet unwind f's thread and end its task (D13).
+        auto const outer = ActiveCall { *harness.store };
+        REQUIRE(trapCodeOf(call(*harness.store, instance, "f")) == TrapCode::BlockSync);
+        auto const* f = tasks.find(isoline::component::runtime::TaskId { before.value + 1 });
+        REQUIRE(f != nullptr);
+        CHECK_FALSE(f->hasCaller());
+    }
+    harness.store->unwindIfLockedDown();
+    CHECK(tasks.size() == 0);
 }
 
 namespace

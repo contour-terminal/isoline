@@ -7,6 +7,7 @@
 
 #include <array>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -652,20 +653,26 @@ constexpr auto DestructorThreadWaitsInSyncLower = std::string_view { R"((compone
   (func (export "read") (result u32) (canon lift (core func $d "read"))))
 )" };
 
-/// A component whose `f` (sync-typed) makes a thread T2 with its own index as the closure and lets a later
-/// tick run it (resume-later), then calls G's async-typed `y` through a synchronous lower; `y` yields once
-/// before it returns, so f's thread T1 waits in the lower while T2 runs and switches to T1
-/// (suspend-then-resume).
-constexpr auto ResumesThreadInSyncLower = std::string_view { R"((component
+/// A component whose `f`, lifted without `async` and typed as @p typing says (`async`, or empty for a sync
+/// type), makes a thread T2 with its own index as the closure and lets a later tick run it (resume-later),
+/// then calls G's async-typed `y` through a synchronous lower; `y` calls G's built-in @p blocking
+/// (`thread.yield` or `thread.suspend`) before it returns, so f's thread T1 waits in the lower while T2 runs
+/// and calls the built-in @p switching (`thread.suspend-then-…`) with T1's index.
+[[nodiscard]] std::string switchesToThreadInSyncLower(std::string_view typing,
+                                                      std::string_view switching,
+                                                      std::string_view blocking)
+{
+    return std::string { R"((component
   (component $G
-    (core func $yield (canon thread.yield))
+    (core func $block (canon )" }
+           + std::string { blocking } + R"())
     (core func $task.return (canon task.return))
     (core module $m
-      (import "" "yield" (func $yield (result i32)))
+      (import "" "block" (func $block (result i32)))
       (import "" "task.return" (func $task.return))
-      (func (export "y") (drop (call $yield)) (call $task.return)))
+      (func (export "y") (drop (call $block)) (call $task.return)))
     (core instance $i (instantiate $m (with "" (instance
-      (export "yield" (func $yield)) (export "task.return" (func $task.return))))))
+      (export "block" (func $block)) (export "task.return" (func $task.return))))))
     (func (export "y") async (canon lift (core func $i "y") async)))
   (instance $g (instantiate $G))
   (core func $y (canon lower (func $g "y")))
@@ -676,16 +683,17 @@ constexpr auto ResumesThreadInSyncLower = std::string_view { R"((component
   (core func $index (canon thread.index))
   (core func $new (canon thread.new-indirect $start (core table $libc "t")))
   (core func $resume-later (canon thread.resume-later))
-  (core func $suspend-then-resume (canon thread.suspend-then-resume))
+  (core func $switch (canon )"
+           + std::string { switching } + R"())
   (core module $m
     (import "" "t" (table 1 funcref))
     (import "" "y" (func $y))
     (import "" "index" (func $index (result i32)))
     (import "" "new" (func $new (param i32 i32) (result i32)))
     (import "" "resume-later" (func $resume-later (param i32)))
-    (import "" "suspend-then-resume" (func $suspend-then-resume (param i32) (result i32)))
+    (import "" "switch" (func $switch (param i32) (result i32)))
     (elem (i32.const 0) func $start)
-    (func $start (param $c i32) (drop (call $suspend-then-resume (local.get $c))))
+    (func $start (param $c i32) (drop (call $switch (local.get $c))))
     (func (export "f") (result i32)
       (call $resume-later (call $new (i32.const 0) (call $index)))
       (call $y)
@@ -696,9 +704,11 @@ constexpr auto ResumesThreadInSyncLower = std::string_view { R"((component
     (export "index" (func $index))
     (export "new" (func $new))
     (export "resume-later" (func $resume-later))
-    (export "suspend-then-resume" (func $suspend-then-resume))))))
-  (func (export "f") (result u32) (canon lift (core func $i "f"))))
-)" };
+    (export "switch" (func $switch))))))
+  (func (export "f") )"
+           + std::string { typing } + R"( (result u32) (canon lift (core func $i "f"))))
+)";
+}
 
 /// Ticks @p harness's scheduler until no thread is ready, each tick in an invocation of its own, as the
 /// embedder's (Task 7's api) does. REQUIREs every tick to succeed.
@@ -748,6 +758,40 @@ constexpr auto StartReadsContext = std::string_view { R"((component
   (func (export "f") (result u32) (canon lift (core func $i "f"))))
 )" };
 
+/// A component whose core start function's first built-in calls read its context slots: `seen0` and `seen1`
+/// return what it read plus 1 of slot 0 and slot 1, 0 had it not run.
+constexpr auto StartReadsFreshContext = std::string_view { R"((component
+  (core func $get0 (canon context.get i32 0))
+  (core func $get1 (canon context.get i32 1))
+  (core module $m
+    (import "" "get0" (func $get0 (result i32)))
+    (import "" "get1" (func $get1 (result i32)))
+    (global $seen0 (mut i32) (i32.const 0))
+    (global $seen1 (mut i32) (i32.const 0))
+    (func $start
+      (global.set $seen0 (i32.add (call $get0) (i32.const 1)))
+      (global.set $seen1 (i32.add (call $get1) (i32.const 1))))
+    (start $start)
+    (func (export "seen0") (result i32) (global.get $seen0))
+    (func (export "seen1") (result i32) (global.get $seen1)))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "get0" (func $get0))
+    (export "get1" (func $get1))))))
+  (func (export "seen0") (result u32) (canon lift (core func $i "seen0")))
+  (func (export "seen1") (result u32) (canon lift (core func $i "seen1"))))
+)" };
+
+TEST_CASE("AsyncBuiltins.startFunctionsFirstContextReadIsZero")
+{
+    // Issue #285: what a start function's thread reads before it wrote anything, in both slots.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness = Harness { componentOfText(StartReadsFreshContext), threadingOptions(engine) };
+    auto const instance = harness.instance();
+    CHECK(u32Result(call(*harness.store, instance, "seen0")) == 1);
+    CHECK(u32Result(call(*harness.store, instance, "seen1")) == 1);
+}
+
 TEST_CASE("AsyncBuiltins.startFunctionHasItsOwnContext")
 {
     // A core start function runs as an implicitly sync call into its component instance (the pin's
@@ -765,13 +809,25 @@ TEST_CASE("AsyncBuiltins.startFunctionHasItsOwnContext")
 
 namespace
 {
+/// Whether startRunning()'s component imports a host function `probe`.
+enum class ProbeImport : uint8_t
+{
+    No,
+    Yes,
+};
+
 /// A component whose core start function runs @p body, with the thread built-ins $new (thread.new-indirect
 /// over a table whose slot 0 holds $thread, which stores its closure in global $seen), $resume-later and
-/// $yield imported; `seen` returns the global.
-[[nodiscard]] std::string startRunning(std::string_view body)
+/// $yield imported (and $probe, a host function without parameters, when @p probe is Yes); `seen` returns
+/// the global.
+[[nodiscard]] std::string startRunning(std::string_view body, ProbeImport probe = ProbeImport::No)
 {
-    return std::string { R"((component
-  (core type $thread (func (param i32)))
+    auto const optional = [&](std::string_view text) {
+        return probe == ProbeImport::Yes ? std::string { text } : std::string {};
+    };
+    return std::string { "(component\n" } + optional(R"(  (import "probe" (func $probe))
+  (core func $probe (canon lower (func $probe)))
+)") + R"(  (core type $thread (func (param i32)))
   (core module $libc (table (export "t") 1 funcref))
   (core instance $libc (instantiate $libc))
   (alias core export $libc "t" (core table $t))
@@ -783,10 +839,11 @@ namespace
     (import "" "new" (func $new (param i32 i32) (result i32)))
     (import "" "resume-later" (func $resume-later (param i32)))
     (import "" "yield" (func $yield (result i32)))
-    (global $seen (mut i32) (i32.const -1))
+)" + optional(R"(    (import "" "probe" (func $probe))
+)") + R"(    (global $seen (mut i32) (i32.const -1))
     (elem (i32.const 0) func $thread)
     (func $thread (param $c i32) (global.set $seen (local.get $c)))
-    (func $start )" }
+    (func $start )"
            + std::string { body } + R"()
     (start $start)
     (func (export "seen") (result i32) (global.get $seen)))
@@ -794,7 +851,9 @@ namespace
     (export "t" (table $t))
     (export "new" (func $new))
     (export "resume-later" (func $resume-later))
-    (export "yield" (func $yield))))))
+    (export "yield" (func $yield))
+)" + optional(R"(    (export "probe" (func $probe))
+)") + R"(  ))))
   (func (export "seen") (result u32) (canon lift (core func $i "seen"))))
 )";
 }
@@ -834,22 +893,31 @@ TEST_CASE("AsyncBuiltins.startFunctionYieldReturnsAtOnce")
 
 TEST_CASE("AsyncBuiltins.threadOutlivesTrappedStartFunction")
 {
-    // A start function that makes a thread and then traps: the thread never runs, and the store's teardown
-    // ends it and the task it keeps.
+    // A start function that makes a thread and then traps: the thread and the task it keeps outlive the
+    // function's frames, and the lockdown ends both as the instantiation returns (D13), not the store's end.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
-    auto harness =
-        Harness { componentOfText(startRunning(
-                      "(call $resume-later (call $new (i32.const 0) (i32.const 5))) (unreachable)")),
-                  threadingOptions(engine) };
-    auto const outcome = harness.instantiate();
+    // The start function's own probe, called while the thread exists, sees it live (liveThreads() == 1).
+    auto liveAtProbe = std::size_t { 0 };
+    auto probe = hostFunction([&](ComponentStore& store,
+                                  Values const&,
+                                  ValueBuilder&) -> std::expected<void, isoline::api::HostFailure> {
+        liveAtProbe = store.scheduler().liveThreads();
+        return {};
+    });
+    auto harness = Harness { componentOfText(startRunning(
+                                 "(call $resume-later (call $new (i32.const 0) (i32.const 5))) (call $probe) "
+                                 "(unreachable)",
+                                 ProbeImport::Yes)),
+                             threadingOptions(engine) };
+    auto const outcome = harness.instantiate(importsOf({ probe }));
     REQUIRE_FALSE(outcome.has_value());
     REQUIRE(outcome.error().kind == InstantiationFailureKind::Trap);
     CHECK(std::get<Trap>(outcome.error().detail).core == isoline::api::TrapCode::Unreachable);
+    CHECK(liveAtProbe == 1);
     CHECK(harness.store->state() == StoreState::LockedDown);
-    CHECK(harness.store->scheduler().liveThreads() == 1);
-    CHECK(harness.store->resources().tasks().size() == 1);
-    harness.store.reset();
+    CHECK(harness.store->scheduler().liveThreads() == 0);
+    CHECK(harness.store->resources().tasks().size() == 0);
 }
 
 namespace
@@ -1744,6 +1812,39 @@ TEST_CASE("AsyncBuiltins.resumerIsNotSuspended")
     // subtask's resolution, so it is waiting, not suspended; T2's suspend-then-resume of T1 traps.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
-    auto harness = Harness { componentOfText(ResumesThreadInSyncLower), threadingOptions(engine) };
+    auto harness = Harness { componentOfText(switchesToThreadInSyncLower(
+                                 "", "thread.suspend-then-resume", "thread.yield")),
+                             threadingOptions(engine) };
     CHECK(trapCodeOf(call(*harness.store, harness.instance(), "f")) == TrapCode::ResumeNotSuspended);
+}
+
+TEST_CASE("AsyncBuiltins.promotedResumerIsNotReady")
+{
+    // resumerIsNotSuspended's twin: definitions.py's suspend_then_promote switches only to a ready thread,
+    // and T1, waiting in the lower, is none, so T2 falls back to a plain suspend.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const harnessOf = [&](std::string_view typing, std::string_view blocking) {
+        return std::make_unique<Harness>(
+            componentOfText(switchesToThreadInSyncLower(typing, "thread.suspend-then-promote", blocking)),
+            threadingOptions(engine));
+    };
+    SECTION("T1 goes on once its callee returned")
+    {
+        auto const harness = harnessOf("async", "thread.yield");
+        CHECK(u32Result(call(*harness->store, harness->instance(), "f")) == 0);
+        CHECK(harness->store->scheduler().liveThreads() == 1); // T2, suspended
+    }
+    SECTION("with a callee that never returns, no thread is ready")
+    {
+        auto const harness = harnessOf("async", "thread.suspend");
+        CHECK(trapCodeOf(call(*harness->store, harness->instance(), "f")) == TrapCode::Deadlock);
+        CHECK(harness->store->scheduler().liveThreads() == 0); // unwound (D13)
+    }
+    SECTION("a sync-typed f runs its own instance's threads only, of which none is ready")
+    {
+        auto const harness = harnessOf("", "thread.yield");
+        CHECK(trapCodeOf(call(*harness->store, harness->instance(), "f")) == TrapCode::BlockSync);
+        CHECK(harness->store->scheduler().liveThreads() == 0); // unwound (D13)
+    }
 }

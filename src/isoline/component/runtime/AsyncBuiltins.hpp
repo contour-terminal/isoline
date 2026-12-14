@@ -124,8 +124,7 @@ inline constexpr auto SubtaskBlocked = uint32_t { 0xFFFF'FFFF };
 /// @param set The set's handle index.
 /// @param pointer Where the event goes in the binding's memory.
 /// @return The event's code; or CannotLeave, UnknownHandle, WrongHandleType, BlockSync on a seatless thread,
-/// Unwound,
-///         or UnalignedPointer or OutOfBounds as `store` traps.
+/// Unwound, or UnalignedPointer or OutOfBounds as `store` traps.
 /// @throws std::bad_alloc When a trap's message cannot be stored.
 [[nodiscard]] std::expected<uint32_t, Trap> waitableSetWait(ComponentStore& store,
                                                             BuiltinBinding const& binding,
@@ -187,8 +186,7 @@ inline constexpr auto SubtaskBlocked = uint32_t { 0xFFFF'FFFF };
 /// @param element The function's index in the table.
 /// @param closure Its argument: an i32's bits, or an i64's.
 /// @return The thread's index; or CannotLeave, the core traps of call_indirect (UndefinedElement,
-/// UninitializedElement,
-///         IndirectCallTypeMismatch), Threads, FiberStackBytes or FiberUnavailable.
+/// UninitializedElement, IndirectCallTypeMismatch), Threads, FiberStackBytes or FiberUnavailable.
 /// @throws std::bad_alloc When the thread cannot be stored.
 [[nodiscard]] std::expected<uint32_t, Trap> threadNewIndirect(ComponentStore& store,
                                                               BuiltinBinding const& binding,

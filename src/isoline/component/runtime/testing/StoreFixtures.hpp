@@ -11,6 +11,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -78,15 +79,24 @@ inline constexpr auto Engines = std::to_array<isoline::api::ExecutionEngine>({
 /// it compiles (compiler::compiledFeatures()) for the running CPU's features, every other with the defaults.
 /// @param engine The engine.
 /// @param limits Its store caps.
+/// @param mode Its execution mode.
 /// @return The configuration.
-[[nodiscard]] inline isoline::api::EngineConfig engineConfigOf(isoline::api::ExecutionEngine engine,
-                                                               isoline::api::StoreLimits const& limits = {})
+[[nodiscard]] inline isoline::api::EngineConfig engineConfigOf(
+    isoline::api::ExecutionEngine engine,
+    isoline::api::StoreLimits const& limits = {},
+    isoline::api::ExecutionMode mode = isoline::api::ExecutionMode::Production)
 {
-    auto config = isoline::api::EngineConfig { .engine = engine, .store = limits };
+    auto config = isoline::api::EngineConfig { .engine = engine, .mode = mode, .store = limits };
     if (engine == isoline::api::ExecutionEngine::Compiled)
     {
         config.features = isoline::compiler::compiledFeatures();
         config.cpuFeatures = isoline::execution::HostCpuFeatureProbe {}.features();
+        // A Deterministic compiled engine is admitted only with a grant that covers its own store limits.
+        if (auto const rule = isoline::api::hostFrameRule();
+            rule && mode == isoline::api::ExecutionMode::Deterministic)
+            config.nativeStackBytes = std::max(
+                config.nativeStackBytes,
+                isoline::api::requiredNativeStack(*rule, config.store, isoline::api::WideValues::No));
     }
     return config;
 }
@@ -159,6 +169,8 @@ struct HarnessOptions
     ComponentLimits limits {};        ///< The store's caps; it loads under the defaults.
     ConcurrencyConfig concurrency {}; ///< When the store's calls run on a fiber, and its tick order.
     ComponentFeatureSet features = ComponentFeatureSet::wasi03(); ///< The gated features it loads under.
+    isoline::api::IPollObserver* observer = nullptr;              ///< Sees the store's polls; none if null.
+    isoline::api::ExecutionMode mode = isoline::api::ExecutionMode::Production; ///< The engine's mode.
 };
 
 /// An engine, a component loaded on it, and a component store of that engine.
@@ -169,7 +181,7 @@ class Harness
     /// @param bytes The component.
     /// @param options The engine, its store caps and the component caps.
     explicit Harness(std::span<std::byte const> bytes, HarnessOptions const& options = {}):
-        engine { engineConfigOf(options.engine, options.storeLimits) },
+        engine { engineConfigOf(options.engine, options.storeLimits, options.mode) },
         loader { engine },
         validator { engine }
     {
@@ -188,10 +200,11 @@ class Harness
             FAIL("refused at load");
         }
         component.emplace(std::move(*loaded));
-        store = std::make_unique<ComponentStore>(
-            engine,
-            allocator,
-            ComponentStoreConfig { .limits = options.limits, .concurrency = options.concurrency });
+        store = std::make_unique<ComponentStore>(engine,
+                                                 allocator,
+                                                 ComponentStoreConfig { .limits = options.limits,
+                                                                        .observer = options.observer,
+                                                                        .concurrency = options.concurrency });
     }
 
     /// Instantiates the component with @p imports.

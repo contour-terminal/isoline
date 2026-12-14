@@ -30,6 +30,7 @@ namespace isoline::component::api
 {
 
 class ComponentStore;
+struct StoreState;
 class Linker;
 
 using canonical::ResourceValue;
@@ -48,7 +49,7 @@ class HostResourceType
     /// A fresh resource type.
     /// @param name Its name, for messages; Linker::defineResource() refuses one that is not UTF-8.
     /// @param destructor What destroys one, once per own dropped or left in a guest table at the store's
-    ///                   end; null for a type with nothing to destroy.
+    ///                   end or lockdown; null for a type with nothing to destroy.
     /// @throws std::bad_alloc When the identity cannot be stored.
     HostResourceType(std::string name, std::shared_ptr<IHostResourceDestructor> destructor);
 
@@ -86,17 +87,22 @@ class HostResourceType
     std::shared_ptr<IHostResourceDestructor> _destructor;
 };
 
-/// What a host function is given beside its values: the store it runs in.
+/// What a host function is given beside its values: the store it runs in. A host function blocked on a
+/// fiber, in a call back into the store, may outlive the call that led to it, and the store may move
+/// meanwhile: the context follows it.
 class HostComponentContext
 {
   public:
     /// The context of a call in @p store.
-    /// @param store The store; outlives the context.
-    explicit HostComponentContext(ComponentStore& store) noexcept: _store { &store } {}
+    /// @param store The store, which is not gone (checked); its state outlives the context.
+    explicit HostComponentContext(ComponentStore& store) noexcept;
 
     /// The store the call runs in: a host function may call back into its instances (synchronous
     /// re-entrance), but not instantiate in it, nor move it.
-    [[nodiscard]] ComponentStore& store() noexcept { return *_store; }
+    /// @return It, where it is now; a store that tears down, which refuses everything, once its end unwinds
+    /// the host function. The reference holds only until the next call into the store: a nested call may
+    /// block, and the embedder may move the store meanwhile, so a body that keeps it across one asks again.
+    [[nodiscard]] ComponentStore& store() noexcept;
 
     /// An own of a host resource, to return to the guest: the guest's table takes it when it is lowered.
     /// @param type The resource's type, one the store's instantiations imported.
@@ -112,7 +118,7 @@ class HostComponentContext
     [[nodiscard]] std::expected<void, ComponentCallError> drop(ResourceValue value) const noexcept;
 
   private:
-    ComponentStore* _store;
+    StoreState* _state; ///< The store's state, which stays where it is as the store moves.
 };
 
 /// A host function's direct route (D7's typed route, Task 23b): it lifts its arguments from the caller's core
@@ -229,8 +235,6 @@ class ComponentFunction
     runtime::InstanceSide _side;
     types::FunctionTypeId _type;
 };
-
-struct StoreState;
 
 /// An instance of a component in a ComponentStore: its exports, called through the canonical ABI.
 ///
@@ -380,7 +384,9 @@ class ComponentInstance
     [[nodiscard]] ISOLINE_HOT std::expected<runtime::ComponentStore*, ComponentCallFailure> directStore(
         ComponentFunction const& function, runtime::DirectPlan const& plan) const noexcept;
 
-    /// What a direct call that failed past its refusals fails with, the store's pending failure first.
+    /// Ends a direct call that failed past its refusals, and so locked the store down: unwinds the threads
+    /// left blocked when it was the outermost entry (runtime::ComponentStore::unwindIfLockedDown()), and
+    /// gives what the call fails with, the store's pending failure first.
     /// @param error The runtime's.
     /// @return The call's error.
     [[nodiscard]] ISOLINE_COLD ComponentCallError directFailure(runtime::CallError error) const noexcept;
@@ -448,9 +454,11 @@ struct StoreState final: runtime::IHostOwnSink
     StoreState& operator=(StoreState const&) = delete;
     StoreState(StoreState&&) = delete;
     StoreState& operator=(StoreState&&) = delete;
-    /// Destroys every own the host still holds once, by its host type's destructor (no guest destructor
-    /// runs), and releases the table's charge. The alive-token expires first and the table is moved out
-    /// before its loop, so a destructor that calls back into the store meets a refusal (StoreDeleted).
+    /// Unwinds the threads still blocked in the store and releases the guests' records
+    /// (runtime::ComponentStore::unwindIfLockedDown()), then destroys every own the host still holds once, by
+    /// its host type's destructor (no guest destructor runs), and releases the table's charge. The
+    /// alive-token expires first and the table is moved out before its loop, so a host function unwound or a
+    /// destructor that calls back into the store meets a refusal (StoreDeleted).
     ~StoreState() override;
 
     /// The host holds @p owns again: a lowering failed to deliver them to a guest (hostOwns).
@@ -565,8 +573,8 @@ class ComponentStore
     [[nodiscard]] bool isLockedDown() const noexcept;
 
     /// Whether a call of the store runs, on the host's stack or on a fiber of one of its threads, or an
-    /// instantiation does: when moving it is a precondition violation, which a C wrapper refuses as an error
-    /// value instead.
+    /// instantiation does, or their lockdown's release (a host destructor it runs): when moving or destroying
+    /// it is a precondition violation, which a C wrapper refuses as an error value instead.
     [[nodiscard]] bool isBusy() const noexcept;
 
     /// The runtime store, for what the api does not cover.
