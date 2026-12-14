@@ -612,6 +612,7 @@ namespace
             _blockOf(function.instructionCount(), 0, &_memory),
             _blocks(function.blockCount(), intermediate::Unnumbered, &_memory),
             _predecessors(function.blockCount(), 0, &_memory),
+            _onlyPredecessor(function.blockCount(), intermediate::Unnumbered, &_memory),
             _resultTypes { &_memory },
             _leaderStamp(function.blockCount(), intermediate::Unnumbered, &_memory),
             _leader(function.blockCount(), 0, &_memory),
@@ -703,7 +704,11 @@ namespace
                         auto const leaders = edgeLeadersOf(index, targets);
                         for (auto const [slot, target]: core::views::enumerate(targets))
                             if (leaders[static_cast<std::size_t>(slot)] == static_cast<std::size_t>(slot))
-                                ++_predecessors[std::to_underlying(target.block)];
+                            {
+                                auto const into = std::to_underlying(target.block);
+                                _onlyPredecessor[into] =
+                                    ++_predecessors[into] == 1 ? block : intermediate::Unnumbered;
+                            }
                     }
                 }
             }
@@ -1133,6 +1138,28 @@ namespace
             return std::nullopt; // uncovered(pattern-without-case)
         }
 
+        /// The step countdown the direct tail call at @p index, leaving @p pending of its frame's release to
+        /// the callee's tail entry, hands that entry (TailCountdown): none (an Immediate) where it leaves
+        /// none (NoPendingRelease); else the live one's register (liveCountdownAt()), or the stored one
+        /// loaded, which a tail call finds stored (the translation stores it before the call's checks).
+        [[nodiscard]] MachineOperand tailCountdown(uint32_t index, int64_t pending)
+        {
+            if (pending == NoPendingRelease)
+                return immediate(0);
+            auto const live = liveCountdownAt(index);
+            switch (live.source)
+            {
+                case LiveCountdown::Source::Value: return _writer.use(registerOf(live.value));
+                case LiveCountdown::Source::Entry:
+                    Require(_entryCountdown.has_value()); // tailCallsHandTheEntryCountdown() saw this call
+                    return _writer.use(*_entryCountdown);
+                case LiveCountdown::Source::Stored: break;
+            }
+            auto const stored = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::LdrX, { _writer.def(stored), stateAt(ExecutionStateField::StepsLeft) });
+            return _writer.use(stored);
+        }
+
         /// Whether the instruction at @p index, an entry poll or a frame charge (Require: in the entry
         /// block), is where the prologue runs it: the FunctionEntry poll first in the entry block, the charge
         /// first or right after that poll.
@@ -1468,6 +1495,89 @@ namespace
             }
         }
 
+        /// The live step countdown at the instruction at @p index, where a tail call there finds it in a
+        /// register (liveCountdownAt()).
+        struct LiveCountdown
+        {
+            /// Where it is.
+            enum class Source : uint8_t
+            {
+                Stored, ///< Only in the execution state, which holds it where a tail call is.
+                Value,  ///< In value's register.
+                Entry,  ///< Where the FunctionEntry poll left it (EntryCountdown), as no load of it took it.
+            };
+            Source source = Source::Stored; ///< Where it is.
+            ValueId value {};               ///< Source::Value's value.
+        };
+
+        /// The live step countdown at the instruction at @p index: what the latest instruction before it that
+        /// changes, stores or reloads it (endsTrapCountdown()) made live, searched back through its block
+        /// and, while a block has only one incoming edge, through the block it comes from (which dominates
+        /// it, so that its values are this one's; one the edge passes as a parameter is the same countdown);
+        /// or the FunctionEntry poll's, reached at the prologue's. Only the stored one past a call, which
+        /// leaves the state holding the callee's countdown until a reload, past any other pollStored, which
+        /// charges the stored countdown, or at a merge.
+        [[nodiscard]] LiveCountdown liveCountdownAt(uint32_t index) const noexcept
+        {
+            using Source = LiveCountdown::Source;
+            auto block = _blockOf[index];
+            auto end = std::size_t { _position[index] };
+            for ([[maybe_unused]] auto const step: std::views::iota(uint32_t { 0 }, _function.blockCount()))
+            {
+                auto const instructions =
+                    std::span { _function.block(BlockId { block }).instructions }.first(end);
+                for (auto const at: instructions | std::views::reverse)
+                {
+                    auto const& instruction = _function.instruction(at);
+                    auto const isCountdown = [&] {
+                        return _function.immediates(instruction.immediates)[0]
+                               == std::to_underlying(intermediate::ContextValue::StepCountdown);
+                    };
+                    switch (intermediate::countdownRuleOf(instruction.operation))
+                    {
+                        case intermediate::CountdownRule::Changes:
+                            return { .source = Source::Value,
+                                     .value = _function.operands(instruction.results)[0] };
+                        case intermediate::CountdownRule::Stores:
+                            if (isCountdown())
+                                return { .source = Source::Value,
+                                         .value = _function.operands(instruction.operands)[0] };
+                            break;
+                        case intermediate::CountdownRule::Reloads:
+                            if (isCountdown())
+                                return { .source = Source::Value,
+                                         .value = _function.operands(instruction.results)[0] };
+                            break;
+                        case intermediate::CountdownRule::ReadsStored:
+                            if (block == 0 && _position[at] == 0 && isAtFunctionEntry(at))
+                                return { .source = Source::Entry };
+                            return {};
+                        case intermediate::CountdownRule::Call: return {};
+                        case intermediate::CountdownRule::Neutral:
+                        case intermediate::CountdownRule::TrapSite:
+                        case intermediate::CountdownRule::TrapsStore: break;
+                    }
+                }
+                block = _onlyPredecessor[block];
+                if (block == intermediate::Unnumbered)
+                    return {};
+                end = _function.block(BlockId { block }).instructions.size();
+            }
+            return {}; // a cycle of single edges, which no reachable block is on
+        }
+
+        /// Whether a direct tail call of the function hands its callee the countdown the FunctionEntry poll
+        /// left (LiveCountdown::Source::Entry), which the entry then copies out of EntryCountdown.
+        [[nodiscard]] bool tailCallsHandTheEntryCountdown() const noexcept
+        {
+            for (auto const index: std::views::iota(uint32_t { 0 }, _function.instructionCount()))
+                if (_function.instruction(index).operation == Operation::ReturnCall
+                    && immediatesOf(index)[0] >= _context.importedFunctions
+                    && liveCountdownAt(index).source == LiveCountdown::Source::Entry)
+                    return true;
+            return false;
+        }
+
         /// Whether instruction @p index ends what a TrapCountdown named to the trap sites after it: a poll
         /// changes the countdown, and a call, or a store or reload of it, leaves the state holding the live
         /// one.
@@ -1537,6 +1647,8 @@ namespace
             _entryCountdownLoad = entryCountdownLoad();
             if (_entryCountdownLoad)
                 define(*_entryCountdownLoad, copyIn(physical(EntryCountdown), RegisterClass::General));
+            else if (tailCallsHandTheEntryCountdown())
+                _entryCountdown = copyIn(physical(EntryCountdown), RegisterClass::General);
             auto const hidden = assignment.arguments.locations.size() - parameterTypes.size();
             auto arguments = std::pmr::vector<VirtualRegister> { &_memory };
             for (auto const [index, type]: core::views::enumerate(parameterTypes))
@@ -3284,7 +3396,10 @@ namespace
         std::pmr::vector<uint32_t> _blockOf;      ///< Per instruction, its block.
         std::pmr::vector<uint32_t> _blocks;       ///< Per IR block, its machine block, or Unnumbered.
         std::pmr::vector<uint32_t> _predecessors; ///< Per IR block, its incoming edges.
-        std::pmr::vector<Type> _resultTypes;      ///< The function's results.
+        /// Per IR block, the block of its one incoming edge; Unnumbered where it has another (the entry
+        /// block's from the machine function's entry) or none.
+        std::pmr::vector<uint32_t> _onlyPredecessor;
+        std::pmr::vector<Type> _resultTypes;           ///< The function's results.
         std::optional<VirtualRegister> _resultArea {}; ///< The caller's result area, when it passes one.
         std::pmr::vector<uint32_t>
             _leaderStamp;                      ///< Per IR block, the terminator that last led an edge to it.
@@ -3311,8 +3426,11 @@ namespace
         /// Whether the frame's counts are charged or only checked (intermediate::frameAccountingOf()).
         intermediate::FrameAccounting _frameAccounting;
         std::optional<uint32_t> _entryCountdownLoad {}; ///< entryCountdownLoad(), which emitEntry() binds.
-        uint64_t _handled = 0;                          ///< The work done, every phase's (poll()).
-        uint64_t _nextPoll = CancellationInterval;      ///< The work at which poll() next asks.
+        /// The countdown the FunctionEntry poll left, copied where no load of it takes it but a direct tail
+        /// call hands it over (tailCallsHandTheEntryCountdown()).
+        std::optional<VirtualRegister> _entryCountdown {};
+        uint64_t _handled = 0;                     ///< The work done, every phase's (poll()).
+        uint64_t _nextPoll = CancellationInterval; ///< The work at which poll() next asks.
         /// The clobbers of the call the row being emitted makes: every register where it is a safepoint with
         /// exception edges (P5b Decision D15).
         machine::ClobberScope _callClobbers = machine::ClobberScope::Unpreserved;
@@ -3600,10 +3718,12 @@ namespace
                     return;
                 }
                 auto const callee = static_cast<uint32_t>(function - _context.importedFunctions);
+                auto const pending = pendingReleaseOf(index);
                 auto const lead =
                     std::array { immediate(static_cast<int64_t>(callee)),
-                                 immediate(pendingReleaseOf(index)),
-                                 immediate(static_cast<int64_t>(_context.module.frameCost(callee))) };
+                                 immediate(pending),
+                                 immediate(static_cast<int64_t>(_context.module.frameCost(callee))),
+                                 tailCountdown(index, pending) };
                 emitTailCall(CallShape { .pseudo = Pseudo::TailCallDirect,
                                          .layout = pseudoRows::TailDirectLayout,
                                          .convention = _internal,

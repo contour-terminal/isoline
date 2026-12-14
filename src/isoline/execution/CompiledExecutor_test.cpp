@@ -938,6 +938,67 @@ TEST_CASE("Contract.directTailCallsChargeAsTheReference")
         }
 }
 
+TEST_CASE("Contract.aTailCallHandsItsCountdownOverAsTheReferenceCounts")
+{
+    // A direct return_call of the module hands its step countdown to the callee's tail entry in x14 (arm64),
+    // which takes it from there rather than loading it back; the execution state holds it all the same. The
+    // countdown handed over is the one each caller has live: its entry's ($direct, past a branch), a loop's
+    // polls' ($loop, its loop's merge passed: the stored one), the one a trap site in a loop's body stored
+    // ($inLoop), a reload after a call ($afterCall), and, past a merge, the stored one ($merged). Every
+    // step limit (the countdown reaching 0 at each tail entry, in each body's polls and at each callee's
+    // entry among them), both modes: the outcome, the steps and the frames charged afterwards are the
+    // reference's.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Wat = std::string_view { R"((module
+  (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+  (func $direct (param i32) (result i32)
+    (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 7))
+      (else (return_call $loop (local.get 0)))))
+  (func $loop (param i32) (result i32) (local i32 i64 i64)
+    (local.set 1 (i32.add (local.get 0) (i32.const 1)))
+    (loop $again
+      (br_if $again (local.tee 1 (i32.sub (local.get 1) (i32.const 1)))))
+    (return_call $inLoop (local.get 0)))
+  (func $inLoop (param i32) (result i32) (local i32 i32)
+    (local.set 1 (i32.const 3))
+    (loop $again
+      (local.set 1 (i32.sub (local.get 1) (i32.const 1)))
+      (local.set 2 (i32.div_u (i32.const 100) (i32.add (local.get 1) (i32.const 1))))
+      (if (i32.eqz (local.get 1))
+        (then (return_call $afterCall (i32.add (local.get 0) (i32.sub (local.get 2) (i32.const 100))))))
+      (br $again))
+    (unreachable))
+  (func $afterCall (param i32) (result i32)
+    (return_call $merged (i32.sub (call $leaf (local.get 0)) (i32.const 1))))
+  (func $merged (param i32) (result i32) (local i32 i64 i64 i64 i64)
+    (local.set 1 (if (result i32) (i32.and (local.get 0) (i32.const 1))
+      (then (i32.add (local.get 0) (i32.const 0))) (else (i32.or (local.get 0) (i32.const 0)))))
+    (return_call $direct (i32.sub (local.get 1) (i32.const 1)))))
+)" };
+    constexpr auto Direct = uint32_t { 1 };
+    for (auto const mode: { Deterministic, Production })
+        for (auto const chain: { 0, 1, 2, 3 })
+        {
+            CAPTURE(static_cast<int>(mode), chain);
+            auto const arguments = std::vector { i32(chain) };
+            auto const unlimited = runReference(moduleOf(Wat), Direct, arguments);
+            REQUIRE(unlimited.outcome.has_value());
+            for (auto const maxSteps: std::views::iota(uint64_t { 1 }, unlimited.steps + 2))
+            {
+                CAPTURE(maxSteps);
+                auto limits = HarnessLimits;
+                limits.maxSteps = maxSteps;
+                auto const options = InstanceOptions { .limits = limits };
+                auto const reference = runReference(moduleOf(Wat), Direct, arguments, options);
+                auto instance = compiled(Wat, options, mode);
+                CHECK(instance->call(Direct, arguments) == reference.outcome);
+                CHECK(instance->store().used(Limit::Steps) == reference.steps);
+                CHECK(instance->store().chargedStackValues() == 0);
+            }
+        }
+}
+
 TEST_CASE("Contract.aTailEnteredFrameExhaustsTheNativeStackCleanly")
 {
     // The native stack check of a callee entered at its tail entry runs as at its entry: under a small

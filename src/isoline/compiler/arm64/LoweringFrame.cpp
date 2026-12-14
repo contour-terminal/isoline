@@ -1602,7 +1602,8 @@ void FunctionLowering::tailCall(IAssembler& assembler, uint32_t instruction, Pse
     // A direct tail call whose leaveFrame the selector left pending (TailCallDirect's second operand, the
     // callee's frame cost its third): the difference of the two costs into x15, never negative, for the
     // callee's tail entry of its kind (machine::TailEntryKind) to release this frame with its own charge as
-    // one; or, where the module has no tail entries (a lowering outside a module's compile), released here as
+    // one, the live countdown in x14 (its fourth, placed by the allocation); or, where the module has no tail
+    // entries (a lowering outside a module's compile), released here as
     // D7's leaveFrame would have.
     auto pending = std::optional<uint64_t> {};
     if (!dispatched)
@@ -1913,18 +1914,20 @@ void FunctionLowering::releasePendingFrame(IAssembler& assembler,
 void FunctionLowering::tailEntry(IAssembler& assembler)
 {
     // Where a direct return_call of the module enters this function (ModuleLabels::ownTailEntries), its
-    // caller's frame still charged, x30 its caller's caller's, authenticated, and x15 the difference of the
-    // two frames' costs, never negative: one entry per machine::TailEntryKind, which the caller chose by
-    // which frame costs more. Each signs x30 again (paciasp against this same sp, after a first word that is
-    // no landing pad) under a frame description of the entry's own. Then, where no poll would stop and the
-    // frame fits, D7's release and this function's charge as one: the stack values given the difference back
-    // (Releasing) or charged it (Charging, a borrow taking the slow path), the depth as it is, stored once by
-    // one instruction on the counts' path; the countdown taken as the poll takes it, into x15 as the body
-    // expects; on to the native check. A frame only checked (a leaf) is given the caller's whole cost back
-    // and the call back to the depth, and tests that its own fits. Every other case (an interrupt pending,
-    // the countdown at 0, a borrow) and a function whose entry is not of that shape first releases the
-    // caller's frame, then enters at the poll: D7's exact sequence, so that every trap and every poll's slow
-    // path sees what the reference's tail call leaves.
+    // caller's frame still charged, x30 its caller's caller's, authenticated, x15 the difference of the two
+    // frames' costs, never negative, and x14 the caller's live step countdown, which the execution state
+    // holds too (TailCountdown): one entry per machine::TailEntryKind, which the caller chose by which frame
+    // costs more. Each signs x30 again (paciasp against this same sp, after a first word that is no landing
+    // pad) under a frame description of the entry's own. Then, where no poll would stop and the frame fits,
+    // D7's release and this function's charge as one: the stack values given the difference back (Releasing)
+    // or charged it (Charging, a borrow taking the slow path), the depth as it is, stored once by one
+    // instruction on the counts' path; the countdown taken as the poll takes it, from x14 rather than loaded
+    // back from the state the caller stored it to, into x15 as the body expects, and stored; on to the native
+    // check. A frame only checked (a leaf) is given the caller's whole cost back and the call back to the
+    // depth, and tests that its own fits. Every other case (an interrupt pending, the countdown at 0, a
+    // borrow) and a function whose entry is not of that shape first releases the caller's frame, then enters
+    // at the poll: D7's exact sequence, so that every trap and every poll's slow path sees what the
+    // reference's tail call leaves.
     for (auto const [index, label]: core::views::enumerate(_labels->ownTailEntries))
         tailEntryOf(assembler, static_cast<machine::TailEntryKind>(index), label);
 }
@@ -1936,7 +1939,8 @@ void FunctionLowering::tailEntryOf(IAssembler& assembler,
     assembler.bind(localOf(entry));
     // Its first word is a load, never a landing pad (bti c, nor paciasp, which BTI takes for one): only the
     // direct b of a tail call reaches it, and under BTI an indirect branch here faults rather than entering
-    // with x15 not a caller's difference. The return address is signed right after it, against the same sp.
+    // with x15 not a caller's difference nor x14 its countdown. The return address is signed right after it,
+    // against the same sp.
     assembler.recordFrame(_hardening.signing);
     emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
     if (auto const sign = returnAddressSigningOf(_hardening))
@@ -1946,6 +1950,7 @@ void FunctionLowering::tailEntryOf(IAssembler& assembler,
     }
     auto const slow = assembler.label();
     constexpr auto Countdown = GeneralRegister::X14;
+    static_assert(physical(Countdown) == TailCountdown);
     constexpr auto Values = GeneralRegister::X12;
     constexpr auto Depth = GeneralRegister::X13;
     auto const fused =
@@ -1954,7 +1959,6 @@ void FunctionLowering::tailEntryOf(IAssembler& assembler,
     {
         emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
         branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slow);
-        emit(assembler, Mnemonic::LdrX, { reg(Countdown), stateAt(ExecutionStateField::StepsLeft) });
         branch(assembler, Mnemonic::CbzX, { reg(Countdown), label() }, slow);
         auto const pair = stateAt(FrameCountPair[0]);
         emit(assembler, Mnemonic::LdpX, { reg(Values), reg(Depth), pair });

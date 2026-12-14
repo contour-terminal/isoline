@@ -472,13 +472,16 @@ struct TailEntryWords
 }
 
 /// Every tail entry of @p words a direct b lands on: its first word loads the interrupt flag's address, and
-/// past the flag's test it loads the countdown into x14 (x15 holding the cost difference), as no entry's poll
-/// does.
+/// past the flag's test it tests the countdown its caller handed over in x14 (cbz x14; x15 holding the cost
+/// difference), as no entry's poll does.
 [[nodiscard]] std::vector<TailEntryWords> tailEntriesOf(std::vector<uint32_t> const& words)
 {
     constexpr auto Paciasp = uint32_t { 0xD503'233FU };
     auto const loadFlag = loadFromState(isoline::compiler::ExecutionStateField::InterruptFlag, 16);
-    auto const loadCountdown = loadFromState(isoline::compiler::ExecutionStateField::StepsLeft, 14);
+    // cbz x14, past the stp: the slow path, at any offset.
+    auto const testsCountdown = [](uint32_t word) {
+        return (word & 0xFF00'001FU) == 0xB400'000EU;
+    };
     auto entries = std::vector<TailEntryWords> {};
     for (auto const index: std::views::iota(std::size_t { 0 }, words.size()))
     {
@@ -489,7 +492,7 @@ struct TailEntryWords
         if (target + 4 >= words.size() || words[target] != loadFlag)
             continue;
         auto const signs = words[target + 1] == Paciasp;
-        if (words[target + (signs ? 4 : 3)] != loadCountdown)
+        if (!testsCountdown(words[target + (signs ? 4 : 3)]))
             continue;
         auto end = std::min(target + 24, words.size());
         if (auto const next = std::ranges::find(words.begin() + static_cast<std::ptrdiff_t>(target) + 1,
@@ -522,7 +525,9 @@ TEST_CASE("Arm64TailCall.directTailCallsEnterAtTheTailEntry")
     // signed again after it (paciasp under the System V row, which signs; nothing under Windows'). Its fast
     // path moves the counts by one ldp, one add (the callee's frame costs less: the difference given back)
     // or one subs (it costs more: the difference charged), and one stp; its slow path releases the frame
-    // alone, by one ldp and one stp, and enters at the poll.
+    // alone, by one ldp and one stp, and enters at the poll. The caller hands its countdown over in x14, so
+    // that no tail entry loads the countdown (no ldr x14 nor any load of it, a store-to-load forward from
+    // the caller's store); each stores the countdown it leaves, once.
     constexpr auto Wat = std::string_view { R"((module
   (func $a (param i32) (result i32)
     (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 1))
@@ -536,6 +541,11 @@ TEST_CASE("Arm64TailCall.directTailCallsEnterAtTheTailEntry")
     auto const pairWord = [&](uint32_t form) {
         return form | static_cast<uint32_t>(pair / 8) << 15 | 13U << 10 | 28U << 5 | 12U;
     };
+    auto const loadCountdown = loadFromState(isoline::compiler::ExecutionStateField::StepsLeft, 14);
+    auto const loadCountdownX15 = loadFromState(isoline::compiler::ExecutionStateField::StepsLeft, 15);
+    // str x15, [x28, #StepsLeft]: ldr's word without its load bit.
+    auto const storeCountdown =
+        loadFromState(isoline::compiler::ExecutionStateField::StepsLeft, 15) & ~(1U << 22);
     constexpr auto AddDifference = uint32_t { 0x8B0F'018CU };  // add x12, x12, x15
     constexpr auto SubsDifference = uint32_t { 0xEB0F'018CU }; // subs x12, x12, x15
     for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
@@ -555,8 +565,16 @@ TEST_CASE("Arm64TailCall.directTailCallsEnterAtTheTailEntry")
             auto const before = std::views::iota(entry.branch >= 8 ? entry.branch - 8 : 0, entry.branch);
             CHECK(std::ranges::any_of(
                 before, [&](std::size_t at) { return (words[at] & 0xFF80'001FU) == 0xD280'000FU; }));
+            // Its countdown handed over in x14 as it holds it (its entry's), not loaded from the state.
+            CHECK_FALSE(std::ranges::any_of(before, [&](std::size_t at) {
+                return (words[at] & ~0x1FU)
+                       == loadFromState(isoline::compiler::ExecutionStateField::StepsLeft, 0);
+            }));
             CHECK(countIn(words, entry, pairWord(0xA940'0000U)) == 2); // the fast and the slow path's ldp
             CHECK(countIn(words, entry, pairWord(0xA900'0000U)) == 2); // and stp
+            CHECK(countIn(words, entry, loadCountdown) == 0);
+            CHECK(countIn(words, entry, loadCountdownX15) == 0);
+            CHECK(countIn(words, entry, storeCountdown) == 1);
             adds += countIn(words, entry, AddDifference);
             subs += countIn(words, entry, SubsDifference);
         }
