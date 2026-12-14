@@ -540,6 +540,64 @@ TEST_CASE("Contract.depthSpansNestedInvocations")
     REQUIRE(ran.has_value());
 }
 
+TEST_CASE("Contract.leafAtTheLimitsTrapsWhereTheReferenceDoes")
+{
+    // A leaf only checks its frame (FrameAccounting::CheckedOnly): it tests the call depth left for 0 rather
+    // than charging it, and the stack values against its cost. Reached by call and by call_ref at the end of
+    // a recursion, it traps CallStackExhausted at the reference's depth and stack values, one past each
+    // limit, and runs where the reference does, at the same step.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Recursing = std::string_view { R"((module
+  (type $leaf (func (param i32) (result i32)))
+  (elem declare func $leaf)
+  (func $leaf (type $leaf) (i32.add (local.get 0) (i32.const 1)))
+  (func $direct (param i32) (result i32)
+    (if (result i32) (local.get 0)
+      (then (call $direct (i32.sub (local.get 0) (i32.const 1))))
+      (else (call $leaf (local.get 0)))))
+  (func $reference (param i32) (result i32)
+    (if (result i32) (local.get 0)
+      (then (call $reference (i32.sub (local.get 0) (i32.const 1))))
+      (else (call_ref $leaf (local.get 0) (ref.func $leaf))))))
+)" };
+    constexpr auto Recursions = 6U;
+    auto const module = moduleOf(Recursing);
+    auto const arguments = std::vector { i32(Recursions) };
+    // The depth the run needs (the recursion and the leaf), then the stack values it needs, found by the
+    // reference: each limit swept across the boundary with the other ample.
+    for (auto const function: { 1U, 2U })
+    {
+        auto const runWith = [&](isoline::runtime::StoreLimits const& limits) {
+            auto const options = InstanceOptions { .limits = limits };
+            auto const reference = runReference(module, function, arguments, options);
+            auto instance = compiled(Recursing, options);
+            auto const called = instance->call(function, arguments);
+            CHECK(called == reference.outcome);
+            CHECK(instance->store().used(Limit::Steps) == reference.steps);
+            return reference.outcome.has_value();
+        };
+        for (auto const depth: std::views::iota(Recursions, Recursions + 4))
+        {
+            CAPTURE(function, depth);
+            auto limits = HarnessLimits;
+            limits.maxCallDepth = depth;
+            CHECK(runWith(limits) == (depth >= Recursions + 2));
+        }
+        auto ran = std::vector<bool> {};
+        for (auto const values: std::views::iota(uint64_t { 1 }, uint64_t { 128 }))
+        {
+            CAPTURE(function, values);
+            auto limits = HarnessLimits;
+            limits.maxStackValues = values;
+            ran.push_back(runWith(limits));
+        }
+        // Some limit traps and a larger one runs: the sweep crossed the boundary.
+        CHECK(std::ranges::contains(ran, false));
+        CHECK(std::ranges::contains(ran, true));
+    }
+}
+
 TEST_CASE("Contract.outerTrapAfterNestedTrap")
 {
     // A → host → B traps deep in its frames; the host absorbs it and returns; A then traps itself. The outer

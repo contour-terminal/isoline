@@ -1010,19 +1010,27 @@ void FunctionLowering::entryCharge(IAssembler& assembler, uint64_t frameCost, En
     auto const exhausted = trapSiteOf(assembler, TrapCode::CallStackExhausted, std::nullopt);
     // The two counts are one pair of words (FrameCountPair): ldp into x16 (the stack values) and x17 (the
     // call depth), each charged and trapping CallStackExhausted on a borrow (lo), then one stp, which stores
-    // nothing when either traps; a frame only checked (EntryFrame::Check) stores nothing either way. A cost
-    // within 24 bits is one or two subs immediates.
+    // nothing when either traps; a frame only checked (EntryFrame::Check) stores nothing either way, and
+    // tests the call depth for the 0 its charge would borrow from by one cbz. A cost within 24 bits is one or
+    // two subs immediates.
     auto const stores = frame == EntryFrame::Charge;
     static_assert(framePairSlotOf(ExecutionStateField::StackValuesLeft) == 0
                   && framePairSlotOf(ExecutionStateField::CallDepthLeft) == 1);
+    // The call depth in @p depth charged by one, or only tested for 0.
+    auto const chargeDepth = [&](GeneralRegister depth) {
+        if (!stores)
+        {
+            branch(assembler, Mnemonic::CbzW, { reg(depth), label() }, exhausted);
+            return;
+        }
+        emit(assembler, Mnemonic::SubsImmediateW, { reg(depth), reg(depth), immediate(1), immediate(0) });
+        branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
+    };
     if (frameCost < (uint64_t { 1 } << 24))
     {
         auto const pair = stateAt(FrameCountPair[0]);
         emit(assembler, Mnemonic::LdpX, { reg(Scratch), reg(SecondValue), pair });
-        emit(assembler,
-             Mnemonic::SubsImmediateW,
-             { reg(SecondValue), reg(SecondValue), immediate(1), immediate(0) });
-        branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
+        chargeDepth(SecondValue);
         for (auto const& [shift, part]:
              { std::pair { 1, frameCost >> 12 }, std::pair { 0, frameCost & 0xFFF } })
         {
@@ -1040,8 +1048,7 @@ void FunctionLowering::entryCharge(IAssembler& assembler, uint64_t frameCost, En
     // Past 24 bits, one count at a time: the call depth, then the stack values, through x16 and, for the
     // cost, x17 (no arithmetic immediate reaches 2^24, so the cost is always a constant there).
     emit(assembler, Mnemonic::LdrW, { reg(Scratch), stateAt(ExecutionStateField::CallDepthLeft) });
-    emit(assembler, Mnemonic::SubsImmediateW, { reg(Scratch), reg(Scratch), immediate(1), immediate(0) });
-    branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
+    chargeDepth(Scratch);
     if (stores)
         emit(assembler, Mnemonic::StrW, { reg(Scratch), stateAt(ExecutionStateField::CallDepthLeft) });
     emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });

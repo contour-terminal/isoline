@@ -582,21 +582,25 @@ constexpr auto PollingModule = std::string_view {
 TEST_CASE("Arm64Lowering.leafChecksItsFrameWithoutCharging")
 {
     // A function that runs no other code while its frame lives (FrameAccounting::CheckedOnly) checks the two
-    // counts as a charge would, trapping by b.lo, and stores nothing: no stp at entry, no release before its
-    // ret. Its caller charges and releases.
+    // counts where a charge would trap, and stores nothing: no stp at entry, no release before its ret. The
+    // call depth left is tested for 0 (cbz w17) rather than charged, the stack values by b.lo, both into the
+    // one CallStackExhausted trap. Its caller charges and releases.
     auto const code = compiled(CallingModule);
     auto const leaf = functionOf(code, 1);
     INFO(leaf.text());
-    auto const check = std::to_array({ Mnemonic::LdpX,
-                                       Mnemonic::SubsImmediateW,
-                                       Mnemonic::BCond,
-                                       Mnemonic::SubsImmediateX,
-                                       Mnemonic::BCond });
+    auto const check =
+        std::to_array({ Mnemonic::LdpX, Mnemonic::CbzW, Mnemonic::SubsImmediateX, Mnemonic::BCond });
     auto const checked = leaf.find(check);
     REQUIRE(checked.has_value());
     CHECK(leaf.rows[*checked + check.size()] != std::optional<Mnemonic> { Mnemonic::StpX });
-    for (auto const position: { *checked + 2, *checked + 4 })
-        CHECK((leaf.words[position] & 0xFU) == 3U); // lo
+    CHECK(registerAt(leaf.words[*checked + 1], 0) == 17);
+    CHECK((leaf.words[*checked + 3] & 0xFU) == 3U); // lo
+    // imm19, in words, from each branch: the same trap.
+    auto const targetOf = [&](std::size_t position) {
+        return static_cast<std::ptrdiff_t>(position)
+               + (static_cast<int32_t>(leaf.words[position] << 8) >> 13);
+    };
+    CHECK(targetOf(*checked + 1) == targetOf(*checked + 3));
     auto const release =
         std::to_array({ Mnemonic::LdpX, Mnemonic::AddImmediateW, Mnemonic::AddImmediateX, Mnemonic::StpX });
     CHECK_FALSE(leaf.find(release).has_value());
