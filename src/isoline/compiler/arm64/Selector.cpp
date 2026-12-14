@@ -598,6 +598,7 @@ namespace
             _indexed(function.valueCount(), std::nullopt, &_memory),
             _checkedIndexUses(function.valueCount(), 0, &_memory),
             _widened(function.valueCount(), std::nullopt, &_memory),
+            _boundLess(function.valueCount(), std::nullopt, &_memory),
             _frameAccounting { intermediate::frameAccountingOf(function) }
         {
         }
@@ -2258,7 +2259,8 @@ namespace
                 switch (_function.instruction(*definition).operation)
                 {
                     case Operation::CheckMemory:
-                    case Operation::CheckMemoryContained: return immediatesOf(*definition)[2];
+                    case Operation::CheckMemoryContained:
+                        return isIndexClamped(*definition) ? 0 : immediatesOf(*definition)[2];
                     case Operation::InBoundsAddress: return 0;
                     case Operation::GuardAddress: value = operandsOf(*definition)[0]; break;
                     default: Require(false); return 0; // uncovered(unguarded-pointer)
@@ -2928,6 +2930,68 @@ namespace
         /// where its end would be an add of it (takesAWidenedIndex()) and its index is that of another check,
         /// the index zero-extended once in its block (a W move), each check of it there then an X add of its
         /// span to that.
+        /// @p memory's declared minimum in bytes, if the context names it.
+        [[nodiscard]] std::optional<uint64_t> memoryMinimumOf(uint64_t memory) const noexcept
+        {
+            auto const minimums = _context.memoryMinimumBytes;
+            if (memory >= minimums.size())
+                return std::nullopt;
+            return minimums[static_cast<std::size_t>(memory)];
+        }
+
+        /// What the clamp of the checkMemory at @p index replaces: intermediate::memoryClampOf() of its
+        /// memory's declared minimum, for a 32-bit memory; the pointer for a 64-bit one.
+        [[nodiscard]] intermediate::MemoryClamp clampOf(uint32_t index) const noexcept
+        {
+            if (_function.typeOf(operandsOf(index)[0]) != Type::I32)
+                return intermediate::MemoryClamp::Pointer;
+            auto const immediates = immediatesOf(index);
+            return intermediate::memoryClampOf(immediates[1], immediates[2], memoryMinimumOf(immediates[0]));
+        }
+
+        /// Whether the checkMemory at @p index takes checkMemory32()'s index-clamped form (indexClampsOf()),
+        /// whose pointer has a bias of 0.
+        [[nodiscard]] bool isIndexClamped(uint32_t index) const noexcept
+        {
+            return indexClampsOf(clampOf(index),
+                                 immediatesOf(index)[1],
+                                 _coverage[index] == Coverage::AddressFolded ? AddressUse::FoldedIntoUser
+                                                                             : AddressUse::Formed);
+        }
+
+        /// @p check with its clamp, and for an index-clamped one its limit: bound − size, made once per
+        /// block, bound and size (a `sub` immediate: a check's size is at most MaximumCheckSpan) and shared
+        /// by every check of them in the block.
+        [[nodiscard]] MemoryCheck clampedFor(uint32_t index, MemoryCheck check)
+        {
+            check.clamp = clampOf(index);
+            if (!isIndexClamped(index))
+                return check;
+            auto& limit = _boundLess[std::to_underlying(operandsOf(index)[2])];
+            if (!limit || limit->block != _blockOf[index] || limit->size != check.size)
+            {
+                auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(check.size));
+                Require(encoded.has_value() && encoded->sign == ImmediateSign::AsIs);
+                auto const reg = _writer.create(RegisterClass::General);
+                _writer.emit(Mnemonic::SubImmediateX,
+                             { _writer.def(reg),
+                               _writer.use(check.bound),
+                               immediate(encoded->immediate12),
+                               immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
+                limit = BoundLess { .block = _blockOf[index], .size = check.size, .reg = reg };
+            }
+            check.limit = limit->reg;
+            return check;
+        }
+
+        /// @p check as checkMemory32() takes it: index-clamped with its limit (clampedFor()), or else with
+        /// its index widened where its checks share it (widenedFor()).
+        [[nodiscard]] MemoryCheck clampedOrWidenedFor(uint32_t index, MemoryCheck const& check)
+        {
+            auto const clamped = clampedFor(index, check);
+            return clamped.limit ? clamped : widenedFor(index, clamped);
+        }
+
         [[nodiscard]] MemoryCheck widenedFor(uint32_t index, MemoryCheck check)
         {
             auto const value = operandsOf(index)[0];
@@ -3064,6 +3128,15 @@ namespace
         /// Per value, its widening (widenedFor()) and the IR block it was made in; none before it is
         /// made.
         std::pmr::vector<std::optional<std::pair<uint32_t, VirtualRegister>>> _widened;
+        /// A block's bound − size register (clampedFor()): the block and size it was made for.
+        struct BoundLess
+        {
+            uint32_t block = 0;     ///< The IR block it was made in.
+            uint64_t size = 0;      ///< The size it subtracts.
+            VirtualRegister reg {}; ///< It.
+        };
+        /// Per bound value, its latest bound − size register; none before one is made.
+        std::pmr::vector<std::optional<BoundLess>> _boundLess;
         uint32_t _entryInstruction = 0; ///< Pseudo::Entry, in the entry block.
         /// Whether the frame's counts are charged or only checked (intermediate::frameAccountingOf()).
         intermediate::FrameAccounting _frameAccounting;
@@ -3431,7 +3504,7 @@ namespace
                     .indexMaximum = intermediate::knownBitsOf(_function, _definition, operands[0]).maximum
                 };
                 auto const pointer = _function.typeOf(operands[0]) == Type::I32
-                                         ? checkMemory32(_writer, widenedFor(index, check))
+                                         ? checkMemory32(_writer, clampedOrWidenedFor(index, check))
                                          : checkMemory64(_writer, check);
                 if (pointer)
                     define(index, *pointer);

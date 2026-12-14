@@ -905,7 +905,25 @@ struct MemoryCheck
     /// shares among the checks of one index in a block: where no W add forms the end, an X add of it and the
     /// encodable offset + size does, so that the reach needs no register of its own.
     std::optional<machine::VirtualRegister> widenedIndex {};
+    /// What the clamp replaces (intermediate::memoryClampOf()): Index only for a 32-bit memory's check of
+    /// offset 0 whose size the memory's declared minimum holds, which the caller vouches for
+    /// (indexClampsOf()).
+    intermediate::MemoryClamp clamp = intermediate::MemoryClamp::Pointer;
+    /// MemoryClamp::Index's bound − size, which the selector shares among a block's checks of one bound and
+    /// size; required with it.
+    std::optional<machine::VirtualRegister> limit {};
 };
+
+/// Whether @p check takes MemoryClamp::Index's form in checkMemory32(): `cmp limit, wIndex, uxtw; b.lo trap`,
+/// the index clamped by a W csel (zero under misspeculation, which reads the memory's own first bytes), then
+/// base + it: a pointer of bias 0. Its clamp must be Index and its offset 0, so that no guest offset is added
+/// past the clamp, and its pointer formed (no register-offset access folds it).
+[[nodiscard]] constexpr bool indexClampsOf(intermediate::MemoryClamp clamp,
+                                           uint64_t offset,
+                                           AddressUse address) noexcept
+{
+    return clamp == intermediate::MemoryClamp::Index && offset == 0 && address == AddressUse::Formed;
+}
 
 /// Whether checkMemory32() would form @p check's end of a widened index: no W add of its index forms it, and
 /// its offset + size encodes as an add immediate.
@@ -916,8 +934,11 @@ struct MemoryCheck
 /// `add wEnd, wIndex, #(offset + size)`, which cannot wrap either and zero-extends, or else, given a widened
 /// index and an encodable offset + size, `add xEnd, xWidened, #(offset + size)`; `cmp end, bound; b.hi
 /// trap`; then, when the pointer is formed, base + end, and under SpectreGuard::Enabled `csel …, xzr, ls;
-/// csdb`.
-/// @return The pointer, of bias check.size; none when its address is folded into its user.
+/// csdb`. An index-clamped check (indexClampsOf()) compares the index with check.limit instead (bound − size,
+/// which the memory's minimum keeps from wrapping) and clamps the index, not the pointer: base + uxtw(index),
+/// of bias 0.
+/// @return The pointer, of bias check.size (0 when index-clamped); none when its address is folded into its
+///         user.
 [[nodiscard]] std::optional<machine::VirtualRegister> checkMemory32(Writer const& writer,
                                                                     MemoryCheck const& check);
 

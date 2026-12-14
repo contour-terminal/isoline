@@ -80,6 +80,13 @@ enum class Optimization : uint8_t
 };
 
 /// How a test selects.
+/// Whether selection is told the memories' declared minimums, as a compile tells it.
+enum class MemoryMinimums : uint8_t
+{
+    Unknown,  ///< None: a selection context that leaves them out, every check clamping its pointer.
+    Declared, ///< Each memory's declared minimum (optimization::memoryMinimumBytesOf()), as a compile has.
+};
+
 struct SelectionOptions
 {
     machine::CpuFeatures features {};                ///< The target's features.
@@ -93,7 +100,8 @@ struct SelectionOptions
     SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether checked addresses are clamped.
     /// Whether each clamp is followed by csdb.
     SpeculationBarrier speculationBarrier = SpeculationBarrier::None;
-    Optimization optimization = Optimization::None; ///< Whether the passes run first.
+    Optimization optimization = Optimization::None;    ///< Whether the passes run first.
+    MemoryMinimums minimums = MemoryMinimums::Unknown; ///< Whether selection knows the memories' minimums.
 };
 
 /// @p function without its frame's operations: its FunctionEntry poll, its step countdown's load and store
@@ -194,13 +202,17 @@ inline std::expected<std::unique_ptr<Selected>, CompileError> trySelect(std::vec
         options.rewrite(function);
     if (options.cancellation == translation::testing::Cancellation::Cancelled)
         cancellation.cancel();
+    auto const declared = optimization::memoryMinimumBytesOf(module, selected->translated->memory);
     auto const context =
         machine::SelectionContext { .config = config,
                                     .module = module,
                                     .codeIndex = options.translation.codeIndex,
                                     .importedFunctions = importedFunctionsOf(module.module()),
                                     .interruption = interruption,
-                                    .memory = selected->translated->memory };
+                                    .memory = selected->translated->memory,
+                                    .memoryMinimumBytes = options.minimums == MemoryMinimums::Declared
+                                                              ? std::span<uint64_t const> { declared }
+                                                              : std::span<uint64_t const> {} };
     auto selector =
         Selector { options.features, arm64::conventionRow(machine::Convention::WasmInternal), options.table };
     auto machineFunction = selector.select(function, context);
