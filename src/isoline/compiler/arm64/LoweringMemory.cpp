@@ -242,12 +242,15 @@ std::optional<VirtualRegister> checkMemory32(Writer const& writer, MemoryCheck c
     };
     if (endIsAWordAdd(check))
         return addImmediate(Mnemonic::AddImmediateW, check.index, *spanImmediateOf(check));
-    if (auto const encoded = spanImmediateOf(check); encoded && check.widenedIndex)
-        return addImmediate(Mnemonic::AddImmediateX, *check.widenedIndex, *encoded);
-    auto const reach = constantOf(writer, span);
-    writer.emit(
-        Mnemonic::AddExtendedX,
-        { writer.def(end), writer.use(reach), writer.use(check.index), immediate(UnsignedExtendWord) });
+    // Otherwise of the index zero-extended by a W move (the check's shared widening, or one of its own): a
+    // plain add, never an extended-register one, which takes two cycles on the access's path on Apple's cores
+    // (an add of xIndex, uxtw cost wide-bignum-mul 7 %).
+    auto const widened =
+        check.widenedIndex ? *check.widenedIndex : guardedIndex(writer, intermediate::Type::I32, check.index);
+    if (auto const encoded = spanImmediateOf(check))
+        return addImmediate(Mnemonic::AddImmediateX, widened, *encoded);
+    writer.emit(Mnemonic::AddX,
+                { writer.def(end), writer.use(constantOf(writer, span)), writer.use(widened) });
     return boundedPointer(writer, check, end);
 }
 

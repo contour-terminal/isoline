@@ -455,8 +455,9 @@ class GuestAccessTrace
 
 TEST_CASE("Arm64Memory.checkShapeUnderSpectre")
 {
-    // add (uxtw) into the end, cmp, b.hi, add of the base, csel ls, ldur [pointer, #−size]; csdb after the
-    // csel under SpeculationBarrier::AfterClamp alone.
+    // The index zero-extended by a W move, the encodable offset + size added into the end (a plain add, no
+    // extended register), cmp, b.hi, add of the base, csel ls, ldur [pointer, #−size]; csdb after the csel
+    // under SpeculationBarrier::AfterClamp alone.
     auto const barrier = GENERATE(SpeculationBarrier::None, SpeculationBarrier::AfterClamp);
     INFO("barrier " << int { std::to_underlying(barrier) });
     auto const selection = selectionOf(moduleOf("i32", "i32", "(drop (i32.load offset=16 (local.get 0)))"),
@@ -464,8 +465,8 @@ TEST_CASE("Arm64Memory.checkShapeUnderSpectre")
     auto const& instructions = selection.instructions;
     auto const names = namesOf(*selection.selected->function);
     INFO(joined(names));
-    auto sequence = std::vector<std::string_view> { "MoveConstant", "AddExtendedX", "SubsX", "TrapIf",
-                                                    "AddX",         "CselX",        "LdurW" };
+    auto sequence = std::vector<std::string_view> { "OrrW", "AddImmediateX", "SubsX", "TrapIf",
+                                                    "AddX", "CselX",         "LdurW" };
     if (barrier == SpeculationBarrier::AfterClamp)
         sequence.insert(sequence.end() - 1, "Csdb");
     CHECK(std::ranges::count(names, std::string_view { "Csdb" })
@@ -473,18 +474,17 @@ TEST_CASE("Arm64Memory.checkShapeUnderSpectre")
     auto const found = std::ranges::search(names, sequence);
     REQUIRE_FALSE(found.empty());
     auto const at = static_cast<std::size_t>(std::ranges::distance(names.begin(), found.begin()));
-    auto const& reach = instructions[at];
+    auto const& widened = instructions[at];
     auto const& end = instructions[at + 1];
     auto const& compare = instructions[at + 2];
     auto const& trap = instructions[at + 3];
     auto const& pointer = instructions[at + 4];
     auto const& clamp = instructions[at + 5];
     auto const& load = instructions[at + sequence.size() - 1];
-    // The end constant is offset + size, the index read as uxtw.
-    CHECK(immediateAt(reach, 1) == 16 + 4);
-    CHECK(registerAt(end, 1) == registerAt(reach, 0));
-    CHECK(registerAt(end, 2) == indexRegisterOf(instructions));
-    CHECK(immediateAt(end, 3) == 0b010);
+    // The end is the index's low word, zero-extended, plus offset + size.
+    CHECK(registerAt(widened, 2) == indexRegisterOf(instructions));
+    CHECK(registerAt(end, 1) == registerAt(widened, 0));
+    CHECK(immediateAt(end, 2) == 16 + 4);
     // The end is what is compared, what the trap is taken on, and what the base is added to.
     CHECK(isZero(registerAt(compare, 0)));
     CHECK(registerAt(compare, 1) == registerAt(end, 0));
@@ -688,7 +688,7 @@ TEST_CASE("Arm64Memory.largeOffsetsAreSynthesized")
     CHECK(static_cast<uint64_t>(immediateAt(instructions[constant], 1)) == uint64_t { 0xFFFF'FFF0 } + 4);
     // No add immediate holds it: it is synthesized, not folded into an add.
     CHECK_FALSE(arm64::encodeArithmeticImmediate(int64_t { 0xFFFF'FFF4 }).has_value());
-    auto const end = positionOf(instructions, "AddExtendedX", constant);
+    auto const end = positionOf(instructions, "AddX", constant);
     auto const trap = positionOf(instructions, "TrapIf", end);
     CHECK(trap < positionOf(instructions, "LdurW", trap));
 }
@@ -846,8 +846,8 @@ TEST_CASE("Arm64Memory.aBoundedIndexEndsWithOneWAdd")
     // checkMemory32 of an index whose bound keeps index + offset + size below 2^32 forms the end with one W
     // add of the encodable span: no reach in a register (no MoveConstant, no extended add). The W add reads
     // the index's low 32 bits alone and zero-extends, so every edge row keeps its outcome with its register's
-    // high bits set. A bound the sum may wrap past, or a span no add immediate encodes, keeps the extended
-    // add.
+    // high bits set. A bound the sum may wrap past, or a span no add immediate encodes, zero-extends the
+    // index by a W move first and adds to it: never an extended-register add.
     constexpr auto Base = uint64_t { 0x10'0000 };
     constexpr auto Ones32 = uint64_t { std::numeric_limits<uint32_t>::max() };
     for (auto const& edge: isoline::compiler::intermediate::testing::MemoryGuardEdges)
@@ -879,7 +879,8 @@ TEST_CASE("Arm64Memory.aBoundedIndexEndsWithOneWAdd")
             INFO(joined(names));
             auto const wAdd = span <= 0xFF'F000 && maximum + span <= Ones32;
             CHECK(std::ranges::contains(names, std::string_view { "AddImmediateW" }) == wAdd);
-            CHECK(std::ranges::contains(names, std::string_view { "AddExtendedX" }) == !wAdd);
+            CHECK_FALSE(std::ranges::contains(names, std::string_view { "AddExtendedX" }));
+            CHECK(std::ranges::contains(names, std::string_view { "OrrW" }) == !wAdd);
             auto const evaluation = evaluate(scratch.function,
                                              scratch.block,
                                              { { std::to_underlying(index), edge.index | (Ones32 << 32) },
@@ -1119,8 +1120,7 @@ TEST_CASE("Arm64Memory.aWidenedIndexEndsWithOneXAdd")
         auto const names = namesOf(scratch.function);
         INFO(joined(names));
         CHECK(std::ranges::count(names, std::string_view { "AddImmediateX" }) == (edge.isWidened ? 1 : 0));
-        CHECK(std::ranges::contains(names, std::string_view { "AddExtendedX" }) == !edge.isWidened);
-        CHECK(std::ranges::contains(names, std::string_view { "MoveConstant" }) == !edge.isWidened);
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "AddExtendedX" }));
         CHECK(std::ranges::contains(names, std::string_view { "CselX" }));
         auto const evaluation = evaluate(scratch.function,
                                          scratch.block,
@@ -1145,7 +1145,7 @@ TEST_CASE("Arm64Memory.aWidenedIndexEndsWithOneXAdd")
 TEST_CASE("Arm64Memory.checksOfOneIndexShareItsWidening")
 {
     // Four accesses of one unbounded index in a block: the index zero-extended once (a W move), each end an
-    // X add of its span to it; a single access keeps the extended add of its reach.
+    // X add of its span to it; a single access zero-extends it for itself.
     auto const shared = selectionOf(moduleOf("i32",
                                              "i32",
                                              "(drop (i32.load offset=16 (local.get 0))) "
@@ -1184,8 +1184,9 @@ TEST_CASE("Arm64Memory.checksOfOneIndexShareItsWidening")
     auto const single = selectionOf(moduleOf("i32", "i32", "(drop (i32.load offset=16 (local.get 0)))"));
     auto const alone = namesOf(*single.selected->function);
     INFO(joined(alone));
-    CHECK(std::ranges::contains(alone, std::string_view { "AddExtendedX" }));
-    CHECK_FALSE(std::ranges::contains(alone, std::string_view { "OrrW" }));
+    // A single check widens its index for itself: the same W move and add, never an extended-register add.
+    CHECK_FALSE(std::ranges::contains(alone, std::string_view { "AddExtendedX" }));
+    CHECK(std::ranges::count(alone, std::string_view { "OrrW" }) == 1);
 }
 
 TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
@@ -1519,12 +1520,12 @@ TEST_CASE("Arm64Simd.clampCoversTheElementAddress")
         auto const& instructions = selection.instructions;
         auto const names = namesOf(*selection.selected->function);
         INFO(joined(names));
-        auto const sequence = std::vector<std::string_view> { "MoveConstant", "AddExtendedX", "SubsX",
-                                                              "TrapIf",       "AddX",         "CselX" };
+        auto const sequence =
+            std::vector<std::string_view> { "OrrW", "AddImmediateX", "SubsX", "TrapIf", "AddX", "CselX" };
         auto const found = std::ranges::search(names, sequence);
         REQUIRE_FALSE(found.empty());
         auto const at = static_cast<std::size_t>(std::ranges::distance(names.begin(), found.begin()));
-        CHECK(immediateAt(instructions[at], 1) == 32 + bytes);
+        CHECK(immediateAt(instructions[at + 1], 2) == 32 + bytes);
         // The clamp: the pointer (base + end) where the trap is not taken, 0 elsewhere.
         auto const& clamp = instructions[at + 5];
         CHECK(registerAt(clamp, 1) == registerAt(instructions[at + 4], 0));

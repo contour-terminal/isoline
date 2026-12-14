@@ -1308,7 +1308,10 @@ TEST_CASE("Arm64Selector.extendOfALoadedI32ReusesItsRegister")
         auto const names = namesOf(*selected->function);
         INFO(joined(names));
         CHECK(selected->statistics.hitsOf(row.row) == 1);
-        CHECK(contains(names, "OrrW") == (row.extension == Extension::Moved));
+        // A load's check widens its index by a W move too: the extend adds one of its own only when moved.
+        auto const checks = row.wat.contains("load") ? 1 : 0;
+        CHECK(std::ranges::count(names, std::string_view { "OrrW" })
+              == checks + (row.extension == Extension::Moved ? 1 : 0));
     }
 }
 
