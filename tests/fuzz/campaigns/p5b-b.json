@@ -32,7 +32,7 @@
             "what": "reference x compiled arm64, lane 1, native arm64 runners",
             "cpuHoursCounted": 245.0,
             "cpuHoursOnFixedTreeInfo": 40.0,
-            "localExtraCpuHours": 24.0
+            "localExtraCpuHours": 40.0
         },
         {
             "run": "compile",
@@ -41,7 +41,7 @@
             "what": "isoline_compile_fuzzer",
             "cpuHoursCounted": 30.0,
             "cpuHoursOnFixedTreeInfo": 0,
-            "localCpuHours": 10.1
+            "localCpuHours": 18.2
         }
     ],
     "runs": [
@@ -2150,6 +2150,77 @@
             "countsAs": "arm64 lane 2 (extra, not a gate lane)"
         },
         {
+            "name": "mac-2026-12-14.differential-production.03",
+            "host": "macOS arm64 (10 cores), local, shared with other agents (load 30-50)",
+            "preset": "clang-fuzz-asan",
+            "flags": "-fork=8 -rss_limit_mb=2048 -timeout=10 -max_len=8192 -max_total_time=10800 (ISOLINE_FUZZ_LANE=production)",
+            "status": "ended green",
+            "wallSeconds": 10822,
+            "cpuHours": 24.0,
+            "execs": 1875227,
+            "corpusBefore": 15975,
+            "corpusAfter": 19248,
+            "findings": [],
+            "local": true,
+            "extra": true,
+            "commit": "833b5e75",
+            "workflow": null,
+            "runId": null,
+            "url": null,
+            "countsAs": "arm64 lane 2 (extra, not a gate lane)"
+        },
+        {
+            "name": "mac-2026-12-14.differential-deterministic.03",
+            "host": "macOS arm64 (10 cores), local, shared with other agents (load 30-50)",
+            "preset": "clang-fuzz-asan",
+            "flags": "-fork=8 -rss_limit_mb=2048 -timeout=10 -max_len=8192 -max_total_time=10800 in 2 segments (ISOLINE_FUZZ_LANE=deterministic)",
+            "status": "ended, no real finding",
+            "wallSeconds": 10864,
+            "cpuHours": 16.0,
+            "execs": 755352,
+            "corpusBefore": 16034,
+            "corpusAfter": 17560,
+            "findings": [
+                {
+                    "file": "out/fuzz/diff-deterministic-findings/timeout-{0fb9f821,2726b1ba,35647c82,3c4069af,c4284ce7}...",
+                    "ref": "pause artifact",
+                    "status": "closed, pause artifact: the team lead stopped the lane with SIGSTOP for about 1 h to free CPU, so in-flight inputs exceeded the 10 s timeout; all 5 replay clean in 0-2 s"
+                }
+            ],
+            "notes": "wallSeconds includes the SIGSTOP pause, so the real CPU-hours are lower than 8 x wall (cpuHours is the nominal figure). Segment 1 ended at the first timeout (6563 s, 298067 execs), segment 2 ran the remaining 4301 s (457285 execs). 8 slow-unit-* files (libFuzzer's slow-input reports, not failures) are in diff-deterministic-findings.",
+            "local": true,
+            "extra": true,
+            "commit": "833b5e75",
+            "workflow": null,
+            "runId": null,
+            "url": null,
+            "countsAs": "arm64 lane 1 (extra, lane-1-equivalent hours)",
+            "cpuHoursNominal": 24.1,
+            "cpuHoursIsEstimate": true,
+            "cpuHoursNote": "8 workers x wall seconds is 24.1 nominal, but the lane was stopped with SIGSTOP for about 1 h (to free CPU), so the real figure is an estimate of about 16 CPU-hours"
+        },
+        {
+            "name": "mac-2026-12-14.compile-local.02",
+            "host": "macOS arm64 (10 cores), local, shared with other agents",
+            "preset": "clang-fuzz-asan",
+            "flags": "-fork=8 -rss_limit_mb=2048 -timeout=10 -max_len=8192 -max_total_time=3600",
+            "status": "ended green",
+            "wallSeconds": 3655,
+            "cpuHours": 8.1,
+            "execs": 757623,
+            "corpusBefore": 10062,
+            "corpusAfter": 11418,
+            "findings": [],
+            "notes": "20 slow-unit-* files (libFuzzer's slow-input reports under load, no crash, timeout or oom) are in compile-findings.",
+            "local": true,
+            "extra": true,
+            "commit": "833b5e75",
+            "workflow": null,
+            "runId": null,
+            "url": null,
+            "countsAs": "compile fuzzer, local"
+        },
+        {
             "name": "lane1-x86-64-avx512.local",
             "workflow": null,
             "runId": null,
@@ -2193,22 +2264,6 @@
                 }
             ],
             "note": "about 53 CPU-hours (8 processes x 6.67 h); the 14 desktop processes together did 93 CPU-hours and 6.6 M execs; after the fix lane 2 AVX-512 hours are re-run on the fixed tree"
-        },
-        {
-            "name": "mac-2026-12-14",
-            "workflow": null,
-            "runId": null,
-            "url": null,
-            "host": "macOS arm64 local (agent fuzzmac2, ../isoline-fuzzmac2)",
-            "local": true,
-            "extra": true,
-            "commit": "833b5e75",
-            "status": "in progress; to be filled in from tests/fuzz/campaigns/mac-2026-12-14.json (expected about 19:30)",
-            "run": "differential, lanes deterministic and production",
-            "cpuHours": null,
-            "execs": null,
-            "findings": null,
-            "note": "production lane 3 h, clean; the deterministic lane had a pause, its 5 timeouts were pause artifacts that replay clean (per the lead, not yet checked against the file)"
         }
     ],
     "findings": [
