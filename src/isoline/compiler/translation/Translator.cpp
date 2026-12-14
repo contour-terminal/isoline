@@ -161,6 +161,15 @@ namespace
     /// poll's two operands (the countdown and that address) and the countdown it returns (emitPoll()).
     constexpr auto LoopEdgePoll = uint64_t { 4 };
 
+    /// The pool entries, of each pool, a landing pad takes beyond its arguments, its parameters and its
+    /// caught values: the context values, its poll or settle and its jump's fixed part. A loop's shared
+    /// exception back edge (Translation::exceptionBackEdge()) takes as many beyond its parameters and its
+    /// jump's arguments.
+    constexpr auto PadFixedPart = uint64_t { 32 };
+
+    /// How many BackEdgePoll enumerators there are: the exception back edges a loop may have.
+    constexpr auto BackEdgePollCount = std::size_t { std::to_underlying(BackEdgePoll::CountdownOnly) + 1 };
+
     /// The operand pool entry an edge block may emit before its jump or its arguments: the load of memory 0's
     /// bound when an atomic made it stale (settleContext()).
     constexpr auto EdgeSettle = uint64_t { 1 };
@@ -244,6 +253,9 @@ namespace
         /// A loop's: whether a call at its own level has covered the back edges translated from here on
         /// (BackEdgePolls.hpp).
         LoopInterruptCover interruptCover = LoopInterruptCover::Uncovered;
+        /// A loop's: per BackEdgePoll, the cold block its landing pads jump to, which polls once and jumps to
+        /// the header (Translation::exceptionBackEdge()); none until a safepoint's pad needs it.
+        std::array<uint32_t, BackEdgePollCount> exceptionBackEdges { Unnumbered, Unnumbered };
     };
 
     /// One exception edge of the safepoint being emitted: its landing pad, the try_table it unwinds to, and
@@ -484,6 +496,14 @@ namespace
         /// fillEdge()'s edge itself, without keeping what the path after it knows of the stored countdown and
         /// the context values.
         [[nodiscard]] Outcome fillEdgeBlock(BlockId edge, uint32_t depth);
+        /// A back edge's poll at LoopBackEdge, as @p poll says, then its jump to @p frame's header.
+        void backEdge(Frame const& frame, BackEdgePoll poll);
+        /// A landing pad's edge to the loop @p frame: a jump to the loop's exception back edge for the pad's
+        /// poll, which prepareLandings() made and the first pad to take it fills: it polls and jumps to the
+        /// header. Each pad stays a block of its own, whose moves the allocator places there, but no pad
+        /// polls: a poll's out-of-line slow path keeps every caller-saved register, so a poll per pad would
+        /// make the code grow with a try_table's calls times its clauses.
+        [[nodiscard]] Outcome exceptionBackEdge(Frame& frame);
         [[nodiscard]] Outcome forwardEdge(Frame& frame,
                                           BranchKind kind,
                                           std::optional<ValueId> condition,
@@ -1313,6 +1333,8 @@ namespace
         _landingTargets.clear();
         auto const& handlers = _function.handlers();
         auto payloads = uint64_t { 0 };
+        // A loop's exception back edge, made here by the first pad that needs it, within this reservation.
+        auto backEdges = uint64_t { 0 };
         for (auto handler = _innermostHandler; handler != NoHandler; handler = handlers[handler].parent)
         {
             auto const& record = handlers[handler];
@@ -1330,6 +1352,14 @@ namespace
                 _landings.push_back(Landing { .tryDepth = tryDepth, .clause = clause });
                 payloads +=
                     binary::catchesByTag(clause.kind) ? _input.index.tagType(clause.tag).params.size() : 0;
+                if (auto& target = frameAt(tryDepth + 1 + clause.label); target.kind == ConstructKind::Loop)
+                    if (auto& shared = target.exceptionBackEdges[std::to_underlying(
+                            backEdgePollOf(_input.mode, _input.observerPolls, target.interruptCover))];
+                        shared == Unnumbered)
+                    {
+                        shared = std::to_underlying(createBlock(Hotness::Cold));
+                        backEdges += (2 * widthOf(target, target.paramCount)) + PadFixedPart;
+                    }
             }
         }
         // The safepoint itself: its own operands and immediates, a root each, and its site's four immediates
@@ -1347,11 +1377,12 @@ namespace
         if (auto charged = charge(edges * locals); !charged)
             return charged;
         // Per edge: its arguments, its pad's parameters, and at most the locals again, the caught values
-        // twice (read, then passed), the context values and the rest of a pad's fixed part.
-        constexpr auto PadFixedPart = uint64_t { 32 };
+        // twice (read, then passed), the context values and the rest of a pad's fixed part. Per exception
+        // back edge made: its parameters, its jump's arguments and its poll (exceptionBackEdge()).
         if (auto reserved =
-                reserve(site.operands + (edges * ((3 * locals) + PadFixedPart)) + (2 * (payloads + edges)),
-                        site.immediates + (edges * PadFixedPart) + (2 * (payloads + edges)));
+                reserve(site.operands + (edges * ((3 * locals) + PadFixedPart)) + (2 * (payloads + edges))
+                            + backEdges,
+                        site.immediates + (edges * PadFixedPart) + (2 * (payloads + edges)) + backEdges);
             !reserved)
             return reserved;
         for (auto& landing: _landings)
@@ -1414,7 +1445,10 @@ namespace
         if (binary::handsReference(landing.clause.kind))
             caught(exceptionReferenceCell(payload), binary::ExnRef);
         loadContext();
-        return fillEdgeBlock(landing.pad, landing.tryDepth + 1 + landing.clause.label);
+        auto const depth = landing.tryDepth + 1 + landing.clause.label;
+        if (auto& target = frameAt(depth); target.kind == ConstructKind::Loop)
+            return exceptionBackEdge(target);
+        return fillEdgeBlock(landing.pad, depth);
     }
 
     void Translation::markException(ValueId value, ExceptionReference reference)
@@ -2613,24 +2647,7 @@ namespace
             case ConstructKind::Loop: {
                 if (auto charged = charge(uint64_t { frame.paramCount } + setOf(frame).size()); !charged)
                     return charged;
-                // The edge's poll changes the context values on the edge only (fillEdge restores them). Its
-                // step is always charged; its interrupt test only where no call covers the edge
-                // (BackEdgePolls.hpp).
-                switch (backEdgePollOf(_input.mode, _input.observerPolls, frame.interruptCover))
-                {
-                    case BackEdgePoll::InterruptAndCountdown:
-                        _context[0] = emitPoll(runtime::PollSite::LoopBackEdge, _context[0]);
-                        break;
-                    case BackEdgePoll::CountdownOnly:
-                        _context[0] = emitValue(Operation::PollCountdown,
-                                                Type::I64,
-                                                std::array { _context[0] },
-                                                std::array { immediateOf(runtime::PollSite::LoopBackEdge) });
-                        break;
-                }
-                if (reloadsSharedBounds(runtime::PollSite::LoopBackEdge, _input.observerPolls))
-                    reloadSharedBounds();
-                _builder.jump(BlockId { frame.label }, loopArguments(frame));
+                backEdge(frame, backEdgePollOf(_input.mode, _input.observerPolls, frame.interruptCover));
                 return {};
             }
             case ConstructKind::Block:
@@ -2638,6 +2655,64 @@ namespace
             case ConstructKind::TryTable: return forwardEdge(frame, BranchKind::Jump, {}, {});
         }
         return {}; // uncovered(construct-kind-without-case)
+    }
+
+    void Translation::backEdge(Frame const& frame, BackEdgePoll poll)
+    {
+        // The edge's poll changes the context values on the edge only (fillEdge restores them). Its step is
+        // always charged; its interrupt test only where no call covers the edge (BackEdgePolls.hpp).
+        switch (poll)
+        {
+            case BackEdgePoll::InterruptAndCountdown:
+                _context[0] = emitPoll(runtime::PollSite::LoopBackEdge, _context[0]);
+                break;
+            case BackEdgePoll::CountdownOnly:
+                _context[0] = emitValue(Operation::PollCountdown,
+                                        Type::I64,
+                                        std::array { _context[0] },
+                                        std::array { immediateOf(runtime::PollSite::LoopBackEdge) });
+                break;
+        }
+        if (reloadsSharedBounds(runtime::PollSite::LoopBackEdge, _input.observerPolls))
+            reloadSharedBounds();
+        _builder.jump(BlockId { frame.label }, loopArguments(frame));
+    }
+
+    Translation::Outcome Translation::exceptionBackEdge(Frame& frame)
+    {
+        // The pad's jump passes what a branch to the header would (loopArguments()). Every pad that takes it
+        // is a back edge taken once: the shared block's poll charges its step, as the pad's own did. The
+        // block was made, and its contents reserved, with the safepoint's pads (prepareLandings()); the first
+        // pad to jump to it fills it.
+        if (auto charged = charge(uint64_t { frame.paramCount } + setOf(frame).size()); !charged)
+            return charged;
+        auto const poll = backEdgePollOf(_input.mode, _input.observerPolls, frame.interruptCover);
+        auto const block = BlockId { frame.exceptionBackEdges[std::to_underlying(poll)] };
+        auto const filled = !_function.block(block).instructions.empty();
+        if (!filled)
+            _builder.reserveParameters(block, widthOf(frame, frame.paramCount));
+        _builder.jump(block, loopArguments(frame));
+        if (filled)
+            return {};
+        // Its parameters, in the header's order (openLoop()): the loop's params, its set, the context values.
+        // It changes the state as a path of its own, which fillLandings() restores after the pad.
+        switchTo(block);
+        _stack.resize(frame.height);
+        for (auto const [position, type]: core::views::enumerate(paramTypes(frame)))
+        {
+            _stack.push_back(_builder.addParameter(block, type));
+            markException(_stack.back(), _frameExceptions[frame.typesBegin + position]);
+        }
+        for (auto const local: setOf(frame))
+        {
+            _locals[local] = _builder.addParameter(block, _localTypes[local]);
+            markException(_locals[local], _localExceptions[local]);
+        }
+        for (auto const position: std::views::iota(uint32_t { 0 }, _contextCount))
+            _context[position] = _builder.addParameter(block, intermediate::ContextValueTable[position].type);
+        _storedCountdown.reset();
+        backEdge(frame, poll);
+        return {};
     }
 
     Translation::Outcome Translation::forwardEdge(Frame& frame,

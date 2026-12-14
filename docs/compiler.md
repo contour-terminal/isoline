@@ -739,9 +739,15 @@ holds it), and `throw` and `throw_ref` are terminators. The edge count per funct
 Each (site, clause) gets a landing pad of its own, a split edge block: it reads the caught values with
 `caught_value` from `ExecutionState::hostScratch` (the payload one value per cell where the clause catches by tag,
 then the exnref in the next cell, `exceptionReferenceCell()`, where it hands it), reloads the context values the
-function reads (memory base and bound, table views, the dispatch view), polls `PollSite::LoopBackEdge` where the
-clause's label is a `loop` (as the reference's branch does), and jumps to the label as a branch from outside the
-`try_table`. The IR verifier refuses a pad that reads the edge call's results and a `caught_value` outside a pad.
+function reads (memory base and bound, table views, the dispatch view), and jumps to the label as a branch from
+outside the `try_table`. Where the clause's label is a `loop`, the pad jumps instead to the loop's *exception back
+edge*: one cold block per loop (and per `BackEdgePoll` its pads need), made by the first pad that needs it, which
+polls `PollSite::LoopBackEdge` and jumps to the header. So each taken edge still charges its step, as the
+reference's branch does, but the function has one poll for all of those pads rather than one per pad. A poll's
+out-of-line slow path keeps every caller-saved register (xmm16–31 too on the AVX-512 tiers), so a poll per pad
+made the code grow with a `try_table`'s calls times its clauses, past the artifact cap
+(`Translator.landingPadsToALoopShareOneBackEdgePoll`, `StackMaps.landingPadsToALoopStayWithinTheirCap`). The IR
+verifier refuses a pad that reads the edge call's results and a `caught_value` outside a pad.
 
 At the machine level a call or throw with exception edges gives its block one `machine::EdgeKind::Exceptional`
 edge per clause, its pad's only predecessor, beside the normal edge; a pad the passes threaded away gets a split
