@@ -12,7 +12,8 @@
             "what": "reference x compiled x86-64, lane 1, forced tier AVX-512 full (D27)",
             "cpuHoursCounted": 40.0,
             "cpuHoursOnFixedTreeInfo": 40.0,
-            "note": "about 40 h on the desktop (Zen 5 9950X3D local), clean at avx512 and avx512-full; exact hours to be filled in"
+            "status": "complete",
+            "note": "about 40 h on the desktop (first campaign, 2026-12-14 10:46-17:26), clean at avx512 and avx512-full"
         },
         {
             "run": "lane1-x86-64-avx2",
@@ -43,12 +44,11 @@
             "lane": "lane 2",
             "budgetCpuHours": 50,
             "what": "reference x compiled x86-64, lane 2, forced tier AVX-512 full",
-            "cpuHoursCounted": 46.0,
-            "cpuHoursOnFixedTreeInfo": 46.0,
-            "cpuHoursPendingFix": 53.0,
-            "cpuHoursOnFixedTreeLocal": 46.0,
-            "topUpPendingCpuHours": 4.0,
-            "status": "the first 53 h on the desktop hit the AVX-512 finding (fixed by #341; they count under the owner ruling once it replays green, to be confirmed); lane 2 AVX-512 on the fixed tree (ac90850d, #341): 46 of 50 CPU-hours done, clean, a top-up of about 4 h pending (see runs)"
+            "cpuHoursCounted": 50.6,
+            "cpuHoursOnFixedTreeInfo": 50.6,
+            "cpuHoursFirstCampaignFixed": 53.0,
+            "cpuHoursOnFixedTreeLocal": 50.6,
+            "status": "complete: 50.6 CPU-hours on the fixed tree 3701b52d (#341), clean; the first campaign's 53 lane-2 hours found the #341 finding and stay recorded (cpuHoursFirstCampaignFixed), now fixed"
         },
         {
             "run": "lane2-x86-64-avx2",
@@ -2259,8 +2259,11 @@
             "workflow": null,
             "runId": null,
             "url": null,
-            "host": "Zen 5 9950X3D local",
+            "host": "Ryzen 9 9950X3D (Zen 5) local",
             "local": true,
+            "started": "2026-12-14 10:46",
+            "ended": "2026-12-14 17:26",
+            "evidence": "caps verified by isoline-fuzz-cpu, with the features in force; see https://github.com/contour-terminal/isoline/issues/104#issuecomment-7717533786",
             "status": "ended clean",
             "cpuFeatureCap": "avx512 and avx512-full",
             "run": "differential",
@@ -2278,38 +2281,43 @@
             "workflow": null,
             "runId": null,
             "url": null,
-            "host": "Zen 5 9950X3D local",
+            "host": "Ryzen 9 9950X3D (Zen 5) local",
             "local": true,
-            "commit": "ac90850d (master with #341)",
-            "status": "ended, 46 of 50 CPU-hours; a top-up of about 4 CPU-hours is pending",
+            "commit": "3701b52d (master with #341)",
+            "status": "ended clean",
+            "started": "2026-12-14 19:52",
+            "ended": "2026-12-15 00:35",
             "cpuFeatureCap": "avx512 and avx512-full",
             "run": "differential-production",
-            "processes": 14,
-            "cpuHours": 46.0,
+            "cpuHours": 50.6,
             "cpuHoursByCap": {
-                "avx512-full": 25.0,
-                "avx512": 21.0
+                "avx512": 25.5,
+                "avx512-full": 25.1
             },
-            "cpuHoursNote": "approximate (about 25 + about 21)",
+            "cpuHoursNote": "completed processes only",
             "execs": null,
-            "execsNote": "6.x million",
+            "execsAtLeast": 3600000,
             "corpusBefore": null,
             "corpusAfter": null,
             "findings": [],
             "deviations": [
-                "10 processes stopped on libFuzzer timeouts from CPU contention (the self-hosted runner and an agent's tests); all 10 inputs replay alone in 0.2-3.0 s against the 10 s limit, so they are not findings",
+                "10 processes stopped on libFuzzer timeouts from CPU contention; their inputs replay alone in 0.2-3.0 s against the 10 s limit, so they are not findings",
                 "relaunched processes were seeded from the run's own corpus"
             ],
-            "note": "no divergence or crash. The top-up of about 4 CPU-hours runs after train 5's verification and brings it to at least 50 hours; cpu.txt and logs to follow from the desktop"
+            "evidence": "caps verified by isoline-fuzz-cpu, with the features in force; see https://github.com/contour-terminal/isoline/issues/104#issuecomment-7717533786",
+            "note": "no divergence or crash"
         },
         {
             "name": "lane2-x86-64-avx512.local",
             "workflow": null,
             "runId": null,
             "url": null,
-            "host": "Zen 5 9950X3D local",
+            "host": "Ryzen 9 9950X3D (Zen 5) local",
             "local": true,
-            "status": "ended with 2 findings",
+            "started": "2026-12-14 10:46",
+            "ended": "2026-12-14 17:26",
+            "evidence": "caps verified by isoline-fuzz-cpu, with the features in force; see https://github.com/contour-terminal/isoline/issues/104#issuecomment-7717533786",
+            "status": "ended with 2 findings, now fixed by #341",
             "cpuFeatureCap": "avx512 and avx512-full",
             "run": "differential-production",
             "processes": 8,
@@ -2329,6 +2337,8 @@
             "note": "about 53 CPU-hours (8 processes x 6.67 h); the 14 desktop processes together did 93 CPU-hours and 6.6 M execs; after the fix lane 2 AVX-512 hours are re-run on the fixed tree"
         }
     ],
+    "complete": true,
+    "completeNote": "every hour budget met, no open finding",
     "findings": [
         {
             "id": "avx512-refused-to-lower",
