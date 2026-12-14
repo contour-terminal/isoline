@@ -439,35 +439,35 @@ rows, null otherwise). Lines are 9d789f5e + T2's.
 
 **Writers (each gets a mutation test, then a `call_indirect` through the slot):**
 
-- [ ] `runtime/Store.cpp:1045–1047` `growTable` (`growElements(instance._elements, …)`): the init value's slot.
-- [ ] `runtime/Store.cpp:254/259/267/275` `TableInstance` construct/move: the slots and `viewOf()`; `addTable`'s
+- [x] `runtime/Store.cpp:1045–1047` `growTable` (`growElements(instance._elements, …)`): the init value's slot.
+- [x] `runtime/Store.cpp:254/259/267/275` `TableInstance` construct/move: the slots and `viewOf()`; `addTable`'s
       init value.
-- [ ] `runtime/Instantiate.cpp:453` defined tables' initial values (`fillInitializedTables`).
-- [ ] `runtime/Instantiate.cpp:552` active element segments (review finding 4).
-- [ ] `execution/RuntimeStubs.cpp:610` table.fill, `:630–632` table.copy, `:653` table.init, `:672` table.get,
+- [x] `runtime/Instantiate.cpp:453` defined tables' initial values (`fillInitializedTables`).
+- [x] `runtime/Instantiate.cpp:552` active element segments (review finding 4).
+- [x] `execution/RuntimeStubs.cpp:610` table.fill, `:630–632` table.copy, `:653` table.init, `:672` table.get,
       `:685` table.set: the stubs on imported tables (finding 4); get reads, set writes.
-- [ ] `interpreter/Operations.hpp:1077` fill, `:1090–1092` copy, `:1107` init, `:1203` table.set.
-- [ ] `reference/ReferenceInterpreter.cpp:1038` table.set, `:1066` fill, `:1080–1082` copy, `:1100` init.
-- [ ] `api/Store.cpp:804` the embedder's `setTable` (after `checkValues`; canonicalise a non-null host Ref's heap
+- [x] `interpreter/Operations.hpp:1077` fill, `:1090–1092` copy, `:1107` init, `:1203` table.set.
+- [x] `reference/ReferenceInterpreter.cpp:1038` table.set, `:1066` fill, `:1080–1082` copy, `:1100` init.
+- [x] `api/Store.cpp:804` the embedder's `setTable` (after `checkValues`; canonicalise a non-null host Ref's heap
       from its kind first, finding 3).
-- [ ] `runtime/copyItems`/`fillItems` (`runtime/Bulk*`): templated over the item, so slots move whole; one
+- [x] `runtime/copyItems`/`fillItems` (`runtime/Bulk*`): templated over the item, so slots move whole; one
       instantiation for `RefSlot`, the Ref-valued source of `table.init` converted per item through the store.
-- [ ] Compiled `storeRef` (both backends): word in one store, then `row = kind ? rows + clamp(addr)*24 : 0`, the
+- [x] Compiled `storeRef` (both backends): word in one store, then `row = kind ? rows + clamp(addr)*24 : 0`, the
       address clamped against `dispatchCapacity` (finding 1, `cmovae`/`csel[, csdb]`), with an edge-row test.
 
 **Readers (word → `Ref` through `refOf`, or `element(i)`):**
 
-- [ ] `api/Store.cpp:777` size, `:784` table get, `:799` bound, `:829` type.
-- [ ] `c/detail/Convert.cpp:124`, `c/detail/Vector.hpp:265/292`: these are `wasm_*_vec` arrays, not tables —
+- [x] `api/Store.cpp:777` size, `:784` table get, `:799` bound, `:829` type.
+- [x] `c/detail/Convert.cpp:124`, `c/detail/Vector.hpp:265/292`: these are `wasm_*_vec` arrays, not tables —
       check, likely untouched.
-- [ ] `interpreter/Interpreter.cpp:817/821` call_indirect, `interpreter/Operations.hpp:1178` size, `:1197/1201`
+- [x] `interpreter/Interpreter.cpp:817/821` call_indirect, `interpreter/Operations.hpp:1178` size, `:1197/1201`
       table.get.
-- [ ] `reference/ReferenceInterpreter.cpp:446/448` call_indirect, `:1025/1027` table.get, `:1045` size.
-- [ ] `runtime/Instantiate.cpp:70` limits; `runtime/Store.cpp:664` the exception sweep's `scan` (a slot's word),
+- [x] `reference/ReferenceInterpreter.cpp:446/448` call_indirect, `:1025/1027` table.get, `:1045` size.
+- [x] `runtime/Instantiate.cpp:70` limits; `runtime/Store.cpp:664` the exception sweep's `scan` (a slot's word),
       `:944` release, `:984` forwarders.
-- [ ] `tests/differential/DifferentialRunner.cpp:247` observation of tables: compares `Ref`s, and gains the
+- [x] `tests/differential/DifferentialRunner.cpp:247` observation of tables: compares `Ref`s, and gains the
       `row == rowOf(word)` sweep over every table after each run (finding 4).
-- [ ] Compiled `loadRef` (both backends): one 8-byte load of `RefSlot::word`.
+- [x] Compiled `loadRef` (both backends): one 8-byte load of `RefSlot::word`.
 
 **Layout:** `runtime/RawValue.hpp` (`RefLayoutOf`, 4), `compiler/ContextLayout.hpp` (`RefFieldLayout`, `RefLayout`,
 `TableViewField::Data`; 12), `compiler/intermediate/Operation.hpp` (4, the TableElement immediates),
@@ -487,3 +487,33 @@ that a host Ref with a non-zero `heap.typeIndex` comes back canonical.
 **T4 then:** `LoadTableRow(slot) → Pointer` with the null trap on it, replacing `loadTableElement` +
 `refIsNull` + `checkDispatch` in `Translator.cpp:1683`'s `call_indirect`; the slot pointer is already clamped by
 `checkTable`, so no new clamp. arm64 goldens in all three Spectre/barrier combinations.
+
+## 9. As built (T3, T4)
+
+- **T3.** `RefSlot` (`runtime/RefSlot.hpp`) is a class whose only constructor is private to `Store`: a slot is
+  made by `Store::slotOf(Ref)` or by compiled `table.set` (`slotRowOf()`), and everything else copies slots.
+  Writers take `TableInstance::slots()` and assign store-made slots; readers take `element(i)` or the
+  read-only `elements()` view. `storedFormOf()` (`runtime/ValueCheckTables.hpp`) canonicalises a host's
+  non-null reference (heap from its kind, type index 0) where it enters a slot, so `wordOf()` needs no
+  precondition. Passive element segments stay `Ref`s; `table.init` and active segments convert per item
+  through `copySegment()`'s projection. The row's kind select is a `csel` of the zero register too, so on
+  arm64 it takes the barrier under `AfterClamp` like every such select (`Arm64Memory.speculationBarrierOnlyWhereAskedFor`).
+  The differential harness's `staleSlots` field sweeps every table after each run.
+- **T4.** `call_indirect` and `return_call_indirect` are `checkTable`, `loadTableRow(slot, index)` (MayTrap:
+  `UninitializedElement` naming the index where the row is null), `loadDispatchType`, the compare, the call.
+  `checkDispatch` had no user left and is gone; `checkFunctionReference` is the root guard of every dispatch
+  row's use (`GuardedUseTable`), and `loadTableRow`'s `GuardRow` (`GuardBound::StoredRow`) serves it.
+
+**Measured** (callgrind on the Zen 5 host, Isoline compiled vs Wasmtime 50.0.3, `(count(N) − count(0)) / N`
+per kernel iteration; release `benchmark-clang` builds of each commit on master ce2c4b5e):
+
+| Step | `callref-dispatch` | ratio | `tailcall-threaded-interpreter` | ratio |
+|---|---|---|---|---|
+| master | 4,890,466 | 1.332 | 9,412,795 | 1.355 |
+| T1 | 4,787,338 | 1.304 | 9,192,707 | 1.323 |
+| T2 | 4,337,341 | 1.181 | 8,422,483 | 1.213 |
+| T3 | 4,056,289 | 1.104 | 8,002,357 | 1.152 |
+| T4 | 4,056,292 | 1.105 | 7,302,161 | 1.052 |
+
+Per dispatch: `call_ref` 97.8 → 81.1 instructions (Wasmtime 73.4); `return_call_indirect` 134.4 → 104.3
+(Wasmtime 99.2). T4 leaves `callref-dispatch` as it was: its `call_ref`s take no table slot.
