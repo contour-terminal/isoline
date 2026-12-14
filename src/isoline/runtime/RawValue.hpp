@@ -48,29 +48,6 @@ struct alignas(16) RawValue
     return decodeWords(type, raw.words);
 }
 
-/// Where a Ref's fields lie in its object representation: what code that reads or writes a Ref in place
-/// (rather than through its two words) addresses it by.
-struct RefLayout
-{
-    std::size_t size;                ///< sizeof(Ref).
-    std::size_t kindOffset;          ///< The offset of Ref::kind, one byte.
-    std::size_t heapKindOffset;      ///< The offset of Ref::heap's kind, one byte.
-    std::size_t heapTypeIndexOffset; ///< The offset of Ref::heap's type index, four bytes.
-    std::size_t addressOffset;       ///< The offset of Ref::address, four bytes.
-};
-
-static_assert(std::is_standard_layout_v<Ref> && std::is_trivially_copyable_v<Ref>,
-              "RefLayoutOfRef names offsets, which only a standard-layout, trivially copyable Ref has");
-static_assert(std::is_standard_layout_v<binary::HeapType>, "Ref's heap is addressed by offsets too");
-
-/// The layout of Ref on this host, from sizeof and offsetof.
-inline constexpr auto RefLayoutOfRef =
-    RefLayout { .size = sizeof(Ref),
-                .kindOffset = offsetof(Ref, kind),
-                .heapKindOffset = offsetof(Ref, heap) + offsetof(binary::HeapType, kind),
-                .heapTypeIndexOffset = offsetof(Ref, heap) + offsetof(binary::HeapType, typeIndex),
-                .addressOffset = offsetof(Ref, address) };
-
 static_assert(sizeof(RawValue) == 16 && alignof(RawValue) == 16, "a RawValue is two words, 16-aligned");
 
 } // namespace isoline::runtime

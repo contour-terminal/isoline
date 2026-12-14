@@ -720,12 +720,13 @@ TEST_CASE("Arm64Memory.widenedChecksReachPastTheUnscaledRange")
     }
 }
 
-TEST_CASE("Arm64Memory.tableElementsByField")
+TEST_CASE("Arm64Memory.tableSlotsByField")
 {
-    // table.get and table.set: the element pointer clamped (csel lo), then its fields one by one at
-    // their RefLayout offsets; never a 16-byte copy.
-    using isoline::compiler::RefField;
-    auto const offsetOf = [](RefField field) {
+    // table.get and table.set: the slot pointer clamped (csel lo), then the slot's word read whole, and
+    // written whole with its row beside it (RefSlot's offsets): the row the kind's select left (csel eq), the
+    // address of which was clamped against the rows' capacity (csel lo) first; never a 16-byte copy.
+    using isoline::compiler::RefSlotField;
+    auto const offsetOf = [](RefSlotField field) {
         return static_cast<int64_t>(isoline::compiler::layoutOf(field).offset);
     };
     auto const selection = selectionOf(R"((module (table 4 funcref)
@@ -734,17 +735,25 @@ TEST_CASE("Arm64Memory.tableElementsByField")
     auto const names = namesOf(*selection.selected->function);
     INFO(joined(names));
     auto clamps = std::vector<RegisterName> {};
+    auto kinds = std::vector<RegisterName> {};
     for (auto const& instruction: instructions)
         if (instruction.name == "CselX")
         {
-            CHECK(immediateAt(instruction, 3) == std::to_underlying(ConditionCode::CarryClear));
             CHECK(isZero(registerAt(instruction, 2)));
-            clamps.push_back(registerAt(instruction, 0));
+            if (immediateAt(instruction, 3) == std::to_underlying(ConditionCode::Equal))
+                kinds.push_back(registerAt(instruction, 0));
+            else
+            {
+                CHECK(immediateAt(instruction, 3) == std::to_underlying(ConditionCode::CarryClear));
+                clamps.push_back(registerAt(instruction, 0));
+            }
         }
-    REQUIRE(clamps.size() == 2);
-    // The element's address: data + index << log2(sizeof(Ref)), the index a W move's.
+    // Two slot pointers, and the row's address.
+    REQUIRE(clamps.size() == 3);
+    REQUIRE(kinds.size() == 1);
+    // The slot's address: data + index << log2(sizeof(RefSlot)), the index a W move's.
     auto const element = instructions[positionOf(instructions, "AddShiftedX")];
-    CHECK(immediateAt(element, 4) == std::countr_zero(isoline::compiler::RefBytes));
+    CHECK(immediateAt(element, 4) == std::countr_zero(isoline::compiler::RefSlotBytes));
     auto fields = std::vector<std::pair<std::string_view, int64_t>> {};
     for (auto const& instruction: instructions)
         for (auto const& operand: instruction.operands)
@@ -752,20 +761,18 @@ TEST_CASE("Arm64Memory.tableElementsByField")
                 memory != nullptr && std::ranges::contains(clamps, memory->base))
                 fields.emplace_back(instruction.name, memory->displacement);
     auto const expected = std::vector<std::pair<std::string_view, int64_t>> {
-        { "LdurB", offsetOf(RefField::Kind) },     { "LdurB", offsetOf(RefField::HeapKind) },
-        { "LdurW", offsetOf(RefField::Address) },  { "SturB", offsetOf(RefField::Kind) },
-        { "SturB", offsetOf(RefField::HeapKind) }, { "SturW", offsetOf(RefField::HeapTypeIndex) },
-        { "SturW", offsetOf(RefField::Address) },
+        { "LdurX", offsetOf(RefSlotField::Word) },
+        { "SturX", offsetOf(RefSlotField::Word) },
+        { "SturX", offsetOf(RefSlotField::Row) },
     };
     CHECK(fields == expected);
-    // The heap type index written is 0, from the zero register.
-    auto const heapTypeIndex =
-        std::ranges::find_if(instructions, [&](SelectedInstruction const& instruction) {
-            return instruction.name == "SturW"
-                   && memoryOf(instruction).displacement == offsetOf(RefField::HeapTypeIndex);
-        });
-    REQUIRE(heapTypeIndex != instructions.end());
-    CHECK(isZero(registerAt(*heapTypeIndex, 0)));
+    // The row written is the kind's select.
+    auto const row = std::ranges::find_if(instructions, [&](SelectedInstruction const& instruction) {
+        return instruction.name == "SturX"
+               && memoryOf(instruction).displacement == offsetOf(RefSlotField::Row);
+    });
+    REQUIRE(row != instructions.end());
+    CHECK(registerAt(*row, 0) == kinds.front());
 }
 
 TEST_CASE("Arm64Memory.callIndirectChecksInTheReferenceOrder")
@@ -798,8 +805,9 @@ TEST_CASE("Arm64Memory.speculationBarrierOnlyWhereAskedFor")
 {
     // Ruling 2026-12-12 (arm64's clamp without csdb): every Spectre clamp is a csel of the zero register; by
     // default no csdb follows it, and under SpeculationBarrier::AfterClamp a csdb follows each one. Over the
-    // three kinds of clamp: a checked memory access, a table element and a dispatch row (call_indirect's
-    // checkDispatch, whose row the host-call path reads the function address from). br_table's is
+    // kinds of clamp: a checked memory access, a table element, a dispatch row (call_indirect's
+    // checkDispatch, whose row the host-call path reads the function address from), and the row table.set
+    // writes (its address's clamp and its kind's select). br_table's is
     // Arm64Lowering.switchTableClampsTheIndex.
     struct Site
     {
@@ -816,6 +824,9 @@ TEST_CASE("Arm64Memory.speculationBarrierOnlyWhereAskedFor")
                "(module (type $t (func)) (table 2 funcref)"
                " (func (param i32) (call_indirect (type $t) (local.get 0))))",
                2 },
+             { "slot row",
+               "(module (table 2 funcref) (func (param i32) (table.set (local.get 0) (ref.null func))))",
+               3 },
          }))
         for (auto const barrier: { SpeculationBarrier::None, SpeculationBarrier::AfterClamp })
         {
@@ -1370,7 +1381,7 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                     {
                         CHECK_FALSE(evaluation.trap.has_value());
                         CHECK(evaluation.valueOf(pointer)
-                              == Data + (edge.fits * isoline::compiler::RefBytes));
+                              == Data + (edge.fits * isoline::compiler::RefSlotBytes));
                     }
                 }
     }
@@ -1500,6 +1511,59 @@ TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectreOnArm64")
                         CHECK(evaluation.valueOf(pointer) == row);
                     else
                         CHECK(evaluation.valueOf(pointer) == 0);
+                }
+}
+
+TEST_CASE("TypedReferences.slotRowClampHoldsUnderSpectreOnArm64")
+{
+    // storeTableElement's row (slotRowOf(), P5b-a flat dispatch T3, review finding 1): a function's word
+    // gives its row, any other kind none, and under SpectreGuard::Enabled an address at or past the rows'
+    // capacity, which only a misspeculated path forms, gives none either, as checkDispatch's select does
+    // (DispatchGuardEdges: the same edges), the clamp and the kind's select each followed by csdb exactly
+    // under AfterClamp.
+    constexpr auto Rows = uint64_t { 0x3000'0000 };
+    for (auto const& edge: isoline::compiler::intermediate::testing::DispatchGuardEdges)
+        for (auto const spectre: SpectreModes)
+            for (auto const barrier: { SpeculationBarrier::None, SpeculationBarrier::AfterClamp })
+                for (auto const kind: { isoline::runtime::RefKind::Null,
+                                        isoline::runtime::RefKind::Func,
+                                        isoline::runtime::RefKind::Extern })
+                {
+                    auto const address =
+                        edge.reference >> isoline::compiler::intermediate::RefWordAddressShift;
+                    auto const word = isoline::compiler::intermediate::testing::refWordOf(
+                        address, std::to_underlying(kind));
+                    INFO("address " << address << " capacity " << edge.capacity << " kind "
+                                    << static_cast<int>(kind) << " spectre " << static_cast<int>(spectre)
+                                    << " barrier " << static_cast<int>(barrier));
+                    auto scratch = Scratch {};
+                    auto const general = [&] {
+                        return scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
+                    };
+                    auto const reference = general();
+                    auto const rows = general();
+                    auto const capacity = general();
+                    auto const row = arm64::slotRowOf(scratch.writer,
+                                                      arm64::RefStore { .word = reference,
+                                                                        .rows = rows,
+                                                                        .capacity = capacity,
+                                                                        .spectre = spectre,
+                                                                        .barrier = barrier });
+                    auto const evaluation = evaluate(scratch.function,
+                                                     scratch.block,
+                                                     { { std::to_underlying(reference), word },
+                                                       { std::to_underlying(rows), Rows },
+                                                       { std::to_underlying(capacity), edge.capacity } });
+                    CHECK(evaluation.misunderstood == 0);
+                    CHECK_FALSE(evaluation.trap.has_value());
+                    CHECK(evaluation.barriers
+                          == (spectre == SpectreGuard::Enabled && barrier == SpeculationBarrier::AfterClamp
+                                  ? 2U
+                                  : 0U));
+                    auto const formed = kind == isoline::runtime::RefKind::Func
+                                        && (address < edge.capacity || spectre == SpectreGuard::Disabled);
+                    CHECK(evaluation.valueOf(row)
+                          == (formed ? Rows + (address * sizeof(isoline::runtime::FunctionDispatch)) : 0));
                 }
 }
 

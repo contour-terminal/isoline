@@ -34,7 +34,7 @@ using isoline::compiler::MemoryViewField;
 using isoline::compiler::MemoryViewLayout;
 using isoline::compiler::PendingAbrupt;
 using isoline::compiler::PendingAbruptLayout;
-using isoline::compiler::RefFieldLayout;
+using isoline::compiler::RefSlotFieldLayout;
 using isoline::compiler::ResumeTarget;
 using isoline::compiler::ResumeTargetLayout;
 using isoline::compiler::rowsCoverEveryMember;
@@ -122,7 +122,7 @@ TEST_CASE("ContextLayout.rowsCoverEveryMember")
         CHECK(&layoutOf(row.field) == &row);
     for (auto const& row: FunctionDispatchLayout)
         CHECK(&layoutOf(row.field) == &row);
-    for (auto const& row: RefFieldLayout)
+    for (auto const& row: RefSlotFieldLayout)
         CHECK(&layoutOf(row.field) == &row);
     // The store's views and rows generated code reads by offset (ledger carry to T13).
     CHECK(rowsCoverEveryMember<isoline::runtime::MemoryView>(MemoryViewLayout));
@@ -170,7 +170,7 @@ TEST_CASE("ContextLayout.matchesTheGolden")
     render(rendered, "MemoryView", MemoryViewLayout);
     render(rendered, "TableView", TableViewLayout);
     render(rendered, "FunctionDispatch", FunctionDispatchLayout);
-    render(rendered, "Ref", RefFieldLayout);
+    render(rendered, "RefSlot", RefSlotFieldLayout);
     for (auto const& row: isoline::compiler::ContextSlotTable)
     {
         auto const& slot = isoline::compiler::contextSlot(row.architecture);

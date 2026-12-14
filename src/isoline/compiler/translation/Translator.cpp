@@ -37,7 +37,7 @@
 #include <isoline/compiler/translation/VectorTranslation.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
-#include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/RefSlot.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -313,16 +313,12 @@ namespace
         ValueId bound {}; ///< memoryBound, or the Memory0Bound context value.
     };
 
-    /// The immediates of loadTableElement and storeTableElement of @p table: the table, then where a Ref's
-    /// fields lie, which they read and write one by one.
-    [[nodiscard]] std::array<uint64_t, 5> tableElementImmediates(uint32_t table) noexcept
+    /// The immediates of loadTableElement and storeTableElement of @p table: the table, then where a slot's
+    /// word and dispatch row lie (runtime::RefSlot::layout()).
+    [[nodiscard]] std::array<uint64_t, 3> tableElementImmediates(uint32_t table) noexcept
     {
-        auto const& layout = runtime::RefLayoutOfRef;
-        return { uint64_t { table },
-                 uint64_t { layout.kindOffset },
-                 uint64_t { layout.heapKindOffset },
-                 uint64_t { layout.heapTypeIndexOffset },
-                 uint64_t { layout.addressOffset } };
+        constexpr auto Layout = runtime::RefSlot::layout();
+        return { uint64_t { table }, uint64_t { Layout.wordOffset }, uint64_t { Layout.rowOffset } };
     }
 
     /// The refusal @p code of @p function, with what was requested of which @p limit, and for PoolTooLarge

@@ -1687,8 +1687,8 @@ TEST_CASE("Contract.hostInstantiatesMidCall")
         REQUIRE(instance.has_value());
         auto const function = store.moduleInstance(*instance).functions[0];
         auto const table = store.moduleInstance(*context.callerInstance()).tables[0];
-        store.table(table).elements()[1] =
-            isoline::runtime::Ref { .kind = isoline::runtime::RefKind::Func, .address = function };
+        store.table(table).slots()[1] = store.slotOf(
+            isoline::runtime::Ref { .kind = isoline::runtime::RefKind::Func, .address = function });
         return {};
     };
     auto instance =
@@ -1728,8 +1728,8 @@ TEST_CASE("Contract.hostCallsReachAWiderHostFunction")
             }));
         REQUIRE(sum.has_value());
         auto const table = store.moduleInstance(*context.callerInstance()).tables[0];
-        store.table(table).elements()[0] =
-            isoline::runtime::Ref { .kind = isoline::runtime::RefKind::Func, .address = *sum };
+        store.table(table).slots()[0] =
+            store.slotOf(isoline::runtime::Ref { .kind = isoline::runtime::RefKind::Func, .address = *sum });
         return {};
     };
     auto instance =

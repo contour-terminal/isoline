@@ -19,8 +19,8 @@
 //    without treating a negative difference as past the end, lets a memory smaller than its access, or an
 //    offset that wraps, through.
 //
-// Nothing but fixed field offsets is ever added to a guarded pointer after its select: a table element's
-// RefLayout offsets and a dispatch row's FunctionDispatch offsets, which stay within the element or row the
+// Nothing but fixed field offsets is ever added to a guarded pointer after its select: a table slot's
+// RefSlot offsets and a dispatch row's FunctionDispatch offsets, which stay within the slot or row the
 // select chose or within the first bytes past 0. A load or store has no offset of its own, and every use of
 // a pointer is held to come from its guard (GuardedUseTable), so an offset the guest chose never reaches an
 // address after its select, where it would make 0 + offset a guest-chosen absolute address under
@@ -79,14 +79,15 @@
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/Value.hpp>
 
 namespace isoline::compiler::intermediate
 {
 
-/// The bit at which a Ref's word holds its heap's kind: the word is kind | heap.kind << 8 | address << 32.
-inline constexpr auto RefWordHeapKindShift = 8U;
-/// The bit at which a Ref's word holds its address: the word is kind | heap.kind << 8 | address << 32.
-inline constexpr auto RefWordAddressShift = 32U;
+/// The bit at which a Ref's word holds its heap's kind (runtime::wordOf()).
+inline constexpr auto RefWordHeapKindShift = runtime::RefWordHeapKindShift;
+/// The bit at which a Ref's word holds its address (runtime::wordOf()).
+inline constexpr auto RefWordAddressShift = runtime::RefWordAddressShift;
 
 /// What a guard's index is compared against.
 enum class GuardBound : uint8_t

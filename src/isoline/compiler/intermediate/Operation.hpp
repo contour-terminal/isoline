@@ -424,26 +424,23 @@ enum class ImmediateField : uint8_t
     /// The bytes a check covers past its address: its access's width, or the span bounds-check elimination
     /// widened it to over the checks of its window (up to MaximumCheckSpan).
     Span,
-    Extension,           ///< An Extension.
-    Type,                ///< A Type: a FromImmediate result's.
-    Trap,                ///< A runtime::TrapCode.
-    Site,                ///< A runtime::PollSite.
-    FrameCost,           ///< A frame's stack values (validate::ValidatedModule::frameCost).
-    Stub,                ///< A runtime stub (the execution layer's RuntimeStubTable row).
-    Field,               ///< A ContextValue: what loadContext and storeContext name.
-    KindOffset,          ///< The byte offset of a table element's kind (runtime::RefLayout::kindOffset).
-    HeapKindOffset,      ///< The byte offset of its heap's kind (runtime::RefLayout::heapKindOffset).
-    HeapTypeIndexOffset, ///< The byte offset of its heap's type index
-                         ///< (runtime::RefLayout::heapTypeIndexOffset).
-    AddressOffset,       ///< The byte offset of its address (runtime::RefLayout::addressOffset).
-    Target,              ///< A branch target's BlockId; an ArgumentCount always follows it.
-    ArgumentCount,       ///< How many arguments the target before it takes.
-    AtomicOperation,     ///< A binary::AtomicOperation: an atomic read-modify-write's.
-    Lane,                ///< A vector's lane, counted in lanes of the instruction's `size`: below 16 / size.
-    ShuffleLane,         ///< One of i8x16.shuffle's lane indices: a byte of its two operands, below 32.
-    VectorLoad,          ///< A VectorLoad: what a loadVector does with the bytes it reads.
-    Lanes,               ///< A vector's float lane type, F32 or F64: what canonicalizeNanVector names.
-    Tag,                 ///< A tag index of the module: what a throw throws (P5b Decision D15).
+    Extension,       ///< An Extension.
+    Type,            ///< A Type: a FromImmediate result's.
+    Trap,            ///< A runtime::TrapCode.
+    Site,            ///< A runtime::PollSite.
+    FrameCost,       ///< A frame's stack values (validate::ValidatedModule::frameCost).
+    Stub,            ///< A runtime stub (the execution layer's RuntimeStubTable row).
+    Field,           ///< A ContextValue: what loadContext and storeContext name.
+    WordOffset,      ///< The byte offset of a table slot's word (runtime::RefSlotLayout::wordOffset).
+    RowOffset,       ///< The byte offset of its dispatch row (runtime::RefSlotLayout::rowOffset).
+    Target,          ///< A branch target's BlockId; an ArgumentCount always follows it.
+    ArgumentCount,   ///< How many arguments the target before it takes.
+    AtomicOperation, ///< A binary::AtomicOperation: an atomic read-modify-write's.
+    Lane,            ///< A vector's lane, counted in lanes of the instruction's `size`: below 16 / size.
+    ShuffleLane,     ///< One of i8x16.shuffle's lane indices: a byte of its two operands, below 32.
+    VectorLoad,      ///< A VectorLoad: what a loadVector does with the bytes it reads.
+    Lanes,           ///< A vector's float lane type, F32 or F64: what canonicalizeNanVector names.
+    Tag,             ///< A tag index of the module: what a throw throws (P5b Decision D15).
     /// How many of a safepoint's operands are its exception roots (P5b Decision D16): the root set's exnrefs,
     /// dead ones included, which follow its own operands.
     Roots,
@@ -551,20 +548,12 @@ inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
       .name = "field",
       .values = ImmediateValues::UpTo,
       .maximum = std::to_underlying(LastContextValue) },
-    { .field = ImmediateField::KindOffset,
-      .name = "kind_offset",
+    { .field = ImmediateField::WordOffset,
+      .name = "word_offset",
       .values = ImmediateValues::UpTo,
       .maximum = detail::IndexMaximum },
-    { .field = ImmediateField::HeapKindOffset,
-      .name = "heap_kind_offset",
-      .values = ImmediateValues::UpTo,
-      .maximum = detail::IndexMaximum },
-    { .field = ImmediateField::HeapTypeIndexOffset,
-      .name = "heap_type_index_offset",
-      .values = ImmediateValues::UpTo,
-      .maximum = detail::IndexMaximum },
-    { .field = ImmediateField::AddressOffset,
-      .name = "address_offset",
+    { .field = ImmediateField::RowOffset,
+      .name = "row_offset",
       .values = ImmediateValues::UpTo,
       .maximum = detail::IndexMaximum },
     { .field = ImmediateField::Target,
@@ -637,8 +626,8 @@ enum class ImmediateSchema : uint8_t
     Offset,      ///< {offset}: guardAddress.
     TableCheck,  ///< {table, trap}: checkTable.
     Table,       ///< {table}: tableSize.
-    /// {table, kind_offset, heap_kind_offset, heap_type_index_offset, address_offset}: loadTableElement and
-    /// storeTableElement, which read and write a table element's fields one by one at these offsets.
+    /// {table, word_offset, row_offset}: loadTableElement and storeTableElement, which read a table slot's
+    /// word at the first offset, and write it there and its dispatch row at the second.
     TableElement,
     TypeIndex,    ///< {type_index}: typeId.
     GlobalType,   ///< {global, type}: loadGlobal, whose result is a numeric type or Ref.
@@ -717,8 +706,7 @@ namespace detail
     inline constexpr auto OffsetFields = std::to_array({ Offset });
     inline constexpr auto TableCheckFields = std::to_array({ Table, Trap });
     inline constexpr auto TableFields = std::to_array({ Table });
-    inline constexpr auto TableElementFields =
-        std::to_array({ Table, KindOffset, HeapKindOffset, HeapTypeIndexOffset, AddressOffset });
+    inline constexpr auto TableElementFields = std::to_array({ Table, WordOffset, RowOffset });
     inline constexpr auto TypeIndexFields = std::to_array({ TypeIndex });
     inline constexpr auto GlobalTypeFields = std::to_array({ Global, Type });
     inline constexpr auto GlobalFields = std::to_array({ Global });

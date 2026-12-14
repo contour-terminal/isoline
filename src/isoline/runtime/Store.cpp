@@ -30,6 +30,7 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
+#include <isoline/runtime/ValueCheckTables.hpp>
 #include <isoline/runtime/WaiterTable.hpp>
 #include <isoline/runtime/Waiting.hpp>
 
@@ -121,12 +122,12 @@ namespace
         return added;
     }
 
-    /// Grows @p elements by @p delta slots holding @p fill (a null as its hierarchy's bottom), and charges
-    /// them to @p budget; leaves both unchanged on a refusal.
+    /// Grows @p elements by @p delta slots holding @p fill (Store::slotOf()), and charges them to @p budget;
+    /// leaves both unchanged on a refusal.
     /// @return Nothing, or why it was refused: TypeMaximum past @p limit, Limit past the budget,
     ///         HostMemory when allocation fails.
     [[nodiscard]] std::expected<void, Refusal> growElements(
-        std::vector<Ref>& elements, uint64_t delta, uint64_t limit, Ref fill, Budget budget)
+        std::vector<RefSlot>& elements, uint64_t delta, uint64_t limit, RefSlot fill, Budget budget)
     {
         return charge(elements.size(), delta, limit, budget)
             .and_then([&](uint64_t added) -> std::expected<void, Refusal> {
@@ -136,8 +137,7 @@ namespace
                     return std::unexpected { Refusal::HostMemory };
                 try
                 {
-                    // A host's null fills as its hierarchy's bottom, as every engine stores it.
-                    elements.resize(static_cast<std::size_t>(units), normalizedNull(fill));
+                    elements.resize(static_cast<std::size_t>(units), fill);
                 }
                 catch (std::bad_alloc const&)
                 {
@@ -213,9 +213,9 @@ namespace
     }
 
     /// @p elements as generated code reads them.
-    [[nodiscard]] TableView viewOf(std::vector<Ref>& elements) noexcept
+    [[nodiscard]] TableView viewOf(std::vector<RefSlot>& slots) noexcept
     {
-        return TableView { .data = elements.data(), .size = elements.size() };
+        return TableView { .data = slots.data(), .size = slots.size() };
     }
 
     /// The most invocations that may nest on @p context while it is current in a store limited by @p limits
@@ -250,13 +250,13 @@ std::expected<void, Refusal> MemoryInstance::grow(uint64_t newBytes) noexcept
     return grown;
 }
 
-TableInstance::TableInstance(binary::TableType type, std::vector<Ref> elements) noexcept:
-    type { type }, _elements { std::move(elements) }, _view { viewOf(_elements) }
+TableInstance::TableInstance(binary::TableType type, std::vector<RefSlot> slots) noexcept:
+    type { type }, _slots { std::move(slots) }, _view { viewOf(_slots) }
 {
 }
 
 TableInstance::TableInstance(TableInstance&& other) noexcept:
-    type { other.type }, _elements { std::move(other._elements) }, _view { viewOf(_elements) }
+    type { other.type }, _slots { std::move(other._slots) }, _view { viewOf(_slots) }
 {
     other.refreshView();
 }
@@ -264,15 +264,21 @@ TableInstance::TableInstance(TableInstance&& other) noexcept:
 TableInstance& TableInstance::operator=(TableInstance&& other) noexcept
 {
     type = other.type;
-    _elements = std::move(other._elements);
+    _slots = std::move(other._slots);
     refreshView();
     other.refreshView();
     return *this;
 }
 
+Ref TableInstance::element(std::size_t index) const noexcept
+{
+    ISOLINE_PRECONDITION(index < _slots.size());
+    return _slots[index].ref();
+}
+
 void TableInstance::refreshView() noexcept
 {
-    _view = viewOf(_elements);
+    _view = viewOf(_slots);
 }
 
 MemoryInstance::MemoryInstance(std::shared_ptr<SharedLinearMemory> memory, uint64_t chargedBytes):
@@ -432,14 +438,14 @@ std::expected<TableAddr, AllocationError> Store::addTable(binary::TableType type
     requireUnobserved();
     if (_tables.size() >= _limits.maxTables)
         return std::unexpected { LimitExceeded { .limit = Limit::Tables } };
-    auto elements = std::vector<Ref> {};
+    auto elements = std::vector<RefSlot> {};
     // Charged to a copy of the total, committed once the table is recorded, so that an append that
     // throws leaves no charge behind.
     auto total = _tableElements;
     return growElements(elements,
                         type.limits.min,
                         slotLimit(type),
-                        init,
+                        slotOf(init),
                         Budget { .total = total, .limit = _limits.maxTableElements, .unitCost = 1 })
         .transform_error(
             [](Refusal refusal) { return allocationError(refusal, ExternKind::Table, Limit::TableElements); })
@@ -448,6 +454,15 @@ std::expected<TableAddr, AllocationError> Store::addTable(binary::TableType type
             _tableElements = total;
             return address;
         });
+}
+
+RefSlot Store::slotOf(Ref const& reference) const noexcept
+{
+    auto const stored = storedFormOf(reference);
+    if (stored.kind != RefKind::Func || !_dispatchRows)
+        return RefSlot { wordOf(stored), nullptr };
+    ISOLINE_PRECONDITION(stored.address < _functions.size());
+    return RefSlot { wordOf(stored), _dispatchRows->rows() + stored.address };
 }
 
 std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type, uint64_t reservedBytes)
@@ -661,7 +676,9 @@ std::expected<void, Trap> Store::sweepExceptions(std::span<Value const> pending)
         for (auto const& table: _tables)
         {
             if (table.type.element.heap.kind == binary::AbstractHeapType::Exn)
-                scanned = scanned.and_then([&] { return scan(table.elements(), markReference); });
+                scanned = scanned.and_then([&] {
+                    return scan(table.slots() | std::views::transform(&RefSlot::ref), markReference);
+                });
         }
         return scanned;
     };
@@ -941,7 +958,7 @@ void Store::releaseTrailing(TableAddr firstTable, MemAddr firstMemory) noexcept
     requireUnobserved();
     ISOLINE_PRECONDITION(firstTable <= _tables.size() && firstMemory <= _memories.size());
     for (auto const address: std::views::iota(firstTable, static_cast<TableAddr>(_tables.size())))
-        _tableElements -= _tables[address].elements().size();
+        _tableElements -= _tables[address].size();
     _tables.truncate(firstTable);
     for (auto const address: std::views::iota(firstMemory, static_cast<MemAddr>(_memories.size())))
         _memoryBytes -= _memories[address].chargedBytes();
@@ -981,11 +998,11 @@ ForwarderBinding Store::bindForwarder(uint32_t instance, uint32_t function)
     auto const forwarder = forwarderOf(*owner.module, bound.codeIndex);
     if (!forwarder)
         return ForwarderBinding::NotForwarder;
-    auto const& elements = table(owner.tables[forwarder->table]).elements();
-    if (forwarder->element >= elements.size() || elements[forwarder->element].kind == RefKind::Null)
+    auto const& forwarded = table(owner.tables[forwarder->table]);
+    if (forwarder->element >= forwarded.size() || forwarded.element(forwarder->element).kind == RefKind::Null)
         return ForwarderBinding::Unfilled;
     // The check call_indirect makes, and the import's own: the function stays of the type it was bound at.
-    auto const target = elements[forwarder->element].address;
+    auto const target = forwarded.element(forwarder->element).address;
     auto const typeId = this->function(target).typeId;
     if (typeId != owner.types[forwarder->typeIndex] || typeId != bound.typeId)
         return ForwarderBinding::TypeMismatch;
@@ -1042,12 +1059,12 @@ std::expected<uint64_t, Refusal> Store::growTable(TableAddr address, uint64_t de
 {
     requireUnobserved();
     auto& instance = table(address);
-    auto const oldSize = uint64_t { instance.elements().size() };
+    auto const oldSize = uint64_t { instance.size() };
     auto const grown =
-        growElements(instance._elements,
+        growElements(instance._slots,
                      delta,
                      slotLimit(instance.type),
-                     init,
+                     slotOf(init),
                      Budget { .total = _tableElements, .limit = _limits.maxTableElements, .unitCost = 1 })
             .transform([oldSize] { return oldSize; });
     // A refused grow leaves the slots as they were; the view is refreshed whatever the outcome, from

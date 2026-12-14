@@ -1238,8 +1238,8 @@ struct TableCheck
 };
 
 /// checkTable: an I32 index zero-extended by a W move unless its upper half is 0, `cmp index, size; b.hs
-/// trap`, the element's address data + index << log2(sizeof(Ref)), and under SpectreGuard::Enabled `csel …,
-/// xzr, lo; csdb`. Its fields are then read at their RefLayout offsets, within the element or the first bytes
+/// trap`, the element's address data + index << log2(sizeof(RefSlot)), and under SpectreGuard::Enabled `csel
+/// …, xzr, lo; csdb`. Its fields are then read at their RefSlot offsets, within the slot or the first bytes
 /// past 0.
 [[nodiscard]] machine::VirtualRegister checkTable(Writer const& writer, TableCheck const& check);
 
@@ -1284,26 +1284,47 @@ struct FunctionReferenceCheck
                                                      machine::VirtualRegister rows,
                                                      machine::VirtualRegister address);
 
-/// Where a table element's fields lie: the immediates of loadTableElement and storeTableElement.
-struct RefOffsets
+/// Where a table slot's fields lie (runtime::RefSlot): the immediates of loadTableElement and
+/// storeTableElement.
+struct RefSlotOffsets
 {
-    int64_t kind = 0;          ///< Ref::kind.
-    int64_t heapKind = 0;      ///< Ref::heap's kind.
-    int64_t heapTypeIndex = 0; ///< Ref::heap's type index.
-    int64_t address = 0;       ///< Ref::address.
+    int64_t word = 0; ///< The reference's word.
+    int64_t row = 0;  ///< Its function's dispatch row.
 };
 
-/// A table element at @p pointer read field by field into a Ref's word: kind | heap.kind << 8 | address <<
-/// 32 (ldurb, ldurb, orr lsl 8, ldur w, orr lsl 32), never as one 16-byte copy.
+/// loadTableElement: a table slot's word at @p pointer in one load (ldur x): the Ref's word as it is.
 [[nodiscard]] machine::VirtualRegister loadRef(Writer const& writer,
                                                machine::VirtualRegister pointer,
-                                               RefOffsets const& offsets);
+                                               RefSlotOffsets const& offsets);
 
-/// A Ref's word @p word written into the table element at @p pointer field by field, its heap type index 0.
-void storeRef(Writer const& writer,
-              machine::VirtualRegister pointer,
-              machine::VirtualRegister word,
-              RefOffsets const& offsets);
+/// One storeTableElement's operands.
+struct RefStore
+{
+    machine::VirtualRegister pointer {}; ///< The slot, checkTable's guarded address.
+    machine::VirtualRegister word {};    ///< The Ref's word.
+    machine::VirtualRegister rows {};    ///< The store's dispatch rows (ExecutionState::dispatchRows).
+    /// Their capacity (ExecutionState::dispatchCapacity), which SpectreGuard::Enabled compares against;
+    /// unread under SpectreGuard::Disabled.
+    machine::VirtualRegister capacity {};
+    RefSlotOffsets offsets {};                             ///< Where the slot's fields lie.
+    SpectreGuard spectre = SpectreGuard::Enabled;          ///< Whether the row is clamped.
+    SpeculationBarrier barrier = SpeculationBarrier::None; ///< Whether its clamp is followed by csdb.
+};
+
+/// The row a table slot holding the word has, as the store makes it (runtime::Store::slotOf()):
+/// checkDispatch's row of the word's address, clamped as checkDispatch clamps it (`csel …, xzr, lo`, then
+/// csdb under SpeculationBarrier::AfterClamp), replaced by 0 (`uxtb`, `cmp #Func`, `csel …, xzr, eq`, then
+/// csdb under SpectreGuard::Enabled and AfterClamp, as every select of the zero register takes) unless the
+/// word's kind is a function's. The address comes from a register a guest chose, so the row, which a
+/// later call_indirect jumps through, is formed only within the rows. RefStore's pointer and offsets are
+/// unread.
+/// @param writer Where the instructions go.
+/// @param store The word, the rows, their capacity and the modes.
+/// @return The row, or 0.
+[[nodiscard]] machine::VirtualRegister slotRowOf(Writer const& writer, RefStore const& store);
+
+/// storeTableElement: the word written in one store (stur x), then the slot's row (slotRowOf()).
+void storeRef(Writer const& writer, RefStore const& store);
 
 // --- Atomics (P21 Task 17)
 // ---------------------------------------------------------------------------------------------------

@@ -201,6 +201,10 @@ struct Observation
     SegmentStates segments;
     /// The stack values still charged after the call: zero, unless a frame leaked its charge.
     uint64_t chargedStackValues = 0;
+    /// How many slots of the store's tables, every table's, hold a row other than their word's
+    /// (runtime::Store::slotOf()): zero, unless a writer left a slot whose row a call would jump through
+    /// stale.
+    uint64_t staleSlots = 0;
     /// The calls of the recording host's functions during the call, in order (RecordingHost).
     std::vector<std::string> hostTrace;
     /// The exception the call threw, when it threw one.

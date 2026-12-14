@@ -2842,14 +2842,17 @@ namespace
                 return;
             case EmitterKind::LoadTableElement:
             case EmitterKind::StoreTableElement: {
-                auto const offsets = RefOffsets { .kind = static_cast<int64_t>(immediates[1]),
-                                                  .heapKind = static_cast<int64_t>(immediates[2]),
-                                                  .heapTypeIndex = static_cast<int64_t>(immediates[3]),
-                                                  .address = static_cast<int64_t>(immediates[4]) };
+                auto const offsets = RefSlotOffsets { .word = static_cast<int64_t>(immediates[1]),
+                                                      .row = static_cast<int64_t>(immediates[2]) };
                 if (emitter.kind == EmitterKind::LoadTableElement)
                     define(index, loadRef(_writer, registerOf(operands[0]), offsets));
                 else
-                    storeRef(_writer, registerOf(operands[0]), registerOf(operands[1]), offsets);
+                    storeRef(_writer,
+                             RefStore { .pointer = registerOf(operands[0]),
+                                        .word = registerOf(operands[1]),
+                                        .rows = dispatchRows(),
+                                        .offsets = offsets,
+                                        .spectre = _context.config.spectre });
             }
                 return;
             case EmitterKind::TableSize:

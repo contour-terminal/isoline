@@ -377,20 +377,12 @@ namespace
 
 runtime::Ref decodeReferenceWord(uint64_t word) noexcept
 {
-    constexpr auto Byte = uint64_t { 0xff };
-    return runtime::Ref {
-        .kind = static_cast<runtime::RefKind>(word & Byte),
-        .heap = binary::HeapType { .kind = static_cast<binary::AbstractHeapType>(
-                                       (word >> compiler::intermediate::RefWordHeapKindShift) & Byte) },
-        .address = static_cast<uint32_t>(word >> compiler::intermediate::RefWordAddressShift),
-    };
+    return runtime::refOf(word);
 }
 
 uint64_t encodeReferenceWord(runtime::Ref const& ref) noexcept
 {
-    return uint64_t { std::to_underlying(ref.kind) }
-           | (uint64_t { std::to_underlying(ref.heap.kind) } << compiler::intermediate::RefWordHeapKindShift)
-           | (uint64_t { ref.address } << compiler::intermediate::RefWordAddressShift);
+    return runtime::wordOf(ref);
 }
 
 void const* entryAddress(StubEntry const& entry) noexcept
@@ -607,10 +599,10 @@ StubResult tableFill(ExecutionState* state,
 {
     auto const call = StubCall { *state, RuntimeStub::TableFill };
     auto poll = call.granulePoll();
-    return call.finish(runtime::fillItems(tableAt(call, *context, table).elements(),
+    return call.finish(runtime::fillItems(tableAt(call, *context, table).slots(),
                                           destination,
                                           count,
-                                          decodeReferenceWord(value),
+                                          call.store().slotOf(decodeReferenceWord(value)),
                                           runtime::TrapCode::OutOfBoundsTableAccess,
                                           poll));
 }
@@ -627,9 +619,9 @@ StubResult tableCopy(ExecutionState* state,
     auto poll = call.granulePoll();
     auto& to = tableAt(call, *context, destinationTable);
     auto const& from = tableAt(call, *context, sourceTable);
-    return call.finish(runtime::copyItems(std::span<runtime::Ref const> { from.elements() },
+    return call.finish(runtime::copyItems(from.slots(),
                                           source,
-                                          to.elements(),
+                                          to.slots(),
                                           destination,
                                           count,
                                           runtime::TrapCode::OutOfBoundsTableAccess,
@@ -646,14 +638,15 @@ StubResult tableInit(ExecutionState* state,
 {
     auto const call = StubCall { *state, RuntimeStub::TableInit };
     auto const& elements = itemAt(call.instance(*context).elements, segment);
-    return call.finish(runtime::copySegment(elements ? std::span<runtime::Ref const> { *elements }
-                                                     : std::span<runtime::Ref const> {},
-                                            source,
-                                            count,
-                                            tableAt(call, *context, table).elements(),
-                                            destination,
-                                            runtime::TrapCode::OutOfBoundsTableAccess,
-                                            call.granulePoll()));
+    return call.finish(runtime::copySegment(
+        elements ? std::span<runtime::Ref const> { *elements } : std::span<runtime::Ref const> {},
+        source,
+        count,
+        tableAt(call, *context, table).slots(),
+        destination,
+        runtime::TrapCode::OutOfBoundsTableAccess,
+        call.granulePoll(),
+        [&call](runtime::Ref const& reference) { return call.store().slotOf(reference); }));
 }
 
 StubResult elementDrop(ExecutionState* state, InstanceContext const* context, uint64_t segment) noexcept
@@ -669,10 +662,10 @@ StubResult tableGet(ExecutionState* state,
                     uint64_t index) noexcept
 {
     auto const call = StubCall { *state, RuntimeStub::TableGet };
-    auto const elements = tableAt(call, *context, table).elements();
-    if (index >= elements.size())
+    auto const slots = tableAt(call, *context, table).slots();
+    if (index >= slots.size())
         return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::OutOfBoundsTableAccess } });
-    return StubCall::done(encodeReferenceWord(elements[static_cast<std::size_t>(index)]));
+    return StubCall::done(slots[static_cast<std::size_t>(index)].word());
 }
 
 StubResult tableSet(ExecutionState* state,
@@ -682,10 +675,10 @@ StubResult tableSet(ExecutionState* state,
                     uint64_t value) noexcept
 {
     auto const call = StubCall { *state, RuntimeStub::TableSet };
-    auto const elements = tableAt(call, *context, table).elements();
-    if (index >= elements.size())
+    auto const slots = tableAt(call, *context, table).slots();
+    if (index >= slots.size())
         return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::OutOfBoundsTableAccess } });
-    elements[static_cast<std::size_t>(index)] = decodeReferenceWord(value);
+    slots[static_cast<std::size_t>(index)] = call.store().slotOf(decodeReferenceWord(value));
     return StubCall::done();
 }
 

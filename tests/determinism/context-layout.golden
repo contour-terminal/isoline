@@ -57,9 +57,7 @@ FunctionDispatch code 0 8
 FunctionDispatch context 8 8
 FunctionDispatch typeId 16 4
 FunctionDispatch address 20 4
-Ref kind 0 1
-Ref heap.kind 4 1
-Ref heap.typeIndex 8 4
-Ref address 12 4
+RefSlot word 0 8
+RefSlot row 8 8
 ContextSlot x64 -8 8
 ContextSlot arm64 16 8

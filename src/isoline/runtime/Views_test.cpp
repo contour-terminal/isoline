@@ -64,6 +64,7 @@ using isoline::runtime::MemAddr;
 using isoline::runtime::MemoryView;
 using isoline::runtime::Ref;
 using isoline::runtime::RefKind;
+using isoline::runtime::RefSlot;
 using isoline::runtime::Refusal;
 using isoline::runtime::Store;
 using isoline::runtime::StoreLimits;
@@ -101,10 +102,10 @@ constexpr auto OneToAThousandSlots =
     return view.base == bytes.data() && view.bytes == bytes.size();
 }
 
-/// Whether @p view is what @p elements are now: their data and their size.
-[[nodiscard]] bool showsElements(TableView const& view, std::span<Ref const> elements) noexcept
+/// Whether @p view is what @p slots are now: their data and their size.
+[[nodiscard]] bool showsElements(TableView const& view, std::span<RefSlot const> slots) noexcept
 {
-    return view.data == elements.data() && view.size == elements.size();
+    return view.data == slots.data() && view.size == slots.size();
 }
 
 /// Whether memory @p address of @p store shows its bytes.
@@ -118,7 +119,7 @@ constexpr auto OneToAThousandSlots =
 [[nodiscard]] bool tableViewIsCurrent(Store const& store, TableAddr address) noexcept
 {
     auto const& table = store.table(address);
-    return showsElements(table.view(), table.elements());
+    return showsElements(table.view(), table.slots());
 }
 
 /// The memory generation as generated code reads it: through its address (Store::memoryGenerationAddress()).
@@ -248,22 +249,25 @@ TEST_CASE("Store.tableInstanceMovesCarryTheView")
     // the moved-from one shows no slots, by construction and by assignment alike. The moved-from state is
     // specified (TableInstance's moves), so it is read, through the slot each table was moved out of.
     using isoline::runtime::TableInstance;
+    auto allocator = HeapMemoryAllocator {};
+    auto const store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto const null = store.slotOf(NullFunction);
     auto tables = std::array<std::optional<TableInstance>, 3> {};
-    tables[0].emplace(OneToAThousandSlots, std::vector<Ref>(3, NullFunction));
-    auto const* const slots = tables[0]->elements().data();
+    tables[0].emplace(OneToAThousandSlots, std::vector<RefSlot>(3, null));
+    auto const* const slots = tables[0]->slots().data();
 
     tables[1].emplace(std::move(*tables[0]));
     CHECK(tables[1]->view().data == slots);
-    CHECK(showsElements(tables[1]->view(), tables[1]->elements()));
-    CHECK(showsElements(tables[0]->view(), tables[0]->elements()));
+    CHECK(showsElements(tables[1]->view(), tables[1]->slots()));
+    CHECK(showsElements(tables[0]->view(), tables[0]->slots()));
     CHECK(tables[0]->view().size == 0);
 
-    tables[2].emplace(OneToAThousandSlots, std::vector<Ref>(5, NullFunction));
+    tables[2].emplace(OneToAThousandSlots, std::vector<RefSlot>(5, null));
     *tables[2] = std::move(*tables[1]);
     CHECK(tables[2]->view().data == slots);
     CHECK(tables[2]->view().size == 3);
-    CHECK(showsElements(tables[2]->view(), tables[2]->elements()));
-    CHECK(showsElements(tables[1]->view(), tables[1]->elements()));
+    CHECK(showsElements(tables[2]->view(), tables[2]->slots()));
+    CHECK(showsElements(tables[1]->view(), tables[1]->slots()));
     CHECK(tables[1]->view().size == 0);
 }
 

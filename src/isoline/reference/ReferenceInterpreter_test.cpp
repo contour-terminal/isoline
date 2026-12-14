@@ -2835,7 +2835,7 @@ TEST_CASE("ReferenceInterpreter.tableOperationsPollPerElementGranule")
         harness.store().table(harness.store().moduleInstance(harness.address()).tables.at(0)).elements();
     auto const isFunction = [&](int32_t index) {
         REQUIRE(static_cast<std::size_t>(index) < elements.size());
-        return elements[static_cast<std::size_t>(index)].kind == isoline::runtime::RefKind::Func;
+        return elements[index].kind == isoline::runtime::RefKind::Func;
     };
 
     auto const beforeCopy = counter.count(PollSite::BulkGranule);

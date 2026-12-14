@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -32,6 +33,7 @@
 #include <isoline/runtime/MemoryView.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/RefSlot.hpp>
 #include <isoline/runtime/ReservedSharedMemoryAllocator.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/StableVector.hpp>
@@ -59,13 +61,13 @@ class Store;
 /// updates; no generation counts it, so a reader re-reads it after anything that may grow a table.
 struct TableView
 {
-    Ref* data = nullptr; ///< The first slot.
-    uint64_t size = 0;   ///< How many slots there are.
+    RefSlot* data = nullptr; ///< The first slot.
+    uint64_t size = 0;       ///< How many slots there are.
 };
 static_assert(std::is_standard_layout_v<TableView> && std::is_trivially_copyable_v<TableView>);
 static_assert(offsetof(TableView, data) == 0);
-static_assert(offsetof(TableView, size) == sizeof(Ref*));
-static_assert(sizeof(TableView) == sizeof(Ref*) + sizeof(uint64_t));
+static_assert(offsetof(TableView, size) == sizeof(RefSlot*));
+static_assert(sizeof(TableView) == sizeof(RefSlot*) + sizeof(uint64_t));
 
 /// What a store's wait does when a guest would park (D8): fixed when the store is made.
 enum class WaitPolicy : uint8_t
@@ -182,14 +184,16 @@ struct FunctionInstance
 
 /// A table instance: its type, and its slots.
 ///
-/// The slots are private, so that only the store, which charges growth against its budget, changes how
-/// many there are; it keeps view() current with every change (Store::growTable()).
+/// How many slots there are is private, so that only the store, which charges growth against its budget,
+/// changes it; it keeps view() current with every change (Store::growTable()). What a slot holds anyone with
+/// the table may write, but only with a slot a store made (RefSlot, Store::slotOf()), so that a slot's row
+/// is always its word's.
 class TableInstance
 {
   public:
     /// @param type Its type as allocated.
-    /// @param elements Its slots.
-    TableInstance(binary::TableType type, std::vector<Ref> elements) noexcept;
+    /// @param slots Its slots.
+    TableInstance(binary::TableType type, std::vector<RefSlot> slots) noexcept;
 
     /// A move keeps the slots' storage, so the view moves with them; the moved-from table is left with
     /// no slots and a view of none. Unlike MemoryInstance, whose storage is behind a pointer, the moves
@@ -201,17 +205,30 @@ class TableInstance
     TableInstance& operator=(TableInstance const&) = delete;
     ~TableInstance() = default;
 
-    binary::TableType type; ///< Its type as allocated; its current size is elements().size().
+    binary::TableType type; ///< Its type as allocated; its current size is size().
 
-    /// Its slots, which a guest or the embedder may write but never resize.
+    /// How many slots it has.
+    /// @return The count.
+    [[nodiscard]] std::size_t size() const noexcept { return _slots.size(); }
+
+    /// The reference slot @p index holds.
+    /// @param index A slot's index (checked: below size()).
+    /// @return The reference, in its stored form.
+    [[nodiscard]] Ref element(std::size_t index) const noexcept;
+
+    /// The references its slots hold, read only: a view of slots().
+    /// @return A random-access view of each slot's Ref, valid until the next growTable() of the table.
+    [[nodiscard]] auto elements() const noexcept { return slots() | std::views::transform(&RefSlot::ref); }
+
+    /// Its slots, which a guest or the embedder may write, with slots a store made, but never resize.
     /// @return The slots; valid until the next growTable() of the table.
-    [[nodiscard]] std::span<Ref> elements() noexcept { return _elements; }
+    [[nodiscard]] std::span<RefSlot> slots() noexcept { return _slots; }
 
-    /// @copydoc elements()
-    [[nodiscard]] std::span<Ref const> elements() const noexcept { return _elements; }
+    /// @copydoc slots()
+    [[nodiscard]] std::span<RefSlot const> slots() const noexcept { return _slots; }
 
     /// Its slots as generated code reads them, at an address stable for the table's lifetime: always
-    /// elements()'s data and size, since growTable() updates it whenever they change.
+    /// slots()'s data and size, since growTable() updates it whenever they change.
     /// @return The view.
     [[nodiscard]] TableView const& view() const noexcept { return _view; }
 
@@ -221,8 +238,8 @@ class TableInstance
     /// Makes the view what the slots are now.
     void refreshView() noexcept;
 
-    std::vector<Ref> _elements; ///< Its slots.
-    TableView _view;            ///< The slots' data and size (view()).
+    std::vector<RefSlot> _slots; ///< Its slots.
+    TableView _view;             ///< The slots' data and size (view()).
 };
 
 /// A memory instance: its type, and its storage: from the store's IMemoryAllocator for an unshared memory, a
@@ -771,6 +788,15 @@ class Store
     {
         return _dispatchRows ? _dispatchRows->capacity() : 0;
     }
+
+    /// The table slot that holds @p reference: its word, and for a function's reference that function's row
+    /// in the store's dispatch rows (null for any other reference, and where the store keeps no rows). The
+    /// one way to make a slot, so that a slot's row is always its word's. The reference is stored in the form
+    /// every engine stores it (storedFormOf()): a host's reference may name any heap of its hierarchy.
+    /// @param reference A reference checkValues() accepts in this store; a function's address is checked to
+    ///                  be one of the store's functions.
+    /// @return The slot.
+    [[nodiscard]] RefSlot slotOf(Ref const& reference) const noexcept;
 
     /// Makes room for @p count more functions, before any of them is added (addHostFunction() does it for
     /// itself; instantiation for an instance's functions, before it changes the store): they are checked
