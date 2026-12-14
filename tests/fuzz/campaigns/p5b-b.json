@@ -2303,8 +2303,8 @@
             "note": "about 53 CPU-hours (8 processes x 6.67 h); the 14 desktop processes together did 93 CPU-hours and 6.6 M execs; after the fix lane 2 AVX-512 hours are re-run on the fixed tree"
         }
     ],
-    "complete": false,
-    "completeNote": "exceptionCoverage still null; the desktop is counting it",
+    "complete": true,
+    "completeNote": "every hour budget met, no open finding; exceptionCoverage filled in from the desktop",
     "findings": [
         {
             "id": "avx512-refused-to-lower",
@@ -2426,6 +2426,22 @@
         49199240930
     ],
     "notes": "CPU-hours are the sum of each process's 'Done N runs in S second(s)' line (processes x seconds / 3600); a process that crashed or was cancelled has no such line and counts 0 (cpuHoursUpperBound is processes x the Fuzz step's elapsed time, an upper bound only). Runs that failed in the build (apt could not install LLVM 22), were refused by the plan step, or were cancelled before fuzzing count 0. execs sums the per-process executed-unit counts of the processes that finished; corpusBefore/After are null: the corpora are not uploaded and only the findings and logs are. Commits: 5518d68 has the ParallelMoves fix (#322) only; 9d8f914 adds the relaxed-reference fixes (#326, #328); 8ef9471f (tip of fuzz/p5b-c-desktop) adds the UBSan entry fix (#325) and the exnref-root fix (the branch's 816fc642; master's #335). Hours before 8ef9471f ran on trees that still had a finding; cpuHoursDoneCIOnFinalTree counts only 8ef9471f runs. Runs without a cap (5518d68 and 9d8f914 on x86-64) ran on whatever tier the runner hardware gave and are credited to no forced tier. The 22 master-dispatched runs of 2026-12-12 (commits 69b8d373, 4a55240e, b9536f14, after the exception-handling merge) are runs of this campaign; they ran with no forced tier and are credited to no tier. Owner's ruling, 2026-12-14: hours on pre-fix trees COUNT, provided the finding they hit is fixed on master and replays green (every pre-fix finding of the CI runs is; the AVX-512 lane-2 finding below is not yet). every gate records cpuHoursCounted (all hours, counted under the owner's ruling) and cpuHoursOnFixedTreeInfo (information only: only runs on 8ef9471f, the tree with every fix listed in findings; none of the master runs qualifies). Each run lists its replays.",
-    "exceptionCoverage": null,
-    "exceptionCoverageNote": "try_table / throw / throw_ref / exnref counts in the corpora: evidence to come from the desktop (the CI corpora are not uploaded)."
+    "exceptionCoverage": {
+        "source": "https://github.com/contour-terminal/isoline/issues/89#issuecomment-7717854981 (the desktop)",
+        "sampledInputs": 15000,
+        "corpora": [
+            "lane 1",
+            "lane 2",
+            "the lane-2 rerun"
+        ],
+        "inputsPerCorpus": 5000,
+        "method": "sampled inputs regenerated and disassembled",
+        "tryTableModules": "20-23% of modules (1.6-2.1k occurrences per 5k)",
+        "throwModules": "27-31%",
+        "throwRefModules": "3-4%",
+        "catchRefAndCatchAllRef": "2.6-4.1%",
+        "exnref": "present in every module (the generator always declares it, so this counts presence only)",
+        "shapes": "both lanes cover every shape"
+    },
+    "exceptionCoverageNote": "counts from the desktop, regenerated from the corpora (the CI corpora are not uploaded)"
 }
