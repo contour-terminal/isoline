@@ -396,6 +396,71 @@ TEST_CASE("Lowering.andsOfANotMatchTheReference")
     }
 }
 
+TEST_CASE("Lowering.andsWithAConstantTestedMatchTheReference")
+{
+    // A branch and a select on an and with a constant, or on its zero test, as test x, imm (testedAndOf()),
+    // executed: masks of the sign bit and of high bits, whose immediates sign-extend, over values that set
+    // and clear each of them.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    struct Row
+    {
+        std::string_view type; ///< i32 or i64.
+        int64_t mask;          ///< The and's constant.
+        bool zeroTest;         ///< Whether the condition is the and's zero test.
+    };
+    constexpr auto Rows = std::to_array<Row>({ { "i32", 15, false },
+                                               { "i32", 15, true },
+                                               { "i32", std::numeric_limits<int32_t>::min(), false },
+                                               { "i32", std::numeric_limits<int32_t>::min(), true },
+                                               { "i64", -16, true },
+                                               { "i64", 0x7fff'ffff, true },
+                                               { "i64", std::numeric_limits<int32_t>::min(), true } });
+    auto wat = std::string { "(module" };
+    for (auto const& row: Rows)
+    {
+        auto const masked = std::format("({0}.and (local.get 0) ({0}.const {1}))", row.type, row.mask);
+        // An i64's condition is its zero test: br_if and select read an i32.
+        auto const condition = row.zeroTest ? std::format("({}.eqz {})", row.type, masked) : masked;
+        // The branch's: br_if out with 1, else 2. The select's: 3 or 4.
+        wat += std::format(" (func (param {0}) (result i32) (block (br_if 0 {1}) (return (i32.const 2)))"
+                           " (i32.const 1))",
+                           row.type,
+                           condition);
+        wat += std::format(
+            " (func (param {0}) (result i32) (select (i32.const 3) (i32.const 4) {1}))", row.type, condition);
+    }
+    wat += ")";
+    auto created =
+        CompiledInstance::create(moduleOf(wat), hostConfig(isoline::runtime::ExecutionMode::Production, {}));
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    constexpr auto Values = std::to_array<uint64_t>({ 0,
+                                                      1,
+                                                      0x10,
+                                                      0x7fff'ffffU,
+                                                      0x8000'0000U,
+                                                      0xffff'fff0U,
+                                                      0x1'0000'0000U,
+                                                      0x8000'0000'0000'0000U,
+                                                      0xffff'ffff'ffff'ffffU });
+    for (auto const [index, row]: core::views::enumerate(Rows))
+        for (auto const value: Values)
+        {
+            CAPTURE(row.type, row.mask, row.zeroTest, value);
+            auto const isI32 = row.type == "i32";
+            auto const bits =
+                isI32 ? (value & static_cast<uint32_t>(row.mask)) : (value & static_cast<uint64_t>(row.mask));
+            auto const taken = (bits != 0) != row.zeroTest;
+            auto const argument = isI32 ? Value { I32 { .bits = static_cast<uint32_t>(value) } }
+                                        : Value { I64 { .bits = value } };
+            auto const function = static_cast<uint32_t>(index) * 2;
+            CHECK(resultOf(instance, function, { argument }) == Value { I32 { .bits = taken ? 1U : 2U } });
+            CHECK(resultOf(instance, function + 1, { argument })
+                  == Value { I32 { .bits = taken ? 3U : 4U } });
+        }
+}
+
 TEST_CASE("Lowering.switchesOnABoundedIndexMatchTheReference")
 {
     // br_table of four targets and a fallback, each returning its number, on an index its operation bounds

@@ -828,10 +828,12 @@ TEST_CASE("X86Atomics.loopCountersBranchOnTheirOwnFlags")
                 break;
             if (text.starts_with("test ") && !previous.empty())
             {
-                // test esi, esi after sub esi, 1: the register both name.
+                // test esi, esi after sub esi, 1: the register both name. A test of the register against an
+                // immediate (test esi, 1: an and with a constant, folded) asks something else.
                 auto const tested = text.substr(5, text.find(',') - 5);
+                auto const testsItself = text.substr(text.find(',') + 2) == tested;
                 for (auto const mnemonic: { "add ", "sub ", "and ", "or ", "xor " })
-                    if (previous.starts_with(mnemonic)
+                    if (testsItself && previous.starts_with(mnemonic)
                         && previous.substr(std::string_view { mnemonic }.size()).starts_with(tested + ","))
                         ++redundantTests;
             }

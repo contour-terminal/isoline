@@ -283,6 +283,13 @@ namespace
                || kind == EmitterKind::FloatCompare;
     }
 
+    /// Whether @p operation's baseline row in @p table is a zero test (i32.eqz, i64.eqz).
+    [[nodiscard]] constexpr bool isZeroTest(std::span<SelectionRow const> table, Operation operation) noexcept
+    {
+        auto const& range = RowsByOperation[static_cast<std::size_t>(operation)];
+        return table[range.end - 1].emitter.kind == EmitterKind::TestZero;
+    }
+
     /// Per row of machine::FoldRuleTable, a barrier column of @p instructions entries, each -1 (none yet).
     /// @param instructions The function's instructions.
     /// @param memory What the columns allocate from.
@@ -637,6 +644,31 @@ namespace
             if (!isFoldableComparison(_table, compare.operation) || _blockOf[*definition] != _blockOf[user])
                 return std::nullopt;
             return definition;
+        }
+
+        /// An and a comparison's user reads as `test x, imm` (testedAndOf()).
+        struct TestedAnd
+        {
+            uint32_t conjunction; ///< The and.
+            ValueId mask;         ///< Its constant operand, read as the test's immediate.
+        };
+
+        /// The and defining @p value, when its user @p user may read it as `test x, imm` instead: an i32.and
+        /// or i64.and of one use, earlier in the block, whose second operand is a constant that fits its
+        /// immediate. An and is Pure: it moves to its user.
+        [[nodiscard]] std::optional<TestedAnd> testedAndOf(uint32_t user, ValueId value) const noexcept
+        {
+            auto const definition = definitionOf(value);
+            if (!definition || _uses[std::to_underlying(value)] != 1
+                || _blockOf[*definition] != _blockOf[user])
+                return std::nullopt;
+            auto const& conjunction = _function.instruction(*definition);
+            if (conjunction.operation != Operation::I32And && conjunction.operation != Operation::I64And)
+                return std::nullopt;
+            auto const operands = operandsOf(*definition);
+            if (operands.size() != 2 || !fitsImmediate(operands[1], conjunction.type))
+                return std::nullopt; // uncovered(binary-operation-of-two-operands)
+            return TestedAnd { .conjunction = *definition, .mask = operands[1] };
         }
 
         /// A shl an add folds as its lea's scaled index (ScaledIndexAdd).
@@ -1015,9 +1047,26 @@ namespace
                     auto const condition = pattern == Pattern::CompareIntoBranch ? operands[0] : operands[2];
                     auto const compare = foldableCompare(index, condition);
                     if (!compare)
+                    {
+                        // A condition an and with a constant defines is its test against the constant
+                        // (foldedComparisonOf()).
+                        if (auto const tested = testedAndOf(index, condition))
+                            return Match { .folded = tested->conjunction, .immediate = tested->mask };
                         return std::nullopt;
+                    }
                     auto match = Match { .folded = compare };
-                    auto const compareOperands = _function.operands(_function.instruction(*compare).operands);
+                    auto const& compared = _function.instruction(*compare);
+                    auto const compareOperands = _function.operands(compared.operands);
+                    if (isZeroTest(_table, compared.operation))
+                    {
+                        // A zero test of an and with a constant is the test against the constant.
+                        if (auto const tested = testedAndOf(*compare, compareOperands[0]))
+                        {
+                            match.fused[0] = tested->conjunction;
+                            match.immediate = tested->mask;
+                        }
+                        return match;
+                    }
                     if (compareOperands.size() == 2
                         && fitsImmediate(compareOperands[1], _function.typeOf(compareOperands[0])))
                         match.immediate = compareOperands[1];
@@ -1681,6 +1730,24 @@ namespace
         {
             auto const& instruction = _function.instruction(compare);
             auto const operands = operandsOf(compare);
+            // An and with a constant (testedAndOf()) folded into its user: its test against the constant,
+            // true where any bit tested is set; or, under a zero test, where none is.
+            auto const testedOf = [&](uint32_t conjunction, ConditionCode condition) {
+                auto const masked = operandsOf(conjunction);
+                auto const type = _function.instruction(conjunction).type;
+                return FoldedComparison { .form = type == Type::I32 ? Mnemonic::Test32RI : Mnemonic::Test64RI,
+                                          .condition = condition,
+                                          .left = _writer.use(registerOf(masked[0])),
+                                          .right = immediate(immediateOperand(masked[1], type)),
+                                          .operands = RegisterClass::General };
+            };
+            if (instruction.operation == Operation::I32And || instruction.operation == Operation::I64And)
+                return testedOf(compare, ConditionCode::NotEqual);
+            if (auto const conjunction = definitionOf(operands[0]);
+                conjunction && _coverage[*conjunction] == Coverage::Folded
+                && (_function.instruction(*conjunction).operation == Operation::I32And
+                    || _function.instruction(*conjunction).operation == Operation::I64And))
+                return testedOf(*conjunction, ConditionCode::Equal);
             auto const& range = RowsByOperation[static_cast<std::size_t>(instruction.operation)];
             auto const& baseline = _table[range.end - 1].emitter;
             auto const type = _function.typeOf(operands[0]);

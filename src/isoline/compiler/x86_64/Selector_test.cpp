@@ -1423,6 +1423,60 @@ TEST_CASE("Selector.floatOrderingsFoldIntoTheirBranchAndSelect")
     }
 }
 
+TEST_CASE("Selector.andsWithAConstantTestIntoTheirBranchAndSelect")
+{
+    // A branch or a select on an and with a constant of one use, in the block, or on its zero test, tests the
+    // operand against the constant (test x, imm) with no and, no copy for it and no test of its result: the
+    // callref benchmark's mov r13, rbx; and r13d, 15; test r13d, r13d; je is test ebx, 15; je. An and of a
+    // second use, or with a constant no immediate holds, keeps its and. Lowering.andsWithAConstantTested-
+    // MatchTheReference runs them.
+    auto const i32 = isoline::binary::I32;
+    auto const i64 = isoline::binary::I64;
+    struct Row
+    {
+        std::string_view name;
+        ValueType type;
+        Bytes condition;       ///< Its instructions, leaving the I32 condition.
+        std::string_view test; ///< The test it emits; empty where its and stays.
+    };
+    auto const and32 = code({ localGet(0), i32Const(15), { 0x71 } });
+    auto const and64 = code({ localGet(0), i64Const(-16), { 0x83 } });
+    auto const wide64 = code({ localGet(0), i64Const(int64_t { 1 } << 40), { 0x83 } });
+    auto const rows = std::to_array<Row>({
+        { "i32: x & 15", i32, and32, "Test32RI" },
+        { "i32: eqz(x & 15)", i32, code({ and32, { 0x45 } }), "Test32RI" },
+        { "i64: x & -16, wrapped", i64, code({ and64, { 0xA7 } }), "" },
+        { "i64: eqz(x & -16)", i64, code({ and64, { 0x50 } }), "Test64RI" },
+        { "i64: eqz(x & 1 << 40), no immediate", i64, code({ wide64, { 0x50 } }), "" },
+        { "i32: eqz(x & 15), the and stored too",
+          i32,
+          code({ and32, { 0x22, 0x02 }, { 0x45 }, i32Const(0), localGet(2), { 0x36, 0x02, 0x00 } }),
+          "" },
+    });
+    auto const isAnd = [](std::string_view name) {
+        return name.starts_with("And");
+    };
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        // block (br_if 0 (condition)) end: a branch on it.
+        auto const branch = selectOf(
+            moduleOf(row.type, row.type, code({ { 0x02, 0x40 }, row.condition, { 0x0D, 0x00 }, { 0x0B } })));
+        auto const branchNames = namesOf(*branch->function);
+        INFO(joined(branchNames));
+        // select(1, 0, condition): a cmov on it.
+        auto const select = selectOf(moduleOf(
+            row.type, row.type, code({ i32Const(1), i32Const(0), row.condition, { 0x1B }, { 0x1A } })));
+        auto const selectNames = namesOf(*select->function);
+        INFO(joined(selectNames));
+        auto const fused = !row.test.empty();
+        CHECK((std::ranges::count_if(branchNames, isAnd) == 0) == fused);
+        CHECK((std::ranges::count_if(selectNames, isAnd) == 0) == fused);
+        if (fused)
+            CHECK(std::ranges::contains(selectNames, row.test));
+    }
+}
+
 TEST_CASE("Selector.twoAddressCopiesMoveTheWholeRegister")
 {
     // A two-address I32 operation copies its first operand and rewrites the copy with a 32-bit form, which
