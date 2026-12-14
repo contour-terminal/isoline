@@ -3065,19 +3065,15 @@ namespace
                         _writer, _conventions, codeIndex, callArguments(index, 0), resultTypesOf(index)));
             }
                 return;
-            case EmitterKind::CallIndirect: {
-                auto const check = definitionOf(operands[0]);
-                Require(
-                    check.has_value()); // checkDispatch's or checkFunctionReference's row (GuardedUseTable)
-                auto const reference = registerOf(operandsOf(*check)[0]);
+            case EmitterKind::CallIndirect:
+                // checkDispatch's or checkFunctionReference's row (GuardedUseTable).
+                Require(definitionOf(operands[0]).has_value());
                 defineAll(index,
                           callIndirect(_writer,
                                        _conventions,
                                        registerOf(operands[0]),
-                                       reference,
                                        callArguments(index, 1),
                                        resultTypesOf(index)));
-            }
                 return;
             case EmitterKind::CallImport:
                 defineAll(index,
@@ -3110,19 +3106,16 @@ namespace
                                _resultTypes);
             }
                 return;
-            case EmitterKind::TailCallIndirect: {
-                auto const check = definitionOf(operands[0]);
-                Require(
-                    check.has_value()); // checkDispatch's or checkFunctionReference's row (GuardedUseTable)
+            case EmitterKind::TailCallIndirect:
+                // checkDispatch's or checkFunctionReference's row (GuardedUseTable).
+                Require(definitionOf(operands[0]).has_value());
                 tailCallIndirect(_writer,
                                  _conventions,
                                  registerOf(operands[0]),
-                                 registerOf(operandsOf(*check)[0]),
                                  TailFrame { .incomingBytes = _incomingBytes, .resultPointer = _resultArea },
                                  callArguments(index, 1),
                                  _resultTypes);
                 recordDiscardedSite();
-            }
                 return;
             case EmitterKind::CopyMemory: copyMemory(operands, Pseudo::CopyMemory); return;
             case EmitterKind::SharedCopyMemory: copyMemory(operands, Pseudo::SharedCopyMemory); return;

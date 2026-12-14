@@ -61,12 +61,13 @@ enum class Pseudo : uint8_t
     /// Poll without the interrupt flag's test: a loop back edge a callee's entry poll covers
     /// (translation/BackEdgePolls.hpp).
     PollCountdown,
-    PollStored,             ///< The poll fast path on the stored countdown, the slow path out of line.
-    CallDirect,             ///< A call of a function of the module, by its code index and the bytes of stack
-                            ///< arguments it pops (Immediates), which the caller subtracts again.
-    CallDispatched,         ///< A call through a dispatch row: compiled code, or the host-call path.
-    CallStub,               ///< A call of a runtime stub, by its row (an Immediate), under the host
-                            ///< convention.
+    PollStored,     ///< The poll fast path on the stored countdown, the slow path out of line.
+    CallDirect,     ///< A call of a function of the module, by its code index and the bytes of stack
+                    ///< arguments it pops (Immediates), which the caller subtracts again.
+    CallDispatched, ///< A call through a dispatch row (r10): compiled code, or the host-call path, which
+                    ///< reads the function address from the row.
+    CallStub,       ///< A call of a runtime stub, by its row (an Immediate), under the host
+                    ///< convention.
     RestoreInstanceContext, ///< r14 from its Use, after a call that may have set another instance's.
     /// memory.copy of operands below 2^32: its destination and source memory (Immediates), the function's
     /// constant 0 its clamps read (a ConstantOperand; an Immediate without the Spectre guard), its offset
@@ -103,10 +104,10 @@ enum class Pseudo : uint8_t
     /// and clobbers, no result. Its stack arguments wait in the outgoing area, which it moves above the frame
     /// link before the canonical epilogue and the jump.
     TailCallDirect,
-    /// Terminator: a tail call through a dispatch row: the row (r10) and the function address (rax), the two
-    /// areas' bytes (Immediates), the arguments and clobbers, then the signature (CallDispatched's trailing
-    /// Immediates). Compiled code takes r14 from the row and is jumped to; a host function (its row's code
-    /// null) is called out of line, then the function returns its results.
+    /// Terminator: a tail call through a dispatch row: the row (r10), the two areas' bytes (Immediates), the
+    /// arguments and clobbers, then the signature (CallDispatched's trailing Immediates). Compiled code takes
+    /// r14 from the row and is jumped to; a host function (its row's code null) is called out of line, by the
+    /// function address its row holds, then the function returns its results.
     TailCallDispatched,
     /// The function's entry, first in its entry block, read by the prologue (enterFrame()), which expands it
     /// before the frame is allocated: whether the FunctionEntry poll runs (an Immediate, 0 or 1), whether the
@@ -140,8 +141,20 @@ enum class TailJump : uint8_t
 /// stack-argument bytes.
 inline constexpr auto TailDirectLead = std::size_t { 4 };
 
-/// TailCallDispatched's leading operands: the row, the function address, the two areas' bytes.
-inline constexpr auto TailDispatchedLead = std::size_t { 4 };
+/// CallDispatched's leading operands: the row.
+inline constexpr auto DispatchedLead = std::size_t { 1 };
+
+/// TailCallDispatched's leading operands: the row, the two areas' bytes.
+inline constexpr auto TailDispatchedLead = std::size_t { 3 };
+
+/// How many of a tail call's leading operands name its callee, before the two areas' bytes: the code index
+/// and the TailJump of a TailCallDirect, the row of a TailCallDispatched.
+/// @param lead The tail call's leading operands (TailDirectLead, TailDispatchedLead).
+/// @return Them, less the two areas' bytes.
+[[nodiscard]] constexpr std::size_t tailCalleeOperands(std::size_t lead) noexcept
+{
+    return lead - 2;
+}
 
 /// How many pseudo-instructions there are.
 inline constexpr auto PseudoCount = static_cast<std::size_t>(LastPseudo) + 1;
@@ -464,7 +477,7 @@ namespace detail
 /// (General, then Float).
 struct CallLayout
 {
-    std::size_t lead = 0;      ///< How many leading operands (the target, the row, the address).
+    std::size_t lead = 0;      ///< How many leading operands (the target, or the row).
     std::size_t arguments = 0; ///< How many argument positions follow them.
     std::size_t results = 0;   ///< How many result positions follow the clobber set.
 
@@ -525,8 +538,8 @@ struct PseudoConstraints
     static constexpr auto TailDirectLayout = tailCall(TailDirectLead);
     /// TailCallDispatched's layout.
     static constexpr auto TailDispatchedLayout = tailCall(TailDispatchedLead);
-    /// CallDispatched's layout: the row (r10) and the function address (rax), then a Wasm call's.
-    static constexpr auto DispatchedLayout = wasmCall(2);
+    /// CallDispatched's layout: the row (r10), then a Wasm call's.
+    static constexpr auto DispatchedLayout = wasmCall(DispatchedLead);
     /// CallStub's layout: the stub, the host convention's General arguments, its clobbers, its General
     /// results.
     static constexpr auto StubLayout = CallLayout { .lead = 1,
@@ -606,8 +619,7 @@ struct PseudoConstraints
                                               detail::Positions::Each,
                                               detail::Positions::Each);
     static constexpr auto CallDispatched = detail::callRows<DispatchedLayout.size()>(
-        std::array { detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R10)),
-                     detail::fixedTo(machine::OperandRole::Use, physical(Gpr::Rax)) },
+        std::array { detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R10)) },
         WasmInternalConvention,
         detail::Positions::Each,
         detail::Positions::Each);
@@ -630,7 +642,6 @@ struct PseudoConstraints
     // Its signature's Immediates follow its clobbers: one row past them, not read, which they all take.
     static constexpr auto TailCallDispatched = detail::callRows<TailDispatchedLayout.size() + 1>(
         std::array { detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R10)),
-                     detail::fixedTo(machine::OperandRole::Use, physical(Gpr::Rax)),
                      detail::NotRead,
                      detail::NotRead },
         WasmInternalConvention,

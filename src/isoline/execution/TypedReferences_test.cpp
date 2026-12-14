@@ -6,23 +6,31 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdint>
+#include <expected>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <variant>
 #include <vector>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/HostFunction.hpp>
+#include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 
 using isoline::compiler::CompileConfig;
 using isoline::compiler::SpectreGuard;
+using isoline::compiler::SpeculationBarrier;
 using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::hostConfig;
 using isoline::execution::testing::hostRunsCompiledCode;
+using isoline::execution::testing::InstanceOptions;
 using isoline::execution::testing::moduleOf;
 using isoline::execution::testing::runReference;
 using isoline::runtime::ExecutionMode;
@@ -162,5 +170,87 @@ TEST_CASE("TypedReferences.brOnNullPassesTheNonNullValue")
             for (auto const which: { 0, 1, 2 })
                 matchesTheReference(*instance, function, which, 9);
         CHECK(instance->call(7, std::vector<Value> { I32 { 5 } }) == std::vector<Value> { I32 { 15 } });
+    }
+}
+
+TEST_CASE("TypedReferences.dispatchedHostCallsReachTheirOwnFunction")
+{
+    // Every call that goes through a dispatch row reaches a host function by the function address its row
+    // holds (FunctionDispatch::address, P5b-a flat dispatch T1): call_indirect, return_call_indirect,
+    // call_ref, and call and return_call of an import, each to two host functions that differ in what they
+    // compute, so that the other's address, or another row's, shows. Under every Spectre mode: no clamp, the
+    // clamps alone, and the clamps each followed by a barrier (arm64's csdb; x86-64 ignores it).
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    // Code indices: 0 call_indirect, 1 return_call_indirect, 2 call_ref of the element's function, 3 call and
+    // 4 return_call of $triple, 5 call and 6 return_call of $double. Table element 0 is $triple, 1 $double.
+    constexpr auto Hosts = std::string_view { R"((module
+  (type $unary (func (param i32) (result i32)))
+  (import "host" "triple" (func $triple (type $unary)))
+  (import "host" "double" (func $double (type $unary)))
+  (table $t 2 funcref)
+  (elem (table $t) (i32.const 0) func $triple $double)
+  (func (param $element i32) (param $x i32) (result i32)
+    (call_indirect $t (type $unary) (local.get $x) (local.get $element)))
+  (func (param $element i32) (param $x i32) (result i32)
+    (return_call_indirect $t (type $unary) (local.get $x) (local.get $element)))
+  (func (param $element i32) (param $x i32) (result i32)
+    (call_ref $unary (local.get $x)
+      (select (result (ref $unary)) (ref.func $triple) (ref.func $double) (i32.eqz (local.get $element)))))
+  (func (param $element i32) (param $x i32) (result i32) (call $triple (local.get $x)))
+  (func (param $element i32) (param $x i32) (result i32) (return_call $triple (local.get $x)))
+  (func (param $element i32) (param $x i32) (result i32) (call $double (local.get $x)))
+  (func (param $element i32) (param $x i32) (result i32) (return_call $double (local.get $x)))
+))" };
+    auto options = InstanceOptions {};
+    options.imports = [](isoline::runtime::Store& store) {
+        auto const hostOf = [&store](uint32_t factor) {
+            auto const address = store.addHostFunction(
+                isoline::binary::FuncType { .params = { isoline::binary::I32 },
+                                            .results = { isoline::binary::I32 } },
+                isoline::runtime::makeHostFunction([factor](isoline::runtime::HostContext& /*context*/,
+                                                            std::span<Value const> arguments,
+                                                            std::span<Value> results) noexcept
+                                                       -> std::expected<void, isoline::runtime::Abrupt> {
+                    results[0] = I32 { factor * std::get<I32>(arguments[0]).bits };
+                    return {};
+                }));
+            REQUIRE(address.has_value());
+            return isoline::runtime::ExternValue { .kind = isoline::binary::ExternKind::Func,
+                                                   .address = *address };
+        };
+        return std::vector { hostOf(3), hostOf(2) };
+    };
+    struct Mode
+    {
+        SpectreGuard spectre;
+        SpeculationBarrier barrier;
+    };
+    for (auto const mode:
+         { Mode { .spectre = SpectreGuard::Disabled, .barrier = SpeculationBarrier::None },
+           Mode { .spectre = SpectreGuard::Enabled, .barrier = SpeculationBarrier::None },
+           Mode { .spectre = SpectreGuard::Enabled, .barrier = SpeculationBarrier::AfterClamp } })
+    {
+        CAPTURE(static_cast<int>(mode.spectre), static_cast<int>(mode.barrier));
+        auto const host = hostConfig(ExecutionMode::Deterministic, {});
+        auto const config =
+            CompileConfig { host.target, host.mode,          mode.spectre,  host.limits, host.boundsMode,
+                            host.layout, host.observerPolls, host.features, mode.barrier };
+        auto created = CompiledInstance::create(moduleOf(Hosts), config, options);
+        REQUIRE(created.has_value());
+        auto& instance = **created;
+        auto const called = [&](uint32_t function, uint32_t element) {
+            CAPTURE(function, element);
+            return instance.call(function, std::vector<Value> { I32 { element }, I32 { 7 } });
+        };
+        for (auto const function: { 0U, 1U, 2U })
+        {
+            CHECK(called(function, 0) == std::vector<Value> { I32 { 21 } });
+            CHECK(called(function, 1) == std::vector<Value> { I32 { 14 } });
+        }
+        for (auto const function: { 3U, 4U })
+            CHECK(called(function, 0) == std::vector<Value> { I32 { 21 } });
+        for (auto const function: { 5U, 6U })
+            CHECK(called(function, 0) == std::vector<Value> { I32 { 14 } });
     }
 }

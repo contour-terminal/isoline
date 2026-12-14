@@ -2403,7 +2403,6 @@ namespace
         /// A dispatched call of the row @p row, of function address @p address, then x27 restored (the
         /// callee may have set its own instance's).
         std::pmr::vector<VirtualRegister> callThroughRow(VirtualRegister row,
-                                                         VirtualRegister address,
                                                          std::span<CallValue const> arguments,
                                                          std::span<Type const> results)
         {
@@ -2412,7 +2411,7 @@ namespace
                          { _writer.def(saved),
                            zeroRegister(machine::OperandRole::Use),
                            physicalOperand(physical(InstanceContextRegister), machine::OperandRole::Use) });
-            auto const lead = std::array { _writer.use(row), _writer.use(address) };
+            auto const lead = std::array { _writer.use(row) };
             auto values = emitCall(CallShape { .pseudo = Pseudo::CallDispatched,
                                                .layout = pseudoRows::DispatchedLayout,
                                                .convention = _internal,
@@ -2425,9 +2424,9 @@ namespace
             return values;
         }
 
-        /// The dispatch row of import @p function and its function address: the address from the instance's
-        /// functions, the row from the store's.
-        [[nodiscard]] std::pair<VirtualRegister, VirtualRegister> importRow(uint64_t function)
+        /// The dispatch row of import @p function: its address from the instance's functions, the row from
+        /// the store's.
+        [[nodiscard]] VirtualRegister importRow(uint64_t function)
         {
             auto const functions = _writer.create(RegisterClass::General);
             _writer.emit(Mnemonic::LdrX,
@@ -2437,16 +2436,14 @@ namespace
                 Mnemonic::LdrW,
                 { _writer.def(address),
                   _writer.at(functions, static_cast<int64_t>(function * sizeof(runtime::FuncAddr))) });
-            return { arm64::dispatchRowOf(_writer, dispatchView(), address), address };
+            return arm64::dispatchRowOf(_writer, dispatchView(), address);
         }
 
-        /// A tail call through the row @p row, of function address @p address: Pseudo::TailCallDispatched,
-        /// its signature's types following for the host path, which calls CallHost from this frame.
-        void emitTailThroughRow(VirtualRegister row,
-                                VirtualRegister address,
-                                std::span<CallValue const> arguments)
+        /// A tail call through the row @p row: Pseudo::TailCallDispatched, its signature's types following
+        /// for the host path, which calls CallHost from this frame by the address the row holds.
+        void emitTailThroughRow(VirtualRegister row, std::span<CallValue const> arguments)
         {
-            auto const lead = std::array { _writer.use(row), _writer.use(address) };
+            auto const lead = std::array { _writer.use(row) };
             emitTailCall(CallShape { .pseudo = Pseudo::TailCallDispatched,
                                      .layout = pseudoRows::TailDispatchedLayout,
                                      .convention = _internal,
@@ -3726,10 +3723,10 @@ namespace
             }
                 return;
             case EmitterKind::CallImport: {
-                auto const [rowPointer, address] = importRow(immediatesOf(index)[0]);
+                auto const row = importRow(immediatesOf(index)[0]);
                 auto const arguments = callArguments(index, 0);
                 auto const results = resultTypesOf(index);
-                defineAll(index, callThroughRow(rowPointer, address, arguments, results));
+                defineAll(index, callThroughRow(row, arguments, results));
             }
                 return;
             case EmitterKind::TailCall: {
@@ -3739,8 +3736,7 @@ namespace
                 {
                     // An import's row is gone through as return_call_indirect's: a Wasm import's code is
                     // jumped to, a host import's called, then this function returns (D7).
-                    auto const [rowPointer, address] = importRow(function);
-                    emitTailThroughRow(rowPointer, address, arguments);
+                    emitTailThroughRow(importRow(function), arguments);
                     return;
                 }
                 auto const callee = static_cast<uint32_t>(function - _context.importedFunctions);
@@ -3760,18 +3756,12 @@ namespace
             }
                 return;
             case EmitterKind::TailCallIndirect: {
-                // As CallIndirect: the row checkDispatch or checkFunctionReference returned, and the address
-                // its reference holds, clamped with it.
+                // As CallIndirect: the row checkDispatch or checkFunctionReference returned.
                 auto const check = definitionOf(operands[0]);
                 Require(check.has_value()
                         && intermediate::rootGuardOf(_function.instruction(*check).operation)
                                == Operation::CheckDispatch);
-                auto const address = dispatchAddressOf(_writer,
-                                                       registerOf(operands[0]),
-                                                       registerOf(operandsOf(*check)[0]),
-                                                       _context.config.spectre,
-                                                       _context.config.speculationBarrier);
-                emitTailThroughRow(registerOf(operands[0]), address, callArguments(index, 1));
+                emitTailThroughRow(registerOf(operands[0]), callArguments(index, 1));
             }
                 return;
             case EmitterKind::CallStub: {
@@ -4017,20 +4007,15 @@ namespace
             case EmitterKind::LoadGlobal:
             case EmitterKind::StoreGlobal: emitGlobal(emitter.kind, index); return;
             case EmitterKind::CallIndirect: {
-                // Its first operand is checkDispatch's or checkFunctionReference's row (GuardedUseTable), and
-                // the function address is the reference's that the check checked, clamped with the row.
+                // Its first operand is checkDispatch's or checkFunctionReference's row (GuardedUseTable),
+                // whose host-call path reads the function address from the row.
                 auto const check = definitionOf(operands[0]);
                 Require(check.has_value()
                         && intermediate::rootGuardOf(_function.instruction(*check).operation)
                                == Operation::CheckDispatch);
-                auto const address = dispatchAddressOf(_writer,
-                                                       registerOf(operands[0]),
-                                                       registerOf(operandsOf(*check)[0]),
-                                                       _context.config.spectre,
-                                                       _context.config.speculationBarrier);
                 auto const arguments = callArguments(index, 1);
                 auto const results = resultTypesOf(index);
-                defineAll(index, callThroughRow(registerOf(operands[0]), address, arguments, results));
+                defineAll(index, callThroughRow(registerOf(operands[0]), arguments, results));
             }
                 return;
             case EmitterKind::Jump: {

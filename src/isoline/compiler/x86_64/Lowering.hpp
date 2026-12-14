@@ -1052,13 +1052,11 @@ std::pmr::vector<machine::VirtualRegister> callDirect(Writer const& writer,
                                                       std::span<CallValue const> arguments,
                                                       std::span<intermediate::Type const> results);
 
-/// callIndirect: a call through the dispatch row @p row (checkDispatch's or checkFunctionReference's), of
-/// function address
-/// @p reference >> 32; then r14 restored.
+/// callIndirect: a call through the dispatch row @p row (checkDispatch's or checkFunctionReference's), whose
+/// host-call path reads the function address from the row; then r14 restored.
 std::pmr::vector<machine::VirtualRegister> callIndirect(Writer const& writer,
                                                         CallConventions const& conventions,
                                                         machine::VirtualRegister row,
-                                                        machine::VirtualRegister reference,
                                                         std::span<CallValue const> arguments,
                                                         std::span<intermediate::Type const> results);
 
@@ -1090,12 +1088,11 @@ void tailCallDirect(Writer const& writer,
                     std::span<CallValue const> arguments,
                     std::span<intermediate::Type const> results);
 
-/// A tail call through the dispatch row @p row (checkDispatch's or checkFunctionReference's), of function
-/// address @p reference >> 32 (TailCallDispatched).
+/// A tail call through the dispatch row @p row (checkDispatch's or checkFunctionReference's)
+/// (TailCallDispatched), whose host-call path reads the function address from the row.
 void tailCallIndirect(Writer const& writer,
                       CallConventions const& conventions,
                       machine::VirtualRegister row,
-                      machine::VirtualRegister reference,
                       TailFrame const& frame,
                       std::span<CallValue const> arguments,
                       std::span<intermediate::Type const> results);

@@ -487,10 +487,11 @@ constexpr auto Row = uint64_t { 0x9'0000 };
     auto const lead = direct ? x64::TailDirectLead : x64::TailDispatchedLead;
     auto operands = std::vector<MachineOperand>(lead + arguments + 1, x64::immediate(0));
     operands[0] = direct ? x64::immediate(0) : x64::physicalOperand(x64::Gpr::R10);
-    operands[1] =
-        direct ? x64::immediate(std::to_underlying(tail.jump)) : x64::physicalOperand(x64::Gpr::Rax);
-    operands[2] = x64::immediate(tail.incoming);
-    operands[3] = x64::immediate(tail.outgoing);
+    if (direct)
+        operands[1] = x64::immediate(std::to_underlying(tail.jump));
+    auto const bytes = x64::tailCalleeOperands(lead);
+    operands[bytes] = x64::immediate(tail.incoming);
+    operands[bytes + 1] = x64::immediate(tail.outgoing);
     operands[lead + arguments] = isoline::compiler::machine::ClobberOperand {
         .convention = isoline::compiler::machine::Convention::WasmInternal
     };

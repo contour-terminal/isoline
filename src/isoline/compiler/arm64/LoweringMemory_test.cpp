@@ -771,8 +771,9 @@ TEST_CASE("Arm64Memory.tableElementsByField")
 TEST_CASE("Arm64Memory.callIndirectChecksInTheReferenceOrder")
 {
     // P5's order: the table check, the null check, the dispatch rows, the type; the element traps naming the
-    // index, the element's pointer clamped, the dispatch row clamped twice (its address before the chunk
-    // walk, its row after), and the function address passed beside the row clamped with it.
+    // index, the element's pointer clamped, and the dispatch row clamped twice (its address before the chunk
+    // walk, its row after). The function address is no operand of the call: its host-call path reads it from
+    // the clamped row.
     auto const selection = selectionOf(R"((module (type $t (func (param i32))) (table 2 funcref)
   (func (param i32) (call_indirect (type $t) (local.get 0) (local.get 0)))))");
     auto traps = std::vector<std::pair<std::string_view, TrapCode>> {};
@@ -788,7 +789,7 @@ TEST_CASE("Arm64Memory.callIndirectChecksInTheReferenceOrder")
     CHECK(traps == expected);
     auto const names = namesOf(*selection.selected->function);
     INFO(joined(names));
-    CHECK(std::ranges::count(names, std::string_view { "CselX" }) == 4);
+    CHECK(std::ranges::count(names, std::string_view { "CselX" }) == 3);
     CHECK_FALSE(std::ranges::contains(names, std::string_view { "Csdb" }));
     CHECK(positionOf(selection.instructions, "CallDispatched")
           > positionOf(selection.instructions, "TrapIf"));
@@ -799,7 +800,7 @@ TEST_CASE("Arm64Memory.speculationBarrierOnlyWhereAskedFor")
     // Ruling 2026-12-12 (arm64's clamp without csdb): every Spectre clamp is a csel of the zero register; by
     // default no csdb follows it, and under SpeculationBarrier::AfterClamp a csdb follows each one. Over the
     // three kinds of clamp: a checked memory access, a table element and a dispatch row (call_indirect's
-    // checkDispatch and the function address beside it). br_table's is
+    // checkDispatch, whose row the host-call path reads the function address from). br_table's is
     // Arm64Lowering.switchTableClampsTheIndex.
     struct Site
     {
@@ -815,7 +816,7 @@ TEST_CASE("Arm64Memory.speculationBarrierOnlyWhereAskedFor")
              { "dispatch",
                "(module (type $t (func)) (table 2 funcref)"
                " (func (param i32) (call_indirect (type $t) (local.get 0))))",
-               4 },
+               3 },
          }))
         for (auto const barrier: { SpeculationBarrier::None, SpeculationBarrier::AfterClamp })
         {
@@ -1399,9 +1400,6 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                                                                 .code = TrapCode::UndefinedElement,
                                                                 .spectre = spectre,
                                                                 .barrier = barrier });
-                // The function address call_indirect passes beside the row, clamped with it.
-                auto const address =
-                    arm64::dispatchAddressOf(scratch.writer, pointer, reference, spectre, barrier);
                 auto const rowsAt =
                     View + isoline::compiler::layoutOf(isoline::compiler::DispatchViewField::Rows).offset;
                 auto const chunksAt =
@@ -1426,20 +1424,15 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                 {
                     CHECK(evaluation.trap == TrapCode::UndefinedElement);
                     CHECK(evaluation.subject == 7);
+                    // Misspeculated past the trap, the row is 0: the host-call path's function address, which
+                    // it reads from the row (FunctionDispatch::address), is then a load of [20], which
+                    // faults.
                     if (spectre == SpectreGuard::Enabled)
-                    {
                         CHECK(evaluation.valueOf(pointer) == 0);
-                        CHECK(evaluation.valueOf(address) == 0);
-                    }
-                    else
-                        CHECK(evaluation.valueOf(address)
-                              == (edge.reference >> isoline::compiler::intermediate::RefWordAddressShift));
                 }
                 else
                 {
                     CHECK_FALSE(evaluation.trap.has_value());
-                    CHECK(evaluation.valueOf(address)
-                          == (edge.reference >> isoline::compiler::intermediate::RefWordAddressShift));
                     auto const row = edge.fits % isoline::runtime::DispatchChunkRows;
                     CHECK(evaluation.valueOf(pointer)
                           == chunkOf(edge.fits / isoline::runtime::DispatchChunkRows)

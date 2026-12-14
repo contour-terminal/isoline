@@ -240,8 +240,9 @@ namespace
     }
 
     /// The register a dispatched tail call's code is loaded into: an allocatable one, which no operand of
-    /// Pseudo::TailCallDispatched names (its arguments are in x0–x8 and v0–v7, its row and address in x9 and
-    /// x10), so that x16 is written once, by the move right before the br (P5b Decision D7).
+    /// Pseudo::TailCallDispatched names (its arguments are in x0–x8 and v0–v7, its row in x9) nor its
+    /// host-call path reads the function address into (x10), so that x16 is written once, by the move right
+    /// before the br (P5b Decision D7).
     constexpr auto TailTarget = GeneralRegister::X11;
     /// The source and destination cursors of a tail call's stack arguments as they move
     /// (moveTailArguments()).
@@ -1361,7 +1362,7 @@ void FunctionLowering::recordReturnAddress(IAssembler& assembler, uint32_t instr
 
 void FunctionLowering::callDispatched(IAssembler& assembler, uint32_t instruction)
 {
-    // x9 holds the row and x10 the function address (the instruction's fixed operands); x16 the code.
+    // x9 holds the row (the instruction's fixed operand); x16 the code.
     auto const host = assembler.label();
     auto const resume = assembler.label();
     auto const row = generalOf(DispatchRowRegister);
@@ -1392,9 +1393,9 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
 {
     // Every register but the pinned ones and those the internal convention preserves is free here: the call
     // declared them clobbered. x11 holds the scratch's address, x12 a value read from the stack (v16 a
-    // float's), x13 and x14 a Ref's temporaries, x10 the function address throughout.
-    // A tail call's path returns this function's results once the host function returned them (D7): those in
-    // memory through the result area's pointer it was passed, kept in x8 across the call below the frame.
+    // float's), x13 and x14 a Ref's temporaries, x10 the function address throughout, read from the row in
+    // x9. A tail call's path returns this function's results once the host function returned them (D7): those
+    // in memory through the result area's pointer it was passed, kept in x8 across the call below the frame.
     auto const tail = path.kind == OutOfLinePath::Kind::HostTailCall;
     auto const operands = _function->operands(path.instruction);
     auto const [parameters, results] = trailingSignatureOf(operands,
@@ -1413,6 +1414,10 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
         return machine::registerClassOf(type) == RegisterClass::Float ? floatValue : physical(Value);
     };
     assembler.bind(path.label);
+    emit(assembler,
+         Mnemonic::LdrW,
+         { reg(generalOf(DispatchAddressRegister)),
+           at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Address).offset) });
     emit(assembler, Mnemonic::LdrX, { reg(Cells), stateAt(ExecutionStateField::HostScratch) });
     auto arguments = CellCursor { Cells };
     for (auto const [index, type]: core::views::enumerate(parameters))
