@@ -1208,7 +1208,7 @@ namespace
 {
     /// The dispatch row of the address @p reference holds (word >> 32) in @p rows: under
     /// SpectreGuard::Enabled replaced by 0 where the address is at or past the rows' capacity, which only a
-    /// misspeculated path forms (checkDispatch's and checkFunctionReference's select). The compare comes
+    /// misspeculated path forms (checkFunctionReference's select, and slotRowOf()'s). The compare comes
     /// right before its select: the leas between the address and it set no flags, but nothing need be trusted
     /// across them.
     /// @param writer Where the instructions go.
@@ -1234,9 +1234,13 @@ namespace
     }
 } // namespace
 
-VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check)
+VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load)
 {
-    return guardedDispatchRowOf(writer, check.reference, check.rows, check.spectre);
+    auto const row = writer.general();
+    writer.emit(Mnemonic::Mov64RM, { writer.def(row), writer.at(load.slot, load.rowOffset) });
+    writer.emit(Mnemonic::Test64RR, { writer.use(row), writer.use(row) });
+    trapNaming(writer, ConditionCode::Equal, load.code, load.index);
+    return row;
 }
 
 VirtualRegister checkFunctionReference(Writer const& writer, FunctionReferenceCheck const& check)

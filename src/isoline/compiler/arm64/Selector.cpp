@@ -1677,7 +1677,6 @@ namespace
                 case EmitterKind::CallImport:
                 case EmitterKind::CallStub:
                 case EmitterKind::TrapIf:
-                case EmitterKind::TrapIfSubject:
                 case EmitterKind::CheckMemory:
                 case EmitterKind::GuardAddress:
                 case EmitterKind::InBoundsAddress:
@@ -1690,7 +1689,7 @@ namespace
                 case EmitterKind::LoadTableElement:
                 case EmitterKind::StoreTableElement:
                 case EmitterKind::TableSize:
-                case EmitterKind::CheckDispatch:
+                case EmitterKind::LoadTableRow:
                 case EmitterKind::LoadDispatchType:
                 case EmitterKind::CheckFunctionReference:
                 case EmitterKind::TypeId:
@@ -1921,7 +1920,7 @@ namespace
 
         /// The trap-if pseudo of the IR's trap at @p index, on the flags of its condition: the comparison it
         /// folds (a TrapIfCompare row's), or the condition compared with #0.
-        void emitTrapIf(uint32_t index, Pseudo pseudo)
+        void emitTrapIf(uint32_t index)
         {
             auto const operands = operandsOf(index);
             auto condition = ConditionCode::NotEqual;
@@ -1930,13 +1929,7 @@ namespace
             else
                 emitCompareWithZero(Mnemonic::SubsImmediateW, operands[0]);
             auto const code = immediate(static_cast<int64_t>(immediatesOf(index)[0]));
-            if (pseudo == Pseudo::TrapIf)
-                _writer.emitTrap(Pseudo::TrapIf, { conditionOperand(condition), code });
-            else
-                // Every I32 is zero-extended in its X register (each W write clears bits 32–63), so the
-                // subject's 64 bits are its value.
-                _writer.emitTrap(Pseudo::TrapIfSubject,
-                                 { conditionOperand(condition), code, use(operands[1]) });
+            _writer.emitTrap(Pseudo::TrapIf, { conditionOperand(condition), code });
         }
 
         /// The poll at @p index, of @p kind (Poll, PollCountdown or PollStored): a register countdown's own
@@ -3552,11 +3545,11 @@ namespace
             }
                 return;
             case EmitterKind::TailCallIndirect: {
-                // As CallIndirect: the row checkDispatch or checkFunctionReference returned.
+                // As CallIndirect: the row loadTableRow or checkFunctionReference returned.
                 auto const check = definitionOf(operands[0]);
                 Require(check.has_value()
                         && intermediate::rootGuardOf(_function.instruction(*check).operation)
-                               == Operation::CheckDispatch);
+                               == Operation::CheckFunctionReference);
                 emitTailThroughRow(registerOf(operands[0]), callArguments(index, 1));
             }
                 return;
@@ -3592,8 +3585,7 @@ namespace
             case EmitterKind::CaughtValue: emitCaughtValue(index); return;
             case EmitterKind::Throw:
             case EmitterKind::ThrowReference: emitThrow(emitter.kind, index); return;
-            case EmitterKind::TrapIf: emitTrapIf(index, Pseudo::TrapIf); return;
-            case EmitterKind::TrapIfSubject: emitTrapIf(index, Pseudo::TrapIfSubject); return;
+            case EmitterKind::TrapIf: emitTrapIf(index); return;
             case EmitterKind::CheckMemory: {
                 auto const immediates = immediatesOf(index);
                 auto const check = MemoryCheck {
@@ -3729,14 +3721,15 @@ namespace
                                  layoutOf(TableViewField::Size).offset,
                                  layoutOf(TableViewField::Size).size));
                 return;
-            case EmitterKind::CheckDispatch:
+            case EmitterKind::LoadTableRow: {
+                auto const immediates = immediatesOf(index);
                 define(index,
-                       checkDispatch(_writer,
-                                     DispatchCheck { .reference = registerOf(operands[0]),
-                                                     .rows = dispatchRows(),
-                                                     .capacity = dispatchCapacity(),
-                                                     .spectre = _context.config.spectre,
-                                                     .barrier = _context.config.speculationBarrier }));
+                       loadTableRow(_writer,
+                                    TableRowLoad { .slot = registerOf(operands[0]),
+                                                   .index = registerOf(operands[1]),
+                                                   .rowOffset = static_cast<int64_t>(immediates[1]),
+                                                   .code = static_cast<runtime::TrapCode>(immediates[2]) }));
+            }
                 return;
             case EmitterKind::CheckFunctionReference:
                 define(
@@ -3806,12 +3799,12 @@ namespace
             case EmitterKind::LoadGlobal:
             case EmitterKind::StoreGlobal: emitGlobal(emitter.kind, index); return;
             case EmitterKind::CallIndirect: {
-                // Its first operand is checkDispatch's or checkFunctionReference's row (GuardedUseTable),
+                // Its first operand is loadTableRow's or checkFunctionReference's row (GuardedUseTable),
                 // whose host-call path reads the function address from the row.
                 auto const check = definitionOf(operands[0]);
                 Require(check.has_value()
                         && intermediate::rootGuardOf(_function.instruction(*check).operation)
-                               == Operation::CheckDispatch);
+                               == Operation::CheckFunctionReference);
                 auto const arguments = callArguments(index, 1);
                 auto const results = resultTypesOf(index);
                 defineAll(index, callThroughRow(registerOf(operands[0]), arguments, results));

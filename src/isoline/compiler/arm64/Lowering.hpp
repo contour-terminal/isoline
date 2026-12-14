@@ -1226,43 +1226,47 @@ struct TableCheck
 /// are then read at their RefSlot offsets, within the slot or the first bytes past 0.
 [[nodiscard]] machine::VirtualRegister checkTable(Writer const& writer, TableCheck const& check);
 
-/// One checkDispatch's operands.
-struct DispatchCheck
+/// One loadTableRow's operands.
+struct TableRowLoad
 {
-    machine::VirtualRegister reference {}; ///< The non-null Ref's word.
-    machine::VirtualRegister rows {};      ///< The store's dispatch rows (ExecutionState::dispatchRows).
-    /// The rows' capacity (ExecutionState::dispatchCapacity), which SpectreGuard::Enabled compares against;
-    /// unread under SpectreGuard::Disabled.
-    machine::VirtualRegister capacity {};
-    SpectreGuard spectre = SpectreGuard::Enabled;          ///< Whether the row is clamped.
-    SpeculationBarrier barrier = SpeculationBarrier::None; ///< Whether its clamp is followed by csdb.
+    machine::VirtualRegister slot {};  ///< The slot: checkTable's guarded address.
+    machine::VirtualRegister index {}; ///< The slot's index, which the trap names.
+    int64_t rowOffset = 0;             ///< Where the slot's row lies (runtime::RefSlotLayout::rowOffset).
+    runtime::TrapCode code =
+        runtime::TrapCode::Unreachable; ///< The trap of a null row: UninitializedElement.
 };
 
-/// checkDispatch: the row of the reference's address (word >> 32), rows + address × 24. The address is never
-/// compared to trap, as the store issued it; under SpectreGuard::Enabled it is compared against the rows'
-/// capacity, and at or past it `csel …, xzr, lo` (then csdb under SpeculationBarrier::AfterClamp) replaces
-/// the row's address by 0.
-[[nodiscard]] machine::VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check);
+/// loadTableRow: the dispatch row a table slot holds, in one load (ldur x), then `cmp row, #0` and a trap
+/// naming the index where it is null. Nothing selects the row, under either SpeculationBarrier: the store
+/// formed it within its rows where it made the slot (runtime::Store::slotOf(), storeRef's clamp and its
+/// csdb), and the slot's pointer is checkTable's, 0 under SpectreGuard::Enabled ahead of a mispredicted
+/// check. A misspeculated null row reaches only the first page.
+[[nodiscard]] machine::VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load);
 
 /// One checkFunctionReference's operands.
 struct FunctionReferenceCheck
 {
-    machine::VirtualRegister reference {};                   ///< The Ref's word, null or not.
-    machine::VirtualRegister rows {};                        ///< The store's dispatch rows.
-    machine::VirtualRegister capacity {};                    ///< Their capacity, as DispatchCheck's.
+    machine::VirtualRegister reference {}; ///< The Ref's word, null or not.
+    machine::VirtualRegister rows {};      ///< The store's dispatch rows.
+    /// Their capacity (ExecutionState::dispatchCapacity), which SpectreGuard::Enabled compares against;
+    /// unread under SpectreGuard::Disabled.
+    machine::VirtualRegister capacity {};
     runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap of a null reference.
     SpectreGuard spectre = SpectreGuard::Enabled;            ///< Whether the row is clamped.
     SpeculationBarrier barrier = SpeculationBarrier::None;   ///< Whether its clamp is followed by csdb.
 };
 
-/// checkFunctionReference: a null reference's kind byte traps (`tst …, #0xff; b.eq trap`), then
-/// checkDispatch's row (P5b Decision D8).
+/// checkFunctionReference: a null reference's kind byte traps (`tst …, #0xff; b.eq trap`), then the row of
+/// the reference's address (word >> 32), rows + address × 24 (P5b Decision D8). The address is never compared
+/// to trap, as the store issued it; under SpectreGuard::Enabled it is compared against the rows' capacity,
+/// and at or past it `csel …, xzr, lo` (then csdb under SpeculationBarrier::AfterClamp) replaces the row's
+/// address by 0.
 [[nodiscard]] machine::VirtualRegister checkFunctionReference(Writer const& writer,
                                                               FunctionReferenceCheck const& check);
 
 /// The dispatch row of function address @p address (a valid one, zero-extended) in @p rows: rows + address ×
-/// sizeof(FunctionDispatch), as `add t, a, a, lsl #1; add row, rows, t, lsl #3`. What checkDispatch and an
-/// import's call reach.
+/// sizeof(FunctionDispatch), as `add t, a, a, lsl #1; add row, rows, t, lsl #3`. What checkFunctionReference
+/// and an import's call reach.
 [[nodiscard]] machine::VirtualRegister dispatchRowOf(Writer const& writer,
                                                      machine::VirtualRegister rows,
                                                      machine::VirtualRegister address);
@@ -1295,7 +1299,7 @@ struct RefStore
 };
 
 /// The row a table slot holding the word has, as the store makes it (runtime::Store::slotOf()):
-/// checkDispatch's row of the word's address, clamped as checkDispatch clamps it (`csel …, xzr, lo`, then
+/// checkFunctionReference's row of the word's address, clamped as it clamps it (`csel …, xzr, lo`, then
 /// csdb under SpeculationBarrier::AfterClamp), replaced by 0 (`uxtb`, `cmp #Func`, `csel …, xzr, eq`, then
 /// csdb under SpectreGuard::Enabled and AfterClamp, as every select of the zero register takes) unless the
 /// word's kind is a function's. The address comes from a register a guest chose, so the row, which a

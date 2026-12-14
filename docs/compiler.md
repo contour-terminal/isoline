@@ -77,10 +77,11 @@ A function's dispatch row (`runtime::FunctionDispatch`: code, context, `TypeId` 
 (`runtime::DispatchRowTable`, `StoreLimits::maxFunctionInstances` of them) and commits them as functions are added, so
 they never move, and `ExecutionState::dispatchRows` and `dispatchCapacity` are fixed for the store's life. A
 row's address is two instructions from the Ref word's (`lea t, [a + a*2]; lea row, [rows + t*8]`, arm64's
-`add t, a, a, lsl #1; add row, rows, t, lsl #3`). `call_indirect`'s `checkDispatch` never traps: its element
-was null-checked (`UninitializedElement`), and a non-null element's address is one the store issued. Under
-`SpectreGuard::Enabled` the address is compared against the capacity, and at or past it, which only a
-misspeculated path forms, the row's address is replaced by 0. A call through a row loads its code and context;
+`add t, a, a, lsl #1; add row, rows, t, lsl #3`), and every such step from an address compares nothing to trap,
+as the store issued the address: under `SpectreGuard::Enabled` the address is compared against the capacity,
+and at or past it, which only a misspeculated path forms, the row's address is replaced by 0. `call_indirect`
+takes no such step: `loadTableRow` reads the row its table slot holds, which the store or `table.set` formed
+that way, and traps `UninitializedElement` where it is null. A call through a row loads its code and context;
 a host row's (code null) path reads the function address it passes to `CallHost` from the row, so no address
 travels beside the row, and a clamped row of 0 makes that load fault.
 

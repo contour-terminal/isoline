@@ -529,7 +529,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::CallImport: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
         case EmitterKind::CallStub: return { { "CallStub" }, { "TrapIfPending" } };
         case EmitterKind::TrapIf: return { { "TrapIf" } };
-        case EmitterKind::TrapIfSubject: return { { "TrapIfSubject" } };
         case EmitterKind::CheckMemory:
             // The reach, or the index widened for the block's checks of it (MemoryCheck::widenedIndex).
             return { { "MoveConstant", "OrrW" },
@@ -572,12 +571,12 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::LoadTableElement: return { { "LdurX" } };
         // The word, then the row: the address's row, kept for a function's kind only.
         case EmitterKind::StoreTableElement: return { { "SturX" }, { "AddShiftedX" }, { "SubsImmediateX" } };
-        case EmitterKind::CheckDispatch:
-            return { { "UbfmX" }, { "AddShiftedX" } }; // address, then rows + address * 24
+        // The slot's row, then its null test naming the index.
+        case EmitterKind::LoadTableRow: return { { "LdurX" }, { "SubsImmediateX" }, { "TrapIfSubject" } };
         case EmitterKind::CheckFunctionReference:
             return {
                 { "AndsImmediateX" }, { "TrapIf", "TrapIfSubject" }, { "UbfmX" }, { "AddShiftedX" }
-            }; // the null test, then checkDispatch's row
+            }; // the null test, then the row of the address: rows + address * 24
         case EmitterKind::LoadDispatchType:
         case EmitterKind::TypeId: return { { "LdrW", "LdrWRegister" } };
         case EmitterKind::RefNull: return { { "MoveConstant" } };
@@ -641,7 +640,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CallImport:
         case EmitterKind::CallStub:
         case EmitterKind::TrapIf:
-        case EmitterKind::TrapIfSubject:
         case EmitterKind::CheckMemory:
         case EmitterKind::GuardAddress:
         case EmitterKind::InBoundsAddress:
@@ -652,7 +650,7 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::LoadTableElement:
         case EmitterKind::StoreTableElement:
         case EmitterKind::TableSize:
-        case EmitterKind::CheckDispatch:
+        case EmitterKind::LoadTableRow:
         case EmitterKind::LoadDispatchType:
         case EmitterKind::TypeId:
         case EmitterKind::RefNull:
@@ -870,13 +868,6 @@ std::vector<Example> frameExamples()
         retyped(function, Operation::I32Eqz, Operation::TrapIf, { 3 });
     };
     result.push_back({ "trap if", moduleOf(I32, I32, code({ localGet(0), { 0x45 }, drop() })), trapIf });
-    auto trapIfSubject = none;
-    trapIfSubject.rewrite = [](isoline::compiler::intermediate::Function& function) {
-        retyped(function, Operation::I32Add, Operation::TrapIfSubject, { 3 });
-    };
-    result.push_back({ "trap if, subject",
-                       moduleOf(I32, I32, code({ localGet(0), localGet(1), { 0x6A }, drop() })),
-                       trapIfSubject });
     return result;
 }
 
@@ -1334,9 +1325,9 @@ TEST_CASE("Arm64Selector.extendOfALoadedI32ReusesItsRegister")
 
 TEST_CASE("Arm64Selector.trapsFoldTheirComparison")
 {
-    // A trap on a comparison of one use takes the comparison's flags (TrapIfCompare, TrapIfSubjectCompare):
-    // cmp and the trap's b.cond, no cset and cmp #0 between them. call_indirect's type check is an i32.ne,
-    // its null element's check a ref.is_null, whose flags are its kind byte's tst (eq when null).
+    // A trap on a comparison of one use takes the comparison's flags (TrapIfCompare): cmp and the trap's
+    // b.cond, no cset and cmp #0 between them. call_indirect's type check is an i32.ne; its null slot's check
+    // is loadTableRow's own.
     constexpr auto Wat = std::string_view { R"((module
   (type $t (func (param i32) (result i32)))
   (table 2 funcref)
@@ -1345,9 +1336,8 @@ TEST_CASE("Arm64Selector.trapsFoldTheirComparison")
     auto const names = namesOf(*selected->function);
     INFO(joined(names));
     CHECK(selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::TrapIfCompare) == 1);
-    CHECK(selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::TrapIfSubjectCompare) == 1);
     CHECK(selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::TrapIf) == 0);
-    CHECK(selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::TrapIfSubject) == 0);
+    CHECK(selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::LoadTableRow) == 1);
     CHECK_FALSE(contains(names, "CsincW"));
 }
 

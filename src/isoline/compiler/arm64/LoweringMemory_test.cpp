@@ -777,10 +777,10 @@ TEST_CASE("Arm64Memory.tableSlotsByField")
 
 TEST_CASE("Arm64Memory.callIndirectChecksInTheReferenceOrder")
 {
-    // P5's order: the table check, the null check, the dispatch rows, the type; the element traps naming the
-    // index, the element's pointer clamped, and the dispatch row clamped once, against the rows' capacity,
-    // without a trap of its own. The function address is no operand of the call: its host-call path reads it
-    // from the clamped row.
+    // P5's order: the table check, the null check, the type; the slot traps naming the index, its pointer
+    // clamped, and its row read from it (loadTableRow) null-checked, naming the index, and clamped nowhere:
+    // the store formed it within its rows. The function address is no operand of the call: its host-call path
+    // reads it from the row.
     auto const selection = selectionOf(R"((module (type $t (func (param i32))) (table 2 funcref)
   (func (param i32) (call_indirect (type $t) (local.get 0) (local.get 0)))))");
     auto traps = std::vector<std::pair<std::string_view, TrapCode>> {};
@@ -795,7 +795,7 @@ TEST_CASE("Arm64Memory.callIndirectChecksInTheReferenceOrder")
     CHECK(traps == expected);
     auto const names = namesOf(*selection.selected->function);
     INFO(joined(names));
-    CHECK(std::ranges::count(names, std::string_view { "CselX" }) == 2);
+    CHECK(std::ranges::count(names, std::string_view { "CselX" }) == 1);
     CHECK_FALSE(std::ranges::contains(names, std::string_view { "Csdb" }));
     CHECK(positionOf(selection.instructions, "CallDispatched")
           > positionOf(selection.instructions, "TrapIf"));
@@ -805,10 +805,9 @@ TEST_CASE("Arm64Memory.speculationBarrierOnlyWhereAskedFor")
 {
     // Ruling 2026-12-12 (arm64's clamp without csdb): every Spectre clamp is a csel of the zero register; by
     // default no csdb follows it, and under SpeculationBarrier::AfterClamp a csdb follows each one. Over the
-    // kinds of clamp: a checked memory access, a table element, a dispatch row (call_indirect's
-    // checkDispatch, whose row the host-call path reads the function address from), and the row table.set
-    // writes (its address's clamp and its kind's select). br_table's is
-    // Arm64Lowering.switchTableClampsTheIndex.
+    // kinds of clamp: a checked memory access, a table slot (call_indirect's too, which reads the slot's row
+    // and clamps no address), and the row table.set writes (its address's clamp and its kind's select).
+    // br_table's is Arm64Lowering.switchTableClampsTheIndex.
     struct Site
     {
         std::string_view name; ///< What is clamped.
@@ -823,7 +822,7 @@ TEST_CASE("Arm64Memory.speculationBarrierOnlyWhereAskedFor")
              { "dispatch",
                "(module (type $t (func)) (table 2 funcref)"
                " (func (param i32) (call_indirect (type $t) (local.get 0))))",
-               2 },
+               1 },
              { "slot row",
                "(module (table 2 funcref) (func (param i32) (table.set (local.get 0) (ref.null func))))",
                3 },
@@ -1322,47 +1321,52 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                     }
                 }
     }
-    SECTION("checkDispatch")
+    SECTION("loadTableRow")
     {
-        // No trap, whatever the address: the store issued it. Under SpectreGuard::Enabled an address at or
-        // past the capacity, which only a misspeculated path forms, leaves a row of 0 (and the host-call
-        // path's function address, which it reads from the row, a load of [20], which faults); without the
-        // guard, the row of the address.
+        // The row a slot holds, read at the slot's row offset: a null one traps UninitializedElement naming
+        // the index; any other is the row, selected by nothing, under either barrier, as the store formed it
+        // within its rows. A slot pointer of 0, which checkTable's select leaves ahead of a mispredicted
+        // check, reads the first page.
         constexpr auto Rows = uint64_t { 0x3000'0000 };
-        for (auto const& edge: isoline::compiler::intermediate::testing::DispatchGuardEdges)
-            for (auto const spectre: SpectreModes)
+        constexpr auto RowOffset = int64_t { 8 };
+        constexpr auto Data = uint64_t { 0x2000'0000 };
+        for (auto const slotAt: { uint64_t { 0 }, Data })
+            for (auto const row:
+                 { uint64_t { 0 }, Rows, Rows + (7 * sizeof(isoline::runtime::FunctionDispatch)) })
             {
-                INFO("reference " << edge.reference << " capacity " << edge.capacity);
+                INFO("slot " << slotAt << " row " << row);
                 auto scratch = Scratch {};
                 auto const general = [&] {
                     return scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
                 };
-                auto const reference = general();
-                auto const rows = general();
-                auto const capacity = general();
-                auto const pointer = arm64::checkDispatch(scratch.writer,
-                                                          arm64::DispatchCheck { .reference = reference,
-                                                                                 .rows = rows,
-                                                                                 .capacity = capacity,
-                                                                                 .spectre = spectre,
-                                                                                 .barrier = barrier });
-                auto const evaluation = evaluate(scratch.function,
-                                                 scratch.block,
-                                                 { { std::to_underlying(reference), edge.reference },
-                                                   { std::to_underlying(rows), Rows },
-                                                   { std::to_underlying(capacity), edge.capacity } });
-                CHECK(evaluation.misunderstood == 0);
-                CHECK_FALSE(evaluation.trap.has_value());
-                auto const rowOf = [](uint64_t function) {
-                    return Rows + (function * sizeof(isoline::runtime::FunctionDispatch));
+                auto const slot = general();
+                auto const index = general();
+                auto const loaded =
+                    arm64::loadTableRow(scratch.writer,
+                                        arm64::TableRowLoad { .slot = slot,
+                                                              .index = index,
+                                                              .rowOffset = RowOffset,
+                                                              .code = TrapCode::UninitializedElement });
+                auto const read = [&](uint64_t address, uint32_t bytes) -> uint64_t {
+                    REQUIRE(address == slotAt + RowOffset);
+                    REQUIRE(bytes == 8);
+                    return row;
                 };
-                if (edge.outcome == EdgeOutcome::Fits)
-                    CHECK(evaluation.valueOf(pointer) == rowOf(edge.fits));
-                else if (spectre == SpectreGuard::Enabled)
-                    CHECK(evaluation.valueOf(pointer) == 0);
+                auto const evaluation =
+                    evaluate(scratch.function,
+                             scratch.block,
+                             { { std::to_underlying(slot), slotAt }, { std::to_underlying(index), 5 } },
+                             read);
+                CHECK(evaluation.misunderstood == 0);
+                CHECK(evaluation.barriers == 0);
+                CHECK(evaluation.valueOf(loaded) == row);
+                if (row == 0)
+                {
+                    CHECK(evaluation.trap == TrapCode::UninitializedElement);
+                    CHECK(evaluation.subject == 5);
+                }
                 else
-                    CHECK(evaluation.valueOf(pointer)
-                          == rowOf(edge.reference >> isoline::compiler::intermediate::RefWordAddressShift));
+                    CHECK_FALSE(evaluation.trap.has_value());
             }
     }
 }
@@ -1400,7 +1404,7 @@ TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectreOnArm64")
 {
     // checkFunctionReference (P5b Decision D8): a null reference traps NullFunctionReference, a non-null one
     // is never compared to trap, and under SpectreGuard::Enabled an address at or past the rows' capacity,
-    // which only a misspeculated path forms, leaves a row of 0, as checkDispatch's select does
+    // which only a misspeculated path forms, leaves a row of 0, as slotRowOf()'s select does
     // (DispatchGuardEdges: the same edges), with or without the csdb after it.
     constexpr auto Rows = uint64_t { 0x3000'0000 };
     constexpr auto FunctionKind = uint64_t { 1 };
@@ -1455,9 +1459,9 @@ TEST_CASE("TypedReferences.slotRowClampHoldsUnderSpectreOnArm64")
 {
     // storeTableElement's row (slotRowOf(), P5b-a flat dispatch T3, review finding 1): a function's word
     // gives its row, any other kind none, and under SpectreGuard::Enabled an address at or past the rows'
-    // capacity, which only a misspeculated path forms, gives none either, as checkDispatch's select does
-    // (DispatchGuardEdges: the same edges), the clamp and the kind's select each followed by csdb exactly
-    // under AfterClamp.
+    // capacity, which only a misspeculated path forms, gives none either, as checkFunctionReference's select
+    // does (DispatchGuardEdges: the same edges), the clamp and the kind's select each followed by csdb
+    // exactly under AfterClamp.
     constexpr auto Rows = uint64_t { 0x3000'0000 };
     for (auto const& edge: isoline::compiler::intermediate::testing::DispatchGuardEdges)
         for (auto const spectre: SpectreModes)

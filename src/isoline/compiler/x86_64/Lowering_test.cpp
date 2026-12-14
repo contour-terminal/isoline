@@ -1333,22 +1333,44 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
                                                               .code = TrapCode::OutOfBoundsTableAccess });
           },
           { "Mov64RR", "Shl64RI8", "Lea64RM", "Cmp64RR", "trap-if", "Cmovcc64RM" } },
-        { "checkDispatch (Enabled): the row of the address, clamped against the capacity",
+        { "loadTableRow: the slot's row, its null test naming the index",
           [&](Writer const& w) {
-              std::ignore = x64::checkDispatch(w,
-                                               x64::DispatchCheck { .reference = general(w),
-                                                                    .rows = general(w),
-                                                                    .spectre = SpectreGuard::Enabled });
+              std::ignore = x64::loadTableRow(w,
+                                              x64::TableRowLoad { .slot = general(w),
+                                                                  .index = general(w),
+                                                                  .rowOffset = 8,
+                                                                  .code = TrapCode::UninitializedElement });
           },
-          { "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM", "Cmp32RM", "Cmovcc64RM" } },
-        { "checkDispatch (Disabled)",
+          { "Mov64RM", "Test64RR", "trap-if-subject" } },
+        { "checkFunctionReference (Enabled): the null test, the row of the address clamped against the "
+          "capacity",
           [&](Writer const& w) {
-              std::ignore = x64::checkDispatch(w,
-                                               x64::DispatchCheck { .reference = general(w),
-                                                                    .rows = general(w),
-                                                                    .spectre = SpectreGuard::Disabled });
+              std::ignore = x64::checkFunctionReference(
+                  w,
+                  x64::FunctionReferenceCheck { .reference = general(w),
+                                                .rows = general(w),
+                                                .code = TrapCode::NullFunctionReference,
+                                                .spectre = SpectreGuard::Enabled });
           },
-          { "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM" } },
+          { "Movzx32R8",
+            "Test32RR",
+            "trap-if",
+            "Mov64RR",
+            "Shr64RI8",
+            "Lea64RM",
+            "Lea64RM",
+            "Cmp32RM",
+            "Cmovcc64RM" } },
+        { "checkFunctionReference (Disabled)",
+          [&](Writer const& w) {
+              std::ignore = x64::checkFunctionReference(
+                  w,
+                  x64::FunctionReferenceCheck { .reference = general(w),
+                                                .rows = general(w),
+                                                .code = TrapCode::NullFunctionReference,
+                                                .spectre = SpectreGuard::Disabled });
+          },
+          { "Movzx32R8", "Test32RR", "trap-if", "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM" } },
         { "loadRef: the slot's word, one load",
           [&](Writer const& w) {
               std::ignore = x64::loadRef(w, general(w), x64::RefSlotOffsets { .word = 0, .row = 8 });
@@ -1606,49 +1628,47 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                 }
             }
     }
-    SECTION("checkDispatch")
+    SECTION("loadTableRow")
     {
-        // No trap, whatever the address: the store issued it. Under SpectreGuard::Enabled an address at or
-        // past the capacity, which only a misspeculated path forms, leaves a row of 0; without the guard, the
-        // row of the address.
+        // The row a slot holds, read at the slot's row offset: a null one traps UninitializedElement naming
+        // the index; any other is the row, selected by nothing, as the store formed it within its rows. A
+        // slot pointer of 0, which checkTable's select leaves ahead of a mispredicted check, reads the first
+        // page.
         constexpr auto Rows = uint64_t { 0x3000'0000 };
-        auto const capacityAt = uint64_t {
-            isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::DispatchCapacity).offset
-        };
-        for (auto const& edge: isoline::compiler::intermediate::testing::DispatchGuardEdges)
-            for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
+        constexpr auto RowOffset = int64_t { 8 };
+        constexpr auto Data = uint64_t { 0x2000'0000 };
+        for (auto const slotAt: { uint64_t { 0 }, Data })
+            for (auto const row: { uint64_t { 0 }, Rows, Rows + (7 * sizeof(runtime::FunctionDispatch)) })
             {
-                INFO("reference " << edge.reference << " capacity " << edge.capacity << " spectre "
-                                  << static_cast<int>(spectre));
+                INFO("slot " << slotAt << " row " << row);
                 auto scratch = Scratch {};
-                auto const reference = scratch.writer.general();
-                auto const rows = scratch.writer.general();
-                auto const pointer = x64::checkDispatch(
-                    scratch.writer,
-                    x64::DispatchCheck { .reference = reference, .rows = rows, .spectre = spectre });
+                auto const slot = scratch.writer.general();
+                auto const index = scratch.writer.general();
+                auto const loaded =
+                    x64::loadTableRow(scratch.writer,
+                                      x64::TableRowLoad { .slot = slot,
+                                                          .index = index,
+                                                          .rowOffset = RowOffset,
+                                                          .code = TrapCode::UninitializedElement });
                 auto const read = [&](uint64_t address, uint32_t bytes) -> uint64_t {
-                    // The capacity, the one field it reads, on r15.
-                    REQUIRE(address == capacityAt);
-                    REQUIRE(bytes == 4);
-                    return edge.capacity;
+                    REQUIRE(address == slotAt + RowOffset);
+                    REQUIRE(bytes == 8);
+                    return row;
                 };
-                auto const evaluation = evaluate(
-                    scratch.function,
-                    scratch.block,
-                    { { std::to_underlying(reference), edge.reference }, { std::to_underlying(rows), Rows } },
-                    read);
+                auto const evaluation =
+                    evaluate(scratch.function,
+                             scratch.block,
+                             { { std::to_underlying(slot), slotAt }, { std::to_underlying(index), 5 } },
+                             read);
                 CHECK(evaluation.misunderstood == 0);
-                CHECK_FALSE(evaluation.trap.has_value());
-                auto const address = edge.reference >> isoline::compiler::intermediate::RefWordAddressShift;
-                auto const rowOf = [](uint64_t function) {
-                    return Rows + (function * sizeof(runtime::FunctionDispatch));
-                };
-                if (edge.outcome == EdgeOutcome::Fits)
-                    CHECK(evaluation.valueOf(pointer) == rowOf(edge.fits));
-                else if (spectre == SpectreGuard::Enabled)
-                    CHECK(evaluation.valueOf(pointer) == 0);
+                CHECK(evaluation.valueOf(loaded) == row);
+                if (row == 0)
+                {
+                    CHECK(evaluation.trap == TrapCode::UninitializedElement);
+                    CHECK(evaluation.subject == 5);
+                }
                 else
-                    CHECK(evaluation.valueOf(pointer) == rowOf(address));
+                    CHECK_FALSE(evaluation.trap.has_value());
             }
     }
 }
@@ -2439,7 +2459,7 @@ TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectre")
 {
     // checkFunctionReference (P5b Decision D8): a null reference traps NullFunctionReference, a non-null one
     // is never compared to trap, and under SpectreGuard::Enabled an address at or past the rows' capacity,
-    // which only a misspeculated path forms, leaves a row of 0, as checkDispatch's select does
+    // which only a misspeculated path forms, leaves a row of 0, as checkFunctionReference's own select does
     // (DispatchGuardEdges: the same edges).
     constexpr auto Rows = uint64_t { 0x3000'0000 };
     constexpr auto FunctionKind = uint64_t { 1 };
@@ -2492,8 +2512,8 @@ TEST_CASE("TypedReferences.slotRowClampHoldsUnderSpectre")
 {
     // storeTableElement's row (slotRowOf(), P5b-a flat dispatch T3, review finding 1): a function's word
     // gives its row, any other kind none, and under SpectreGuard::Enabled an address at or past the rows'
-    // capacity, which only a misspeculated path forms, gives none either, as checkDispatch's select does
-    // (DispatchGuardEdges: the same edges). The word comes from a register a guest chose.
+    // capacity, which only a misspeculated path forms, gives none either, as checkFunctionReference's select
+    // does (DispatchGuardEdges: the same edges). The word comes from a register a guest chose.
     constexpr auto Rows = uint64_t { 0x3000'0000 };
     auto const capacityAt = uint64_t {
         isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::DispatchCapacity).offset
@@ -2691,100 +2711,96 @@ TEST_CASE("Lowering.dispatchSequencesAreGolden")
     auto const goldens = std::to_array<Golden>({
         { "call_indirect",
           SpectreGuard::Enabled,
-          { "Endbr64",  "Push64R",   "Mov64RR",    "Mov64RM",  "Cmp8MI",    "Jcc",       "Sub64MI8",
-            "Jcc",      "Sub32MI8",  "Jcc",        "Sub64MI8", "Jcc",       "Mov64RM",   "Add64RI8",
-            "Cmp64RR",  "Jcc",       "Push64R",    "Sub64RI",  "Mov64RM",   "Mov64RM",   "Mov64RM",
-            "Mov32RR",  "Mov64RR",   "Shl64RI8",   "Lea64RM",  "Cmp64RR",   "Jcc",       "Cmovcc64RM",
-            "Mov64RM",  "Movzx32R8", "Test32RR",   "Setcc8R",  "Movzx32R8", "Test32RR",  "Mov32RR",
-            "Jcc",      "Mov64RM",   "Shr64RI8",   "Lea64RM",  "Lea64RM",   "Cmp32RM",   "Cmovcc64RM",
-            "Mov32RM",  "Mov64RM",   "Mov32RM",    "Cmp32RR",  "Setcc8R",   "Movzx32R8", "Test32RR",
-            "Jcc",      "Mov64RR",   "Mov64RM",    "Test64RR", "Jcc",       "Mov64RM",   "Call64R",
-            "Mov64RR",  "Add32MI8",  "Add64MI8",   "Add64RI",  "Pop64R",    "Pop64R",    "Ret",
-            "Mov32MI",  "Mov64MR",   "Jmp",        "Mov32MI",  "Mov64MR",   "Jmp",       "Mov64RM",
-            "MovdXM",   "Mov64MI32", "Mov64MI32",  "Mov32MR",  "MovqRX",    "Mov64RR",   "Mov64RR",
-            "Mov64RR",  "Lea64RM",   "Mov64MR",    "Mov64MR",  "Mov64RM",   "Call64M",   "Test64RR",
-            "Jcc",      "Mov64RM",   "Mov32RM",    "Jmp",      "Cmp64RI8",  "Jcc",       "Mov32RM",
-            "Xor32RR",  "Rdsspq",    "Test64RR",   "Jcc",      "Test64RR",  "Jcc",       "Mov32RI",
-            "Cmp64RR",  "Jcc",       "Incsspq",    "Sub64RR",  "Jmp",       "Incsspq",   "Mov64RM",
-            "Mov64RM",  "Mov64RM",   "RexWJmp64R", "Mov32MI",  "Jmp",       "Jmp",       "Add64MI8",
-            "Sub64RI",  "MovapsMR",  "MovapsMR",   "MovapsMR", "MovapsMR",  "MovapsMR",  "MovapsMR",
-            "MovapsMR", "MovapsMR",  "Mov64MR",    "Mov64MR",  "Mov64MR",   "Mov64MR",   "Mov64MR",
-            "Mov64MR",  "Mov64RR",   "Mov64RR",    "Mov64RI",  "Mov64RM",   "Call64M",   "Test64RR",
-            "Jcc",      "MovapsRM",  "MovapsRM",   "MovapsRM", "MovapsRM",  "MovapsRM",  "MovapsRM",
-            "MovapsRM", "MovapsRM",  "Mov64RM",    "Mov64RM",  "Mov64RM",   "Mov64RM",   "Mov64RM",
-            "Mov64RM",  "Add64RI",   "Jmp",        "Mov32MI",  "Jmp",       "Jmp" } },
+          { "Endbr64",  "Push64R",  "Mov64RR",   "Mov64RM",  "Cmp8MI",   "Jcc",       "Sub64MI8",
+            "Jcc",      "Sub32MI8", "Jcc",       "Sub64MI8", "Jcc",      "Mov64RM",   "Add64RI8",
+            "Cmp64RR",  "Jcc",      "Push64R",   "Sub64RI",  "Mov64RM",  "Mov64RM",   "Mov64RM",
+            "Mov32RR",  "Mov64RR",  "Shl64RI8",  "Lea64RM",  "Cmp64RR",  "Jcc",       "Cmovcc64RM",
+            "Mov32RR",  "Mov64RM",  "Test64RR",  "Jcc",      "Mov32RM",  "Mov64RM",   "Mov32RM",
+            "Cmp32RR",  "Setcc8R",  "Movzx32R8", "Test32RR", "Jcc",      "Mov64RR",   "Mov64RM",
+            "Test64RR", "Jcc",      "Mov64RM",   "Call64R",  "Mov64RR",  "Add32MI8",  "Add64MI8",
+            "Add64RI",  "Pop64R",   "Pop64R",    "Ret",      "Mov32MI",  "Mov64MR",   "Jmp",
+            "Mov32MI",  "Mov64MR",  "Jmp",       "Mov64RM",  "MovdXM",   "Mov64MI32", "Mov64MI32",
+            "Mov32MR",  "MovqRX",   "Mov64RR",   "Mov64RR",  "Mov64RR",  "Lea64RM",   "Mov64MR",
+            "Mov64MR",  "Mov64RM",  "Call64M",   "Test64RR", "Jcc",      "Mov64RM",   "Mov32RM",
+            "Jmp",      "Cmp64RI8", "Jcc",       "Mov32RM",  "Xor32RR",  "Rdsspq",    "Test64RR",
+            "Jcc",      "Test64RR", "Jcc",       "Mov32RI",  "Cmp64RR",  "Jcc",       "Incsspq",
+            "Sub64RR",  "Jmp",      "Incsspq",   "Mov64RM",  "Mov64RM",  "Mov64RM",   "RexWJmp64R",
+            "Mov32MI",  "Jmp",      "Jmp",       "Add64MI8", "Sub64RI",  "MovapsMR",  "MovapsMR",
+            "MovapsMR", "MovapsMR", "MovapsMR",  "MovapsMR", "MovapsMR", "MovapsMR",  "Mov64MR",
+            "Mov64MR",  "Mov64MR",  "Mov64MR",   "Mov64MR",  "Mov64MR",  "Mov64RR",   "Mov64RR",
+            "Mov64RI",  "Mov64RM",  "Call64M",   "Test64RR", "Jcc",      "MovapsRM",  "MovapsRM",
+            "MovapsRM", "MovapsRM", "MovapsRM",  "MovapsRM", "MovapsRM", "MovapsRM",  "Mov64RM",
+            "Mov64RM",  "Mov64RM",  "Mov64RM",   "Mov64RM",  "Mov64RM",  "Add64RI",   "Jmp",
+            "Mov32MI",  "Jmp",      "Jmp" } },
         { "call_indirect",
           SpectreGuard::Disabled,
-          { "Endbr64",   "Push64R",  "Mov64RR",   "Mov64RM",   "Cmp8MI",   "Jcc",       "Sub64MI8",
-            "Jcc",       "Sub32MI8", "Jcc",       "Sub64MI8",  "Jcc",      "Mov64RM",   "Add64RI8",
-            "Cmp64RR",   "Jcc",      "Push64R",   "Sub64RI",   "Mov64RM",  "Mov64RM",   "Mov64RM",
-            "Mov32RR",   "Mov64RR",  "Shl64RI8",  "Lea64RM",   "Cmp64RR",  "Jcc",       "Mov64RM",
-            "Movzx32R8", "Test32RR", "Setcc8R",   "Movzx32R8", "Test32RR", "Mov32RR",   "Jcc",
-            "Mov64RM",   "Shr64RI8", "Lea64RM",   "Lea64RM",   "Mov32RM",  "Mov64RM",   "Mov32RM",
-            "Cmp32RR",   "Setcc8R",  "Movzx32R8", "Test32RR",  "Jcc",      "Mov64RR",   "Mov64RM",
-            "Test64RR",  "Jcc",      "Mov64RM",   "Call64R",   "Mov64RR",  "Add32MI8",  "Add64MI8",
-            "Add64RI",   "Pop64R",   "Pop64R",    "Ret",       "Mov32MI",  "Mov64MR",   "Jmp",
-            "Mov32MI",   "Mov64MR",  "Jmp",       "Mov64RM",   "MovdXM",   "Mov64MI32", "Mov64MI32",
-            "Mov32MR",   "MovqRX",   "Mov64RR",   "Mov64RR",   "Mov64RR",  "Lea64RM",   "Mov64MR",
-            "Mov64MR",   "Mov64RM",  "Call64M",   "Test64RR",  "Jcc",      "Mov64RM",   "Mov32RM",
-            "Jmp",       "Cmp64RI8", "Jcc",       "Mov32RM",   "Xor32RR",  "Rdsspq",    "Test64RR",
-            "Jcc",       "Test64RR", "Jcc",       "Mov32RI",   "Cmp64RR",  "Jcc",       "Incsspq",
-            "Sub64RR",   "Jmp",      "Incsspq",   "Mov64RM",   "Mov64RM",  "Mov64RM",   "RexWJmp64R",
-            "Mov32MI",   "Jmp",      "Jmp",       "Add64MI8",  "Sub64RI",  "MovapsMR",  "MovapsMR",
-            "MovapsMR",  "MovapsMR", "MovapsMR",  "MovapsMR",  "MovapsMR", "MovapsMR",  "Mov64MR",
-            "Mov64MR",   "Mov64MR",  "Mov64MR",   "Mov64MR",   "Mov64MR",  "Mov64RR",   "Mov64RR",
-            "Mov64RI",   "Mov64RM",  "Call64M",   "Test64RR",  "Jcc",      "MovapsRM",  "MovapsRM",
-            "MovapsRM",  "MovapsRM", "MovapsRM",  "MovapsRM",  "MovapsRM", "MovapsRM",  "Mov64RM",
-            "Mov64RM",   "Mov64RM",  "Mov64RM",   "Mov64RM",   "Mov64RM",  "Add64RI",   "Jmp",
-            "Mov32MI",   "Jmp",      "Jmp" } },
+          { "Endbr64",  "Push64R",   "Mov64RR",  "Mov64RM",  "Cmp8MI",    "Jcc",        "Sub64MI8",
+            "Jcc",      "Sub32MI8",  "Jcc",      "Sub64MI8", "Jcc",       "Mov64RM",    "Add64RI8",
+            "Cmp64RR",  "Jcc",       "Push64R",  "Sub64RI",  "Mov64RM",   "Mov64RM",    "Mov64RM",
+            "Mov32RR",  "Mov64RR",   "Shl64RI8", "Lea64RM",  "Cmp64RR",   "Jcc",        "Mov32RR",
+            "Mov64RM",  "Test64RR",  "Jcc",      "Mov32RM",  "Mov64RM",   "Mov32RM",    "Cmp32RR",
+            "Setcc8R",  "Movzx32R8", "Test32RR", "Jcc",      "Mov64RR",   "Mov64RM",    "Test64RR",
+            "Jcc",      "Mov64RM",   "Call64R",  "Mov64RR",  "Add32MI8",  "Add64MI8",   "Add64RI",
+            "Pop64R",   "Pop64R",    "Ret",      "Mov32MI",  "Mov64MR",   "Jmp",        "Mov32MI",
+            "Mov64MR",  "Jmp",       "Mov64RM",  "MovdXM",   "Mov64MI32", "Mov64MI32",  "Mov32MR",
+            "MovqRX",   "Mov64RR",   "Mov64RR",  "Mov64RR",  "Lea64RM",   "Mov64MR",    "Mov64MR",
+            "Mov64RM",  "Call64M",   "Test64RR", "Jcc",      "Mov64RM",   "Mov32RM",    "Jmp",
+            "Cmp64RI8", "Jcc",       "Mov32RM",  "Xor32RR",  "Rdsspq",    "Test64RR",   "Jcc",
+            "Test64RR", "Jcc",       "Mov32RI",  "Cmp64RR",  "Jcc",       "Incsspq",    "Sub64RR",
+            "Jmp",      "Incsspq",   "Mov64RM",  "Mov64RM",  "Mov64RM",   "RexWJmp64R", "Mov32MI",
+            "Jmp",      "Jmp",       "Add64MI8", "Sub64RI",  "MovapsMR",  "MovapsMR",   "MovapsMR",
+            "MovapsMR", "MovapsMR",  "MovapsMR", "MovapsMR", "MovapsMR",  "Mov64MR",    "Mov64MR",
+            "Mov64MR",  "Mov64MR",   "Mov64MR",  "Mov64MR",  "Mov64RR",   "Mov64RR",    "Mov64RI",
+            "Mov64RM",  "Call64M",   "Test64RR", "Jcc",      "MovapsRM",  "MovapsRM",   "MovapsRM",
+            "MovapsRM", "MovapsRM",  "MovapsRM", "MovapsRM", "MovapsRM",  "Mov64RM",    "Mov64RM",
+            "Mov64RM",  "Mov64RM",   "Mov64RM",  "Mov64RM",  "Add64RI",   "Jmp",        "Mov32MI",
+            "Jmp",      "Jmp" } },
         { "return_call_indirect",
           SpectreGuard::Enabled,
-          { "Endbr64",  "Push64R",    "Mov64RR",    "Mov64RM",  "Cmp8MI",    "Jcc",       "Sub64MI8",
-            "Jcc",      "Sub32MI8",   "Jcc",        "Sub64MI8", "Jcc",       "Mov64RM",   "Add64RI8",
-            "Cmp64RR",  "Jcc",        "Push64R",    "Sub64RI",  "Mov64RM",   "Mov64RM",   "Mov64RM",
-            "Mov32RR",  "Mov64RR",    "Shl64RI8",   "Lea64RM",  "Cmp64RR",   "Jcc",       "Cmovcc64RM",
-            "Mov64RM",  "Movzx32R8",  "Test32RR",   "Setcc8R",  "Movzx32R8", "Test32RR",  "Mov32RR",
-            "Jcc",      "Mov64RM",    "Shr64RI8",   "Lea64RM",  "Lea64RM",   "Cmp32RM",   "Cmovcc64RM",
-            "Mov32RM",  "Mov64RM",    "Mov32RM",    "Cmp32RR",  "Setcc8R",   "Movzx32R8", "Test32RR",
-            "Jcc",      "Add32MI8",   "Add64MI8",   "Mov64RM",  "Test64RR",  "Jcc",       "Mov64RM",
-            "Lea64RM",  "Pop64R",     "RexWJmp64R", "Mov32MI",  "Mov64MR",   "Jmp",       "Mov32MI",
-            "Mov64MR",  "Jmp",        "Mov64RM",    "MovdXM",   "Mov64MI32", "Mov64MI32", "Mov32MR",
-            "MovqRX",   "Mov64RR",    "Mov64RR",    "Mov64RR",  "Lea64RM",   "Mov64MR",   "Mov64MR",
-            "Mov64RM",  "Call64M",    "Test64RR",   "Jcc",      "Mov64RM",   "Mov32RM",   "Add64RI",
-            "Pop64R",   "Pop64R",     "Ret",        "Cmp64RI8", "Jcc",       "Mov32RM",   "Xor32RR",
-            "Rdsspq",   "Test64RR",   "Jcc",        "Test64RR", "Jcc",       "Mov32RI",   "Cmp64RR",
-            "Jcc",      "Incsspq",    "Sub64RR",    "Jmp",      "Incsspq",   "Mov64RM",   "Mov64RM",
-            "Mov64RM",  "RexWJmp64R", "Mov32MI",    "Jmp",      "Jmp",       "Add64MI8",  "Sub64RI",
-            "MovapsMR", "MovapsMR",   "MovapsMR",   "MovapsMR", "MovapsMR",  "MovapsMR",  "MovapsMR",
-            "MovapsMR", "Mov64MR",    "Mov64MR",    "Mov64MR",  "Mov64MR",   "Mov64MR",   "Mov64MR",
-            "Mov64RR",  "Mov64RR",    "Mov64RI",    "Mov64RM",  "Call64M",   "Test64RR",  "Jcc",
-            "MovapsRM", "MovapsRM",   "MovapsRM",   "MovapsRM", "MovapsRM",  "MovapsRM",  "MovapsRM",
-            "MovapsRM", "Mov64RM",    "Mov64RM",    "Mov64RM",  "Mov64RM",   "Mov64RM",   "Mov64RM",
-            "Add64RI",  "Jmp",        "Mov32MI",    "Jmp",      "Jmp" } },
+          { "Endbr64",  "Push64R",   "Mov64RR",   "Mov64RM",  "Cmp8MI",   "Jcc",        "Sub64MI8",
+            "Jcc",      "Sub32MI8",  "Jcc",       "Sub64MI8", "Jcc",      "Mov64RM",    "Add64RI8",
+            "Cmp64RR",  "Jcc",       "Push64R",   "Sub64RI",  "Mov64RM",  "Mov64RM",    "Mov64RM",
+            "Mov32RR",  "Mov64RR",   "Shl64RI8",  "Lea64RM",  "Cmp64RR",  "Jcc",        "Cmovcc64RM",
+            "Mov32RR",  "Mov64RM",   "Test64RR",  "Jcc",      "Mov32RM",  "Mov64RM",    "Mov32RM",
+            "Cmp32RR",  "Setcc8R",   "Movzx32R8", "Test32RR", "Jcc",      "Add32MI8",   "Add64MI8",
+            "Mov64RM",  "Test64RR",  "Jcc",       "Mov64RM",  "Lea64RM",  "Pop64R",     "RexWJmp64R",
+            "Mov32MI",  "Mov64MR",   "Jmp",       "Mov32MI",  "Mov64MR",  "Jmp",        "Mov64RM",
+            "MovdXM",   "Mov64MI32", "Mov64MI32", "Mov32MR",  "MovqRX",   "Mov64RR",    "Mov64RR",
+            "Mov64RR",  "Lea64RM",   "Mov64MR",   "Mov64MR",  "Mov64RM",  "Call64M",    "Test64RR",
+            "Jcc",      "Mov64RM",   "Mov32RM",   "Add64RI",  "Pop64R",   "Pop64R",     "Ret",
+            "Cmp64RI8", "Jcc",       "Mov32RM",   "Xor32RR",  "Rdsspq",   "Test64RR",   "Jcc",
+            "Test64RR", "Jcc",       "Mov32RI",   "Cmp64RR",  "Jcc",      "Incsspq",    "Sub64RR",
+            "Jmp",      "Incsspq",   "Mov64RM",   "Mov64RM",  "Mov64RM",  "RexWJmp64R", "Mov32MI",
+            "Jmp",      "Jmp",       "Add64MI8",  "Sub64RI",  "MovapsMR", "MovapsMR",   "MovapsMR",
+            "MovapsMR", "MovapsMR",  "MovapsMR",  "MovapsMR", "MovapsMR", "Mov64MR",    "Mov64MR",
+            "Mov64MR",  "Mov64MR",   "Mov64MR",   "Mov64MR",  "Mov64RR",  "Mov64RR",    "Mov64RI",
+            "Mov64RM",  "Call64M",   "Test64RR",  "Jcc",      "MovapsRM", "MovapsRM",   "MovapsRM",
+            "MovapsRM", "MovapsRM",  "MovapsRM",  "MovapsRM", "MovapsRM", "Mov64RM",    "Mov64RM",
+            "Mov64RM",  "Mov64RM",   "Mov64RM",   "Mov64RM",  "Add64RI",  "Jmp",        "Mov32MI",
+            "Jmp",      "Jmp" } },
         { "return_call_indirect",
           SpectreGuard::Disabled,
-          { "Endbr64",   "Push64R",   "Mov64RR",   "Mov64RM",   "Cmp8MI",   "Jcc",        "Sub64MI8",
-            "Jcc",       "Sub32MI8",  "Jcc",       "Sub64MI8",  "Jcc",      "Mov64RM",    "Add64RI8",
-            "Cmp64RR",   "Jcc",       "Push64R",   "Sub64RI",   "Mov64RM",  "Mov64RM",    "Mov64RM",
-            "Mov32RR",   "Mov64RR",   "Shl64RI8",  "Lea64RM",   "Cmp64RR",  "Jcc",        "Mov64RM",
-            "Movzx32R8", "Test32RR",  "Setcc8R",   "Movzx32R8", "Test32RR", "Mov32RR",    "Jcc",
-            "Mov64RM",   "Shr64RI8",  "Lea64RM",   "Lea64RM",   "Mov32RM",  "Mov64RM",    "Mov32RM",
-            "Cmp32RR",   "Setcc8R",   "Movzx32R8", "Test32RR",  "Jcc",      "Add32MI8",   "Add64MI8",
-            "Mov64RM",   "Test64RR",  "Jcc",       "Mov64RM",   "Lea64RM",  "Pop64R",     "RexWJmp64R",
-            "Mov32MI",   "Mov64MR",   "Jmp",       "Mov32MI",   "Mov64MR",  "Jmp",        "Mov64RM",
-            "MovdXM",    "Mov64MI32", "Mov64MI32", "Mov32MR",   "MovqRX",   "Mov64RR",    "Mov64RR",
-            "Mov64RR",   "Lea64RM",   "Mov64MR",   "Mov64MR",   "Mov64RM",  "Call64M",    "Test64RR",
-            "Jcc",       "Mov64RM",   "Mov32RM",   "Add64RI",   "Pop64R",   "Pop64R",     "Ret",
-            "Cmp64RI8",  "Jcc",       "Mov32RM",   "Xor32RR",   "Rdsspq",   "Test64RR",   "Jcc",
-            "Test64RR",  "Jcc",       "Mov32RI",   "Cmp64RR",   "Jcc",      "Incsspq",    "Sub64RR",
-            "Jmp",       "Incsspq",   "Mov64RM",   "Mov64RM",   "Mov64RM",  "RexWJmp64R", "Mov32MI",
-            "Jmp",       "Jmp",       "Add64MI8",  "Sub64RI",   "MovapsMR", "MovapsMR",   "MovapsMR",
-            "MovapsMR",  "MovapsMR",  "MovapsMR",  "MovapsMR",  "MovapsMR", "Mov64MR",    "Mov64MR",
-            "Mov64MR",   "Mov64MR",   "Mov64MR",   "Mov64MR",   "Mov64RR",  "Mov64RR",    "Mov64RI",
-            "Mov64RM",   "Call64M",   "Test64RR",  "Jcc",       "MovapsRM", "MovapsRM",   "MovapsRM",
-            "MovapsRM",  "MovapsRM",  "MovapsRM",  "MovapsRM",  "MovapsRM", "Mov64RM",    "Mov64RM",
-            "Mov64RM",   "Mov64RM",   "Mov64RM",   "Mov64RM",   "Add64RI",  "Jmp",        "Mov32MI",
-            "Jmp",       "Jmp" } },
+          { "Endbr64",   "Push64R",   "Mov64RR",  "Mov64RM",  "Cmp8MI",     "Jcc",        "Sub64MI8",
+            "Jcc",       "Sub32MI8",  "Jcc",      "Sub64MI8", "Jcc",        "Mov64RM",    "Add64RI8",
+            "Cmp64RR",   "Jcc",       "Push64R",  "Sub64RI",  "Mov64RM",    "Mov64RM",    "Mov64RM",
+            "Mov32RR",   "Mov64RR",   "Shl64RI8", "Lea64RM",  "Cmp64RR",    "Jcc",        "Mov32RR",
+            "Mov64RM",   "Test64RR",  "Jcc",      "Mov32RM",  "Mov64RM",    "Mov32RM",    "Cmp32RR",
+            "Setcc8R",   "Movzx32R8", "Test32RR", "Jcc",      "Add32MI8",   "Add64MI8",   "Mov64RM",
+            "Test64RR",  "Jcc",       "Mov64RM",  "Lea64RM",  "Pop64R",     "RexWJmp64R", "Mov32MI",
+            "Mov64MR",   "Jmp",       "Mov32MI",  "Mov64MR",  "Jmp",        "Mov64RM",    "MovdXM",
+            "Mov64MI32", "Mov64MI32", "Mov32MR",  "MovqRX",   "Mov64RR",    "Mov64RR",    "Mov64RR",
+            "Lea64RM",   "Mov64MR",   "Mov64MR",  "Mov64RM",  "Call64M",    "Test64RR",   "Jcc",
+            "Mov64RM",   "Mov32RM",   "Add64RI",  "Pop64R",   "Pop64R",     "Ret",        "Cmp64RI8",
+            "Jcc",       "Mov32RM",   "Xor32RR",  "Rdsspq",   "Test64RR",   "Jcc",        "Test64RR",
+            "Jcc",       "Mov32RI",   "Cmp64RR",  "Jcc",      "Incsspq",    "Sub64RR",    "Jmp",
+            "Incsspq",   "Mov64RM",   "Mov64RM",  "Mov64RM",  "RexWJmp64R", "Mov32MI",    "Jmp",
+            "Jmp",       "Add64MI8",  "Sub64RI",  "MovapsMR", "MovapsMR",   "MovapsMR",   "MovapsMR",
+            "MovapsMR",  "MovapsMR",  "MovapsMR", "MovapsMR", "Mov64MR",    "Mov64MR",    "Mov64MR",
+            "Mov64MR",   "Mov64MR",   "Mov64MR",  "Mov64RR",  "Mov64RR",    "Mov64RI",    "Mov64RM",
+            "Call64M",   "Test64RR",  "Jcc",      "MovapsRM", "MovapsRM",   "MovapsRM",   "MovapsRM",
+            "MovapsRM",  "MovapsRM",  "MovapsRM", "MovapsRM", "Mov64RM",    "Mov64RM",    "Mov64RM",
+            "Mov64RM",   "Mov64RM",   "Mov64RM",  "Add64RI",  "Jmp",        "Mov32MI",    "Jmp",
+            "Jmp" } },
         { "call_ref",
           SpectreGuard::Enabled,
           { "Endbr64",    "Push64R",  "Mov64RR",   "Mov64RM",    "Cmp8MI",   "Jcc",      "Sub64MI8",

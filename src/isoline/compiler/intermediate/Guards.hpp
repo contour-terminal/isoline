@@ -2,7 +2,7 @@
 #pragma once
 
 // The lowering contract of the operations that guard an access: what checkMemory, checkTable,
-// checkDispatch and guardAddress compute, exactly, as data and as constexpr functions. Selection (P5
+// checkFunctionReference and guardAddress compute, exactly, as data and as constexpr functions. Selection (P5
 // Task 13) lowers each of them to a compare, a branch to the trap and, under SpectreGuard::Enabled, a
 // select that replaces the guarded pointer by 0. The select's condition must be the trap's, bit for bit,
 // so that code running ahead of a mispredicted branch reads through a null pointer and never through
@@ -98,6 +98,9 @@ enum class GuardBound : uint8_t
     /// The capacity of the store's dispatch rows (ExecutionState::dispatchCapacity), compared only for the
     /// select: an address the store issued lies below it, so nothing traps.
     DispatchCapacity,
+    /// Nothing but null: a row a table slot holds (loadTableRow), formed within the store's dispatch rows
+    /// where the slot was made, is selected there; a null one traps.
+    StoredRow,
     /// The memory's declared minimum in bytes, statically: inBoundsAddress compares nothing at run time, and
     /// the verifier holds its offset + size to the minimum it is given.
     MemoryMinimum,
@@ -261,22 +264,25 @@ inline constexpr auto GuardTable = std::to_array<GuardRow>({
       .subject = GuardSubject::GuardedIndex,
       .serves = Operation::CheckTable,
       .baseOperand = NoBaseOperand },
-    // call_indirect's: it never traps, as the store issued the non-null reference's address, which so lies
-    // below its dispatch rows; its select clamps the row all the same.
-    { .operation = Operation::CheckDispatch,
-      .indexOperand = 0,
-      .bound = GuardBound::DispatchCapacity,
+    // call_indirect's: the row a table slot holds, formed within the store's dispatch rows where the slot was
+    // made (Store::slotOf(), storeTableElement's clamp), so it compares nothing but null, which traps naming
+    // its index operand, the slot's; the slot's own pointer is checkTable's, clamped.
+    { .operation = Operation::LoadTableRow,
+      .indexOperand = 1,
+      .bound = GuardBound::StoredRow,
       .overflow = EndOverflow::Impossible,
-      .subject = GuardSubject::None,
-      .serves = Operation::CheckDispatch,
+      .subject = GuardSubject::GuardedIndex,
+      .serves = Operation::CheckFunctionReference,
       .baseOperand = NoBaseOperand },
-    // call_ref's: it traps on a null reference, never on its address, as checkDispatch (P5b Decision D8).
+    // call_ref's, the root of every dispatch row's use: it traps on a null reference, never on its address,
+    // which the store issued and so lies below its dispatch rows; its select clamps the row all the same (P5b
+    // Decision D8).
     { .operation = Operation::CheckFunctionReference,
       .indexOperand = 0,
       .bound = GuardBound::DispatchCapacity,
       .overflow = EndOverflow::Impossible,
       .subject = GuardSubject::None,
-      .serves = Operation::CheckDispatch,
+      .serves = Operation::CheckFunctionReference,
       .baseOperand = NoBaseOperand },
 });
 
@@ -367,9 +373,8 @@ static_assert(
         {
             auto const isGuard =
                 row.result == ResultRule::Pointer
-                && (row.effect == Effect::MayTrap || row.operation == Operation::CheckDispatch
-                    || row.operation == Operation::GuardAddress || row.operation == Operation::InBoundsAddress
-                    || row.operation == Operation::ClampAddress
+                && (row.effect == Effect::MayTrap || row.operation == Operation::GuardAddress
+                    || row.operation == Operation::InBoundsAddress || row.operation == Operation::ClampAddress
                     || strategyGuardRowOf(row.operation).has_value());
             if (isGuard != guardRowOf(row.operation).has_value())
                 return false;
@@ -495,29 +500,34 @@ inline constexpr auto GuardedUseTable = std::to_array<GuardedUseRow>({
       .guard = Operation::CheckTable,
       .scope = GuardScope::Table,
       .extent = UseExtent::Element },
+    { .operation = Operation::LoadTableRow,
+      .operand = 0,
+      .guard = Operation::CheckTable,
+      .scope = GuardScope::Table,
+      .extent = UseExtent::Element },
     { .operation = Operation::LoadDispatchType,
       .operand = 0,
-      .guard = Operation::CheckDispatch,
+      .guard = Operation::CheckFunctionReference,
       .scope = GuardScope::None,
       .extent = UseExtent::Element },
     { .operation = Operation::CallIndirect,
       .operand = 0,
-      .guard = Operation::CheckDispatch,
+      .guard = Operation::CheckFunctionReference,
       .scope = GuardScope::None,
       .extent = UseExtent::Element },
     { .operation = Operation::CallReference,
       .operand = 0,
-      .guard = Operation::CheckDispatch,
+      .guard = Operation::CheckFunctionReference,
       .scope = GuardScope::None,
       .extent = UseExtent::Element },
     { .operation = Operation::ReturnCallIndirect,
       .operand = 0,
-      .guard = Operation::CheckDispatch,
+      .guard = Operation::CheckFunctionReference,
       .scope = GuardScope::None,
       .extent = UseExtent::Element },
     { .operation = Operation::ReturnCallReference,
       .operand = 0,
-      .guard = Operation::CheckDispatch,
+      .guard = Operation::CheckFunctionReference,
       .scope = GuardScope::None,
       .extent = UseExtent::Element },
     { .operation = Operation::LoadVector,
@@ -633,9 +643,9 @@ static_assert(
     return index;
 }
 
-/// What checkDispatch computes under SpectreGuard::Enabled: the function address whose row its guarded
-/// address points at; none at or past the capacity, which only a misspeculated path forms, where its select
-/// leaves 0. It never traps.
+/// What checkFunctionReference computes of a non-null reference under SpectreGuard::Enabled, and the row
+/// storeTableElement writes beside a function's word: the function address whose row its guarded address
+/// points at; none at or past the capacity, which only a misspeculated path forms, where its select leaves 0.
 /// @param reference The non-null Ref's word: its address is bits 32 to 63.
 /// @param capacity The capacity of the store's dispatch rows.
 /// @return The address when it is below capacity.

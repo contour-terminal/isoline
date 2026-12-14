@@ -22,7 +22,7 @@ enum class EdgeOutcome : uint8_t
     Traps, ///< It traps, and its select leaves 0.
     Fits,  ///< It passes, and its pointer addresses the row's `fits`.
     /// It does not trap, as only a misspeculated path forms it: under SpectreGuard::Enabled its select
-    /// leaves 0 (checkDispatch's address at or past the capacity).
+    /// leaves 0 (checkFunctionReference's address at or past the capacity, and slotRowOf()'s).
     Clamps,
 };
 
@@ -129,7 +129,7 @@ inline constexpr auto TableGuardEdges = std::to_array<TableGuardEdge>({
     { Type::I64, detail::All - 1, detail::All, EdgeOutcome::Fits, detail::All - 1 },
 });
 
-/// One input of checkDispatch.
+/// One input of checkFunctionReference's row, and of slotRowOf()'s.
 struct DispatchGuardEdge
 {
     uint64_t reference;  ///< The non-null Ref's word: its address in bits 32 to 63.
@@ -144,7 +144,7 @@ struct DispatchGuardEdge
     return (address << RefWordAddressShift) | low;
 }
 
-/// checkDispatch's edges: the last row of the default capacity (StoreLimits::maxFunctionInstances), the
+/// The dispatch row's edges: the last row of the default capacity (StoreLimits::maxFunctionInstances), the
 /// capacity itself, 2^32 - 1, an address whose row lies past 2^32 * 8 bytes (address * 3 overflows 32 bits),
 /// no rows; the word's low bits never move the row.
 inline constexpr auto DispatchGuardEdges = std::to_array<DispatchGuardEdge>({

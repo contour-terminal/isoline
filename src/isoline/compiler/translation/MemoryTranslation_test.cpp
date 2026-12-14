@@ -282,11 +282,10 @@ TEST_CASE("MemoryTranslation.everyStubRowCallsItsStub")
 
 TEST_CASE("MemoryTranslation.callIndirectCheckOrder")
 {
-    // call_indirect, in the reference's order: the element (UndefinedElement), a null element
-    // (UninitializedElement, naming the index), the dispatch row (which never traps: the element's address is
-    // one the store issued), the type (IndirectCallTypeMismatch), then the call of the row, all before the
-    // callee's entry. The countdown
-    // stored at the first trap site is the call's: no second store.
+    // call_indirect, in the reference's order: the slot (UndefinedElement), its dispatch row, read from the
+    // slot, null for a null element (UninitializedElement, naming the index), the type
+    // (IndirectCallTypeMismatch), then the call of the row, all before the callee's entry. The word is never
+    // read. The countdown stored at the first trap site is the call's: no second store.
     auto builder = ModuleBuilder {};
     builder.type(FuncType { .params = { I64 }, .results = { I32 } });
     builder.type(FuncType { .params = { I64, I32 }, .results = { I32 } });
@@ -296,10 +295,7 @@ TEST_CASE("MemoryTranslation.callIndirectCheckOrder")
     auto const& function = *translated->function;
     auto const first = onlyOf(function, Operation::CheckTable);
     auto const expected = std::to_array({ Operation::CheckTable,
-                                          Operation::LoadTableElement,
-                                          Operation::RefIsNull,
-                                          Operation::TrapIfSubject,
-                                          Operation::CheckDispatch,
+                                          Operation::LoadTableRow,
                                           Operation::LoadDispatchType,
                                           Operation::TypeId,
                                           Operation::I32Ne,
@@ -311,16 +307,17 @@ TEST_CASE("MemoryTranslation.callIndirectCheckOrder")
     auto const index = operandsOf(function, first)[0];
     CHECK(function.typeOf(index) == Type::I32);
     CHECK(immediatesOf(function, first)[1] == immediateOf(TrapCode::UndefinedElement));
-    auto const nullTrap = first + 3;
-    CHECK(operandsOf(function, nullTrap)[1] == index);
-    CHECK(immediatesOf(function, nullTrap)[0] == immediateOf(TrapCode::UninitializedElement));
-    auto const dispatch = first + 4;
-    CHECK(operandsOf(function, dispatch).size() == 1);
-    CHECK(operandsOf(function, dispatch)[0] == resultOf(function, first + 1));
-    CHECK(immediatesOf(function, dispatch).empty());
-    CHECK(immediatesOf(function, first + 6)[0] == 0);
-    CHECK(immediatesOf(function, first + 8)[0] == immediateOf(TrapCode::IndirectCallTypeMismatch));
-    auto const call = first + 9;
+    auto const dispatch = first + 1;
+    REQUIRE(operandsOf(function, dispatch).size() == 2);
+    CHECK(operandsOf(function, dispatch)[0] == resultOf(function, first));
+    CHECK(operandsOf(function, dispatch)[1] == index);
+    CHECK(std::ranges::equal(immediatesOf(function, dispatch),
+                             std::array { uint64_t { 0 },
+                                          uint64_t { isoline::runtime::RefSlot::layout().rowOffset },
+                                          immediateOf(TrapCode::UninitializedElement) }));
+    CHECK(immediatesOf(function, first + 3)[0] == 0);
+    CHECK(immediatesOf(function, first + 5)[0] == immediateOf(TrapCode::IndirectCallTypeMismatch));
+    auto const call = first + 6;
     auto const arguments = operandsOf(function, call);
     REQUIRE(arguments.size() == 2);
     CHECK(arguments[0] == resultOf(function, dispatch));
