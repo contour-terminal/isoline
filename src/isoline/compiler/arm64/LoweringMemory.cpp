@@ -191,8 +191,40 @@ bool takesAWidenedIndex(MemoryCheck const& check) noexcept
     return spanImmediateOf(check) && !endIsAWordAdd(check);
 }
 
+namespace
+{
+    /// An index-clamped checkMemory32 (indexClampsOf()): the pointer base + uxtw(index), formed beside
+    /// `cmp limit, wIndex, uxtw` (limit − uxtw(index), limit = bound − size) rather than after it; the trap
+    /// taken on a borrow (lo: the index past the limit); then under SpectreGuard::Enabled the pointer clamped
+    /// to the base by `csel …, base, hs`, which reads the memory's first size bytes, its minimum holding
+    /// them. The pointer's bias is 0, and its load waits on the compare and the add side by side, then one
+    /// csel.
+    [[nodiscard]] VirtualRegister indexClampedPointer(Writer const& writer, MemoryCheck const& check)
+    {
+        Require(check.limit.has_value());
+        auto const index = guardedIndex(writer, intermediate::Type::I32, check.index);
+        auto const pointer = writer.create(RegisterClass::General);
+        writer.emit(Mnemonic::AddX, { writer.def(pointer), writer.use(check.base), writer.use(index) });
+        writer.emit(Mnemonic::SubsX,
+                    { zeroRegister(machine::OperandRole::Def), writer.use(*check.limit), writer.use(index) });
+        trapIf(writer, ConditionCode::CarryClear, TrapCode::OutOfBoundsMemoryAccess);
+        if (check.spectre == SpectreGuard::Disabled)
+            return pointer;
+        auto const clamped = writer.create(RegisterClass::General);
+        writer.emit(Mnemonic::CselX,
+                    { writer.def(clamped),
+                      writer.use(pointer),
+                      writer.use(check.base),
+                      conditionOperand(ConditionCode::CarrySet) });
+        barrierAfterClamp(writer, check.barrier);
+        return clamped;
+    }
+} // namespace
+
 std::optional<VirtualRegister> checkMemory32(Writer const& writer, MemoryCheck const& check)
 {
+    if (indexClampsOf(check.clamp, check.offset, check.address))
+        return indexClampedPointer(writer, check);
     // An I32 index is its low 32 bits, zero-extended (uxtw), whatever its register's high half holds; the end
     // stays below 2^33 + 8 and never wraps (offset < 2^32, size ≤ 8). A W add reads those bits alone too, and
     // writes the high half 0: where the index's bound keeps the sum below 2^32 it is the same end, without
