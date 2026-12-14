@@ -1652,8 +1652,9 @@ FunctionDispatch const& dispatchRowOf(DispatchView const& view, FuncAddr address
 
 TEST_CASE("Store.dispatchRowsAreStable")
 {
-    // Every function added gets a dispatch row with its TypeId and no code; adding more, across
-    // chunk boundaries, moves no row, and the view at its fixed address counts every one.
+    // Every function added, host or module, gets a dispatch row with its TypeId, its own function address and
+    // no code; adding more, across chunk boundaries, moves no row, and the view at its fixed address counts
+    // every one.
     auto allocator = HeapMemoryAllocator {};
     auto store = Store { StoreLimits {},
                          StoreServices { .allocator = allocator, .dispatchRows = DispatchRows::Kept } };
@@ -1682,6 +1683,7 @@ TEST_CASE("Store.dispatchRowsAreStable")
         auto const& current = dispatchRowOf(view, address);
         REQUIRE(&current == rows[index]);
         CHECK(current.typeId == store.function(address).typeId);
+        CHECK(current.address == address);
         CHECK(current.code == nullptr);
         CHECK(current.context == nullptr);
     }
@@ -1703,6 +1705,7 @@ TEST_CASE("Store.bindDispatchWritesTheModuleFunctionsRow")
     CHECK(dispatchRowOf(view, second).code == &code);
     CHECK(dispatchRowOf(view, second).context == &context);
     CHECK(dispatchRowOf(view, second).typeId == typeId);
+    CHECK(dispatchRowOf(view, second).address == second);
     CHECK(dispatchRowOf(view, first).code == nullptr);
     CHECK(dispatchRowOf(view, first).context == nullptr);
 }

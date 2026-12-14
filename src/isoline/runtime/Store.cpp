@@ -394,7 +394,7 @@ FuncAddr Store::addFunction(FunctionInstance function)
     auto const typeId = function.typeId;
     auto const address = append(_functions, std::move(function));
     _dispatchChunkRows[address / DispatchChunkRows][address % DispatchChunkRows] =
-        FunctionDispatch { .code = nullptr, .context = nullptr, .typeId = typeId };
+        FunctionDispatch { .code = nullptr, .context = nullptr, .typeId = typeId, .address = address };
     _dispatchView.rows = address + 1;
     return address;
 }

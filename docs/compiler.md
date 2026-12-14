@@ -481,7 +481,8 @@ by the difference and switches `rbp` to it out of line, in a link-only code rang
 established), then moves the arguments and jumps alike; it reserves twice the callee's area as its outgoing area, so
 that the moved link never lands on an argument still to move, and nothing is ever written below `rsp`. A tail call
 through a dispatch row takes `r14` from the row and jumps to its code; a host row (code null) is called out of line
-instead, its results returned by the function's own epilogue, the frame released before the call as the reference
+instead, by the function address the row holds (`FunctionDispatch::address`, so that no address travels beside
+the row), its results returned by the function's own epilogue, the frame released before the call as the reference
 releases it. A jump leaves the shadow stack as the chain's first call left it, so CET needs nothing. A tail call
 reserves compile memory as its call does (`CompileWeightOpcodes`: `return_call` a call, `return_call_indirect` and
 `return_call_ref` a `call_indirect`); no weight probe of its own measures it yet (`Hostile_test.cpp`'s

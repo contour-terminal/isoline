@@ -434,10 +434,11 @@ enum class FunctionDispatchField : uint8_t
     Code,
     Context,
     TypeId,
+    Address,
 };
 
 /// The last FunctionDispatchField enumerator.
-inline constexpr auto LastFunctionDispatchField = FunctionDispatchField::TypeId;
+inline constexpr auto LastFunctionDispatchField = FunctionDispatchField::Address;
 
 /// A field of runtime::DispatchView, in declaration order.
 enum class DispatchViewField : uint8_t
@@ -738,7 +739,8 @@ inline constexpr auto TableViewLayout = std::to_array<ContextLayoutRow<TableView
       .alignment = alignof(decltype(runtime::TableView::size)) },
 });
 
-/// runtime::FunctionDispatch's fields: what a call through a dispatch row and loadDispatchType load.
+/// runtime::FunctionDispatch's fields: what a call through a dispatch row, its host-call path and
+/// loadDispatchType load.
 inline constexpr auto FunctionDispatchLayout = std::to_array<ContextLayoutRow<FunctionDispatchField>>({
     { .field = FunctionDispatchField::Code,
       .name = "code",
@@ -755,6 +757,11 @@ inline constexpr auto FunctionDispatchLayout = std::to_array<ContextLayoutRow<Fu
       .offset = offsetof(runtime::FunctionDispatch, typeId),
       .size = sizeof(decltype(runtime::FunctionDispatch::typeId)),
       .alignment = alignof(decltype(runtime::FunctionDispatch::typeId)) },
+    { .field = FunctionDispatchField::Address,
+      .name = "address",
+      .offset = offsetof(runtime::FunctionDispatch, address),
+      .size = sizeof(decltype(runtime::FunctionDispatch::address)),
+      .alignment = alignof(decltype(runtime::FunctionDispatch::address)) },
 });
 
 /// runtime::DispatchView's fields: what checkDispatch and every call through the dispatch rows load.

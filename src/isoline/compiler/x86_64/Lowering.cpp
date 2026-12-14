@@ -1575,11 +1575,10 @@ std::pmr::vector<VirtualRegister> callDirect(Writer const& writer,
 
 namespace
 {
-    /// A dispatched call of the row @p row, of function address @p address, then r14 restored.
+    /// A dispatched call of the row @p row, then r14 restored.
     std::pmr::vector<VirtualRegister> callThroughRow(Writer const& writer,
                                                      CallConventions const& conventions,
                                                      VirtualRegister row,
-                                                     VirtualRegister address,
                                                      std::span<CallValue const> arguments,
                                                      std::span<Type const> results)
     {
@@ -1589,18 +1588,19 @@ namespace
         auto const saved = writer.general();
         if (!reloads)
             writer.emit(Mnemonic::Mov64RR, { writer.def(saved), physicalOperand(Gpr::R14) });
-        auto const lead = std::array { writer.use(row), writer.use(address) };
+        auto const lead = std::array { writer.use(row) };
+        static_assert(lead.size() == DispatchedLead);
         auto values = emitCall(
             writer,
-            CallShape { .pseudo = Pseudo::CallDispatched,
-                        .layout = callLayoutOf(2, conventions.internal, ArgumentFiles::GeneralAndFloat),
-                        .convention = conventions.internal,
-                        .lead = lead,
-                        .arguments = arguments,
-                        .results = results,
-                        .types = TrailingTypes::Yes,
-                        .minimumOutgoing =
-                            stubOutgoingBytes(conventions.host, 1, writer.function().memory()) });
+            CallShape {
+                .pseudo = Pseudo::CallDispatched,
+                .layout = callLayoutOf(DispatchedLead, conventions.internal, ArgumentFiles::GeneralAndFloat),
+                .convention = conventions.internal,
+                .lead = lead,
+                .arguments = arguments,
+                .results = results,
+                .types = TrailingTypes::Yes,
+                .minimumOutgoing = stubOutgoingBytes(conventions.host, 1, writer.function().memory()) });
         if (!reloads)
             writer.emit(Pseudo::RestoreInstanceContext, { writer.use(saved) });
         return values;
@@ -1610,21 +1610,17 @@ namespace
 std::pmr::vector<VirtualRegister> callIndirect(Writer const& writer,
                                                CallConventions const& conventions,
                                                VirtualRegister row,
-                                               VirtualRegister reference,
                                                std::span<CallValue const> arguments,
                                                std::span<Type const> results)
 {
-    auto const address = copyInteger(writer, IntegerWidth::Bits64, reference);
-    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
-    return callThroughRow(writer, conventions, row, address, arguments, results);
+    return callThroughRow(writer, conventions, row, arguments, results);
 }
 
 namespace
 {
-    /// Imported function @p function's dispatch row and its address: through the instance's function table
+    /// Imported function @p function's dispatch row: through its address in the instance's function table
     /// and the store's dispatch view.
-    [[nodiscard]] std::pair<VirtualRegister, VirtualRegister> importRowOf(Writer const& writer,
-                                                                          uint32_t function)
+    [[nodiscard]] VirtualRegister importRowOf(Writer const& writer, uint32_t function)
     {
         auto const functions = writer.general();
         writer.emit(Mnemonic::Mov64RM,
@@ -1637,7 +1633,7 @@ namespace
         auto const view = writer.general();
         writer.emit(Mnemonic::Mov64RM,
                     { writer.def(view), at(Gpr::R15, offsetOf(ExecutionStateField::Dispatch)) });
-        return { dispatchRowOf(writer, view, address), address };
+        return dispatchRowOf(writer, view, address);
     }
 } // namespace
 
@@ -1647,8 +1643,7 @@ std::pmr::vector<VirtualRegister> callImport(Writer const& writer,
                                              std::span<CallValue const> arguments,
                                              std::span<Type const> results)
 {
-    auto const [row, address] = importRowOf(writer, function);
-    return callThroughRow(writer, conventions, row, address, arguments, results);
+    return callThroughRow(writer, conventions, importRowOf(writer, function), arguments, results);
 }
 
 namespace
@@ -1660,12 +1655,12 @@ namespace
         return stubOutgoingBytes(host, 1, memory);
     }
 
-    /// A tail call's shape: the pseudo-instruction and its first two leading operands (the code index and
-    /// the TailJump, or the row and the function address).
+    /// A tail call's shape: the pseudo-instruction and the leading operands that name its callee
+    /// (tailCalleeOperands(): the code index and the TailJump, or the row).
     struct TailShape
     {
         Pseudo pseudo = Pseudo::TailCallDirect;
-        std::array<MachineOperand, 2> lead;
+        std::span<MachineOperand const> callee;
         TrailingTypes types = TrailingTypes::No;
         uint32_t minimumOutgoing = 0; ///< The outgoing bytes it needs beyond twice the callee's area.
     };
@@ -1686,16 +1681,15 @@ namespace
         auto const& internal = conventions.internal;
         auto const assignment = machine::assignCall(internal, typesOf(arguments, memory), results, memory);
         auto const layout =
-            CallLayout { .lead = TailDirectLead,
+            CallLayout { .lead = shape.callee.size() + 2,
                          .arguments = internal.integerArguments.size() + internal.floatArguments.size(),
                          .results = 0 };
+        Require(layout.lead
+                == (shape.pseudo == Pseudo::TailCallDirect ? TailDirectLead : TailDispatchedLead));
         auto operands = std::pmr::vector<MachineOperand>(layout.size(), immediate(0), &memory);
-        auto const lead = std::to_array<MachineOperand>({ shape.lead[0],
-                                                          shape.lead[1],
-                                                          immediate(frame.incomingBytes),
-                                                          immediate(assignment.arguments.memoryBytes) });
-        static_assert(lead.size() == TailDirectLead && lead.size() == TailDispatchedLead);
-        std::ranges::copy(lead, operands.begin());
+        auto const bytes = std::ranges::copy(shape.callee, operands.begin()).out;
+        bytes[0] = immediate(frame.incomingBytes);
+        bytes[1] = immediate(assignment.arguments.memoryBytes);
         auto const place = [&](machine::ValueLocation const& location, VirtualRegister reg) {
             if (auto const* physicalRegister = std::get_if<PhysicalRegister>(&location))
                 operands[layout.argument(argumentIndexOf(internal, *physicalRegister))] = writer.use(reg);
@@ -1725,20 +1719,20 @@ namespace
         function.addCallSite(call, std::max(shape.minimumOutgoing, 2 * assignment.arguments.memoryBytes));
     }
 
-    /// A tail call through the dispatch row @p row of function address @p address.
+    /// A tail call through the dispatch row @p row.
     void tailCallThroughRow(Writer const& writer,
                             CallConventions const& conventions,
                             VirtualRegister row,
-                            VirtualRegister address,
                             TailFrame const& frame,
                             std::span<CallValue const> arguments,
                             std::span<Type const> results)
     {
         auto& memory = writer.function().memory();
+        auto const callee = std::array { writer.use(row) };
         emitTailCall(writer,
                      conventions,
                      TailShape { .pseudo = Pseudo::TailCallDispatched,
-                                 .lead = { writer.use(row), writer.use(address) },
+                                 .callee = callee,
                                  .types = TrailingTypes::Yes,
                                  .minimumOutgoing = tailPointerSlotOf(conventions.host, memory) + 8 },
                      frame,
@@ -1755,10 +1749,10 @@ void tailCallDirect(Writer const& writer,
                     std::span<CallValue const> arguments,
                     std::span<Type const> results)
 {
+    auto const callee = std::array { immediate(codeIndex), immediate(std::to_underlying(jump)) };
     emitTailCall(writer,
                  conventions,
-                 TailShape { .pseudo = Pseudo::TailCallDirect,
-                             .lead = { immediate(codeIndex), immediate(std::to_underlying(jump)) } },
+                 TailShape { .pseudo = Pseudo::TailCallDirect, .callee = callee },
                  frame,
                  arguments,
                  results);
@@ -1767,14 +1761,11 @@ void tailCallDirect(Writer const& writer,
 void tailCallIndirect(Writer const& writer,
                       CallConventions const& conventions,
                       VirtualRegister row,
-                      VirtualRegister reference,
                       TailFrame const& frame,
                       std::span<CallValue const> arguments,
                       std::span<Type const> results)
 {
-    auto const address = copyInteger(writer, IntegerWidth::Bits64, reference);
-    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
-    tailCallThroughRow(writer, conventions, row, address, frame, arguments, results);
+    tailCallThroughRow(writer, conventions, row, frame, arguments, results);
 }
 
 void tailCallImport(Writer const& writer,
@@ -1784,8 +1775,7 @@ void tailCallImport(Writer const& writer,
                     std::span<CallValue const> arguments,
                     std::span<Type const> results)
 {
-    auto const [row, address] = importRowOf(writer, function);
-    tailCallThroughRow(writer, conventions, row, address, frame, arguments, results);
+    tailCallThroughRow(writer, conventions, importRowOf(writer, function), frame, arguments, results);
 }
 
 namespace
@@ -2639,9 +2629,12 @@ namespace
         auto const operands = emitter.function().operands(instruction);
         auto const pseudo = pseudoOf(emitter.function().instruction(instruction).opcode);
         Require(pseudo == Pseudo::TailCallDirect || pseudo == Pseudo::TailCallDispatched);
+        // The two areas' bytes follow the operands that name the callee.
+        auto const bytes =
+            tailCalleeOperands(*pseudo == Pseudo::TailCallDirect ? TailDirectLead : TailDispatchedLead);
         auto tail = TailOperands { .pseudo = *pseudo,
-                                   .incoming = static_cast<uint32_t>(immediateOf(operands[2])),
-                                   .outgoing = static_cast<uint32_t>(immediateOf(operands[3])) };
+                                   .incoming = static_cast<uint32_t>(immediateOf(operands[bytes])),
+                                   .outgoing = static_cast<uint32_t>(immediateOf(operands[bytes + 1])) };
         if (*pseudo == Pseudo::TailCallDirect)
         {
             tail.codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
@@ -2692,8 +2685,8 @@ void tailCall(FunctionEmitter& emitter, uint32_t instruction)
     auto const tail = tailOperandsOf(emitter, instruction);
     if (tail.pseudo == Pseudo::TailCallDispatched)
     {
-        // r10 holds the row and rax the function address (callDispatched()'s); a host row's path calls it
-        // with the frame as it is, so it comes before the restores.
+        // r10 holds the row (callDispatched()'s); a host row's path calls it with the frame as it is, so it
+        // comes before the restores.
         auto const host = assembler.label();
         assembler.emit(Mnemonic::Mov64RM,
                        { gpr(Gpr::R11), at(Gpr::R10, offsetOf(FunctionDispatchField::Code)) });
@@ -3421,8 +3414,8 @@ void recordReturnAddress(FunctionEmitter& emitter, uint32_t instruction)
 
 void callDispatched(FunctionEmitter& emitter, uint32_t instruction)
 {
-    // r10 holds the row and rax the function address (the instruction's fixed operands); r11 carries no
-    // argument of the internal convention.
+    // r10 holds the row (the instruction's fixed operand); r11 carries no argument of the internal
+    // convention.
     auto& assembler = emitter.assembler();
     auto const host = assembler.label();
     auto const resume = assembler.label();
@@ -3463,7 +3456,7 @@ namespace
                 ? CallLayout { .lead = TailDispatchedLead,
                                .arguments = internal.integerArguments.size() + internal.floatArguments.size(),
                                .results = 0 }
-                : callLayoutOf(2, internal, ArgumentFiles::GeneralAndFloat);
+                : callLayoutOf(DispatchedLead, internal, ArgumentFiles::GeneralAndFloat);
         auto const trailing = operands.subspan(layout.size());
         Require(!trailing.empty());
         auto const parameterCount = static_cast<std::size_t>(immediateOf(trailing[0]));
@@ -3504,9 +3497,9 @@ namespace
     void hostCall(FunctionEmitter& emitter, OutOfLinePath const& path, HostCallEnding ending)
     {
         // Every register but r14, r15 and those the internal convention preserves is free here: the call
-        // declared them clobbered. r11 holds the scratch; r10 and xmm15 carry a value read from the stack,
-        // rax a stack Ref's word (the function address waits in xmm14 meanwhile), r9 a temporary once the
-        // call returned.
+        // declared them clobbered. r11 holds the scratch; r10 holds the row until the function address is
+        // read from it into xmm14, where it waits for the stub call, and then, with xmm15, a value read from
+        // the stack; rax a stack Ref's word; r9 a temporary once the call returned.
         auto& assembler = emitter.assembler();
         auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
             assembler.emit(mnemonic, operands);
@@ -3527,7 +3520,9 @@ namespace
         assembler.bind(path.label);
         assembler.emit(Mnemonic::Mov64RM,
                        { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::HostScratch)) });
-        assembler.emit(Mnemonic::MovqXR, { physicalOperand(Xmm::Xmm14), gpr(Gpr::Rax) });
+        assembler.emit(
+            Mnemonic::MovdXM,
+            { physicalOperand(Xmm::Xmm14), at(Gpr::R10, offsetOf(FunctionDispatchField::Address)) });
         for (auto const [index, type]: core::views::enumerate(signature.parameters))
         {
             auto const cell = static_cast<int64_t>(index) * Cell;

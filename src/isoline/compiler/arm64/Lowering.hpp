@@ -1260,17 +1260,6 @@ struct FunctionReferenceCheck
 [[nodiscard]] machine::VirtualRegister checkFunctionReference(Writer const& writer,
                                                               FunctionReferenceCheck const& check);
 
-/// The function address call_indirect passes beside @p row, checkDispatch's row of @p reference: the
-/// reference's address (word >> 32). Under SpectreGuard::Enabled it is clamped to 0 where the row is (cmp,
-/// csel, csdb): misspeculated past checkDispatch's trap, the row was clamped to 0, so the address is too.
-/// @param spectre Whether the address is clamped.
-/// @param barrier Whether its clamp is followed by csdb.
-[[nodiscard]] machine::VirtualRegister dispatchAddressOf(Writer const& writer,
-                                                         machine::VirtualRegister row,
-                                                         machine::VirtualRegister reference,
-                                                         SpectreGuard spectre,
-                                                         SpeculationBarrier barrier);
-
 /// The dispatch row of function address @p address in @p view: chunk address >> log2(DispatchChunkRows) of
 /// the view's chunks, row address % DispatchChunkRows in it. What checkDispatch and an import's call reach.
 [[nodiscard]] machine::VirtualRegister dispatchRowOf(Writer const& writer,

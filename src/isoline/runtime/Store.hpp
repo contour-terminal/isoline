@@ -83,13 +83,19 @@ struct FunctionDispatch
     /// What the code runs against, the executor's to define (its instance context); null when unbound.
     void const* context = nullptr;
     TypeId typeId = 0; ///< The function's type, which call_indirect compares.
+    /// The row's own function address, which the store writes with typeId: what the host-call path of a
+    /// call through the row passes to CallHost, read from the row rather than carried beside it.
+    FuncAddr address = 0;
 };
 static_assert(std::is_standard_layout_v<FunctionDispatch> && std::is_trivially_copyable_v<FunctionDispatch>);
 static_assert(offsetof(FunctionDispatch, code) == 0);
 static_assert(offsetof(FunctionDispatch, context) == sizeof(void const*));
 static_assert(offsetof(FunctionDispatch, typeId) == 2 * sizeof(void const*));
-// A row is three pointers wide, typeId padded to the pointer alignment: generated code strides by it.
-static_assert(sizeof(FunctionDispatch) == 3 * sizeof(void const*));
+static_assert(offsetof(FunctionDispatch, address) == offsetof(FunctionDispatch, typeId) + sizeof(TypeId));
+// A row is two pointers and two 32-bit words: three pointers wide on a 64-bit host, where address takes what
+// was typeId's padding. Generated code strides by it.
+static_assert(sizeof(FunctionDispatch) == (2 * sizeof(void const*)) + sizeof(TypeId) + sizeof(FuncAddr));
+static_assert(sizeof(void const*) != 8 || sizeof(FunctionDispatch) == 3 * sizeof(void const*));
 
 /// How many dispatch rows a chunk holds: rows live in chunks of this many, so that adding functions
 /// never moves a row. Function address a is row a % DispatchChunkRows of chunk a / DispatchChunkRows.

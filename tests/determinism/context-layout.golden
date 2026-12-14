@@ -55,6 +55,7 @@ TableView size 8 8
 FunctionDispatch code 0 8
 FunctionDispatch context 8 8
 FunctionDispatch typeId 16 4
+FunctionDispatch address 20 4
 DispatchView chunks 0 8
 DispatchView rows 8 4
 Ref kind 0 1

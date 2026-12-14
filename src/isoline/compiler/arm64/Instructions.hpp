@@ -92,8 +92,8 @@ enum class Pseudo : uint8_t
     /// the bytes of its stack arguments (an Immediate) where it passes any: the callee pops them, and the
     /// call subtracts them again after it (StackArgumentCleanup::Callee).
     CallDirect,
-    /// A call through a dispatch row (a Use in x9) of function address (a Use in x10): compiled code, or the
-    /// host-call path; then CallLayout's operands, then its signature's types as Immediates.
+    /// A call through a dispatch row (a Use in x9): compiled code, or the host-call path, which reads the
+    /// function address from the row; then CallLayout's operands, then its signature's types as Immediates.
     CallDispatched,
     /// A call of a runtime stub, by its row (an Immediate), under the host convention: CallLayout's operands.
     CallStub,
@@ -117,10 +117,10 @@ enum class Pseudo : uint8_t
     /// any. The frame is released, the stack arguments moved to the caller's incoming area, and the callee
     /// entered by b, returning to this function's caller.
     TailCallDirect,
-    /// Terminator: a tail call through a dispatch row (a Use in x9) of function address (a Use in x10), then
-    /// TailDispatchedLayout's operands, then its signature's types as Immediates (CallDispatched's): compiled
-    /// code is entered through x16 once the frame is released; a host function (the row's code null) is
-    /// called, then this function returns its results.
+    /// Terminator: a tail call through a dispatch row (a Use in x9), then TailDispatchedLayout's operands,
+    /// then its signature's types as Immediates (CallDispatched's): compiled code is entered through x16 once
+    /// the frame is released; a host function (the row's code null) is called by the function address its
+    /// row holds, then this function returns its results.
     TailCallDispatched,
     /// Terminator: after a throw's stub call (P5b Decision D15), its status (a Use in x0): Resume through the
     /// resume sequence to the landing pad the unwinder chose, anything else through the pending exit. A throw
@@ -438,10 +438,11 @@ namespace detail
     return std::nullopt;
 }
 
-/// The register a dispatched call finds its row in, and the one holding the function's address.
+/// The register a dispatched call finds its row in.
 inline constexpr auto DispatchRowRegister = physical(GeneralRegister::X9);
 
-/// @copydoc DispatchRowRegister
+/// The register a dispatched call's host-call path reads the function address into, from the row
+/// (FunctionDispatch::address), and passes it to CallHost in.
 inline constexpr auto DispatchAddressRegister = physical(GeneralRegister::X10);
 
 /// The pseudo-instructions' operand rows: arm64's internal and host conventions are one AAPCS64 register
@@ -463,7 +464,7 @@ namespace pseudoRows
     }
 
     inline constexpr auto DirectLayout = wasmCall(1);     ///< CallDirect's: the code index first.
-    inline constexpr auto DispatchedLayout = wasmCall(2); ///< CallDispatched's: the row and the address.
+    inline constexpr auto DispatchedLayout = wasmCall(1); ///< CallDispatched's: the row.
 
     /// A tail call's layout after @p lead leading operands: a Wasm call's without results, which are the
     /// caller's (its result area's pointer, x8, the caller's own, passed on).
@@ -477,7 +478,7 @@ namespace pseudoRows
     /// TailCallDirect's: the code index, then the caller's frame cost whose release it leaves to the callee's
     /// tail entry (NoPendingRelease where the frame was released before it).
     inline constexpr auto TailDirectLayout = wasmTailCall(2);
-    inline constexpr auto TailDispatchedLayout = wasmTailCall(2); ///< TailCallDispatched's: row, address.
+    inline constexpr auto TailDispatchedLayout = wasmTailCall(1); ///< TailCallDispatched's: the row.
     /// CallStub's: the stub, the host's General argument registers, its clobbers, its General results
     /// (StubResult in x0:x1).
     inline constexpr auto StubLayout = CallLayout { .lead = 1,
@@ -537,10 +538,7 @@ namespace pseudoRows
     inline constexpr auto CallDirect =
         detail::callRows<DirectLayout.size()>(DirectLayout, std::array { detail::NotRead }, Internal);
     inline constexpr auto CallDispatched = detail::callRows<DispatchedLayout.size()>(
-        DispatchedLayout,
-        std::array { detail::fixedTo(OperandRole::Use, DispatchRowRegister),
-                     detail::fixedTo(OperandRole::Use, DispatchAddressRegister) },
-        Internal);
+        DispatchedLayout, std::array { detail::fixedTo(OperandRole::Use, DispatchRowRegister) }, Internal);
     inline constexpr auto CallStub =
         detail::callRows<StubLayout.size()>(StubLayout, std::array { detail::NotRead }, Host);
     inline constexpr auto RestoreInstanceContext = std::to_array({ detail::general(OperandRole::Use) });
@@ -550,8 +548,7 @@ namespace pseudoRows
         TailDirectLayout, std::array { detail::NotRead, detail::NotRead }, Internal);
     inline constexpr auto TailCallDispatched = detail::callRows<TailDispatchedLayout.size() + 1>(
         TailDispatchedLayout,
-        std::array { detail::fixedTo(OperandRole::Use, DispatchRowRegister),
-                     detail::fixedTo(OperandRole::Use, DispatchAddressRegister) },
+        std::array { detail::fixedTo(OperandRole::Use, DispatchRowRegister) },
         Internal);
     inline constexpr auto ThrowExit =
         std::to_array({ detail::fixedTo(OperandRole::Use, Host.integerResults[0]) });
