@@ -2218,6 +2218,11 @@ namespace
                 auto const to = _placements.at(reg, entry);
                 if (from.kind == LocationKind::None || to.kind == LocationKind::None || lost(from))
                     return false; // uncovered(allocator-invariant)
+                // A root's cell holds its value from the store after its definition on (rootStores()), as in
+                // splits(): moving it there again would be a store before the target's first instruction,
+                // which may be a safepoint, and a safepoint adds none (P5b Decision D16).
+                if (to.kind == LocationKind::Slot && _placements.cellOf(reg))
+                    continue;
                 add(gap.first, gap.second, from, to);
             }
             auto const arguments = _function.arguments(edge);
