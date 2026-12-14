@@ -85,6 +85,7 @@ target_sources(isoline_core
             StackMapBuilder.hpp
             StackMaps.hpp
             intermediate/Dominators.hpp
+            intermediate/FrameAccounting.hpp
             intermediate/Function.hpp
             intermediate/Guards.hpp
             intermediate/Interruption.hpp
