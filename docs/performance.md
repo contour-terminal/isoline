@@ -41,7 +41,7 @@ Guard pages (`isoline-compiled-guard-parity` and `-capped`, from P7) are held to
 The Wasmtime bar blocks the merge as the WAMR bar did (the owner's ruling, Task 19: match or beat each phase's
 reference before merging), where the plan had it published with a follow-up on a miss. A run's bar is met where
 every blocking row and every blocking engine bar it ran is; `combine` requires every one of both. The compiled
-engine compiles no SIMD before P5b, so it has no SIMD cell.
+engine compiles SIMD since P5b-c, whose SIMD guests are its cells (below).
 
 On arm64 the engine bars are measured natively on GitHub's Cobalt 100 runners (`ubuntu-24.04-arm`) by the
 `Benchmark arm64` workflow (`.github/workflows/benchmark-arm64.yml`): the Clang tree with the flag table, the
@@ -591,6 +591,17 @@ writes this block into its artifact's copy of this page (`performance-arm64.md`)
 <!-- benchmark:p5b-a:begin -->
 Not measured on master yet: the first Linux arm64 run of `Benchmark arm64` writes it.
 <!-- benchmark:p5b-a:end -->
+
+### P5b-c cells (D20, D28)
+
+The SIMD guests on arm64. `Benchmark arm64` writes this block into its artifact's copy of this page
+(`performance-arm64.md`), from `benchmark-arm64-p5b-c.json`. D28's x86-64 cells, at the AVX2 and AVX-512 tiers, are
+counted on the reference machine: callgrind where it runs both sides, Intel SDE's `-icount` where it does not
+(`docs/design/rulings/p5b/2026-12-13-avx512-cells-counted-by-sde.md`).
+
+<!-- benchmark:p5b-c:begin -->
+Not measured on master yet: the first Linux arm64 run of `Benchmark arm64` writes it.
+<!-- benchmark:p5b-c:end -->
 
 ## Threads
 

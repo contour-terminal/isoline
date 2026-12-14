@@ -300,9 +300,9 @@ BASE_FEATURES = frozenset(("mvp", "mutable-global", "sign-extension", "saturatin
 P5B_FEATURES = frozenset(("simd", "relaxed-simd", "exceptions", "tail-call", "function-references",
                           "wide-arithmetic"))
 EVERY_FEATURE = BASE_FEATURES | P5B_FEATURES
-# P5b's flips (the P5b-a gate, #242; the P5b-b gate, #254) compile these on every target: their guests run on
-# the compiled runners too. SIMD and relaxed SIMD join when P5b-c's gate (Task 28) flips them.
-COMPILED_FEATURES = BASE_FEATURES | frozenset(("tail-call", "function-references", "wide-arithmetic", "exceptions"))
+# P5b's flips (the P5b-a gate, #242; the P5b-b gate, #254; the P5b-c flip, #312) compile every feature on every
+# target: every guest runs on the compiled runners too.
+COMPILED_FEATURES = EVERY_FEATURE
 
 
 # The wasmtime row's arguments (RUNNERS says why), which P5b's row takes too.
@@ -457,6 +457,12 @@ P5B_CELL_BARS = (
 CELL_GATES = (
     CellGate("p5b-a", "P5b-a cells (D20)", ("tailcall-threaded-interpreter", "tailcall-mutual", "callref-dispatch",
                                             "wide-bignum-mul"), P5B_CELL_BARS, ("aarch64",)),
+    CellGate("p5b-c", "P5b-c cells (D20, D28)", ("simd-convert-unsigned", "simd-fir", "simd-i64-arith",
+                                                 "simd-i8-shift", "simd-mandelbrot", "simd-matmul-f32",
+                                                 "simd-memchr", "simd-popcount", "simd-relaxed-dot",
+                                                 "simd-relaxed-madd", "simd-transpose-shuffle",
+                                                 "sightglass-blake3-simd", "sightglass-intgemm-simd"),
+             P5B_CELL_BARS, ("aarch64",)),
 )
 
 # The runner every table's ratios are over: Contour's WAMR, which ships.
