@@ -217,6 +217,13 @@ namespace
         observation.steps = store.used(runtime::Limit::Steps);
         observation.growth = growth;
         observation.chargedStackValues = store.chargedStackValues();
+        // Every table's, not only the instance's: a slot's row is what call_indirect jumps through.
+        for (auto const table:
+             std::views::iota(runtime::TableAddr { 0 }, static_cast<runtime::TableAddr>(store.tableCount())))
+            observation.staleSlots += static_cast<uint64_t>(
+                std::ranges::count_if(store.table(table).slots(), [&store](runtime::RefSlot const& slot) {
+                    return slot != store.slotOf(slot.ref());
+                }));
         // Every address an exception can have is below the store's limit of them.
         for (auto const address: std::views::iota(
                  runtime::ExnAddr { 0 }, static_cast<runtime::ExnAddr>(store.limits().maxExceptions)))
@@ -244,7 +251,7 @@ namespace
             observation.globals.push_back(store.global(global).value());
         for (auto const table: module.tables)
         {
-            auto const elements = store.table(table).elements();
+            auto const elements = store.table(table).slots() | std::views::transform(&runtime::RefSlot::ref);
             observation.tables.emplace_back(elements.begin(), elements.end());
         }
         auto const stateOf = [](auto const& segment) {

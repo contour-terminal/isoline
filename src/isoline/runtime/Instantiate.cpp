@@ -65,9 +65,8 @@ namespace
     /// validation applies (validate::tableTypeMatches()), concrete types compared by TypeId.
     [[nodiscard]] bool tableMatches(TableInstance const& table, binary::TableType const& required)
     {
-        auto const current =
-            binary::TableType { .element = table.type.element,
-                                .limits = currentLimits(table.elements().size(), table.type.limits) };
+        auto const current = binary::TableType { .element = table.type.element,
+                                                 .limits = currentLimits(table.size(), table.type.limits) };
         return validate::tableTypeMatches(current, required, sameTypeId);
     }
 
@@ -450,8 +449,8 @@ namespace
                     continue;
                 auto const value = evaluate(table.init);
                 Require(std::holds_alternative<Ref>(value));
-                auto const elements = _store.table(instance().tables.at(imported + index)).elements();
-                std::ranges::fill(elements, std::get<Ref>(value));
+                auto const slots = _store.table(instance().tables.at(imported + index)).slots();
+                std::ranges::fill(slots, _store.slotOf(std::get<Ref>(value)));
             }
             return {};
         }
@@ -549,14 +548,16 @@ namespace
                 {
                     auto const offset = evaluate(segment.offset);
                     auto const refs = std::span<Ref const> { *instance().elements[index] };
-                    auto const elements = _store.table(instance().tables[segment.table]).elements();
-                    if (auto const copied = copySegment(refs,
-                                                        0,
-                                                        refs.size(),
-                                                        std::span { elements },
-                                                        addressOf(offset),
-                                                        TrapCode::OutOfBoundsTableAccess,
-                                                        granulePoll());
+                    auto const slots = _store.table(instance().tables[segment.table]).slots();
+                    if (auto const copied =
+                            copySegment(refs,
+                                        0,
+                                        refs.size(),
+                                        slots,
+                                        addressOf(offset),
+                                        TrapCode::OutOfBoundsTableAccess,
+                                        granulePoll(),
+                                        [this](Ref const& reference) { return _store.slotOf(reference); });
                         !copied)
                         return std::unexpected { copied.error() };
                 }

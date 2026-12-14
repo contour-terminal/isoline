@@ -1180,10 +1180,10 @@ namespace
 
 VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
 {
-    static_assert(std::has_single_bit(RefBytes), "a table element is addressed by a shift");
+    static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
     auto const index = guardedIndex(writer, check.indexType, check.index);
     auto const scaled = copyInteger(writer, IntegerWidth::Bits64, index);
-    writer.emit(Mnemonic::Shl64RI8, { writer.useDef(scaled), immediate(std::countr_zero(RefBytes)) });
+    writer.emit(Mnemonic::Shl64RI8, { writer.useDef(scaled), immediate(std::countr_zero(RefSlotBytes)) });
     auto const pointer = writer.general();
     writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(check.data, scaled, 1) });
     writer.emit(Mnemonic::Cmp64RR, { writer.use(index), writer.use(check.size) });
@@ -1249,31 +1249,32 @@ VirtualRegister checkFunctionReference(Writer const& writer, FunctionReferenceCh
     return guardedDispatchRowOf(writer, check.reference, check.rows, check.spectre);
 }
 
-VirtualRegister loadRef(Writer const& writer, VirtualRegister pointer, RefOffsets const& offsets)
+VirtualRegister loadRef(Writer const& writer, VirtualRegister pointer, RefSlotOffsets const& offsets)
 {
     auto const word = writer.general();
-    writer.emit(Mnemonic::Movzx32M8, { writer.def(word), writer.at(pointer, offsets.kind) });
-    auto const heap = writer.general();
-    writer.emit(Mnemonic::Movzx32M8, { writer.def(heap), writer.at(pointer, offsets.heapKind) });
-    writer.emit(Mnemonic::Shl32RI8, { writer.useDef(heap), immediate(intermediate::RefWordHeapKindShift) });
-    writer.emit(Mnemonic::Or32RR, { writer.useDef(word), writer.use(heap) });
-    auto const address = writer.general();
-    writer.emit(Mnemonic::Mov32RM, { writer.def(address), writer.at(pointer, offsets.address) });
-    writer.emit(Mnemonic::Shl64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
-    writer.emit(Mnemonic::Or64RR, { writer.useDef(word), writer.use(address) });
+    writer.emit(Mnemonic::Mov64RM, { writer.def(word), writer.at(pointer, offsets.word) });
     return word;
 }
 
-void storeRef(Writer const& writer, VirtualRegister pointer, VirtualRegister word, RefOffsets const& offsets)
+VirtualRegister slotRowOf(Writer const& writer,
+                          VirtualRegister word,
+                          VirtualRegister rows,
+                          SpectreGuard spectre)
 {
-    writer.emit(Mnemonic::Mov8MR, { writer.at(pointer, offsets.kind), writer.use(word) });
-    auto const heap = copyInteger(writer, IntegerWidth::Bits64, word);
-    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(heap), immediate(intermediate::RefWordHeapKindShift) });
-    writer.emit(Mnemonic::Mov8MR, { writer.at(pointer, offsets.heapKind), writer.use(heap) });
-    writer.emit(Mnemonic::Mov32MI, { writer.at(pointer, offsets.heapTypeIndex), immediate(0) });
-    auto const address = copyInteger(writer, IntegerWidth::Bits64, word);
-    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
-    writer.emit(Mnemonic::Mov32MR, { writer.at(pointer, offsets.address), writer.use(address) });
+    auto const row = guardedDispatchRowOf(writer, word, rows, spectre);
+    auto const kind = writer.general();
+    writer.emit(Mnemonic::Movzx32R8, { writer.def(kind), writer.use(word) });
+    writer.emit(Mnemonic::Cmp32RI8,
+                { writer.use(kind), immediate(std::to_underlying(runtime::RefKind::Func)) });
+    clampToZero(writer, ConditionCode::NotEqual, row);
+    return row;
+}
+
+void storeRef(Writer const& writer, RefStore const& store)
+{
+    writer.emit(Mnemonic::Mov64MR, { writer.at(store.pointer, store.offsets.word), writer.use(store.word) });
+    auto const row = slotRowOf(writer, store.word, store.rows, store.spectre);
+    writer.emit(Mnemonic::Mov64MR, { writer.at(store.pointer, store.offsets.row), writer.use(row) });
 }
 
 namespace

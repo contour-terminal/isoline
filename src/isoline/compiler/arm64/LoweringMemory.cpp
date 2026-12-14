@@ -427,7 +427,7 @@ VirtualRegister loadField(Writer const& writer, VirtualRegister record, uint64_t
 
 VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
 {
-    static_assert(std::has_single_bit(RefBytes), "a table element is addressed by a shift");
+    static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
     auto const index = guardedIndex(writer, check.indexType, check.index);
     compare(writer, index, check.size);
     trapNaming(writer, ConditionCode::CarrySet, check.code, index);
@@ -437,7 +437,7 @@ VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
                   writer.use(check.data),
                   writer.use(index),
                   immediate(0),
-                  immediate(std::countr_zero(RefBytes)) });
+                  immediate(std::countr_zero(RefSlotBytes)) });
     if (check.spectre == SpectreGuard::Disabled)
         return pointer;
     return clamped(writer, pointer, ConditionCode::CarryClear, check.barrier);
@@ -506,49 +506,38 @@ VirtualRegister checkFunctionReference(Writer const& writer, FunctionReferenceCh
         writer, check.reference, check.rows, check.capacity, check.spectre, check.barrier);
 }
 
-VirtualRegister loadRef(Writer const& writer, VirtualRegister pointer, RefOffsets const& offsets)
+VirtualRegister loadRef(Writer const& writer, VirtualRegister pointer, RefSlotOffsets const& offsets)
 {
-    auto const kind = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::LdurB, { writer.def(kind), writer.at(pointer, offsets.kind) });
-    auto const heap = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::LdurB, { writer.def(heap), writer.at(pointer, offsets.heapKind) });
-    auto const kinds = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::OrrShiftedW,
-                { writer.def(kinds),
-                  writer.use(kind),
-                  writer.use(heap),
-                  immediate(0),
-                  immediate(intermediate::RefWordHeapKindShift) });
-    auto const address = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::LdurW, { writer.def(address), writer.at(pointer, offsets.address) });
     auto const word = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::OrrShiftedX,
-                { writer.def(word),
-                  writer.use(kinds),
-                  writer.use(address),
-                  immediate(0),
-                  immediate(intermediate::RefWordAddressShift) });
+    writer.emit(Mnemonic::LdurX, { writer.def(word), writer.at(pointer, offsets.word) });
     return word;
 }
 
-void storeRef(Writer const& writer, VirtualRegister pointer, VirtualRegister word, RefOffsets const& offsets)
+VirtualRegister slotRowOf(Writer const& writer, RefStore const& store)
 {
-    // lsr #n is ubfm #n, #63; a byte store writes the register's low byte.
-    auto const shifted = [&](uint32_t shift) {
-        auto const result = writer.create(RegisterClass::General);
-        writer.emit(Mnemonic::UbfmX,
-                    { writer.def(result), writer.use(word), immediate(shift), immediate(63) });
-        return result;
-    };
-    writer.emit(Mnemonic::SturB, { writer.use(word), writer.at(pointer, offsets.kind) });
-    writer.emit(
-        Mnemonic::SturB,
-        { writer.use(shifted(intermediate::RefWordHeapKindShift)), writer.at(pointer, offsets.heapKind) });
-    writer.emit(Mnemonic::SturW,
-                { zeroRegister(machine::OperandRole::Use), writer.at(pointer, offsets.heapTypeIndex) });
-    writer.emit(
-        Mnemonic::SturW,
-        { writer.use(shifted(intermediate::RefWordAddressShift)), writer.at(pointer, offsets.address) });
+    auto const row =
+        guardedDispatchRowOf(writer, store.word, store.rows, store.capacity, store.spectre, store.barrier);
+    // uxtb is ubfm #0, #7: the kind byte.
+    auto const kind = writer.create(RegisterClass::General);
+    writer.emit(Mnemonic::UbfmX, { writer.def(kind), writer.use(store.word), immediate(0), immediate(7) });
+    writer.emit(Mnemonic::SubsImmediateX,
+                { zeroRegister(machine::OperandRole::Def),
+                  writer.use(kind),
+                  immediate(std::to_underlying(runtime::RefKind::Func)),
+                  immediate(0) });
+    // Not a bound, but a select of the zero register all the same, which takes the barrier every such select
+    // takes (Arm64Memory.speculationBarrierOnlyWhereAskedFor).
+    return clamped(writer,
+                   row,
+                   ConditionCode::Equal,
+                   store.spectre == SpectreGuard::Enabled ? store.barrier : SpeculationBarrier::None);
+}
+
+void storeRef(Writer const& writer, RefStore const& store)
+{
+    writer.emit(Mnemonic::SturX, { writer.use(store.word), writer.at(store.pointer, store.offsets.word) });
+    writer.emit(Mnemonic::SturX,
+                { writer.use(slotRowOf(writer, store)), writer.at(store.pointer, store.offsets.row) });
 }
 
 } // namespace isoline::compiler::arm64

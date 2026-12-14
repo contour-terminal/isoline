@@ -28,6 +28,7 @@
 #include <isoline/compiler/translation/testing/Translation.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/RefSlot.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 using isoline::binary::AddressType;
@@ -331,8 +332,8 @@ TEST_CASE("MemoryTranslation.callIndirectCheckOrder")
 TEST_CASE("MemoryTranslation.tableElementsByField")
 {
     // A defined table's table.set: checkTable (OutOfBoundsTableAccess), then storeTableElement, whose
-    // immediates name the table and RefLayout's four field offsets; no 16-byte access anywhere. table.get
-    // reads the same fields.
+    // immediates name the table and where RefSlot's word and row lie; no 16-byte access anywhere. table.get
+    // reads the same slot.
     auto builder = oneFunction(FuncType { .params = { I32 }, .results = {} },
                                {},
                                code({ localGet(0),
@@ -343,10 +344,8 @@ TEST_CASE("MemoryTranslation.tableElementsByField")
     auto const translated = translateOf(builder);
     auto const& function = *translated->function;
     CHECK(instructionsOf(function, Operation::CallStub).empty());
-    auto const& layout = isoline::runtime::RefLayoutOfRef;
-    auto const fields = std::array<uint64_t, 5> {
-        0, layout.kindOffset, layout.heapKindOffset, layout.heapTypeIndexOffset, layout.addressOffset
-    };
+    constexpr auto Layout = isoline::runtime::RefSlot::layout();
+    auto const fields = std::array<uint64_t, 3> { 0, Layout.wordOffset, Layout.rowOffset };
     auto const store = onlyOf(function, Operation::StoreTableElement);
     CHECK(std::ranges::equal(immediatesOf(function, store), fields));
     CHECK(std::ranges::equal(immediatesOf(function, onlyOf(function, Operation::LoadTableElement)), fields));

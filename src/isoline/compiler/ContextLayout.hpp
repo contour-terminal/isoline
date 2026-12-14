@@ -446,18 +446,16 @@ enum class FunctionDispatchField : uint8_t
 /// The last FunctionDispatchField enumerator.
 inline constexpr auto LastFunctionDispatchField = FunctionDispatchField::Address;
 
-/// A field of runtime::Ref as generated code reads and writes a table element in place (RefLayout), in the
-/// order of its offsets.
-enum class RefField : uint8_t
+/// A field of a table slot (runtime::RefSlot) as generated code reads and writes it in place
+/// (runtime::RefSlotLayout), in the order of its offsets.
+enum class RefSlotField : uint8_t
 {
-    Kind,
-    HeapKind,
-    HeapTypeIndex,
-    Address,
+    Word, ///< The reference's word.
+    Row,  ///< Its function's dispatch row, or null.
 };
 
-/// The last RefField enumerator.
-inline constexpr auto LastRefField = RefField::Address;
+/// The last RefSlotField enumerator.
+inline constexpr auto LastRefSlotField = RefSlotField::Row;
 
 /// Where a field of a record lies.
 template <typename Field>
@@ -765,34 +763,24 @@ inline constexpr auto FunctionDispatchLayout = std::to_array<ContextLayoutRow<Fu
       .alignment = alignof(decltype(runtime::FunctionDispatch::address)) },
 });
 
-/// runtime::Ref's fields as runtime::RefLayoutOfRef places them: what a table element is read and written by,
-/// field by field. Ref's heap is a record of its own, so these rows name the fields generated code touches
-/// rather than Ref's members (rowsCoverEveryMember() does not apply); the golden pins them all the same.
-inline constexpr auto RefFieldLayout = std::to_array<ContextLayoutRow<RefField>>({
-    { .field = RefField::Kind,
-      .name = "kind",
-      .offset = runtime::RefLayoutOfRef.kindOffset,
-      .size = sizeof(runtime::RefKind),
-      .alignment = alignof(runtime::RefKind) },
-    { .field = RefField::HeapKind,
-      .name = "heap.kind",
-      .offset = runtime::RefLayoutOfRef.heapKindOffset,
-      .size = sizeof(binary::AbstractHeapType),
-      .alignment = alignof(binary::AbstractHeapType) },
-    { .field = RefField::HeapTypeIndex,
-      .name = "heap.typeIndex",
-      .offset = runtime::RefLayoutOfRef.heapTypeIndexOffset,
-      .size = sizeof(decltype(binary::HeapType::typeIndex)),
-      .alignment = alignof(decltype(binary::HeapType::typeIndex)) },
-    { .field = RefField::Address,
-      .name = "address",
-      .offset = runtime::RefLayoutOfRef.addressOffset,
-      .size = sizeof(decltype(runtime::Ref::address)),
-      .alignment = alignof(decltype(runtime::Ref::address)) },
+/// runtime::RefSlot's fields as runtime::RefSlot::layout() places them: what a table element is read and
+/// written by. The fields are private, so their rows come from the slot's own layout rather than from
+/// offsetof here (rowsCoverEveryMember() does not apply); the golden pins them all the same.
+inline constexpr auto RefSlotFieldLayout = std::to_array<ContextLayoutRow<RefSlotField>>({
+    { .field = RefSlotField::Word,
+      .name = "word",
+      .offset = runtime::RefSlot::layout().wordOffset,
+      .size = sizeof(uint64_t),
+      .alignment = alignof(uint64_t) },
+    { .field = RefSlotField::Row,
+      .name = "row",
+      .offset = runtime::RefSlot::layout().rowOffset,
+      .size = sizeof(runtime::FunctionDispatch const*),
+      .alignment = alignof(runtime::FunctionDispatch const*) },
 });
 
-/// The size of a runtime::Ref: a table's stride, which generated code scales an index by.
-inline constexpr auto RefBytes = runtime::RefLayoutOfRef.size;
+/// The size of a runtime::RefSlot: a table's stride, which generated code scales an index by.
+inline constexpr auto RefSlotBytes = runtime::RefSlot::layout().size;
 
 /// Where a function of a module that reloads its context (machine::ContextReload::AfterEveryCall, P5b
 /// Decision D7) keeps its InstanceContext*: a fixed offset from its frame pointer, on one architecture. The
@@ -921,15 +909,16 @@ static_assert(
     [] {
         auto index = std::size_t { 0 };
         auto end = std::size_t { 0 };
-        for (auto const& row: RefFieldLayout)
+        for (auto const& row: RefSlotFieldLayout)
         {
             if (static_cast<std::size_t>(row.field) != index++ || row.offset < end)
                 return false;
             end = row.offset + row.size;
         }
-        return end <= RefBytes;
+        return end == RefSlotBytes;
     }(),
-    "RefFieldLayout must hold one row per RefField, in order of disjoint offsets within a Ref");
+    "RefSlotFieldLayout must hold one row per RefSlotField, in order of the disjoint offsets that fill a "
+    "slot");
 
 /// The row of @p field in its record's layout table.
 /// @param field The field.
@@ -980,9 +969,9 @@ static_assert(
 }
 
 /// @copydoc layoutOf(PendingAbruptField)
-[[nodiscard]] constexpr ContextLayoutRow<RefField> const& layoutOf(RefField field) noexcept
+[[nodiscard]] constexpr ContextLayoutRow<RefSlotField> const& layoutOf(RefSlotField field) noexcept
 {
-    return RefFieldLayout[static_cast<std::size_t>(field)];
+    return RefSlotFieldLayout[static_cast<std::size_t>(field)];
 }
 
 } // namespace isoline::compiler

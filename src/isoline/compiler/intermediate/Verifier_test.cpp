@@ -998,7 +998,7 @@ TEST_CASE("Verifier.refusesTheRemainingShapes")
             std::ignore = fixture.builder.emit(Operation::LoadTableElement,
                                                std::array { Type::Ref },
                                                std::array { element },
-                                               std::array<uint64_t, 5> { 0, 0, 1, 4, 8 });
+                                               std::array<uint64_t, 3> { 0, 0, 8 });
             fixture.builder.ret({});
         };
         auto same = Fixture {};

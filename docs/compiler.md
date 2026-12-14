@@ -66,7 +66,11 @@ A `Ref` travels through compiled code as one 64-bit word, `kind | heap.kind << 8
 (`RefWordHeapKindShift`, `RefWordAddressShift`): in a register, a spill slot, a block parameter or an argument
 like an `I64`. It is exact with typed function references too (P5b Decision D3): a non-null reference's head
 depends only on its kind and a null's only on its hierarchy (its bottom), so `heap.typeIndex` is always 0.
-Table elements are read and written field by field through the published `RefLayout`.
+A table slot (`runtime::RefSlot`, 16 bytes) holds that word, read and written whole, and beside it the dispatch row
+of the function it names, null for any other reference: what the store gives a reference it puts in a table
+(`Store::slotOf()`), and what compiled `table.set` computes from the word as the store does (`slotRowOf()`), the
+address clamped against `dispatchCapacity` under Spectre mitigation like every other step from an address to a
+row. Only those two make a slot; everything else copies slots, which carry their rows.
 
 A function's dispatch row (`runtime::FunctionDispatch`: code, context, `TypeId` and its own function address,
 24 bytes) lies at `dispatchRows + address × 24`: the store reserves its rows once

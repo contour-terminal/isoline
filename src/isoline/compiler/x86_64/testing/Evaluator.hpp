@@ -180,6 +180,14 @@ inline Evaluation evaluate(machine::MachineFunction const& function,
                 sign = (((a - b) >> 31U) & 1U) != 0;
                 break;
             }
+            case Mnemonic::Cmp32RI8: {
+                auto const a = valueOf(operands[0]) & 0xFFFF'FFFFU;
+                auto const b = valueOf(operands[1]) & 0xFFFF'FFFFU;
+                carry = a < b;
+                zero = a == b;
+                sign = (((a - b) >> 31U) & 1U) != 0;
+                break;
+            }
             case Mnemonic::Movzx32R8: registers[nameOf(operands[0])] = valueOf(operands[1]) & 0xFFU; break;
             case Mnemonic::Test32RR:
                 setLogical(valueOf(operands[0]) & valueOf(operands[1]) & 0xFFFF'FFFFU);

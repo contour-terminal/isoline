@@ -1074,10 +1074,10 @@ template <OperationId Id, typename Poll>
     {
         auto& table = context.store.table(instance.tables[firstIndexOf(indices)]);
         auto const type = table.type.limits.addressType;
-        done = runtime::fillItems(table.elements(),
+        done = runtime::fillItems(table.slots(),
                                   narrowToAddressType(destination, type),
                                   narrowToAddressType(count, type),
-                                  loadReference(referenceSlots(fp, slotOperand<1>(pc))),
+                                  context.store.slotOf(loadReference(referenceSlots(fp, slotOperand<1>(pc)))),
                                   runtime::TrapCode::OutOfBoundsTableAccess,
                                   poll);
     }
@@ -1087,9 +1087,9 @@ template <OperationId Id, typename Poll>
         auto const& from = context.store.table(instance.tables[secondIndexOf(indices)]);
         auto const toType = to.type.limits.addressType;
         auto const fromType = from.type.limits.addressType;
-        done = runtime::copyItems(std::span<runtime::Ref const> { from.elements() },
+        done = runtime::copyItems(from.slots(),
                                   narrowToAddressType(source, fromType),
-                                  to.elements(),
+                                  to.slots(),
                                   narrowToAddressType(destination, toType),
                                   narrowToAddressType(count, binary::copyCountType(toType, fromType)),
                                   runtime::TrapCode::OutOfBoundsTableAccess,
@@ -1100,14 +1100,15 @@ template <OperationId Id, typename Poll>
         static_assert(Id == OperationId::TableInit, "every bulk operation has a body");
         auto& table = context.store.table(instance.tables[secondIndexOf(indices)]);
         auto const& segment = instance.elements[firstIndexOf(indices)];
-        done = runtime::copySegment(segment ? std::span<runtime::Ref const> { *segment }
-                                            : std::span<runtime::Ref const> {},
-                                    static_cast<uint32_t>(source),
-                                    static_cast<uint32_t>(count),
-                                    table.elements(),
-                                    narrowToAddressType(destination, table.type.limits.addressType),
-                                    runtime::TrapCode::OutOfBoundsTableAccess,
-                                    poll);
+        done = runtime::copySegment(
+            segment ? std::span<runtime::Ref const> { *segment } : std::span<runtime::Ref const> {},
+            static_cast<uint32_t>(source),
+            static_cast<uint32_t>(count),
+            table.slots(),
+            narrowToAddressType(destination, table.type.limits.addressType),
+            runtime::TrapCode::OutOfBoundsTableAccess,
+            poll,
+            [&context](runtime::Ref const& reference) { return context.store.slotOf(reference); });
     }
     return done;
 }
@@ -1175,7 +1176,7 @@ template <OperationId Id>
     auto const type = table.type.limits.addressType;
     if constexpr (Id == OperationId::TableSize)
     {
-        fp[slotOperand<0>(pc)] = narrowToAddressType(table.elements().size(), type);
+        fp[slotOperand<0>(pc)] = narrowToAddressType(table.size(), type);
         return next<Id>(state);
     }
     else if constexpr (Id == OperationId::TableGrow)
@@ -1193,14 +1194,15 @@ template <OperationId Id>
     else
     {
         constexpr auto IndexOperand = Id == OperationId::TableGet ? 1U : 0U;
-        auto const index = elementChecked(narrowToAddressType(fp[slotOperand<IndexOperand>(pc)], type),
-                                          table.elements().size());
+        auto const index =
+            elementChecked(narrowToAddressType(fp[slotOperand<IndexOperand>(pc)], type), table.size());
         if (!index) [[unlikely]]
             return trapFlow(runtime::TrapCode::OutOfBoundsTableAccess);
         if constexpr (Id == OperationId::TableGet)
-            storeReference(table.elements()[*index], referenceSlots(fp, slotOperand<0>(pc)));
+            storeReference(table.element(*index), referenceSlots(fp, slotOperand<0>(pc)));
         else
-            table.elements()[*index] = loadReference(referenceSlots(fp, slotOperand<1>(pc)));
+            table.slots()[*index] =
+                context.store.slotOf(loadReference(referenceSlots(fp, slotOperand<1>(pc))));
         return next<Id>(state);
     }
 }
