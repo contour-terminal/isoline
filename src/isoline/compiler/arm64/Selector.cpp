@@ -524,6 +524,13 @@ namespace
         { .operation = Operation::I64Ne, .test = ZeroTest::IsNonZero, .operandCount = 2 },
     });
 
+    /// What is known of an I32 register's bits 63:32 (isZeroExtendedI32()).
+    enum class UpperHalf : uint8_t
+    {
+        Unknown, ///< Anything: a merge, a load, a call's result, a parameter, or an X form's write.
+        Zero,    ///< Zero: W forms alone wrote it.
+    };
+
     /// The ands a bit test folds: a single-bit mask of the value.
     constexpr auto BitTestAnds = std::to_array<Operation>({ Operation::I32And, Operation::I64And });
 
@@ -599,6 +606,7 @@ namespace
             _checkedIndexUses(function.valueCount(), 0, &_memory),
             _widened(function.valueCount(), std::nullopt, &_memory),
             _boundLess(function.valueCount(), std::nullopt, &_memory),
+            _upperHalves(function.valueCount(), UpperHalf::Unknown, &_memory),
             _frameAccounting { intermediate::frameAccountingOf(function) }
         {
         }
@@ -707,6 +715,59 @@ namespace
             auto const& defined = _function.instruction(*definition);
             return (defined.operation == Operation::Load || defined.operation == Operation::AtomicLoad)
                    && defined.type == intermediate::Type::I32;
+        }
+
+        /// Whether @p value, an I32, is zero-extended in its register: noteUpperHalves() saw the row that
+        /// selected its definition, an operation of ZeroExtendingI32Operations or an I32 load, write its
+        /// register as a W register alone (Arm's rule: a write to a W register clears bits 63:32 of its X
+        /// register). Nothing else is taken for one: not a block's parameter (a merge of what its edges
+        /// pass), a call's result or a function's parameter (AAPCS64 leaves an argument's upper half
+        /// unspecified); the guards' contract lets any I32 register hold bits there
+        /// (intermediate/Guards.hpp). The register allocator's moves and spills keep all 64 bits of a General
+        /// register (a MovX, a StrX and LdrX), so a definition moved or spilled stays one.
+        [[nodiscard]] bool isZeroExtendedI32(ValueId value) const noexcept
+        {
+            return _upperHalves[std::to_underlying(value)] == UpperHalf::Zero;
+        }
+
+        /// Notes the results of the row just emitted for the instruction at @p index whose upper half is
+        /// zero: an I32 of an operation ZeroExtendingI32Operations lists, or of a load (isLoadedI32()), whose
+        /// register every instruction the row appended since the @p before-th that writes it writes as a W
+        /// register. What the row emits decides, not the operation: a result the row binds to another
+        /// value's register, or defines by a pseudo or an X register's write, stays unknown.
+        void noteUpperHalves(uint32_t index, uint32_t before)
+        {
+            auto const& instruction = _function.instruction(index);
+            auto const listed = std::ranges::contains(ZeroExtendingI32Operations, instruction.operation);
+            for (auto const result: _function.operands(instruction.results))
+                if (_function.typeOf(result) == intermediate::Type::I32 && (listed || isLoadedI32(result))
+                    && writesOnlyW(_machine.name(registerOf(result)), before))
+                    _upperHalves[std::to_underlying(result)] = UpperHalf::Zero;
+        }
+
+        /// Whether an instruction appended since the @p before-th writes @p reg, and every one that does
+        /// writes it as a W register: an instruction form whose operand slot for it is spelled as one
+        /// (RegisterView::Word), a W arithmetic form or a W load alike.
+        [[nodiscard]] bool writesOnlyW(machine::RegisterName reg, uint32_t before) const noexcept
+        {
+            auto writes = 0U;
+            for (auto const position: std::views::iota(before, _machine.instructionCount()))
+                for (auto const [slot, operand]: core::views::enumerate(_machine.operands(position)))
+                {
+                    auto const* const written = std::get_if<machine::RegisterOperand>(&operand);
+                    if (written == nullptr || written->name != reg
+                        || written->role == machine::OperandRole::Use)
+                        continue;
+                    auto const mnemonic = mnemonicOf(_machine.instruction(position).opcode);
+                    if (!mnemonic)
+                        return false;
+                    auto const slots = encodingRow(*mnemonic).slots;
+                    if (static_cast<std::size_t>(slot) >= slots.size()
+                        || slots[static_cast<std::size_t>(slot)].view != RegisterView::Word)
+                        return false;
+                    ++writes;
+                }
+            return writes != 0;
         }
 
         /// The constant @p value is, if an integer constant defines it: its bits, zero above an I32's.
@@ -1274,6 +1335,7 @@ namespace
                     _callClobbers = machine::ClobberScope::Unpreserved;
                     if (safepoint)
                         recordSafepoint(index, *safepoint, before);
+                    noteUpperHalves(index, before);
                 }
             }
             return {};
@@ -3037,10 +3099,14 @@ namespace
 
         /// @p check as checkMemory32() takes it: index-clamped with its limit (clampedFor()), or else with
         /// its index widened where its checks share it (widenedFor()).
-        [[nodiscard]] MemoryCheck clampedOrWidenedFor(uint32_t index, MemoryCheck const& check)
+        [[nodiscard]] MemoryCheck clampedOrWidenedFor(uint32_t index, MemoryCheck check)
         {
+            // An index a W instruction of its own wrote is zero-extended already: its register is its
+            // widening, and no W move is made of it.
+            if (isZeroExtendedI32(operandsOf(index)[0]))
+                check.widenedIndex = registerOf(operandsOf(index)[0]);
             auto const clamped = clampedFor(index, check);
-            return clamped.limit ? clamped : widenedFor(index, clamped);
+            return clamped.limit || clamped.widenedIndex ? clamped : widenedFor(index, clamped);
         }
 
         [[nodiscard]] MemoryCheck widenedFor(uint32_t index, MemoryCheck check)
@@ -3188,6 +3254,8 @@ namespace
         };
         /// Per bound value, its latest bound − size register; none before one is made.
         std::pmr::vector<std::optional<BoundLess>> _boundLess;
+        /// Per value, whether its register's upper half is known zero (noteUpperHalves()).
+        std::pmr::vector<UpperHalf> _upperHalves;
         uint32_t _entryInstruction = 0; ///< Pseudo::Entry, in the entry block.
         /// Whether the frame's counts are charged or only checked (intermediate::frameAccountingOf()).
         intermediate::FrameAccounting _frameAccounting;

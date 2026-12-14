@@ -100,6 +100,27 @@ enum class Pattern : uint8_t
 /// The last Pattern enumerator.
 inline constexpr auto LastPattern = Pattern::IntoDirectTailCall;
 
+/// The I32 operations every row of which writes a W register (Selection.def), so that their result's
+/// upper half is zero: Arm's rule that a write to a W register zeroes bits 63:32 of its X register. A memory
+/// check of an index they define takes its register as the index zero-extended (isZeroExtendedI32()). Each
+/// row: add (AddW, AddImmediateW, AddShiftedW, MaddW), sub (SubW, SubImmediateW, SubShiftedW, MsubW), mul
+/// (MaddW), and, or and xor (their W register, shifted and logical-immediate forms), the shifts (LslvW,
+/// AsrvW, LsrvW, UbfmW, SbfmW) and the rotates (RorvW, ExtrW). Arm64Selector.zeroExtendingOperations-
+/// WriteOnlyWRegisters holds them to the table: a row of another width added to one of them fails it.
+inline constexpr auto ZeroExtendingI32Operations = std::to_array<intermediate::Operation>({
+    intermediate::Operation::I32Add,
+    intermediate::Operation::I32Sub,
+    intermediate::Operation::I32Mul,
+    intermediate::Operation::I32And,
+    intermediate::Operation::I32Or,
+    intermediate::Operation::I32Xor,
+    intermediate::Operation::I32Shl,
+    intermediate::Operation::I32ShrS,
+    intermediate::Operation::I32ShrU,
+    intermediate::Operation::I32Rotl,
+    intermediate::Operation::I32Rotr,
+});
+
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
 {

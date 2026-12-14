@@ -202,7 +202,8 @@ namespace
     [[nodiscard]] VirtualRegister indexClampedPointer(Writer const& writer, MemoryCheck const& check)
     {
         Require(check.limit.has_value());
-        auto const index = guardedIndex(writer, intermediate::Type::I32, check.index);
+        auto const index = check.widenedIndex ? *check.widenedIndex
+                                              : guardedIndex(writer, intermediate::Type::I32, check.index);
         auto const pointer = writer.create(RegisterClass::General);
         writer.emit(Mnemonic::AddX, { writer.def(pointer), writer.use(check.base), writer.use(index) });
         writer.emit(Mnemonic::SubsX,
