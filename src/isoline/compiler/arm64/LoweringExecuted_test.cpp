@@ -1420,6 +1420,49 @@ TEST_CASE("Arm64Memory.wrappedIndexUsesTheLowWord")
             }
 }
 
+TEST_CASE("Arm64Memory.indexClampEdgesMatchTheReference")
+{
+    // The index clamp (intermediate::MemoryClamp::Index) is taken only where offset 0 + size lies within the
+    // memory's declared minimum: a span equal to the minimum takes it, one byte more keeps the pointer clamp,
+    // as does a maximal offset. Each traps exactly where the reference does, at every index across the bound,
+    // and a loop that grows the memory each iteration reads its new last word: the bound is the one read
+    // after the grow, the limit made from it in its block.
+    constexpr auto Wat = std::string_view { R"((module
+  (memory $equal 8 (pagesize 1))
+  (memory $short 7 (pagesize 1))
+  (func (param i32) (result i64) (i64.load $equal (local.get 0)))
+  (func (param i32) (result i64) (i64.load $short (local.get 0)))
+  (func (param i32) (result i64) (i64.load $equal offset=0xFFFFFFF8 (local.get 0)))
+  (func (param i32) (result i64)
+    (local $sum i64)
+    (loop $grow
+      (drop (memory.grow $equal (i32.const 1)))
+      (i64.store $equal (i32.sub (memory.size $equal) (i32.const 8)) (i64.extend_i32_u (memory.size $equal)))
+      (local.set $sum (i64.add (local.get $sum)
+        (i64.load $equal (i32.sub (memory.size $equal) (i32.const 8)))))
+      (br_if $grow (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+    (i64.add (local.get $sum) (i64.load $equal (i32.sub (memory.size $equal) (i32.const 7))))))
+)" };
+    auto const module = moduleOf(Wat);
+    for (auto const spectre: SpectreModes)
+    {
+        CAPTURE(static_cast<int>(spectre));
+        auto instance = compiled(module, {}, CompileChoices { .spectre = spectre });
+        for (auto const index: { 0U, 1U, 6U, 7U, 8U, 0xFFFF'FFF8U, 0xFFFF'FFFFU })
+            for (auto const codeIndex: { 0U, 1U, 2U })
+            {
+                CAPTURE(index, codeIndex);
+                matchesTheReference(*instance, module, codeIndex, { I32 { index } });
+            }
+        // Grown three times, then an access one byte past the last word traps.
+        auto const thrice = std::vector<Value> { I32 { 3 } };
+        auto grown = compiled(module, {}, CompileChoices { .spectre = spectre });
+        CHECK(trapOf(grown->call(3, thrice)) == TrapCode::OutOfBoundsMemoryAccess);
+        auto fresh = compiled(module, {}, CompileChoices { .spectre = spectre });
+        matchesTheReference(*fresh, module, 3, thrice);
+    }
+}
+
 TEST_CASE("Arm64Memory.straddlingAccessTraps")
 {
     // Every width and both address types: an access whose end, index + offset + size, is the memory's size

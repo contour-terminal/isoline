@@ -251,6 +251,7 @@ namespace
             case Pseudo::LoadIncomingVector:
             case Pseudo::LoadVectorConstant:
             case Pseudo::Poll:
+            case Pseudo::PollCountdown:
             case Pseudo::PollStored:
             case Pseudo::TrapIf:
             case Pseudo::TrapIfSubject:

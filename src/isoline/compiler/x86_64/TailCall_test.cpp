@@ -310,7 +310,7 @@ TEST_CASE("X86_64TailCall.crossInstanceRestoresContext")
         SKIP("the code is x86-64's");
     constexpr auto Provider = std::string_view { R"((module
   (memory 1) (data (i32.const 8) "\de\00\00\00")
-  (global $g i32 (i32.const 222))
+  (global $g (mut i32) (i32.const 222))
   (table (export "table") 1 funcref) (elem (i32.const 0) $c)
   (func $c (result i32) (i32.add (global.get $g) (i32.load (i32.const 8)))))
 )" };
@@ -318,7 +318,7 @@ TEST_CASE("X86_64TailCall.crossInstanceRestoresContext")
   (type $t (func (result i32)))
   (import "provider" "table" (table 1 funcref))
   (memory 1) (data (i32.const 8) "\0b\00\00\00")
-  (global $g i32 (i32.const 111))
+  (global $g (mut i32) (i32.const 111))
   (func $a (result i32)
     (i32.add (call $b) (i32.add (global.get $g) (i32.load (i32.const 8)))))
   (func $b (result i32) (return_call_indirect (type $t) (i32.const 0))))

@@ -76,6 +76,15 @@ namespace
         return memory;
     }
 
+    /// The pseudo-instruction a poll's emitter appends: Poll, PollCountdown, or PollStored for the stored
+    /// form.
+    [[nodiscard]] constexpr Pseudo pollPseudoOf(EmitterKind kind) noexcept
+    {
+        if (kind == EmitterKind::Poll)
+            return Pseudo::Poll;
+        return kind == EmitterKind::PollCountdown ? Pseudo::PollCountdown : Pseudo::PollStored;
+    }
+
     /// An operand that an operation reads only as an access's address: a guard's address may fold into it,
     /// [base + index + displacement], without a register of its own (GuardedAddress).
     struct AddressOperand
@@ -1708,9 +1717,18 @@ namespace
             return folded.condition;
         }
 
-        /// The register views of table @p table of the instance.
+        /// The register views of table @p table of the instance: table 0's straight from the context
+        /// (InstanceContextField::Table0), any other's through the context's tables.
         [[nodiscard]] VirtualRegister tableViewOf(uint64_t table)
         {
+            if (table == 0)
+            {
+                auto const view = _writer.general();
+                _writer.emit(
+                    Mnemonic::Mov64RM,
+                    { _writer.def(view), at(Gpr::R14, layoutOf(InstanceContextField::Table0).offset) });
+                return view;
+            }
             auto const tables = _writer.general();
             _writer.emit(
                 Mnemonic::Mov64RM,
@@ -2995,22 +3013,23 @@ namespace
         switch (row.emitter.kind)
         {
             case EmitterKind::Poll:
+            case EmitterKind::PollCountdown:
             case EmitterKind::PollStored: {
                 auto pollOperands = std::pmr::vector<MachineOperand> { &_memory };
                 auto steps = std::optional<VirtualRegister> {};
-                if (emitter.kind == EmitterKind::Poll)
+                if (emitter.kind != EmitterKind::PollStored)
                 {
                     steps = copyOf(operands[0], Type::I64);
                     pollOperands.push_back(_writer.useDef(*steps));
-                    pollOperands.push_back(_writer.use(registerOf(operands[1])));
+                    if (emitter.kind == EmitterKind::Poll)
+                        pollOperands.push_back(_writer.use(registerOf(operands[1])));
                 }
                 pollOperands.push_back(immediate(static_cast<int64_t>(immediates[0])));
                 // Its slow path keeps what the host call would clobber (pollSlowPath()): a loop's values
                 // stay in their registers across the poll.
                 pollOperands.emplace_back(
                     machine::ClobberOperand { .convention = machine::Convention::Safepoint });
-                auto const poll = _writer.append(
-                    emitter.kind == EmitterKind::Poll ? Pseudo::Poll : Pseudo::PollStored, pollOperands);
+                auto const poll = _writer.append(pollPseudoOf(emitter.kind), pollOperands);
                 _machine.addCallSite(poll, stubOutgoingBytes(_conventions.host, 1, _memory));
                 if (steps)
                     define(index, *steps);

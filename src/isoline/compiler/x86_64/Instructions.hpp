@@ -58,12 +58,15 @@ enum class Pseudo : uint8_t
     LoadIncomingFloat,   ///< Defines a Float register from an incoming stack argument (its offset).
     LoadIncomingVector,  ///< Defines a Float register from an incoming V128 stack argument's 16 bytes.
     Poll,                ///< The poll fast path on its countdown (a UseDef), the slow path out of line.
-    PollStored,          ///< The poll fast path on the stored countdown, the slow path out of line.
-    CallDirect,          ///< A call of a function of the module, by its code index and the bytes of stack
-                         ///< arguments it pops (Immediates), which the caller subtracts again.
-    CallDispatched,      ///< A call through a dispatch row: compiled code, or the host-call path.
-    CallStub,            ///< A call of a runtime stub, by its row (an Immediate), under the host
-                         ///< convention.
+    /// Poll without the interrupt flag's test: a loop back edge a callee's entry poll covers
+    /// (translation/BackEdgePolls.hpp).
+    PollCountdown,
+    PollStored,             ///< The poll fast path on the stored countdown, the slow path out of line.
+    CallDirect,             ///< A call of a function of the module, by its code index and the bytes of stack
+                            ///< arguments it pops (Immediates), which the caller subtracts again.
+    CallDispatched,         ///< A call through a dispatch row: compiled code, or the host-call path.
+    CallStub,               ///< A call of a runtime stub, by its row (an Immediate), under the host
+                            ///< convention.
     RestoreInstanceContext, ///< r14 from its Use, after a call that may have set another instance's.
     /// memory.copy of operands below 2^32: its destination and source memory (Immediates), the function's
     /// constant 0 its clamps read (a ConstantOperand; an Immediate without the Spectre guard), its offset
@@ -532,6 +535,8 @@ struct PseudoConstraints
     /// Poll's layout: its countdown, the interrupt flag's address and its site, the host convention's
     /// clobbers.
     static constexpr auto PollLayout = CallLayout { .lead = 3, .arguments = 0, .results = 0 };
+    /// PollCountdown's layout: its countdown and its site, the host convention's clobbers.
+    static constexpr auto PollCountdownLayout = CallLayout { .lead = 2, .arguments = 0, .results = 0 };
     /// PollStored's layout: its site, the host convention's clobbers.
     static constexpr auto PollStoredLayout = CallLayout { .lead = 1, .arguments = 0, .results = 0 };
 
@@ -588,6 +593,11 @@ struct PseudoConstraints
                                             Host,
                                             detail::Positions::None,
                                             detail::Positions::None);
+    static constexpr auto PollCountdown = detail::callRows<PollCountdownLayout.size()>(
+        std::array { detail::general(machine::OperandRole::UseDef), detail::NotRead },
+        Host,
+        detail::Positions::None,
+        detail::Positions::None);
     static constexpr auto PollStored = detail::callRows<PollStoredLayout.size()>(
         std::array { detail::NotRead }, Host, detail::Positions::None, detail::Positions::None);
     static constexpr auto CallDirect =
@@ -689,6 +699,7 @@ struct PseudoConstraints
         LoadIncomingFloat,
         LoadIncomingVector,
         Poll,
+        PollCountdown,
         PollStored,
         CallDirect,
         CallDispatched,

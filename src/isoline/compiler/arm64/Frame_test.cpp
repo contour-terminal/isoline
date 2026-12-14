@@ -137,12 +137,50 @@ struct Disassembly
 }
 
 /// The function of code index @p codeIndex of @p code: up to the next function, or to the trampoline.
-[[nodiscard]] Disassembly functionOf(CompiledCode const& code, uint32_t codeIndex)
+/// The word of @p code at @p offset.
+[[nodiscard]] uint32_t codeWordAt(CompiledCode const& code, std::size_t offset)
+{
+    auto word = uint32_t { 0 };
+    for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { 4 }))
+        word |= std::to_integer<uint32_t>(code.code[offset + index]) << (8 * index);
+    return word;
+}
+
+/// Where function @p codeIndex's tail entry (FunctionLowering::tailEntry()) begins: the last range of its
+/// code whose first word, past the call target's hardening, loads the interrupt flag's address into x16 or
+/// the frame counts' pair into x12 and x13; its code's end where it has none.
+[[nodiscard]] std::size_t tailEntryOffsetOf(CompiledCode const& code, uint32_t codeIndex)
 {
     auto const begin = code.functionOffsets[codeIndex];
     auto const end = codeIndex + 1 < code.functionOffsets.size() ? code.functionOffsets[codeIndex + 1]
                                                                  : code.trampolineOffset;
-    return disassembled(code, begin, end);
+    auto const flag =
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::InterruptFlag).offset;
+    auto const pair =
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::StackValuesLeft).offset;
+    auto const loadFlag = uint32_t { 0xF940'0000U } | static_cast<uint32_t>(flag / 8) << 10 | 28U << 5 | 16U;
+    auto const loadPair =
+        uint32_t { 0xA940'0000U } | static_cast<uint32_t>(pair / 8) << 15 | 13U << 10 | 28U << 5 | 12U;
+    auto found = std::size_t { end };
+    for (auto const& frame: code.frames)
+    {
+        auto offset = std::size_t { frame.functionOffset };
+        if (offset <= begin || offset >= end)
+            continue;
+        while (offset + 4 <= end
+               && (codeWordAt(code, offset) == 0xD503'245FU || codeWordAt(code, offset) == 0xD503'233FU))
+            offset += 4;
+        if (offset + 4 <= end
+            && (codeWordAt(code, offset) == loadFlag || codeWordAt(code, offset) == loadPair))
+            found = frame.functionOffset;
+    }
+    return found;
+}
+
+/// Function @p codeIndex of @p code: its entry, body and out-of-line paths, up to its tail entry.
+[[nodiscard]] Disassembly functionOf(CompiledCode const& code, uint32_t codeIndex)
+{
+    return disassembled(code, code.functionOffsets[codeIndex], tailEntryOffsetOf(code, codeIndex));
 }
 
 /// The trampoline of @p code: up to the first adapter.
@@ -305,6 +343,22 @@ TEST_CASE("Arm64Lowering.pollTestsBeforeDecrement")
                 loads.push_back(registerAt(word, 0));
         CHECK(std::ranges::count(loads, 15U) == 2);
         CHECK(loads.size() == 3);
+    }
+}
+
+TEST_CASE("Arm64Lowering.aBackEdgeACallCoversTestsNoFlag")
+{
+    // #42 item 1: in Production code a loop that calls $f on every path charges its back edge (cbz, sub #1)
+    // but leaves the flag to $f's entry poll: the function's only flag test is its own entry's. Deterministic
+    // code tests it at the back edge too.
+    constexpr auto Wat = std::string_view { "(module (func $f) (func (loop $l (call $f) (br $l))))" };
+    for (auto const mode: { isoline::runtime::ExecutionMode::Production, Deterministic })
+    {
+        auto const function = functionOf(compiled(Wat, mode), 1);
+        INFO(function.text());
+        auto const flagTests = std::ranges::count(function.rows, Mnemonic::LdrB);
+        CHECK(flagTests == (mode == Deterministic ? 2 : 1));
+        CHECK(function.find(std::to_array({ Mnemonic::CbzX, Mnemonic::SubImmediateX })).has_value());
     }
 }
 
@@ -513,12 +567,59 @@ TEST_CASE("Arm64Lowering.storesOfZeroUseTheZeroRegister")
             CHECK(((function.words[index] >> 5) & 0xFFFF) != 0);
 }
 
+namespace
+{
+/// A module whose function 0 calls: its frame is charged, not only checked.
+constexpr auto CallingModule = std::string_view { "(module (func (param i32) (result i32) (call 1 (local.get "
+                                                  "0))) (func (param i32) (result i32) (local.get 0)))" };
+
+/// A module of one function whose loop polls at its back edge: its frame is charged, not only checked.
+constexpr auto PollingModule = std::string_view {
+    "(module (func (param i32) (result i32) (loop (br_if 0 (local.get 0))) (local.get 0)))"
+};
+} // namespace
+
+TEST_CASE("Arm64Lowering.leafChecksItsFrameWithoutCharging")
+{
+    // A function that runs no other code while its frame lives (FrameAccounting::CheckedOnly) checks the two
+    // counts as a charge would, trapping by b.lo, and stores nothing: no stp at entry, no release before its
+    // ret. Its caller charges and releases.
+    auto const code = compiled(CallingModule);
+    auto const leaf = functionOf(code, 1);
+    INFO(leaf.text());
+    auto const check = std::to_array({ Mnemonic::LdpX,
+                                       Mnemonic::SubsImmediateW,
+                                       Mnemonic::BCond,
+                                       Mnemonic::SubsImmediateX,
+                                       Mnemonic::BCond });
+    auto const checked = leaf.find(check);
+    REQUIRE(checked.has_value());
+    CHECK(leaf.rows[*checked + check.size()] != std::optional<Mnemonic> { Mnemonic::StpX });
+    for (auto const position: { *checked + 2, *checked + 4 })
+        CHECK((leaf.words[position] & 0xFU) == 3U); // lo
+    auto const release =
+        std::to_array({ Mnemonic::LdpX, Mnemonic::AddImmediateW, Mnemonic::AddImmediateX, Mnemonic::StpX });
+    CHECK_FALSE(leaf.find(release).has_value());
+    auto const caller = functionOf(code, 0);
+    INFO(caller.text());
+    CHECK(caller
+              .find(std::to_array({ Mnemonic::LdpX,
+                                    Mnemonic::SubsImmediateW,
+                                    Mnemonic::BCond,
+                                    Mnemonic::SubsImmediateX,
+                                    Mnemonic::BCond,
+                                    Mnemonic::StpX }))
+              .has_value());
+    CHECK(caller.find(release).has_value());
+}
+
 TEST_CASE("Arm64Lowering.enterFrameChecksBeforeAllocating")
 {
     // The entry in the reference's order: the FunctionEntry poll, the call depth, the stack values, the
     // native stack; only then does sp move (the frame record's pre-indexed stp). Every check traps by b.lo.
-    // The two counts are one pair of words: one ldp, each charged, one stp.
-    auto const code = compiled("(module (func (param i32) (result i32) (local.get 0)))");
+    // The two counts are one pair of words: one ldp, each charged, one stp. The function calls, so its frame
+    // is charged (FrameAccounting::Charged).
+    auto const code = compiled(CallingModule);
     auto const function = functionOf(code, 0);
     INFO(function.text());
     auto const push = function.positionsOf(Mnemonic::StpXPreIndex);
@@ -543,26 +644,24 @@ TEST_CASE("Arm64Lowering.enterFrameChecksBeforeAllocating")
     }
     CHECK(registerAt(function.words[*charged + 1], 0) == 17);
     CHECK(registerAt(function.words[*charged + 3], 0) == 16);
-    // The native check: x16 = limit + frame + reserve, by add immediates (the reserve's 16 KiB and the
-    // frame's bytes), sp into x17, compared; lo traps. The sum cannot wrap, so no borrow is tested.
+    // The native check: x16 = floor + frame, the floor being the limit with the reserve folded in, by an add
+    // immediate of the frame's bytes; then sp compared with x16 itself (cmp sp, x16), no copy of sp; lo
+    // traps. The sum cannot wrap, so no borrow is tested.
     auto const start = *charged + charge.size();
-    auto const check = std::to_array({ Mnemonic::LdrX,
-                                       Mnemonic::AddImmediateX,
-                                       Mnemonic::AddImmediateX,
-                                       Mnemonic::AddImmediateX,
-                                       Mnemonic::SubsX,
-                                       Mnemonic::BCond });
+    auto const check =
+        std::to_array({ Mnemonic::LdrX, Mnemonic::AddImmediateX, Mnemonic::CmpStackX, Mnemonic::BCond });
     CHECK(function.hasAt(start, check));
     CHECK(start + check.size() == push.front());
-    CHECK(registerAt(function.words[start], 5) == 28);     // the limit is the execution state's
-    CHECK(registerAt(function.words[start + 3], 5) == 31); // sp into x17
-    CHECK(registerAt(function.words[start + 3], 0) == 17);
-    // The reserve's 16 KiB (lsl #12) and the frame's bytes, a multiple of 16.
-    auto const added =
-        (((function.words[start + 1] >> 10) & 0xFFF) * 4096) + ((function.words[start + 2] >> 10) & 0xFFF);
-    CHECK(added > isoline::compiler::machine::StubReserveBytes);
+    CHECK(registerAt(function.words[start], 5) == 28); // the floor is the execution state's
+    CHECK(std::size_t { (function.words[start] >> 10) & 0xFFF } * 8
+          == isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::NativeStackFloor).offset);
+    CHECK(registerAt(function.words[start + 2], 16) == 16); // sp against x16
+    // The frame's bytes alone, a multiple of 16, unshifted.
+    auto const added = (function.words[start + 1] >> 10) & 0xFFF;
+    CHECK(((function.words[start + 1] >> 22) & 1) == 0);
+    CHECK(added < isoline::compiler::machine::StubReserveBytes);
     CHECK(added % 16 == 0);
-    for (auto const position: { *charged + 2, *charged + 4, start + 5 })
+    for (auto const position: { *charged + 2, *charged + 4, start + 3 })
         CHECK((function.words[position] & 0xF) == 3); // lo
     // Nothing before the push writes sp.
     for (auto const index: std::views::iota(std::size_t { 0 }, push.front()))
@@ -1205,20 +1304,21 @@ TEST_CASE("Arm64Lowering.entryWithoutAPollHasNoSlowPath")
     CHECK(bare.words.size() < polled.words.size());
 }
 
-TEST_CASE("Arm64Lowering.nativeCheckAddsTheReserveByItsParts")
+TEST_CASE("Arm64Lowering.nativeCheckAddsTheFrameByItsParts")
 {
-    // The native check adds frame + StubReserveBytes to the limit by one add immediate per part: the 4 KiB
-    // multiples (lsl #12), then the rest, which a frame of a 4 KiB multiple has none of.
+    // The native check loads the floor (the limit with StubReserveBytes folded in) and adds the frame's bytes
+    // alone by one add immediate per part: the 4 KiB multiples (lsl #12), then the rest, which a frame of a
+    // 4 KiB multiple has none of; then cmp sp, x16 directly, and b.lo.
     auto const additionsOf = [](uint64_t frameBytes) {
         auto const function = encodedWithFrame(1, frameBytes);
         INFO(function.text());
-        auto const limit = static_cast<uint32_t>(
-            isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::NativeStackLimit).offset);
+        auto const floor = static_cast<uint32_t>(
+            isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::NativeStackFloor).offset);
         auto const loads = function.positionsOf(Mnemonic::LdrX);
         auto const load = std::ranges::find_if(loads, [&](std::size_t at) {
             auto const word = function.words[at];
             return registerAt(word, 5) == 28 && registerAt(word, 0) == 16
-                   && ((word >> 10) & 0xFFF) * 8 == limit;
+                   && ((word >> 10) & 0xFFF) * 8 == floor;
         });
         REQUIRE(load != loads.end());
         auto parts = std::vector<std::pair<uint32_t, uint32_t>> {};
@@ -1228,28 +1328,29 @@ TEST_CASE("Arm64Lowering.nativeCheckAddsTheReserveByItsParts")
             auto const word = function.words[*load + 1 + parts.size()];
             parts.emplace_back((word >> 10) & 0xFFF, (word >> 22) & 1);
         }
+        // sp compared with x16 itself (subs xzr, sp, x16, uxtx), no copy of sp first; a borrow traps.
+        auto const compare = *load + 1 + parts.size();
+        CHECK(function.hasAt(compare, std::to_array({ Mnemonic::CmpStackX, Mnemonic::BCond })));
+        CHECK(registerAt(function.words[compare], 16) == 16);
+        CHECK((function.words[compare + 1] & 0xF) == 3); // lo
         return parts;
     };
-    // The reserve's 4 KiB pages as the 12-bit immediate the add encodes, in the type the parts are read in.
-    static_assert((isoline::compiler::machine::StubReserveBytes >> 12) + 1 <= 0xFFF);
-    constexpr auto Pages = static_cast<uint32_t>(isoline::compiler::machine::StubReserveBytes >> 12);
     using Parts = std::vector<std::pair<uint32_t, uint32_t>>;
-    CHECK(additionsOf(16) == Parts { { Pages, 1 }, { 16, 0 } });
-    CHECK(additionsOf(4096) == Parts { { Pages + 1, 1 } });
-    CHECK(additionsOf(4096 + 4080) == Parts { { Pages + 1, 1 }, { 4080, 0 } });
+    CHECK(additionsOf(16) == Parts { { 16, 0 } });
+    CHECK(additionsOf(4096) == Parts { { 1, 1 } });
+    CHECK(additionsOf(4096 + 4080) == Parts { { 1, 1 }, { 4080, 0 } });
 }
 
 TEST_CASE("Arm64Lowering.entryChecksPastTwentyFourBits")
 {
-    // A frame cost past 24 bits (16 Mi stack values) or a native reserve past them (a 16 MiB frame) is past
-    // what one or two add or subs immediates reach; it takes 2 Mi locals and more, far past the default
-    // DecodeLimits, so the function's charges are given such a cost after translation and its frame such a
-    // size after allocation. The charge then goes one count at a time (the call depth by its ldr, subs, b.lo,
-    // str; the stack values by theirs, the cost a constant in x17), and the native check adds the reserve
-    // through x17.
+    // A frame cost past 24 bits (16 Mi stack values) or a frame past them (16 MiB) is past what one or two
+    // add or subs immediates reach; it takes 2 Mi locals and more, far past the default DecodeLimits, so the
+    // function's charges are given such a cost after translation and its frame such a size after allocation.
+    // The charge then goes one count at a time (the call depth by its ldr, subs, b.lo, str; the stack values
+    // by theirs, the cost a constant in x17), and the native check adds the frame's bytes through x17.
     constexpr auto Cost = (uint64_t { 1 } << 24) + 3;
     constexpr auto FrameBytes = uint64_t { 1 } << 24;
-    auto const function = encodedWithFrame(Cost, FrameBytes);
+    auto const function = encodedWithFrame(Cost, FrameBytes, PollingModule);
     INFO(function.text());
     auto const stateOffset = [](isoline::compiler::ExecutionStateField field, uint32_t scale) {
         return static_cast<uint32_t>(isoline::compiler::layoutOf(field).offset) / scale;
@@ -1282,19 +1383,20 @@ TEST_CASE("Arm64Lowering.entryChecksPastTwentyFourBits")
     CHECK((function.words[charge + 1] & 0xF) == 3);
     CHECK(((function.words[charge + 2] >> 10) & 0xFFF)
           == stateOffset(isoline::compiler::ExecutionStateField::StackValuesLeft, 8));
-    // The native check: ldr x16, [x28, #limit]; the reserve into x17; add x16, x16, x17; then sp against it.
-    auto const limit = charge + 3;
-    REQUIRE(function.rows[limit] == Mnemonic::LdrX);
-    CHECK(((function.words[limit] >> 10) & 0xFFF)
-          == stateOffset(isoline::compiler::ExecutionStateField::NativeStackLimit, 8));
-    auto const [reserve, reserveWords] = constantAt(function, limit + 1, 17);
-    CHECK(reserve == FrameBytes + isoline::compiler::machine::StubReserveBytes);
-    auto const sum = limit + 1 + reserveWords;
+    // The native check: ldr x16, [x28, #floor]; the frame's bytes into x17; add x16, x16, x17; then sp
+    // against it.
+    auto const floor = charge + 3;
+    REQUIRE(function.rows[floor] == Mnemonic::LdrX);
+    CHECK(((function.words[floor] >> 10) & 0xFFF)
+          == stateOffset(isoline::compiler::ExecutionStateField::NativeStackFloor, 8));
+    auto const [frame, frameWords] = constantAt(function, floor + 1, 17);
+    CHECK(frame == FrameBytes);
+    auto const sum = floor + 1 + frameWords;
     REQUIRE(function.rows[sum] == Mnemonic::AddX);
     CHECK(registerAt(function.words[sum], 0) == 16);
     CHECK(registerAt(function.words[sum], 5) == 16);
     CHECK(registerAt(function.words[sum], 16) == 17);
-    CHECK(function.find(std::to_array({ Mnemonic::SubsX, Mnemonic::BCond }), sum).has_value());
+    CHECK(function.hasAt(sum + 1, std::to_array({ Mnemonic::CmpStackX, Mnemonic::BCond })));
 }
 
 namespace

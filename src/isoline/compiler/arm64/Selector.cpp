@@ -29,6 +29,7 @@
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
+#include <isoline/compiler/intermediate/FrameAccounting.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/KnownBits.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
@@ -58,6 +59,15 @@ namespace
     /// How many units of work selection does between polls of its cancellation: each instruction it handles,
     /// and each of its operands and immediates (a switch's targets among them) one more.
     constexpr auto CancellationInterval = uint64_t { 65'536 };
+
+    /// The pseudo-instruction a poll's emitter appends: Poll, PollCountdown, or PollStored for the stored
+    /// form.
+    [[nodiscard]] constexpr Pseudo pollPseudoOf(EmitterKind kind) noexcept
+    {
+        if (kind == EmitterKind::Poll)
+            return Pseudo::Poll;
+        return kind == EmitterKind::PollCountdown ? Pseudo::PollCountdown : Pseudo::PollStored;
+    }
 
     /// The operand width of an integer type: W for I32, X for every other (I64, Ref, Pointer).
     [[nodiscard]] constexpr OperandWidth widthOf(Type type) noexcept
@@ -567,7 +577,10 @@ namespace
             _ranges { ranges },
             _statistics { statistics },
             _memory { context.memory },
-            _machine { context.memory, context.contextReload },
+            _machine { context.memory,
+                       context.contextReload,
+                       context.config.spectre == SpectreGuard::Disabled ? SpeculationBarrier::None
+                                                                        : context.config.speculationBarrier },
             _writer { _machine, machine::BlockId { 0 } },
             _definition(function.valueCount(), intermediate::Unnumbered, &_memory),
             _uses(function.valueCount(), 0, &_memory),
@@ -584,7 +597,9 @@ namespace
             _leader(function.blockCount(), 0, &_memory),
             _indexed(function.valueCount(), std::nullopt, &_memory),
             _checkedIndexUses(function.valueCount(), 0, &_memory),
-            _widened(function.valueCount(), std::nullopt, &_memory)
+            _widened(function.valueCount(), std::nullopt, &_memory),
+            _boundLess(function.valueCount(), std::nullopt, &_memory),
+            _frameAccounting { intermediate::frameAccountingOf(function) }
         {
         }
 
@@ -601,7 +616,12 @@ namespace
             return countUses()
                 .and_then([this] { return decide(); })
                 .and_then([this] { return emit(); })
-                .transform([this] { return std::move(_machine); });
+                .transform([this] {
+                    // A frame only checked ran no other code (FrameAccounting::CheckedOnly): no call site.
+                    Require(_frameAccounting == intermediate::FrameAccounting::Charged
+                            || _machine.callSites().empty());
+                    return std::move(_machine);
+                });
         }
 
       private:
@@ -835,11 +855,29 @@ namespace
                              .match = Match { .folded = { mask }, .immediates = { operands[1] } } };
         }
 
-        /// The single-bit test a branch at @p user on @p condition is: the and itself, or its zero test.
+        /// The single-bit test @p condition is when an i32.wrap_i64 of a single-bit i64.and below bit 32
+        /// defines it, both folding into @p user: the wrap keeps that bit as it is, so the branch tests it in
+        /// the and's operand.
+        [[nodiscard]] std::optional<BitTest> wrappedBitTestOf(uint32_t user, ValueId condition) const noexcept
+        {
+            auto const wrap = foldable(user, condition, std::array { Operation::I32WrapI64 });
+            if (!wrap)
+                return std::nullopt;
+            auto bitTest = singleBitAndOf(*wrap, operandsOf(*wrap)[0]);
+            if (!bitTest || bitTest->bit >= 32)
+                return std::nullopt;
+            bitTest->match.folded[1] = wrap;
+            return bitTest;
+        }
+
+        /// The single-bit test a branch at @p user on @p condition is: the and itself, it under an
+        /// i32.wrap_i64, or its zero test.
         [[nodiscard]] std::optional<BitTest> bitTestOf(uint32_t user, ValueId condition) const noexcept
         {
             if (auto direct = singleBitAndOf(user, condition))
                 return direct;
+            if (auto wrapped = wrappedBitTestOf(user, condition))
+                return wrapped;
             auto const zeroTest = zeroTestOf(user, condition);
             if (!zeroTest)
                 return std::nullopt;
@@ -913,20 +951,7 @@ namespace
                         return shiftedOperandOf(index, operands[0], root->kind);
                     return std::nullopt;
                 }
-                case Pattern::MultiplyAccumulate: {
-                    for (auto const& root: MultiplyAccumulateTable)
-                    {
-                        if (root.root != instruction.operation)
-                            continue;
-                        auto const multiply = std::array { root.multiply };
-                        if (auto const second = foldable(index, operands[1], multiply))
-                            return Match { .folded = { second } };
-                        if (root.side == MultiplySide::Either)
-                            if (auto const first = foldable(index, operands[0], multiply))
-                                return Match { .folded = { first } };
-                    }
-                    return std::nullopt;
-                }
+                case Pattern::MultiplyAccumulate: return multiplyAccumulateOf(index, operands);
                 case Pattern::BitTestIntoBranch: {
                     auto const bitTest = bitTestOf(index, operands[0]);
                     if (!bitTest)
@@ -982,6 +1007,18 @@ namespace
                         return std::nullopt;
                     return Match { .folded = { inner } };
                 }
+                case Pattern::CheckedOnlyFrame:
+                    if (_frameAccounting != intermediate::FrameAccounting::CheckedOnly)
+                        return std::nullopt;
+                    return Match {};
+                case Pattern::IntoDirectTailCall:
+                    if (!directTailCallAfter(index))
+                        return std::nullopt;
+                    return Match {};
+                case Pattern::ZeroSecondHigh:
+                    if (constantOf(operands[3]) != uint64_t { 0 })
+                        return std::nullopt;
+                    return Match { .immediates = { operands[3] } };
             }
             return std::nullopt; // uncovered(pattern-without-case)
         }
@@ -1032,9 +1069,12 @@ namespace
             return *load;
         }
 
-        /// The comparison kinds an integer comparison's rows emit.
-        static constexpr auto IntegerComparisons =
-            std::to_array({ EmitterKind::CompareZero, EmitterKind::CompareImmediate, EmitterKind::Compare });
+        /// The comparison kinds an integer comparison's rows emit, and ref.is_null's, whose flags are its
+        /// kind byte's test (emitFlags()): what a branch or a trap folds.
+        static constexpr auto IntegerComparisons = std::to_array({ EmitterKind::CompareZero,
+                                                                   EmitterKind::CompareImmediate,
+                                                                   EmitterKind::Compare,
+                                                                   EmitterKind::RefIsNull });
 
         /// The comparison kind a float comparison's rows emit.
         static constexpr auto FloatComparisons = std::to_array({ EmitterKind::FloatCompare });
@@ -1044,6 +1084,26 @@ namespace
                                                                 EmitterKind::CompareImmediate,
                                                                 EmitterKind::Compare,
                                                                 EmitterKind::FloatCompare });
+
+        /// The match of a MultiplyAccumulate row at @p index, of @p operands: the single-use mul it folds,
+        /// the second operand where it may be (madd or msub), else the first of a commuting root (madd).
+        [[nodiscard]] std::optional<Match> multiplyAccumulateOf(uint32_t index,
+                                                                std::span<ValueId const> operands) const
+        {
+            auto const operation = _function.instruction(index).operation;
+            for (auto const& root: MultiplyAccumulateTable)
+            {
+                if (root.root != operation)
+                    continue;
+                auto const multiply = std::array { root.multiply };
+                if (auto const second = foldable(index, operands[1], multiply))
+                    return Match { .folded = { second } };
+                if (root.side == MultiplySide::Either)
+                    if (auto const first = foldable(index, operands[0], multiply))
+                        return Match { .folded = { first } };
+            }
+            return std::nullopt;
+        }
 
         /// The match of a row folding the comparison defining @p condition into @p user: the comparison, its
         /// own row, and the constant that row reads as an immediate.
@@ -1515,6 +1575,10 @@ namespace
                 case EmitterKind::FloatCompare:
                     _writer.emit(emitter.form, { use(operands[0]), use(operands[1]) });
                     break;
+                case EmitterKind::RefIsNull:
+                    // A null's kind byte is 0 (the RefIsNull emitter's tst): eq when it is null.
+                    emitRefKindTest(operands[0]);
+                    return ConditionCode::Equal;
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
                 case EmitterKind::SameRegister:
@@ -1554,6 +1618,7 @@ namespace
                 case EmitterKind::TrapCountdown:
                 case EmitterKind::InterruptFlagAddress:
                 case EmitterKind::Poll:
+                case EmitterKind::PollCountdown:
                 case EmitterKind::PollStored:
                 case EmitterKind::EntryPoll:
                 case EmitterKind::EnterFrame:
@@ -1582,7 +1647,6 @@ namespace
                 case EmitterKind::TypeId:
                 case EmitterKind::RefNull:
                 case EmitterKind::RefFunc:
-                case EmitterKind::RefIsNull:
                 case EmitterKind::LoadGlobal:
                 case EmitterKind::StoreGlobal:
                 case EmitterKind::CallIndirect:
@@ -1619,6 +1683,22 @@ namespace
                     // uncovered-end(flags-of-a-non-comparison)
             }
             return emitter.condition;
+        }
+
+        /// Emits a CarryChain row at @p index (i64.add128, i64.sub128): the low halves' flag-setting form,
+        /// then the high halves' carrying one. The high halves are read after the low result is written: each
+        /// is a use of the second instruction, so the allocator keeps it out of the low result's register. A
+        /// second high half of constant 0 (ZeroSecondHigh: a 64-bit addend widened) is xzr.
+        void emitCarryChain(uint32_t index, Emission const& emitter, std::span<ValueId const> operands)
+        {
+            auto const halves =
+                std::array { _writer.create(RegisterClass::General), _writer.create(RegisterClass::General) };
+            _writer.emit(emitter.form, { _writer.def(halves[0]), use(operands[0]), use(operands[2]) });
+            auto const high = _table[_rows[index]].pattern == Pattern::ZeroSecondHigh
+                                  ? zeroRegister(machine::OperandRole::Use)
+                                  : use(operands[3]);
+            _writer.emit(emitter.alternate, { _writer.def(halves[1]), use(operands[1]), high });
+            defineAll(index, halves);
         }
 
         /// Emits a multiply-accumulate row at @p index: the folded mul is the second operand where it may be
@@ -1779,27 +1859,73 @@ namespace
                 bind(value, registers[static_cast<std::size_t>(position)]);
         }
 
-        /// Nothing, or the flags of @p condition compared with #0 and the trap-if pseudo of the IR's trap.
+        /// The flags of a ref.is_null of @p reference: tst of its kind byte (ands into the zero register), eq
+        /// when it is null.
+        void emitRefKindTest(ValueId reference)
+        {
+            static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
+            _writer.emit(Mnemonic::AndsImmediateX,
+                         { zeroRegister(machine::OperandRole::Def), use(reference), immediate(0xFF) });
+        }
+
+        /// The trap-if pseudo of the IR's trap at @p index, on the flags of its condition: the comparison it
+        /// folds (a TrapIfCompare row's), or the condition compared with #0.
         void emitTrapIf(uint32_t index, Pseudo pseudo)
         {
             auto const operands = operandsOf(index);
-            emitCompareWithZero(Mnemonic::SubsImmediateW, operands[0]);
+            auto condition = ConditionCode::NotEqual;
+            if (_table[_rows[index]].pattern == Pattern::CompareIntoBranch)
+                condition = emitFlags(foldedAt(index, 0));
+            else
+                emitCompareWithZero(Mnemonic::SubsImmediateW, operands[0]);
             auto const code = immediate(static_cast<int64_t>(immediatesOf(index)[0]));
             if (pseudo == Pseudo::TrapIf)
-                _writer.emitTrap(Pseudo::TrapIf, { conditionOperand(ConditionCode::NotEqual), code });
+                _writer.emitTrap(Pseudo::TrapIf, { conditionOperand(condition), code });
             else
                 // Every I32 is zero-extended in its X register (each W write clears bits 32–63), so the
                 // subject's 64 bits are its value.
                 _writer.emitTrap(Pseudo::TrapIfSubject,
-                                 { conditionOperand(ConditionCode::NotEqual), code, use(operands[1]) });
+                                 { conditionOperand(condition), code, use(operands[1]) });
         }
 
-        /// One count of FrameCountTable charged (@p sign Charge, trapping CallStackExhausted on a borrow) or
-        /// given back, by @p frameCost for the stack values.
+        /// The poll at @p index, of @p kind (Poll, PollCountdown or PollStored): a register countdown's own
+        /// copy, decremented in place, and for Poll the interrupt flag's address, then the site and the
+        /// clobbers of the slow path's host call; the countdown left in that copy is the poll's result.
+        void emitPoll(uint32_t index, EmitterKind kind, std::span<ValueId const> operands)
+        {
+            auto pollOperands = std::pmr::vector<MachineOperand> { &_memory };
+            auto steps = std::optional<VirtualRegister> {};
+            if (kind != EmitterKind::PollStored)
+            {
+                // The countdown's own register, decremented in place: a copy, so that the operand keeps its
+                // value for any other use.
+                steps = _writer.create(RegisterClass::General);
+                _writer.emit(
+                    Mnemonic::OrrX,
+                    { _writer.def(*steps), zeroRegister(machine::OperandRole::Use), use(operands[0]) });
+                pollOperands.push_back(_writer.useDef(*steps));
+                if (kind == EmitterKind::Poll)
+                    pollOperands.push_back(use(operands[1]));
+            }
+            pollOperands.push_back(immediate(static_cast<int64_t>(immediatesOf(index)[0])));
+            // Its slow path keeps what the host call would clobber (pollSlowPath()): a loop's values stay in
+            // their registers across the poll.
+            pollOperands.emplace_back(
+                machine::ClobberOperand { .convention = pseudoRows::Safepoint.convention });
+            auto const poll = _writer.append(pollPseudoOf(kind), pollOperands);
+            _machine.addCallSite(poll, stubOutgoingBytes(1, _memory));
+            if (steps)
+                define(index, *steps);
+        }
+
+        /// One count of FrameCountTable charged (@p sign Charge, trapping CallStackExhausted on a borrow),
+        /// only checked (Check: the charge's subs and traps, its stp left out), or given back, by @p
+        /// frameCost for the stack values.
         enum class FrameSign : uint8_t
         {
             Release, ///< Given back: an add, which cannot overflow what was charged.
             Charge,  ///< Charged: a subs, trapping on a borrow.
+            Check,   ///< Checked: Charge's subs and traps, stored nowhere (FrameAccounting::CheckedOnly).
         };
 
         void adjustFrameCounts(uint64_t frameCost, FrameSign sign)
@@ -1818,7 +1944,7 @@ namespace
                 auto const amount = count.amount == FrameCountRow::Amount::One ? uint64_t { 1 } : frameCost;
                 auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(amount));
                 auto const adjusted = _writer.create(RegisterClass::General);
-                auto const discardedFlags = sign == FrameSign::Charge;
+                auto const discardedFlags = sign != FrameSign::Release;
                 if (amount <= Int64Maximum && encoded && encoded->sign == ImmediateSign::AsIs)
                     _writer.emit(discardedFlags ? forms.subtractImmediate : forms.addImmediate,
                                  { _writer.def(adjusted),
@@ -1836,13 +1962,15 @@ namespace
                                  { _writer.def(adjusted), _writer.use(value), _writer.use(constant) });
                 }
                 // A borrow clears C: lo.
-                if (sign == FrameSign::Charge)
+                if (sign != FrameSign::Release)
                     _writer.emitTrap(
                         Pseudo::TrapIf,
                         { conditionOperand(ConditionCode::CarryClear),
                           immediate(std::to_underlying(runtime::TrapCode::CallStackExhausted)) });
                 adjustedPair[slot] = adjusted;
             }
+            if (sign == FrameSign::Check)
+                return;
             _writer.emit(
                 Mnemonic::StpX,
                 { _writer.use(adjustedPair[0]), _writer.use(adjustedPair[1]), stateAt(FrameCountPair[0]) });
@@ -2129,6 +2257,17 @@ namespace
             return loadField(_writer, contextPointer(field), entry * sizeof(void*), sizeof(void*));
         }
 
+        /// The view of table @p table: table 0's straight from the context (InstanceContextField::Table0),
+        /// any other's through the context's tables.
+        [[nodiscard]] VirtualRegister tableViewOf(uint64_t table)
+        {
+            if (table != 0)
+                return pointerAt(InstanceContextField::Tables, table);
+            auto const view = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::LdrX, { _writer.def(view), contextAt(InstanceContextField::Table0) });
+            return view;
+        }
+
         /// The bias of memory pointer @p pointer: the size of the checkMemory at the root of its guardAddress
         /// chain, 0 for an inBoundsAddress (Lowering.hpp: an access reaches its address by −bias).
         [[nodiscard]] uint64_t pointerBiasOf(ValueId pointer) const
@@ -2142,7 +2281,8 @@ namespace
                 switch (_function.instruction(*definition).operation)
                 {
                     case Operation::CheckMemory:
-                    case Operation::CheckMemoryContained: return immediatesOf(*definition)[2];
+                    case Operation::CheckMemoryContained:
+                        return isIndexClamped(*definition) ? 0 : immediatesOf(*definition)[2];
                     case Operation::InBoundsAddress: return 0;
                     case Operation::GuardAddress: value = operandsOf(*definition)[0]; break;
                     default: Require(false); return 0; // uncovered(unguarded-pointer)
@@ -2812,6 +2952,97 @@ namespace
         /// where its end would be an add of it (takesAWidenedIndex()) and its index is that of another check,
         /// the index zero-extended once in its block (a W move), each check of it there then an X add of its
         /// span to that.
+        /// The return_call of a function of the module right after the instruction at @p index in its block,
+        /// if one is: what a leaveFrame there leaves its release to (Pattern::IntoDirectTailCall).
+        [[nodiscard]] std::optional<uint32_t> directTailCallAfter(uint32_t index) const noexcept
+        {
+            auto const instructions = std::span { _function.block(BlockId { _blockOf[index] }).instructions };
+            auto const position = _position[index];
+            if (position + 1 >= instructions.size())
+                return std::nullopt;
+            auto const next = instructions[position + 1];
+            if (_function.instruction(next).operation != Operation::ReturnCall
+                || immediatesOf(next)[0] < _context.importedFunctions)
+                return std::nullopt;
+            return next;
+        }
+
+        /// The frame cost a direct tail call at @p index leaves its callee's tail entry to release: the
+        /// leaveFrame right before it, where it selected LeaveFrameIntoTailCall; NoPendingRelease else.
+        [[nodiscard]] int64_t pendingReleaseOf(uint32_t index) const noexcept
+        {
+            auto const position = _position[index];
+            if (position == 0)
+                return NoPendingRelease;
+            auto const previous = _function.block(BlockId { _blockOf[index] }).instructions[position - 1];
+            if (_function.instruction(previous).operation != Operation::LeaveFrame
+                || _table[_rows[previous]].pattern != Pattern::IntoDirectTailCall)
+                return NoPendingRelease;
+            return static_cast<int64_t>(immediatesOf(previous)[0]);
+        }
+
+        /// @p memory's declared minimum in bytes, if the context names it.
+        [[nodiscard]] std::optional<uint64_t> memoryMinimumOf(uint64_t memory) const noexcept
+        {
+            auto const minimums = _context.memoryMinimumBytes;
+            if (memory >= minimums.size())
+                return std::nullopt;
+            return minimums[static_cast<std::size_t>(memory)];
+        }
+
+        /// What the clamp of the checkMemory at @p index replaces: intermediate::memoryClampOf() of its
+        /// memory's declared minimum, for a 32-bit memory; the pointer for a 64-bit one.
+        [[nodiscard]] intermediate::MemoryClamp clampOf(uint32_t index) const noexcept
+        {
+            if (_function.typeOf(operandsOf(index)[0]) != Type::I32)
+                return intermediate::MemoryClamp::Pointer;
+            auto const immediates = immediatesOf(index);
+            return intermediate::memoryClampOf(immediates[1], immediates[2], memoryMinimumOf(immediates[0]));
+        }
+
+        /// Whether the checkMemory at @p index takes checkMemory32()'s index-clamped form (indexClampsOf()),
+        /// whose pointer has a bias of 0.
+        [[nodiscard]] bool isIndexClamped(uint32_t index) const noexcept
+        {
+            return indexClampsOf(clampOf(index),
+                                 immediatesOf(index)[1],
+                                 _coverage[index] == Coverage::AddressFolded ? AddressUse::FoldedIntoUser
+                                                                             : AddressUse::Formed);
+        }
+
+        /// @p check with its clamp, and for an index-clamped one its limit: bound − size, made once per
+        /// block, bound and size (a `sub` immediate: a check's size is at most MaximumCheckSpan) and shared
+        /// by every check of them in the block.
+        [[nodiscard]] MemoryCheck clampedFor(uint32_t index, MemoryCheck check)
+        {
+            check.clamp = clampOf(index);
+            if (!isIndexClamped(index))
+                return check;
+            auto& limit = _boundLess[std::to_underlying(operandsOf(index)[2])];
+            if (!limit || limit->block != _blockOf[index] || limit->size != check.size)
+            {
+                auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(check.size));
+                Require(encoded.has_value() && encoded->sign == ImmediateSign::AsIs);
+                auto const reg = _writer.create(RegisterClass::General);
+                _writer.emit(Mnemonic::SubImmediateX,
+                             { _writer.def(reg),
+                               _writer.use(check.bound),
+                               immediate(encoded->immediate12),
+                               immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
+                limit = BoundLess { .block = _blockOf[index], .size = check.size, .reg = reg };
+            }
+            check.limit = limit->reg;
+            return check;
+        }
+
+        /// @p check as checkMemory32() takes it: index-clamped with its limit (clampedFor()), or else with
+        /// its index widened where its checks share it (widenedFor()).
+        [[nodiscard]] MemoryCheck clampedOrWidenedFor(uint32_t index, MemoryCheck const& check)
+        {
+            auto const clamped = clampedFor(index, check);
+            return clamped.limit ? clamped : widenedFor(index, clamped);
+        }
+
         [[nodiscard]] MemoryCheck widenedFor(uint32_t index, MemoryCheck check)
         {
             auto const value = operandsOf(index)[0];
@@ -2948,7 +3179,18 @@ namespace
         /// Per value, its widening (widenedFor()) and the IR block it was made in; none before it is
         /// made.
         std::pmr::vector<std::optional<std::pair<uint32_t, VirtualRegister>>> _widened;
-        uint32_t _entryInstruction = 0;                 ///< Pseudo::Entry, in the entry block.
+        /// A block's bound − size register (clampedFor()): the block and size it was made for.
+        struct BoundLess
+        {
+            uint32_t block = 0;     ///< The IR block it was made in.
+            uint64_t size = 0;      ///< The size it subtracts.
+            VirtualRegister reg {}; ///< It.
+        };
+        /// Per bound value, its latest bound − size register; none before one is made.
+        std::pmr::vector<std::optional<BoundLess>> _boundLess;
+        uint32_t _entryInstruction = 0; ///< Pseudo::Entry, in the entry block.
+        /// Whether the frame's counts are charged or only checked (intermediate::frameAccountingOf()).
+        intermediate::FrameAccounting _frameAccounting;
         std::optional<uint32_t> _entryCountdownLoad {}; ///< entryCountdownLoad(), which emitEntry() binds.
         uint64_t _handled = 0;                          ///< The work done, every phase's (poll()).
         uint64_t _nextPoll = CancellationInterval;      ///< The work at which poll() next asks.
@@ -3034,17 +3276,7 @@ namespace
                                use(operands[1]),
                                zeroRegister(machine::OperandRole::Use) });
                 return;
-            case EmitterKind::CarryChain: {
-                // The high halves are read after the low result is written: each is a use of the second
-                // instruction, so the allocator keeps it out of the low result's register.
-                auto const halves = std::array { _writer.create(RegisterClass::General),
-                                                 _writer.create(RegisterClass::General) };
-                _writer.emit(emitter.form, { _writer.def(halves[0]), use(operands[0]), use(operands[2]) });
-                _writer.emit(emitter.alternate,
-                             { _writer.def(halves[1]), use(operands[1]), use(operands[3]) });
-                defineAll(index, halves);
-            }
-                return;
+            case EmitterKind::CarryChain: emitCarryChain(index, emitter, operands); return;
             case EmitterKind::WideProduct: {
                 // Both factors are read again by the high half's instruction, so the low result's register
                 // holds neither.
@@ -3192,43 +3424,25 @@ namespace
                              { _writer.def(resultOf(index)), stateAt(ExecutionStateField::InterruptFlag) });
                 return;
             case EmitterKind::Poll:
-            case EmitterKind::PollStored: {
-                auto pollOperands = std::pmr::vector<MachineOperand> { &_memory };
-                auto steps = std::optional<VirtualRegister> {};
-                if (emitter.kind == EmitterKind::Poll)
-                {
-                    // The countdown's own register, decremented in place: a copy, so that the operand keeps
-                    // its value for any other use.
-                    steps = _writer.create(RegisterClass::General);
-                    _writer.emit(
-                        Mnemonic::OrrX,
-                        { _writer.def(*steps), zeroRegister(machine::OperandRole::Use), use(operands[0]) });
-                    pollOperands.push_back(_writer.useDef(*steps));
-                    pollOperands.push_back(use(operands[1]));
-                }
-                pollOperands.push_back(immediate(static_cast<int64_t>(immediatesOf(index)[0])));
-                // Its slow path keeps what the host call would clobber (pollSlowPath()): a loop's values
-                // stay in their registers across the poll.
-                pollOperands.emplace_back(
-                    machine::ClobberOperand { .convention = pseudoRows::Safepoint.convention });
-                auto const poll = _writer.append(
-                    emitter.kind == EmitterKind::Poll ? Pseudo::Poll : Pseudo::PollStored, pollOperands);
-                _machine.addCallSite(poll, stubOutgoingBytes(1, _memory));
-                if (steps)
-                    define(index, *steps);
-            }
-                return;
+            case EmitterKind::PollCountdown:
+            case EmitterKind::PollStored: emitPoll(index, emitter.kind, operands); return;
             case EmitterKind::EntryPoll: _machine.operands(_entryInstruction)[0] = immediate(1); return;
             case EmitterKind::EnterFrame:
-                adjustFrameCounts(immediatesOf(index)[0], FrameSign::Charge);
+                adjustFrameCounts(immediatesOf(index)[0],
+                                  _frameAccounting == intermediate::FrameAccounting::Charged
+                                      ? FrameSign::Charge
+                                      : FrameSign::Check);
                 return;
             case EmitterKind::EntryCharge: {
                 auto entry = _machine.operands(_entryInstruction);
-                entry[1] = immediate(1);
+                entry[1] = immediate(std::to_underlying(entryFrameOf(_frameAccounting)));
                 entry[2] = immediate(static_cast<int64_t>(immediatesOf(index)[0]));
             }
                 return;
             case EmitterKind::LeaveFrame:
+                // A frame only checked was never charged, and selects LeaveCheckedFrame: nothing to give
+                // back.
+                Require(_frameAccounting == intermediate::FrameAccounting::Charged);
                 adjustFrameCounts(immediatesOf(index)[0], FrameSign::Release);
                 return;
             case EmitterKind::Call: {
@@ -3267,7 +3481,8 @@ namespace
                     return;
                 }
                 auto const lead =
-                    std::array { immediate(static_cast<int64_t>(function - _context.importedFunctions)) };
+                    std::array { immediate(static_cast<int64_t>(function - _context.importedFunctions)),
+                                 immediate(pendingReleaseOf(index)) };
                 emitTailCall(CallShape { .pseudo = Pseudo::TailCallDirect,
                                          .layout = pseudoRows::TailDirectLayout,
                                          .convention = _internal,
@@ -3341,7 +3556,7 @@ namespace
                     .indexMaximum = intermediate::knownBitsOf(_function, _definition, operands[0]).maximum
                 };
                 auto const pointer = _function.typeOf(operands[0]) == Type::I32
-                                         ? checkMemory32(_writer, widenedFor(index, check))
+                                         ? checkMemory32(_writer, clampedOrWidenedFor(index, check))
                                          : checkMemory64(_writer, check);
                 if (pointer)
                     define(index, *pointer);
@@ -3418,7 +3633,7 @@ namespace
                 return;
             case EmitterKind::CheckTable: {
                 auto const immediates = immediatesOf(index);
-                auto const view = pointerAt(InstanceContextField::Tables, immediates[0]);
+                auto const view = tableViewOf(immediates[0]);
                 auto const fieldOf = [&](TableViewField field) {
                     return loadField(_writer, view, layoutOf(field).offset, layoutOf(field).size);
                 };
@@ -3449,7 +3664,7 @@ namespace
             case EmitterKind::TableSize:
                 define(index,
                        loadField(_writer,
-                                 pointerAt(InstanceContextField::Tables, immediatesOf(index)[0]),
+                                 tableViewOf(immediatesOf(index)[0]),
                                  layoutOf(TableViewField::Size).offset,
                                  layoutOf(TableViewField::Size).size));
                 return;
@@ -3520,11 +3735,8 @@ namespace
             }
                 return;
             case EmitterKind::RefIsNull: {
-                static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
-                // tst of the kind byte (ands into the zero register), then cset eq: csinc of the zero
-                // register on ne.
-                _writer.emit(Mnemonic::AndsImmediateX,
-                             { zeroRegister(machine::OperandRole::Def), use(operands[0]), immediate(0xFF) });
+                // The kind byte's test, then cset eq: csinc of the zero register on ne.
+                emitRefKindTest(operands[0]);
                 _writer.emit(Mnemonic::CsincW,
                              { _writer.def(resultOf(index)),
                                zeroRegister(machine::OperandRole::Use),

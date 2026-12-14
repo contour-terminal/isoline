@@ -226,7 +226,7 @@ namespace
                 _context { &store.executionContext() },
                 _entryStackPointer { state.entryStackPointer },
                 _faultResume { state.faultResume },
-                _nativeStackLimit { state.nativeStackLimit },
+                _nativeStackFloor { state.nativeStackFloor },
                 _parked { .exit = { .framePointer = state.exitFramePointer,
                                     .returnAddress = state.exitReturnAddress },
                           .depth = _context->nativeStack().entries,
@@ -268,7 +268,7 @@ namespace
                                      || isThreadPrepared(*_preparedThreads));
                 state.entryStackPointer = _entryStackPointer;
                 state.faultResume = _faultResume;
-                state.nativeStackLimit = _nativeStackLimit;
+                state.nativeStackFloor = _nativeStackFloor;
                 state.exitFramePointer = _parked.exit.framePointer;
                 state.exitReturnAddress = _parked.exit.returnAddress;
                 // Running again, the invocation's exit frame is the state's: it is parked no more. Calls
@@ -293,7 +293,7 @@ namespace
             runtime::ExecutionContext* _context;               ///< The stack the call was made on.
             std::uintptr_t _entryStackPointer;
             std::uintptr_t _faultResume;
-            std::uintptr_t _nativeStackLimit;
+            std::uintptr_t _nativeStackFloor;
             runtime::ParkedExit _parked;  ///< The exit frame, parked on the stack while the call runs.
             uint32_t _callDepthLeft;      ///< The store-wide depth left, as the call began.
             uint64_t _chargedStackValues; ///< The store's charged stack values, as the call began.

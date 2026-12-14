@@ -29,6 +29,7 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/translation/Atomics.hpp>
+#include <isoline/compiler/translation/BackEdgePolls.hpp>
 #include <isoline/compiler/translation/LoopAssignments.hpp>
 #include <isoline/compiler/translation/MemoryTranslation.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
@@ -89,6 +90,26 @@ binary::GlobalType const& ModuleIndex::globalType(uint32_t global) const noexcep
     auto const defined = std::size_t { global } - _importedGlobals.size();
     ISOLINE_INVARIANT(defined < _module->globals.size());
     return _module->globals[defined].type;
+}
+
+binary::Instruction const* ModuleIndex::constantInitializer(uint32_t global) const noexcept
+{
+    if (global < _importedGlobals.size())
+        return nullptr;
+    auto const defined = std::size_t { global } - _importedGlobals.size();
+    ISOLINE_INVARIANT(defined < _module->globals.size());
+    auto const& entry = _module->globals[defined];
+    if (entry.type.mutability != binary::Mutability::Const)
+        return nullptr;
+    // A constant expression ends in its End: one instruction before it.
+    auto const& init = entry.init;
+    if (init.size() != 2 || init[1].opcode != binary::Opcode::End)
+        return nullptr;
+    auto const operation = numericOperationOf(init[0].opcode);
+    if (!operation
+        || intermediate::operationRow(*operation).immediates != intermediate::ImmediateSchema::Value)
+        return nullptr;
+    return init.data();
 }
 
 binary::MemoryType const& ModuleIndex::memoryType(uint32_t memory) const noexcept
@@ -220,6 +241,9 @@ namespace
         /// catches nothing and is a label only.
         uint32_t handler = NoHandler;
         uint32_t parentHandler = NoHandler; ///< A try_table's: the innermost handler around it.
+        /// A loop's: whether a call at its own level has covered the back edges translated from here on
+        /// (BackEdgePolls.hpp).
+        LoopInterruptCover interruptCover = LoopInterruptCover::Uncovered;
     };
 
     /// One exception edge of the safepoint being emitted: its landing pad, the try_table it unwinds to, and
@@ -824,6 +848,8 @@ namespace
                 _locals[instruction.a] = _stack.back();
                 return {};
             case Opcode::GlobalGet: {
+                if (auto const* constant = _input.index.constantInitializer(instruction.a))
+                    return numeric(*constant, *numericOperationOf(constant->opcode));
                 auto const type = irTypeOf(_input.index.globalType(instruction.a).type, _input.codeIndex);
                 if (!type)
                     return std::unexpected { type.error() };
@@ -1126,8 +1152,18 @@ namespace
         // The callee reads the countdown from the execution state: stored unless it holds this one already.
         if (_storedCountdown != _context[0])
             storeCountdown();
-        auto const operation = callee < _input.index.importedFunctionCount() ? form.onImport : form.operation;
-        return endCall(form, operation, top(arguments), std::array { uint64_t { callee } }, arguments);
+        auto const imported = callee < _input.index.importedFunctionCount();
+        auto const operation = imported ? form.onImport : form.operation;
+        if (auto ended =
+                endCall(form, operation, top(arguments), std::array { uint64_t { callee } }, arguments);
+            !ended)
+            return ended;
+        // A defined callee polls at its entry, flag included, before it returns: a call at a loop's own level
+        // covers every back edge translated after it in that loop.
+        if (form.entryPoll == CalleeEntryPoll::WhenDefined && !imported
+            && _frames.back().kind == ConstructKind::Loop)
+            _frames.back().interruptCover = LoopInterruptCover::ByCallee;
+        return {};
     }
 
     Translation::Outcome Translation::endCall(CallFormRow const& form,
@@ -2577,8 +2613,21 @@ namespace
             case ConstructKind::Loop: {
                 if (auto charged = charge(uint64_t { frame.paramCount } + setOf(frame).size()); !charged)
                     return charged;
-                // The edge's poll changes the context values on the edge only (fillEdge restores them).
-                _context[0] = emitPoll(runtime::PollSite::LoopBackEdge, _context[0]);
+                // The edge's poll changes the context values on the edge only (fillEdge restores them). Its
+                // step is always charged; its interrupt test only where no call covers the edge
+                // (BackEdgePolls.hpp).
+                switch (backEdgePollOf(_input.mode, _input.observerPolls, frame.interruptCover))
+                {
+                    case BackEdgePoll::InterruptAndCountdown:
+                        _context[0] = emitPoll(runtime::PollSite::LoopBackEdge, _context[0]);
+                        break;
+                    case BackEdgePoll::CountdownOnly:
+                        _context[0] = emitValue(Operation::PollCountdown,
+                                                Type::I64,
+                                                std::array { _context[0] },
+                                                std::array { immediateOf(runtime::PollSite::LoopBackEdge) });
+                        break;
+                }
                 if (reloadsSharedBounds(runtime::PollSite::LoopBackEdge, _input.observerPolls))
                     reloadSharedBounds();
                 _builder.jump(BlockId { frame.label }, loopArguments(frame));

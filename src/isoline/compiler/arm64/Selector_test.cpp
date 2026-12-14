@@ -236,6 +236,15 @@ std::vector<Example> numericExamples()
                 // Wide arithmetic: of its parameters, each of its results dropped.
                 result.push_back(Example {
                     .name = name + " of locals", .module = ofParameters(info), .options = options });
+                // A 128-bit add's or sub's second high half the constant 0: ZeroSecondHigh.
+                if (operands.size() == 4)
+                    result.push_back(Example {
+                        .name = name + " of a widened addend",
+                        .module = moduleOf(
+                            I64,
+                            I64,
+                            code({ localGet(0), localGet(1), localGet(0), i64Const(0), op, drop(), drop() })),
+                        .options = options });
                 continue;
             }
             auto const type = valueTypeOf(operands[0]);
@@ -507,6 +516,7 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::TrapCountdown: return { { "TrapIf", "TrapIfSubject", "TrapIfZero", "Trap" } };
         case EmitterKind::InterruptFlagAddress: return { { "LdrX" } };
         case EmitterKind::Poll: return { { "Poll" } };
+        case EmitterKind::PollCountdown: return { { "PollCountdown" } };
         case EmitterKind::PollStored: return { { "PollStored" } };
         case EmitterKind::EntryPoll:
         case EmitterKind::EntryCharge: return { { "Entry" } };
@@ -623,6 +633,7 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::TrapCountdown:
         case EmitterKind::InterruptFlagAddress:
         case EmitterKind::Poll:
+        case EmitterKind::PollCountdown:
         case EmitterKind::PollStored:
         case EmitterKind::EntryPoll:
         case EmitterKind::EnterFrame:
@@ -797,6 +808,14 @@ std::vector<Example> frameExamples()
             .function(0, {}, code({ { 0x10, 0x01 } }))
             .function(0, {}, code({}));
         result.push_back({ "call", builder, deterministic() });
+    }
+    // A Production loop around a call: its back edge charges the countdown alone (PollCountdown).
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType { .params = {}, .results = {} })
+            .function(0, {}, code({ { 0x03, 0x40, 0x10, 0x01, 0x0C, 0x00, 0x0B } }))
+            .function(0, {}, code({}));
+        result.push_back({ "a loop around a call, production", builder, none });
     }
     // A call of an import, through its dispatch row.
     {
@@ -1289,7 +1308,116 @@ TEST_CASE("Arm64Selector.extendOfALoadedI32ReusesItsRegister")
         auto const names = namesOf(*selected->function);
         INFO(joined(names));
         CHECK(selected->statistics.hitsOf(row.row) == 1);
-        CHECK(contains(names, "OrrW") == (row.extension == Extension::Moved));
+        // A load's check widens its index by a W move too: the extend adds one of its own only when moved.
+        auto const checks = row.wat.contains("load") ? 1 : 0;
+        CHECK(std::ranges::count(names, std::string_view { "OrrW" })
+              == checks + (row.extension == Extension::Moved ? 1 : 0));
+    }
+}
+
+TEST_CASE("Arm64Selector.trapsFoldTheirComparison")
+{
+    // A trap on a comparison of one use takes the comparison's flags (TrapIfCompare, TrapIfSubjectCompare):
+    // cmp and the trap's b.cond, no cset and cmp #0 between them. call_indirect's type check is an i32.ne,
+    // its null element's check a ref.is_null, whose flags are its kind byte's tst (eq when null).
+    constexpr auto Wat = std::string_view { R"((module
+  (type $t (func (param i32) (result i32)))
+  (table 2 funcref)
+  (func (param i32 i32) (result i32) (call_indirect (type $t) (local.get 0) (local.get 1)))))" };
+    auto const selected = selectOf(isoline::compiler::arm64::testing::bytesOf(Wat), SelectionOptions {});
+    auto const names = namesOf(*selected->function);
+    INFO(joined(names));
+    CHECK(selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::TrapIfCompare) == 1);
+    CHECK(selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::TrapIfSubjectCompare) == 1);
+    CHECK(selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::TrapIf) == 0);
+    CHECK(selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::TrapIfSubject) == 0);
+    CHECK_FALSE(contains(names, "CsincW"));
+}
+
+TEST_CASE("Arm64Selector.wideAddOfAWidenedAddendReadsXzr")
+{
+    // A 128-bit add or sub whose second high half is the constant 0 (a 64-bit addend widened, as a bignum's
+    // carry is) reads xzr for it (ZeroSecondHigh): adc or sbc of xzr, and no constant made for the 0.
+    struct Row
+    {
+        std::string_view wat;
+        isoline::compiler::arm64::SelectionRowId row;
+    };
+    for (auto const& row: std::to_array<Row>({
+             { R"((module (func (param i64 i64 i64) (result i64 i64)
+  (i64.add128 (local.get 0) (local.get 1) (local.get 2) (i64.const 0)))))",
+               isoline::compiler::arm64::SelectionRowId::I64Add128ZeroHigh },
+             { R"((module (func (param i64 i64 i64) (result i64 i64)
+  (i64.sub128 (local.get 0) (local.get 1) (local.get 2) (i64.const 0)))))",
+               isoline::compiler::arm64::SelectionRowId::I64Sub128ZeroHigh },
+         }))
+    {
+        CAPTURE(row.wat);
+        auto const selected =
+            selectOf(isoline::compiler::arm64::testing::bytesOf(row.wat), SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(selected->statistics.hitsOf(row.row) == 1);
+        CHECK_FALSE(contains(names, "MoveConstant"));
+    }
+}
+
+TEST_CASE("Arm64Selector.tableZerosViewIsOneLoadFromTheContext")
+{
+    // Table 0's view is the context's table0 (x27 + InstanceContextField::Table0), one load, as memory 0's is
+    // memory0; another table's is two, the context's tables, then its entry.
+    constexpr auto Wat = std::string_view { R"((module
+  (type $t (func (param i32) (result i32)))
+  (table $first 2 funcref)
+  (table $second 2 funcref)
+  (func (param i32 i32) (result i32)
+    (i32.add (call_indirect $first (type $t) (local.get 0) (local.get 1)) (table.size $second))))
+)" };
+    auto const selected = selectOf(isoline::compiler::arm64::testing::bytesOf(Wat), SelectionOptions {});
+    auto const& function = *selected->function;
+    auto const contextRegister = isoline::compiler::machine::RegisterName::of(
+        isoline::compiler::arm64::physical(isoline::compiler::arm64::InstanceContextRegister));
+    auto const countOf = [&](isoline::compiler::InstanceContextField field) {
+        auto const displacement = static_cast<int64_t>(isoline::compiler::layoutOf(field).offset);
+        auto count = 0;
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+            for (auto const index: function.instructions(isoline::compiler::machine::BlockId { block }))
+                for (auto const& operand: function.operands(index))
+                    if (auto const* address =
+                            std::get_if<isoline::compiler::machine::MemoryOperand>(&operand);
+                        address != nullptr && address->base == contextRegister
+                        && address->displacement == displacement)
+                        ++count;
+        return count;
+    };
+    CHECK(countOf(isoline::compiler::InstanceContextField::Table0) == 1); // call_indirect's table 0
+    CHECK(countOf(isoline::compiler::InstanceContextField::Tables) == 1); // table.size's table 1
+}
+
+TEST_CASE("Arm64Selector.aWrappedSingleBitTestBranchesOnTheBit")
+{
+    // A branch on i32.wrap_i64 of a single-bit i64.and below bit 32 tests that bit of the and's operand
+    // (BranchBitTest: tbnz), the and and the wrap folded; a bit at or past 32, which the wrap drops, does
+    // not.
+    struct Row
+    {
+        uint64_t mask;
+        bool folds;
+    };
+    for (auto const& row:
+         std::to_array<Row>({ { 2, true }, { uint64_t { 1 } << 31, true }, { uint64_t { 1 } << 40, false } }))
+    {
+        auto const wat = std::format(R"((module (func (param i64) (result i32)
+  (if (result i32) (i32.wrap_i64 (i64.and (local.get 0) (i64.const {}))) (then (i32.const 1)) (else (i32.const 0))))))",
+                                     row.mask);
+        CAPTURE(row.mask);
+        auto const selected = selectOf(isoline::compiler::arm64::testing::bytesOf(wat), SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK((selected->statistics.hitsOf(isoline::compiler::arm64::SelectionRowId::BranchBitTest) == 1)
+              == row.folds);
+        CHECK(contains(names, "Tbnz") == row.folds);
+        CHECK(contains(names, "AndImmediateX") != row.folds);
     }
 }
 

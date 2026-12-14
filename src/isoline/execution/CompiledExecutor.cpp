@@ -231,7 +231,8 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
                                     .typeIds = instance.types.data(),
                                     .functions = instance.functions.data(),
                                     .moduleInstance = moduleInstance,
-                                    .tags = instance.tags.data() };
+                                    .tags = instance.tags.data(),
+                                    .table0 = prepared->tables.empty() ? nullptr : prepared->tables.front() };
     // The instance's own functions, past its imports, run its code.
     auto const& offsets = code->compiled().functionOffsets;
     auto const imported = instance.functions.size() - offsets.size();
@@ -304,13 +305,13 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
     // What the invocation saves on its own frame and both exits restore (Decision "Per-invocation state").
     auto const savedEntryStackPointer = state.entryStackPointer;
     auto const savedFaultResume = state.faultResume;
-    auto const savedLimit = state.nativeStackLimit;
+    auto const savedFloor = state.nativeStackFloor;
     auto const savedDepth = state.callDepthLeft;
     auto const savedPending = state.pending;
     auto const restore = [&] {
         state.entryStackPointer = savedEntryStackPointer;
         state.faultResume = savedFaultResume;
-        state.nativeStackLimit = savedLimit;
+        state.nativeStackFloor = savedFloor;
         state.pending = savedPending;
     };
     // The stack this entry runs on (P12 D6): the thread's own, or a fiber's.
@@ -345,19 +346,20 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
             state.callDepthLeft = savedDepth;
             return exhausted();
         }
-        state.nativeStackLimit = nativeStackLimitOf(stackAddress, _config.nativeStackBytes, *lowest);
-        native.stackLimit = state.nativeStackLimit;
+        state.nativeStackFloor = nativeStackFloorOf(stackAddress, _config.nativeStackBytes, *lowest);
+        native.stackFloor = state.nativeStackFloor;
     }
     else
     {
-        // The state may hold another stack's limit: one whose compiled frames this stack's host call resumed,
+        // The state may hold another stack's floor: one whose compiled frames this stack's host call resumed,
         // and which suspended again before the call nested this entry.
-        state.nativeStackLimit = native.stackLimit;
+        state.nativeStackFloor = native.stackFloor;
     }
     auto const& compiled = code.compiled();
     auto const codeIndex = callee.codeIndex;
-    auto const entryBytes = EntryOverheadBytes + compiled.adapterAreaBytes.at(codeIndex) + StubReserve;
-    if (!hasRoom(stackAddress, state.nativeStackLimit, entryBytes))
+    // The floor holds the stub reserve already: the entry and its adapter's area must fit above it.
+    auto const entryBytes = EntryOverheadBytes + compiled.adapterAreaBytes.at(codeIndex);
+    if (!hasRoom(stackAddress, state.nativeStackFloor, entryBytes))
     {
         restore();
         state.callDepthLeft = savedDepth;

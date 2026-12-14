@@ -28,16 +28,16 @@
 // undoes the codes in reverse wherever it unwinds past the prologue: set_fp then restores sp from x29 before
 // any save is read, so sp may move in the body (the poll slow path's saves below it) unrecorded. Before it,
 // the entry's steps in the reference's order: the FunctionEntry poll, the call depth, the stack values, then
-// the native stack check of sp − (totalBytes + StubReserveBytes) against ExecutionState::nativeStackLimit, so
-// that nothing is allocated past the limit. The epilogue reverses it: mov sp, x29 (none without a body, sp
-// being x29 already), the saves, ldp x29, x30, [sp], #N, then the stack arguments the caller passed popped
-// (StackArgumentCleanup::Callee: add sp after the autiasp, so that it authenticates at the sp the entry
-// signed against), ret. A caller subtracts them again after its call. A tail call (P5b Decision D7,
-// FunctionLowering::tailCall()) restores the saves and the frame record the same way, moves its stack
-// arguments into its caller's incoming area from the top down, and branches with sp where its callee's caller
-// expects it: b to a function of the module, br x16 to a row's code, moved into x16 right before it
-// (verifyTailBranches()); the code from the restored frame to the branch is a frame description of its own,
-// recording nothing, and the function's resumes after it.
+// the native stack check of sp − totalBytes against ExecutionState::nativeStackFloor (the limit with
+// StubReserveBytes folded in), so that nothing is allocated past the limit. The epilogue reverses it: mov sp,
+// x29 (none without a body, sp being x29 already), the saves, ldp x29, x30, [sp], #N, then the stack
+// arguments the caller passed popped (StackArgumentCleanup::Callee: add sp after the autiasp, so that it
+// authenticates at the sp the entry signed against), ret. A caller subtracts them again after its call. A
+// tail call (P5b Decision D7, FunctionLowering::tailCall()) restores the saves and the frame record the same
+// way, moves its stack arguments into its caller's incoming area from the top down, and branches with sp
+// where its callee's caller expects it: b to a function of the module, br x16 to a row's code, moved into x16
+// right before it (verifyTailBranches()); the code from the restored frame to the branch is a frame
+// description of its own, recording nothing, and the function's resumes after it.
 //
 // Windows arm64 unwinding wants a contiguous prologue (Task 1's carry C12, settled with P7): the entry's
 // steps use x16, x17 and the entry countdown's x15 alone (EntryCountdown) and leave sp, x29 and every
@@ -46,6 +46,7 @@
 // FunctionEntry poll slow path pushes a frame record of its own and gets its own description (Task 16,
 // recorded in P7's ledger too).
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -74,6 +75,7 @@
 #include <isoline/compiler/arm64/Hardening.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/intermediate/FrameAccounting.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
@@ -267,12 +269,74 @@ inline constexpr auto FrameCountPair =
 
 static_assert(layoutOf(FrameCountPair[1]).offset == layoutOf(FrameCountPair[0]).offset + 8
                   && layoutOf(FrameCountPair[0]).size == 8 && layoutOf(FrameCountPair[1]).size == 4
-                  && layoutOf(ExecutionStateField::NativeStackLimit).offset
+                  && layoutOf(ExecutionStateField::NativeStackFloor).offset
                          == layoutOf(FrameCountPair[1]).offset + 8
                   && layoutOf(FrameCountPair[0]).offset % 8 == 0
                   && layoutOf(ExecutionStateField::CallDepthPadding).offset
                          == layoutOf(FrameCountPair[1]).offset + 4,
               "the stack values and the call depth must be adjacent words, padding after the depth");
+
+/// How a call or tail call through a dispatch row enters the row's context (x27).
+enum class RowContextEntry : uint8_t
+{
+    /// Loaded into x17 and moved into x27 only where it differs (ruling
+    /// docs/design/rulings/p5b/2026-12-13-same-instance-calls-keep-the-context.md): a same-instance call
+    /// leaves x27 as it was, so nothing the callee derives from it waits on the row's load. A mispredicted
+    /// b.eq runs a cross-instance callee speculatively with the caller's context, within the caller's own
+    /// memories and tables.
+    SameInstanceKept,
+    /// Loaded into x27 unconditionally: no speculation window across instances, the row's load on the
+    /// callee's chain.
+    AlwaysLoaded,
+};
+
+/// One speculation policy's entry into a dispatch row's context.
+struct RowContextEntryRow
+{
+    SpeculationBarrier barrier; ///< The policy (MachineFunction::speculationBarrier()).
+    RowContextEntry entry;      ///< How a call through a row enters its context under it.
+};
+
+/// Every speculation policy's entry into a row's context, in SpeculationBarrier order: the strict policy
+/// (AfterClamp) keeps no speculation window open, the default keeps a same-instance call's x27.
+inline constexpr auto RowContextEntryTable = std::to_array<RowContextEntryRow>({
+    { .barrier = SpeculationBarrier::None, .entry = RowContextEntry::SameInstanceKept },
+    { .barrier = SpeculationBarrier::AfterClamp, .entry = RowContextEntry::AlwaysLoaded },
+});
+
+static_assert(RowContextEntryTable.size() == std::size_t { std::to_underlying(LastSpeculationBarrier) } + 1
+                  && std::ranges::all_of(RowContextEntryTable,
+                                         [](RowContextEntryRow const& row) {
+                                             return &row - RowContextEntryTable.data()
+                                                    == std::to_underlying(row.barrier);
+                                         }),
+              "RowContextEntryTable must have one row per SpeculationBarrier, in its order");
+
+/// How a call through a dispatch row enters its context under @p barrier.
+[[nodiscard]] constexpr RowContextEntry rowContextEntryOf(SpeculationBarrier barrier) noexcept
+{
+    return RowContextEntryTable[std::to_underlying(barrier)].entry;
+}
+
+/// What Pseudo::Entry's prologue does with the frame counts (its second operand): nothing, the charge, or
+/// the charge's check alone, which stores nothing (intermediate::FrameAccounting::CheckedOnly).
+enum class EntryFrame : uint8_t
+{
+    None,   ///< The function's entry block does not open with its frame's charge.
+    Charge, ///< The prologue charges the frame: an ldp, the subs and traps, an stp.
+    Check,  ///< The prologue checks the frame: the ldp, the subs and traps, no stp.
+};
+
+/// The EntryFrame of a function whose frame is accounted for as @p accounting says.
+[[nodiscard]] constexpr EntryFrame entryFrameOf(intermediate::FrameAccounting accounting) noexcept
+{
+    switch (accounting)
+    {
+        case intermediate::FrameAccounting::Charged: return EntryFrame::Charge;
+        case intermediate::FrameAccounting::CheckedOnly: return EntryFrame::Check;
+    }
+    return EntryFrame::Charge;
+}
 
 /// The position of @p field in FrameCountPair (Require: one of it).
 [[nodiscard]] constexpr std::size_t framePairSlotOf(ExecutionStateField field) noexcept
@@ -362,8 +426,9 @@ class FunctionLowering final: public IPseudoExpander
         /// dispatched call's in-line call, its site, which the host path's CallHost records as its exit (P5b
         /// Decision D15), in the assembler that emitted it.
         std::optional<uint64_t> site {};
-        uint32_t instruction = 0;  ///< The instruction it belongs to.
-        runtime::TrapCode code {}; ///< TrapSubject: its trap.
+        uint32_t instruction = 0;      ///< The instruction it belongs to.
+        runtime::TrapCode code {};     ///< TrapSubject: its trap.
+        runtime::PollSite pollSite {}; ///< PollSlow: the poll's site.
         std::optional<machine::PhysicalRegister>
             reg {}; ///< TrapSubject: the subject; PollSlow: the countdown.
         /// TrapSubject: the step countdown it stores first; none when the state holds it.
@@ -407,22 +472,26 @@ class FunctionLowering final: public IPseudoExpander
                            std::optional<uint32_t> site);
     void resumeSequence(IAssembler& assembler);
     void entryPoll(IAssembler& assembler);
-    void entryCharge(IAssembler& assembler, uint64_t frameCost);
+    void entryCharge(IAssembler& assembler, uint64_t frameCost, EntryFrame frame);
     void nativeStackCheck(IAssembler& assembler);
     void buildFrame(IAssembler& assembler);
     void leaveFrame(IAssembler& assembler);
     /// Moves sp from the body's bottom back to x29, at the save area: mov sp, x29, nothing when the frame has
     /// no body (sp is x29 already).
     void releaseBody(IAssembler& assembler) const;
-    /// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address.
+    /// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address; a
+    /// Pseudo::PollCountdown's countdown alone, which tests no flag.
     struct PollRegisters
     {
         machine::PhysicalRegister steps; ///< The countdown.
-        machine::PhysicalRegister flag;  ///< The interrupt flag's address (Operation::InterruptFlagAddress).
+        /// The interrupt flag's address (Operation::InterruptFlagAddress); none for a PollCountdown.
+        std::optional<machine::PhysicalRegister> flag;
     };
     void poll(IAssembler& assembler, uint32_t instruction, std::optional<PollRegisters> registers);
     void pollSlowPath(IAssembler& assembler, OutOfLinePath const& path);
     void entrySlowPath(IAssembler& assembler, OutOfLinePath const& path);
+    void tailEntry(IAssembler& assembler);
+    void releasePendingFrame(IAssembler& assembler, std::optional<uint64_t> cost);
     void trapSite(IAssembler& assembler,
                   runtime::TrapCode code,
                   std::optional<machine::PhysicalRegister> subject,
@@ -460,6 +529,17 @@ class FunctionLowering final: public IPseudoExpander
     std::optional<LocalLabel> _unwoundExit {}; ///< unwoundExit(), once named.
     std::size_t _prologueTrapSites = 0;        ///< The trap sites the prologue named, which every body keeps.
     std::size_t _prologueDeferred = 0;         ///< The paths the prologue deferred, which every body keeps.
+    /// What the prologue's entry did, which the tail entry (tailEntry()) repeats: whether it polled, how it
+    /// accounted for the frame and at what cost, and where its poll and its native check begin.
+    struct EntryShape
+    {
+        bool polls = false;                  ///< Whether it runs the FunctionEntry poll.
+        EntryFrame frame = EntryFrame::None; ///< How it accounts for the frame.
+        uint64_t cost = 0;                   ///< The frame's cost in stack values.
+        LocalLabel afterSigning {};          ///< Right after the call target's hardening: the poll.
+        LocalLabel nativeCheck {};           ///< The native stack check, after the frame's accounting.
+    };
+    EntryShape _entry {};
 };
 
 /// Calls runtime stub @p stub under the host convention from encode time: the execution state, the instance
@@ -838,7 +918,25 @@ struct MemoryCheck
     /// shares among the checks of one index in a block: where no W add forms the end, an X add of it and the
     /// encodable offset + size does, so that the reach needs no register of its own.
     std::optional<machine::VirtualRegister> widenedIndex {};
+    /// What the clamp replaces (intermediate::memoryClampOf()): Index only for a 32-bit memory's check of
+    /// offset 0 whose size the memory's declared minimum holds, which the caller vouches for
+    /// (indexClampsOf()).
+    intermediate::MemoryClamp clamp = intermediate::MemoryClamp::Pointer;
+    /// MemoryClamp::Index's bound − size, which the selector shares among a block's checks of one bound and
+    /// size; required with it.
+    std::optional<machine::VirtualRegister> limit {};
 };
+
+/// Whether @p check takes MemoryClamp::Index's form in checkMemory32(): `cmp limit, wIndex, uxtw; b.lo trap`,
+/// the index clamped by a W csel (zero under misspeculation, which reads the memory's own first bytes), then
+/// base + it: a pointer of bias 0. Its clamp must be Index and its offset 0, so that no guest offset is added
+/// past the clamp, and its pointer formed (no register-offset access folds it).
+[[nodiscard]] constexpr bool indexClampsOf(intermediate::MemoryClamp clamp,
+                                           uint64_t offset,
+                                           AddressUse address) noexcept
+{
+    return clamp == intermediate::MemoryClamp::Index && offset == 0 && address == AddressUse::Formed;
+}
 
 /// Whether checkMemory32() would form @p check's end of a widened index: no W add of its index forms it, and
 /// its offset + size encodes as an add immediate.
@@ -849,8 +947,11 @@ struct MemoryCheck
 /// `add wEnd, wIndex, #(offset + size)`, which cannot wrap either and zero-extends, or else, given a widened
 /// index and an encodable offset + size, `add xEnd, xWidened, #(offset + size)`; `cmp end, bound; b.hi
 /// trap`; then, when the pointer is formed, base + end, and under SpectreGuard::Enabled `csel …, xzr, ls;
-/// csdb`.
-/// @return The pointer, of bias check.size; none when its address is folded into its user.
+/// csdb`. An index-clamped check (indexClampsOf()) compares the index with check.limit instead (bound − size,
+/// which the memory's minimum keeps from wrapping) and clamps the index, not the pointer: base + uxtw(index),
+/// of bias 0.
+/// @return The pointer, of bias check.size (0 when index-clamped); none when its address is folded into its
+///         user.
 [[nodiscard]] std::optional<machine::VirtualRegister> checkMemory32(Writer const& writer,
                                                                     MemoryCheck const& check);
 

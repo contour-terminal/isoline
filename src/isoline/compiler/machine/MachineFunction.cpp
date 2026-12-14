@@ -29,17 +29,21 @@ namespace
     }
 } // namespace
 
-MachineFunction::MachineFunction(std::pmr::memory_resource& memory, ContextReload contextReload):
-    MachineFunction { memory, contextReload, contextSlotOf(contextReload) }
+MachineFunction::MachineFunction(std::pmr::memory_resource& memory,
+                                 ContextReload contextReload,
+                                 SpeculationBarrier speculationBarrier):
+    MachineFunction { memory, contextReload, contextSlotOf(contextReload), speculationBarrier }
 {
 }
 
 MachineFunction::MachineFunction(std::pmr::memory_resource& memory,
                                  ContextReload contextReload,
-                                 ContextSlot contextSlot):
+                                 ContextSlot contextSlot,
+                                 SpeculationBarrier speculationBarrier):
     _memory { &memory },
     _contextReload { contextReload },
     _contextSlot { contextSlot },
+    _speculationBarrier { speculationBarrier },
     _safepoints { &memory },
     _rootCells { &memory },
     _registerClasses { &memory },

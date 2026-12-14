@@ -86,10 +86,19 @@ enum class Pattern : uint8_t
     /// An i8x16.shuffle whose read lanes are all of one Shuffle's result, of no other use, earlier in the
     /// block: the two composed into one shuffle of that Shuffle's operands.
     ShuffleOfShuffle,
+    /// A function whose frame is only checked (intermediate::FrameAccounting::CheckedOnly): its leaveFrame
+    /// gives back nothing.
+    CheckedOnlyFrame,
+    /// A 128-bit add's or sub's second high half (its fourth operand) a constant 0: adc or sbc of xzr, as a
+    /// 64-bit addend widened is.
+    ZeroSecondHigh,
+    /// A leaveFrame right before a return_call of a function of the module: the release is the callee's tail
+    /// entry's to make (Pseudo::TailCallDirect's pending release), together with its own charge.
+    IntoDirectTailCall,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::ShuffleOfShuffle;
+inline constexpr auto LastPattern = Pattern::IntoDirectTailCall;
 
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
@@ -136,6 +145,7 @@ enum class EmitterKind : uint8_t
     /// The interrupt flag's address, loaded from the execution state.
     InterruptFlagAddress,
     Poll,             ///< Pseudo::Poll on the countdown's copy, which it defines, and the flag's address.
+    PollCountdown,    ///< Pseudo::PollCountdown on the countdown's copy, which it defines.
     PollStored,       ///< Pseudo::PollStored.
     EntryPoll,        ///< The FunctionEntry poll, run by the prologue: Pseudo::Entry's.
     EnterFrame,       ///< The call depth, then the stack values, each trapping CallStackExhausted.

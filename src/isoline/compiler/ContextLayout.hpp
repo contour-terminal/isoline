@@ -92,7 +92,9 @@ struct ExecutionState
     /// Padding, named so that nothing is laid here: arm64's frame charge stores the stack values and the
     /// call depth as one pair of words (arm64::FrameCountPair), these four bytes with them.
     uint32_t callDepthPadding = 0;
-    std::uintptr_t nativeStackLimit = 0;             ///< The lowest stack address a prologue may reach.
+    /// The native stack limit with the stub reserve folded in: limit + machine::StubReserveBytes, the lowest
+    /// address a frame may reach, so that a prologue's check adds its frame's bytes alone and compares sp.
+    std::uintptr_t nativeStackFloor = 0;
     std::uintptr_t entryStackPointer = 0;            ///< The stack pointer the trap exit restores.
     void const* const* stubs = nullptr;              ///< The runtime stubs' entries, by their table's row.
     runtime::DispatchView const* dispatch = nullptr; ///< The store's dispatch rows.
@@ -153,7 +155,7 @@ struct ExecutionState
 };
 
 static_assert(offsetof(ExecutionState, callDepthPadding) == offsetof(ExecutionState, callDepthLeft) + 4
-                  && offsetof(ExecutionState, nativeStackLimit)
+                  && offsetof(ExecutionState, nativeStackFloor)
                          == offsetof(ExecutionState, callDepthPadding) + 4,
               "the call depth's padding must fill the word after it, which arm64's frame charge stores");
 
@@ -172,6 +174,10 @@ struct InstanceContext
     /// Every tag's address, by tag index: what a throw allocates by, and what the unwinder matches a catch
     /// clause's tag through, each frame through its own instance's (P5b D15).
     runtime::TagAddr const* tags = nullptr;
+    /// Table 0's view, as `tables[0]` holds it; null without a table. A table access of table 0, which
+    /// call_indirect's most often is, reads its view one load from the context instead of two, as memory 0's
+    /// accesses read memory0.
+    runtime::TableView const* table0 = nullptr;
 };
 
 /// A runtime routine generated code calls (callStub's `stub` immediate), by its row in the execution
@@ -359,7 +365,7 @@ enum class ExecutionStateField : uint8_t
     StackValuesLeft,
     CallDepthLeft,
     CallDepthPadding,
-    NativeStackLimit,
+    NativeStackFloor,
     EntryStackPointer,
     Stubs,
     Dispatch,
@@ -396,10 +402,11 @@ enum class InstanceContextField : uint8_t
     Functions,
     ModuleInstance,
     Tags,
+    Table0,
 };
 
 /// The last InstanceContextField enumerator.
-inline constexpr auto LastInstanceContextField = InstanceContextField::Tags;
+inline constexpr auto LastInstanceContextField = InstanceContextField::Table0;
 
 /// A field of runtime::MemoryView, in declaration order.
 enum class MemoryViewField : uint8_t
@@ -547,11 +554,11 @@ inline constexpr auto ExecutionStateLayout = std::to_array<ContextLayoutRow<Exec
       .offset = offsetof(ExecutionState, callDepthPadding),
       .size = sizeof(decltype(ExecutionState::callDepthPadding)),
       .alignment = alignof(decltype(ExecutionState::callDepthPadding)) },
-    { .field = ExecutionStateField::NativeStackLimit,
-      .name = "nativeStackLimit",
-      .offset = offsetof(ExecutionState, nativeStackLimit),
-      .size = sizeof(decltype(ExecutionState::nativeStackLimit)),
-      .alignment = alignof(decltype(ExecutionState::nativeStackLimit)) },
+    { .field = ExecutionStateField::NativeStackFloor,
+      .name = "nativeStackFloor",
+      .offset = offsetof(ExecutionState, nativeStackFloor),
+      .size = sizeof(decltype(ExecutionState::nativeStackFloor)),
+      .alignment = alignof(decltype(ExecutionState::nativeStackFloor)) },
     { .field = ExecutionStateField::EntryStackPointer,
       .name = "entryStackPointer",
       .offset = offsetof(ExecutionState, entryStackPointer),
@@ -696,6 +703,11 @@ inline constexpr auto InstanceContextLayout = std::to_array<ContextLayoutRow<Ins
       .offset = offsetof(InstanceContext, tags),
       .size = sizeof(decltype(InstanceContext::tags)),
       .alignment = alignof(decltype(InstanceContext::tags)) },
+    { .field = InstanceContextField::Table0,
+      .name = "table0",
+      .offset = offsetof(InstanceContext, table0),
+      .size = sizeof(decltype(InstanceContext::table0)),
+      .alignment = alignof(decltype(InstanceContext::table0)) },
 });
 
 /// runtime::MemoryView's fields: what memoryBase, memoryBound and memory 0's context values load.

@@ -243,10 +243,13 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
     auto directBranches = std::pmr::vector<uint32_t> { &memory };
     for (auto const offset: bodyLowering.directTailBranches())
         directBranches.push_back(relative(offset));
-    // Cross-checked against the code: a b whose fixup lands on a function's entry bound by now (this
-    // function's own, an earlier one's) is a tail call whether or not the lowering named it.
+    // Cross-checked against the code: a b whose fixup lands on a function's entry or its tail entry bound by
+    // now (this function's own, an earlier one's) is a tail call whether or not the lowering named it.
     auto entries = std::pmr::vector<uint64_t> { &memory };
     for (auto const entry: labels.functions)
+        if (auto const offset = buffer.labelOffset(entry))
+            entries.push_back(*offset);
+    for (auto const entry: labels.tailEntries)
         if (auto const offset = buffer.labelOffset(entry))
             entries.push_back(*offset);
     std::ranges::sort(entries);

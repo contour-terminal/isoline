@@ -61,6 +61,24 @@ namespace
         return Operation::Removed; // uncovered(constant-of-a-non-numeric-type)
     }
 
+    /// The integer operations of two operands whose operands commute (commuteConstant()).
+    constexpr auto CommutativeOperations = std::to_array<Operation>({
+        Operation::I32Add,
+        Operation::I32Mul,
+        Operation::I32And,
+        Operation::I32Or,
+        Operation::I32Xor,
+        Operation::I32Eq,
+        Operation::I32Ne,
+        Operation::I64Add,
+        Operation::I64Mul,
+        Operation::I64And,
+        Operation::I64Or,
+        Operation::I64Xor,
+        Operation::I64Eq,
+        Operation::I64Ne,
+    });
+
     /// How constant folding evaluates a vector operation (P5b Task 18).
     enum class VectorFoldKind : uint8_t
     {
@@ -279,6 +297,7 @@ namespace
                     default:
                         if (foldOperation(block, position, index) == BlockEnd::Ended)
                             return {};
+                        commuteConstant(index);
                         foldWide(position, index);
                         foldVector(index);
                         break;
@@ -416,6 +435,19 @@ namespace
             rewritten.operation = constantOperationOf(type);
             rewritten.operands = OperandRange { .begin = rewritten.operands.begin, .count = 0 };
             return BlockEnd::Continues;
+        }
+
+        /// Moves the constant first operand of the commutative operation at @p index second, where the other
+        /// is not one: every backend's immediate forms (add #imm, cmp #imm, and #mask) read the second.
+        void commuteConstant(uint32_t index) noexcept
+        {
+            auto const& instruction = _function.instruction(index);
+            if (!std::ranges::contains(CommutativeOperations, instruction.operation))
+                return;
+            auto const operands = _function.operands(instruction.operands);
+            ISOLINE_INVARIANT(operands.size() == 2);
+            if (constant(operands[0]) && !constant(operands[1]))
+                std::ranges::swap(operands[0], operands[1]);
         }
 
         /// The constant values of the operands of the instruction at @p index, when every one is a constant.

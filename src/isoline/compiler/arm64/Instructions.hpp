@@ -63,6 +63,10 @@ enum class Pseudo : uint8_t
     /// The poll fast path on its countdown (a General UseDef) at its site (an Immediate), the slow path out
     /// of line; then the host convention's clobbers (its slow path calls a stub).
     Poll,
+    /// Poll without the interrupt flag's test: the countdown (a General UseDef) tested and charged at its
+    /// site (an Immediate), the same slow path out of line; then the host convention's clobbers. A loop back
+    /// edge a callee's entry poll covers (translation/BackEdgePolls.hpp).
+    PollCountdown,
     /// The poll fast path on the stored countdown at its site (an Immediate); then the host's clobbers.
     PollStored,
     /// On a condition (an Immediate) of the flags before it, to a trap site of its code (an Immediate); a
@@ -322,6 +326,10 @@ static_assert(
 /// convention has one, then its clobber set (one ClobberOperand naming the convention, forEachClobbered()),
 /// then one per result register of its convention (General, then Float when the call returns floats), an
 /// Immediate where the call has no result in it.
+/// TailCallDirect's second operand where its function's frame was released before it (a tail call the
+/// selector did not fold its leaveFrame into): the callee is entered at its entry, not its tail entry.
+inline constexpr auto NoPendingRelease = int64_t { -1 };
+
 struct CallLayout
 {
     std::size_t lead = 0;          ///< How many leading operands (the target, the row, the address).
@@ -466,7 +474,9 @@ namespace pseudoRows
         return layout;
     }
 
-    inline constexpr auto TailDirectLayout = wasmTailCall(1);     ///< TailCallDirect's: the code index.
+    /// TailCallDirect's: the code index, then the caller's frame cost whose release it leaves to the callee's
+    /// tail entry (NoPendingRelease where the frame was released before it).
+    inline constexpr auto TailDirectLayout = wasmTailCall(2);
     inline constexpr auto TailDispatchedLayout = wasmTailCall(2); ///< TailCallDispatched's: row, address.
     /// CallStub's: the stub, the host's General argument registers, its clobbers, its General results
     /// (StubResult in x0:x1).
@@ -476,6 +486,8 @@ namespace pseudoRows
                                                     .results = Host.integerResults.size() };
     /// Poll's: its countdown, the interrupt flag's address and its site, the Safepoint's clobbers.
     inline constexpr auto PollLayout = CallLayout { .lead = 3 };
+    /// PollCountdown's: its countdown and its site, the Safepoint's clobbers.
+    inline constexpr auto PollCountdownLayout = CallLayout { .lead = 2 };
     /// PollStored's: its site, the Safepoint's clobbers.
     inline constexpr auto PollStoredLayout = CallLayout { .lead = 1 };
 
@@ -496,6 +508,8 @@ namespace pseudoRows
         std::array {
             detail::general(OperandRole::UseDef), detail::general(OperandRole::Use), detail::NotRead },
         Safepoint);
+    inline constexpr auto PollCountdown = detail::callRows<PollCountdownLayout.size()>(
+        PollCountdownLayout, std::array { detail::general(OperandRole::UseDef), detail::NotRead }, Safepoint);
     inline constexpr auto PollStored = detail::callRows<PollStoredLayout.size()>(
         PollStoredLayout, std::array { detail::NotRead }, Safepoint);
     // A trap site's last row: the step countdown its trap path stores, when the selection named one
@@ -533,7 +547,7 @@ namespace pseudoRows
     // A tail call's rows end in one that is not read: its trailing Immediates (the stack arguments' bytes,
     // a dispatched one's types) follow the clobber set, whose row takes nothing else.
     inline constexpr auto TailCallDirect = detail::callRows<TailDirectLayout.size() + 1>(
-        TailDirectLayout, std::array { detail::NotRead }, Internal);
+        TailDirectLayout, std::array { detail::NotRead, detail::NotRead }, Internal);
     inline constexpr auto TailCallDispatched = detail::callRows<TailDispatchedLayout.size() + 1>(
         TailDispatchedLayout,
         std::array { detail::fixedTo(OperandRole::Use, DispatchRowRegister),
@@ -585,6 +599,7 @@ inline constexpr auto PseudoTable = std::to_array<PseudoRow>({
       .name = "LoadVectorConstant",
       .constraints = pseudoRows::LoadVectorConstant },
     { .pseudo = Pseudo::Poll, .name = "Poll", .constraints = pseudoRows::Poll },
+    { .pseudo = Pseudo::PollCountdown, .name = "PollCountdown", .constraints = pseudoRows::PollCountdown },
     { .pseudo = Pseudo::PollStored, .name = "PollStored", .constraints = pseudoRows::PollStored },
     { .pseudo = Pseudo::TrapIf, .name = "TrapIf", .constraints = pseudoRows::TrapIf },
     { .pseudo = Pseudo::TrapIfSubject, .name = "TrapIfSubject", .constraints = pseudoRows::TrapIfSubject },

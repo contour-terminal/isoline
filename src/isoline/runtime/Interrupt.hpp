@@ -25,7 +25,9 @@ enum class InterruptState : uint8_t
 
 /// A store's interrupt: raised from any thread, wait-free and lock-free, and never cleared.
 ///
-/// Raising it ends the call in progress at its next poll (Store::poll()), and every later call or
+/// Raising it ends the call in progress at its next poll that tests the interrupt (Store::poll()), at most
+/// one loop iteration later in Production code, whose back edges a callee's entry poll may cover
+/// (docs/compiler.md, "Back edges that call"); and every later call or
 /// instantiation fails at its first poll, before any guest instruction runs. The store owns one from
 /// construction (Store::interrupter()) and hands it out shared, so a watchdog may hold it past the
 /// store's lifetime.

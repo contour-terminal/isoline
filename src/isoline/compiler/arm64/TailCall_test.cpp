@@ -91,11 +91,16 @@ using Called = std::expected<std::vector<Value>, Abrupt>;
     return std::move(*instance);
 }
 
-/// The code of @p wat compiled for arm64 under @p abi's row, on any host.
-[[nodiscard]] CompiledCode codeFor(std::string_view wat, OperatingSystemAbi abi)
+/// The code of @p wat compiled for arm64 under @p abi's row, on any host, under @p barrier's speculation
+/// policy.
+[[nodiscard]] CompiledCode codeFor(
+    std::string_view wat,
+    OperatingSystemAbi abi,
+    isoline::compiler::SpeculationBarrier barrier = isoline::compiler::SpeculationBarrier::None)
 {
     auto config = configFor(Architecture::Arm64, Deterministic, {});
     config.target.abi = abi;
+    config.speculationBarrier = barrier;
     auto const code = compileModule(*moduleOf(wat), config);
     if (!code)
         UNSCOPED_INFO("refused: " << describe(code.error()));
@@ -401,6 +406,137 @@ TEST_CASE("Arm64TailCall.branchesThroughX16")
                                                    .offset = static_cast<uint32_t>(4 * *first) } } });
 }
 
+TEST_CASE("Arm64TailCall.rowContextMovesOnlyWhereItDiffers")
+{
+    // A call or tail call through a dispatch row (x9) enters the row's context as the speculation policy says
+    // (RowContextEntryTable). By default it loads it into x17 and moves it into x27 only where it differs:
+    // ldr x17, [x9, #8]; cmp x17, x27; b.eq past the mov; mov x27, x17. A same-instance call leaves x27 as it
+    // was, so nothing the callee derives from it waits on the row's load, and x27 is never loaded from the
+    // row directly. The strict policy (SpeculationBarrier::AfterClamp) loads x27 from the row
+    // unconditionally: no speculation window across instances, and no x17 load.
+    constexpr auto LoadContext = uint32_t { 0xF940'0531U };    // ldr x17, [x9, #8]
+    constexpr auto CompareContext = uint32_t { 0xEB1B'023FU }; // cmp x17, x27
+    constexpr auto MoveContext = uint32_t { 0xAA11'03FBU };    // mov x27, x17
+    constexpr auto LoadIntoX27 = uint32_t { 0xF940'053BU };    // ldr x27, [x9, #8]
+    constexpr auto Calls = std::string_view { R"((module
+  (type $step (func (param i64) (result i64)))
+  (table $t 1 funcref)
+  (elem (table $t) (i32.const 0) func $callee)
+  (func $callee (type $step) (local.get 0))
+  (func (export "caller") (param i64) (result i64)
+    (i64.add (call_indirect $t (type $step) (local.get 0) (i32.const 0)) (local.get 0))))
+)" };
+    using isoline::compiler::SpeculationBarrier;
+    for (auto const wat: { Loops, Calls })
+    {
+        auto const entries =
+            wat == Loops ? 2U : 1U; // return_call_indirect's and return_call_ref's; the call's
+        auto const strict =
+            wordsOf(codeFor(wat, OperatingSystemAbi::SystemV, SpeculationBarrier::AfterClamp));
+        CHECK(std::ranges::count(strict, LoadIntoX27) == entries);
+        CHECK(std::ranges::count(strict, LoadContext) == 0);
+        CHECK(std::ranges::count(strict, MoveContext) == 0);
+        auto const words = wordsOf(codeFor(wat, OperatingSystemAbi::SystemV));
+        auto switches = std::size_t { 0 };
+        for (auto const index: std::views::iota(std::size_t { 0 }, words.size()))
+        {
+            CHECK(words[index] != LoadIntoX27);
+            if (words[index] != LoadContext)
+                continue;
+            ++switches;
+            REQUIRE(index + 3 < words.size());
+            CHECK(words[index + 1] == CompareContext);
+            CHECK(words[index + 2] == 0x5400'0040U); // b.eq +8
+            CHECK(words[index + 3] == MoveContext);
+        }
+        CHECK(switches == entries);
+    }
+}
+
+TEST_CASE("Arm64TailCall.directTailCallsEnterAtTheTailEntry")
+{
+    // A direct return_call of the module leaves its frame's release to the callee's tail entry: the caller
+    // puts its frame's cost in x15 (movz x15) and stores no frame counts, and its b lands on the callee's
+    // tail entry, not its entry. Its first word loads the interrupt flag's address, no landing pad, so that
+    // under BTI no indirect branch enters it; x30 is signed again after it (paciasp under the System V row,
+    // which signs; nothing under Windows'), then the interrupt flag's test, the countdown's, one ldp and
+    // one stp of the frame counts (the release and the charge as one), the countdown into x15 and its store,
+    // and a b to the native check; a slow path releases the frame alone (ldp, add, add, stp) and enters at
+    // the poll.
+    constexpr auto Wat = std::string_view { R"((module
+  (func $a (param i32) (result i32)
+    (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 1))
+      (else (return_call $b (i32.sub (local.get 0) (i32.const 1))))))
+  (func $b (param i32) (result i32) (local i64 i64 i64)
+    (return_call $a (local.get 0))))
+)" };
+    constexpr auto Paciasp = uint32_t { 0xD503'233FU };
+    auto const flag =
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::InterruptFlag).offset;
+    auto const pair =
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::StackValuesLeft).offset;
+    auto const loadFlag = uint32_t { 0xF940'0000U } | static_cast<uint32_t>(flag / 8) << 10 | 28U << 5 | 16U;
+    auto const steps = isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::StepsLeft).offset;
+    // The tail entry takes the countdown into x14 (x15 holds the caller's cost); an entry's poll into x15.
+    auto const loadCountdownIntoX14 =
+        uint32_t { 0xF940'0000U } | static_cast<uint32_t>(steps / 8) << 10 | 28U << 5 | 14U;
+    auto const isPairAccess = [&](uint32_t word, uint32_t form) {
+        // ldp or stp (signed offset) of two X registers at [x28, #pair].
+        return (word & 0xFFC0'03E0U) == (form | 28U << 5) && std::size_t { (word >> 15) & 0x7FU } * 8 == pair;
+    };
+    constexpr auto Ldp = uint32_t { 0xA940'0000U };
+    constexpr auto Stp = uint32_t { 0xA900'0000U };
+    for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
+    {
+        CAPTURE(std::to_underlying(abi));
+        auto const code = codeFor(Wat, abi);
+        auto const words = wordsOf(code);
+        auto tailBranches = 0;
+        for (auto const index: std::views::iota(std::size_t { 0 }, words.size()))
+        {
+            auto const word = words[index];
+            if ((word & 0xFC00'0000U) != 0x1400'0000U)
+                continue;
+            auto const offset = static_cast<int64_t>(static_cast<int32_t>(word << 6) >> 6);
+            auto const target = static_cast<std::size_t>(static_cast<int64_t>(index) + offset);
+            if (target >= words.size())
+                continue;
+            // The first word loads the flag's address: no landing pad, so no indirect branch enters here.
+            if (target + 4 >= words.size() || words[target] != loadFlag)
+                continue;
+            auto const signs = words[target + 1] == Paciasp;
+            auto const entry = signs ? target + 1 : target;
+            if (words[entry + 3] != loadCountdownIntoX14)
+                continue;
+            ++tailBranches;
+            CHECK(signs == (abi == OperatingSystemAbi::SystemV));
+            CHECK_FALSE(std::ranges::contains(code.functionOffsets, static_cast<uint32_t>(target * 4)));
+            // The caller: x15 set to its cost, no frame counts stored on its way out.
+            auto const caller = std::ranges::find_last_if(code.functionOffsets,
+                                                          [&](uint32_t start) { return start <= index * 4; });
+            auto movedCost = false;
+            for (auto const at: std::views::iota(std::size_t { 0 }, std::size_t { 8 }))
+                if (index >= at + 1 && (words[index - at - 1] & 0xFF80'001FU) == 0xD280'000FU)
+                    movedCost = true;
+            CHECK(movedCost);
+            CHECK(caller.begin() != code.functionOffsets.end());
+            // The tail entry's fast path: one ldp and one stp of the counts before its b to the native check.
+            auto loads = 0;
+            auto stores = 0;
+            for (auto const at: std::views::iota(entry, std::min(entry + 24, words.size())))
+            {
+                if (isPairAccess(words[at], Ldp))
+                    ++loads;
+                if (isPairAccess(words[at], Stp))
+                    ++stores;
+            }
+            CHECK(loads == 2);  // the fast path's and the slow path's release
+            CHECK(stores == 2); // likewise
+        }
+        CHECK(tailBranches == 2); // $a to $b and $b to $a
+    }
+}
+
 TEST_CASE("MachineVerifier.noScratchWriteBeforeTheTailBranch")
 {
     // P5b Decision D7: x16 and x17 are the expansions' scratch, so a tail call's target is moved into x16
@@ -455,7 +591,7 @@ TEST_CASE("Arm64TailCall.crossInstanceRestoresContext")
     // stack constant.
     constexpr auto Theirs = std::string_view { R"((module
   (type $unary (func (param i32) (result i32)))
-  (global $mark i32 (i32.const 2000))
+  (global $mark (mut i32) (i32.const 2000))
   (table $bounce (export "bounce") 1 funcref)
   (func (export "theirs") (param i32) (result i32) (i32.add (local.get 0) (global.get $mark)))
   (func (export "down") (param i32) (result i32)
@@ -467,7 +603,7 @@ TEST_CASE("Arm64TailCall.crossInstanceRestoresContext")
   (import "theirs" "theirs" (func $theirs (type $unary)))
   (import "theirs" "down" (func $down (type $unary)))
   (import "theirs" "bounce" (table $bounce 1 funcref))
-  (global $mine i32 (i32.const 7))
+  (global $mine (mut i32) (i32.const 7))
   (table $t 1 funcref)
   (elem (table $t) (i32.const 0) func $theirs)
   (elem (table $bounce) (i32.const 0) func $ping)

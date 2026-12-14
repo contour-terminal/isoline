@@ -142,6 +142,30 @@ namespace
     return word;
 }
 
+/// Whether the range at @p offset is a function's tail entry (FunctionLowering::tailEntry()): past the call
+/// target's hardening (bti c, paciasp), its first word loads the interrupt flag's address into x16, or, for
+/// an entry that releases the caller's frame alone, the frame counts' pair into x12 and x13. A tail entry
+/// runs at its function's entry state, sp the entry's and x30 the return address, which an unsigned row's
+/// range describes with no record.
+[[nodiscard]] bool isTailEntryAt(std::span<std::byte const> code, uint32_t offset)
+{
+    constexpr auto Bti = uint32_t { 0xD503'245FU };
+    constexpr auto Paciasp = uint32_t { 0xD503'233FU };
+    while (offset + 4 <= code.size() && (wordAt(code, offset) == Bti || wordAt(code, offset) == Paciasp))
+        offset += 4;
+    if (offset + 4 > code.size())
+        return false;
+    auto const flag =
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::InterruptFlag).offset;
+    auto const pair =
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::StackValuesLeft).offset;
+    auto const loadFlag = uint32_t { 0xF940'0000U } | static_cast<uint32_t>(flag / 8) << 10 | 28U << 5 | 16U;
+    auto const loadPair =
+        uint32_t { 0xA940'0000U } | static_cast<uint32_t>(pair / 8) << 15 | 13U << 10 | 28U << 5 | 12U;
+    auto const word = wordAt(code, offset);
+    return word == loadFlag || word == loadPair;
+}
+
 /// What checkFrames() saw of the prologues.
 struct FrameShapes
 {
@@ -173,6 +197,11 @@ struct FrameShapes
         REQUIRE(records <= code.unwindRecords.size());
         starts.push_back(frame.functionOffset);
         auto const own = std::span { code.unwindRecords }.subspan(frame.firstRecord, frame.recordCount);
+        if (own.empty() && isTailEntryAt(code.code, frame.functionOffset))
+        {
+            CHECK(frame.signing == ReturnAddressSigning::None);
+            continue;
+        }
         REQUIRE_FALSE(own.empty());
         CHECK(frame.prologueBytes == own.back().prologueOffset);
         CHECK((frame.signing != ReturnAddressSigning::None)
@@ -630,7 +659,7 @@ TEST_CASE("FrameDescription.tailCallEpilogueRecorded")
             auto restored = std::size_t { 0 };
             for (auto const [index, frame]: core::views::enumerate(code.frames))
             {
-                if (frame.recordCount != 0)
+                if (frame.recordCount != 0 || isTailEntryAt(code.code, frame.functionOffset))
                     continue;
                 ++restored;
                 CAPTURE(index, frame.functionOffset, frame.functionBytes);

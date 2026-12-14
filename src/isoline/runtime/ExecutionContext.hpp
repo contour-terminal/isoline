@@ -66,11 +66,11 @@ struct NativeStackState
     /// this stack or another, ran last (P12 D6, #238). Each record lives on the waiting call's own frame;
     /// null for none.
     ParkedExit const* parked = nullptr;
-    /// The native stack limit this stack's outermost compiled entry set, which every entry nested on the
-    /// stack runs under: never the one another stack's entry left in the shared execution state while this
-    /// one waited in a host call (Wasmtime swaps its stack limit at every fiber resume and suspend). Read
-    /// only while entries > 0.
-    std::uintptr_t stackLimit = 0;
+    /// The native stack floor (the limit with the stub reserve folded in, ExecutionState::nativeStackFloor)
+    /// this stack's outermost compiled entry set, which every entry nested on the stack runs under: never the
+    /// one another stack's entry left in the shared execution state while this one waited in a host call
+    /// (Wasmtime swaps its stack limit at every fiber resume and suspend). Read only while entries > 0.
+    std::uintptr_t stackFloor = 0;
     int64_t foreignCallDepth = 0;   ///< Frames other stacks gained while this one waited in host calls.
     int64_t foreignStackValues = 0; ///< Stack values other stacks gained meanwhile.
 };
