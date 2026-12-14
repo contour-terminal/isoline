@@ -146,7 +146,7 @@ struct Disassembly
     return word;
 }
 
-/// Where function @p codeIndex's tail entry (FunctionLowering::tailEntry()) begins: the last range of its
+/// Where function @p codeIndex's tail entries (FunctionLowering::tailEntry()) begin: the first range of its
 /// code whose first word, past the call target's hardening, loads the interrupt flag's address into x16 or
 /// the frame counts' pair into x12 and x13; its code's end where it has none.
 [[nodiscard]] std::size_t tailEntryOffsetOf(CompiledCode const& code, uint32_t codeIndex)
@@ -172,7 +172,7 @@ struct Disassembly
             offset += 4;
         if (offset + 4 <= end
             && (codeWordAt(code, offset) == loadFlag || codeWordAt(code, offset) == loadPair))
-            found = frame.functionOffset;
+            found = std::min(found, std::size_t { frame.functionOffset });
     }
     return found;
 }

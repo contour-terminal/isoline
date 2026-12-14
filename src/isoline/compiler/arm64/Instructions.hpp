@@ -475,8 +475,8 @@ namespace pseudoRows
     }
 
     /// TailCallDirect's: the code index, then the caller's frame cost whose release it leaves to the callee's
-    /// tail entry (NoPendingRelease where the frame was released before it).
-    inline constexpr auto TailDirectLayout = wasmTailCall(2);
+    /// tail entry (NoPendingRelease where the frame was released before it), then the callee's frame cost.
+    inline constexpr auto TailDirectLayout = wasmTailCall(3);
     inline constexpr auto TailDispatchedLayout = wasmTailCall(2); ///< TailCallDispatched's: row, address.
     /// CallStub's: the stub, the host's General argument registers, its clobbers, its General results
     /// (StubResult in x0:x1).
@@ -547,7 +547,7 @@ namespace pseudoRows
     // A tail call's rows end in one that is not read: its trailing Immediates (the stack arguments' bytes,
     // a dispatched one's types) follow the clobber set, whose row takes nothing else.
     inline constexpr auto TailCallDirect = detail::callRows<TailDirectLayout.size() + 1>(
-        TailDirectLayout, std::array { detail::NotRead, detail::NotRead }, Internal);
+        TailDirectLayout, std::array { detail::NotRead, detail::NotRead, detail::NotRead }, Internal);
     inline constexpr auto TailCallDispatched = detail::callRows<TailDispatchedLayout.size() + 1>(
         TailDispatchedLayout,
         std::array { detail::fixedTo(OperandRole::Use, DispatchRowRegister),

@@ -3548,9 +3548,11 @@ namespace
                     emitTailThroughRow(rowPointer, address, arguments);
                     return;
                 }
+                auto const callee = static_cast<uint32_t>(function - _context.importedFunctions);
                 auto const lead =
-                    std::array { immediate(static_cast<int64_t>(function - _context.importedFunctions)),
-                                 immediate(pendingReleaseOf(index)) };
+                    std::array { immediate(static_cast<int64_t>(callee)),
+                                 immediate(pendingReleaseOf(index)),
+                                 immediate(static_cast<int64_t>(_context.module.frameCost(callee))) };
                 emitTailCall(CallShape { .pseudo = Pseudo::TailCallDirect,
                                          .layout = pseudoRows::TailDirectLayout,
                                          .convention = _internal,

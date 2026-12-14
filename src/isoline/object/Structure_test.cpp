@@ -1795,8 +1795,10 @@ TEST_CASE("Structure.tailCallFramesAreBounded")
                 });
             return static_cast<std::size_t>(entry - code.frames.begin());
         };
-        // One poll frame, two for the one tail call, and arm64's tail entry (machine::TailEntries).
-        auto const bound = std::size_t { architecture == Architecture::Arm64 ? 4U : 3U };
+        // One poll frame, two for the one tail call, and arm64's tail entries (machine::TailEntryKinds).
+        auto const bound =
+            std::size_t { 3 }
+            + (architecture == Architecture::Arm64 ? isoline::compiler::machine::TailEntryKinds : 0);
         // A frame of no records split off the end of the function's own, its records where they were.
         auto const splitOwn = [&] {
             splitFrameAfter(code, own, code.frames[own].functionBytes - 1, ReturnAddressSigning::None);

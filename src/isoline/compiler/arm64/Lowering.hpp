@@ -491,7 +491,10 @@ class FunctionLowering final: public IPseudoExpander
     void pollSlowPath(IAssembler& assembler, OutOfLinePath const& path);
     void entrySlowPath(IAssembler& assembler, OutOfLinePath const& path);
     void tailEntry(IAssembler& assembler);
-    void releasePendingFrame(IAssembler& assembler, std::optional<uint64_t> cost);
+    void tailEntryOf(IAssembler& assembler, machine::TailEntryKind kind, machine::CodeLabel entry);
+    void releasePendingFrame(IAssembler& assembler,
+                             std::optional<uint64_t> cost,
+                             machine::TailEntryKind kind);
     void trapSite(IAssembler& assembler,
                   runtime::TrapCode code,
                   std::optional<machine::PhysicalRegister> subject,

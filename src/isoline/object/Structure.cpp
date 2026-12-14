@@ -433,8 +433,9 @@ namespace
         return 1 + (2 * static_cast<uint64_t>(tailCalls));
     }
 
-    /// Whether @p subject's backend gives every function a tail entry (machine::TailEntries): one more frame
-    /// past its own, last, which runs at its entry's state and so signs as its entry does.
+    /// Whether @p subject's backend gives every function tail entries (machine::TailEntries): one more frame
+    /// past its own per machine::TailEntryKind, last, each running at its entry's state and so signing as its
+    /// entry does.
     [[nodiscard]] bool hasTailEntries(StructureSubject const& subject) noexcept
     {
         auto const* const row = compiler::machine::targetRowOf(subject.target.architecture);
@@ -454,7 +455,9 @@ namespace
         auto allowed = uint64_t { 0 }; // past a function's own frame, before the next entry's
         auto tailCalls = false;        // whether that function holds a tail call, whose ranges may sign
         auto const tailEntries = hasTailEntries(subject);
-        auto signedLast = false; // a signing frame no tail call explains seen: the tail entry, which is last
+        // Signing frames no tail call explains seen in the function: its tail entries, which come last, so
+        // that only more of them may follow one.
+        auto signedTailEntries = std::size_t { 0 };
         for (auto const& frame: code.frames)
         {
             auto const function = std::ranges::lower_bound(code.functionOffsets, frame.functionOffset);
@@ -467,18 +470,20 @@ namespace
                 allowed = isFunction && index < bodies.size() ? extraFramesOf(bodies[index]) : 0;
                 tailCalls = allowed > 1;
                 if (isFunction && tailEntries)
-                    ++allowed;
-                signedLast = false;
+                    allowed += compiler::machine::TailEntryKinds;
+                signedTailEntries = 0;
                 continue;
             }
-            // Past a signing frame no tail call explains (the tail entry), no frame of the function follows.
-            if (allowed == 0 || signedLast)
+            if (allowed == 0)
                 return false;
-            if (!tailCalls && frame.signing != ReturnAddressSigning::None)
+            auto const signs = frame.signing != ReturnAddressSigning::None;
+            // Past a tail entry's signing frame only another tail entry's follows.
+            if (signedTailEntries != 0 && !signs)
+                return false;
+            if (!tailCalls && signs)
             {
-                if (!tailEntries)
+                if (!tailEntries || ++signedTailEntries > compiler::machine::TailEntryKinds)
                     return false;
-                signedLast = true;
             }
             --allowed;
         }

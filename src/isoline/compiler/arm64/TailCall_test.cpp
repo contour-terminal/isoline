@@ -453,16 +453,76 @@ TEST_CASE("Arm64TailCall.rowContextMovesOnlyWhereItDiffers")
     }
 }
 
+namespace
+{
+/// One tail entry a direct b of a tail call lands on, as a test reads it from the code's words.
+struct TailEntryWords
+{
+    std::size_t branch = 0; ///< The b's word.
+    std::size_t target = 0; ///< The entry's first word: the interrupt flag's address loaded into x16.
+    bool signs = false;     ///< Whether paciasp follows that first word.
+    std::size_t end = 0;    ///< Past its last word: the next entry's first word, or 24 words on.
+};
+
+/// The word ldr x@p reg, [x28, #@p field's offset].
+[[nodiscard]] uint32_t loadFromState(isoline::compiler::ExecutionStateField field, uint32_t reg)
+{
+    auto const offset = isoline::compiler::layoutOf(field).offset;
+    return uint32_t { 0xF940'0000U } | static_cast<uint32_t>(offset / 8) << 10 | 28U << 5 | reg;
+}
+
+/// Every tail entry of @p words a direct b lands on: its first word loads the interrupt flag's address, and
+/// past the flag's test it loads the countdown into x14 (x15 holding the cost difference), as no entry's poll
+/// does.
+[[nodiscard]] std::vector<TailEntryWords> tailEntriesOf(std::vector<uint32_t> const& words)
+{
+    constexpr auto Paciasp = uint32_t { 0xD503'233FU };
+    auto const loadFlag = loadFromState(isoline::compiler::ExecutionStateField::InterruptFlag, 16);
+    auto const loadCountdown = loadFromState(isoline::compiler::ExecutionStateField::StepsLeft, 14);
+    auto entries = std::vector<TailEntryWords> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, words.size()))
+    {
+        if ((words[index] & 0xFC00'0000U) != 0x1400'0000U)
+            continue;
+        auto const offset = static_cast<int64_t>(static_cast<int32_t>(words[index] << 6) >> 6);
+        auto const target = static_cast<std::size_t>(static_cast<int64_t>(index) + offset);
+        if (target + 4 >= words.size() || words[target] != loadFlag)
+            continue;
+        auto const signs = words[target + 1] == Paciasp;
+        if (words[target + (signs ? 4 : 3)] != loadCountdown)
+            continue;
+        auto end = std::min(target + 24, words.size());
+        if (auto const next = std::ranges::find(words.begin() + static_cast<std::ptrdiff_t>(target) + 1,
+                                                words.begin() + static_cast<std::ptrdiff_t>(end),
+                                                loadFlag);
+            next != words.begin() + static_cast<std::ptrdiff_t>(end))
+            end = static_cast<std::size_t>(next - words.begin());
+        entries.push_back(TailEntryWords { .branch = index, .target = target, .signs = signs, .end = end });
+    }
+    return entries;
+}
+
+/// How many words of @p entry in @p words equal @p word.
+[[nodiscard]] std::ptrdiff_t countIn(std::vector<uint32_t> const& words,
+                                     TailEntryWords const& entry,
+                                     uint32_t word)
+{
+    return std::ranges::count(words.begin() + static_cast<std::ptrdiff_t>(entry.target),
+                              words.begin() + static_cast<std::ptrdiff_t>(entry.end),
+                              word);
+}
+} // namespace
+
 TEST_CASE("Arm64TailCall.directTailCallsEnterAtTheTailEntry")
 {
     // A direct return_call of the module leaves its frame's release to the callee's tail entry: the caller
-    // puts its frame's cost in x15 (movz x15) and stores no frame counts, and its b lands on the callee's
-    // tail entry, not its entry. Its first word loads the interrupt flag's address, no landing pad, so that
-    // under BTI no indirect branch enters it; x30 is signed again after it (paciasp under the System V row,
-    // which signs; nothing under Windows'), then the interrupt flag's test, the countdown's, one ldp and
-    // one stp of the frame counts (the release and the charge as one), the countdown into x15 and its store,
-    // and a b to the native check; a slow path releases the frame alone (ldp, add, add, stp) and enters at
-    // the poll.
+    // puts the difference of the two frames' costs in x15 (movz x15) and stores no frame counts, and its b
+    // lands on the callee's tail entry of the kind the costs call for, not its entry. Its first word loads
+    // the interrupt flag's address, no landing pad, so that under BTI no indirect branch enters it; x30 is
+    // signed again after it (paciasp under the System V row, which signs; nothing under Windows'). Its fast
+    // path moves the counts by one ldp, one add (the callee's frame costs less: the difference given back)
+    // or one subs (it costs more: the difference charged), and one stp; its slow path releases the frame
+    // alone, by one ldp and one stp, and enters at the poll.
     constexpr auto Wat = std::string_view { R"((module
   (func $a (param i32) (result i32)
     (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 1))
@@ -470,70 +530,38 @@ TEST_CASE("Arm64TailCall.directTailCallsEnterAtTheTailEntry")
   (func $b (param i32) (result i32) (local i64 i64 i64)
     (return_call $a (local.get 0))))
 )" };
-    constexpr auto Paciasp = uint32_t { 0xD503'233FU };
-    auto const flag =
-        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::InterruptFlag).offset;
     auto const pair =
         isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::StackValuesLeft).offset;
-    auto const loadFlag = uint32_t { 0xF940'0000U } | static_cast<uint32_t>(flag / 8) << 10 | 28U << 5 | 16U;
-    auto const steps = isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::StepsLeft).offset;
-    // The tail entry takes the countdown into x14 (x15 holds the caller's cost); an entry's poll into x15.
-    auto const loadCountdownIntoX14 =
-        uint32_t { 0xF940'0000U } | static_cast<uint32_t>(steps / 8) << 10 | 28U << 5 | 14U;
-    auto const isPairAccess = [&](uint32_t word, uint32_t form) {
-        // ldp or stp (signed offset) of two X registers at [x28, #pair].
-        return (word & 0xFFC0'03E0U) == (form | 28U << 5) && std::size_t { (word >> 15) & 0x7FU } * 8 == pair;
+    // ldp and stp (signed offset) of x12 and x13 at [x28, #pair].
+    auto const pairWord = [&](uint32_t form) {
+        return form | static_cast<uint32_t>(pair / 8) << 15 | 13U << 10 | 28U << 5 | 12U;
     };
-    constexpr auto Ldp = uint32_t { 0xA940'0000U };
-    constexpr auto Stp = uint32_t { 0xA900'0000U };
+    constexpr auto AddDifference = uint32_t { 0x8B0F'018CU };  // add x12, x12, x15
+    constexpr auto SubsDifference = uint32_t { 0xEB0F'018CU }; // subs x12, x12, x15
     for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
     {
         CAPTURE(std::to_underlying(abi));
         auto const code = codeFor(Wat, abi);
         auto const words = wordsOf(code);
-        auto tailBranches = 0;
-        for (auto const index: std::views::iota(std::size_t { 0 }, words.size()))
+        auto const entries = tailEntriesOf(words);
+        CHECK(entries.size() == 2); // $a to $b and $b to $a
+        auto adds = std::ptrdiff_t { 0 };
+        auto subs = std::ptrdiff_t { 0 };
+        for (auto const& entry: entries)
         {
-            auto const word = words[index];
-            if ((word & 0xFC00'0000U) != 0x1400'0000U)
-                continue;
-            auto const offset = static_cast<int64_t>(static_cast<int32_t>(word << 6) >> 6);
-            auto const target = static_cast<std::size_t>(static_cast<int64_t>(index) + offset);
-            if (target >= words.size())
-                continue;
-            // The first word loads the flag's address: no landing pad, so no indirect branch enters here.
-            if (target + 4 >= words.size() || words[target] != loadFlag)
-                continue;
-            auto const signs = words[target + 1] == Paciasp;
-            auto const entry = signs ? target + 1 : target;
-            if (words[entry + 3] != loadCountdownIntoX14)
-                continue;
-            ++tailBranches;
-            CHECK(signs == (abi == OperatingSystemAbi::SystemV));
-            CHECK_FALSE(std::ranges::contains(code.functionOffsets, static_cast<uint32_t>(target * 4)));
-            // The caller: x15 set to its cost, no frame counts stored on its way out.
-            auto const caller = std::ranges::find_last_if(code.functionOffsets,
-                                                          [&](uint32_t start) { return start <= index * 4; });
-            auto movedCost = false;
-            for (auto const at: std::views::iota(std::size_t { 0 }, std::size_t { 8 }))
-                if (index >= at + 1 && (words[index - at - 1] & 0xFF80'001FU) == 0xD280'000FU)
-                    movedCost = true;
-            CHECK(movedCost);
-            CHECK(caller.begin() != code.functionOffsets.end());
-            // The tail entry's fast path: one ldp and one stp of the counts before its b to the native check.
-            auto loads = 0;
-            auto stores = 0;
-            for (auto const at: std::views::iota(entry, std::min(entry + 24, words.size())))
-            {
-                if (isPairAccess(words[at], Ldp))
-                    ++loads;
-                if (isPairAccess(words[at], Stp))
-                    ++stores;
-            }
-            CHECK(loads == 2);  // the fast path's and the slow path's release
-            CHECK(stores == 2); // likewise
+            CHECK(entry.signs == (abi == OperatingSystemAbi::SystemV));
+            CHECK_FALSE(std::ranges::contains(code.functionOffsets, static_cast<uint32_t>(entry.target * 4)));
+            // The caller: x15 set (movz x15) within the words before its b, its frame counts not stored.
+            auto const before = std::views::iota(entry.branch >= 8 ? entry.branch - 8 : 0, entry.branch);
+            CHECK(std::ranges::any_of(
+                before, [&](std::size_t at) { return (words[at] & 0xFF80'001FU) == 0xD280'000FU; }));
+            CHECK(countIn(words, entry, pairWord(0xA940'0000U)) == 2); // the fast and the slow path's ldp
+            CHECK(countIn(words, entry, pairWord(0xA900'0000U)) == 2); // and stp
+            adds += countIn(words, entry, AddDifference);
+            subs += countIn(words, entry, SubsDifference);
         }
-        CHECK(tailBranches == 2); // $a to $b and $b to $a
+        CHECK(adds == 1); // $b to $a: $b's frame costs more, the difference given back
+        CHECK(subs == 1); // $a to $b: $b's costs more, the difference charged
     }
 }
 
