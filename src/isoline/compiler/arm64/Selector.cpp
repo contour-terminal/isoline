@@ -855,11 +855,29 @@ namespace
                              .match = Match { .folded = { mask }, .immediates = { operands[1] } } };
         }
 
-        /// The single-bit test a branch at @p user on @p condition is: the and itself, or its zero test.
+        /// The single-bit test @p condition is when an i32.wrap_i64 of a single-bit i64.and below bit 32
+        /// defines it, both folding into @p user: the wrap keeps that bit as it is, so the branch tests it in
+        /// the and's operand.
+        [[nodiscard]] std::optional<BitTest> wrappedBitTestOf(uint32_t user, ValueId condition) const noexcept
+        {
+            auto const wrap = foldable(user, condition, std::array { Operation::I32WrapI64 });
+            if (!wrap)
+                return std::nullopt;
+            auto bitTest = singleBitAndOf(*wrap, operandsOf(*wrap)[0]);
+            if (!bitTest || bitTest->bit >= 32)
+                return std::nullopt;
+            bitTest->match.folded[1] = wrap;
+            return bitTest;
+        }
+
+        /// The single-bit test a branch at @p user on @p condition is: the and itself, it under an
+        /// i32.wrap_i64, or its zero test.
         [[nodiscard]] std::optional<BitTest> bitTestOf(uint32_t user, ValueId condition) const noexcept
         {
             if (auto direct = singleBitAndOf(user, condition))
                 return direct;
+            if (auto wrapped = wrappedBitTestOf(user, condition))
+                return wrapped;
             auto const zeroTest = zeroTestOf(user, condition);
             if (!zeroTest)
                 return std::nullopt;
