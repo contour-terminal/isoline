@@ -110,12 +110,13 @@ namespace
     }
 
     /// An index of @p type as a guard reads it: an I32's low 32 bits zero-extended by a W move (orr from the
-    /// zero register), an I64 as it is.
+    /// zero register) unless @p highHalf says they are already, an I64 as it is.
     [[nodiscard]] VirtualRegister guardedIndex(Writer const& writer,
                                                intermediate::Type type,
-                                               VirtualRegister index)
+                                               VirtualRegister index,
+                                               IndexHighHalf highHalf)
     {
-        if (type != intermediate::Type::I32)
+        if (type != intermediate::Type::I32 || highHalf == IndexHighHalf::Zero)
             return index;
         auto const low = writer.create(RegisterClass::General);
         writer.emit(Mnemonic::OrrW,
@@ -202,8 +203,10 @@ namespace
     [[nodiscard]] VirtualRegister indexClampedPointer(Writer const& writer, MemoryCheck const& check)
     {
         Require(check.limit.has_value());
-        auto const index = check.widenedIndex ? *check.widenedIndex
-                                              : guardedIndex(writer, intermediate::Type::I32, check.index);
+        auto const index =
+            check.widenedIndex
+                ? *check.widenedIndex
+                : guardedIndex(writer, intermediate::Type::I32, check.index, IndexHighHalf::Unknown);
         auto const pointer = writer.create(RegisterClass::General);
         writer.emit(Mnemonic::AddX, { writer.def(pointer), writer.use(check.base), writer.use(index) });
         writer.emit(Mnemonic::SubsX,
@@ -247,7 +250,9 @@ std::optional<VirtualRegister> checkMemory32(Writer const& writer, MemoryCheck c
     // plain add, never an extended-register one, which takes two cycles on the access's path on Apple's cores
     // (an add of xIndex, uxtw cost wide-bignum-mul 7 %).
     auto const widened =
-        check.widenedIndex ? *check.widenedIndex : guardedIndex(writer, intermediate::Type::I32, check.index);
+        check.widenedIndex
+            ? *check.widenedIndex
+            : guardedIndex(writer, intermediate::Type::I32, check.index, IndexHighHalf::Unknown);
     if (auto const encoded = spanImmediateOf(check))
         return addImmediate(Mnemonic::AddImmediateX, widened, *encoded);
     writer.emit(Mnemonic::AddX,
@@ -429,7 +434,7 @@ VirtualRegister loadField(Writer const& writer, VirtualRegister record, uint64_t
 VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
 {
     static_assert(std::has_single_bit(RefBytes), "a table element is addressed by a shift");
-    auto const index = guardedIndex(writer, check.indexType, check.index);
+    auto const index = guardedIndex(writer, check.indexType, check.index, check.indexHighHalf);
     compare(writer, index, check.size);
     trapNaming(writer, ConditionCode::CarrySet, check.code, index);
     auto const pointer = writer.create(RegisterClass::General);
@@ -502,7 +507,7 @@ VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check)
                   writer.use(check.reference),
                   immediate(intermediate::RefWordAddressShift),
                   immediate(63) });
-    auto const subject = guardedIndex(writer, check.indexType, check.index);
+    auto const subject = guardedIndex(writer, check.indexType, check.index, check.indexHighHalf);
     compare(writer, address, rows);
     trapNaming(writer, ConditionCode::CarrySet, check.code, subject);
     if (check.spectre == SpectreGuard::Disabled)

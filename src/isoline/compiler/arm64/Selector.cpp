@@ -723,42 +723,44 @@ namespace
             return index;
         }
 
-        /// Whether a load or an atomic load of an I32 defines @p value: a W register's write, which zeroed
-        /// the register's upper half.
-        [[nodiscard]] bool isLoadedI32(ValueId value) const noexcept
+        /// Whether one of AlwaysWWrittenI32Operations defines @p value, an I32: a W register's write, which
+        /// zeroed the register's upper half, whatever row selected it.
+        [[nodiscard]] bool isAlwaysWWrittenI32(ValueId value) const noexcept
         {
             auto const definition = definitionOf(value);
             if (!definition)
                 return false;
             auto const& defined = _function.instruction(*definition);
-            return (defined.operation == Operation::Load || defined.operation == Operation::AtomicLoad)
+            return std::ranges::contains(AlwaysWWrittenI32Operations, defined.operation)
                    && defined.type == intermediate::Type::I32;
         }
 
         /// Whether @p value, an I32, is zero-extended in its register: noteUpperHalves() saw the row that
-        /// selected its definition, an operation of ZeroExtendingI32Operations or an I32 load, write its
-        /// register as a W register alone (Arm's rule: a write to a W register clears bits 63:32 of its X
-        /// register). Nothing else is taken for one: not a block's parameter (a merge of what its edges
-        /// pass), a call's result or a function's parameter (AAPCS64 leaves an argument's upper half
-        /// unspecified); the guards' contract lets any I32 register hold bits there
-        /// (intermediate/Guards.hpp). The register allocator's moves and spills keep all 64 bits of a General
-        /// register (a MovX, a StrX and LdrX), so a definition moved or spilled stays one.
+        /// selected its definition, an operation of ZeroExtendingI32Operations or
+        /// AlwaysWWrittenI32Operations, write its register as a W register alone (Arm's rule: a write to a W
+        /// register clears bits 63:32 of its X register). Nothing else is taken for one: not a block's
+        /// parameter (a merge of what its edges pass), a call's result or a function's parameter (AAPCS64
+        /// leaves an argument's upper half unspecified); the guards' contract lets any I32 register hold bits
+        /// there (intermediate/Guards.hpp). The register allocator's moves and spills keep all 64 bits of a
+        /// General register (a MovX, a StrX and LdrX), so a definition moved or spilled stays one.
         [[nodiscard]] bool isZeroExtendedI32(ValueId value) const noexcept
         {
             return _upperHalves[std::to_underlying(value)] == UpperHalf::Zero;
         }
 
         /// Notes the results of the row just emitted for the instruction at @p index whose upper half is
-        /// zero: an I32 of an operation ZeroExtendingI32Operations lists, or of a load (isLoadedI32()), whose
-        /// register every instruction the row appended since the @p before-th that writes it writes as a W
-        /// register. What the row emits decides, not the operation: a result the row binds to another
-        /// value's register, or defines by a pseudo or an X register's write, stays unknown.
+        /// zero: an I32 of an operation ZeroExtendingI32Operations lists, or of AlwaysWWrittenI32Operations
+        /// (isAlwaysWWrittenI32()), whose register every instruction the row appended since the @p before-th
+        /// that writes it writes as a W register. What the row emits decides, not the operation: a result the
+        /// row binds to another value's register, or defines by a pseudo or an X register's write, stays
+        /// unknown.
         void noteUpperHalves(uint32_t index, uint32_t before)
         {
             auto const& instruction = _function.instruction(index);
             auto const listed = std::ranges::contains(ZeroExtendingI32Operations, instruction.operation);
             for (auto const result: _function.operands(instruction.results))
-                if (_function.typeOf(result) == intermediate::Type::I32 && (listed || isLoadedI32(result))
+                if (_function.typeOf(result) == intermediate::Type::I32
+                    && (listed || isAlwaysWWrittenI32(result))
                     && writesOnlyW(_machine.name(registerOf(result)), before))
                     _upperHalves[std::to_underlying(result)] = UpperHalf::Zero;
         }
@@ -786,6 +788,12 @@ namespace
                     ++writes;
                 }
             return writes != 0;
+        }
+
+        /// What a guard of the I32 index @p value knows of its register's upper half (IndexHighHalf).
+        [[nodiscard]] IndexHighHalf indexHighHalfOf(ValueId value) const noexcept
+        {
+            return isZeroExtendedI32(value) ? IndexHighHalf::Zero : IndexHighHalf::Unknown;
         }
 
         /// The constant @p value is, if an integer constant defines it: its bits, zero above an I32's.
@@ -1109,8 +1117,8 @@ namespace
                         return std::nullopt;
                     return Match {};
                 }
-                case Pattern::LoadedI32Operand:
-                    if (!isLoadedI32(operands[0]))
+                case Pattern::ZeroExtendedI32Operand:
+                    if (!isAlwaysWWrittenI32(operands[0]))
                         return std::nullopt;
                     return Match {};
                 case Pattern::SplatOperand:
@@ -3882,6 +3890,7 @@ namespace
                        checkTable(_writer,
                                   TableCheck { .index = registerOf(operands[0]),
                                                .indexType = _function.typeOf(operands[0]),
+                                               .indexHighHalf = indexHighHalfOf(operands[0]),
                                                .data = fieldOf(TableViewField::Data),
                                                .size = fieldOf(TableViewField::Size),
                                                .code = static_cast<runtime::TrapCode>(immediates[1]),
@@ -3916,6 +3925,7 @@ namespace
                            DispatchCheck { .reference = registerOf(operands[0]),
                                            .index = registerOf(operands[1]),
                                            .indexType = _function.typeOf(operands[1]),
+                                           .indexHighHalf = indexHighHalfOf(operands[1]),
                                            .view = dispatchView(),
                                            .code = static_cast<runtime::TrapCode>(immediatesOf(index)[0]),
                                            .spectre = _context.config.spectre,

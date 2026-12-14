@@ -1293,34 +1293,32 @@ TEST_CASE("Arm64Selector.tableIsComplete")
     }
 }
 
-TEST_CASE("Arm64Selector.extendOfALoadedI32ReusesItsRegister")
+TEST_CASE("Arm64Selector.extendOfAZeroExtendedI32ReusesItsRegister")
 {
-    // A W register's write zeroes its upper half, so i64.extend_i32_u of an I32 a load wrote is that register
-    // (I64ExtendLoadedI32U, no mov); of an argument, whose upper half AAPCS64 leaves unspecified, it is the
-    // mov.
-    /// How the extend makes its I64: the I32's own register, or a mov (OrrW) into one.
-    enum class Extension : uint8_t
-    {
-        Reused,
-        Moved,
-    };
+    // A W register's write zeroes its upper half, so i64.extend_i32_u of an I32 a load or an i32.wrap_i64's W
+    // move wrote is that register (I64ExtendZeroExtendedI32U, no mov); of an argument, whose upper half
+    // AAPCS64 leaves unspecified, it is the mov.
     struct Row
     {
         std::string_view wat;
         isoline::compiler::arm64::SelectionRowId row;
-        Extension extension;
+        std::ptrdiff_t
+            moves; ///< The W moves (OrrW): a load's check widening its index, a wrap, the extend's.
     };
     for (
         auto const& row: std::to_array<Row>({
             { R"((module (memory 1) (func (param i32) (result i64) (i64.extend_i32_u (i32.load (local.get 0))))))",
-              isoline::compiler::arm64::SelectionRowId::I64ExtendLoadedI32U,
-              Extension::Reused },
+              isoline::compiler::arm64::SelectionRowId::I64ExtendZeroExtendedI32U,
+              1 },
             { R"((module (memory 1) (func (param i32) (result i64) (i64.extend_i32_u (i32.load16_s (local.get 0))))))",
-              isoline::compiler::arm64::SelectionRowId::I64ExtendLoadedI32U,
-              Extension::Reused },
+              isoline::compiler::arm64::SelectionRowId::I64ExtendZeroExtendedI32U,
+              1 },
+            { R"((module (func (param i64) (result i64) (i64.extend_i32_u (i32.wrap_i64 (local.get 0))))))",
+              isoline::compiler::arm64::SelectionRowId::I64ExtendZeroExtendedI32U,
+              1 },
             { R"((module (memory 1) (func (param i32) (result i64) (i64.extend_i32_u (local.get 0)))))",
               isoline::compiler::arm64::SelectionRowId::I64ExtendI32U,
-              Extension::Moved },
+              1 },
         }))
     {
         CAPTURE(row.wat);
@@ -1329,10 +1327,52 @@ TEST_CASE("Arm64Selector.extendOfALoadedI32ReusesItsRegister")
         auto const names = namesOf(*selected->function);
         INFO(joined(names));
         CHECK(selected->statistics.hitsOf(row.row) == 1);
-        // A load's check widens its index by a W move too: the extend adds one of its own only when moved.
-        auto const checks = row.wat.contains("load") ? 1 : 0;
-        CHECK(std::ranges::count(names, std::string_view { "OrrW" })
-              == checks + (row.extension == Extension::Moved ? 1 : 0));
+        CHECK(std::ranges::count(names, std::string_view { "OrrW" }) == row.moves);
+    }
+}
+
+TEST_CASE("Arm64Selector.zeroExtendedI32IndexIsGuardedAsItIs")
+{
+    // An I32 index whose register a W write defined (a load's, an i32.wrap_i64's) is zero-extended already:
+    // the table, dispatch and memory guards read it as it is, with no W move of their own. An argument's
+    // index keeps its move.
+    struct Row
+    {
+        std::string_view wat;
+        std::ptrdiff_t moves; ///< The W moves (OrrW) left.
+    };
+    for (
+        auto const& row: std::to_array<Row>({
+            // The wrap's move alone; the table guard's is gone.
+            { R"((module (table 8 funcref) (func (param i64) (result funcref)
+                    (table.get 0 (i32.wrap_i64 (local.get 0))))))",
+              1 },
+            // The argument's move, by the table guard.
+            { R"((module (table 8 funcref) (func (param i32) (result funcref) (table.get 0 (local.get 0)))))",
+              1 },
+            // The load's check widens its argument; the table guard reads the loaded index as it is.
+            { R"((module (memory 1) (table 8 funcref) (func (param i32) (result funcref)
+                    (table.get 0 (i32.load (local.get 0))))))",
+              1 },
+            // A pointer chase: the outer access's index is the inner load's register.
+            { R"((module (memory 1) (func (param i32) (result i32) (i32.load (i32.load (local.get 0))))))",
+              1 },
+            { R"((module (memory 1) (func (param i32) (result i32)
+                    (i32.load offset=4096 (i32.load (local.get 0))))))",
+              1 },
+            // call_indirect of a loaded element index: neither the table guard nor the dispatch's subject
+            // moves it.
+            { R"((module (memory 1) (type $t (func)) (table 8 funcref) (func (param i32)
+                    (call_indirect (type $t) (i32.load (local.get 0))))))",
+              1 },
+        }))
+    {
+        CAPTURE(row.wat);
+        auto const selected =
+            selectOf(isoline::compiler::arm64::testing::bytesOf(row.wat), SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "OrrW" }) == row.moves);
     }
 }
 
@@ -1483,10 +1523,10 @@ TEST_CASE("Arm64Selector.zeroExtendingOperationsWriteOnlyWRegisters")
 TEST_CASE("Arm64Selector.anIndexAWInstructionWroteIsNotZeroExtendedAgain")
 {
     // A check of an index a W instruction wrote takes its register as it is (the write cleared its upper
-    // half): an i32.add's, a W load's. Every other index is zero-extended by a W move first: a function's
-    // parameter (AAPCS64 leaves its upper half unspecified), a call's result, and a block's or a loop's
-    // parameter (a merge of what its edges pass, though each edge passes a W write); each check of one takes
-    // its own move.
+    // half): an i32.add's, a W load's, an i32.wrap_i64's W move. Every other index is zero-extended by a W
+    // move first: a function's parameter (AAPCS64 leaves its upper half unspecified), a call's result, and a
+    // block's or a loop's parameter (a merge of what its edges pass, though each edge passes a W write); each
+    // check of one takes its own move.
     struct Row
     {
         std::string_view name;
@@ -1565,11 +1605,11 @@ TEST_CASE("Arm64Selector.anIndexAWInstructionWroteIsNotZeroExtendedAgain")
                "(i32.const 7)))))",
                0,
                0 },
-             { "an i32.wrap_i64's, unlisted: its own W move, the extend's and the check's",
+             { "an i32.wrap_i64's, its own W move: the extend's and its own, none of the check's",
                "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.wrap_i64 "
                "(i64.extend_i32_u (local.get 0))))))",
                0,
-               3 },
+               2 },
              { "a parameter's",
                "(module (memory 1) (func (param i32) (result i64) (i64.load (local.get 0))))",
                0,

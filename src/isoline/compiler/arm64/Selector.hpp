@@ -80,9 +80,9 @@ enum class Pattern : uint8_t
     /// A load's or store's address a guard-page guard (checkMemoryIndex, clampAddress, unguardedAddress)
     /// gives it: register-offset, unscaled or scaled by its offset.
     GuardPageAccess,
-    /// The operand an I32 a load or an atomic load defines: a W register's write, which zeroes the upper
-    /// half. Not any I32: AAPCS64 leaves an I32 argument's upper half unspecified.
-    LoadedI32Operand,
+    /// The operand an I32 one of AlwaysWWrittenI32Operations defines: a W register's write, which zeroes the
+    /// upper half. Not any I32: AAPCS64 leaves an I32 argument's upper half unspecified.
+    ZeroExtendedI32Operand,
     /// An i8x16.shuffle whose read lanes are all of one Shuffle's result, of no other use, earlier in the
     /// block: the two composed into one shuffle of that Shuffle's operands.
     ShuffleOfShuffle,
@@ -561,6 +561,25 @@ inline constexpr auto RowsByOperation = rowsByOperation(SelectionTable);
 static_assert(
     isSelectionTableComplete(),
     "SelectionTable must hold its rows in Operation order, every operation with its baseline row last");
+
+/// The operations whose I32 result is a W register's write however they are selected, which zeroes the
+/// register's upper half: a load's, an atomic load's, and i32.wrap_i64's W move. Rows are decided before any
+/// is emitted, so an extend reads such an I32 as it is (Pattern::ZeroExtendedI32Operand) by its operation;
+/// the guards of an index read it as it is only where its row did write it so (isZeroExtendedI32()). Not
+/// every I32: AAPCS64 leaves an I32 argument's upper half unspecified.
+inline constexpr auto AlwaysWWrittenI32Operations = std::to_array<intermediate::Operation>({
+    intermediate::Operation::Load,
+    intermediate::Operation::AtomicLoad,
+    intermediate::Operation::I32WrapI64,
+});
+
+static_assert(std::ranges::all_of(SelectionTable,
+                                  [](SelectionRow const& row) {
+                                      return row.root != intermediate::Operation::I32WrapI64
+                                             || (row.emitter.kind == EmitterKind::Move
+                                                 && row.emitter.form == Mnemonic::OrrW);
+                                  }),
+              "AlwaysWWrittenI32Operations: every i32.wrap_i64 row must be a W move");
 
 /// How often each row was selected, by one selector.
 struct SelectionStatistics
