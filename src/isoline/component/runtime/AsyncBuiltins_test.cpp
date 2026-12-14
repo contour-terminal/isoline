@@ -1046,6 +1046,23 @@ TEST_CASE("AsyncBuiltins.reallocOfAnInstanceThatReadsNoThreadBeginsNoCall")
     CHECK(trapCodeOf(call(*reads.store, reads.instance(), "f", lowerAbc)) == TrapCode::Threads);
 }
 
+TEST_CASE("AsyncBuiltins.reallocOfAnInstanceThatReadsItsThreadFreesItsOwn")
+{
+    // The realloc of an instance that reads its thread (ThreadUse::Reads) runs under a task and thread of its
+    // own (reallocateInTask), and frees both as it returns: the store holds as many live threads and tasks
+    // after the call as before it.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness = Harness { componentOfText(ReallocSetsContext), threadingOptions(engine) };
+    auto const instance = harness.instance();
+    auto const threadsBefore = harness.store->scheduler().liveThreads();
+    auto const tasksBefore = harness.store->resources().tasks().size();
+    auto const outcome = call(*harness.store, instance, "f", [](ValueBuilder& args) { args.string("abc"); });
+    CHECK(u32Result(outcome) == 0);
+    CHECK(harness.store->scheduler().liveThreads() == threadsBefore);
+    CHECK(harness.store->resources().tasks().size() == tasksBefore);
+}
+
 TEST_CASE("AsyncBuiltins.destructorYieldReturnsAtOnce")
 {
     // A destructor's seatless thread has no fiber to suspend: its thread.yield, and a yield-then-promote of a
