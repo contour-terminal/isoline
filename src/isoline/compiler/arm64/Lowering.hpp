@@ -834,11 +834,20 @@ struct MemoryCheck
     /// An upper bound on a 32-bit memory's index (intermediate::knownBitsOf()): where index + offset + size
     /// stays below 2^32, checkMemory32() forms the end with one W add.
     uint64_t indexMaximum = std::numeric_limits<uint32_t>::max();
+    /// A 32-bit memory's index zero-extended into a register of its own (a W move), which the selector
+    /// shares among the checks of one index in a block: where no W add forms the end, an X add of it and the
+    /// encodable offset + size does, so that the reach needs no register of its own.
+    std::optional<machine::VirtualRegister> widenedIndex {};
 };
+
+/// Whether checkMemory32() would form @p check's end of a widened index: no W add of its index forms it, and
+/// its offset + size encodes as an add immediate.
+[[nodiscard]] bool takesAWidenedIndex(MemoryCheck const& check) noexcept;
 
 /// checkMemory of a 32-bit memory: end = (offset + size, synthesized) + wIndex, uxtw, which never wraps, or,
 /// where check.indexMaximum + offset + size stays below 2^32 and offset + size encodes as an add immediate,
-/// `add wEnd, wIndex, #(offset + size)`, which cannot wrap either and zero-extends; `cmp end, bound; b.hi
+/// `add wEnd, wIndex, #(offset + size)`, which cannot wrap either and zero-extends, or else, given a widened
+/// index and an encodable offset + size, `add xEnd, xWidened, #(offset + size)`; `cmp end, bound; b.hi
 /// trap`; then, when the pointer is formed, base + end, and under SpectreGuard::Enabled `csel …, xzr, ls;
 /// csdb`.
 /// @return The pointer, of bias check.size; none when its address is folded into its user.

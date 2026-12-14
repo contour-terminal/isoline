@@ -582,7 +582,9 @@ namespace
             _resultTypes { &_memory },
             _leaderStamp(function.blockCount(), intermediate::Unnumbered, &_memory),
             _leader(function.blockCount(), 0, &_memory),
-            _indexed(function.valueCount(), std::nullopt, &_memory)
+            _indexed(function.valueCount(), std::nullopt, &_memory),
+            _checkedIndexUses(function.valueCount(), 0, &_memory),
+            _widened(function.valueCount(), std::nullopt, &_memory)
         {
         }
 
@@ -648,6 +650,9 @@ namespace
                     _blockOf[index] = block;
                     for (auto const value: _function.operands(instruction.operands))
                         ++_uses[std::to_underlying(value)];
+                    if (instruction.operation == Operation::CheckMemory
+                        || instruction.operation == Operation::CheckMemoryContained)
+                        ++_checkedIndexUses[std::to_underlying(_function.operands(instruction.operands)[0])];
                     for (auto const result: _function.operands(instruction.results))
                         _definition[std::to_underlying(result)] = index;
                     if (intermediate::isTerminator(instruction.operation))
@@ -728,6 +733,51 @@ namespace
                 return std::nullopt;
             auto const operation = _function.instruction(*definition).operation;
             if (std::ranges::find(operations, operation) == operations.end())
+                return std::nullopt;
+            return definition;
+        }
+
+        /// The lanes of the shuffle at @p index; composed with those of @p inner, a shuffle it reads every
+        /// lane of, each the inner lane it reads, of the inner shuffle's operands.
+        [[nodiscard]] ShuffleLanes shuffleLanesOf(uint32_t index,
+                                                  std::optional<uint32_t> inner = std::nullopt) const
+        {
+            auto const innerLanes = immediatesOf(inner.value_or(index));
+            auto lanes = ShuffleLanes {};
+            for (auto const [position, lane]: core::views::enumerate(immediatesOf(index)))
+                lanes[static_cast<std::size_t>(position)] =
+                    static_cast<uint8_t>(inner ? innerLanes[lane % 16] : lane);
+            return lanes;
+        }
+
+        /// The cost of the shuffle of @p lanes: its cheapest pattern's (selectShuffle()).
+        [[nodiscard]] static uint8_t shuffleCostOf(ShuffleLanes const& lanes) noexcept
+        {
+            return ShufflePatternTable[std::to_underlying(selectShuffle(lanes).pattern)].cost;
+        }
+
+        /// The Shuffle the shuffle at @p index reads every lane of, when it may fold into it: of no use but
+        /// this shuffle's (as one operand or both), earlier in the block, and the two composed cheaper than
+        /// the two apart.
+        [[nodiscard]] std::optional<uint32_t> innerShuffleOf(uint32_t index) const
+        {
+            auto const operands = operandsOf(index);
+            auto const lanes = immediatesOf(index);
+            auto const reads = [&](std::size_t operand) {
+                return std::ranges::any_of(lanes, [&](uint64_t lane) { return lane / 16 == operand; });
+            };
+            auto const value = reads(0) ? operands[0] : operands[1];
+            if ((reads(0) && operands[0] != value) || (reads(1) && operands[1] != value))
+                return std::nullopt;
+            auto const definition = definitionOf(value);
+            auto const occurrences = static_cast<uint32_t>(std::ranges::count(operands, value));
+            if (!definition || _function.instruction(*definition).operation != Operation::Shuffle
+                || _uses[std::to_underlying(value)] != occurrences || _blockOf[*definition] != _blockOf[index]
+                || _position[*definition] >= _position[index])
+                return std::nullopt;
+            auto const apart = uint32_t { shuffleCostOf(shuffleLanesOf(*definition)) }
+                               + uint32_t { shuffleCostOf(shuffleLanesOf(index)) };
+            if (shuffleCostOf(shuffleLanesOf(index, definition)) >= apart)
                 return std::nullopt;
             return definition;
         }
@@ -926,6 +976,12 @@ namespace
                     if (!isLoadedI32(operands[0]))
                         return std::nullopt;
                     return Match {};
+                case Pattern::ShuffleOfShuffle: {
+                    auto const inner = innerShuffleOf(index);
+                    if (!inner)
+                        return std::nullopt;
+                    return Match { .folded = { inner } };
+                }
             }
             return std::nullopt; // uncovered(pattern-without-case)
         }
@@ -1538,6 +1594,7 @@ namespace
                 case EmitterKind::Fence:
                 case EmitterKind::SharedMemorySize:
                 case EmitterKind::SwappedBinary:
+                case EmitterKind::VectorShiftImmediate:
                 case EmitterKind::VectorSequence:
                 case EmitterKind::CanonicalizeNanVector:
                 case EmitterKind::VectorConstant:
@@ -2685,12 +2742,14 @@ namespace
         /// i8x16.shuffle at @p index, by ShufflePatternTable's cheapest pattern (EmitterKind::Shuffle).
         void emitShuffle(uint32_t index)
         {
-            auto lanes = ShuffleLanes {};
-            for (auto const [position, lane]: core::views::enumerate(immediatesOf(index)))
-                lanes[static_cast<std::size_t>(position)] = static_cast<uint8_t>(lane);
+            // A folded inner shuffle (ShuffleOfShuffle) is composed into this one: each lane the inner lane
+            // it reads, of the inner shuffle's operands.
+            auto const inner = innerShuffleOf(index);
+            auto const isComposed = inner && _coverage[*inner] == Coverage::Folded;
+            auto const lanes = shuffleLanesOf(index, isComposed ? inner : std::nullopt);
             auto const match = selectShuffle(lanes);
             auto const& row = ShufflePatternTable[std::to_underlying(match.pattern)];
-            auto const operands = operandsOf(index);
+            auto const operands = operandsOf(isComposed ? *inner : index);
             auto const first = use(operands[match.first]);
             auto const second = use(operands[match.second]);
             auto const result = resultOf(index);
@@ -2747,6 +2806,27 @@ namespace
                     return;
                 default: _writer.emit(row.form, { _writer.def(result), first, second }); return;
             }
+        }
+
+        /// @p check of the 32-bit memory check at @p index, given its index's widening where checks share it:
+        /// where its end would be an add of it (takesAWidenedIndex()) and its index is that of another check,
+        /// the index zero-extended once in its block (a W move), each check of it there then an X add of its
+        /// span to that.
+        [[nodiscard]] MemoryCheck widenedFor(uint32_t index, MemoryCheck check)
+        {
+            auto const value = operandsOf(index)[0];
+            if (!takesAWidenedIndex(check) || _checkedIndexUses[std::to_underlying(value)] < 2)
+                return check;
+            auto& widened = _widened[std::to_underlying(value)];
+            if (!widened || widened->first != _blockOf[index])
+            {
+                auto const low = _writer.create(RegisterClass::General);
+                _writer.emit(Mnemonic::OrrW,
+                             { _writer.def(low), zeroRegister(machine::OperandRole::Use), use(value) });
+                widened = std::pair { _blockOf[index], low };
+            }
+            check.widenedIndex = widened->second;
+            return check;
         }
 
         /// v128.const at @p index (EmitterKind::VectorConstant).
@@ -2864,6 +2944,10 @@ namespace
         /// Per value, the guard-page address its guard defines (IndexedAddress), which its accesses read;
         /// none for every other value.
         std::pmr::vector<std::optional<IndexedAddress>> _indexed;
+        std::pmr::vector<uint32_t> _checkedIndexUses; ///< Per value, the memory checks it is the index of.
+        /// Per value, its widening (widenedFor()) and the IR block it was made in; none before it is
+        /// made.
+        std::pmr::vector<std::optional<std::pair<uint32_t, VirtualRegister>>> _widened;
         uint32_t _entryInstruction = 0;                 ///< Pseudo::Entry, in the entry block.
         std::optional<uint32_t> _entryCountdownLoad {}; ///< entryCountdownLoad(), which emitEntry() binds.
         uint64_t _handled = 0;                          ///< The work done, every phase's (poll()).
@@ -2992,6 +3076,17 @@ namespace
             }
                 return;
             case EmitterKind::RotateImmediate: emitRotateImmediate(index, emitter, operands, width); return;
+            case EmitterKind::VectorShiftImmediate: {
+                // Wasm takes the count modulo the lane's bits; sshr and ushr encode 1 … bits, so a count of 0
+                // is the alternate, shl #0.
+                auto const bits = uint64_t { emitter.parameter };
+                auto const count = *constantOf(operands[1]) & (bits - 1);
+                _writer.emit(count == 0 ? emitter.alternate : emitter.form,
+                             { _writer.def(resultOf(index)),
+                               use(operands[0]),
+                               immediate(static_cast<int64_t>(count)) });
+            }
+                return;
             case EmitterKind::RotateLeft: {
                 // rotl by k is rotr by -k: rorv takes the amount modulo the width, as Wasm does.
                 auto const negated = _writer.create(RegisterClass::General);
@@ -3246,7 +3341,7 @@ namespace
                     .indexMaximum = intermediate::knownBitsOf(_function, _definition, operands[0]).maximum
                 };
                 auto const pointer = _function.typeOf(operands[0]) == Type::I32
-                                         ? checkMemory32(_writer, check)
+                                         ? checkMemory32(_writer, widenedFor(index, check))
                                          : checkMemory64(_writer, check);
                 if (pointer)
                     define(index, *pointer);

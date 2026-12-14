@@ -457,6 +457,7 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::CompareSelect:
             return { { "CselW", "CselX", "FcselS", "FcselD", "BslSixteenBytes" } };
         case EmitterKind::SwappedBinary: return { { form } };
+        case EmitterKind::VectorShiftImmediate: return { { form, alternate } };
         case EmitterKind::VectorSequence: {
             // Every step's form, from the sequence's row (a Constant step's MoveConstant).
             auto names = std::vector<std::vector<std::string_view>> {};
@@ -518,7 +519,11 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::TrapIf: return { { "TrapIf" } };
         case EmitterKind::TrapIfSubject: return { { "TrapIfSubject" } };
         case EmitterKind::CheckMemory:
-            return { { "MoveConstant" }, { "AddExtendedX", "AddsX" }, { "SubsX" }, { "TrapIf" } };
+            // The reach, or the index widened for the block's checks of it (MemoryCheck::widenedIndex).
+            return { { "MoveConstant", "OrrW" },
+                     { "AddExtendedX", "AddsX", "AddImmediateX" },
+                     { "SubsX" },
+                     { "TrapIf" } };
         case EmitterKind::GuardAddress:
         case EmitterKind::InBoundsAddress: return { { "AddImmediateX", "AddX" } };
         case EmitterKind::GuardPageAddress: return {};
@@ -698,6 +703,8 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::RotateImmediate:
             return emitters::rotateImmediate(
                 emitter.form, static_cast<isoline::compiler::arm64::ShiftDirection>(emitter.parameter));
+        case EmitterKind::VectorShiftImmediate:
+            return emitters::vectorShiftImmediate(emitter.form, emitter.alternate, emitter.parameter);
         case EmitterKind::Extend: return emitters::extend(emitter.form, emitter.parameter);
         case EmitterKind::Divide:
             return emitters::divide(
@@ -948,6 +955,26 @@ std::vector<Example> vectorExamples()
         add(std::string { access },
             std::format("(module (memory 1) (func (param i32) {}))", access),
             isoline::runtime::ExecutionMode::Production);
+    // Each vector shift by a constant count (RhsShiftImmediate).
+    for (auto const shift: std::to_array<std::string_view>({ "i8x16.shl",
+                                                             "i8x16.shr_s",
+                                                             "i8x16.shr_u",
+                                                             "i16x8.shl",
+                                                             "i16x8.shr_s",
+                                                             "i16x8.shr_u",
+                                                             "i32x4.shl",
+                                                             "i32x4.shr_s",
+                                                             "i32x4.shr_u",
+                                                             "i64x2.shl",
+                                                             "i64x2.shr_s",
+                                                             "i64x2.shr_u" }))
+        add(std::format("{} by a constant", shift),
+            std::format("(module (func (param v128) ({} (local.get 0) (i32.const 3)) drop))", shift),
+            isoline::runtime::ExecutionMode::Production);
+    add("a shuffle of a shuffle",
+        "(module (func (param v128) (result v128) (i8x16.shuffle 0 1 2 3 4 5 6 7 10 11 8 9 14 15 12 13 "
+        "(i8x16.shuffle 2 3 0 1 6 7 4 5 8 9 10 11 12 13 14 15 (local.get 0) (local.get 0)) (local.get 0))))",
+        isoline::runtime::ExecutionMode::Production);
     add("v128.const of a modified immediate",
         "(module (func (v128.const i32x4 0 0 0 0) drop))",
         isoline::runtime::ExecutionMode::Production);
@@ -1568,6 +1595,109 @@ TEST_CASE("Arm64Selector.rotateByAConstant")
         CHECK(contains(names, "ExtrW"));
         CHECK(contains(names, "AddW"));
         CHECK_FALSE(contains(names, "AddShiftedW"));
+    }
+}
+
+TEST_CASE("Arm64Selector.vectorShiftByAConstant")
+{
+    // A constant count is one shl, sshr or ushr by its immediate, masked to the lane's bits, with no count
+    // through a General register; a count of 0 modulo the lane's bits is shl #0, which sshr and ushr cannot
+    // encode.
+    struct Case
+    {
+        std::string_view shift; ///< The operation.
+        int32_t count;          ///< Its constant count.
+        std::string_view form;  ///< The form it selects.
+        int64_t immediate;      ///< Its count immediate.
+    };
+    auto const cases = std::to_array<Case>({
+        { "i8x16.shl", 3, "ShlSixteenBytes", 3 },
+        { "i8x16.shr_s", 9, "SshrSixteenBytes", 1 },
+        { "i8x16.shr_u", 5, "UshrSixteenBytes", 5 },
+        { "i8x16.shr_u", 8, "ShlSixteenBytes", 0 },
+        { "i16x8.shl", 17, "ShlEightHalfwords", 1 },
+        { "i16x8.shr_s", 15, "SshrEightHalfwords", 15 },
+        { "i32x4.shl", 12, "ShlFourWords", 12 },
+        { "i32x4.shr_u", 25, "UshrFourWords", 25 },
+        { "i32x4.shr_s", 32, "ShlFourWords", 0 },
+        { "i64x2.shr_s", 63, "SshrTwoDoublewords", 63 },
+        { "i64x2.shr_u", 65, "UshrTwoDoublewords", 1 },
+    });
+    for (auto const& entry: cases)
+    {
+        auto const wat =
+            std::format("(module (func (param v128) (result v128) ({} (local.get 0) (i32.const {}))))",
+                        entry.shift,
+                        entry.count);
+        INFO(wat);
+        auto selected = selectOf(isoline::compiler::arm64::testing::bytesOf(wat), SelectionOptions {});
+        auto const instructions = instructionsOf(*selected->function);
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        auto const found = named(instructions, entry.form);
+        REQUIRE(found.size() == 1);
+        CHECK(immediateAt(found[0], 2) == entry.immediate);
+        for (auto const absent: std::to_array<std::string_view>(
+                 { "MoveConstant", "AndImmediateW", "DupGeneralSixteenBytes", "UshlSixteenBytes" }))
+            CHECK_FALSE(contains(names, absent));
+    }
+    SECTION("a count of a register keeps the sequence")
+    {
+        auto selected =
+            selectOf(isoline::compiler::arm64::testing::bytesOf(
+                         "(module (func (param v128 i32) (result v128) (i8x16.shr_u (local.get 0) "
+                         "(local.get 1))))"),
+                     SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(contains(names, "UshlSixteenBytes"));
+        CHECK_FALSE(contains(names, "UshrSixteenBytes"));
+    }
+}
+
+TEST_CASE("Arm64Selector.shuffleOfAShuffleComposes")
+{
+    // blake3's rotation by 16 as two shuffles, each of one doubleword's halfword pairs: composed, one rev32.
+    constexpr auto Rotation = std::string_view {
+        "(module (func (param v128) (result v128) (i8x16.shuffle 0 1 2 3 4 5 6 7 10 11 8 9 14 15 12 13 "
+        "(i8x16.shuffle 2 3 0 1 6 7 4 5 8 9 10 11 12 13 14 15 (local.get 0) (local.get 0)) (local.get 0))))"
+    };
+    SECTION("the composition matches a pattern of the inner shuffle's operands")
+    {
+        auto selected = selectOf(isoline::compiler::arm64::testing::bytesOf(Rotation), SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "Rev32EightHalfwords" }) == 1);
+        CHECK_FALSE(contains(names, "TblOneRegister"));
+        CHECK_FALSE(contains(names, "LoadVectorConstant"));
+    }
+    SECTION("a composition costlier than its two shuffles is not made")
+    {
+        // The inner interleaves words of a and b (zip1), the outer swaps its doublewords (ext): two
+        // instructions, cheaper than the one table of both their composition is, so they stay apart.
+        auto selected = selectOf(isoline::compiler::arm64::testing::bytesOf(
+                                     "(module (func (param v128 v128) (result v128) (i8x16.shuffle 8 9 10 11 "
+                                     "12 13 14 15 0 1 2 3 4 5 6 7 (i8x16.shuffle 0 1 2 3 16 17 18 19 4 5 6 7 "
+                                     "20 21 22 23 (local.get 0) (local.get 1)) (local.get 0))))"),
+                                 SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(contains(names, "Zip1FourWords"));
+        CHECK(contains(names, "ExtSixteenBytes"));
+        CHECK_FALSE(contains(names, "TblTwoRegisters"));
+    }
+    SECTION("an inner shuffle of another use stays")
+    {
+        auto selected = selectOf(
+            isoline::compiler::arm64::testing::bytesOf(
+                "(module (func (param v128) (result v128) (local v128) (local.set 1 (i8x16.shuffle 2 3 "
+                "0 1 6 7 4 5 8 9 10 11 12 13 14 15 (local.get 0) (local.get 0))) (v128.xor (local.get 1) "
+                "(i8x16.shuffle 0 1 2 3 4 5 6 7 10 11 8 9 14 15 12 13 (local.get 1) (local.get 1)))))"),
+            SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "TblOneRegister" }) == 2);
+        CHECK_FALSE(contains(names, "Rev32EightHalfwords"));
     }
 }
 
