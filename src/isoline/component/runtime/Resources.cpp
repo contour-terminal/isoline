@@ -59,12 +59,13 @@ ResourceImplementor const& ResourceTypeTable::operator[](ResourceTypeIndex type)
 
 uint32_t InstanceTables::add()
 {
-    return add(CanBlock::No);
+    return add(CanBlock::No, ThreadUse::None);
 }
 
-uint32_t InstanceTables::add(CanBlock canBlock)
+uint32_t InstanceTables::add(CanBlock canBlock, ThreadUse threadUse)
 {
-    _instances.emplace_back(*_budget, _maxIndex, _maxThreads, canBlock);
+    _instances.emplace_back(
+        static_cast<uint32_t>(_instances.size()), *_budget, _maxIndex, _maxThreads, canBlock, threadUse);
     return static_cast<uint32_t>(_instances.size() - 1);
 }
 

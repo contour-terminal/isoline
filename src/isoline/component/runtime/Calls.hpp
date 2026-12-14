@@ -180,6 +180,18 @@ using OnResolve = CallbackRef<std::expected<void, CallError>(canonical::Values)>
                                                               LiftedFunction const& function,
                                                               ITaskCaller& caller) noexcept;
 
+/// Requests the cancellation of the call @p handle names (definitions.py's Task.request_cancellation,
+/// 467-476): a task not yet started (waiting to enter its instance) has its implicit thread resumed at once,
+/// which delivers the cancellation and resolves it cancelled; a started one keeps the cancellation pending,
+/// and its implicit thread is resumed only when it blocks cancellable and is ready, which only the callback
+/// loop's YIELD and WAIT do: a stackful thread is never cancellable, and learns of no cancellation. A task
+/// that resolved or ended already, or had a cancellation requested before, is left as it is.
+/// @param store The store.
+/// @param handle The callee's cancel handle.
+/// @return Nothing; or the failure of a thread the resume ran (its resolution's included).
+[[nodiscard]] std::expected<void, CallError> requestCancellation(ComponentStore& store,
+                                                                 CancelHandle handle) noexcept;
+
 /// Hands @p results, lifted out of the callee's table, to @p task's caller (definitions.py's Task.return_):
 /// a failure, the task's own (TaskResolved, BorrowOutstanding) or the caller's, gives the owns among them
 /// back to the callee's table (ComponentStore::undeliver()), as a caller that cannot take results does.
@@ -384,7 +396,10 @@ class GuestMemory final: public canonical::IGuestMemoryAccess
 
     /// @return As IGuestMemoryAccess::reallocate(); CannotLeave from its own check is the callee's
     ///         (a lowered import it calls), and CannotEnter when the store locked down meanwhile. A view
-    ///         is renewed after it, as the write that follows a `realloc` needs one.
+    ///         is renewed after it, as the write that follows a `realloc` needs one. In an instance that
+    ///         reads its thread (ThreadUse::Reads) it runs under a task and seatless thread of its own
+    ///         (TaskInProgress), so it traps Threads, calling nothing, when the instance's thread table
+    ///         holds its limit.
     ///         Precondition (checked): the options gave a `realloc`, which validation requires wherever
     ///         one is called.
     [[nodiscard]] ISOLINE_HOT std::expected<uint64_t, canonical::Trap> reallocate(uint64_t old,
@@ -531,10 +546,6 @@ class DirectCall
     DirectPlan const* _plan;
     isoline::api::BoundInvocationScope _scope; ///< The store outlives the call.
     std::optional<TaskId> _task;
-    /// On a component thread, the call's synchronous task, innermost while it runs (the task liftedCall()
-    /// pushes): a `task.return` under it traps TaskSynchronous rather than find the thread's own task. Off a
-    /// thread none (D19: no change without fibers), the host's stack having no async task to find.
-    std::optional<TaskInProgress> _innermost {};
     NoHandleOps _handles {};
     std::optional<GuestMemory> _memory;
     canonical::LiftContext _context;
@@ -556,6 +567,21 @@ template <typename Lower, typename Lift>
 [[nodiscard]] ISOLINE_ALWAYS_INLINE inline std::expected<void, CallError> canonLiftDirect(
     ComponentStore& store, DirectPlan const& plan, DirectValues values, Lower& lower, Lift& lift) noexcept
 {
+    // On a component thread's fiber, the call's synchronous task and seatless thread, innermost while it
+    // runs (as liftedCall()'s): a `task.return` under it traps TaskSynchronous rather than find the fiber's
+    // own task. On the host's stack none (D19: no change without fibers): the innermost task there, if any,
+    // is an inline call's, which has no function either.
+    auto innermost = std::optional<TaskInProgress> {};
+    if (store.scheduler().currentThread() != nullptr) [[unlikely]]
+    {
+        auto admitted = TaskInProgress::admit(*plan.instance());
+        if (!admitted)
+        {
+            store.lockDown();
+            return std::unexpected { CallError { std::move(admitted.error()) } };
+        }
+        innermost.emplace(*admitted, store.resources().tasks(), store.scheduler(), *plan.instance());
+    }
     auto call = DirectCall { store, plan };
     auto outcome = call.run(values, lower, lift);
     if (!outcome) [[unlikely]]
@@ -767,8 +793,6 @@ inline DirectCall::DirectCall(ComponentStore& store, DirectPlan const& plan):
                .handles = _handles,
                .scratch = store.scratch() }
 {
-    if (store.currentThread() != nullptr) [[unlikely]]
-        _innermost.emplace(store.resources().tasks(), store.scheduler(), plan.function()->side.instance);
     store.enterCall();
 }
 

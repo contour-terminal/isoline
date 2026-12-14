@@ -128,6 +128,13 @@ enum class ValidationErrorCode : uint8_t
     TaskReturnRealloc,
     TaskReturnPostReturn,
     TaskReturnAsync,
+    ContextImmediate,
+    ContextType,
+    ContextTypeMismatch,
+    NotCoreFunctionType,
+    ThreadStartParams,
+    ThreadStartResults,
+    ThreadTable,
     CoreFeatureDisabled,
     StagedWithoutRules,
 };
@@ -423,6 +430,25 @@ inline constexpr auto ValidationErrorMessages = std::to_array<ValidationErrorRow
     // CanonicalOptions::require_sync's text (component.rs:284-289).
     { .code = ValidationErrorCode::TaskReturnAsync,
       .text = "cannot specify `async` option on `task.return`" },
+    // The task and thread built-ins (component.rs:1520-1608, 2210-2276): the name is the built-in's.
+    { .code = ValidationErrorCode::ContextImmediate,
+      .text = "`{1}` immediate must be zero or one: {0}",
+      .detail = ValidationErrorDetail::IndexNamed },
+    { .code = ValidationErrorCode::ContextType,
+      .text = "`{0}` only supports `i32` or `i64`",
+      .detail = ValidationErrorDetail::Named },
+    { .code = ValidationErrorCode::ContextTypeMismatch,
+      .text = "`{0}` type must match previous context type",
+      .detail = ValidationErrorDetail::Named },
+    { .code = ValidationErrorCode::NotCoreFunctionType, .text = "expected a core function type" },
+    { .code = ValidationErrorCode::ThreadStartParams,
+      .text = "start function must take a single `i32` argument (currently)" },
+    { .code = ValidationErrorCode::ThreadStartResults, .text = "start function must not return any values" },
+    // SubtypeCx::table_type's refusal under its context; the name is the table's element type.
+    { .code = ValidationErrorCode::ThreadTable,
+      .text =
+          "table is not a 32-bit table of (ref null (func))\nexpected table element type funcref, found {0}",
+      .detail = ValidationErrorDetail::Named },
     // A declared core type needs a core feature the engine lacks: the CoreFeatureGate in subject words it.
     { .code = ValidationErrorCode::CoreFeatureDisabled,
       .text = "core feature not enabled",
@@ -550,6 +576,10 @@ enum class GatedForm : uint8_t
     AsyncOption,
     Memory64CanonicalMemory,
     StackfulLift,
+    ContextSlot,
+    Context64,
+    AsyncSubtaskCancel,
+    Table64,
 };
 
 /// One row of GatedFormTable: a gated form, its feature, and wasm-tools' refusal of it at that site.
@@ -603,6 +633,21 @@ inline constexpr auto GatedFormTable = std::to_array<GatedFormRow>({
     { .form = GatedForm::StackfulLift, // 384
       .feature = ComponentFeature::StackfulAsync,
       .text = "requires the component model async stackful feature" },
+    // context.get/set's slot 1 (validate_context_immediate); the text is formatted with the built-in's name
+    // and the slot.
+    { .form = GatedForm::ContextSlot, // 1525
+      .feature = ComponentFeature::Threading,
+      .text = "`{}` immediate must be zero: {}" },
+    // An i64 context.get/set (validate_context_type); formatted with the built-in's name.
+    { .form = GatedForm::Context64, // 1582
+      .feature = ComponentFeature::Memory64,
+      .text = "64-bit `{}` requires the component model 64-bit feature" },
+    { .form = GatedForm::AsyncSubtaskCancel, // 1629
+      .feature = ComponentFeature::MoreAsyncBuiltins,
+      .text = "async `subtask.cancel` requires the component model more async builtins feature" },
+    { .form = GatedForm::Table64, // 2243
+      .feature = ComponentFeature::Memory64,
+      .text = "64-bit tables require the component model 64-bit feature" },
 });
 
 static_assert(
@@ -614,7 +659,7 @@ static_assert(
                 return false;
             ++index;
         }
-        return index == static_cast<std::size_t>(GatedForm::StackfulLift) + 1;
+        return index == static_cast<std::size_t>(GatedForm::Table64) + 1;
     }(),
     "GatedFormTable must hold one row per GatedForm, at the index of its enumerator");
 

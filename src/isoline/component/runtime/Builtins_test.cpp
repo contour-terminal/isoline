@@ -44,7 +44,28 @@ TEST_CASE("Builtins.tableCoversEveryCanonRow")
                                                                 ComponentFeature::SharedThreading,
                                                                 ComponentFeature::ErrorContext,
                                                                 ComponentFeature::Forward });
-    constexpr auto P12Implemented = std::to_array<CanonBuiltin>({ CanonBuiltin::TaskReturn });
+    constexpr auto P12Implemented = std::to_array<CanonBuiltin>({ CanonBuiltin::TaskReturn,
+                                                                  CanonBuiltin::BackpressureInc,
+                                                                  CanonBuiltin::BackpressureDec,
+                                                                  CanonBuiltin::TaskCancel,
+                                                                  CanonBuiltin::ContextGet,
+                                                                  CanonBuiltin::ContextSet,
+                                                                  CanonBuiltin::SubtaskCancel,
+                                                                  CanonBuiltin::SubtaskDrop,
+                                                                  CanonBuiltin::WaitableSetNew,
+                                                                  CanonBuiltin::WaitableSetWait,
+                                                                  CanonBuiltin::WaitableSetPoll,
+                                                                  CanonBuiltin::WaitableSetDrop,
+                                                                  CanonBuiltin::WaitableJoin,
+                                                                  CanonBuiltin::ThreadIndex,
+                                                                  CanonBuiltin::ThreadNewIndirect,
+                                                                  CanonBuiltin::ThreadResumeLater,
+                                                                  CanonBuiltin::ThreadSuspend,
+                                                                  CanonBuiltin::ThreadYield,
+                                                                  CanonBuiltin::ThreadSuspendThenResume,
+                                                                  CanonBuiltin::ThreadYieldThenResume,
+                                                                  CanonBuiltin::ThreadSuspendThenPromote,
+                                                                  CanonBuiltin::ThreadYieldThenPromote });
     auto covered = std::size_t { 0 };
     for (auto const& canon: CanonBuiltinTable)
     {
