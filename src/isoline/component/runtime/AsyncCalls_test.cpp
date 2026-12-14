@@ -720,6 +720,43 @@ constexpr auto InlineCallerOfHost = std::string_view { R"((component
   (func (export "b") (alias export $b "b")))
 )" };
 
+/// A component whose async-typed `f`, lifted stackful, so on a fiber, lowers B's sync `b` synchronously; `b`
+/// runs inline (B cannot block), its seatless thread innermost, and calls the host's `reach`. C's `w`, lifted
+/// with a callback, WAITs on a set of its own that no event ever reaches.
+constexpr auto FiberInlineCallerOfHost = std::string_view { R"((component
+  (import "reach" (func $reach (result u32)))
+  (import "set-new" (func $set-new (result u32)))
+  (component $B
+    (import "reach" (func $reach (result u32)))
+    (core func $reach (canon lower (func $reach)))
+    (core module $m
+      (import "" "reach" (func $reach (result i32)))
+      (func (export "b") (result i32) (call $reach)))
+    (core instance $i (instantiate $m (with "" (instance (export "reach" (func $reach))))))
+    (func (export "b") (result u32) (canon lift (core func $i "b"))))
+  (instance $b (instantiate $B (with "reach" (func $reach))))
+  (component $C
+    (import "set-new" (func $set-new (result u32)))
+    (core func $set-new (canon lower (func $set-new)))
+    (core module $m
+      (import "" "set-new" (func $set-new (result i32)))
+      (func (export "w") (result i32) (i32.or (i32.shl (call $set-new) (i32.const 4)) (i32.const 2)))
+      (func (export "cb") (param i32 i32 i32) (result i32) unreachable))
+    (core instance $i (instantiate $m (with "" (instance (export "set-new" (func $set-new))))))
+    (func (export "w") async (result u32) (canon lift (core func $i "w") async (callback (core func $i "cb")))))
+  (instance $c (instantiate $C (with "set-new" (func $set-new))))
+  (core func $b (canon lower (func $b "b")))
+  (core func $task.return (canon task.return (result u32)))
+  (core module $m
+    (import "" "b" (func $b (result i32)))
+    (import "" "task.return" (func $task.return (param i32)))
+    (func (export "f") (call $task.return (call $b))))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "b" (func $b)) (export "task.return" (func $task.return))))))
+  (func (export "f") async (result u32) (canon lift (core func $i "f") async))
+  (func (export "w") (alias export $c "w")))
+)" };
+
 /// A component whose `f`, lifted with a callback, makes an own of its resource `r` and drops it, then EXITs;
 /// `r`'s destructor calls `task.return` with 7, in `f`'s result type and options.
 constexpr auto DestructorCallsTaskReturn = std::string_view { R"((component
@@ -1076,6 +1113,64 @@ TEST_CASE("AsyncCalls.taskReturnInDirectCallTraps")
     CHECK(trapCodeOf(direct->error()) == TrapCode::TaskSynchronous);
 }
 
+TEST_CASE("AsyncCalls.directCallOnAFiberWithAFullThreadTableTrapsThreads")
+{
+    // #262 item 2: on a fiber, canonLiftDirect() begins a task and seatless thread of its own in the callee's
+    // instance first. With B's thread table full (one thread, held by a task of the test's), it traps Threads
+    // before `get` runs, and locks the store down at once, as a trap does.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto options = stagedOptions(engine);
+    options.limits.maxThreads = 1;
+    auto harness = Harness { componentOfText(AsyncCallerOfDirectTaskReturn), options };
+    auto& store = *harness.store;
+    auto plan = std::optional<isoline::component::runtime::DirectPlan> {};
+    auto direct = std::optional<std::expected<void, CallError>> {};
+    auto lockedDown = std::optional<bool> {};
+    auto reach = hostFunction([&](ComponentStore& reached,
+                                  Values const&,
+                                  ValueBuilder&) -> std::expected<void, isoline::api::HostFailure> {
+        if (!plan || reached.scheduler().currentThread() == nullptr)
+            return std::unexpected { embedderFailure() };
+        // The only thread B's table holds.
+        auto const held = isoline::component::runtime::TaskInProgress::begin(
+            reached.resources().tasks(), reached.scheduler(), *plan->instance());
+        if (!held)
+            return std::unexpected { embedderFailure(1) };
+        auto results = std::array<isoline::api::Value, 1> {};
+        auto none = [](isoline::component::canonical::LiftContext&) -> std::expected<void, CallError> {
+            return {};
+        };
+        direct = isoline::component::runtime::canonLiftDirect(
+            reached,
+            *plan,
+            isoline::component::runtime::DirectValues { .args = {}, .results = results },
+            none,
+            none);
+        lockedDown = reached.state() == StoreState::LockedDown;
+        return {};
+    });
+    auto const instance = harness.instance(importsOf({ reach }));
+    auto const function = store.function(instance, "get");
+    REQUIRE(function.has_value());
+    auto const* const get = std::get_if<isoline::component::runtime::LiftedRef>(&*function);
+    REQUIRE(get != nullptr);
+    auto const& lifted = store.lifted(*get);
+    plan = isoline::component::runtime::directPlanOf(
+        store,
+        *get,
+        isoline::component::canonical::flattenFunction(*lifted.side.layouts,
+                                                       (*lifted.side.arena)[lifted.type],
+                                                       isoline::component::canonical::AbiOptions {},
+                                                       isoline::component::canonical::FlattenContext::Lift));
+    REQUIRE(plan.has_value());
+    std::ignore = call(store, instance, "run");
+    REQUIRE(direct.has_value());
+    REQUIRE_FALSE(direct->has_value());
+    CHECK(trapCodeOf(direct->error()) == TrapCode::Threads);
+    CHECK(lockedDown == true);
+}
+
 TEST_CASE("AsyncCalls.blockingDestructorTrapsBlockSync")
 {
     // A destructor runs inline on its dropper's stack, as definitions.py's canon_resource_drop lifts it
@@ -1121,6 +1216,35 @@ TEST_CASE("AsyncCalls.hostImportOfAnInlineCallRunsAnAsyncCallee")
     CHECK(u32Result(*inner) == 7);
     CHECK(u32Result(outcome) == 7);
     CHECK(harness.store->state() != StoreState::LockedDown);
+}
+
+TEST_CASE("AsyncCalls.hostImportOfAnInlineCallOnAFiberTrapsBlockSync")
+{
+    // #262 item 3, the fiber half of reconciliation item 10: `b` runs inline on f's fiber, its seatless
+    // thread innermost, and its host import re-enters the store to call C's async-typed `w`, which waits. The
+    // seatless thread has no fiber of its own to suspend and refuses to wait (BlockSync); the scheduler does
+    // not run from a fiber in its stead.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness = asyncHarness(FiberInlineCallerOfHost, engine);
+    auto root = std::optional<uint32_t> {};
+    auto inner = std::optional<isoline::component::runtime::testing::CallOutcome> {};
+    auto onFiber = std::optional<bool> {};
+    auto reach = hostFunction([&](ComponentStore& reached,
+                                  Values const&,
+                                  ValueBuilder&) -> std::expected<void, isoline::api::HostFailure> {
+        onFiber = reached.scheduler().currentThread() != nullptr && reached.currentThread() != nullptr;
+        if (!root)
+            return std::unexpected { embedderFailure(1) };
+        inner.emplace(call(reached, *root, "w"));
+        return std::unexpected { embedderFailure(2) };
+    });
+    root = harness.instance(importsOf({ reach, waitableSetNew() }));
+    std::ignore = call(*harness.store, *root, "f");
+    CHECK(onFiber == true);
+    REQUIRE(inner.has_value());
+    CHECK(trapCodeOf(*inner) == TrapCode::BlockSync);
+    CHECK(harness.store->state() == StoreState::LockedDown);
 }
 
 TEST_CASE("AsyncCalls.entryWaitsForBackpressure")

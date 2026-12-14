@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/runtime/AsyncBuiltins.hpp>
 #include <isoline/component/runtime/Calls.hpp>
@@ -430,7 +431,27 @@ struct ComponentStore::Instantiation
             externs.push_back(found->second);
         }
         ++store._coreInstances;
+        // A start function is an implicitly sync call into its component instance (dont-block-start.wast;
+        // Wasmtime 51's start_raw enters it as a sync-lifted call, with a GuestThread of its own, when the
+        // module needs_startup): it runs under a task and seatless thread of its own, as
+        // callGuestDestructor()'s call does, so its thread-reading built-ins read that thread, and its
+        // blocking ones trap BlockSync. Its task, lent no borrow, resolves once it returned. A module without
+        // one runs no code, and needs no room in the instance's thread table, which the threads of earlier
+        // calls (a callback export a nested instance's start function called) may have filled.
+        auto task = std::optional<TaskInProgress> {};
+        if (isoline::api::ComponentRuntimeAccess::binaryOf(module).start)
+        {
+            auto begun = TaskInProgress::beginIn(
+                task, store._resources.tasks(), store._scheduler, store.instanceState(frame.instance));
+            if (!begun)
+                return fail(InstantiationFailureKind::Trap, std::move(begun.error()));
+        }
         auto instance = store._store->instantiateByPosition(module, externs);
+        if (instance && task)
+        {
+            auto resolved = store._resources.tasks().resolve(task->id());
+            Require(resolved.has_value());
+        }
         if (!instance)
         {
             // A start function's failure is a component trap (or the host's failure), as a call's is.
