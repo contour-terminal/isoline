@@ -1381,6 +1381,17 @@ class CellGateTest(unittest.TestCase):
         with self.assertRaises(benchmark.Refused):
             benchmark.cellGateNamed("p5b-z")
 
+    def test_p5b_b_cells_are_committed_guests_every_bar_row_runs(self):
+        # D20's P5b-b cells (#89): the throwing and the non-throwing exception kernels and the C++ exnref guest,
+        # each pinned in the guest lock and run by both of each bar's rows.
+        gate = benchmark.cellGateNamed("p5b-b")
+        self.assertEqual(gate.guests, ("eh-deep-throw", "eh-no-throw", "eh-cxx-expressions"))
+        self.assertEqual(gate.machines, ("aarch64",))
+        committed = {g.name: g for g in benchmark.checkGuests()}
+        for name in gate.guests:
+            for runner in gate.runners:
+                self.assertTrue(benchmark.runnerNamed(runner).runs(committed[name]), (runner, name))
+
     def test_wasmtime_p5b_row_adds_the_locks_feature_flags(self):
         # D20's baseline: the wasmtime row with wasmtime.flags.p5b-features of scripts/tools.lock, the flags' one
         # source, after the row's own arguments.
