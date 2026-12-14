@@ -14,12 +14,14 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/component/api/HostStreams.hpp>
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/component/api/Typed.hpp>
 #include <isoline/component/canonical/Trap.hpp>
@@ -359,10 +361,43 @@ namespace
             });
     }
 
-    /// The one row no definition defines yet: unit-future, whose future Task 7b gives the host.
-    constexpr auto UndefinedRow = std::string_view { "host#unit-future" };
+    /// unit-future's producer: the future resolves at once.
+    class ResolvedUnit final: public component::api::IFutureProducer<component::api::typed::Unit>
+    {
+      public:
+        [[nodiscard]] std::expected<std::variant<component::api::FuturePending,
+                                                 component::api::typed::Unit,
+                                                 component::api::FutureCancelled>,
+                                    isoline::api::HostFailure>
+        produce(component::api::HostComponentContext&,
+                component::api::Finish,
+                component::api::Waker const&) noexcept override
+        {
+            return component::api::typed::Unit {};
+        }
+    };
 
-    /// What defines each row of ComponentSpectestRows, at the same index; none for UndefinedRow.
+    /// unit-future: a future of no payload the host resolves when it is read.
+    [[nodiscard]] Outcome defineUnitFuture(Definitions& definitions, std::string path)
+    {
+        using Future = component::api::HostFuture<component::api::typed::Unit>;
+        return defineTyped<Future()>(definitions,
+                                     std::move(path),
+                                     {},
+                                     [](component::api::HostComponentContext& context) noexcept
+                                         -> std::expected<Future, isoline::api::HostFailure> {
+                                         auto made = Future::create(context.store(),
+                                                                    std::make_shared<ResolvedUnit>());
+                                         if (!made)
+                                             return std::unexpected { isoline::api::HostFailure {
+                                                 .kind = isoline::api::HostFailureKind::Embedder,
+                                                 .code = 1,
+                                                 .mismatch = std::nullopt } };
+                                         return std::move(*made);
+                                     });
+    }
+
+    /// What defines each row of ComponentSpectestRows, at the same index.
     constexpr auto Defines = std::array<Define, ComponentSpectestRows.size()> {
         &defineEchoU32,
         &defineConstant<2>,
@@ -384,7 +419,7 @@ namespace
         &defineEchoSlowly,
         &defineNeverReturn<Borrow<Resource1>>,
         &defineReturnHi,
-        nullptr, // unit-future: Task 7b's
+        &defineUnitFuture,
     };
 
     static_assert(Defines.size() == ComponentSpectestRows.size(),
@@ -392,11 +427,11 @@ namespace
     static_assert(
         [] {
             for (auto const index: std::views::iota(std::size_t { 0 }, Defines.size()))
-                if ((Defines.at(index) == nullptr) != (ComponentSpectestRows.at(index).path == UndefinedRow))
+                if (Defines.at(index) == nullptr)
                     return false;
             return true;
         }(),
-        "only unit-future is left undefined");
+        "every row is defined");
 } // namespace
 
 std::expected<Linker, std::string> makeComponentSpectest(isoline::api::Engine const& engine,
@@ -413,8 +448,6 @@ std::expected<Linker, std::string> makeComponentSpectest(isoline::api::Engine co
     for (auto const index: std::views::iota(std::size_t { 0 }, Defines.size()))
     {
         auto const define = Defines.at(index);
-        if (define == nullptr)
-            continue;
         auto const& row = ComponentSpectestRows.at(index);
         if (auto const defined = define(definitions, std::string { row.path }); !defined)
             return std::unexpected { std::format("spectest {}: {}", row.path, defined.error()) };

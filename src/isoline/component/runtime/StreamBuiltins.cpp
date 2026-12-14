@@ -135,6 +135,16 @@ std::expected<uint32_t, Trap> copyBuiltin(
     });
     if (!copied)
         return std::unexpected { std::move(copied.error()) };
+    // A synchronous cancel that came, from another stack, while the host served this copy waits for its event
+    // (End::cancel()): the event is the cancel's, and this copy returns BLOCKED, as if it had before the
+    // cancel came. A synchronous copy cannot, and would wait beside it for that one event: it traps as a
+    // cancel of a copy a thread waits for synchronously does.
+    if (end.syncWaiter() == SyncWaiter::Waiting)
+    {
+        if (binding.asyncness == binary::Asyncness::Async)
+            return CopyBlocked;
+        return std::unexpected { trapOf(TrapCode::ConcurrentFutureStreamOp) };
+    }
     return deliverEvent(store, end, binding.asyncness, index);
 }
 
@@ -201,7 +211,10 @@ std::expected<void, Trap> forwardEnds(IBuiltinHost& host,
         return std::unexpected { std::move(destination.error()) };
     if (auto admitted = (*destination)->admitForward(); !admitted)
         return admitted;
-    // Both handles go before the ends do (End::forward() destroys them).
+    if (auto admitted = End::admitForwardPair(**source, **destination); !admitted)
+        return admitted;
+    // Every check before the handles go: a refused forward keeps them, as dropEnd() keeps its handle. Both
+    // handles go before the ends do (End::forward() destroys them).
     for (auto const index: { readableIndex, writableIndex })
     {
         auto const removed = instances[instance].handles.remove(index);

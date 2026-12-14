@@ -171,7 +171,7 @@ TEST_CASE("ComponentSpectest.rowsMatchWasmtime")
         SpectestRowKind kind;
     };
     auto const expected = std::vector<Expected> {
-        { .path = "host-echo-u32", .kind = SpectestRowKind::Async },
+        { .path = "host-echo-u32", .kind = SpectestRowKind::Function },
         { .path = "host-return-two", .kind = SpectestRowKind::Function },
         { .path = "host#return-three", .kind = SpectestRowKind::Function },
         { .path = "host#nested#return-four", .kind = SpectestRowKind::Function },
@@ -186,12 +186,12 @@ TEST_CASE("ComponentSpectest.rowsMatchWasmtime")
         { .path = "host#[method]resource1.simple", .kind = SpectestRowKind::Function },
         { .path = "host#[method]resource1.take-borrow", .kind = SpectestRowKind::Function },
         { .path = "host#[method]resource1.take-own", .kind = SpectestRowKind::Function },
-        { .path = "host#never-return", .kind = SpectestRowKind::Async },
-        { .path = "host#return-two-slowly", .kind = SpectestRowKind::Async },
-        { .path = "host#echo-slowly", .kind = SpectestRowKind::Async },
-        { .path = "host#[method]resource1.never-return", .kind = SpectestRowKind::Async },
+        { .path = "host#never-return", .kind = SpectestRowKind::Function },
+        { .path = "host#return-two-slowly", .kind = SpectestRowKind::Function },
+        { .path = "host#echo-slowly", .kind = SpectestRowKind::Function },
+        { .path = "host#[method]resource1.never-return", .kind = SpectestRowKind::Function },
         { .path = "host#return-hi", .kind = SpectestRowKind::Function },
-        { .path = "host#unit-future", .kind = SpectestRowKind::Async },
+        { .path = "host#unit-future", .kind = SpectestRowKind::Function },
     };
     REQUIRE(ComponentSpectestRows.size() == expected.size());
     for (auto const index: std::views::iota(std::size_t { 0 }, expected.size()))
@@ -207,20 +207,14 @@ TEST_CASE("ComponentSpectest.rowsMatchWasmtime")
     if (!linker)
         FAIL(linker.error());
 
-    // Every row but unit-future (Task 7b's) is defined, the async ones too: a definition at its path is
-    // refused as a redefinition.
+    // Every row is defined, the async ones too: a definition at its path is refused as a redefinition.
     for (auto const& row: ComponentSpectestRows)
     {
         INFO(row.path);
         auto const again = linker->defineResource(
             std::string { row.path }, isoline::component::api::HostResourceType { "probe", nullptr });
-        if (row.path == "host#unit-future")
-            CHECK(again.has_value());
-        else
-        {
-            REQUIRE_FALSE(again.has_value());
-            CHECK(again.error().code == isoline::component::api::LinkerErrorCode::Redefinition);
-        }
+        REQUIRE_FALSE(again.has_value());
+        CHECK(again.error().code == isoline::component::api::LinkerErrorCode::Redefinition);
     }
 
     // resource1's drops count through a guest: the guest drops the resource of 42 and hands its own of

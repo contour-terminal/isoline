@@ -374,14 +374,26 @@ Where `definitions.py` consults `DETERMINISTIC_PROFILE`, Isoline behaves as if i
 returns early, with one exception: `waitable-set.wait` takes an event its set holds already without suspending, as
 Wasmtime 51 does (`concurrent.rs`, `waitable_check`) and the reference may (`definitions.py:347`), which the
 reference suite's `async/big-interleaving-test` asserts (a stackful callee whose wait finds its event returns
-`RETURNED` to an async lower). And `End.cancel` against a **guest** peer notifies at once (988-989). Against a **host** peer the
-notification comes when the host answers: at once if its producer or consumer answers `Cancelled` or a final result
-to `Finish::Yes`, later if it answers `Pending` (D11), which the reference allows for host ends. The remaining random choices
-are fixed: `tick` and the sync-callee loop (`definitions.py:2124`, `random.choice`) take the **first thread, in the
-store's `waiting` order (the order of `start_waiting`), whose `ready_func` holds**; a waitable set takes its elements
-in join order (the reference shuffles). Readiness is a predicate, not an event, so the order is that of
-`start_waiting`, not of becoming ready. Any order the reference allows is conformant, and a fixed one makes runs
-reproducible. A seeded random order is a test-only option, for the fuzz target (D18).
+`RETURNED` to an async lower). And `End.cancel` against a **guest** peer notifies at once (988-989). Against a
+**host** peer it notifies as soon as the host has answered `Finish::Yes`, whatever the answer: a `Pending` answer
+too cancels the copy at once, with the progress already written (Ruling 560/572), and a later wake asks nothing for
+it. `Finish::Yes` is asked only of a copy the host has answered `Pending` to, or of one it was never asked to serve:
+a copy that waited for a reader or writer the host then piped, whose serve the pipe posted for the store's next turn,
+and that the guest cancels before that turn. Only a cancel that comes while the host is serving that very copy (from
+inside its own producer or consumer) waits for the serve below it: an async cancel returns `BLOCKED` and the serve
+asks `Finish::Yes` once it has answered. A sync cancel waits for that answer, as `definitions.py`'s `cancel_copy`
+waits for the copy and Wasmtime 51's sync cancel of a host copy blocks: from a thread of the reading instance that a
+loop under the host's call resumed, the serve's answer brings its event, and the copy whose serve it waited for
+returns `BLOCKED`, the event being the cancel's (a sync copy, which would wait beside it for that one event, traps
+`ConcurrentFutureStreamOp`). No canceller runs on the serve's own thread or stack, which holds the host's frame: a
+guest runs inside a serve only through a call the host makes, on a thread and a fiber of its own. When the serve's
+answer needs the cancel's own wait (the thread of that very call cancels), nothing can make progress, and the loop it
+waits in traps as D10 says: `BlockSync` in a sync-callee loop, `Deadlock` in the top-level one (D11). The remaining
+random choices are fixed: `tick` and the sync-callee loop (`definitions.py:2124`, `random.choice`) take the **first
+thread, in the store's `waiting` order (the order of `start_waiting`), whose `ready_func` holds**; a waitable set
+takes its elements in join order (the reference shuffles). Readiness is a predicate, not an event, so the order is
+that of `start_waiting`, not of becoming ready. Any order the reference allows is conformant, and a fixed one makes
+runs reproducible. A seeded random order is a test-only option, for the fuzz target (D18).
 
 ### D10: The two loops, and blocking outside a task
 
@@ -449,28 +461,50 @@ enum class Progress : uint8_t { Pending, Completed, Dropped, Cancelled };       
 
 template <typename T> class IStreamProducer {          // the host is the writer
     virtual std::expected<Progress, HostFailure> produce(HostComponentContext&, Destination<T>&, Finish finish,
-                                                         Waker waker) = 0;
+                                                         Waker const& waker) noexcept = 0;
 };
 template <typename T> class IStreamConsumer {          // the host is the reader
     virtual std::expected<Progress, HostFailure> consume(HostComponentContext&, Source<T>&, Finish finish,
-                                                         Waker waker) = 0;
+                                                         Waker const& waker) noexcept = 0;
 };
-// IFutureProducer<T>::produce -> optional<T> (or Pending); IFutureConsumer<T>::consume(T).
-// HostStream<T>::create(store, producer) -> the readable end to hand a guest;
-// HostStream<T>::pipe(store, readableEnd, consumer) to read one a guest handed over; close(); the same for HostFuture<T>.
+// IFutureProducer<T>::produce -> variant<FuturePending, T, FutureCancelled>; IFutureConsumer<T>::consume(T).
+// HostStream<T>: a move-only handle on a readable end the host holds, weak to the store as PendingCall.
+// HostStream<T>::create(store, producer); adopt(store, end) for an end a host function was passed;
+// pipe(handle, consumer) to read one a guest writes; handOver() into a guest's value; close(), or the
+// handle's destruction, drops it. The same for HostFuture<T>.
 ```
 
 - **Buffers.** `Destination<T>` and `Source<T>` copy through the guest's buffer with the canonical ABI's lift and
-  lower; for `stream<u8>` and the other numeric element types they also offer **direct** access to the guest's
-  bytes (`Source::direct()`/`Destination::direct()` as `std::span`), so a byte stream is one copy, as Wasmtime's
+  lower; for `stream<u8>` and the other integer element types they also offer **direct** access to the guest's
+  bytes (`Source::readDirect()`/`Destination::writeDirect()` hand a callable a `std::span`, during which the
+  store may not be entered, so the span cannot go stale), so a byte stream is one copy, as Wasmtime's
   `DirectSource` is. Element counts follow the reference (`Buffer.MAX_LENGTH = 2^28 − 1`, zero-length copies as
   readiness probes).
 - **Flow control** (not to be confused with `backpressure.inc/dec`) is the guest's buffer size and the host's
   `Pending`: a producer is asked for at most what the pending read has room for, and keeps the rest.
-- **Cancellation:** `Finish::Yes` asks the host to finish the copy now. The host may answer `Cancelled`, a final
-  `Completed`, or `Pending` (the reference lets a host end cancel asynchronously, 988-989; the guest's cancel then
-  returns `BLOCKED`). A dropped end answers `Dropped`. An end the host holds is tracked like the host's owns (capped
-  by `maxHostOwns`, charged, destroyed with the store) and closed when its handle is dropped.
+- **Cancellation:** `Finish::Yes` asks the host to finish the copy now, asked only after a `Pending` answer, or as
+  the first ask of a copy a pipe found waiting and the guest cancels before its posted serve ran (D9): a future
+  consumer, which never answers `Pending`, is asked it only then, and takes nothing. The host may answer `Cancelled`,
+  a final `Completed` or `Dropped`, or `Pending`; the copy ends at once in every case, `Pending` as `Cancelled` with
+  the progress already written (D9; Ruling 560/572). `Cancelled` answered to `Finish::No`, and `Completed` to a copy
+  that moved nothing over all its asks when asked for something, are `HostFailure{ResultMismatch}`, as Wasmtime 51
+  refuses both; like Wasmtime, it counts the whole copy, not the last ask, so a `Completed` to `Finish::Yes` after a
+  partial `Pending` is a completion.
+- **No re-entrant serve.** A host end's serve is never re-entered (`HostServe`: idle, serving, woken), as
+  Wasmtime 51 never polls a producer inside its own poll. While a producer or consumer runs, the guest's copy,
+  drop or forward of the very end traps busy; its async `cancel-read`/`cancel-write` returns `BLOCKED` and the
+  serve asks `Finish::Yes` once the host answered; a sync cancel waits for that answer (D9), and D10's
+  no-progress trap ends a wait the answer itself needs; a wake marks the end woken and
+  the serve asks again after a `Pending` answer. The serve holds the endpoint and the buffer across the call.
+- **Ends the host holds.** Each carries the host's hold in the end itself: by a handle, as an argument not yet
+  settled, or as a result of a guest export not yet adopted. They count with the host's owns against
+  `maxHostOwns`, are charged as every end is, and the store destroys what is left with it. A guest taking the end
+  suspends the hold, a rollback resumes it, the guest's lift ends it. An argument end a host function neither
+  adopts nor returns is dropped when its call settles.
+- **What is refused.** A wrongly typed end a host passes a guest traps the lowering `LowerWrongEnd` (the typed
+  rows check their types at definition). A host's own stream is not piped to the host, and a guest's forward of
+  two host-served ends traps `ForwardHostToHost`: no host serves another, where Wasmtime 51 moves the data
+  itself. A consumer's `own` elements are read by kind, not resource type.
 - **Live `Waker`s count as outstanding** for D10's deadlock and sync-callee tests: a guest reading a host stream
   whose producer answered `Pending` waits; it does not trap.
 - **Typed layer:** `api/Typed.hpp` maps `HostStream<T>`/`HostFuture<T>` by one `TypeOf` row each; an adapter in its

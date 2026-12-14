@@ -30,6 +30,7 @@ target_sources(isoline_component
         runtime/Forwarding.cpp
         runtime/Resources.cpp
         runtime/Completions.cpp
+        runtime/HostEnds.cpp
         runtime/ComponentStore.cpp
         runtime/HostCalls.cpp
         runtime/PassedValues.cpp
@@ -41,6 +42,7 @@ target_sources(isoline_component
         runtime/Scheduler.cpp
         validate/Validator.cpp
         api/AsyncHost.cpp
+        api/HostStreams.cpp
         api/Component.cpp
         api/ComponentStore.cpp
         api/Linker.cpp
@@ -85,6 +87,7 @@ target_sources(isoline_component
             runtime/Scheduler.hpp
             validate/Validator.hpp
             api/AsyncHost.hpp
+            api/HostStreams.hpp
             api/Component.hpp
             api/CallError.hpp
             api/ComponentStore.hpp
@@ -190,6 +193,12 @@ if(ISOLINE_TESTING)
                               SPELLING require CHECK "[^\n]*_callerCode == CallerCode::Outside[^\n]*"
                               COMMAND isoline_component_test
                                       "Typed.directCallerCodeMakingAHostResourceIsAContractViolation")
+    # A host's in-place access to a copy's bytes that calls into the store: the same contract
+    # (runtime::NoStoreEntry).
+    isoline_add_contract_test(NAME isoline_component_contract_host_stream_direct_reenters SPELLING require
+                              CHECK "[^\n]*_callerCode == CallerCode::Outside[^\n]*"
+                              COMMAND isoline_component_test
+                                      "HostStreams.directBytesWithStoreEntryIsAContractViolation")
     # An own among values passed as holding none (PassedValues::withoutOwns()): a contract violation.
     isoline_add_contract_test(NAME isoline_component_contract_passed_without_owns SPELLING contract
                               CHECK "ownsOf[(]values[)][.]empty[(][)]"

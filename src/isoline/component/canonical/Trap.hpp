@@ -98,9 +98,16 @@ enum class TrapCode : uint8_t
     SubtaskDelivered,      ///< `subtask.cancel` of a subtask whose resolution was delivered.
     CancelRequested,       ///< `subtask.cancel` of a subtask whose cancellation was requested already.
     UnknownThread,         ///< A thread built-in named an index its instance's thread table does not hold.
-    /// The host ran out of memory for an asynchronous host call's records (not deterministic, like
-    /// FiberUnavailable). A trap, unlike the core API's HostMemoryExhausted refusal: it locks the store down.
+    /// The host ran out of memory for a host call's records: an asynchronous call's, or the list of the ends
+    /// among a call's arguments (not deterministic, like FiberUnavailable). A trap, unlike the core API's
+    /// HostMemoryExhausted refusal: it locks the store down.
     HostCallOutOfMemory,
+    /// A host stream's or future's producer or consumer failed (P12 D11): the HostFailure it reported is the
+    /// call's, which the API records before the trap reaches the guest's built-in.
+    HostEndFailed,
+    /// `stream.forward` or `future.forward` of two ends whose peers are both the host's (P12 D11): no host
+    /// serves another host, so the data would never move.
+    ForwardHostToHost,
     Core, ///< A core trap (Trap::core), its message the core's.
 };
 
@@ -219,7 +226,9 @@ inline constexpr auto TrapCodeTable = std::to_array<TrapCodeRow>({
     { .code = TrapCode::SubtaskDelivered, .format = "subtask has already delivered its resolution" },
     { .code = TrapCode::CancelRequested, .format = "subtask cancellation was already requested" },
     { .code = TrapCode::UnknownThread, .format = "unknown thread index {}" },
-    { .code = TrapCode::HostCallOutOfMemory, .format = "out of host memory for an asynchronous host call" },
+    { .code = TrapCode::HostCallOutOfMemory, .format = "out of host memory for a host call" },
+    { .code = TrapCode::HostEndFailed, .format = "a host stream or future end failed" },
+    { .code = TrapCode::ForwardHostToHost, .format = "cannot forward a host's {} to a host" },
     { .code = TrapCode::Core, .format = "{}" },
 });
 

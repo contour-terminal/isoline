@@ -23,7 +23,9 @@
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
+#include <isoline/component/runtime/HostEnds.hpp>
 #include <isoline/component/runtime/Resources.hpp>
+#include <isoline/component/runtime/StreamBuiltins.hpp>
 #include <isoline/component/runtime/Streams.hpp>
 #include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
@@ -492,6 +494,60 @@ TEST_CASE("Streams.anEndMovesInAPayload")
     auto const entry = store.instanceState(guest).handles.get(inner.reader->index());
     REQUIRE(entry.has_value());
     CHECK(std::get<WaitableEntry>(entry->get()).waitable == inner.reader);
+}
+
+namespace
+{
+
+/// A host's side that is never asked: an idle producer or consumer.
+class IdleEndpoint final: public isoline::component::runtime::IHostEndpoint
+{
+  public:
+    [[nodiscard]] std::expected<isoline::component::runtime::HostProgress, isoline::api::HostFailure> serve(
+        IElementBuffer&,
+        isoline::component::runtime::HostFinish,
+        isoline::component::runtime::CompletionHandle const&) noexcept override
+    {
+        return isoline::component::runtime::HostProgress::Pending;
+    }
+
+    [[nodiscard]] bool accepts(isoline::component::types::TypeArena const&,
+                               std::optional<isoline::component::types::TypeId>) const noexcept override
+    {
+        return true;
+    }
+};
+
+} // namespace
+
+TEST_CASE("Streams.refusedForwardKeepsItsHandles")
+{
+    // A host on both sides of a forward traps ForwardHostToHost, checked before either handle goes, as a
+    // refused drop keeps its handle: the root still holds both ends.
+    auto rig = EndsRig {};
+    auto& store = rig.store;
+    auto const type = rig.elementOf("site", 0);
+    // A pair whose end of @p hostSide the host takes; the root holds the other.
+    auto const pairOfHost = [&](WaitableKind hostSide) {
+        auto const made = store.ends().newPair(WaitableKind::ReadableStream, type, rig.root);
+        REQUIRE(made.has_value());
+        auto const hostReads = hostSide == WaitableKind::ReadableStream;
+        auto const hostRef = hostReads ? made->first : made->second;
+        auto* const host = store.ends().find(hostRef);
+        auto* const guest = store.ends().find(hostReads ? made->second : made->first);
+        host->release();
+        REQUIRE(store.ends().attachHost(hostRef, std::make_shared<IdleEndpoint>(), store.completions()));
+        guest->rekey(rig.root, rig.hold(WaitableEntry { .kind = guest->kind(), .waitable = guest }), type);
+        return guest->index();
+    };
+    auto const readable = pairOfHost(WaitableKind::WritableStream);
+    auto const writable = pairOfHost(WaitableKind::ReadableStream);
+    auto const forwarded = isoline::component::runtime::forwardEnds(
+        store, rig.root, WaitableKind::ReadableStream, type, readable, writable);
+    REQUIRE_FALSE(forwarded.has_value());
+    CHECK(forwarded.error().code == TrapCode::ForwardHostToHost);
+    CHECK(store.instanceState(rig.root).handles.get(readable).has_value());
+    CHECK(store.instanceState(rig.root).handles.get(writable).has_value());
 }
 
 TEST_CASE("Unwind.blockedReaderLeavesItsEndFirst")

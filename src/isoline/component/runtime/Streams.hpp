@@ -26,6 +26,7 @@
 #include <isoline/component/runtime/CallSides.hpp>
 #include <isoline/component/runtime/ElementTypes.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
+#include <isoline/component/runtime/HostEnds.hpp>
 #include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 
@@ -287,6 +288,12 @@ class GuestBuffer: public virtual IElementBuffer
     /// The bytes of one element in its memory: 0 for a payload of none.
     [[nodiscard]] uint32_t elementBytes() const noexcept { return _elementBytes; }
 
+    /// The guest's bytes of its remaining elements, for a host to move them in place (P12 D11's direct
+    /// buffers): valid until guest code runs or the memory grows.
+    /// @return remain() elements' bytes; empty when none remain, the payload is none, or they do not lie in
+    ///         the memory.
+    [[nodiscard]] std::span<std::byte> directBytes() const;
+
     /// Moves past @p count elements, which a copy moved.
     /// @param count At most remain() (checked).
     void advance(uint32_t count) noexcept;
@@ -484,7 +491,14 @@ class End: public Waitable
 
     /// definitions.py's End.cancel with the checks `cancel-read` and `cancel-write` make of the end, in their
     /// order: its copy is cancelled, and notified at once when no event is pending (D9's
-    /// DETERMINISTIC_PROFILE). Against a host peer, Task 7b notifies when the host answers.
+    /// DETERMINISTIC_PROFILE). Against a host peer the host is asked to finish the copy (HostFinish::Yes)
+    /// first, and the end notified as it answers; an answer of Pending notifies Cancelled at once (D9). While
+    /// the host serves the copy (a call it makes into the store cancels it), the serve on the stack asks it
+    /// to finish once it answered, and the cancel returns with no event yet, as Wasmtime 51's cancel of a
+    /// host copy in flight does: a synchronous one then waits for that event, as definitions.py's
+    /// cancel_copy waits for the copy. One whose wait the serve's answer needs (the thread of a call the host
+    /// made from inside it) waits for nothing that can come: the loop it waits in finds no progress and
+    /// traps (D10).
     /// @param asyncness The built-in's: a synchronous one may not cancel through an end in a waitable set.
     /// @return Nothing; or CancelWithoutCopy when no copy is in progress, ConcurrentFutureStreamOp while a
     ///         thread waits on it synchronously, or WaitableSyncAndAsync for a synchronous cancel while it is
@@ -515,9 +529,19 @@ class End: public Waitable
     /// drop. Copies pending on both sides of the splice complete as far as the smaller allows.
     /// @param source A readable end, Idle (checked).
     /// @param destination A writable end of the same family, Idle (checked).
-    /// @return Nothing; or the trap the spliced copy ended in.
+    /// @return Nothing; or what admitForwardPair() refuses, nothing changed, or the trap the spliced copy
+    ///         ended in.
     /// @throws std::bad_alloc When a trap's message or an element cannot be allocated.
     [[nodiscard]] static std::expected<void, canonical::Trap> forward(End& source, End& destination);
+
+    /// The check forward() makes of the two ends together, beside each one's admitForward(): what the
+    /// `forward` built-in makes before either handle goes, as a refused forward keeps them.
+    /// @param source A readable end.
+    /// @param destination A writable end of the same family.
+    /// @return Nothing; or ForwardHostToHost when a host is on both sides, which no serve connects (D11).
+    /// @throws std::bad_alloc When a trap's message cannot be stored.
+    [[nodiscard]] static std::expected<void, canonical::Trap> admitForwardPair(End const& source,
+                                                                               End const& destination);
 
     /// definitions.py's lower_async_value: the end is held by @p owner at @p index now.
     /// @param owner The instance.
@@ -561,6 +585,43 @@ class End: public Waitable
     /// @return Its other end, or null once that dropped.
     [[nodiscard]] End* other() const noexcept { return _other; }
 
+  public:
+    /// @return The host's side of it, when it is in the host's place (EndTable::attachHost()); else null.
+    [[nodiscard]] HostPeer const* hostPeer() const noexcept { return _host.get(); }
+
+    /// @return The host's side of its other end, when that end is in the host's place; else null.
+    [[nodiscard]] HostPeer const* otherHostPeer() const noexcept
+    {
+        return _other != nullptr ? _other->_host.get() : nullptr;
+    }
+
+    /// Whether its other end is still there: none once that dropped, or forward() spliced it away.
+    [[nodiscard]] bool isLinked() const noexcept { return _other != nullptr; }
+
+    /// The hold the host keeps the end by (P12 D11): the hold number of the host's handle that claims it, or
+    /// 0 when the store holds it for no handle. The end itself carries it, so it is one fact with the end's
+    /// owner and cannot outlive what it describes: a guest's lowering suspends it (a lowering rolled back,
+    /// release(), resumes it), a guest's lift ends it (endHostHold()), and the end's drop ends it too.
+    /// @return It; none while the host does not hold the end.
+    [[nodiscard]] std::optional<uint64_t> hostHold() const noexcept
+    {
+        return _owner.has_value() ? std::nullopt : _hostHold;
+    }
+
+    /// The host holds the end by @p hold from now on, in place of any hold it had (EndTable::hostHeld()
+    /// counts it once). Precondition (checked): no instance holds it.
+    /// @param hold The hold: a handle's number, or 0 for none.
+    void holdForHost(uint64_t hold) noexcept;
+
+    /// The host holds the end no more, whether its hold is in force or suspended by a guest's lowering.
+    void endHostHold() noexcept;
+
+    /// Serves its other end's pending copy again, after the host's wake (its record's drain): nothing when no
+    /// copy is pending, its event is set already, or the end is no host's.
+    /// @return Nothing; or the trap the served copy ended in (HostEndFailed for the host's failure).
+    [[nodiscard]] std::expected<void, canonical::Trap> wakeHost();
+
+  protected:
     /// Sets where it is.
     void setState(EndState state) noexcept { _state = state; }
 
@@ -598,6 +659,18 @@ class End: public Waitable
     /// Leaves its set and its table, which destroys it: nothing of it may be touched afterwards.
     void destroy() noexcept;
 
+    /// Has the host peer of this guest end serve its pending copy (checked: there is one, with a buffer,
+    /// and no serve of it is on the stack), HostFinish::Yes once the end is cancelling, and notifies the end
+    /// as the host answers: Completed and Cancelled with the buffer's progress; Dropped with it too, the
+    /// host's end destroyed first; Pending not at all, but under HostFinish::Yes, which notifies Cancelled at
+    /// once (D9). Pending marks the peer awaited until the copy is served. While the host serves, the peer
+    /// is HostServe::Serving: a wake (wakeHost()) or a cancel (cancel()) that comes meanwhile, from a call
+    /// the host makes into the store, is left to this serve, which asks again once the host answered Pending.
+    /// @return Nothing; or HostEndFailed for the host's failure, for Cancelled answered to HostFinish::No, or
+    ///         for Completed when the whole copy, over all its asks, moved nothing though it asked for
+    ///         something.
+    [[nodiscard]] std::expected<void, canonical::Trap> serveHost();
+
     EndTable* _table;
     EndRef _ref;
     WaitableKind _kind;
@@ -607,6 +680,8 @@ class End: public Waitable
     EndState _state = EndState::Idle;
     End* _other = nullptr;                      ///< Its other end, until either drops.
     std::unique_ptr<IElementBuffer> _buffer {}; ///< Its pending copy's buffer.
+    std::unique_ptr<HostPeer> _host {};         ///< The host's side, when it is in the host's place.
+    std::optional<uint64_t> _hostHold {};       ///< The host's hold (hostHold()), in force while no owner.
 };
 
 /// A stream's end (definitions.py's StreamEnd): its events carry the progress of its copy.
@@ -712,6 +787,33 @@ class EndTable
     /// @return The ends it holds.
     [[nodiscard]] std::size_t live() const noexcept { return _live; }
 
+    /// @return The ends the host holds (End::hostHold()): what counts beside the host's owns against
+    ///         ComponentLimits::maxHostOwns.
+    [[nodiscard]] std::size_t hostHeld() const noexcept { return _hostHeld; }
+
+    /// Puts the host in the place of the end at @p ref (P12 D11): its copies are @p endpoint's to serve from
+    /// then on, and a post of its new record serves its other end's pending copy again (End::wakeHost()). A
+    /// copy already pending there is served at the next drain. The record is opened first.
+    /// @param ref An end no instance holds, not the host's yet (checked).
+    /// @param endpoint The host's side; not null (checked).
+    /// @param completions The store's completion queue, which the record is opened in (HostCallBytes).
+    /// @return Nothing; or LiveValueBytes when the budget has no room for the record, nothing changed.
+    /// @throws std::bad_alloc When the record or the peer cannot be allocated; nothing changes.
+    [[nodiscard]] std::expected<void, canonical::Trap> attachHost(EndRef ref,
+                                                                  std::shared_ptr<IHostEndpoint> endpoint,
+                                                                  CompletionQueue& completions);
+
+    /// The host peers whose record is open but that await no wake: what the store's loops do not count as
+    /// outstanding (StoreCompletions::outstanding()).
+    /// @return Their count.
+    [[nodiscard]] uint32_t idleHostPeers() const noexcept { return _hostPeers - _awaitedHostPeers; }
+
+    /// The host peers that await a wake for a copy of an end @p instance holds: what alone can make that
+    /// copy's thread ready (IHostCompletions::outstandingOf()).
+    /// @param instance The instance.
+    /// @return Their count.
+    [[nodiscard]] uint32_t awaitedHostPeersOf(uint32_t instance) const noexcept;
+
     /// The host bytes its slots take, free ones and those reserved included.
     /// @return Them: none once destroyAll() ran.
     [[nodiscard]] std::size_t storageBytes() const noexcept
@@ -736,22 +838,29 @@ class EndTable
     /// Destroys the end at @p ref (checked: it holds one) and frees its slot and bytes.
     void free(EndRef ref) noexcept;
 
+    /// Sets whether @p peer awaits a wake, keeping the count of those that do.
+    void setAwait(HostPeer& peer, HostAwait await) noexcept;
+
     canonical::LiveBytesBudget* _budget;
     std::vector<Slot> _slots {};
     std::vector<uint32_t> _free {}; ///< The free slots; capacity for every slot, so freeing never allocates.
     std::size_t _live = 0;
-    uint32_t _firstGeneration = 1; ///< A new slot's: past those of every slot destroyAll() gave back.
+    std::size_t _hostHeld = 0;      ///< The ends whose host hold is in force (End::hostHold()).
+    uint32_t _firstGeneration = 1;  ///< A new slot's: past those of every slot destroyAll() gave back.
+    uint32_t _hostPeers = 0;        ///< The ends in the host's place.
+    uint32_t _awaitedHostPeers = 0; ///< Those of them whose HostPeer::await() is Awaiting.
 
   public:
     /// The bytes each end charges to the budget while it lives: the largest end, its slot and its free-list
-    /// entry, and the largest guest buffer its pending copy may hold.
+    /// entry, the largest guest buffer its pending copy may hold, and the host's side it may carry (its
+    /// record is charged apart, HostCallBytes, by its queue).
     static constexpr auto BytesPerEnd =
         uint64_t { std::max({ sizeof(ReadableStreamEnd),
                               sizeof(WritableStreamEnd),
                               sizeof(ReadableFutureEnd),
                               sizeof(WritableFutureEnd) })
                    + sizeof(Slot) + sizeof(uint32_t)
-                   + std::max(sizeof(ReadableGuestBuffer), sizeof(WritableGuestBuffer)) };
+                   + std::max(sizeof(ReadableGuestBuffer), sizeof(WritableGuestBuffer)) + sizeof(HostPeer) };
 };
 
 /// The bytes each end charges to its store's live value bytes while it lives (EndTable::BytesPerEnd).

@@ -253,6 +253,63 @@ struct ComponentStore::Instantiation
                                : std::expected<void, InstantiationFailure> {};
     }
 
+    /// identifyEnds() of every host function the root component exports, nested instances' included: one it
+    /// re-exports is called in the types it exports it with, which no lift or lower identified (P12 Task 7b,
+    /// carry 3). A lifted function's ends were identified by its lift, which charged their walk.
+    /// @param frame The root's frame.
+    /// @param instance Its instance value.
+    [[nodiscard]] std::expected<void, InstantiationFailure> identifyExportedEnds(Frame& frame,
+                                                                                 InstanceRef instance)
+    {
+        auto const& validated = *frame.component.code->validated;
+        if (!validated.typeId)
+            return {};
+        auto const& arena = validated.types;
+        auto pending = std::vector<std::pair<std::span<types::NamedExtern const>, InstanceRef>> {
+            { arena[*validated.typeId].exports, instance }
+        };
+        while (!pending.empty())
+        {
+            auto const [exports, values] = pending.back();
+            pending.pop_back();
+            auto const named = store.exportsOf(values);
+            for (auto const [position, entry]: core::views::enumerate(exports))
+            {
+                auto const* const value =
+                    valueNamed(named, static_cast<std::size_t>(position), entry.name.str());
+                if (value == nullptr)
+                    continue;
+                if (auto const* function = std::get_if<types::FunctionTypeId>(&entry.type))
+                {
+                    auto const* const callee = std::get_if<ComponentFunction>(value);
+                    if (callee == nullptr || std::holds_alternative<LiftedRef>(*callee))
+                        continue;
+                    if (auto identified = identifyEnds(frame, *function); !identified)
+                        return identified;
+                }
+                else if (auto const* nested = std::get_if<types::InstanceTypeId>(&entry.type))
+                {
+                    if (auto const* const ref = std::get_if<InstanceRef>(value))
+                        pending.emplace_back(arena[*nested].exports, *ref);
+                }
+            }
+        }
+        return {};
+    }
+
+    /// The value @p named holds by @p name, looked for at @p position first: the plan exports in the order of
+    /// the component's type, so the search is the exception.
+    /// @return It; or null when none is named so.
+    [[nodiscard]] static SlotValue const* valueNamed(std::span<NamedValue const> named,
+                                                     std::size_t position,
+                                                     std::string_view name) noexcept
+    {
+        if (position < named.size() && named[position].name == name)
+            return &named[position].value;
+        auto const found = std::ranges::find(named, name, &NamedValue::name);
+        return found == named.end() ? nullptr : &found->value;
+    }
+
     /// The plan @p frame runs.
     [[nodiscard]] static ComponentPlan const& planOf(Frame const& frame) noexcept
     {
@@ -795,7 +852,7 @@ struct ComponentStore::Instantiation
         auto const instance = store.addInstance(std::move(exports));
         store._roots[frame.instance] = instance;
         if (pending.parent == nullptr)
-            return {};
+            return identifyExportedEnds(frame, instance);
         return fill(*pending.parent, binary::Sort::Instance, pending.instantiation->slot, instance);
     }
 };
@@ -817,12 +874,16 @@ std::expected<void, CallError> StoreCompletions::drain()
 
 uint32_t StoreCompletions::outstanding() const noexcept
 {
-    return _store->completions().outstanding();
+    // A host peer's record stays open for the end's life; only one that answered Pending awaits a wake (D11).
+    // A closed queue counts none (its records released) while the ends may still be there.
+    auto const open = _store->completions().outstanding();
+    auto const idle = _store->ends().idleHostPeers();
+    return open > idle ? open - idle : 0;
 }
 
 uint32_t StoreCompletions::outstandingOf(uint32_t instance) const noexcept
 {
-    return _store->hostCalls().outstandingOf(instance);
+    return _store->hostCalls().outstandingOf(instance) + _store->ends().awaitedHostPeersOf(instance);
 }
 
 std::expected<void, CallError> StoreCompletions::wait()

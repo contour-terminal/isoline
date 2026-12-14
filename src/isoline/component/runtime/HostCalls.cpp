@@ -10,9 +10,11 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <span>
 #include <tuple>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <isoline/component/runtime/Calls.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
@@ -159,8 +161,16 @@ std::expected<void, CallError> HostCall::deliverSettlement(ComponentStore& store
     _settlement->record().release();
     // The table's reference goes with the call; its caller here holds one of its own.
     auto delivered = deliver(store, std::move(*outcome));
+    settleArgumentEnds(store);
     store.hostCalls().end(_id);
     return delivered;
+}
+
+void HostCall::settleArgumentEnds(ComponentStore& store) noexcept
+{
+    auto const ends = std::exchange(_argumentEnds, {});
+    if (!ends.empty())
+        _callee->argumentEndsSettled(store, ends);
 }
 
 std::expected<void, CallError> HostCall::deliver(ComponentStore& store, HostOutcome outcome)
@@ -176,6 +186,7 @@ std::expected<void, CallError> HostCall::deliver(ComponentStore& store, HostOutc
                               // undelivered, the owns go back to the host (PassedValues).
                               if (_caller == nullptr)
                                   return {};
+                              removeReturnedEnds(_argumentEnds, results->values());
                               return _caller->resolve(std::move(*results));
                           },
                           [](isoline::api::HostFailure& failure) -> std::expected<void, CallError> {

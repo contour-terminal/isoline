@@ -125,6 +125,16 @@ class IHostFunctionPolicy
     /// @return The cap, or none.
     [[nodiscard]] virtual std::optional<uint64_t> maxArgumentBytes() const noexcept { return std::nullopt; }
 
+    /// One call settled (returned, resolved, failed, cancelled or abandoned, or never started): the ends that
+    /// were lifted into its arguments and that the results delivered to its caller do not return are the
+    /// callee's to settle, once, on the store's thread; never asked for none. Each call's are its own,
+    /// however calls nest. One the host neither adopted nor returns is dropped, its peer told (P12 Task 7b
+    /// carry 2).
+    /// @param store The store.
+    /// @param unreturned Those ends.
+    virtual void argumentEndsSettled(ComponentStore& store,
+                                     std::span<canonical::EndValue const> unreturned) noexcept = 0;
+
   protected:
     IHostFunctionPolicy() = default;
     IHostFunctionPolicy(IHostFunctionPolicy const&) = default;
@@ -661,6 +671,9 @@ class ComponentStore final: public IBuiltinHost
     /// (DirectCall::runCallerCode()).
     void setCallerCode(CallerCode code) noexcept { _callerCode = code; }
 
+    /// @return Whether code that may not enter the store runs (setCallerCode()).
+    [[nodiscard]] CallerCode callerCode() const noexcept { return _callerCode; }
+
     /// Ends what enterCall() counted, on the stack it counted on.
     void leaveCall() noexcept
     {
@@ -757,6 +770,29 @@ class ActiveCall
 
   private:
     ComponentStore* _store;
+};
+
+/// Marks the store as running code that may not enter it (CallerCode::Running) while it lives, as a direct
+/// call's lowering and lifting are: a host's in-place access to a guest's bytes
+/// (api::Destination::writeDirect()), which guest code could grow and move. What was marked before comes back
+/// as it ends.
+class NoStoreEntry
+{
+  public:
+    /// @param store The store; outlives the scope.
+    explicit NoStoreEntry(ComponentStore& store) noexcept: _store { &store }, _previous { store.callerCode() }
+    {
+        store.setCallerCode(CallerCode::Running);
+    }
+    NoStoreEntry(NoStoreEntry const&) = delete;
+    NoStoreEntry& operator=(NoStoreEntry const&) = delete;
+    NoStoreEntry(NoStoreEntry&&) = delete;
+    NoStoreEntry& operator=(NoStoreEntry&&) = delete;
+    ~NoStoreEntry() { _store->setCallerCode(_previous); }
+
+  private:
+    ComponentStore* _store;
+    CallerCode _previous;
 };
 
 } // namespace isoline::component::runtime

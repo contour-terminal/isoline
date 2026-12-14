@@ -16,6 +16,7 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1011,6 +1012,19 @@ class Values
     /// The number of nodes: one per value that is not an element of a list of scalars.
     /// @return The count.
     [[nodiscard]] std::size_t nodeCount() const noexcept { return _nodes.size(); }
+
+    /// The stream and future ends among the values, in pre-order: a scan of their nodes, which allocates
+    /// nothing (every value is a node but an element of a list of scalars, which is no end).
+    /// @return A view of them, valid while the values live and are not moved.
+    [[nodiscard]] auto ends() const noexcept
+    {
+        return _nodes.items() | std::views::filter([](ValueNode const& node) noexcept {
+                   return valueShapeRow(node.kind).shape == ValueShape::End;
+               })
+               | std::views::transform([](ValueNode const& node) noexcept {
+                     return EndValue { .slot = static_cast<uint32_t>(node.payload), .generation = node.aux };
+                 });
+    }
 
   private:
     friend class ValueBuilder;

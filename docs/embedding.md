@@ -857,10 +857,11 @@ one step budget; synchronous re-entrance, a host function calling back into the 
 such hop is one more nested invocation of the store's core store. Arguments a call lifts are destroyed once
 lowered into the callee, so a chain of hops holds one copy of them live at a time. The host running out of
 memory during a call (`canonLift`, `callComponentFunction`, a lowered function) terminates the process, as it
-does in a core call; `instantiate` reports it as `HostMemoryExhausted`. The one exception is an asynchronous host
-call's records: running out of memory for them traps `out of host memory for an asynchronous host call`
-(`TrapCode::HostCallOutOfMemory`), which, unlike the core API's `HostMemoryExhausted` refusal, locks the store
-down; the host function is never started.
+does in a core call; `instantiate` reports it as `HostMemoryExhausted`. The one exception is a host call's
+records, an asynchronous call's and the list of the stream and future ends among any host call's arguments:
+running out of memory for them traps `out of host memory for a host call` (`TrapCode::HostCallOutOfMemory`),
+which, unlike the core API's `HostMemoryExhausted` refusal, locks the store down; the host function is never
+started.
 
 **Stack per hop.** Each hop takes host stack on the calling thread, more than a core-only nesting does,
 so the component store's core store nests at most the lower of `ComponentLimits::maxNestedCalls` (80)
@@ -1379,6 +1380,120 @@ Wasmtime's never-ending future does: a guest waiting on it waits, and a synchron
 interrupted, rather than trapping `deadlock detected`. The body takes no
 `HostComponentContext`, which would dangle across a suspension; the calls share the body, and each keeps it
 while its Task runs.
+
+### Host streams and futures
+
+A host gives a guest a `stream<T>` or a `future<T>` it produces, and takes one a guest writes, through the
+guest's own buffers (P12 D11, as Wasmtime 51's `StreamProducer`, `StreamConsumer`, `FutureProducer` and
+`FutureConsumer`). All of it lives in `api/HostStreams.hpp`.
+
+**Producers and consumers.** An `IStreamProducer<T>` serves a guest's read: `produce(context, destination,
+finish, waker)` writes what it can into the `Destination<T>`, at most its `remaining()` elements, and answers a
+`Progress`:
+
+- `Completed`: it moved what it could, and the stream goes on. A `remaining()` of 0 is a readiness probe,
+  answered `Completed` when elements are ready, else `Pending`; the guest's payload is then `0`. Answered to a
+  non-zero `remaining()` by a copy that has moved no element over all its asks, it is
+  `HostFailure{ResultMismatch}`, as in Wasmtime: the guest would ask again and spin. A copy that moved some
+  elements before a `Pending` may answer `Completed` to its next ask, `Finish::Yes` included, without moving
+  more.
+- `Dropped`: it moved what it could, and its side is done: the guest sees `DROPPED` with the count written
+  (`1 | n << 4`), and its end is `Done`.
+- `Pending`: not now. The guest's buffer stays with its end, and the producer keeps the `Waker`.
+- `Cancelled`: it finished a copy it was asked to finish early (`Finish::Yes`). Answered to `Finish::No`, it is
+  `HostFailure{ResultMismatch}`, as in Wasmtime.
+
+An `IStreamConsumer<T>` serves a guest's write the same way, reading out of a `Source<T>`. An `IFutureProducer<T>`
+answers `produce(context, finish, waker)` with the value, `FuturePending` (keeping the waker) or, to `Finish::Yes`,
+`FutureCancelled`; an `IFutureConsumer<T>` takes the value the guest wrote, or nothing when the guest cancels its
+write first. `Finish::Yes` comes only after a `Pending` answer, or as the first ask of a copy that waited before the
+host piped its end and that the guest cancels before the store's next turn serves it. A failure a producer or a
+consumer returns, or a write or read of it that traps, is the call's: the guest's copy traps `HostEndFailed`, the
+call reports the `HostFailure` or the trap, and the store locks down. Producers and consumers run on the store's
+thread, inside the guest's copy, and may call back into the store as a host function may. A serve is never re-entered
+for the same end, as Wasmtime never polls a producer inside its own poll: the guest's own copy, drop or forward of
+the very end being served traps (`ConcurrentFutureStreamOp`, or the drop's or forward's busy trap); its `cancel-read`
+or `cancel-write` of it returns `BLOCKED`, and the store asks the producer or consumer to finish once it answered; a
+synchronous cancel waits for that answer, which a cancel from another thread the call resumed gets, while one from
+the thread of the very call the producer is waiting for could never get it, and the loop it waits in traps
+(`BlockSync` or `Deadlock`); and a wake while it serves asks again once it answered `Pending`.
+
+**Waker.** A copyable handle on one record the end preallocated, so a wake allocates nothing. `wake()` may be
+called from any thread, any number of times, and after the store too, where it does nothing; the store asks the
+producer or consumer again in the next turn of its loop (`tick()`, `runUntil()`, or a waiting call's loop). An
+end the host keeps pending counts as outstanding, so a sync call waits for its wake instead of trapping a
+deadlock.
+
+**Destination and Source.** `write(elements)` lowers the first `remaining()` of them into the guest and returns how
+many it took; the producer keeps the rest. `read(count)` lifts up to `count` elements. For an integer `T` (on a
+little-endian host) whose guest element type is the same, the guest's bytes of the `remaining()` elements are in place too, little-endian as the guest stores them:
+`writeDirect(fill)` and `readDirect(take)` hand them to a callable, which answers how many elements it wrote or
+read. They are valid during that call only, and cannot go stale in it: guest code may grow and move its memory,
+so the store may not be entered while the callable runs, a contract violation that ends the process.
+Every other `T` goes through `write` and `read`, lifted and lowered as call values are; `float` and `double`
+too, whose NaNs are canonicalized as they cross, which bytes copied in place would skip.
+
+**The handles.** `HostStream<T>` and `HostFuture<T>` are move-only handles on a readable end the host holds, weak
+to the store as a `PendingCall` is:
+
+- `create(store, producer)` makes a stream or future the producer writes, the host holding its readable end.
+- `adopt(store, end)` claims an end a host function was passed (`ValueView::endValue()`).
+- `pipe(handle, consumer)` has the consumer read what the guest writes; the handle is empty after it.
+- `handOver()` hands the end to a value being built for a guest (`ValueBuilder::endValue()`, or a typed
+  function's result); the handle is empty after it.
+- `close()` drops the end now, its writer told; the handle's destruction does the same for an end it still
+  holds. After the store, `close()` says `StoreDeleted` and the destruction does nothing: the store ended the
+  end itself.
+
+Each end the host holds, by a handle, as an argument not yet settled, or as a result of a guest export not yet
+adopted, counts with the host's owns against `ComponentLimits::maxHostOwns`, and is charged to
+`maxLiveValueBytes` as every end is; past either, `create` fails `ResourceExhausted`. The end carries the
+host's hold itself: once a guest takes it, the host holds it no more, and a handle that named it before then
+claims nothing even when the end comes back to the host. The ends a guest export returns (`call`, or
+`takeResults` of a `callAsync`) are held for no handle, to `adopt` as a host function's arguments are; past
+`maxHostOwns` the store locks down, as for the owns it returns. Piping an end whose writer has already dropped
+succeeds and drops the end and the consumer at once. The store ends whatever the host still holds when it ends,
+and with it each producer and consumer, once. In a typed function (`TypedFunction`, `defineTypedFunction`) `HostStream<T>` and `HostFuture<T>`
+are rows that write: a result hands its end on. They do not read, since a handle is bound to its store, which a
+row's read does not see: a host function passed an end takes it by the `Values` route and `adopt`.
+
+A wrongly typed end a host passes a guest, by a host function's result or a guest export's argument (a stream
+of other elements, a stale or a held end), traps the lowering `LowerWrongEnd`, and the call reports the trap: the
+lowering is where the guest's type meets the end. A typed host function cannot get there, since its row's type
+is checked when it is defined.
+
+**Host to host.** A host's own stream does not reach another host's consumer. `pipe` refuses an end whose writer
+is the host (`ArgumentMismatch`), and a guest's `stream.forward` or `future.forward` of two ends whose peers are
+both the host's traps `ForwardHostToHost`, rather than leave both peers idle until the store ends. Wasmtime 51
+moves the data itself in that case; the host can do the same by reading one stream and writing the other.
+
+**Threads.** `HostStream`, `HostFuture`, `Destination` and `Source` are used, moved and destroyed on the store's
+thread: a handle's destruction drops its end in the store. Only `Waker::wake()` may be called from any thread.
+
+**Elements that hold owns.** `T` may hold `own` handles (`Own<R>` and compounds of it), as Wasmtime's
+`StreamReader<Resource<_>>`. `Destination::write(std::span<T>)` takes the owns of the elements the guest takes
+from those the host holds and leaves those elements with empty owns; when their lowering traps, the guest takes
+none, and the owns stay the host's, in the elements. An element whose own is already empty traps
+`HostEndFailed`. `Source::read` holds the owns it lifts, within `maxHostOwns`. Element types match by
+structure: an own's resource type is checked by the lowering itself, so an own of the wrong resource type
+traps at the first write. A consumer's elements are not checked so: `Source::read` reads an `own` by its kind,
+so a consumer piped as `Own<R1>` onto a stream the guest declared of `own<R2>` reads owns of `R2`. The stream's
+type is the guest's, and the host's `IStreamConsumer<Own<R>>` must name the resource type the guest's WIT does.
+
+**Argument ends a host ignores.** The ends lifted into a host function's arguments are the host's to adopt
+until the call settles. Those it neither adopted nor returns in its results are then dropped, their writers
+told `DROPPED`: a synchronous host function's as it returns, an asynchronous one's once its completion settles
+(resolved, failed, cancelled or abandoned, or its start failed). Each call settles its own, however calls nest.
+The runtime hands each call's unreturned argument ends to its callee once, through
+`IHostFunctionPolicy::argumentEndsSettled(store, unreturned)`, which an embedder implementing a runtime callee
+directly must implement; the api layer's host functions drop those not adopted.
+
+**Cancel with a pending host side.** A guest's `stream.cancel-read` or `cancel-write` (and the future forms) of a
+copy served by the host asks the producer or consumer once more, with `Finish::Yes`: after a `Pending` answer, or
+first, for a copy a pipe found waiting whose serve the store's next turn has not run yet. Whatever it answers, the
+copy ends now (D9), `CANCELLED` with what was written by then, or `DROPPED` when it answered `Dropped` (the result
+shape of D11: one `Progress`, not the plan's pair). A `Pending` answer to `Finish::Yes` cancels the copy at once with
+the progress already written (not 0), and a later wake asks nothing more for that copy.
 
 ### Component limits
 

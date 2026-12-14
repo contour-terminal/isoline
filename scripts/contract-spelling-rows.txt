@@ -166,10 +166,12 @@ component/runtime/Streams.cpp | End::admitLift | 1 | calls a function that may t
 component/runtime/Streams.cpp | End::copyAdmitted | 1 | calls a function that may throw
 component/runtime/Streams.cpp | End::copyLinked | 3 | calls a function that may throw
 component/runtime/Streams.cpp | End::forward | 2 | calls a function that may throw
+component/runtime/Streams.cpp | End::serveHost | 2 | calls a function that may throw
 component/runtime/Streams.cpp | StreamEnd::notify | 3 | a throwing interface
 component/runtime/Streams.cpp | FutureEnd::notify | 4 | a throwing interface
 component/runtime/Streams.cpp | makeEnd | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Streams.cpp | EndTable::newPair | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Streams.cpp | EndTable::attachHost | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Scheduler.cpp | TaskInProgress::TaskInProgress | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/Threads.cpp | Task::start | 1 | calls a function that may throw
 component/runtime/Threads.cpp | detachedTrap | 1 | allocates (std::bad_alloc reaches the P17 boundary)

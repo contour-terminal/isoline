@@ -1757,6 +1757,24 @@ TEST_CASE("Streams.endMovesBetweenInstances")
           == Event { EventCode::StreamRead, *lowered, packed(CopyResult::Dropped, 0) });
 }
 
+TEST_CASE("Streams.liftEndsTheHostsHold")
+{
+    // The host held the end by a hold, which a guest's taking it suspends; the guest's lift hands it on,
+    // and the hold is over whoever holds it next: it neither comes back nor counts.
+    auto fixture = TransferFixture {};
+    auto& ends = fixture.ends;
+    auto pair = newPair(ends.table, WaitableKind::ReadableStream, fixture.u32());
+    pair.reader.release(); // the host's, as a host function's result is before the guest takes it
+    pair.reader.holdForHost(7);
+    CHECK(ends.table.hostHeld() == 1);
+    auto const index = fixture.give(pair.reader, fixture.from);
+    CHECK(ends.table.hostHeld() == 0);
+    auto lifting = fixture.side(fixture.from);
+    REQUIRE(lifting.liftEnd(ends.arena, fixture.streamOfU32, index).has_value());
+    CHECK_FALSE(pair.reader.hostHold().has_value());
+    CHECK(ends.table.hostHeld() == 0);
+}
+
 TEST_CASE("Streams.liftChecksTheHandleThenTheEnd")
 {
     // lift_async_value's traps, in its order: the handle, its kind, the elements, the state, the set.

@@ -28,6 +28,7 @@
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/component/api/StoreDetail.hpp>
 #include <isoline/component/runtime/Calls.hpp>
+#include <isoline/component/runtime/PassedValues.hpp>
 #include <isoline/component/validate/Subtyping.hpp>
 #include <isoline/meta/Check.hpp>
 
@@ -130,6 +131,13 @@ namespace
                 return held;
             auto context = HostComponentContext { *_state, _permit };
             return _function->call(context, args, results);
+        }
+
+        void argumentEndsSettled(runtime::ComponentStore&,
+                                 std::span<canonical::EndValue const> unreturned) noexcept override
+        {
+            // The ends the function was passed are held until its call settled: it may adopt one until then.
+            detail::dropUnclaimed(*_state, unreturned);
         }
 
         [[nodiscard]] runtime::IDirectHostCallee* directFor(
@@ -241,6 +249,47 @@ namespace
         return std::get<types::FunctionTypeId>(*type);
     }
 
+    /// The ends among @p values the host does not hold yet: what holding them adds to its count.
+    [[nodiscard]] std::size_t unheldEnds(StoreState& state, canonical::Values const& values) noexcept
+    {
+        auto& ends = state.runtime.ends();
+        return static_cast<std::size_t>(
+            std::ranges::count_if(values.ends(), [&ends](canonical::EndValue end) {
+                auto const* const found = ends.find(end);
+                return found != nullptr && !found->hostHold().has_value();
+            }));
+    }
+
+    /// The host holds the ends among @p values for no handle (hold 0): one it held already, by a handle or
+    /// not, is held for none now, so that no handle made before it reached a guest claims it afterwards.
+    void holdEnds(StoreState& state, canonical::Values const& values) noexcept
+    {
+        auto& ends = state.runtime.ends();
+        for (auto const end: values.ends())
+            if (auto* const found = ends.find(end); found != nullptr)
+                found->holdForHost(0);
+    }
+
+    /// The host holds @p owns now, and @p ends more ends beside them: each own is counted in the store's
+    /// table, within maxHostOwns (with the ends) and the live-bytes budget, or none is.
+    [[nodiscard]] std::expected<void, canonical::Trap> holdBeside(StoreState& state,
+                                                                  std::span<ResourceValue const> owns,
+                                                                  std::size_t ends)
+    {
+        if (state.hostOwnCount + state.runtime.ends().hostHeld() + owns.size() + ends
+            > state.limits.maxHostOwns)
+            return std::unexpected { canonical::trapOf(canonical::TrapCode::HostOwns,
+                                                       state.limits.maxHostOwns) };
+        auto fresh = std::set<HostOwnKey> {};
+        for (auto const& own: owns)
+            if (auto const key = HostOwnKey { own.type.value, own.rep }; !state.hostOwns.contains(key))
+                fresh.insert(key);
+        if (!settleEntryCharge(state, std::max(state.chargedEntries, state.hostOwns.size() + fresh.size())))
+            return std::unexpected { canonical::trapOf(canonical::TrapCode::LiveValueBytes,
+                                                       state.runtime.liveBytes()->limit()) };
+        holdUnchecked(state, owns);
+        return {};
+    }
 } // namespace
 
 namespace detail
@@ -269,17 +318,24 @@ namespace detail
     [[nodiscard]] std::expected<void, canonical::Trap> hold(StoreState& state,
                                                             std::span<ResourceValue const> owns)
     {
-        if (state.hostOwnCount + owns.size() > state.limits.maxHostOwns)
+        return holdBeside(state, owns, 0);
+    }
+
+    std::expected<void, canonical::Trap> holdResults(StoreState& state,
+                                                     canonical::Values const& results,
+                                                     types::HandleContent handles)
+    {
+        auto const ends = types::holds(handles, types::HandleContent::End) ? unheldEnds(state, results) : 0;
+        if (types::holds(handles, types::HandleContent::Own))
+        {
+            if (auto held = holdBeside(state, runtime::ownsOf(results), ends); !held)
+                return held;
+        }
+        else if (state.hostOwnCount + state.runtime.ends().hostHeld() + ends > state.limits.maxHostOwns)
             return std::unexpected { canonical::trapOf(canonical::TrapCode::HostOwns,
                                                        state.limits.maxHostOwns) };
-        auto fresh = std::set<HostOwnKey> {};
-        for (auto const& own: owns)
-            if (auto const key = HostOwnKey { own.type.value, own.rep }; !state.hostOwns.contains(key))
-                fresh.insert(key);
-        if (!settleEntryCharge(state, std::max(state.chargedEntries, state.hostOwns.size() + fresh.size())))
-            return std::unexpected { canonical::trapOf(canonical::TrapCode::LiveValueBytes,
-                                                       state.runtime.liveBytes()->limit()) };
-        holdUnchecked(state, owns);
+        if (types::holds(handles, types::HandleContent::End))
+            holdEnds(state, results);
         return {};
     }
 
@@ -378,7 +434,37 @@ namespace detail
                 callError(ComponentCallFailure::ResourceExhausted, std::move(held.error()));
             return std::unexpected { pendingMarker() };
         }
+        // The ends lifted into the arguments left the guest's table too: the host holds them (P12 D11), to
+        // adopt and pipe, hand on or close, within maxHostOwns, as the owns; each end is charged as it is
+        // made. Past the cap, no one holds them: they are dropped, their writers told.
+        if (state.hostOwnCount + state.runtime.ends().hostHeld() + unheldEnds(state, args)
+            > state.limits.maxHostOwns)
+        {
+            for (auto const end: args.ends())
+                dropEnd(state, end);
+            state.pendingFailure =
+                callError(ComponentCallFailure::ResourceExhausted,
+                          canonical::trapOf(canonical::TrapCode::HostOwns, state.limits.maxHostOwns));
+            return std::unexpected { pendingMarker() };
+        }
+        holdEnds(state, args);
         return {};
+    }
+
+    void dropEnd(StoreState& state, canonical::EndValue end) noexcept
+    {
+        if (auto* const found = state.runtime.ends().find(end);
+            found != nullptr && !found->owner().has_value() && found->state() == runtime::EndState::Idle)
+            found->dropUnchecked();
+    }
+
+    void dropUnclaimed(StoreState& state, std::span<canonical::EndValue const> unreturned) noexcept
+    {
+        auto& ends = state.runtime.ends();
+        for (auto const end: unreturned)
+            // Adopted (a handle's hold), or gone from the host already: not the store's to drop.
+            if (auto const* const found = ends.find(end); found != nullptr && found->hostHold() == 0)
+                dropEnd(state, end);
     }
 
     std::expected<void, isoline::api::HostFailure> releaseResults(StoreState& state,
@@ -609,10 +695,11 @@ std::expected<canonical::Values, ComponentCallError> ComponentInstance::call(
         }
         return std::unexpected { pendingOr(*state, fromRuntime(std::move(called.error()))) };
     }
-    // The owns returned left the guest's table: the host holds them (R12), or, past its caps, the store
-    // locks down, as the row says, and destroys their host resources with the records it releases (D13).
-    if (passesOwns)
-        if (auto held = hold(*state, runtime::ownsOf(results->values())); !held)
+    // The owns and the ends returned left the guest's table: the host holds them (R12, P12 D11: an end for
+    // no handle, to adopt), or, past its caps, the store locks down, as the row says, and destroys their host
+    // resources with the records it releases (D13).
+    if (types::holds(handles, types::HandleContent::Own | types::HandleContent::End))
+        if (auto held = detail::holdResults(*state, results->values(), handles); !held)
         {
             results.reset();
             store.lockDown();

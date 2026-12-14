@@ -16,7 +16,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
-#include <semaphore>
+#include <span>
 #include <string_view>
 #include <thread>
 #include <tuple>
@@ -36,6 +36,7 @@
 #include <isoline/component/runtime/Threads.hpp>
 #include <isoline/component/runtime/testing/StackThread.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/component/runtime/testing/Watchdog.hpp>
 #include <isoline/fiber/testing/SystemFiberStacks.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/testing/ReportedContractChecks.hpp>
@@ -66,6 +67,7 @@ using isoline::component::runtime::testing::HarnessOptions;
 using isoline::component::runtime::testing::stagedOptions;
 using isoline::component::runtime::testing::trapCodeOf;
 using isoline::component::runtime::testing::u32Result;
+using isoline::component::runtime::testing::Watchdog;
 using isoline::runtime::testing::ReportedContractChecks;
 
 namespace
@@ -96,31 +98,15 @@ class AsyncHost final: public IAsyncHostCallee
         return _body(store, std::move(args), std::move(completion));
     }
 
+    void argumentEndsSettled(ComponentStore&,
+                             std::span<isoline::component::canonical::EndValue const>) noexcept override
+    {
+    }
+
     uint32_t starts = 0; ///< How often it started.
 
   private:
     Body _body;
-};
-
-/// Interrupts a store whose loop still waits after Deadline, so that a lost wake fails the test instead of
-/// hanging it.
-class Watchdog
-{
-  public:
-    explicit Watchdog(ComponentStore& store): _interrupter { store.coreStore().interrupter() } {}
-    Watchdog(Watchdog const&) = delete;
-    Watchdog& operator=(Watchdog const&) = delete;
-    Watchdog(Watchdog&&) = delete;
-    Watchdog& operator=(Watchdog&&) = delete;
-    ~Watchdog() { _done.release(); }
-
-  private:
-    std::shared_ptr<isoline::runtime::Interrupter> _interrupter;
-    std::binary_semaphore _done { 0 };
-    std::jthread _thread { [this] {
-        if (!_done.try_acquire_for(Deadline))
-            _interrupter->interrupt();
-    } };
 };
 
 /// A component whose exports call its import `host: async func(x: u32) -> u32` with 7: `sync` (async-typed)
@@ -287,7 +273,7 @@ struct HostRig
     /// Calls the export @p name, its loop's wait under a watchdog.
     [[nodiscard]] CallOutcome callExport(std::string_view name) const
     {
-        auto const watchdog = Watchdog { store() };
+        auto const watchdog = Watchdog { store().coreStore().interrupter(), Deadline };
         return call(store(), instance, name);
     }
 
@@ -395,7 +381,7 @@ struct HostView
     auto const view = hostView(store, instance);
     auto const& side = *view.side;
     auto const type = view.type;
-    auto const watchdog = Watchdog { store };
+    auto const watchdog = Watchdog { store.coreStore().interrupter(), Deadline };
     auto built = hostArgument(store, view);
     auto start = [&]() -> std::expected<PassedValues, CallError> {
         if (ownership == ArgumentOwnership::Owned)
