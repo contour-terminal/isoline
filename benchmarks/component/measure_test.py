@@ -9,6 +9,7 @@ import io
 import pathlib
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("measure", HERE / "measure.py")
@@ -220,6 +221,114 @@ class TreeTest(unittest.TestCase):
         with self.assertRaises(measure.Refused):
             measure.architectureOf(tree)
 
+
+class AsyncTest(unittest.TestCase):
+    """The async call benchmark: its tables, the ratios D20 wants within 2, the report, which flags it, and the
+    runs and the report command around them, against a fake counter, so that no valgrind is needed."""
+
+    SCENARIOS = ["sync-export", "async-export-returns-at-once", "async-export-called-directly",
+                 "async-host-import-resolves-at-once"]
+    LISTING = "".join(f"scenario {name} 1000 100\n" for name in SCENARIOS) + "engine reference\nengine interpreter\n"
+
+    def counts(self, sync, async_, direct, relay):
+        return dict(zip(self.SCENARIOS, [sync, async_, direct, relay]))
+
+    def result(self, counts):
+        return {"machine": "m", "tree": "t", "valgrind": "v", "tables": measure.asyncTablesFrom(self.LISTING),
+                "instructions": {"interpreter": counts}}
+
+    def testTheListingNamesScenariosAndEngines(self):
+        tables = measure.asyncTablesFrom(self.LISTING)
+        self.assertEqual(tables["scenarios"][0], ("sync-export", 1000, 100))
+        self.assertEqual([name for name, *_ in tables["scenarios"]], self.SCENARIOS)
+        self.assertEqual(tables["engines"], ["reference", "interpreter"])
+
+    def testTheRatiosAreTheAsyncExportOverTheSyncOneBothWays(self):
+        # With the embedder's per-call bookkeeping (callAsync()) and without it (call()).
+        self.assertEqual(measure.asyncRatios(self.counts(1000, 1500, 1200, 9)), [1.5, 1.2])
+
+    def testTheReportFlagsTheD20RatioAboveTwo(self):
+        within = measure.asyncReportMarkdown(self.result(self.counts(1000, 2000, 1000, 3000)))
+        above = measure.asyncReportMarkdown(self.result(self.counts(1000, 2001, 1000, 1)))
+        self.assertIn("| interpreter | 1,000 | 2,000 | 1,000 | 3,000 | 2.00 | 1.00 |", within)
+        self.assertNotIn("above", within)
+        self.assertIn("| 2.00 (above 2.0) | 1.00 |", above)
+
+    def testTheDirectCallsRatioIsReportedNotFlagged(self):
+        # It tells the bookkeeping from the lift; D20's limit is on the callAsync() ratio.
+        report = measure.asyncReportMarkdown(self.result(self.counts(1000, 1000, 5000, 1000)))
+        self.assertIn("| 1.00 | 5.00 |", report)
+        self.assertNotIn("above", report)
+
+    def measured(self, checksumOf, countOf=lambda name: 1234.0):
+        def counted(commandAt, row, label, scratch):
+            scenario = commandAt(1)[1]
+            return countOf(scenario), checksumOf(scenario)
+        tables = measure.asyncTablesFrom(self.LISTING)
+        with unittest.mock.patch.object(measure, "countedInstructions", counted):
+            return measure.measureAsync(pathlib.Path("tree"), tables, pathlib.Path("scratch"))
+
+    def testEveryCellIsMeasuredAndTheChecksumsAgree(self):
+        counts = self.measured(lambda scenario: "21", lambda scenario: float(len(scenario)))
+        self.assertEqual(list(counts), ["reference", "interpreter"])
+        self.assertEqual(counts["interpreter"], {name: float(len(name)) for name in self.SCENARIOS})
+
+    def testScenariosThatDisagreeOnTheChecksumAreRefused(self):
+        with self.assertRaisesRegex(measure.Refused, "disagree on reference's checksum"):
+            self.measured(lambda scenario: "22" if scenario == "async-export-called-directly" else "21")
+
+    def testARunWritesItsJsonWhereTheCommandLineNamesIt(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            where = pathlib.Path(scratch) / "async.json"
+            self.assertEqual(self.runAsync(scratch, ["--json", str(where)]), 0)
+            written = measure.json.loads(where.read_text())
+        self.assertEqual(written["tables"]["engines"], ["reference", "interpreter"])
+        self.assertEqual(written["instructions"]["reference"]["sync-export"], 1234.0)
+
+    def testARunWritesTheDefaultJsonWithoutOne(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            self.assertEqual(self.runAsync(scratch, []), 0)
+            self.assertTrue((pathlib.Path(scratch) / "out" / "component-async-benchmark.json").is_file())
+
+    def runAsync(self, scratch, extra):
+        """main()'s `run --benchmark async --tree <scratch>/tree`, its binary and callgrind faked, ROOT scratch."""
+        root = pathlib.Path(scratch)
+        defaultJson = root / "out" / "component-async-benchmark.json"
+        completed = unittest.mock.Mock(stdout="valgrind-3.99\n")
+        with (unittest.mock.patch.object(measure, "ROOT", root),
+              unittest.mock.patch.object(measure, "DEFAULT_ASYNC_JSON", defaultJson),
+              unittest.mock.patch.object(measure, "run", lambda command, prefix=(): self.LISTING),
+              unittest.mock.patch.object(measure, "countedInstructions", lambda *args: (1234.0, "21")),
+              unittest.mock.patch.object(measure.subprocess, "run", lambda *args, **kwargs: completed),
+              contextlib.redirect_stdout(io.StringIO())):
+            (root / "out").mkdir()
+            return measure.main(["run", "--benchmark", "async", "--tree", str(root / "tree"), *extra])
+
+    def testTheReportCommandReadsTheAsyncJson(self):
+        # `report` takes either benchmark's json: this one has no paths, phases or wall times.
+        with tempfile.TemporaryDirectory() as scratch:
+            path = pathlib.Path(scratch) / "async.json"
+            path.write_text(measure.json.dumps(self.result(self.counts(1000, 1500, 1200, 900))))
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                status = measure.main(["report", "--json", str(path)])
+        self.assertEqual(status, 0)
+        self.assertIn("| interpreter | 1,000 | 1,500 | 1,200 | 900 | 1.50 | 1.20 |", stdout.getvalue())
+
+    def testTheAsyncReportIsNotWrittenIntoTheDoc(self):
+        # The doc's block is the extension benchmark's table.
+        with tempfile.TemporaryDirectory() as scratch:
+            path = pathlib.Path(scratch) / "async.json"
+            path.write_text(measure.json.dumps(self.result(self.counts(1000, 1500, 1200, 900))))
+            doc = pathlib.Path(scratch) / "doc.md"
+            doc.write_text(f"{measure.REPORT_BEGIN}\nkept\n{measure.REPORT_END}\n")
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                status = measure.main(["report", "--json", str(path), "--doc", str(doc)])
+            kept = doc.read_text()
+        self.assertEqual(status, 1)
+        self.assertIn("kept", kept)
+        self.assertIn("async", stderr.getvalue())
 
 
 if __name__ == "__main__":

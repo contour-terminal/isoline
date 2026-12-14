@@ -22,6 +22,7 @@ Every run of a phase prints its checksum; the paths must agree on it, or the run
 
 Usage: python3 -I benchmarks/component/measure.py run [--tree out/clang-release] [--runs 10] [--core N]
                                                       [--target 0.5] [--json out/component-benchmark.json]
+                                                      [--benchmark extension|async]
        python3 -I benchmarks/component/measure.py report [--json out/component-benchmark.json]
                                                          [--doc docs/design/component-model.md]
        python3 -I benchmarks/component/measure.py check [--tree out/clang-release]
@@ -36,6 +37,12 @@ build and a machine without valgrind skip the check (exit status 77). The pinned
 code, by one compiler at one set of Release flags, as well: a Release tree for another processor (the pins
 are CI's Linux arm64 lane's), of another compiler, or of other flags (clang-cet's -O2 with assertions), skips
 only them, and still checks the bar.
+
+`run --benchmark async` measures the async call benchmark instead (P12 D20, AsyncCallBenchmark.hpp): the
+instructions per call of each scenario on each engine, as above (its scenarios must agree on the checksum), and
+the async export's over the sync export's, called with callAsync() (flagged above 2) and with call() (the
+same without the embedder's per-call bookkeeping); it reports and gates nothing, and writes
+out/component-async-benchmark.json unless --json names another file. `report --json` of that file prints its table.
 
 Beside the steady state, `run` and `check` report load's first call, (I(1) - I(0)) / 1 with no warm-up: what
 a session's first load pays, the one-time set-up included, which the bar does not judge.
@@ -62,6 +69,8 @@ DEFAULT_TREE = ROOT / "out" / "clang-release"
 DEFAULT_JSON = ROOT / "out" / "component-benchmark.json"
 DEFAULT_DOC = ROOT / "docs" / "design" / "component-model.md"
 DEFAULT_BASELINE = HERE / "baseline-instructions.json"
+ASYNC_BINARY = "benchmarks/component/isoline-component-async-benchmark"
+DEFAULT_ASYNC_JSON = ROOT / "out" / "component-async-benchmark.json"
 # The exit status of a check that does not apply to the tree (CTest's SKIP_RETURN_CODE).
 SKIPPED = 77
 REPORT_BEGIN = "<!-- component-benchmark:begin -->"
@@ -77,6 +86,15 @@ ONE_CALL_ROW = (1, 0)
 TYPED_LIMIT = 1.00
 # The A/A spread a path's two medians may differ by before the report flags the core as not quiet.
 AA_SPREAD_LIMIT = 0.02
+# P12 D20: an async call to an async export that returns at once within 2x a sync call of the same signature,
+# reported and flagged above it, not gated. Each row is a ratio: (scenario, the scenario it is divided by, the
+# limit it is flagged above or None). The first is D20's, with the embedder's per-call bookkeeping of
+# callAsync() in it; the second is the same export called with call(), the lift's cost without it, to tell
+# the two apart: reported, never flagged.
+ASYNC_RATIOS = (
+    ("async-export-returns-at-once", "sync-export", 2.0),
+    ("async-export-called-directly", "sync-export", None),
+)
 # What each wall-time series' t(W + N) - t(W) is calibrated to, in seconds; the calibration's probe grows until
 # its difference reaches CALIBRATION_SECONDS.
 TARGET_SECONDS = 0.5
@@ -166,20 +184,26 @@ def perCallInstructions(atMore, atFewer, iterations, warmup):
     return (atMore - atFewer) / iterations
 
 
-def cellInstructions(tree, engine, phase, row, path, scratch):
-    """The instructions per call of one cell, its phase's row (N, W), and the checksum of its run at W + N."""
+def countedInstructions(commandAt, row, label, scratch):
+    """The instructions per call of the runs commandAt(n) makes, at the row (N, W)'s W + N and W, and the checksum
+    of its run at W + N; label names their callgrind files in scratch."""
     iterations, warmup = row
     totals = {}
     checksum = None
     more, fewer = countedRuns(iterations, warmup)
     for n in (more, fewer):
-        out = scratch / f"{engine}.{phase}.{path}.{n}.callgrind"
-        output = run(commandOf(tree, path, engine, phase, n),
-                     ("valgrind", "--tool=callgrind", f"--callgrind-out-file={out}"))
+        out = scratch / f"{label}.{n}.callgrind"
+        output = run(commandAt(n), ("valgrind", "--tool=callgrind", f"--callgrind-out-file={out}"))
         totals[n] = callgrindInstructions(out.read_text())
         if n == more:
             checksum = checksumOf(output)
     return perCallInstructions(totals[more], totals[fewer], iterations, warmup), checksum
+
+
+def cellInstructions(tree, engine, phase, row, path, scratch):
+    """The instructions per call of one cell, its phase's row (N, W), and the checksum of its run at W + N."""
+    return countedInstructions(lambda n: commandOf(tree, path, engine, phase, n), row, f"{engine}.{phase}.{path}",
+                               scratch)
 
 
 def measureCells(tree, tables, cells, scratch):
@@ -221,6 +245,84 @@ def measureInstructions(tree, tables, scratch):
     """{engine: {phase: {path: instructions per call}}} for every cell of the tables."""
     cells = {engine: {phase: tables["paths"] for phase, *_ in tables["phases"]} for engine in tables["engines"]}
     return measureCells(tree, tables, cells, scratch)
+
+
+# ---- the async call benchmark (P12 D20) -------------------------------------------------------------------
+
+def asyncCommandOf(tree, scenario, engine, iterations):
+    return [str(tree / ASYNC_BINARY), scenario, engine, str(iterations)]
+
+
+def asyncTablesFrom(listing):
+    """AsyncCallBenchmark.hpp's tables, as isoline-component-async-benchmark's `--list` prints them:
+    {"scenarios": [(name, N, W)], "engines": [name]}, each in the report's order."""
+    tables = {"scenarios": [], "engines": []}
+    for line in listing.splitlines():
+        kind, name, *rest = line.split()
+        if kind == "scenario":
+            tables["scenarios"].append((name, int(rest[0]), int(rest[1])))
+        else:
+            tables["engines"].append(name)
+    return tables
+
+
+def measureAsync(tree, tables, scratch):
+    """{engine: {scenario: instructions per call}} for every cell of the tables, refusing an engine whose
+    scenarios disagree on the checksum: each call returns the same value, whatever its shape."""
+    counts = {}
+    for engine in tables["engines"]:
+        checksums = {}
+        for scenario, iterations, warmup in tables["scenarios"]:
+            def commandAt(n, scenario=scenario):
+                return asyncCommandOf(tree, scenario, engine, n)
+            count, checksums[scenario] = countedInstructions(commandAt, (iterations, warmup),
+                                                             f"async.{engine}.{scenario}", scratch)
+            counts.setdefault(engine, {})[scenario] = count
+            print(f"instructions {engine} {scenario}: {count:.0f} per call", flush=True)
+        if len(set(checksums.values())) > 1:
+            raise Refused(f"the scenarios disagree on {engine}'s checksum: {checksums}")
+    return counts
+
+
+def asyncRatios(counts):
+    """ASYNC_RATIOS' quotients of one engine's {scenario: instructions per call}, in their order."""
+    return [counts[scenario] / counts[over] if counts[over] > 0 else float("inf")
+            for scenario, over, _ in ASYNC_RATIOS]
+
+
+def asyncReportMarkdown(result):
+    """The async report: instructions per call of every scenario on every engine, and ASYNC_RATIOS' quotients,
+    flagged above their limits. It reports, and judges nothing (D20)."""
+    scenarios = [name for name, *_ in result["tables"]["scenarios"]]
+    iterations, warmup = result["tables"]["scenarios"][0][1:]
+    lines = [f"Measured on {result['machine']} with {result['tree']}, callgrind {result['valgrind']}.", ""]
+    lines += ["| engine | " + " | ".join(scenarios) + " | " + " | ".join(f"{name} / {over}" for name, over, _ in
+                                                                         ASYNC_RATIOS) + " |",
+              "|---|" + "---:|" * (len(scenarios) + len(ASYNC_RATIOS))]
+    for engine, counts in result["instructions"].items():
+        cells = " | ".join(f"{counts[name]:,.0f}" for name in scenarios)
+        quotients = " | ".join(f"{quotient:.2f}" + (f" (above {limit:.1f})" if limit and quotient > limit else "")
+                               for quotient, (_, _, limit) in zip(asyncRatios(counts), ASYNC_RATIOS))
+        lines.append(f"| {engine} | {cells} | {quotients} |")
+    scenario, over, limit = ASYNC_RATIOS[0]
+    lines += ["", f"Instructions per call (callgrind, W + N calls less W, over N; N = {iterations:,}, "
+              f"W = {warmup:,}). D20 wants {scenario} within {limit:.0f}x {over}: reported, not gated. "
+              f"{ASYNC_RATIOS[1][0]} is the same export without callAsync()'s bookkeeping."]
+    return "\n".join(lines) + "\n"
+
+
+def runAsync(arguments):
+    tree = pathlib.Path(arguments.tree).resolve()
+    scratch = ROOT / "out" / "component-benchmark-callgrind"
+    scratch.mkdir(parents=True, exist_ok=True)
+    tables = asyncTablesFrom(run([str(tree / ASYNC_BINARY), "--list"]))
+    instructions = measureAsync(tree, tables, scratch)
+    valgrind = subprocess.run(["valgrind", "--version"], capture_output=True, text=True).stdout.strip()
+    result = {"machine": f"{platform.machine()} {platform.processor() or platform.system()}",
+              "tree": tree.name, "valgrind": valgrind, "tables": tables, "instructions": instructions}
+    pathlib.Path(arguments.json or DEFAULT_ASYNC_JSON).write_text(json.dumps(result, indent=2) + "\n")
+    print(asyncReportMarkdown(result))
+    return 0
 
 
 # ---- the pinned counts -----------------------------------------------------------------------------------
@@ -446,7 +548,7 @@ def writeReport(doc, markdown):
     doc.write_text(text[:begin] + "\n" + markdown + text[end:])
 
 
-def commandRun(arguments):
+def runExtension(arguments):
     tree = pathlib.Path(arguments.tree).resolve()
     scratch = ROOT / "out" / "component-benchmark-callgrind"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -460,15 +562,26 @@ def commandRun(arguments):
     result = {"machine": f"{platform.machine()} {platform.processor() or platform.system()}",
               "tree": tree.name, "valgrind": valgrind, "core": core, "runs": arguments.runs, "tables": tables,
               "instructions": instructions, "one_call": oneCall, "times": times}
-    pathlib.Path(arguments.json).write_text(json.dumps(result, indent=2) + "\n")
+    pathlib.Path(arguments.json or DEFAULT_JSON).write_text(json.dumps(result, indent=2) + "\n")
     print(reportMarkdown(result))
     return 0
 
 
+# What `run --benchmark` runs, by name: the extension benchmark (the default) or the async call benchmark.
+BENCHMARKS = {"extension": runExtension, "async": runAsync}
+
+
+def commandRun(arguments):
+    return BENCHMARKS[arguments.benchmark](arguments)
+
 
 def commandReport(arguments):
     result = json.loads(pathlib.Path(arguments.json).read_text())
-    markdown = reportMarkdown(result)
+    isAsync = "scenarios" in result["tables"]
+    if isAsync and arguments.doc:
+        raise Refused("the doc's block is the extension benchmark's table: the async benchmark's json "
+                      "is not written into it")
+    markdown = asyncReportMarkdown(result) if isAsync else reportMarkdown(result)
     if arguments.doc:
         writeReport(pathlib.Path(arguments.doc), markdown)
     print(markdown)
@@ -528,7 +641,8 @@ def main(argv=None):
     runParser.add_argument("--runs", type=int, default=10)
     runParser.add_argument("--core", type=int)
     runParser.add_argument("--target", type=float, default=TARGET_SECONDS)
-    runParser.add_argument("--json", default=str(DEFAULT_JSON))
+    runParser.add_argument("--benchmark", choices=list(BENCHMARKS), default="extension")
+    runParser.add_argument("--json")
     reportParser = commands.add_parser("report")
     reportParser.add_argument("--json", default=str(DEFAULT_JSON))
     reportParser.add_argument("--doc", nargs="?", const=str(DEFAULT_DOC))
