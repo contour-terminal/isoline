@@ -34,6 +34,8 @@
 #include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
+#include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/Waiting.hpp>
 
 namespace isoline::component::runtime
 {
@@ -798,6 +800,46 @@ struct ComponentStore::Instantiation
     }
 };
 
+std::expected<void, CallError> StoreCompletions::drain()
+{
+    if (!_store->completions().hasPosted())
+        return recheckStore(*_store);
+    // A work may call an export whose loop drains, and so on, with no guest frame between two drains: only
+    // this counts them.
+    auto const entered = _store->coreStore().enterHostWork(_key);
+    if (!entered)
+        return std::unexpected { CallError { canonical::fromCore(entered.error()) } };
+    if (auto drained = _store->completions().drain(*_store); !drained)
+        return std::unexpected { std::move(drained.error()) };
+    // A work may have called a guest that trapped, and dropped the error: no thread may run after that.
+    return recheckStore(*_store);
+}
+
+uint32_t StoreCompletions::outstanding() const noexcept
+{
+    return _store->completions().outstanding();
+}
+
+uint32_t StoreCompletions::outstandingOf(uint32_t instance) const noexcept
+{
+    return _store->hostCalls().outstandingOf(instance);
+}
+
+std::expected<void, CallError> StoreCompletions::wait()
+{
+    auto& core = _store->coreStore();
+    auto& environment = core.waitEnvironment(_key);
+    auto const& interrupter = *core.interrupter();
+    auto record = isoline::runtime::WaitRecord { .waiter = &environment.waiter() };
+    {
+        auto const attached = _store->completions().attach(record);
+        environment.waiter().park(record, isoline::runtime::ParkDeadline {}, interrupter);
+    }
+    if (interrupter.state() == isoline::runtime::InterruptState::Interrupted)
+        return std::unexpected { CallError { trapOf(TrapCode::Interrupted) } };
+    return {};
+}
+
 void ComponentStore::undeliver(std::span<canonical::ResourceValue const> owns, OwnHolder holder) noexcept
 {
     if (owns.empty())
@@ -826,11 +868,14 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
                    _limits.fiberHostReserveBytes },
     _fiberPool { _fiberBudget, fiber::FiberPoolConfig {} },
     _switcher { *_store, isoline::api::ComponentRuntimeAccess::executionContextKey(), _pendingTrap },
+    _completions { CompletionQueue::create(_liveBytes) },
+    _hostCalls { *_completions },
+    _hostCompletions { *this, isoline::api::ComponentRuntimeAccess::executionContextKey() },
     _scheduler { schedulerConfigOf(engine, _limits, config.concurrency),
                  _switcher,
                  fiber::backendOf(fiber::hostFiberBackend()),
-                 _fiberPool },
-    _completions { CompletionQueue::create(_liveBytes) },
+                 _fiberPool,
+                 _hostCompletions },
     _fiberPolicy { config.concurrency.fibers() }
 {
 }
@@ -842,6 +887,7 @@ ComponentStore::~ComponentStore()
     lockDown();
     releaseRecords();
     // The host calls' records go with the tasks; a completion posting after this does nothing.
+    _hostCalls.endAll();
     _completions->close();
     _liveBytes->release(_hostNameBytes);
 }
@@ -870,6 +916,7 @@ void ComponentStore::releaseRecords() noexcept
     }
     // The calls of the unwound threads end with them, unresolved; then go the records they named.
     _resources.tasks().endAll();
+    _hostCalls.endAll();
     _ends.endCopies();
     _resources.releaseHandles();
     _ends.destroyAll();
@@ -985,7 +1032,13 @@ std::expected<void, InstantiationFailure> ComponentStore::checkImports(Component
         switch (requirement.sort)
         {
             case binary::Sort::Func:
-                fits = std::holds_alternative<std::shared_ptr<IHostCallee>>(value);
+                fits = std::visit(
+                    core::Overloaded {
+                        [](std::shared_ptr<IHostCallee> const& callee) { return callee != nullptr; },
+                        [](std::shared_ptr<IAsyncHostCallee> const& callee) { return callee != nullptr; },
+                        [](auto const&) { return false; },
+                    },
+                    value);
                 break;
             case binary::Sort::CoreModule: fits = std::holds_alternative<isoline::api::Module>(value); break;
             case binary::Sort::Component: fits = std::holds_alternative<ComponentImport>(value); break;
@@ -1001,9 +1054,6 @@ std::expected<void, InstantiationFailure> ComponentStore::checkImports(Component
                 break;
             default: fits = false; break; // uncovered(validated-slot)
         }
-        if (auto const* function = std::get_if<std::shared_ptr<IHostCallee>>(&value);
-            fits && function != nullptr)
-            fits = *function != nullptr;
         if (!fits)
             return mismatch(import);
     }
@@ -1017,6 +1067,10 @@ std::expected<SlotValue, InstantiationFailure> ComponentStore::importValue(
         core::Overloaded {
             [](std::monostate) -> std::expected<SlotValue, InstantiationFailure> { return SlotValue {}; },
             [](std::shared_ptr<IHostCallee> const& callee) -> std::expected<SlotValue, InstantiationFailure> {
+                return SlotValue { ComponentFunction { callee } };
+            },
+            [](std::shared_ptr<IAsyncHostCallee> const& callee)
+                -> std::expected<SlotValue, InstantiationFailure> {
                 return SlotValue { ComponentFunction { callee } };
             },
             [this](HostResourceImport const& resource) -> std::expected<SlotValue, InstantiationFailure> {

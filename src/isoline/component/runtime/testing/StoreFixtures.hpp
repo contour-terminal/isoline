@@ -330,20 +330,20 @@ template <typename Build, typename Resolved>
         params.push_back(param.second);
     auto lent = std::optional<canonical::Values> {};
     auto outcome = CallOutcome { .result = {} };
-    auto start = [&]() -> std::expected<CallArguments, CallError> {
+    auto start = [&]() -> std::expected<PassedValues, CallError> {
         auto builder = canonical::ValueBuilder { arena, params, store.liveBytes() };
         build(builder);
         auto built = builder.finish();
         if (!built)
             return std::unexpected { CallError { embedderFailure(99) } };
         if (ownership == ArgumentOwnership::Owned)
-            return CallArguments { std::move(*built) };
+            return PassedValues { store, std::move(*built), type.handles, OwnHolder::Guest };
         lent.emplace(std::move(*built));
-        return CallArguments { std::cref(*lent) };
+        return PassedValues { store, std::cref(*lent), type.handles, OwnHolder::Host };
     };
-    auto resolve = [&](canonical::Values values) -> std::expected<void, CallError> {
-        onResolved(values);
-        outcome.values.emplace(std::move(values));
+    auto resolve = [&](PassedValues values) -> std::expected<void, CallError> {
+        onResolved(values.values());
+        outcome.values.emplace(values.take());
         return {};
     };
     outcome.result = canonLift(store, function, start, resolve);

@@ -13,7 +13,9 @@
 
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/ComponentStore.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Waiting.hpp>
 
 namespace isoline::component::runtime
@@ -147,6 +149,7 @@ void CompletionQueue::post(CompletionHandle const& handle) noexcept
     if (record.generation != handle._generation || record.state != CompletionState::Open)
         return;
     record.state = CompletionState::Posted;
+    record.sequence = ++_posts;
     record.next = nullptr;
     record.previous = _tail;
     if (_tail != nullptr)
@@ -157,31 +160,29 @@ void CompletionQueue::post(CompletionHandle const& handle) noexcept
     wakeLocked();
 }
 
-std::size_t CompletionQueue::drain(ComponentStore& store) noexcept
+std::expected<std::size_t, CallError> CompletionQueue::drain(ComponentStore& store) noexcept
 {
-    // Up to the tail as it was when the drain began: a work that posts (its own record, or another) adds to
-    // the next drain, so a record re-posting itself cannot keep one going. A release of a record before that
-    // tail shortens the drain (unlinkLocked() moves _drainLast back), never lengthens it.
-    {
+    // Up to the last post as it was when the drain began: a work that posts (its own record, or another) adds
+    // to the next drain, so a record re-posting itself cannot keep one going. The stop is this drain's alone,
+    // a number and not a record: a release may take any record out meanwhile, and a work's call into the
+    // store may drain the rest first.
+    auto const last = [&] {
         auto const lock = std::lock_guard { _mutex };
-        // Its own state, not _drainLast: a release, or popping the drain's last record, clears that before
-        // the last work runs, which may be the one draining again.
-        ISOLINE_PRECONDITION(_drainState == DrainState::Idle);
-        _drainState = DrainState::Running;
-        _drainLast = _tail;
-    }
+        return _posts;
+    }();
     auto drained = std::size_t { 0 };
-    while (true)
+    auto const& interrupter = *store.coreStore().interrupter();
+    while (store.state() != StoreState::LockedDown)
     {
         auto work = std::shared_ptr<ICompletionWork> {};
         {
             auto const lock = std::lock_guard { _mutex };
-            if (_drainLast == nullptr)
-            {
-                _drainState = DrainState::Idle;
+            if (_head == nullptr || _head->sequence > last)
                 break;
-            }
-            // _drainLast is in the FIFO, so the head is too; popping _drainLast itself ends the drain.
+            // A guest may have thousands of calls settled at once, and no guest code polls between their
+            // works.
+            if (interrupter.state() == isoline::runtime::InterruptState::Interrupted)
+                return std::unexpected { CallError { canonical::trapOf(canonical::TrapCode::Interrupted) } };
             auto& record = *_head;
             unlinkLocked(record);
             // Open again before its work runs, so that a completion arriving meanwhile posts it anew.
@@ -189,7 +190,8 @@ std::size_t CompletionQueue::drain(ComponentStore& store) noexcept
             // Its own reference: the work may release the record, or the record be reopened for another.
             work = record.work;
         }
-        work->complete(store);
+        if (auto completed = work->complete(store); !completed)
+            return std::unexpected { std::move(completed.error()) };
         ++drained;
     }
     return drained;
@@ -199,6 +201,12 @@ uint32_t CompletionQueue::outstanding() const noexcept
 {
     auto const lock = std::lock_guard { _mutex };
     return _outstanding;
+}
+
+bool CompletionQueue::hasPosted() const noexcept
+{
+    auto const lock = std::lock_guard { _mutex };
+    return _head != nullptr;
 }
 
 CompletionAttachment CompletionQueue::attach(WaitRecord& record) noexcept
@@ -235,7 +243,6 @@ void CompletionQueue::close() noexcept
         _freeHead = NoSlot;
         _head = nullptr;
         _tail = nullptr;
-        _drainLast = nullptr;
         _outstanding = 0;
     }
     _budget->release(charged);
@@ -267,8 +274,6 @@ void CompletionQueue::unlinkLocked(CompletionRecord& record) noexcept
         record.next->previous = record.previous;
     else
         _tail = record.previous;
-    if (_drainLast == &record)
-        _drainLast = record.previous;
     record.next = nullptr;
     record.previous = nullptr;
 }

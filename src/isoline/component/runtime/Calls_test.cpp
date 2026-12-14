@@ -3,12 +3,15 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <expected>
 #include <format>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -20,6 +23,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/api/Engine.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/component/binary/Component.hpp>
@@ -34,6 +38,7 @@
 #include <isoline/component/runtime/testing/StackThread.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
+#include <isoline/runtime/testing/ReportedContractChecks.hpp>
 
 using isoline::component::binary::BorrowType;
 using isoline::component::binary::CanonBuiltin;
@@ -62,6 +67,7 @@ using isoline::component::runtime::ComponentStore;
 using isoline::component::runtime::HostResourceIdentity;
 using isoline::component::runtime::HostResourceImport;
 using isoline::component::runtime::LiftedFunction;
+using isoline::component::runtime::PassedValues;
 using isoline::component::runtime::ResolvedImports;
 using isoline::component::runtime::StoreState;
 using isoline::component::runtime::testing::ArgumentOwnership;
@@ -460,10 +466,10 @@ TEST_CASE("Calls.postReturnSkippedWhenResolveFails")
     auto harness = Harness { bytes };
     auto& store = *harness.store;
     auto const& f = liftedExport(store, harness.instance(), "f");
-    auto start = []() -> std::expected<isoline::component::runtime::CallArguments, CallError> {
+    auto start = []() -> std::expected<PassedValues, CallError> {
         return std::unexpected { CallError { embedderFailure(7) } };
     };
-    auto nothing = [](Values) -> std::expected<void, CallError> {
+    auto nothing = [](PassedValues) -> std::expected<void, CallError> {
         return {};
     };
     SECTION("on_start fails")
@@ -474,14 +480,14 @@ TEST_CASE("Calls.postReturnSkippedWhenResolveFails")
     }
     SECTION("on_resolve fails")
     {
-        auto args = [&]() -> std::expected<isoline::component::runtime::CallArguments, CallError> {
+        auto args = [&]() -> std::expected<PassedValues, CallError> {
             auto none = ValueBuilder { *f.side.arena, {}, store.liveBytes() };
             auto built = none.finish();
             if (!built)
                 return std::unexpected { CallError { embedderFailure(9) } };
-            return isoline::component::runtime::CallArguments { std::move(*built) };
+            return PassedValues::withoutOwns(std::move(*built));
         };
-        auto failing = [](Values) -> std::expected<void, CallError> {
+        auto failing = [](PassedValues) -> std::expected<void, CallError> {
             return std::unexpected { CallError { embedderFailure(8) } };
         };
         auto const called = isoline::component::runtime::canonLift(store, f, args, failing);
@@ -635,12 +641,12 @@ TEST_CASE("Calls.trapSwallowedByTheEmbedderStillFails")
         std::ignore =
             callWith(store, bad, [](ValueBuilder&) {}, ArgumentOwnership::Owned, [](Values const&) {});
     };
-    auto none = [&]() -> std::expected<isoline::component::runtime::CallArguments, CallError> {
+    auto none = [&]() -> std::expected<PassedValues, CallError> {
         auto builder = ValueBuilder { *entry.side.arena, {}, store.liveBytes() };
         auto built = builder.finish();
         if (!built)
             return std::unexpected { CallError { embedderFailure(9) } };
-        return isoline::component::runtime::CallArguments { std::move(*built) };
+        return PassedValues::withoutOwns(std::move(*built));
     };
     auto resolved = uint32_t { 0 };
     SECTION("in on_start")
@@ -649,7 +655,7 @@ TEST_CASE("Calls.trapSwallowedByTheEmbedderStillFails")
             swallow();
             return none();
         };
-        auto resolve = [&](Values) -> std::expected<void, CallError> {
+        auto resolve = [&](PassedValues) -> std::expected<void, CallError> {
             ++resolved;
             return {};
         };
@@ -661,7 +667,7 @@ TEST_CASE("Calls.trapSwallowedByTheEmbedderStillFails")
     }
     SECTION("in on_resolve")
     {
-        auto resolve = [&](Values) -> std::expected<void, CallError> {
+        auto resolve = [&](PassedValues) -> std::expected<void, CallError> {
             ++resolved;
             swallow();
             return {};
@@ -1290,11 +1296,11 @@ TEST_CASE("Calls.hostCalleeRefusedInALockedDownStore")
     auto const& entry = liftedExport(store, harness.instance(importsOf({ host })), "call");
     store.lockDown();
     auto starts = uint32_t { 0 };
-    auto start = [&]() -> std::expected<isoline::component::runtime::CallArguments, CallError> {
+    auto start = [&]() -> std::expected<PassedValues, CallError> {
         ++starts;
         return std::unexpected { CallError { embedderFailure() } };
     };
-    auto resolve = [](Values) -> std::expected<void, CallError> {
+    auto resolve = [](PassedValues) -> std::expected<void, CallError> {
         return {};
     };
     auto const called = isoline::component::runtime::callComponentFunction(
@@ -1470,6 +1476,105 @@ TEST_CASE("Calls.guestToGuestFailedLoweringKeepsTheOwn")
     CHECK(destructor->destroyed == std::vector<uint32_t> { 20 });
     harness.store.reset();
     CHECK(destructor->destroyed == std::vector<uint32_t> { 20 });
+}
+
+TEST_CASE("Calls.ownsPassedAsWithoutAreAContractViolation", "[.contract]")
+{
+    // Hidden: CTest runs it alone and expects the report (isoline_component_contract_passed_without_owns).
+    isoline::runtime::testing::ReportedContractChecks const checks;
+    auto arena = isoline::component::types::TypeArena { isoline::component::ComponentLimits {} };
+    auto const resource = arena.newResource({});
+    REQUIRE(resource.has_value());
+    auto const own = arena.intern(isoline::component::types::DefinedType {
+        .kind = isoline::component::types::ValueKind::Own, .resource = *resource });
+    REQUIRE(own.has_value());
+    auto const roots = std::array { *own };
+    auto builder = ValueBuilder { arena,
+                                  roots,
+                                  std::make_shared<isoline::component::canonical::LiveBytesBudget>(
+                                      isoline::component::ComponentLimits {}.maxLiveValueBytes) };
+    builder.resource(ResourceValue { .type = {}, .rep = 1 });
+    auto built = builder.finish();
+    REQUIRE(built.has_value());
+    std::ignore = PassedValues::withoutOwns(std::move(*built));
+    std::puts("contract-test: the check let the own through");
+    FAIL("an own was passed as values without owns, without a contract violation");
+}
+
+TEST_CASE("Calls.passedValuesGiveTheirOwnsBackOnce")
+{
+    // The one owner of values in flight: undelivered, its owns go back to their holder, once, whoever of its
+    // moves ends last; taken or delivered, they never do.
+    struct Sink final: public isoline::component::runtime::IHostOwnSink
+    {
+        void returned(std::span<ResourceValue const> owns) noexcept override
+        {
+            for (auto const& own: owns)
+                representations.push_back(own.rep);
+        }
+        std::vector<uint64_t> representations {};
+    };
+    auto sink = Sink {};
+    auto const engine = isoline::api::Engine { isoline::api::EngineConfig {} };
+    auto allocator = isoline::api::HeapMemoryAllocator {};
+    auto store = ComponentStore { engine,
+                                  allocator,
+                                  isoline::component::runtime::ComponentStoreConfig { .hostOwns = &sink } };
+    auto arena = isoline::component::types::TypeArena { isoline::component::ComponentLimits {} };
+    auto const resource = arena.newResource({});
+    REQUIRE(resource.has_value());
+    auto const own = arena.intern(isoline::component::types::DefinedType {
+        .kind = isoline::component::types::ValueKind::Own, .resource = *resource });
+    REQUIRE(own.has_value());
+    auto const valuesWith = [&](uint32_t rep) {
+        auto const roots = std::array { *own };
+        auto builder = ValueBuilder { arena, roots, store.liveBytes() };
+        builder.resource(ResourceValue { .type = {}, .rep = rep });
+        auto built = builder.finish();
+        REQUIRE(built.has_value());
+        return std::move(*built);
+    };
+    auto const handles = arena[*own].handles;
+    constexpr auto Host = isoline::component::runtime::OwnHolder::Host;
+
+    SECTION("dropped undelivered, owned or lent")
+    {
+        {
+            auto const owned = PassedValues { store, valuesWith(1), handles, Host };
+            CHECK(owned.values().rootCount() == 1);
+            CHECK(sink.representations.empty());
+        }
+        CHECK(sink.representations == std::vector<uint64_t> { 1 });
+        auto const kept = valuesWith(2);
+        std::ignore = PassedValues { store, std::cref(kept), handles, Host };
+        CHECK(sink.representations == std::vector<uint64_t> { 1, 2 });
+    }
+    SECTION("moved, the last one gives them back")
+    {
+        {
+            auto first = PassedValues { store, valuesWith(3), handles, Host };
+            {
+                auto const second = PassedValues { std::move(first) };
+                CHECK(sink.representations.empty());
+            }
+            CHECK(sink.representations == std::vector<uint64_t> { 3 });
+        }
+        CHECK(sink.representations == std::vector<uint64_t> { 3 });
+    }
+    SECTION("delivered")
+    {
+        {
+            auto values = PassedValues { store, valuesWith(4), handles, Host };
+            values.delivered();
+        }
+        CHECK(sink.representations.empty());
+    }
+    SECTION("taken")
+    {
+        auto const taken = PassedValues { store, valuesWith(5), handles, Host }.take();
+        CHECK(taken.root(0).resource().rep == 5);
+        CHECK(sink.representations.empty());
+    }
 }
 
 TEST_CASE("Calls.failedLiftKeepsTheOwn")

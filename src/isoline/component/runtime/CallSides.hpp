@@ -4,7 +4,6 @@
 // built-ins and the threads that run them, without the store's header.
 
 #include <cstdint>
-#include <functional>
 #include <optional>
 #include <variant>
 
@@ -23,10 +22,6 @@ class ResourceBindings;
 /// How a component call failed: a trap of the canonical ABI or of a core call, or a host function's
 /// failure (R13), which the api layer reports as such rather than as a trap. Either locks the store down.
 using CallError = std::variant<canonical::Trap, isoline::api::HostFailure>;
-
-/// The arguments of a component call: lifted for it (owned, destroyed once lowered into the callee), or
-/// lent by the embedder, which keeps them (R16).
-using CallArguments = std::variant<canonical::Values, std::reference_wrapper<canonical::Values const>>;
 
 /// The canonical options of one `canon lift` or `canon lower`, resolved to the core entities of the
 /// instance that defines it.

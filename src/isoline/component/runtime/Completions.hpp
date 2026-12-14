@@ -11,6 +11,7 @@
 
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
+#include <isoline/component/runtime/CallSides.hpp>
 #include <isoline/runtime/Waiting.hpp>
 
 namespace isoline::component::runtime
@@ -21,7 +22,7 @@ class CompletionQueue;
 
 /// The live value bytes each outstanding host call's record is charged (CompletionRecord), whatever its size,
 /// so that the store's maxLiveValueBytes caps the host calls a guest can keep waiting at once.
-inline constexpr uint64_t HostCallBytes = 256;
+inline constexpr uint64_t HostCallBytes = 512;
 
 /// What a completion does once drained: run on the store's thread by CompletionQueue::drain(), once per
 /// drain its record was posted for.
@@ -43,9 +44,15 @@ class ICompletionWork
     virtual ~ICompletionWork() = default;
 
     /// Runs the completion on the store's thread. It may open, post and release records of the same queue,
-    /// its own included; a record it posts runs in the next drain.
+    /// its own included; a record it posts runs in the next drain. It may call into the store: an event loop
+    /// under such a call drains the queue in turn, so a record posted again by then runs inside this one.
+    /// Such a loop also waits for as long as a record is outstanding: so a work whose record nobody posts
+    /// again releases it before it calls into the store, or a call that can never return parks, rather than
+    /// deadlock.
     /// @param store The store whose queue drained it.
-    virtual void complete(ComponentStore& store) noexcept = 0;
+    /// @return Nothing; or the trap or host failure it ended in, which is the running loop's: it ends the
+    ///         entry the loop is of, and locks the store down, as a thread's does.
+    [[nodiscard]] virtual std::expected<void, CallError> complete(ComponentStore& store) noexcept = 0;
 };
 
 /// Where a completion record stands (CompletionRecord::state).
@@ -63,14 +70,6 @@ enum class QueueState : uint8_t
     Closed, ///< Its store ended (CompletionQueue::close()): a post or a release does nothing.
 };
 
-/// Whether a CompletionQueue's drain() runs: apart from the drain's stop point, which a release may clear
-/// before the drain's last work has run, so that a drain from a work is caught whichever record it runs for.
-enum class DrainState : uint8_t
-{
-    Idle,    ///< No drain runs.
-    Running, ///< A drain runs, its works among them: another may not begin.
-};
-
 /// One outstanding host call's (or host end's) record (the plan's HostCallRecord): the intrusive node a
 /// completion posts, and what draining it does. Preallocated in its queue's slab when the call starts, so
 /// that post() never allocates; charged HostCallBytes to the store's live value bytes while open. Its
@@ -84,6 +83,7 @@ struct CompletionRecord
     CompletionRecord* previous = nullptr;          ///< The record posted before it, while Posted.
     std::shared_ptr<ICompletionWork> work {};      ///< What a drain runs; null while Free.
     uint64_t generation = 0;                       ///< Bumped at each release, so a stale handle misses.
+    uint64_t sequence = 0;                         ///< Its post's number, while Posted: grows along the FIFO.
     CompletionState state = CompletionState::Free; ///< Where it stands.
     uint32_t slot = 0;                             ///< Its index in the slab.
     uint32_t nextFree = 0;                         ///< The next free slot, while Free.
@@ -131,6 +131,44 @@ class CompletionHandle
     /// frees the slab while the queue may live on).
     CompletionRecord* _record;
     uint64_t _generation; ///< The record's generation when it was opened.
+};
+
+/// The host's completions as a store's loops see them (P12 D10, D12): what they run between threads, and what
+/// they wait for when no thread is ready. A seam of the Scheduler: a ComponentStore's queue and its waiter,
+/// or a test's.
+class IHostCompletions
+{
+  public:
+    virtual ~IHostCompletions() = default;
+
+    /// Runs what was posted (CompletionQueue::drain()).
+    /// @return Nothing; or why the loop may not go on: a work's failure, an interrupt, works nested past the
+    ///         stack's cap (CallStackExhausted), or a store that a work left locked down, its failure
+    ///         swallowed.
+    [[nodiscard]] virtual std::expected<void, CallError> drain() = 0;
+
+    /// The host calls and ends a completion may still arrive for, read after a drain.
+    /// @return Their count.
+    [[nodiscard]] virtual uint32_t outstanding() const noexcept = 0;
+
+    /// The host calls made from @p instance's side that a completion may still arrive for, read after a
+    /// drain: what alone can make one of its threads ready.
+    /// @param instance The instance.
+    /// @return Their count.
+    [[nodiscard]] virtual uint32_t outstandingOf(uint32_t instance) const noexcept = 0;
+
+    /// Parks the store's thread until a completion is posted or released (at once when one was, or with
+    /// nothing outstanding), or the store is interrupted. It may return spuriously: the loop drains, and
+    /// reads outstanding() again.
+    /// @return Nothing; or Interrupted.
+    [[nodiscard]] virtual std::expected<void, CallError> wait() = 0;
+
+  protected:
+    IHostCompletions() = default;
+    IHostCompletions(IHostCompletions const&) = default;
+    IHostCompletions& operator=(IHostCompletions const&) = default;
+    IHostCompletions(IHostCompletions&&) = default;
+    IHostCompletions& operator=(IHostCompletions&&) = default;
 };
 
 /// The attachment of a parked wait to a CompletionQueue (CompletionQueue::attach()): detaches it when it
@@ -203,16 +241,33 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
         std::shared_ptr<ICompletionWork> work);
 
     /// Runs the work of each record posted when the drain began, in post order, on the store's thread: it
-    /// stops at the FIFO's tail as it was then, so a record posted meanwhile (a work's own included) waits
-    /// for the next drain. A drained record is open again: a later post links it anew. The lock is not held
-    /// while a work runs. Not from a work, nor from another drain (checked).
+    /// stops at the last post there was then, so a record posted meanwhile (a work's own included) waits for
+    /// the next drain. A drained record is open again: a later post links it anew. The lock is not held while
+    /// a work runs.
+    ///
+    /// The order: of two posts, the earlier's work begins first, and each post's work runs once.
+    ///
+    /// A work may call into the store, whose loops drain again: whether an export loops is its guest's
+    /// choice, so it is no contract a work could keep. The inner drain runs what is posted by then, the outer
+    /// one's rest included, which then finds nothing left of its own: so a call under a work never waits for
+    /// a posted completion that only the frames below it would run. The drains need not end in reverse order
+    /// either: a work on a fiber may block, its drain suspended with it. What ends such nesting is the
+    /// stack's cap on invocations, of which the loops count each drain as one (StoreCompletions::drain()).
+    ///
+    /// It ends early at the first work that fails, at an interrupt, and at a store that is locked down (a
+    /// work may have swallowed the trap that did it): the rest stays posted, never run, until the store
+    /// releases it.
     /// @param store The store the queue is the completions of, handed to each work.
-    /// @return How many works ran.
-    [[nodiscard]] std::size_t drain(ComponentStore& store) noexcept;
+    /// @return How many works ran; or the failure of the one it ended at; or Interrupted.
+    [[nodiscard]] std::expected<std::size_t, CallError> drain(ComponentStore& store) noexcept;
 
     /// The records open or posted: the calls and host ends a completion may still arrive for.
     /// @return Their count.
     [[nodiscard]] uint32_t outstanding() const noexcept;
+
+    /// Whether a drain would find a record to run.
+    /// @return Whether one is posted.
+    [[nodiscard]] bool hasPosted() const noexcept;
 
     /// Attaches the parked wait a post or a release wakes, until the returned scope ends. While attached, the
     /// first of either moves @p record off WaitState::Queued and unparks it through record.waiter, as a
@@ -253,8 +308,7 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     /// Wakes the attached wait, if any is still Queued, under the lock.
     void wakeLocked() noexcept;
 
-    /// Unlinks @p record from the FIFO under the lock in O(1) (checked: it is posted). When it is the running
-    /// drain's last record, that drain's last becomes the record before it: none when it was the head.
+    /// Unlinks @p record from the FIFO under the lock in O(1) (checked: it is posted).
     void unlinkLocked(CompletionRecord& record) noexcept;
 
     std::shared_ptr<canonical::LiveBytesBudget> _budget; ///< What open records are charged to.
@@ -265,12 +319,11 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     /// nothing allocates under it (P12 D11). Everything else reaches a record through its address (a
     /// handle's, the FIFO's), never through the deque.
     std::deque<CompletionRecord> _slab {};
-    uint32_t _freeHead = NoSlot;               ///< The first free slot.
-    CompletionRecord* _head = nullptr;         ///< The FIFO's first posted record.
-    CompletionRecord* _tail = nullptr;         ///< The FIFO's last posted record.
-    CompletionRecord* _drainLast = nullptr;    ///< The last record the running drain runs; none when done.
-    DrainState _drainState = DrainState::Idle; ///< Whether a drain runs.
-    uint32_t _outstanding = 0;                 ///< The records not Free.
+    uint32_t _freeHead = NoSlot;                       ///< The first free slot.
+    CompletionRecord* _head = nullptr;                 ///< The FIFO's first posted record.
+    CompletionRecord* _tail = nullptr;                 ///< The FIFO's last posted record.
+    uint64_t _posts = 0;                               ///< The posts so far: the sequence of the last.
+    uint32_t _outstanding = 0;                         ///< The records not Free.
     isoline::runtime::WaitRecord* _attached = nullptr; ///< The parked wait to wake; none when null.
     QueueState _state = QueueState::Open;              ///< Closed once close() ran.
 };

@@ -277,8 +277,11 @@ class ComponentInstance
     /// locked-down store (LockedDown), and arguments not of the function's arena, count or types,
     /// handles not of the resource types its parameters name, or owns the host does not hold
     /// (ArgumentMismatch); none of these changes the store. The owns among @p args pass to the guest, so
-    /// the host holds them no longer; the owns among the results are the host's. Any failure past them locks
-    /// the store down (D6). As canonical calls do, the host running out of memory ends the process. A host
+    /// the host holds them no longer; the owns among the results are the host's. After a call that failed,
+    /// the host holds again every own of @p args that the callee never took (ComponentStore::hostHolds()
+    /// tells): drop() still destroys those of a host type, though the store is locked down, and refuses those
+    /// of a guest's type (LockedDown), which end with the store. Any failure past the refusals locks the
+    /// store down (D6). As canonical calls do, the host running out of memory ends the process. A host
     /// function the instance re-exports is called as a guest calls it (runtime::callComponentFunction()):
     /// the owns among @p args pass to the host function, which holds them as its arguments, and the owns
     /// it returns pass back to the caller.
@@ -461,7 +464,8 @@ struct StoreState final: runtime::IHostOwnSink
     /// destructor that calls back into the store meets a refusal (StoreDeleted).
     ~StoreState() override;
 
-    /// The host holds @p owns again: a lowering failed to deliver them to a guest (hostOwns).
+    /// The host holds @p owns again (hostOwns): it passed them to a call that failed before anyone took them,
+    /// whether their lowering failed or the callee never started.
     void returned(std::span<canonical::ResourceValue const> owns) noexcept override;
 
     runtime::ComponentStore runtime;     ///< The runtime store.

@@ -244,10 +244,12 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<void, CallError> Scheduler::resumeWith(T
 std::expected<TickOutcome, CallError> Scheduler::tick()
 {
     Require(_current == nullptr);
-    drainCompletions();
+    if (auto drained = _completions->drain(); !drained)
+        return std::unexpected { std::move(drained.error()) };
     auto* const ready = pickReady();
     if (ready == nullptr)
-        return TickOutcome::Idle;
+        // Read after the drain: a posted completion stays outstanding until its work ends it.
+        return _completions->outstanding() != 0 ? TickOutcome::AwaitingHost : TickOutcome::Idle;
     if (auto resumed = resume(*ready); !resumed)
         return std::unexpected { std::move(resumed.error()) };
     return TickOutcome::Ran;
@@ -257,25 +259,52 @@ std::expected<RunOutcome, CallError> Scheduler::runUntil(ReadyPredicate done)
 {
     while (!isReady(done))
     {
-        auto ticked = tick();
+        auto const ticked = tick();
         if (!ticked)
-            return std::unexpected { std::move(ticked.error()) };
+            return std::unexpected { ticked.error() };
+        // A tick that resumed nothing may have run the completion that made it hold.
+        if (*ticked == TickOutcome::Ran || isReady(done))
+            continue;
         if (*ticked == TickOutcome::Idle)
             return RunOutcome::Idle;
+        if (auto waited = _completions->wait(); !waited)
+            return std::unexpected { std::move(waited.error()) };
     }
     return RunOutcome::Done;
 }
 
 std::expected<void, CallError> Scheduler::runInstanceUntil(uint32_t instance, ReadyPredicate done)
 {
+    return runOnlyUntil(instance, Resumes::InstanceThreads, done);
+}
+
+std::expected<void, CallError> Scheduler::runHostCallsUntil(uint32_t instance, ReadyPredicate done)
+{
+    return runOnlyUntil(instance, Resumes::Nothing, done);
+}
+
+std::expected<void, CallError> Scheduler::runOnlyUntil(uint32_t instance,
+                                                       Resumes resumes,
+                                                       ReadyPredicate done)
+{
     while (!isReady(done))
     {
-        drainCompletions();
-        auto* const ready = firstReady(instance);
-        if (ready == nullptr)
+        if (auto drained = _completions->drain(); !drained)
+            return drained;
+        if (isReady(done))
+            break;
+        auto* const ready = resumes == Resumes::InstanceThreads ? firstReady(instance) : nullptr;
+        if (ready != nullptr)
+        {
+            if (auto resumed = resume(*ready); !resumed)
+                return resumed;
+            continue;
+        }
+        // Another instance's host call may make only its own threads ready, which this loop does not run.
+        if (_completions->outstandingOf(instance) == 0)
             return std::unexpected { CallError { trapOf(TrapCode::BlockSync) } };
-        if (auto resumed = resume(*ready); !resumed)
-            return resumed;
+        if (auto waited = _completions->wait(); !waited)
+            return waited;
     }
     return {};
 }

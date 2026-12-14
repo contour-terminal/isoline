@@ -31,6 +31,8 @@ target_sources(isoline_component
         runtime/Resources.cpp
         runtime/Completions.cpp
         runtime/ComponentStore.cpp
+        runtime/HostCalls.cpp
+        runtime/PassedValues.cpp
         runtime/Calls.cpp
         runtime/Waitables.cpp
         runtime/Streams.cpp
@@ -69,6 +71,7 @@ target_sources(isoline_component
             runtime/Forwarding.hpp
             runtime/Resources.hpp
             runtime/Completions.hpp
+            runtime/HostCalls.hpp
             runtime/ComponentStore.hpp
             runtime/Calls.hpp
             runtime/Waitables.hpp
@@ -76,6 +79,7 @@ target_sources(isoline_component
             runtime/StreamBuiltins.hpp
             runtime/Growth.hpp
             runtime/CallSides.hpp
+            runtime/PassedValues.hpp
             runtime/Threads.hpp
             runtime/Scheduler.hpp
             validate/Validator.hpp
@@ -173,16 +177,27 @@ if(ISOLINE_TESTING)
                               SPELLING require CHECK "[^\n]*_callerCode == CallerCode::Outside[^\n]*"
                               COMMAND isoline_component_test
                                       "Typed.directCallerCodeMakingAHostResourceIsAContractViolation")
-    # A drain from a completion's work is a contract violation, its drain's only record's included
-    # (CompletionQueue::drain()).
-    isoline_add_contract_test(NAME isoline_component_contract_completions_nested_drain SPELLING contract
-                              CHECK "[^\n]*_drainState == DrainState::Idle[^\n]*"
-                              COMMAND isoline_component_test "Completions.drainFromTheOnlyWorkIsAContractViolation")
+    # An own among values passed as holding none (PassedValues::withoutOwns()): a contract violation.
+    isoline_add_contract_test(NAME isoline_component_contract_passed_without_owns SPELLING contract
+                              CHECK "ownsOf[(]values[)][.]empty[(][)]"
+                              COMMAND isoline_component_test "Calls.ownsPassedAsWithoutAreAContractViolation")
+    # A host completion settled twice, or cancelled though nobody asked (HostCompletion): contract violations.
+    isoline_add_contract_test(NAME isoline_component_contract_completion_settled_twice SPELLING contract
+                              CHECK "!hasAll[(]before, Claimed[)]"
+                              COMMAND isoline_component_test "HostCalls.settledTwiceIsAContractViolation")
+    isoline_add_contract_test(NAME isoline_component_contract_completion_cancelled_unasked SPELLING contract
+                              CHECK "[^\n]*CancelRequested[^\n]*"
+                              COMMAND isoline_component_test "HostCalls.cancelledUnaskedIsAContractViolation")
     # A wait attached while not Queued (CompletionQueue::attach()): a contract violation.
     isoline_add_contract_test(NAME isoline_component_contract_completions_attach_not_queued SPELLING contract
                               CHECK "[^\n]*== WaitState::Queued"
                               COMMAND isoline_component_test
                                       "Completions.attachingAWaitNotQueuedIsAContractViolation")
+    # A loop's drain with no step budget running (api::Store::enterHostWork()): a contract violation.
+    isoline_add_contract_test(NAME isoline_component_contract_drain_without_step_budget SPELLING contract
+                              CHECK "_runtime[.]isStepBudgetRunning[(][)]"
+                              COMMAND isoline_component_test
+                                      "Completions.drainWithNoStepBudgetIsAContractViolation")
     # A wait attached to a closed queue (CompletionQueue::attach()): a contract violation.
     isoline_add_contract_test(NAME isoline_component_contract_completions_attach_closed SPELLING contract
                               CHECK "_state == QueueState::Open && _attached == nullptr[^\n]*"

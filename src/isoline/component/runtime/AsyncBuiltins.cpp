@@ -214,14 +214,8 @@ std::expected<void, CallError> deliverTaskReturn(ComponentStore& store,
                                             .pointer = binding.options.pointer };
     auto const results =
         type.result ? std::vector<types::TypeId> { *type.result } : std::vector<types::TypeId> {};
-    auto lifted = canonical::liftFlat(context, results, flatArgs, canonical::MaxFlatParams);
-    if (!lifted)
-    {
-        // The owns lifted before the failure left the callee's table: they go back, as liftedCall()'s do.
-        store.undeliver(handles.takeLiftedOwns(), OwnHolder::Guest);
-        return std::unexpected { CallError { std::move(lifted.error()) } };
-    }
-    return returnToCaller(store, task, std::move(*lifted), type.handles);
+    return liftFromGuest(store, context, handles, results, flatArgs, canonical::MaxFlatParams, type.handles)
+        .and_then([&](PassedValues values) { return task.returnResult(std::move(values)); });
 }
 
 BuiltinFunction makeTaskReturn(BuiltinBinding const& binding)
@@ -303,7 +297,7 @@ std::expected<uint32_t, CallError> subtaskCancel(ComponentStore& store,
         // Not in a set (checked above), so the synchronous wait begins.
         auto waiting = subtask.beginSyncWait();
         Require(waiting.has_value());
-        // An unresolved subtask's callee is a lifted function's task: a host callee resolves at once.
+        // An unresolved subtask's callee is a lifted function's task, or an asynchronous host call.
         auto const handle = subtask.onCancel();
         Require(handle.has_value());
         if (auto requested = requestCancellation(store, *handle); !requested)
@@ -338,8 +332,7 @@ std::expected<void, Trap> subtaskDrop(ComponentStore& store, uint32_t instance, 
         return std::unexpected { std::move(removed.error()) }; // uncovered(defence)
     // The callee's task, if its threads run on, reports to it no more.
     if (auto const handle = subtask.onCancel())
-        if (auto* task = resources.tasks().find(handle->task))
-            task->detachCaller();
+        detachCaller(store, *handle);
     subtask.drop();
     store.waitables().destroy(subtask);
     return {};

@@ -467,8 +467,8 @@ bool ComponentFunction::operator==(ComponentFunction const& other) const noexcep
                    [](runtime::LiftedRef mine, runtime::LiftedRef theirs) {
                        return mine.index == theirs.index;
                    },
-                   [](std::shared_ptr<runtime::IHostCallee> const& mine,
-                      std::shared_ptr<runtime::IHostCallee> const& theirs) { return mine == theirs; },
+                   []<typename Callee>(std::shared_ptr<Callee> const& mine,
+                                       std::shared_ptr<Callee> const& theirs) { return mine == theirs; },
                    [](auto const&, auto const&) { return false; },
                },
                _function,
@@ -548,37 +548,50 @@ std::expected<canonical::Values, ComponentCallError> ComponentInstance::call(
     if (auto checked = checkArguments(*state, store, state->limits, function._side, function._type, args);
         !checked)
         return std::unexpected { std::move(checked.error()) };
+    auto const handles = (*function._side.arena)[function._type].handles;
+    auto const passesOwns = types::holds(handles, types::HandleContent::Own);
     // The owns passed go to the guest's table: the host must hold each, and holds it no more.
-    auto const owns = runtime::ownsOf(args);
-    if (auto released = release(*state, owns); !released)
-        return std::unexpected { callError(ComponentCallFailure::ArgumentMismatch,
-                                           std::move(released.error())) };
-    auto results = std::optional<canonical::Values> {};
-    auto start = [&]() -> std::expected<runtime::CallArguments, runtime::CallError> {
-        return runtime::CallArguments { std::cref(args) };
+    if (passesOwns)
+        if (auto released = release(*state, runtime::ownsOf(args)); !released)
+            return std::unexpected { callError(ComponentCallFailure::ArgumentMismatch,
+                                               std::move(released.error())) };
+    // In flight from here, whatever the call reaches: a callee that never starts, or whose lowering fails,
+    // leaves the host holding them again (StoreState::returned()), and a host function re-exported holds them
+    // as its arguments (LinkedFunction::call()).
+    auto arguments = runtime::PassedValues { store, std::cref(args), handles, runtime::OwnHolder::Host };
+    auto results = std::optional<runtime::PassedValues> {};
+    auto start = [&]() -> std::expected<runtime::PassedValues, runtime::CallError> {
+        return std::move(arguments);
     };
-    auto resolve = [&](canonical::Values values) -> std::expected<void, runtime::CallError> {
+    auto resolve = [&](runtime::PassedValues values) -> std::expected<void, runtime::CallError> {
         results.emplace(std::move(values));
         return {};
     };
-    // The owns were taken before the call: a lowering that fails hands them back (StoreState::returned()),
-    // and a host function re-exported holds them as its arguments (LinkedFunction::call()).
     if (auto called = runtime::callComponentFunction(
             store, function._function, function._side, function._type, start, resolve);
         !called)
+    {
+        if (results)
+        {
+            // It returned and failed after (its post-return, the rest of an async task): nobody has the owns
+            // it returned, and the records its lockdown released are released again, with them (D13).
+            results.reset();
+            store.unwindIfLockedDown();
+        }
         return std::unexpected { pendingOr(*state, fromRuntime(std::move(called.error()))) };
+    }
     // The owns returned left the guest's table: the host holds them (R12), or, past its caps, the store
     // locks down, as the row says, and destroys their host resources with the records it releases (D13).
-    auto const returned = runtime::ownsOf(*results);
-    if (auto held = hold(*state, returned); !held)
-    {
-        store.resources().adoptOrphans(returned);
-        store.lockDown();
-        store.unwindIfLockedDown();
-        return std::unexpected { callError(ComponentCallFailure::ResourceExhausted,
-                                           std::move(held.error())) };
-    }
-    return std::move(*results);
+    if (passesOwns)
+        if (auto held = hold(*state, runtime::ownsOf(results->values())); !held)
+        {
+            results.reset();
+            store.lockDown();
+            store.unwindIfLockedDown();
+            return std::unexpected { callError(ComponentCallFailure::ResourceExhausted,
+                                               std::move(held.error())) };
+        }
+    return results->take();
 }
 
 std::optional<runtime::DirectPlan> ComponentInstance::planDirect(ComponentFunction const& function,

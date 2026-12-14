@@ -22,6 +22,7 @@
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/CallSides.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
+#include <isoline/component/runtime/PassedValues.hpp>
 #include <isoline/fiber/Fiber.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
 
@@ -178,37 +179,49 @@ struct Seatless
 /// step, on a worker fiber per core call (D1), or nothing, on its caller's stack (Seatless).
 using ThreadBody = std::variant<ThreadEntry, ThreadStep, Seatless>;
 
-/// What a caller cancels a call through (definitions.py's OnCancel, as data): the task it names.
+/// Names an asynchronous host call of a store (HostCallTable): never reused.
+struct HostCallId
+{
+    uint64_t value = 0; ///< Its number; 0 for none.
+
+    /// Two ids are equal when their numbers are.
+    bool operator==(HostCallId const&) const = default;
+};
+
+/// What a caller reaches the call it made through (definitions.py's OnCancel, as data): it asks for its
+/// cancellation (requestCancellation()) and detaches itself when it goes (detachCaller()). It names the call
+/// by id, so one that ended is simply not found.
 struct CancelHandle
 {
-    TaskId task {}; ///< The callee's task.
+    std::variant<TaskId, HostCallId> callee {}; ///< A lifted callee's task, or a host callee's call.
 
-    /// Two handles are equal when they name one task.
+    /// Two handles are equal when they name one call.
     bool operator==(CancelHandle const&) const = default;
 };
 
-/// Who made a task's call (definitions.py's on_start and on_resolve): it supplies the arguments and takes
-/// the results. Owned by whoever made the call, and outlives the task's use of it.
+/// Who made a call that may outlive the frames that made it, a lifted function's task's or an asynchronous
+/// host call's (definitions.py's on_start and on_resolve): it supplies the arguments and takes the results.
+/// Owned by whoever made the call, and outlives the callee's use of it, which detachCaller() ends.
 class ITaskCaller
 {
   public:
     virtual ~ITaskCaller() = default;
 
-    /// The callee's task began with this as its caller, before the callee runs (definitions.py's OnCancel,
-    /// as the caller gets it): one whose frames hold it detaches the task when it goes
-    /// (Task::detachCaller()).
-    /// @param handle The task's cancel handle.
-    virtual void taskBegun(CancelHandle handle) noexcept = 0;
+    /// The call began with this as its caller, before the callee runs (definitions.py's OnCancel, as the
+    /// caller gets it): one whose frames hold it detaches itself when it goes (detachCaller()).
+    /// @param handle The call's cancel handle.
+    virtual void callBegun(CancelHandle handle) noexcept = 0;
 
-    /// definitions.py's on_start: the arguments, one root per parameter of the callee's type.
+    /// definitions.py's on_start: the arguments, one root per parameter of the callee's type; the owns among
+    /// them go back to who passed them if the callee never takes them (PassedValues).
     /// @return Them; or why the caller cannot supply them.
-    [[nodiscard]] virtual std::expected<CallArguments, CallError> start() = 0;
+    [[nodiscard]] virtual std::expected<PassedValues, CallError> start() = 0;
 
     /// definitions.py's on_resolve: the call returned or was cancelled.
     /// @param results The results, one root per result of the callee's type; nullopt when it was cancelled.
+    ///        The caller says it has them (PassedValues::delivered()), or they go back to the callee.
     /// @return Nothing; or why the caller cannot take them.
-    [[nodiscard]] virtual std::expected<void, CallError> resolve(
-        std::optional<canonical::Values> results) = 0;
+    [[nodiscard]] virtual std::expected<void, CallError> resolve(std::optional<PassedValues> results) = 0;
 
   protected:
     ITaskCaller() = default;
@@ -300,15 +313,15 @@ class Task
     /// definitions.py's Task.start: marks it started and asks its caller for the arguments.
     /// @return The caller's arguments, or its error. Precondition (checked): it has a caller and has not
     ///         started.
-    [[nodiscard]] std::expected<CallArguments, CallError> start();
+    [[nodiscard]] std::expected<PassedValues, CallError> start();
 
     /// definitions.py's Task.return_ (`task.return`): hands @p result to its caller and resolves it.
-    /// @param result The results.
+    /// @param result The results: on a failure their owns go back to the callee's table (PassedValues).
     /// @return Nothing; TaskResolved when it resolved already, or BorrowOutstanding while a borrow lent to it
     ///         is held, then CannotEnter when its caller went (detachCaller()), the caller not called and the
     ///         task unchanged; or the caller's error, the task unresolved.
     /// @throws std::bad_alloc When a trap's message cannot be stored.
-    [[nodiscard]] std::expected<void, CallError> returnResult(canonical::Values result);
+    [[nodiscard]] std::expected<void, CallError> returnResult(PassedValues result);
 
     /// definitions.py's Task.cancel (`task.cancel`): tells its caller it was cancelled and resolves it.
     /// @return Nothing; TaskNotCancelled unless its cancellation was delivered, TaskResolved or

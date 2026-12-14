@@ -751,3 +751,178 @@ TEST_CASE("Scheduler.currentTaskIsTheInnermostCall")
     harness.tasks().end(borrowed.id());
     harness.tasks().end(own.id());
 }
+
+namespace
+{
+
+/// What a loop waits for in the host's completions: a subtask a completion resolves.
+struct HostSubtask
+{
+    /// A completion that resolves it, and ends its host call (@p completions' count).
+    [[nodiscard]] auto resolving(isoline::component::runtime::testing::FakeCompletions& completions)
+    {
+        return [this, &completions]() -> std::expected<void, CallError> {
+            subtask.markStarted();
+            subtask.resolve(isoline::component::runtime::Subtask::State::Returned, {});
+            --completions.open;
+            return {};
+        };
+    }
+
+    isoline::component::runtime::Subtask subtask {};
+};
+
+} // namespace
+
+TEST_CASE("Scheduler.tickDrainsTheHostsCompletions")
+{
+    // Reconciliation item 8: a tick runs what the host posted before it looks for a thread, and says whether
+    // the host may still make one ready. It never waits.
+    auto harness = SchedulerHarness {};
+    auto& completions = harness.completions();
+    CHECK(harness.scheduler().tick() == TickOutcome::Idle);
+    completions.open = 1;
+    CHECK(harness.scheduler().tick() == TickOutcome::AwaitingHost);
+    auto host = HostSubtask {};
+    completions.posted.emplace_back(host.resolving(completions));
+    CHECK(harness.scheduler().tick() == TickOutcome::Idle);
+    CHECK(host.subtask.resolved());
+    CHECK(completions.waits == 0);
+}
+
+TEST_CASE("Scheduler.tickRunsTheThreadACompletionMadeReady")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto& completions = harness.completions();
+    auto host = HostSubtask {};
+    auto woken = 0;
+    auto& waiting = harness.thread([&](Thread& self) -> std::expected<void, CallError> {
+        if (auto waited = self.waitUntil(SubtaskResolved { .subtask = &host.subtask }, Cancellable::No);
+            !waited)
+            return outcomeOf(std::move(waited));
+        ++woken;
+        return {};
+    });
+    REQUIRE(harness.scheduler().resume(waiting).has_value());
+    completions.open = 1;
+    CHECK(harness.scheduler().tick() == TickOutcome::AwaitingHost);
+    completions.posted.emplace_back(host.resolving(completions));
+    CHECK(harness.scheduler().tick() == TickOutcome::Ran);
+    CHECK(woken == 1);
+    CHECK(harness.scheduler().liveThreads() == 0);
+}
+
+TEST_CASE("Scheduler.loopsWaitForTheHost")
+{
+    // runUntil() and the sync-callee loop (D10): nothing ready, one host call outstanding. They wait, and a
+    // wake that resolved nothing (a spurious one, another call's release) has them drain, count and wait
+    // again; the completion that resolves what they run for ends them, with no thread to run.
+    auto harness = SchedulerHarness {};
+    auto& completions = harness.completions();
+    auto host = HostSubtask {};
+    completions.open = 3;
+    completions.onWait = [&]() -> std::expected<void, CallError> {
+        if (completions.waits == 1)
+            --completions.open; // another host call, abandoned
+        if (completions.waits == 3)
+            completions.posted.emplace_back(host.resolving(completions));
+        return {};
+    };
+    auto const done = SubtaskResolved { .subtask = &host.subtask };
+    SECTION("runUntil")
+    {
+        CHECK(harness.scheduler().runUntil(done) == isoline::component::runtime::RunOutcome::Done);
+    }
+    SECTION("runInstanceUntil")
+    {
+        CHECK(harness.scheduler().runInstanceUntil(0, done).has_value());
+    }
+    CHECK(completions.waits == 3);
+    CHECK(completions.open == 1);
+}
+
+TEST_CASE("Scheduler.loopsEndWhenTheHostLetsGo")
+{
+    // Each outstanding host call is abandoned in turn, and each release wakes the wait: only once none is
+    // left can nothing change, which is the loop's deadlock.
+    auto harness = SchedulerHarness {};
+    auto& completions = harness.completions();
+    completions.open = 2;
+    completions.onWait = [&]() -> std::expected<void, CallError> {
+        --completions.open;
+        return {};
+    };
+    auto const never = isoline::component::runtime::Subtask {};
+    auto const done = SubtaskResolved { .subtask = &never };
+    SECTION("runUntil")
+    {
+        CHECK(harness.scheduler().runUntil(done) == isoline::component::runtime::RunOutcome::Idle);
+    }
+    SECTION("runInstanceUntil")
+    {
+        auto const ran = harness.scheduler().runInstanceUntil(0, done);
+        REQUIRE_FALSE(ran.has_value());
+        CHECK(std::get<Trap>(ran.error()).code == TrapCode::BlockSync);
+    }
+    CHECK(completions.waits == 2);
+}
+
+TEST_CASE("Scheduler.instanceLoopWaitsOnlyForItsOwnHostCalls")
+{
+    // The sync-callee loop (D10) resumes only its instance's threads, and another instance's host call can
+    // make only that instance's threads ready: with nothing else outstanding, the loop is BlockSync at once.
+    // Its own instance's call it waits for, as runUntil() waits for any.
+    auto harness = SchedulerHarness {};
+    auto& completions = harness.completions();
+    completions.open = 1;
+    completions.foreign = 1;
+    completions.onWait = [&]() -> std::expected<void, CallError> {
+        if (completions.waits > 1)
+            return std::unexpected { CallError { trapOf(TrapCode::Interrupted) } };
+        --completions.open;
+        --completions.foreign;
+        return {};
+    };
+    auto const never = isoline::component::runtime::Subtask {};
+    auto const done = SubtaskResolved { .subtask = &never };
+    auto const instance = GENERATE(0U, 1U);
+    auto const ran = harness.scheduler().runInstanceUntil(instance, done);
+    REQUIRE_FALSE(ran.has_value());
+    CHECK(std::get<Trap>(ran.error()).code == TrapCode::BlockSync);
+    CHECK(completions.waits == instance);
+}
+
+TEST_CASE("Scheduler.loopsEndAtACompletionsFailureAndAnInterrupt")
+{
+    auto harness = SchedulerHarness {};
+    auto& completions = harness.completions();
+    auto const never = isoline::component::runtime::Subtask {};
+    auto const done = SubtaskResolved { .subtask = &never };
+    auto const failing = []() -> std::expected<void, CallError> {
+        return std::unexpected { CallError { trapOf(TrapCode::CannotLeave) } };
+    };
+    auto const codeOf = [&](int loop) {
+        auto const error = [&] {
+            switch (loop)
+            {
+                case 0: return harness.scheduler().tick().error();
+                case 1: return harness.scheduler().runUntil(done).error();
+                default: return harness.scheduler().runInstanceUntil(0, done).error();
+            }
+        }();
+        return std::get<Trap>(error).code;
+    };
+    completions.open = 1;
+    for (auto const loop: { 0, 1, 2 })
+    {
+        completions.posted.emplace_back(failing);
+        CHECK(codeOf(loop) == TrapCode::CannotLeave);
+    }
+    CHECK(completions.waits == 0);
+    completions.onWait = []() -> std::expected<void, CallError> {
+        return std::unexpected { CallError { trapOf(TrapCode::Interrupted) } };
+    };
+    for (auto const loop: { 1, 2 })
+        CHECK(codeOf(loop) == TrapCode::Interrupted);
+}
