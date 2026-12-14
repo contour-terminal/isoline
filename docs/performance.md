@@ -53,17 +53,28 @@ blocking engine bar is met, 5 where one is missed, and 6 where one is **unmeasur
 spread) and none missed. An unmeasured bar is never met.
 
 **P5b's cells** ([D20](design/p5b-compiler-language-completion.md)) are gated one by one, a table of their own
-(`CELL_GATES`): each guest using a P5b feature is a cell, held to two bars under P4's rule, its ratio plus its A/A
-spread below 1.00. The Wasmtime bar is `isoline-compiled` over `wasmtime-p5b`; the floor is `isoline-compiled`
-over `isoline-interpreter-tailcall`. D20 asks no guard-page layout of them. A cell is **unmeasured**, and so not
-met, where its guest or either row did not run, no A/A run measured its spread, the spread is 2 % or more, or the
-run's machine does not decide it: an arm64 cell is decided by wall clock on Linux arm64 alone (`aarch64`; the
-owner's ruling of 2026-12-09), so Apple Silicon numbers are indicative only, and an x86-64 cell by instruction
-count (`benchmark.py instructions`). `run --cells p5b-a` measures the P5b-a cells (`tailcall-threaded-interpreter`,
-`tailcall-mutual`, `callref-dispatch`, `wide-bignum-mul`) on those three rows, `gate --cells p5b-a` exits as `gate`
-does (0, 5 or 6), and `report --cells p5b-a` writes the cells' own block of this page. `Benchmark arm64` runs all
-three beside the shootout bars (its cells first: minutes, before the shootout's hours), in a JSON of their own;
-its shootout bars are unchanged.
+(`CELL_GATES`): each guest using a P5b feature is a cell, held to two bars under P4's rule, its ratio below 1.00.
+The Wasmtime bar is `isoline-compiled` over `wasmtime-p5b`; the floor is `isoline-compiled` over
+`isoline-interpreter-tailcall`. D20 asks no guard-page layout of them.
+
+**The arm64 method.** An arm64 cell is measured on Linux arm64 CI (`aarch64`; the owner's ruling of 2026-12-09),
+never on Apple Silicon, and is decided by its **callgrind instruction count** there, as an x86-64 cell is on the
+reference machine (the owner's ruling of 2026-12-14,
+[rulings/p5b/2026-12-14-arm64-cells-counted-by-instructions.md](design/rulings/p5b/2026-12-14-arm64-cells-counted-by-instructions.md)).
+Each gate names its metric (`CellGate.metric`, a row of `CELL_METRICS`) and the machines whose measurement of
+it decides; the other metric is published beside it. `instructions --cells p5b-a --json FILE` counts the P5b-a
+cells (`tailcall-threaded-interpreter`, `tailcall-mutual`, `callref-dispatch`, `wide-bignum-mul`) on the three rows
+as `instructions` counts every kernel (an iteration less none, each pair of a bar at one N), and writes the counts
+with the machine; a count is exact, so a cell's ratio carries no spread and meets the bar only strictly below
+1.00. `run --cells p5b-a` times the same cells (P4's method and its A/A rule), and that wall clock is **published
+beside the count and decides nothing**. `gate --cells p5b-a --instructions FILE` exits as `gate` does (0, 5 or 6),
+each cell's line giving its count ratio and the published wall clock, and `report --cells p5b-a` (with
+`--instructions` and `--json`) writes the cells' own block of this page. A cell is **unmeasured**, and so not met,
+where it has no count (no counts file, or its guest or either row was not counted) or its counts were taken on a
+machine that does not decide it. `Benchmark arm64` installs Valgrind and counts all three gates first, then times
+them, before the shootout bars (minutes, before the shootout's hours), each in a JSON of its own
+(`instructions-arm64-<gate>.json`, `benchmark-arm64-<gate>.json`); its shootout bars are unchanged, decided by wall
+clock.
 
 **arm64 against Wasmtime, honestly, per guest.** By geomean over the 19 shootout guests arm64 meets the explicit
 and the capped bars (0.980 and 0.953 of Wasmtime, probe of 2026-12-03) and misses guard parity (1.026 of Wasmtime
@@ -586,7 +597,8 @@ The flag table of every C and C++ build: `-O2` `-DNDEBUG` `-fno-lto` `-fPIE` `-U
 ### P5b-a cells (D20)
 
 P5b's cells are gated one by one, not over the shootout (see *P5b's cells* under *The bar*). `Benchmark arm64`
-writes this block into its artifact's copy of this page (`performance-arm64.md`), from `benchmark-arm64-p5b-a.json`.
+writes this block into its artifact's copy of this page (`performance-arm64.md`), from
+`instructions-arm64-p5b-a.json` (the counts, which decide) and `benchmark-arm64-p5b-a.json` (the wall clock, published).
 
 <!-- benchmark:p5b-a:begin -->
 Not measured on master yet: the first Linux arm64 run of `Benchmark arm64` writes it.
@@ -596,7 +608,8 @@ Not measured on master yet: the first Linux arm64 run of `Benchmark arm64` write
 
 The exception-handling guests on arm64: `eh-deep-throw`, `eh-no-throw` (the normal-path cost of a `try_table`
 that never catches) and the C++ exnref guest `eh-cxx-expressions`. `Benchmark arm64` writes this block into its
-artifact's copy of this page (`performance-arm64.md`), from `benchmark-arm64-p5b-b.json`.
+artifact's copy of this page (`performance-arm64.md`), from `instructions-arm64-p5b-b.json` (the counts,
+which decide) and `benchmark-arm64-p5b-b.json` (the wall clock, published).
 
 <!-- benchmark:p5b-b:begin -->
 Not measured on master yet: the first Linux arm64 run of `Benchmark arm64` writes it.
@@ -605,7 +618,8 @@ Not measured on master yet: the first Linux arm64 run of `Benchmark arm64` write
 ### P5b-c cells (D20, D28)
 
 The SIMD guests on arm64. `Benchmark arm64` writes this block into its artifact's copy of this page
-(`performance-arm64.md`), from `benchmark-arm64-p5b-c.json`. D28's x86-64 cells, at the AVX2 and AVX-512 tiers, are
+(`performance-arm64.md`), from `instructions-arm64-p5b-c.json` (the counts, which decide) and
+`benchmark-arm64-p5b-c.json` (the wall clock, published). D28's x86-64 cells, at the AVX2 and AVX-512 tiers, are
 counted on the reference machine: callgrind where it runs both sides, Intel SDE's `-icount` where it does not
 (`docs/design/rulings/p5b/2026-12-13-avx512-cells-counted-by-sde.md`).
 
