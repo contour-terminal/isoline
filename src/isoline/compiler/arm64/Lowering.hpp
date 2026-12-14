@@ -1247,41 +1247,41 @@ struct TableCheck
 struct DispatchCheck
 {
     machine::VirtualRegister reference {}; ///< The non-null Ref's word.
-    machine::VirtualRegister index {};     ///< The element index it came from: the trap's subject.
-    intermediate::Type indexType = intermediate::Type::I32;  ///< The index's type.
-    IndexHighHalf indexHighHalf = IndexHighHalf::Unknown;    ///< An I32 index's upper half.
-    machine::VirtualRegister view {};                        ///< The store's DispatchView.
-    runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap.
-    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the address and the pointer are clamped.
-    SpeculationBarrier barrier = SpeculationBarrier::None; ///< Whether each clamp is followed by csdb.
+    machine::VirtualRegister rows {};      ///< The store's dispatch rows (ExecutionState::dispatchRows).
+    /// The rows' capacity (ExecutionState::dispatchCapacity), which SpectreGuard::Enabled compares against;
+    /// unread under SpectreGuard::Disabled.
+    machine::VirtualRegister capacity {};
+    SpectreGuard spectre = SpectreGuard::Enabled;          ///< Whether the row is clamped.
+    SpeculationBarrier barrier = SpeculationBarrier::None; ///< Whether its clamp is followed by csdb.
 };
 
-/// checkDispatch: the reference's address (word >> 32) against the view's rows (`b.hs trap`, naming the
-/// element index), then its row's address through its chunk. Under SpectreGuard::Enabled the address is
-/// clamped to 0 (csel, csdb) before its chunk is loaded, and the row's address to 0 where it traps.
+/// checkDispatch: the row of the reference's address (word >> 32), rows + address × 24. The address is never
+/// compared to trap, as the store issued it; under SpectreGuard::Enabled it is compared against the rows'
+/// capacity, and at or past it `csel …, xzr, lo` (then csdb under SpeculationBarrier::AfterClamp) replaces
+/// the row's address by 0.
 [[nodiscard]] machine::VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check);
 
 /// One checkFunctionReference's operands.
 struct FunctionReferenceCheck
 {
     machine::VirtualRegister reference {};                   ///< The Ref's word, null or not.
-    machine::VirtualRegister view {};                        ///< The store's DispatchView.
+    machine::VirtualRegister rows {};                        ///< The store's dispatch rows.
+    machine::VirtualRegister capacity {};                    ///< Their capacity, as DispatchCheck's.
     runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap of a null reference.
-    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the address and the pointer are clamped.
-    SpeculationBarrier barrier = SpeculationBarrier::None; ///< Whether each clamp is followed by csdb.
+    SpectreGuard spectre = SpectreGuard::Enabled;            ///< Whether the row is clamped.
+    SpeculationBarrier barrier = SpeculationBarrier::None;   ///< Whether its clamp is followed by csdb.
 };
 
-/// checkFunctionReference: a null reference's kind byte traps (`tst …, #0xff; b.eq trap`), then its row's
-/// address through its chunk. The address is never compared to trap, as the store issued it (P5b Decision
-/// D8); under SpectreGuard::Enabled checkDispatch's selects clamp it all the same: where it is not below the
-/// view's rows, the chunk is loaded for address 0, and the row's address is 0.
+/// checkFunctionReference: a null reference's kind byte traps (`tst …, #0xff; b.eq trap`), then
+/// checkDispatch's row (P5b Decision D8).
 [[nodiscard]] machine::VirtualRegister checkFunctionReference(Writer const& writer,
                                                               FunctionReferenceCheck const& check);
 
-/// The dispatch row of function address @p address in @p view: chunk address >> log2(DispatchChunkRows) of
-/// the view's chunks, row address % DispatchChunkRows in it. What checkDispatch and an import's call reach.
+/// The dispatch row of function address @p address (a valid one, zero-extended) in @p rows: rows + address ×
+/// sizeof(FunctionDispatch), as `add t, a, a, lsl #1; add row, rows, t, lsl #3`. What checkDispatch and an
+/// import's call reach.
 [[nodiscard]] machine::VirtualRegister dispatchRowOf(Writer const& writer,
-                                                     machine::VirtualRegister view,
+                                                     machine::VirtualRegister rows,
                                                      machine::VirtualRegister address);
 
 /// Where a table element's fields lie: the immediates of loadTableElement and storeTableElement.

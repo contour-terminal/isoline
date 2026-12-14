@@ -308,6 +308,7 @@ Reported with `ISOLINE_ERROR_LIMIT_EXCEEDED`.
 | 11 | `Types` |
 | 12 | `Tags` |
 | 13 | `Steps` |
+| 14 | `Functions` |
 
 <a id="details-refusal"></a>
 ### Details: Refusal

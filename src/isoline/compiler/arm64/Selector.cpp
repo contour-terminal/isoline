@@ -2436,7 +2436,7 @@ namespace
                 Mnemonic::LdrW,
                 { _writer.def(address),
                   _writer.at(functions, static_cast<int64_t>(function * sizeof(runtime::FuncAddr))) });
-            return arm64::dispatchRowOf(_writer, dispatchView(), address);
+            return arm64::dispatchRowOf(_writer, dispatchRows(), address);
         }
 
         /// A tail call through the row @p row: Pseudo::TailCallDispatched, its signature's types following
@@ -2461,12 +2461,24 @@ namespace
                     {});
         }
 
-        /// The store's dispatch view, through the execution state.
-        [[nodiscard]] VirtualRegister dispatchView()
+        /// The store's dispatch rows, through the execution state: fixed for the store's life.
+        [[nodiscard]] VirtualRegister dispatchRows()
         {
-            auto const view = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::LdrX, { _writer.def(view), stateAt(ExecutionStateField::Dispatch) });
-            return view;
+            auto const rows = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::LdrX, { _writer.def(rows), stateAt(ExecutionStateField::DispatchRows) });
+            return rows;
+        }
+
+        /// The capacity of the store's dispatch rows, through the execution state, where
+        /// SpectreGuard::Enabled compares against it; no register (and no load) under SpectreGuard::Disabled.
+        [[nodiscard]] VirtualRegister dispatchCapacity()
+        {
+            if (_context.config.spectre == SpectreGuard::Disabled)
+                return VirtualRegister {};
+            auto const capacity = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::LdrW,
+                         { _writer.def(capacity), stateAt(ExecutionStateField::DispatchCapacity) });
+            return capacity;
         }
 
         // --- Memories, tables, references and globals (P6 Task 11)
@@ -3929,16 +3941,12 @@ namespace
                 return;
             case EmitterKind::CheckDispatch:
                 define(index,
-                       checkDispatch(
-                           _writer,
-                           DispatchCheck { .reference = registerOf(operands[0]),
-                                           .index = registerOf(operands[1]),
-                                           .indexType = _function.typeOf(operands[1]),
-                                           .indexHighHalf = indexHighHalfOf(operands[1]),
-                                           .view = dispatchView(),
-                                           .code = static_cast<runtime::TrapCode>(immediatesOf(index)[0]),
-                                           .spectre = _context.config.spectre,
-                                           .barrier = _context.config.speculationBarrier }));
+                       checkDispatch(_writer,
+                                     DispatchCheck { .reference = registerOf(operands[0]),
+                                                     .rows = dispatchRows(),
+                                                     .capacity = dispatchCapacity(),
+                                                     .spectre = _context.config.spectre,
+                                                     .barrier = _context.config.speculationBarrier }));
                 return;
             case EmitterKind::CheckFunctionReference:
                 define(
@@ -3946,7 +3954,8 @@ namespace
                     checkFunctionReference(_writer,
                                            FunctionReferenceCheck {
                                                .reference = registerOf(operands[0]),
-                                               .view = dispatchView(),
+                                               .rows = dispatchRows(),
+                                               .capacity = dispatchCapacity(),
                                                .code = static_cast<runtime::TrapCode>(immediatesOf(index)[0]),
                                                .spectre = _context.config.spectre,
                                                .barrier = _context.config.speculationBarrier }));

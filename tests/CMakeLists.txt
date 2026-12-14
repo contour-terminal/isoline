@@ -1393,11 +1393,11 @@ set(isolineContractRows
     "Contract.Observer.releaseFrameWithTheBudgetLent|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Store.invocationEndsSettled|_store->_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Store.bindOnlyModuleFunctions|!functions\\[address\\]\\.isHost\\(\\)"
-    "Contract.Store.bindOnlyExistingFunctions|address < _dispatchView\\.rows"
+    "Contract.Store.bindOnlyExistingFunctions|address < _functions\\.size\\(\\)"
     # GCC 16 with modules prints this expression elaborated: "...FunctionInstance::moduleInstance) ==
     # ((unsigned int)((const uint32_t)moduleInstance))".
     "Contract.Store.bindOnlyTheInstancesOwnFunctions|.*functions.*moduleInstance\\)? == .*moduleInstance"
-    "Contract.Store.bindOnlyWhereRowsAreKept|_dispatchRows == DispatchRows::Kept"
+    "Contract.Store.bindOnlyWhereRowsAreKept|_dispatchRows\\.has_value\\(\\)"
     "Contract.Store.refusedGrowLeavesTheMemory|_view\\.bytes == before\\.bytes && \\(before\\.bytes == 0 \\|\\| _view\\.base == before\\.base\\)"
     "Contract.Store.grantedGrowReachesItsSize|_view\\.bytes == newBytes"
     "Contract.Listing.wholeOperations|row\\.words <= code\\.size\\(\\)"

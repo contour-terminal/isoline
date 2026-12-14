@@ -71,6 +71,7 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/DispatchRows.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -1678,9 +1679,11 @@ constexpr auto CrossInstanceArguments = std::to_array<uint32_t>({ 0, 1, 2, 41, 0
     auto const here = [&] {
         auto executor = participant.makeExecutor(FuzzLimits);
         auto heap = runtime::HeapMemoryAllocator {};
-        auto store = runtime::Store {
-            FuzzLimits, runtime::StoreServices { .allocator = heap, .dispatchRows = participant.dispatchRows }
-        };
+        auto store = runtime::Store { FuzzLimits,
+                                      runtime::StoreServices {
+                                          .allocator = heap,
+                                          .dispatchRows = runtime::testing::dispatchRowsOf(
+                                              participant.dispatchRows, FuzzLimits.maxFunctionInstances) } };
         // No assertion here, which may run on a thread of its own: a failure is a line that differs.
         auto const theirs = runtime::instantiate(store, *executor, provider, *providerCode, {});
         if (!theirs)

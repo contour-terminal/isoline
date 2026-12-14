@@ -119,6 +119,9 @@ inline constexpr auto FuzzLimits = runtime::StoreLimits {
     .maxTypes = 100'000,
     .maxTags = 1'000,
     .maxSteps = 100'000,
+    // A run's modules define a few hundred functions at most: 1.5 MiB of dispatch rows reserved per compiled
+    // store rather than the default's 96 MiB, which a fuzzer's many stores would take from its address space.
+    .maxFunctionInstances = 65'536,
 };
 
 /// What comparing the participants' observations of a module concluded, the least severe first: a run's

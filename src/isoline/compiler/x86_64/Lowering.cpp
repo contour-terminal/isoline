@@ -1206,47 +1206,42 @@ VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
     return pointer;
 }
 
-VirtualRegister dispatchRowOf(Writer const& writer, VirtualRegister view, VirtualRegister address)
+VirtualRegister dispatchRowOf(Writer const& writer, VirtualRegister rows, VirtualRegister address)
 {
-    static_assert(std::has_single_bit(runtime::DispatchChunkRows));
-    auto const chunk = copyInteger(writer, IntegerWidth::Bits64, address);
-    writer.emit(Mnemonic::Shr64RI8,
-                { writer.useDef(chunk), immediate(std::countr_zero(runtime::DispatchChunkRows)) });
-    auto const chunks = writer.general();
-    writer.emit(Mnemonic::Mov64RM,
-                { writer.def(chunks), writer.at(view, offsetOf(DispatchViewField::Chunks)) });
-    auto const rows = writer.general();
-    writer.emit(Mnemonic::Mov64RM, { writer.def(rows), writer.indexed(chunks, chunk, 8) });
-    auto const row = copyInteger(writer, IntegerWidth::Bits64, address);
-    writer.emit(Mnemonic::And64RI, { writer.useDef(row), immediate(runtime::DispatchChunkRows - 1) });
-    auto const offset = writer.general();
-    writer.emit(Mnemonic::Imul64RRI,
-                { writer.def(offset), writer.use(row), immediate(sizeof(runtime::FunctionDispatch)) });
+    static_assert(sizeof(runtime::FunctionDispatch) == std::size_t { 3 } * 8,
+                  "a row is three words: address * 3 * 8");
+    auto const triple = writer.general();
+    writer.emit(Mnemonic::Lea64RM, { writer.def(triple), writer.indexed(address, address, 2) });
     auto const pointer = writer.general();
-    writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(rows, offset, 1) });
+    writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(rows, triple, 8) });
     return pointer;
 }
 
 namespace
 {
-    /// The dispatch row of @p address under SpectreGuard::Enabled: the flags hold the compare of @p address
-    /// with @p rows, and an address at or past the rows selects row 0 of chunk 0 and returns 0 for its
-    /// pointer (checkDispatch's and checkFunctionReference's selects).
+    /// The dispatch row of the address @p reference holds (word >> 32) in @p rows: under
+    /// SpectreGuard::Enabled replaced by 0 where the address is at or past the rows' capacity, which only a
+    /// misspeculated path forms (checkDispatch's and checkFunctionReference's select). The compare comes
+    /// right before its select: the leas between the address and it set no flags, but nothing need be trusted
+    /// across them.
     /// @param writer Where the instructions go.
-    /// @param view The dispatch view.
-    /// @param address The reference's address.
-    /// @param rows The view's row count.
+    /// @param reference The Ref's word.
+    /// @param rows The store's dispatch rows.
+    /// @param spectre Whether the row is clamped.
     /// @return The row's pointer, or 0.
-    [[nodiscard]] VirtualRegister clampedDispatchRowOf(Writer const& writer,
-                                                       VirtualRegister view,
-                                                       VirtualRegister address,
-                                                       VirtualRegister rows)
+    [[nodiscard]] VirtualRegister guardedDispatchRowOf(Writer const& writer,
+                                                       VirtualRegister reference,
+                                                       VirtualRegister rows,
+                                                       SpectreGuard spectre)
     {
-        auto const clamped = copyInteger(writer, IntegerWidth::Bits64, address);
-        clampToZero(writer, ConditionCode::AboveOrEqual, clamped);
-        auto const pointer = dispatchRowOf(writer, view, clamped);
-        // The chunk walk sets the flags again: the compare is repeated for the second select.
-        writer.emit(Mnemonic::Cmp64RR, { writer.use(address), writer.use(rows) });
+        auto const address = copyInteger(writer, IntegerWidth::Bits64, reference);
+        writer.emit(Mnemonic::Shr64RI8,
+                    { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
+        auto const pointer = dispatchRowOf(writer, rows, address);
+        if (spectre != SpectreGuard::Enabled)
+            return pointer;
+        writer.emit(Mnemonic::Cmp32RM,
+                    { writer.use(address), at(Gpr::R15, offsetOf(ExecutionStateField::DispatchCapacity)) });
         clampToZero(writer, ConditionCode::AboveOrEqual, pointer);
         return pointer;
     }
@@ -1254,18 +1249,7 @@ namespace
 
 VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check)
 {
-    auto const rows = writer.general();
-    writer.emit(Mnemonic::Mov32RM,
-                { writer.def(rows), writer.at(check.view, offsetOf(DispatchViewField::Rows)) });
-    auto const address = copyInteger(writer, IntegerWidth::Bits64, check.reference);
-    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
-    auto const subject = guardedIndex(writer, check.indexType, check.index);
-    writer.emit(Mnemonic::Cmp64RR, { writer.use(address), writer.use(rows) });
-    trapNaming(writer, ConditionCode::AboveOrEqual, check.code, subject);
-    if (check.spectre != SpectreGuard::Enabled)
-        return dispatchRowOf(writer, check.view, address);
-    // Misspeculated past the trap, the chunk is loaded for address 0, and the row's address is 0.
-    return clampedDispatchRowOf(writer, check.view, address, rows);
+    return guardedDispatchRowOf(writer, check.reference, check.rows, check.spectre);
 }
 
 VirtualRegister checkFunctionReference(Writer const& writer, FunctionReferenceCheck const& check)
@@ -1275,17 +1259,7 @@ VirtualRegister checkFunctionReference(Writer const& writer, FunctionReferenceCh
     writer.emit(Mnemonic::Movzx32R8, { writer.def(kind), writer.use(check.reference) });
     writer.emit(Mnemonic::Test32RR, { writer.use(kind), writer.use(kind) });
     trapIf(writer, ConditionCode::Equal, check.code);
-    auto const address = copyInteger(writer, IntegerWidth::Bits64, check.reference);
-    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
-    if (check.spectre != SpectreGuard::Enabled)
-        return dispatchRowOf(writer, check.view, address);
-    // checkDispatch's selects without its trap: an address past the rows loads the chunk of address 0, and
-    // its row's address is 0.
-    auto const rows = writer.general();
-    writer.emit(Mnemonic::Mov32RM,
-                { writer.def(rows), writer.at(check.view, offsetOf(DispatchViewField::Rows)) });
-    writer.emit(Mnemonic::Cmp64RR, { writer.use(address), writer.use(rows) });
-    return clampedDispatchRowOf(writer, check.view, address, rows);
+    return guardedDispatchRowOf(writer, check.reference, check.rows, check.spectre);
 }
 
 VirtualRegister loadRef(Writer const& writer, VirtualRegister pointer, RefOffsets const& offsets)
@@ -1632,7 +1606,7 @@ std::pmr::vector<VirtualRegister> callIndirect(Writer const& writer,
 namespace
 {
     /// Imported function @p function's dispatch row: through its address in the instance's function table
-    /// and the store's dispatch view.
+    /// and the store's dispatch rows.
     [[nodiscard]] VirtualRegister importRowOf(Writer const& writer, uint32_t function)
     {
         auto const functions = writer.general();
@@ -1643,10 +1617,10 @@ namespace
                     { writer.def(address),
                       writer.at(functions,
                                 static_cast<int64_t>(uint64_t { function } * sizeof(runtime::FuncAddr))) });
-        auto const view = writer.general();
+        auto const rows = writer.general();
         writer.emit(Mnemonic::Mov64RM,
-                    { writer.def(view), at(Gpr::R15, offsetOf(ExecutionStateField::Dispatch)) });
-        return dispatchRowOf(writer, view, address);
+                    { writer.def(rows), at(Gpr::R15, offsetOf(ExecutionStateField::DispatchRows)) });
+        return dispatchRowOf(writer, rows, address);
     }
 } // namespace
 

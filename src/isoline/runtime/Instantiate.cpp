@@ -276,7 +276,8 @@ namespace
         // --- Allocation ---
 
         /// What the module's own entities claim of the store's limits: its defined memories and
-        /// tables with their minimum sizes, the types the store does not hold yet, and its tags.
+        /// tables with their minimum sizes, the types the store does not hold yet, its tags and its
+        /// functions.
         [[nodiscard]] InstanceDemand demand() const noexcept
         {
             auto demand = InstanceDemand { .memories = module().memories.size(),
@@ -284,7 +285,8 @@ namespace
                                            .memoryBytes = 0,
                                            .tableElements = 0,
                                            .typeUnits = _newTypeUnits,
-                                           .tags = module().tags.size() };
+                                           .tags = module().tags.size(),
+                                           .functions = module().functions.size() };
             for (auto const& memory: module().memories)
                 demand.memoryBytes = saturatingAdd(demand.memoryBytes, minimumBytes(memory));
             for (auto const& table: module().tables)
@@ -305,6 +307,10 @@ namespace
                 return std::unexpected { admitted.error() };
             if (auto const fits = _store.checkInstanceDemand(demand()); !fits)
                 return std::unexpected { InstantiationError { fits.error() } };
+            // The functions' dispatch rows, committed before anything is added: rows committed for an
+            // instantiation that fails later are only the store's room for the next one.
+            if (auto const room = _store.reserveFunctions(module().functions.size()); !room)
+                return std::unexpected { instantiationError(room.error()) };
             auto pending = ModuleInstance { .validated = _validated,
                                             .module = _module,
                                             .code = _code,

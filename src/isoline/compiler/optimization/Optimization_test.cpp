@@ -1935,15 +1935,11 @@ TEST_CASE("Optimization.passesKeepEveryGuard")
     }
     for (auto const& edge: DispatchGuardEdges)
     {
-        INFO("dispatch edge reference " << edge.reference << " rows " << edge.rows);
+        INFO("dispatch edge reference " << edge.reference << " capacity " << edge.capacity);
         checkEveryPass([&](Fixture& fixture) {
             auto const reference = fixture.builder.addParameter(fixture.entry, Type::Ref);
-            auto const index = constantIndex(fixture, Type::I32, edge.reference >> 32U);
             auto const row = fixture.builder.emit(
-                Operation::CheckDispatch,
-                std::array { Type::Pointer },
-                std::array { reference, index },
-                std::array { uint64_t { std::to_underlying(TrapCode::UndefinedElement) } })[0];
+                Operation::CheckDispatch, std::array { Type::Pointer }, std::array { reference })[0];
             std::ignore = fixture.builder.emit(
                 Operation::LoadDispatchType, std::array { Type::I32 }, std::array { row });
             fixture.builder.ret({});
