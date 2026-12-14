@@ -39,10 +39,12 @@
 #include <isoline/Inline.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/component/Limits.hpp>
+#include <isoline/component/api/AsyncHost.hpp>
 #include <isoline/component/api/CallError.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/component/api/TypedAbi.hpp>
+#include <isoline/component/binary/Component.hpp>
 #include <isoline/component/canonical/Layout.hpp>
 #include <isoline/component/canonical/LiftLower.hpp>
 #include <isoline/component/canonical/Trap.hpp>
@@ -2782,6 +2784,9 @@ struct TypeOf<std::variant<Cases...>>
 template <typename T>
 concept IsValueType = !std::is_same_v<T, Unit> && requires { TypeOf<T>::HoldsOwn; };
 
+template <typename R>
+class TypedCompletion;
+
 namespace detail
 {
     /// Whether a call operator's type is declared noexcept.
@@ -2930,6 +2935,24 @@ namespace detail
         template <typename F>
         static constexpr bool IsBody =
             returnsResult<F, HostComponentContext&, Params...>() || returnsResult<F, Params...>();
+
+        /// Whether @p F, invocable with @p Args and then the call's TypedCompletion, is noexcept and returns
+        /// what an asynchronous host body does: nothing, or a HostFailure.
+        template <typename F, typename... Args>
+        [[nodiscard]] static consteval bool startsCall() noexcept
+        {
+            if constexpr (std::is_invocable_v<F&, Args..., TypedCompletion<Result>>)
+                return isNoexceptCall<F, Args..., TypedCompletion<Result>>()
+                       && std::is_same_v<std::invoke_result_t<F&, Args..., TypedCompletion<Result>>,
+                                         std::expected<void, isoline::api::HostFailure>>;
+            else
+                return false;
+        }
+
+        /// Whether @p F is an asynchronous host body: called with the context first, or without it.
+        template <typename F>
+        static constexpr bool IsAsyncBody =
+            startsCall<F, HostComponentContext&, Params...>() || startsCall<F, Params...>();
 
         /// Whether a function type of another arena is this one's, labels aside.
         template <typename Match>
@@ -3265,6 +3288,179 @@ template <typename Signature, typename... Resources>
     std::span<std::string_view const> names = {})
 {
     return detail::SignatureTraits<Signature>::spec(linker, resources, names);
+}
+
+/// The host's end of one call of a typed asynchronous host function (makeTypedAsyncHostFunction()): an
+/// IHostCompletion that takes the result as @p R. Its copies share the one call, and any thread may settle
+/// it; exactly one of resolve(), fail() and cancelled() does, once (checked, as IHostCompletion's). Its
+/// last copy ended unsettled abandons the call.
+/// @tparam R The function's result type; void or Unit for none.
+template <typename R>
+class TypedCompletion
+{
+  public:
+    /// Whether the function has a result.
+    static constexpr bool HasResult = !std::is_void_v<R> && !std::is_same_v<R, Unit>;
+
+    /// What resolve() takes: the result, or nothing (Unit) for none.
+    using Result = std::conditional_t<HasResult, R, Unit>;
+
+    /// The typed end of @p completion.
+    /// @param completion The call's end; not null (checked).
+    explicit TypedCompletion(std::shared_ptr<IHostCompletion> completion):
+        _completion { std::move(completion) }
+    {
+        Require(_completion != nullptr);
+    }
+
+    /// The call returned @p value, which is written into its results on the store's thread, once the
+    /// call still runs: one holding an empty own, or no value of its type (a surrogate char, text that is
+    /// not UTF-8), fails the call HostFailure{ResultMismatch}, as a synchronous typed host function's.
+    /// The owns it holds pass to the guest.
+    /// @param value The result.
+    /// @throws std::bad_alloc When it cannot be kept until then.
+    void resolve(Result value) const
+        requires HasResult
+    {
+        if constexpr (std::is_copy_constructible_v<Result>)
+            _completion->resolve([value = std::move(value)](canonical::ValueBuilder& results) {
+                return write(results, value);
+            });
+        else
+            _completion->resolve([held = std::make_shared<Result const>(std::move(value))](
+                                     canonical::ValueBuilder& results) { return write(results, *held); });
+    }
+
+    /// The call returned, with no result.
+    void resolve() const
+        requires(!HasResult)
+    {
+        _completion->resolve(
+            [](canonical::ValueBuilder&) noexcept -> std::expected<void, isoline::api::HostFailure> {
+                return {};
+            });
+    }
+
+    /// The call failed: IHostCompletion::fail().
+    /// @param failure Why.
+    void fail(isoline::api::HostFailure failure) const noexcept { _completion->fail(failure); }
+
+    /// The call was cancelled, as its caller asked: IHostCompletion::cancelled().
+    void cancelled() const noexcept { _completion->cancelled(); }
+
+    /// Has @p callback run when the caller asks for the call's cancellation: IHostCompletion::onCancel().
+    /// @param callback What to run, on the store's thread.
+    void onCancel(std::function<void()> callback) const noexcept
+    {
+        _completion->onCancel(std::move(callback));
+    }
+
+  private:
+    /// Writes @p value as the call's result; one holding an empty own is no value of its type.
+    [[nodiscard]] static std::expected<void, isoline::api::HostFailure> write(
+        canonical::ValueBuilder& results, Result const& value)
+    {
+        if (detail::holdsEmptyOwn<Result>(value))
+            return std::unexpected { isoline::api::HostFailure {
+                .kind = isoline::api::HostFailureKind::ResultMismatch,
+                .code = 0,
+                .mismatch = std::nullopt } };
+        TypeOf<Result>::write(results, value);
+        return {};
+    }
+
+    std::shared_ptr<IHostCompletion> _completion; ///< The call's end; never null.
+};
+
+namespace detail
+{
+    /// An asynchronous host function of @p Signature running @p F.
+    template <typename Signature, typename F>
+    class TypedAsyncHostFunction;
+
+    template <typename Result, typename... Params, typename F>
+    class TypedAsyncHostFunction<Result(Params...), F> final: public IAsyncHostComponentFunction
+    {
+      public:
+        using Traits = SignatureTraits<Result(Params...)>;
+
+        explicit TypedAsyncHostFunction(F body): _body { std::move(body) } {}
+
+        /// Reads the arguments as Params (HostFailure{ArgumentMismatch} when one is not of its type) and
+        /// starts the body with them and the call's typed end.
+        [[nodiscard]] std::expected<void, isoline::api::HostFailure> start(
+            HostComponentContext& context,
+            canonical::Values args,
+            std::shared_ptr<IHostCompletion> completion) noexcept override
+        {
+            if (args.rootCount() != sizeof...(Params))
+                return std::unexpected { argumentMismatch() };
+            auto values = readSequence<Params...>(RootRange { args });
+            if (!values)
+                return std::unexpected { argumentMismatch() };
+            auto typed = TypedCompletion<Result> { std::move(completion) };
+            return std::apply(
+                [&](auto&... value) {
+                    if constexpr (Traits::template startsCall<F, HostComponentContext&, Params...>())
+                        return std::invoke(_body, context, std::move(value)..., std::move(typed));
+                    else
+                        return std::invoke(_body, std::move(value)..., std::move(typed));
+                },
+                *values);
+        }
+
+      private:
+        [[nodiscard]] static isoline::api::HostFailure argumentMismatch() noexcept
+        {
+            return isoline::api::HostFailure { .kind = isoline::api::HostFailureKind::ArgumentMismatch,
+                                               .code = 0,
+                                               .mismatch = std::nullopt };
+        }
+
+        F _body;
+    };
+} // namespace detail
+
+/// Whether makeTypedAsyncHostFunction<Signature>() takes @p F: a callable declared noexcept, called with the
+/// parameters (by value, as rvalues), optionally preceded by the HostComponentContext&, and then the call's
+/// TypedCompletion<Result>, and returning nothing or a HostFailure (std::expected<void,
+/// isoline::api::HostFailure>).
+template <typename Signature, typename F>
+concept canMakeTypedAsyncHostFunction = detail::SignatureTraits<Signature>::template IsAsyncBody<F>;
+
+/// An asynchronous host function of @p Signature, `Result(Params...)`, for Linker::defineAsyncFunction()
+/// with asyncFunctionType<Signature>() (P12 D11). Each call reads the arguments as Params (a
+/// HostFailure{ArgumentMismatch} when one is not of its type) and starts @p function with them and the
+/// call's TypedCompletion, which it settles then or later, from any thread; a failure it returns ends the
+/// call and locks the store down. The owns among the arguments are the host's; the owns it resolves with
+/// pass to the guest. As Wasmtime 51's func_wrap_concurrent.
+/// @param function The body (canMakeTypedAsyncHostFunction).
+/// @return The host function.
+/// @throws std::bad_alloc When it cannot be stored.
+template <typename Signature, typename F>
+    requires canMakeTypedAsyncHostFunction<Signature, F>
+[[nodiscard]] std::shared_ptr<IAsyncHostComponentFunction> makeTypedAsyncHostFunction(F function)
+{
+    return std::make_shared<detail::TypedAsyncHostFunction<Signature, F>>(std::move(function));
+}
+
+/// The async function type of @p Signature in @p linker's arena, for Linker::defineAsyncFunction():
+/// functionType<Signature>(), async (FunctionTypeSpec::asyncness).
+/// @param linker The linker.
+/// @param resources The host resource types its Own and Borrow parameters name.
+/// @param names The parameters' labels, as functionType()'s.
+/// @return The type; or TypeLimit when the arena refuses one of its types.
+/// @throws std::bad_alloc When the types cannot be stored.
+template <typename Signature, typename... Resources>
+[[nodiscard]] std::expected<FunctionTypeSpec, LinkerError> asyncFunctionType(
+    Linker& linker,
+    ResourceTypes<Resources...> const& resources = {},
+    std::span<std::string_view const> names = {})
+{
+    return functionType<Signature>(linker, resources, names).transform([](FunctionTypeSpec spec) {
+        spec.asyncness = binary::Asyncness::Async;
+        return spec;
+    });
 }
 
 /// An own of a host resource, which the host then holds: ComponentStore::hostResource().

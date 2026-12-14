@@ -8,6 +8,8 @@
 #include <expected>
 #include <format>
 #include <memory>
+#include <new>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -20,6 +22,7 @@
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/component/api/Typed.hpp>
+#include <isoline/component/canonical/Trap.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -35,6 +38,7 @@ namespace
     using component::api::typed::Borrow;
     using component::api::typed::Own;
     using component::api::typed::ResourceTypes;
+    using component::api::typed::TypedCompletion;
     using isoline::api::HostFailure;
     using Outcome = std::expected<void, std::string>;
 
@@ -154,6 +158,7 @@ namespace
     constexpr auto SelfOther = std::to_array<std::string_view>({ "self", "b" });
     constexpr auto ResourceRep = std::to_array<std::string_view>({ "r", "rep" });
     constexpr auto Rep = std::to_array<std::string_view>({ "r" });
+    constexpr auto X = std::to_array<std::string_view>({ "x" });
 
     /// [constructor]resource1: a resource1 the host holds, of the representation given.
     [[nodiscard]] Outcome defineConstructor(Definitions& definitions, std::string path)
@@ -241,9 +246,125 @@ namespace
             definitions, std::move(path), {}, []() noexcept { return std::string { "hi" }; });
     }
 
-    /// What defines each row of ComponentSpectestRows, at the same index; none for an async row.
+    /// Defines an asynchronous host function of @p Signature at @p path, its parameters unnamed as
+    /// defineTyped()'s, as Wasmtime's func_wrap_concurrent defines them.
+    template <typename Signature, typename F>
+    [[nodiscard]] Outcome defineAsync(Definitions& definitions,
+                                      std::string path,
+                                      std::span<std::string_view const> names,
+                                      F body)
+    {
+        auto spec = component::api::typed::asyncFunctionType<Signature>(
+            definitions.linker, definitions.resources, names);
+        if (!spec)
+            return std::unexpected { spec.error().message() };
+        spec->names = component::api::ParameterNames::Unnamed;
+        return linked(definitions.linker.defineAsyncFunction(
+            std::move(path),
+            *spec,
+            component::api::typed::makeTypedAsyncHostFunction<Signature>(std::move(body))));
+    }
+
+    /// The failure of an asynchronous host function that could not keep its resolution: the store's
+    /// budget, or the heap, had no room for it.
+    [[nodiscard]] HostFailure resolutionFailure() noexcept
+    {
+        return HostFailure { .kind = isoline::api::HostFailureKind::Embedder,
+                             .code = 2,
+                             .mismatch = std::nullopt };
+    }
+
+    /// Resolves @p completion with @p value.
+    [[nodiscard]] std::expected<void, HostFailure> resolveNow(TypedCompletion<uint32_t> const& completion,
+                                                              uint32_t value) noexcept
+    {
+        try
+        {
+            completion.resolve(value);
+            return {};
+        }
+        catch (std::bad_alloc const&)
+        {
+            return std::unexpected { resolutionFailure() };
+        }
+    }
+
+    /// Resolves @p completion with @p value in the store's next turn, as Wasmtime's host yields once
+    /// (yield_now) before it returns.
+    [[nodiscard]] std::expected<void, HostFailure> resolveNextTurn(HostComponentContext& context,
+                                                                   TypedCompletion<uint32_t> completion,
+                                                                   uint32_t value) noexcept
+    {
+        try
+        {
+            return context
+                .deferToNextTurn([completion = std::move(completion), value](HostComponentContext&) {
+                    return resolveNow(completion, value);
+                })
+                .transform_error([](component::canonical::Trap const&) { return resolutionFailure(); });
+        }
+        catch (std::bad_alloc const&)
+        {
+            return std::unexpected { resolutionFailure() };
+        }
+    }
+
+    /// host-echo-u32: its argument, at once.
+    [[nodiscard]] Outcome defineEchoU32(Definitions& definitions, std::string path)
+    {
+        return defineAsync<uint32_t(uint32_t)>(
+            definitions,
+            std::move(path),
+            X,
+            [](uint32_t value, TypedCompletion<uint32_t> const& completion) noexcept {
+                return resolveNow(completion, value);
+            });
+    }
+
+    /// never-return and [method]resource1.never-return, of @p Params: the call never resolves, its
+    /// completion abandoned, as Wasmtime's future stays pending.
+    template <typename... Params>
+    [[nodiscard]] Outcome defineNeverReturn(Definitions& definitions, std::string path)
+    {
+        return defineAsync<void(Params...)>(
+            definitions,
+            std::move(path),
+            {},
+            [](Params..., TypedCompletion<void> const&) noexcept -> std::expected<void, HostFailure> {
+                return {};
+            });
+    }
+
+    /// return-two-slowly: 2, in the store's next turn.
+    [[nodiscard]] Outcome defineReturnTwoSlowly(Definitions& definitions, std::string path)
+    {
+        return defineAsync<uint32_t()>(
+            definitions,
+            std::move(path),
+            {},
+            [](HostComponentContext& context, TypedCompletion<uint32_t> completion) noexcept {
+                return resolveNextTurn(context, std::move(completion), 2);
+            });
+    }
+
+    /// echo-slowly: its argument, in the store's next turn.
+    [[nodiscard]] Outcome defineEchoSlowly(Definitions& definitions, std::string path)
+    {
+        return defineAsync<uint32_t(uint32_t)>(
+            definitions,
+            std::move(path),
+            X,
+            [](HostComponentContext& context, uint32_t value, TypedCompletion<uint32_t> completion) noexcept {
+                return resolveNextTurn(context, std::move(completion), value);
+            });
+    }
+
+    /// The one row no definition defines yet: unit-future, whose future Task 7b gives the host.
+    constexpr auto UndefinedRow = std::string_view { "host#unit-future" };
+
+    /// What defines each row of ComponentSpectestRows, at the same index; none for UndefinedRow.
     constexpr auto Defines = std::array<Define, ComponentSpectestRows.size()> {
-        nullptr, // host-echo-u32
+        &defineEchoU32,
         &defineConstant<2>,
         &defineConstant<3>,
         &defineConstant<4>,
@@ -258,12 +379,12 @@ namespace
         &defineSimple,
         &defineTakeBorrow,
         &defineTakeOwn,
-        nullptr, // never-return
-        nullptr, // return-two-slowly
-        nullptr, // echo-slowly
-        nullptr, // [method]resource1.never-return
+        &defineNeverReturn<>,
+        &defineReturnTwoSlowly,
+        &defineEchoSlowly,
+        &defineNeverReturn<Borrow<Resource1>>,
         &defineReturnHi,
-        nullptr, // unit-future
+        nullptr, // unit-future: Task 7b's
     };
 
     static_assert(Defines.size() == ComponentSpectestRows.size(),
@@ -271,12 +392,11 @@ namespace
     static_assert(
         [] {
             for (auto const index: std::views::iota(std::size_t { 0 }, Defines.size()))
-                if ((Defines.at(index) == nullptr)
-                    != (ComponentSpectestRows.at(index).kind == SpectestRowKind::Async))
+                if ((Defines.at(index) == nullptr) != (ComponentSpectestRows.at(index).path == UndefinedRow))
                     return false;
             return true;
         }(),
-        "exactly the async rows of ComponentSpectestRows are left undefined");
+        "only unit-future is left undefined");
 } // namespace
 
 std::expected<Linker, std::string> makeComponentSpectest(isoline::api::Engine const& engine,

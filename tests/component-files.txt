@@ -189,7 +189,7 @@ component-wasmtime   modules                                                   0
 component-wasmtime   nested                                                    0 all cm-map,cm-implements
 component-wasmtime   nested-many-instantiations                                0 all cm-map,cm-implements
 component-wasmtime   post-return                                               0 all cm-map,cm-implements
-component-wasmtime   resources                                                 5 all cm-map,cm-implements
+component-wasmtime   resources                                                 1 all cm-async,cm-map,cm-implements
 component-wasmtime   restrictions                                              4 all cm-map,cm-implements
 component-wasmtime   simple                                                    2 all cm-map,cm-implements
 component-wasmtime   strings                                                   0 all cm-map,cm-implements

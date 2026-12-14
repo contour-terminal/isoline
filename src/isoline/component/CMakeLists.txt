@@ -119,14 +119,25 @@ target_link_libraries(isoline_component_text PUBLIC isoline::component isoline::
 isoline_apply_target_policy(isoline_component_text)
 isoline_apply_language_features(isoline_component_text)
 
+# core::async coroutines as asynchronous host functions (P12 D11, api/typed/AsyncTask.hpp): header-only, on
+# isoline_component and core::async, so that the component library itself never links core::async.
+add_library(isoline_component_async_task INTERFACE)
+add_library(isoline::component_async_task ALIAS isoline_component_async_task)
+target_sources(isoline_component_async_task
+    INTERFACE FILE_SET HEADERS
+        BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
+        FILES
+            api/typed/AsyncTask.hpp)
+target_link_libraries(isoline_component_async_task INTERFACE isoline::component core::async)
+
 if(ISOLINE_TESTING)
     # Every *_test.cpp under src/isoline/component/ is one translation unit of the component unit-test
     # binary; isoline_test leaves them out.
     file(GLOB_RECURSE isolineComponentTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     add_executable(isoline_component_test ${isolineComponentTestSources})
     # The store and call tests write their core modules in the text format.
-    target_link_libraries(isoline_component_test PRIVATE isoline::component isoline::component_text isoline::text
-                          core::platform Catch2::Catch2WithMain)
+    target_link_libraries(isoline_component_test PRIVATE isoline::component isoline::component_text
+                          isoline::component_async_task isoline::text core::platform Catch2::Catch2WithMain)
     isoline_apply_target_policy(isoline_component_test TEST)
     # Typed_test.cpp instantiates every TypeOf row's direct route for many types: more sections than an MSVC
     # object file holds by default.

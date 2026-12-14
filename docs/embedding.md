@@ -1315,6 +1315,71 @@ thread that turn resumes, counts as outstanding until it ran, and is host code a
 returns `std::expected<void, HostFailure>`, and a failure locks the store down, the turn returning it as
 `HostFailure`.
 
+**Typed and coroutine bodies.** `Typed.hpp` types the same calls: `asyncFunctionType<Signature>()` is
+`functionType<Signature>()` made async, and `makeTypedAsyncHostFunction<Signature>(body)` reads the arguments as
+`Params` (`HostFailure{ArgumentMismatch}` otherwise) and starts a `noexcept` body, `(HostComponentContext&,
+Params…, TypedCompletion<Result>)` or the same without the context, returning `std::expected<void,
+HostFailure>`. `TypedCompletion<R>` is the completion with the result as a C++ value: `resolve(value)` (or
+`resolve()` for none) writes it on the store's thread, checked as a synchronous typed host function's result is
+(an empty own, a surrogate `char` or invalid text fails the call `ResultMismatch`); its copies share the call.
+
+Neither the body nor a deferred work may throw, and `resolve()` and `deferToNextTurn()` may (`std::bad_alloc`),
+so each catches it and fails instead:
+
+```cpp
+// The failure of a host that ran out of memory.
+[[nodiscard]] HostFailure outOfMemory() noexcept
+{
+    return HostFailure { .kind = HostFailureKind::Embedder, .code = 1 };
+}
+
+auto spec = typed::asyncFunctionType<uint32_t(uint32_t)>(linker);
+linker.defineAsyncFunction("echo-slowly", *spec, typed::makeTypedAsyncHostFunction<uint32_t(uint32_t)>(
+    [](HostComponentContext& context, uint32_t x, typed::TypedCompletion<uint32_t> done) noexcept
+    -> std::expected<void, HostFailure> {
+        try
+        {
+            // Resolve in the store's next turn, as Wasmtime's host yields once (yield_now).
+            auto deferred = context.deferToNextTurn(
+                [x, done](HostComponentContext&) noexcept -> std::expected<void, HostFailure> {
+                    try
+                    {
+                        done.resolve(x);
+                        return {};
+                    }
+                    catch (std::bad_alloc const&)
+                    {
+                        return std::unexpected { outOfMemory() };
+                    }
+                });
+            if (!deferred)
+                return std::unexpected { outOfMemory() };
+            return {};
+        }
+        catch (std::bad_alloc const&)
+        {
+            return std::unexpected { outOfMemory() };
+        }
+    }));
+```
+
+An embedder whose host code is written in `core::async` coroutines links `isoline::component_async_task`
+(the component library itself does not link `core::async`) and uses `makeTaskHostFunction<Signature>(body)`
+from `api/typed/AsyncTask.hpp`: the body takes the parameters and returns a `core::async::Task<Result>` (or of
+`std::expected<Result, HostFailure>`). The Task runs to its first suspension inside the call's start, and the
+call resolves with what it yields once it ends, on whichever thread resumes it. The call's cancellation
+requests the stop of the Task's token (`co_await core::async::thisCoroStopToken()`; the awaitables of
+`core::async` observe it), as Wasmtime drops a `func_wrap_concurrent` future: a Task that then throws
+`OperationCancelled` cancels the call, one that returns resolves it anyway. Any other exception, or that one
+unasked, fails the call `HostFailure{Embedder, TaskThrewCode}` (`0xA5`). The stop is requested whenever the call ends, not only on cancel: on its lockdown, at the store's
+end (as Wasmtime drops the future with its store), and when the call settles otherwise, so a child a body
+hands the token to and leaves running is stopped when the result is delivered; how the Task ends after a
+stop the store requested is not heard. A Task that never ends keeps the call outstanding while its frame lives, as
+Wasmtime's never-ending future does: a guest waiting on it waits, and a synchronous call blocks until it is
+interrupted, rather than trapping `deadlock detected`. The body takes no
+`HostComponentContext`, which would dangle across a suspension; the calls share the body, and each keeps it
+while its Task runs.
+
 ### Component limits
 
 Every cap a component, its store and its calls are held to, with its default:
