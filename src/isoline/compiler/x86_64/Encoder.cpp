@@ -260,7 +260,9 @@ namespace
             return encodeAddress(*address, rex, displacementScale);
         if (auto const* constant = std::get_if<ConstantOperand>(&operand))
         {
-            auto const label = labelOf(labels.constants, constant->slot);
+            auto const label = labelOf(
+                constant->pool == machine::ConstantPool::Module ? labels.vectorConstants : labels.constants,
+                constant->slot);
             if (!label)
                 return std::unexpected { label.error() };
             return MemoryEncoding { .mod = 0b00,

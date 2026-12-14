@@ -516,8 +516,11 @@ a short three-address program of legacy SSE forms over the operands, the result 
 interprets (`EmitterKind::VectorSequence`) in legacy SSE (a two-address step after a `movaps` of its first source)
 or, on an `Avx` row, every step's VEX form (`VexFormTable`, D10). `min` and `max` are Cranelift's sequences (both
 `minps` orders, the unordered lanes' payload cleared), rounding is `roundps` with SSE4.1 and a `(|x| + 2^23) - 2^23`
-sequence without it, the unsigned conversions are Cranelift's, and a lane mask is a constant of the module's pool (`pool()`) or, in the rows
-that say so, synthesized through a General register (`splat32`, `splat64`). The integer and bitwise operations (P5b Task 21) are
+sequence without it, the unsigned conversions are Cranelift's, and a lane mask is a constant of the module's pool (`pool()`,
+`splat32`, `splat64`): the rip-relative memory operand of every step whose form has a memory form reading it from
+ModRM.rm (`memoryFormOf()`, Encodings.def's next row), and loaded into a register only for a step that reads it
+elsewhere (`pshufb`'s table). A `v128.const` operand of a sequence is read alike, and not loaded at all where every
+step reads it as memory. The integer and bitwise operations (P5b Task 21) are
 rows of the same table: an AVX-512 row first where one lowers the operation (D23), a VEX row, then the legacy rows of
 the SSSE3, SSE4.1 and SSE4.2 instructions an operation has (`pabsb`, `pshufb`, `pmulld`, `pminsb`, `pcmpgtq`, ...),
 then its SSE2 fallback, such as `i64x2.gt_s` from `pcmpgtd` and `pcmpeqd` of operands whose low doublewords' sign

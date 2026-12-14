@@ -791,6 +791,57 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
     return std::nullopt;
 }
 
+/// An XMM form's memory form: the form of the same instruction whose ModRM.rm operand is 16 bytes in memory
+/// where its own is a register, and that operand's position.
+struct MemoryForm
+{
+    Mnemonic form = Mnemonic::Ud2; ///< The memory form.
+    std::size_t position = 0;      ///< The explicit operand that is memory in it and a register in the other.
+};
+
+/// Whether @p memory is @p reg's memory form: the same encoding but for one explicit operand, an XMM register
+/// in @p reg and 16 bytes in memory in @p memory, its EVEX form alike but for its memory operand's.
+[[nodiscard]] constexpr std::optional<std::size_t> memoryOperandBetween(EncodingRow const& reg,
+                                                                        EncodingRow const& memory) noexcept
+{
+    if (reg.form != memory.form || reg.prefix != memory.prefix || reg.rexW != memory.rexW
+        || reg.opcode.count != memory.opcode.count || reg.opcode.bytes != memory.opcode.bytes
+        || reg.modRm != memory.modRm || reg.immediate != memory.immediate
+        || reg.slots.size() != memory.slots.size() || reg.evex.form != memory.evex.form
+        || reg.evex.w != memory.evex.w || reg.evex.masking != memory.evex.masking)
+        return std::nullopt;
+    auto differing = std::optional<std::size_t> {};
+    for (auto const position: std::views::iota(std::size_t { 0 }, reg.slots.size()))
+    {
+        auto const& own = reg.slots[position];
+        auto const& other = memory.slots[position];
+        if (own.kind == other.kind && own.role == other.role && own.placement == other.placement
+            && own.fixed == other.fixed)
+            continue;
+        auto const isMemory128 =
+            other.kind == OperandKind::Memory128 || other.kind == OperandKind::Memory128Aligned;
+        if (differing || own.kind != OperandKind::Vector || !isMemory128 || own.role != other.role
+            || own.placement != Placement::Explicit || other.placement != Placement::Explicit)
+            return std::nullopt;
+        differing = position;
+    }
+    return differing;
+}
+
+/// The memory form of @p mnemonic, an XMM form of a register operand in ModRM.rm (memoryOperandBetween()):
+/// Encodings.def's next row, which keeps each register form beside its memory form; none where that row is
+/// not one.
+[[nodiscard]] constexpr std::optional<MemoryForm> memoryFormOf(Mnemonic mnemonic) noexcept
+{
+    auto const index = static_cast<std::size_t>(mnemonic);
+    if (index + 1 >= EncodingTable.size())
+        return std::nullopt;
+    auto const position = memoryOperandBetween(EncodingTable[index], EncodingTable[index + 1]);
+    if (!position)
+        return std::nullopt;
+    return MemoryForm { .form = EncodingTable[index + 1].mnemonic, .position = *position };
+}
+
 /// Whether @p row may be encoded with an EVEX prefix: an EVEX row, or a VEX one with an EVEX form.
 [[nodiscard]] constexpr bool hasEvexForm(EncodingRow const& row) noexcept
 {
@@ -1103,6 +1154,9 @@ struct EncodeLabels
     std::span<machine::CodeLabel const> blocks {};    ///< Per BlockId: its label (rel32 targets).
     std::span<machine::CodeLabel const> constants {}; ///< Per constant-pool slot: its label (rip-relative
                                                       ///< operands, a jump table among them).
+    /// Per slot of the function's V128 constants (ConstantPool::Module): its entry's label in the module's
+    /// VectorConstantPool.
+    std::span<machine::CodeLabel const> vectorConstants {};
 };
 
 /// Encodes one instruction of form @p mnemonic into @p buffer.

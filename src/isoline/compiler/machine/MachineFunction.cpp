@@ -50,6 +50,7 @@ MachineFunction::MachineFunction(std::pmr::memory_resource& memory,
     _registers { &memory },
     _edges { &memory },
     _constants { &memory },
+    _vectorConstants { &memory },
     _callSites { &memory },
     _movesBefore { &memory },
     _moves { &memory }
@@ -267,6 +268,15 @@ ConstantOperand MachineFunction::addConstant(uint64_t bits)
     auto const slot = narrow(_constants.size());
     _constants.push_back(bits);
     return ConstantOperand { .slot = slot };
+}
+
+ConstantOperand MachineFunction::addVectorConstant(VectorConstant constant)
+{
+    auto const found = std::ranges::find(_vectorConstants, constant);
+    auto const slot = narrow(static_cast<std::size_t>(found - _vectorConstants.begin()));
+    if (found == _vectorConstants.end())
+        _vectorConstants.push_back(constant);
+    return ConstantOperand { .slot = slot, .pool = ConstantPool::Module };
 }
 
 void MachineFunction::addCallSite(uint32_t instruction, uint32_t outgoingBytes)

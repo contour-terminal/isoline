@@ -1894,7 +1894,8 @@ void Assembler::emit(Mnemonic legacy,
     // Under VEX, a legacy SSE form of the same operands as its VEX form is that form (D10).
     auto const mnemonic =
         _encoding != VectorEncoding::Legacy ? sameShapeVexFormOf(legacy).value_or(legacy) : legacy;
-    auto const labels = EncodeLabels { .blocks = _blockLabels, .constants = constants };
+    auto const labels =
+        EncodeLabels { .blocks = _blockLabels, .constants = constants, .vectorConstants = _vectorConstants };
     // A form whose first field is a condition names it in its first operand.
     auto condition = std::optional<ConditionCode> {};
     if (auto const& form = formRow(encodingRow(mnemonic).form);

@@ -7,7 +7,10 @@
 // the features it misses named; where the host runs no x86-64 code, every tier is compiled and none run. The
 // selection's scans need no host.
 
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -15,16 +18,19 @@
 #include <cstdint>
 #include <format>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
@@ -315,5 +321,93 @@ TEST_CASE("X86_64Simd.constantShiftsMatchTheKernelsAtEveryTier")
                 }
                 ++function;
             }
+    });
+}
+
+TEST_CASE("X86_64Simd.sequenceConstantsAreMemoryOperands")
+{
+    // P5b D11: a sequence's constant is the module pool's, the rip-relative memory operand of each step whose
+    // form has a memory form reading it from ModRM.rm (memoryFormOf()), and loaded into a register
+    // (load-vector-constant) only for a step that reads it elsewhere (pshufb's table): never built through a
+    // General register. Each row: an operation at a tier, how many constants it loads, how many operands
+    // read one from the pool, and how many distinct ones those name (the function's V128 constants).
+    struct ConstantRow
+    {
+        std::string_view operation;     ///< The function's body, of its two v128 parameters.
+        std::string_view tier;          ///< The tier's name (SimdTierTable).
+        std::size_t loads = 0;          ///< Its load-vector-constants.
+        std::size_t memoryOperands = 0; ///< Its operands of ConstantPool::Module.
+        std::size_t distinct = 0;       ///< Its V128 constants.
+    };
+    auto const row = GENERATE(
+        ConstantRow { "i8x16.swizzle (local.get 0) (local.get 1)", "SSSE3", 0, 1, 1 },
+        ConstantRow { "i8x16.swizzle (local.get 0) (local.get 1)", "AVX2", 0, 1, 1 },
+        ConstantRow { "i8x16.popcnt (local.get 0)", "SSE2", 0, 4, 3 },
+        ConstantRow { "i8x16.popcnt (local.get 0)", "SSSE3", 1, 2, 1 },
+        ConstantRow { "i8x16.popcnt (local.get 0)", "AVX2", 1, 2, 1 },
+        ConstantRow { "f64x2.convert_low_i32x4_u (local.get 0)", "SSE2", 0, 2, 2 },
+        ConstantRow { "f64x2.convert_low_i32x4_u (local.get 0)", "AVX2", 0, 2, 2 },
+        ConstantRow { "i32x4.trunc_sat_f64x2_u_zero (local.get 0)", "SSE2", 0, 4, 3 },
+        ConstantRow { "i32x4.trunc_sat_f64x2_u_zero (local.get 0)", "SSE4.1", 0, 2, 2 },
+        ConstantRow { "i32x4.trunc_sat_f64x2_u_zero (local.get 0)", "AVX2", 0, 2, 2 },
+        // A v128.const operand alike: none loaded where each step reads it as memory, else one.
+        ConstantRow { "i32x4.add (local.get 0) (v128.const i32x4 1 2 3 4)", "SSE2", 0, 1, 1 },
+        ConstantRow { "i32x4.add (local.get 0) (v128.const i32x4 1 2 3 4)", "AVX2", 0, 1, 1 },
+        ConstantRow { "i32x4.sub (v128.const i32x4 1 2 3 4) (local.get 0)", "AVX2", 1, 0, 0 },
+        ConstantRow {
+            "i8x16.gt_u (local.get 0) (v128.const i8x16 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7)", "AVX2", 0, 1, 1 });
+    INFO(row.operation << " at " << row.tier);
+    auto const tier =
+        std::ranges::find(SimdTierTable, row.tier, &isoline::compiler::x86_64::SimdTierRow::name);
+    REQUIRE(tier != SimdTierTable.end());
+    auto const bytes = bytesOf(std::string { "(module (func (param v128 v128) (result v128) (" }
+                               + std::string { row.operation } + ")))");
+    selectEvery(bytes, 1, tier->features, ExecutionMode::Production, [&](Selected& selected) {
+        auto const& function = *selected.function;
+        auto const names = isoline::compiler::x86_64::testing::namesOf(function);
+        CHECK(std::cmp_equal(std::ranges::count(names, std::string_view { "load-vector-constant" }),
+                             row.loads));
+        auto memoryOperands = std::size_t { 0 };
+        for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+            for (auto const& operand: function.operands(index))
+                if (auto const* constant = std::get_if<isoline::compiler::machine::ConstantOperand>(&operand);
+                    constant && constant->pool == isoline::compiler::machine::ConstantPool::Module)
+                    ++memoryOperands;
+        CHECK(memoryOperands == row.memoryOperands);
+        CHECK(function.vectorConstants().size() == row.distinct);
+        // The splat's way, a General register moved into lane 0 and shuffled, is gone.
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "PshufdRRI" }));
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "VpshufdRRI" }));
+    });
+}
+
+TEST_CASE("X86_64Simd.constantOperandsExecute")
+{
+    // A v128.const read from the module's pool as a memory operand (sequenceConstantsAreMemoryOperands), and
+    // one loaded where its step cannot read memory, compute what their operations do at every tier.
+    constexpr auto Text = std::string_view {
+        "(module"
+        " (func (param v128) (result v128) (i32x4.add (local.get 0) (v128.const i32x4 1 2 3 4)))"
+        " (func (param v128) (result v128)"
+        "  (i8x16.gt_u (local.get 0) (v128.const i8x16 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7)))"
+        " (func (param v128) (result v128) (i32x4.sub (v128.const i32x4 10 20 30 40) (local.get 0))))"
+    };
+    // Lanes 6, 5, 0 and 0xFFFFFFFF.
+    auto const operand = isoline::runtime::V128 { .lanes = { 0x0000'0005'0000'0006, 0xFFFF'FFFF'0000'0000 } };
+    auto const expected = std::to_array<isoline::runtime::V128>({
+        { .lanes = { 0x0000'0007'0000'0007, 0x0000'0003'0000'0003 } },
+        { .lanes = { 0, 0xFFFF'FFFF'0000'0000 } },
+        { .lanes = { 0x0000'000F'0000'0004, 0x0000'0029'0000'001E } },
+    });
+    atEveryTier(Text, [&](CompiledInstance& instance, ExecutionMode) {
+        for (auto const [codeIndex, wanted]: core::views::enumerate(expected))
+        {
+            INFO("function " << codeIndex);
+            auto const result = instance.call(static_cast<uint32_t>(codeIndex),
+                                              std::vector<isoline::runtime::Value> { operand });
+            REQUIRE(result.has_value());
+            auto const actual = std::get<isoline::runtime::V128>(result->front());
+            CHECK(actual.lanes == wanted.lanes);
+        }
     });
 }

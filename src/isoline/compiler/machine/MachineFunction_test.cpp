@@ -22,6 +22,7 @@ using isoline::compiler::machine::CallSite;
 using isoline::compiler::machine::checkFrame;
 using isoline::compiler::machine::checkFrameSize;
 using isoline::compiler::machine::ConstantOperand;
+using isoline::compiler::machine::ConstantPool;
 using isoline::compiler::machine::controlFlowGraphOf;
 using isoline::compiler::machine::EdgeTo;
 using isoline::compiler::machine::FrameLayout;
@@ -125,6 +126,28 @@ TEST_CASE("MachineFunction.blocksInstructionsAndEdges")
     CHECK(graph.successors(entry)[0] == join);
     REQUIRE(graph.predecessors(join).size() == 1);
     CHECK(graph.predecessors(join)[0] == entry);
+}
+
+TEST_CASE("MachineFunction.vectorConstantsAreKeptOnce")
+{
+    // A V128 constant takes one slot of the function's V128 constants however often it is added, apart from
+    // its scalar constants: an operand of ConstantPool::Module.
+    std::pmr::monotonic_buffer_resource memory;
+    auto function = MachineFunction { memory };
+    auto const scalar = function.addConstant(7);
+    auto const mask =
+        function.addVectorConstant({ .low = 0x0F0F'0F0F'0F0F'0F0F, .high = 0x0F0F'0F0F'0F0F'0F0F });
+    auto const table =
+        function.addVectorConstant({ .low = 0x0302'0201'0201'0100, .high = 0x0403'0302'0302'0201 });
+    auto const again =
+        function.addVectorConstant({ .low = 0x0F0F'0F0F'0F0F'0F0F, .high = 0x0F0F'0F0F'0F0F'0F0F });
+    CHECK(scalar.pool == ConstantPool::Function);
+    CHECK(mask.pool == ConstantPool::Module);
+    CHECK(again == mask);
+    CHECK(table.slot != mask.slot);
+    CHECK(function.constants().size() == 1);
+    REQUIRE(function.vectorConstants().size() == 2);
+    CHECK(function.vectorConstants()[table.slot].high == 0x0403'0302'0302'0201);
 }
 
 TEST_CASE("MachineFunction.registerSets")

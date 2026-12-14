@@ -1225,3 +1225,54 @@ TEST_CASE("X86_64Encoder.evexIsAlways128Bit")
         }
     CHECK(evexSamples > 1000);
 }
+
+TEST_CASE("Encoder.memoryFormsAreTheNextRow")
+{
+    using isoline::compiler::x86_64::memoryFormOf;
+    // A register form's memory form is Encodings.def's next row, its ModRM.rm register 16 bytes in memory.
+    auto const formOf = [](Mnemonic mnemonic) {
+        return memoryFormOf(mnemonic).value().form;
+    };
+    auto const positionOf = [](Mnemonic mnemonic) {
+        return memoryFormOf(mnemonic).value().position;
+    };
+    CHECK(formOf(Mnemonic::PandRR) == Mnemonic::PandRM);
+    CHECK(positionOf(Mnemonic::PandRR) == 1);
+    CHECK(formOf(Mnemonic::MovapsRR) == Mnemonic::MovapsRM);
+    CHECK(formOf(Mnemonic::VpandRRR) == Mnemonic::VpandRRM);
+    CHECK(positionOf(Mnemonic::VpandRRR) == 2);
+    CHECK(formOf(Mnemonic::VpaddusbRRR) == Mnemonic::VpaddusbRRM);
+    // None for a General register's memory form (8 bytes), nor for a memory form itself.
+    CHECK_FALSE(memoryFormOf(Mnemonic::Mov64RR).has_value());
+    CHECK_FALSE(memoryFormOf(Mnemonic::PandRM).has_value());
+    for (auto const& row: EncodingTable)
+        if (auto const memory = memoryFormOf(row.mnemonic))
+        {
+            INFO(row.name);
+            auto const& memoryRow = isoline::compiler::x86_64::encodingRow(memory->form);
+            REQUIRE(memory->position < explicitSlots(memoryRow).size());
+            CHECK(row.slots[memory->position].kind == isoline::compiler::x86_64::OperandKind::Vector);
+            CHECK(isoline::compiler::x86_64::memoryBytesOf(memoryRow.slots[memory->position].kind) == 16);
+        }
+}
+
+TEST_CASE("Encoder.aVectorConstantReachesItsModulePoolLabel")
+{
+    // A ConstantOperand of ConstantPool::Module names its slot of EncodeLabels::vectorConstants, not of the
+    // function's scalar constants.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto buffer = CodeBuffer { memory };
+    auto const label = std::to_array({ buffer.createLabel() });
+    auto const operands = std::to_array<MachineOperand>(
+        { operandOf(Xmm::Xmm1),
+          operandOf(Xmm::Xmm2),
+          ConstantOperand { .slot = 0, .pool = isoline::compiler::machine::ConstantPool::Module } });
+    CHECK(encode(Mnemonic::VpandRRM, operands, EncodeLabels { .constants = label }, buffer).error()
+          == EncodeError::UnknownLabel);
+    REQUIRE(
+        encode(Mnemonic::VpandRRM, operands, EncodeLabels { .vectorConstants = label }, buffer).has_value());
+    buffer.bind(label[0]);
+    REQUIRE(buffer.resolve().has_value());
+    // vpand xmm1, xmm2, [rip + 0]: the label right after the instruction.
+    CHECK(hexOf(buffer.bytes()) == "c5 e9 db 0d 00 00 00 00");
+}
