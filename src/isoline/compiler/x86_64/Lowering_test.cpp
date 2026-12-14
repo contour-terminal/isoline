@@ -2617,11 +2617,24 @@ DecodedFunction decodedFunctionOf(std::string_view wat, SpectreGuard spectre)
     REQUIRE(code.has_value());
     REQUIRE_FALSE(code->functionOffsets.empty());
     auto const begin = std::size_t { code->functionOffsets[0] };
-    auto const end =
+    auto end =
         code->functionOffsets.size() > 1 ? std::size_t { code->functionOffsets[1] } : code->trampolineOffset;
+    // The function's constants (a Spectre clamp's zero) are data: its instructions end where they start, less
+    // the rets that align them to 8 bytes (x86-64's emitConstants()). No case here ends in a ret of its own.
+    auto const constants = std::ranges::find_if(
+        code->dataRanges, [&](auto const& data) { return data.offset > begin && data.offset < end; });
+    if (constants != code->dataRanges.end())
+        end = constants->offset;
     auto bytes = std::vector<uint8_t> {};
     for (auto const byte: std::span { code->code }.subspan(begin, end - begin))
         bytes.push_back(std::to_integer<uint8_t>(byte));
+    constexpr auto Ret = uint8_t { 0xC3 };
+    auto padding = std::size_t { 0 };
+    while (constants != code->dataRanges.end() && padding < 7 && !bytes.empty() && bytes.back() == Ret)
+    {
+        bytes.pop_back();
+        ++padding;
+    }
     auto const remaining = [&](std::size_t at) {
         return std::span<uint8_t const> { bytes }.subspan(at);
     };
@@ -2679,8 +2692,7 @@ TEST_CASE("Lowering.dispatchSequencesAreGolden")
             "Mov64MR",    "Mov64RR",   "Mov64RR",    "Mov64RI",   "Mov64RM",  "Call64M",  "Test64RR",
             "Jcc",        "MovapsRM",  "MovapsRM",   "MovapsRM",  "MovapsRM", "MovapsRM", "MovapsRM",
             "MovapsRM",   "MovapsRM",  "Mov64RM",    "Mov64RM",   "Mov64RM",  "Mov64RM",  "Mov64RM",
-            "Mov64RM",    "Add64RI",   "Jmp",        "Mov32MI",   "Jmp",      "Jmp",      "Ret",
-            "Ret",        "Ret" } },
+            "Mov64RM",    "Add64RI",   "Jmp",        "Mov32MI",   "Jmp",      "Jmp" } },
         { "call_indirect",
           SpectreGuard::Disabled,
           { "Endbr64",   "Push64R",  "Mov64RR",   "Mov64RM",   "Cmp8MI",     "Jcc",      "Sub64MI8",
@@ -2734,8 +2746,7 @@ TEST_CASE("Lowering.dispatchSequencesAreGolden")
             "Mov64RR",    "Mov64RR",    "Mov64RI",    "Mov64RM",   "Call64M",   "Test64RR",  "Jcc",
             "MovapsRM",   "MovapsRM",   "MovapsRM",   "MovapsRM",  "MovapsRM",  "MovapsRM",  "MovapsRM",
             "MovapsRM",   "Mov64RM",    "Mov64RM",    "Mov64RM",   "Mov64RM",   "Mov64RM",   "Mov64RM",
-            "Add64RI",    "Jmp",        "Mov32MI",    "Jmp",       "Jmp",       "Ret",       "Ret",
-            "Ret",        "Ret",        "Ret",        "Ret",       "Ret" } },
+            "Add64RI",    "Jmp",        "Mov32MI",    "Jmp",       "Jmp" } },
         { "return_call_indirect",
           SpectreGuard::Disabled,
           { "Endbr64",   "Push64R",    "Mov64RR",   "Mov64RM",    "Cmp8MI",   "Jcc",      "Sub64MI8",
@@ -2783,7 +2794,7 @@ TEST_CASE("Lowering.dispatchSequencesAreGolden")
             "Mov64RR",    "Mov64RI",    "Mov64RM",  "Call64M",    "Test64RR", "Jcc",      "MovapsRM",
             "MovapsRM",   "MovapsRM",   "MovapsRM", "MovapsRM",   "MovapsRM", "MovapsRM", "MovapsRM",
             "Mov64RM",    "Mov64RM",    "Mov64RM",  "Mov64RM",    "Mov64RM",  "Mov64RM",  "Add64RI",
-            "Jmp",        "Mov32MI",    "Jmp",      "Jmp",        "Ret" } },
+            "Jmp",        "Mov32MI",    "Jmp",      "Jmp" } },
         { "call_ref",
           SpectreGuard::Disabled,
           { "Endbr64",   "Push64R",    "Mov64RR",  "Mov64RM",   "Cmp8MI",   "Jcc",      "Sub64MI8",
