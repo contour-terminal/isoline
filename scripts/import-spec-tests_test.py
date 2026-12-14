@@ -913,9 +913,9 @@ class RunLineTest(unittest.TestCase):
 
     def test_runner_features(self):
         gates = importer.readGates(importer.FEATURE_TABLE.read_text(encoding="utf-8"))
-        self.assertEqual(importer.componentFeaturesOf([], gates), ("all", "cm-map,cm-implements"))
+        self.assertEqual(importer.componentFeaturesOf([], gates), ("all", "cm-async,cm-map,cm-implements"))
         self.assertEqual(importer.componentFeaturesOf(["-cm-map", "-exceptions"], gates),
-                         ("all,-exception-handling", "cm-implements"))
+                         ("all,-exception-handling", "cm-async,cm-implements"))
         with self.assertRaises(SystemExit):
             importer.componentFeaturesOf(["-tail-call"], gates)
 
@@ -935,12 +935,12 @@ class ComponentSkipsTest(unittest.TestCase):
 
     def test_refuses_unknown_skip_reason(self):
         reasons, gates = self.reasons()
-        for reason in ("async (P12)", "gated 🧵", "core feature cut gc", "upstream nyi.txt", "legacy text indices",
+        for reason in ("gated 🧵②", "core feature cut gc", "upstream nyi.txt", "legacy text indices",
                        "oracle unavailable since fb27002f", "wasmtime restriction (restrictions.wast:9)",
                        "diverges from CM pin (definitions.py:1432)"):
             with self.subTest(reason=reason):
                 self.assertTrue(importer.isSkipReason(reason, reasons, gates))
-        for reason in ("because", "gated 🐙", "async", "oracle unavailable", "core feature cut two words",
+        for reason in ("because", "gated 🐙", "async", "async (P12)", "oracle unavailable", "core feature cut two words",
                        "diverges from CM pin (Binary.md:350)"):  # a parity reason is no skip's
             with self.subTest(reason=reason):
                 self.assertFalse(importer.isSkipReason(reason, reasons, gates))
@@ -1009,8 +1009,8 @@ class ComponentSkipsTest(unittest.TestCase):
             manifest(failures=[])
 
     def test_file_skips(self):
-        self.assertEqual(importer.fileSkipOf("component-wasm-tools", "async/task-builtins"), "async (P12)")
-        # A file STAGED_FILES lists escapes the staged gates' rule.
+        # The asynchronous half is implemented: its files run (P12 D16, D17).
+        self.assertIsNone(importer.fileSkipOf("component-wasm-tools", "async/task-builtins"))
         self.assertIsNone(importer.fileSkipOf("component-model", "async/forward"))
         self.assertEqual(importer.fileSkipOf("component-wasm-tools", "gc/gc"), "core feature cut gc")
         # A gate Isoline implements skips no file: its files run (P12 D16).
@@ -1019,54 +1019,32 @@ class ComponentSkipsTest(unittest.TestCase):
         self.assertIsNone(importer.fileSkipOf("component-model", "values/strings"))
 
 
-class StagedFilesTest(unittest.TestCase):
-    """A file STAGED_FILES lists runs with the gates Features.hpp stages, as an implemented gate's file does."""
+class AsyncGatesTest(unittest.TestCase):
+    """The asynchronous half's gates are implemented: every file runs with those its features enable, and the cut
+    takes none of them away (P12 D16)."""
 
-    def gates(self):
-        return importer.readGates(importer.FEATURE_TABLE.read_text(encoding="utf-8"))
-
-    def testStagedFileRunsWithStagedGates(self):
-        gates = self.gates()
-        self.assertEqual([gate.name for gate in gates if gate.staged()],
-                         ["cm-async", "cm-more-async-builtins", "cm-async-stackful", "cm-threading", "cm-forward"])
-        self.assertIsInstance(importer.STAGED_FILES, tuple)
-        for source, path in importer.STAGED_FILES:
-            self.assertIsInstance(source, str)
-            self.assertIsInstance(path, str)
-        self.assertEqual(len(set(importer.STAGED_FILES)), len(importer.STAGED_FILES))
+    def testAsyncGatesRunEverywhere(self):
+        gates = importer.readGates(importer.FEATURE_TABLE.read_text(encoding="utf-8"))
+        names = [gate.name for gate in gates if gate.implemented()]
+        for name in ("cm-async", "cm-more-async-builtins", "cm-async-stackful", "cm-threading", "cm-forward"):
+            with self.subTest(gate=name):
+                self.assertIn(name, names)
         self.assertIn("cm-async", importer.DEFAULT_COMPONENT_FEATURES)
-        with mock.patch.object(importer, "STAGED_FILES", (("component-model", "async/staged"),)):
-            staged = importer.stagingOf("component-model", "async/staged")
-            unstaged = importer.stagingOf("component-model", "async/unstaged")
-            self.assertEqual(staged, importer.Staging.ADMITTED)
-            self.assertEqual(unstaged, importer.Staging.REFUSED)
-            self.assertEqual(importer.stagingOf("component-wasm-tools", "async/staged"), importer.Staging.REFUSED)
-            # A staged row skips no file for async; an unstaged one keeps the directory's reason.
-            self.assertIsNone(importer.fileSkipOf("component-model", "async/staged"))
-            self.assertEqual(importer.fileSkipOf("component-model", "async/unstaged"), "async (P12)")
-            # Other directory rules still apply to a staged row.
-            with mock.patch.object(importer, "STAGED_FILES", (("component-wasm-tools", "gc/gc"),)):
-                self.assertEqual(importer.fileSkipOf("component-wasm-tools", "gc/gc"), "core feature cut gc")
-        # A staged row runs with cm-async (a default of wasmparser's), an unstaged one without.
-        self.assertEqual(importer.componentFeaturesOf([], gates, staged),
-                         ("all", "cm-async,cm-map,cm-implements"))
-        self.assertEqual(importer.componentFeaturesOf(["cm-async-stackful"], gates, staged),
+        self.assertEqual(importer.componentFeaturesOf(["cm-async-stackful"], gates),
                          ("all", "cm-async,cm-map,cm-implements,cm-async-stackful"))
-        self.assertEqual(importer.componentFeaturesOf(["-cm-async"], gates, staged), ("all", "cm-map,cm-implements"))
-        self.assertEqual(importer.componentFeaturesOf([], gates, unstaged), ("all", "cm-map,cm-implements"))
-        self.assertEqual(importer.componentFeaturesOf([], gates), ("all", "cm-map,cm-implements"))
-        # The cut takes no staged gate from a staged row, and gives it the staged gates it runs with.
+        self.assertEqual(importer.componentFeaturesOf(["-cm-async"], gates), ("all", "cm-map,cm-implements"))
         cut = "wasm3,-gc,cm-map"
-        stagedCandidates = [feature for feature, _ in importer.cutCandidates([], gates, cut, staged)]
-        unstagedCandidates = importer.cutCandidates([], gates, cut, unstaged)
-        self.assertNotIn("cm-async", stagedCandidates)
-        self.assertNotIn("cm-async-stackful", stagedCandidates)
-        self.assertIn(("cm-async", "async (P12)"), unstagedCandidates)
-        self.assertEqual(importer.cutCandidates([], gates, cut), unstagedCandidates)
-        self.assertEqual(importer.cutFeaturesOf(cut, [], gates, staged), "wasm3,-gc,cm-map,cm-async")
-        self.assertEqual(importer.cutFeaturesOf(cut, ["-gc", "cm-async-stackful"], gates, staged),
-                         "wasm3,-gc,cm-map,-gc,cm-async,cm-async-stackful")
-        self.assertEqual(importer.cutFeaturesOf(cut, ["-gc"], gates, unstaged), "wasm3,-gc,cm-map,-gc")
+        candidates = [feature for feature, _ in importer.cutCandidates([], gates, cut)]
+        for name in ("cm-async", "cm-async-stackful", "cm-threading", "cm-more-async-builtins", "cm-forward"):
+            with self.subTest(gate=name):
+                self.assertNotIn(name, candidates)
+        self.assertIn("shared-everything-threads", candidates)
+        self.assertEqual(importer.cutFeaturesOf(cut, ["-gc", "cm-async-stackful"]), "wasm3,-gc,cm-map,-gc")
+        # The lock's cut names every gate Features.hpp implements.
+        lockCut = importer.loadFetchTools().readLock(importer.LOCK)["component.cut.features"].split(",")
+        for name in names:
+            with self.subTest(cut=name):
+                self.assertIn(name, lockCut)
 
 
 class ComponentCutTest(unittest.TestCase):
@@ -1076,11 +1054,11 @@ class ComponentCutTest(unittest.TestCase):
         def validate(filename, features):
             return verdicts.get((filename, features))
         oracle = importer.ComponentOracle(validate, set(failures))
-        candidates = [("cm-async", "async (P12)"), ("cm-threading", "gated 🧵"), ("gc", "core feature cut gc")]
+        candidates = [("cm-values", "gated 🪙"), ("cm-threading", "gated 🧵"), ("gc", "core feature cut gc")]
         return importer.ComponentPoisoning("x", oracle, "F", "C", candidates, nyi=False)
 
     def test_gate_found_by_giving_the_verdict_back(self):
-        poisoning = self.poisoning({("m.wasm", "C"): "needs threading", ("m.wasm", "C,cm-async"): "needs threading"})
+        poisoning = self.poisoning({("m.wasm", "C"): "needs threading", ("m.wasm", "C,cm-values"): "needs threading"})
         self.assertEqual(poisoning.skipOf(0, module(1, filename="m.wasm")), "gated 🧵")
         # Its users are skipped for it too.
         self.assertEqual(poisoning.skipOf(1, invoke(2)), "gated 🧵")
@@ -1089,8 +1067,8 @@ class ComponentCutTest(unittest.TestCase):
         self.assertIsNone(self.poisoning({}).skipOf(0, module(1, filename="m.wasm")))
 
     def test_unexplained_rejection_fails(self):
-        poisoning = self.poisoning({key: "broken" for key in [("m.wasm", "C"), ("m.wasm", "C,cm-async"),
-                                    ("m.wasm", "C,cm-threading"), ("m.wasm", "C,gc"), ("m.wasm", "C,cm-async,cm-threading,gc")]})
+        poisoning = self.poisoning({key: "broken" for key in [("m.wasm", "C"), ("m.wasm", "C,cm-values"),
+                                    ("m.wasm", "C,cm-threading"), ("m.wasm", "C,gc"), ("m.wasm", "C,cm-values,cm-threading,gc")]})
         with self.assertRaises(SystemExit):
             poisoning.skipOf(0, module(1, filename="m.wasm"))
 

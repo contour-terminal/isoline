@@ -37,7 +37,6 @@
 #include <isoline/component/api/Typed.hpp>
 #include <isoline/component/binary/Encoder.hpp>
 #include <isoline/component/canonical/Values.hpp>
-#include <isoline/component/testing/StagedFeatures.hpp>
 #include <isoline/component/text/ComponentReader.hpp>
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
@@ -56,12 +55,10 @@ namespace
     using componentApi::ComponentInstance;
     using componentApi::ComponentStore;
 
-    /// The features the guest is loaded with: WASI 0.3's, whose `async` P12 still stages, admitted to
-    /// validation as the tests admit it. Task 10 marks the async half Implemented, and the admission goes.
+    /// The features the guest is loaded with: WASI 0.3's, `async` among them.
     [[nodiscard]] isoline::component::ComponentFeatureSet guestFeatures() noexcept
     {
-        return isoline::component::testing::admittingStaged(
-            isoline::component::ComponentFeatureSet::wasi03());
+        return isoline::component::ComponentFeatureSet::wasi03();
     }
 
     /// What @p engine is built with: for the compiled engine, this host's CPU features and the proposals its

@@ -47,6 +47,7 @@ using isoline::component::runtime::ResolvedImports;
 using isoline::component::runtime::StoreState;
 using isoline::component::runtime::TaskExclusivity;
 using isoline::component::runtime::Thread;
+using isoline::component::runtime::testing::asyncOptions;
 using isoline::component::runtime::testing::call;
 using isoline::component::runtime::testing::CallOutcome;
 using isoline::component::runtime::testing::componentOfText;
@@ -59,7 +60,6 @@ using isoline::component::runtime::testing::hostFunction;
 using isoline::component::runtime::testing::importsOf;
 using isoline::component::runtime::testing::liftedExport;
 using isoline::component::runtime::testing::RecordingDestructor;
-using isoline::component::runtime::testing::stagedOptions;
 using isoline::component::runtime::testing::trapCodeOf;
 
 namespace
@@ -71,10 +71,18 @@ namespace
                                            isoline::api::IPollObserver* observer = nullptr,
                                            FiberPolicy fibers = FiberPolicy::Static)
 {
-    auto options = stagedOptions(engine, fibers);
+    auto options = asyncOptions(engine, fibers);
     options.features = options.features.with(isoline::component::ComponentFeature::Threading)
                            .with(isoline::component::ComponentFeature::MoreAsyncBuiltins);
     options.observer = observer;
+    return options;
+}
+
+/// @p options with the component caps @p limits.
+[[nodiscard]] HarnessOptions withLimits(HarnessOptions options,
+                                        isoline::component::ComponentLimits const& limits)
+{
+    options.limits = limits;
     return options;
 }
 
@@ -127,9 +135,9 @@ constexpr auto CalleeG = std::string_view { R"(
 
 /// A root component over CalleeG, importing the resource type `r`, `mk` (which makes an own<r>) and `mark`,
 /// whose export `f` (async-typed, lifted without `async`) runs @p body, an expression of no value, then
-/// traps (`unreachable`). Its core module imports $mk, $mark, and the lowers of G: $block, $str (sync; the
-/// string lowered through a `realloc` that calls waitable-set.new) and $hold, $lent, $p, $s (async). Its
-/// export `trap` is G's.
+/// traps (`unreachable`). Its core module imports $mk, $mark, $cancel (subtask.cancel), $subtask-drop,
+/// $drop-r (resource.drop of r) and the lowers of G: $block, $str (sync; the string lowered through a
+/// `realloc` that calls waitable-set.new) and $hold, $lent, $p, $s (async). Its export `trap` is G's.
 [[nodiscard]] std::string rootOverG(std::string_view body)
 {
     return std::string { R"((component
@@ -154,9 +162,15 @@ constexpr auto CalleeG = std::string_view { R"(
   (core func $lent (canon lower (func $g "lent") async))
   (core func $p (canon lower (func $g "p") async))
   (core func $s (canon lower (func $g "s") async))
+  (core func $cancel (canon subtask.cancel))
+  (core func $subtask-drop (canon subtask.drop))
+  (core func $drop-r (canon resource.drop $r))
   (core module $m
     (import "" "mk" (func $mk (result i32)))
     (import "" "mark" (func $mark))
+    (import "" "cancel" (func $cancel (param i32) (result i32)))
+    (import "" "subtask-drop" (func $subtask-drop (param i32)))
+    (import "" "drop-r" (func $drop-r (param i32)))
     (import "" "block" (func $block))
     (import "" "str" (func $str (param i32)))
     (import "" "hold" (func $hold (param i32) (result i32)))
@@ -170,6 +184,9 @@ constexpr auto CalleeG = std::string_view { R"(
   (core instance $i (instantiate $m (with "" (instance
     (export "mk" (func $mk-core))
     (export "mark" (func $mark-core))
+    (export "cancel" (func $cancel))
+    (export "subtask-drop" (func $subtask-drop))
+    (export "drop-r" (func $drop-r))
     (export "block" (func $block))
     (export "str" (func $str))
     (export "hold" (func $hold))
@@ -378,7 +395,7 @@ struct BorrowerRig
     explicit BorrowerRig(std::string_view functions,
                          isoline::api::ExecutionEngine engine,
                          std::shared_ptr<IHostCallee> host):
-        harness { componentOfText(borrowerOf(functions)), stagedOptions(engine) }
+        harness { componentOfText(borrowerOf(functions)), asyncOptions(engine) }
     {
         destructor->store = harness.store.get();
         imports.values.emplace_back(HostResourceImport { .identity = resource, .destructor = destructor });
@@ -413,9 +430,10 @@ struct UnwindRig
 {
     explicit UnwindRig(std::string_view body,
                        isoline::api::ExecutionEngine engine,
-                       std::function<void(ComponentStore&)> onMark = {}):
+                       std::function<void(ComponentStore&)> onMark = {},
+                       isoline::component::ComponentLimits const& limits = {}):
         marked { std::move(onMark) },
-        harness { componentOfText(rootOverG(body)), unwindOptions(engine, &counter) }
+        harness { componentOfText(rootOverG(body)), withLimits(unwindOptions(engine, &counter), limits) }
     {
         auto imports = ResolvedImports {};
         imports.values.emplace_back(HostResourceImport { .identity = resource, .destructor = destructor });
@@ -478,6 +496,51 @@ TEST_CASE("Unwind.lockdownGivesEverythingBack")
     CHECK(trapCodeOf(call(store, rig.instance, "f")) == TrapCode::CannotEnter);
     rig.harness.store.reset();
     CHECK(rig.destructor->destroyed.size() == 1);
+}
+
+TEST_CASE("Unwind.cancelBeforeStartLeavesTheOwnsWithTheCaller")
+{
+    // An async call's arguments are lifted when its callee starts (on_start), as definitions.py and Wasmtime
+    // 51 lift them: a subtask cancelled before its callee started leaves the own it was passed in the
+    // caller's table, which drops it itself. So a guest that does so in a loop orphans nothing (P12's carry
+    // on ResourceStore::adoptOrphans()): the handle budget stays put and every own is destroyed as dropped.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto limits = isoline::component::ComponentLimits {};
+    limits.maxHandles = 16;
+    auto handlesAtMark = uint32_t { 0 };
+    auto destroyedAtMark = std::size_t { 0 };
+    UnwindRig rig { R"(
+      (local $n i32) (local $own i32) (local $h i32) (local $s i32)
+      (call $block)
+      (loop $again
+        (local.set $own (call $mk))
+        (local.set $h (call $hold (local.get $own)))
+        (local.set $s (i32.or (local.get $s) (i32.and (local.get $h) (i32.const 15))))
+        (local.set $h (i32.shr_u (local.get $h) (i32.const 4)))
+        (local.set $s (i32.or (local.get $s) (i32.shl (call $cancel (local.get $h)) (i32.const 8))))
+        (call $subtask-drop (local.get $h))
+        (call $drop-r (local.get $own))
+        (local.set $n (i32.add (local.get $n) (i32.const 1)))
+        (br_if $again (i32.lt_u (local.get $n) (i32.const 64))))
+      (if (i32.ne (local.get $s) (i32.const 0x300)) (then (return (local.get $s))))
+      (call $mark))",
+                    engine,
+                    [&](ComponentStore& store) {
+                        handlesAtMark = store.resources().budget().used();
+                        destroyedAtMark = rig.destructor->destroyed.size();
+                    },
+                    limits };
+    auto& store = *rig.harness.store;
+
+    auto const outcome = call(store, rig.instance, "f");
+    // Every lower answered STARTING (0) and every cancel CANCELLED_BEFORE_STARTED (3), else `f` returns what
+    // they answered.
+    CHECK(trapCodeOf(outcome) == TrapCode::Core); // the body's `unreachable`, after `mark`
+    CHECK(destroyedAtMark == 64);
+    CHECK(handlesAtMark <= 4);
+    rig.harness.store.reset();
+    CHECK(rig.destructor->destroyed.size() == 64);
 }
 
 TEST_CASE("Unwind.deepCompiledFramesUnwind")
@@ -661,7 +724,7 @@ TEST_CASE("Unwind.schedulerLoopIsInAnEntry")
     // host's stack: the call is still counted there, where its caller's and its subtask's frames are live.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
-    auto harness = Harness { componentOfText(MarksAroundAYield), stagedOptions(engine) };
+    auto harness = Harness { componentOfText(MarksAroundAYield), asyncOptions(engine) };
     auto activeInside = std::vector<uint32_t> {};
     auto const instance =
         harness.instance(importsOf({ hostFunction([&](ComponentStore& store, Values const&, ValueBuilder&)
@@ -681,7 +744,7 @@ TEST_CASE("Unwind.hostDropsDestructorIsAnEntry")
     // The host drops a guest own, off any call: the destructor's host import swallows a nested call's trap,
     // while the destructor's task and its frames are live on the host's stack.
     auto const engine = GENERATE(from_range(Engines));
-    auto harness = Harness { componentOfText(DestructorCallsHost), stagedOptions(engine) };
+    auto harness = Harness { componentOfText(DestructorCallsHost), asyncOptions(engine) };
     auto instance = uint32_t { 0 };
     auto nested = std::optional<TrapCode> {};
     auto activeInside = uint32_t { 0 };

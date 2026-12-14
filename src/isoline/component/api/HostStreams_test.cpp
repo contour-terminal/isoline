@@ -666,7 +666,7 @@ struct Rig
         componentText(Guest),
         isoline::component::api::ComponentConfig {
             .features =
-                isoline::component::runtime::testing::stagedOptions(isoline::api::ExecutionEngine::Reference)
+                isoline::component::runtime::testing::asyncOptions(isoline::api::ExecutionEngine::Reference)
                     .features.with(isoline::component::ComponentFeature::MoreAsyncBuiltins)
                     .with(isoline::component::ComponentFeature::Forward)
                     .with(isoline::component::ComponentFeature::Threading) }) };
@@ -1610,7 +1610,7 @@ struct ElementRig
         componentText(ElementGuest),
         isoline::component::api::ComponentConfig {
             .features =
-                isoline::component::runtime::testing::stagedOptions(isoline::api::ExecutionEngine::Reference)
+                isoline::component::runtime::testing::asyncOptions(isoline::api::ExecutionEngine::Reference)
                     .features.with(isoline::component::ComponentFeature::MoreAsyncBuiltins) }) };
     std::unique_ptr<ComponentStore> store;
     std::shared_ptr<ListProducer<OwnPane>> ownsProducer = std::make_shared<ListProducer<OwnPane>>();
@@ -1948,7 +1948,7 @@ struct ResultRig
         componentText(ResultGuest),
         isoline::component::api::ComponentConfig {
             .features =
-                isoline::component::runtime::testing::stagedOptions(isoline::api::ExecutionEngine::Reference)
+                isoline::component::runtime::testing::asyncOptions(isoline::api::ExecutionEngine::Reference)
                     .features.with(isoline::component::ComponentFeature::MoreAsyncBuiltins) }) };
     std::unique_ptr<ComponentStore> store;
     std::shared_ptr<Producer> producer = std::make_shared<Producer>(
@@ -2449,7 +2449,7 @@ TEST_CASE("HostStreams.reexportedHostFunctionIdentifiesItsEnds")
             })));
     auto component = harness.load(componentText(ReexportGuest),
                                   isoline::component::api::ComponentConfig {
-                                      .features = isoline::component::runtime::testing::stagedOptions(
+                                      .features = isoline::component::runtime::testing::asyncOptions(
                                                       isoline::api::ExecutionEngine::Reference)
                                                       .features });
     auto store = harness.store({});

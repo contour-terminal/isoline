@@ -189,9 +189,9 @@ anything, as its `wast` does: a component is validated, never instantiated, and 
 The oracle is wasm-tools 1.263.0, whose component model submodule is at `1a743de6`. A command is skipped
 only for a reason of `SkipReasons` (`tests/spec/SpecCheck.hpp`), which the runner refuses any other of:
 
-- a rule of the importer's `FILE_SKIPS` skips a whole file: `async (P12)` for the async tests, `gated
-  <emoji>` for a gate Isoline refuses (🧵②, 📝, 🪙), `core feature cut <name>` for GC and custom
-  descriptors, `legacy text indices` for the legacy text syntax;
+- a rule of the importer's `FILE_SKIPS` skips a whole file: `gated <emoji>` for a gate Isoline refuses
+  (🧵②, 📝, 🪙), `core feature cut <name>` for GC and custom descriptors, `legacy text indices` for the
+  legacy text syntax;
 - the component cut (`component.cut.features` in `scripts/tools.lock`: the core cut less shared memories,
   with the component model and the gates Isoline implements) changes a command's verdict: it is skipped
   for the gate or core feature that gives the suite's verdict back, as wasm-tools validates it;
@@ -231,16 +231,10 @@ Skips by file and reason:
 
 <!-- component-skips:begin -->
 ```text
-component-model binary/binary: 4 × async (P12)
 component-model binary/binary: 3 × core feature cut gc
 component-model binary/binary: 11 × upstream nyi.txt
-component-model validation/indicies: 2 × async (P12)
-component-model validation/indicies: 1 × gated 🧵
 component-model validation/instantiation: 1 × core feature cut threads
 component-model validation/kebab: 1 × upstream nyi.txt
-component-model validation/max-value-size: 1 × async (P12)
-component-model values/post-return: 66 × async (P12)
-component-wasm-tools async/task-builtins: 49 × async (P12)
 component-wasm-tools attribute-order: 5 × gated 🔗
 component-wasm-tools canon-names: 21 × gated 🔗
 component-wasm-tools custom-descriptors: 7 × core feature cut custom-descriptors
@@ -261,17 +255,11 @@ component-wasm-tools gc/result-types: 6 × core feature cut gc
 component-wasm-tools gc/tuple-types: 4 × core feature cut gc
 component-wasm-tools gc/variant-types: 6 × core feature cut gc
 component-wasm-tools implements-version-suffix: 7 × gated 🔗
-component-wasm-tools indices: 2 × async (P12)
-component-wasm-tools indices: 1 × gated 🧵
 component-wasm-tools instance-type: 2 × core feature cut threads
 component-wasm-tools instantiate: 1 × core feature cut threads
 component-wasm-tools legacy-indices: 8 × legacy text indices
 component-wasm-tools map: 1 × gated 📝
-component-wasm-tools max-value-size: 1 × async (P12)
-component-wasm-tools memory64/async: 6 × async (P12)
 component-wasm-tools memory64/async: 2 × gated 📝
-component-wasm-tools memory64/context: 9 × async (P12)
-component-wasm-tools memory64/waitable-set: 6 × async (P12)
 component-wasm-tools naming: 24 × gated 📡
 component-wasm-tools nested-names: 1 × gated 🪺
 component-wasm-tools options: 1 × core feature cut threads
@@ -334,7 +322,7 @@ the test sets, never as bytes per input:
 | `handleCap` | 500 000 and 1 000 000 handles (the default `maxHandles`), then one more | held linearly; the one more traps `Handles` and locks the store down |
 | `reverseDrops` | 50 000 and 100 000 resources made, then dropped from the last down | held linearly; making them again reuses every slot |
 
-Three fuzz targets (`tests/fuzz/ComponentFuzzers.cmake`) check oracles on arbitrary inputs, built with
+Four fuzz targets (`tests/fuzz/ComponentFuzzers.cmake`) check oracles on arbitrary inputs, built with
 libFuzzer by the `clang-fuzz` and `clang-fuzz-asan` presets, and in every other build replaying their seeds
 and committed findings (`tests/fuzz/regressions/<target>/`) as unit tests:
 
@@ -343,13 +331,15 @@ and committed findings (`tests/fuzz/regressions/<target>/`) as unit tests:
 | `isoline_component_decode_fuzzer` | bytes, decoded under the WASI 0.3 features | the encoding of a decoded component decodes to itself (the canonical form is a fixed point); a valid one plans into one plan per component |
 | `isoline_component_lift_fuzzer` | one of eight fixed signatures, a string encoding, 16 core values and a memory | a lift charges exactly what its values hold, lowers again into a fresh memory and lifts back to equal values, and gives its charge back |
 | `isoline_component_text_fuzzer` | text, compiled with the component forms | a component it reads from text decodes under every feature and encodes back to the same bytes (a binary form compiles to its bytes as they are, as wasm-tools compiles it: the decode target covers those) |
+| `isoline_component_async_fuzzer` | one of six async scenarios (stream ping-pong, future relay, cancel race, forward chain, cooperative-thread yield, host stream with a deferred producer), its parameters and a scheduling seed | every engine returns the same values or traps with the same message, and each store gives back every live byte it charged once dropped |
 
 The decode target starts from the imported suites and `tests/component` (each directory read recursively,
 as libFuzzer reads a corpus); the text target from `tests/component` and every component form of the
 suites' scripts, one `.wat` file each, which the build writes to `<build>/tests/fuzz/seeds/component_text`
 (`isoline-component-fuzz-seeds`), since a whole script is no component text; the lift target from
-`tests/fuzz/seeds/component_lift` (`tests/fuzz/make-component-lift-seeds.py`). A campaign runs each for 10
-minutes on a `clang-fuzz-asan` tree:
+`tests/fuzz/seeds/component_lift` (`tests/fuzz/make-component-lift-seeds.py`); the async target from
+`tests/fuzz/seeds/component_async`, two per scenario (its campaign is in `tests/fuzz/README.md`). A campaign
+runs each for 10 minutes on a `clang-fuzz-asan` tree:
 
     out/clang-fuzz-asan/tests/fuzz/isoline_component_decode_fuzzer -max_total_time=600 -rss_limit_mb=2048 \
         -timeout=10 <corpus> tests/component tests/component-model tests/component-wasm-tools tests/component-wasmtime

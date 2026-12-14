@@ -325,7 +325,12 @@ class ResourceStore
 
     /// Keeps owns no table holds any more for the store's end or lockdown, which destroys each host resource
     /// among them once, as it destroys the ones a table still holds: what a failed lowering leaves of owns
-    /// whose guest holder locked the store down (ComponentStore::undeliver()).
+    /// whose guest holder locked the store down (ComponentStore::undeliver()). Uncapped, as it needs no cap:
+    /// every path here fails in a way that locks the store down (a trap, or a host call's HostOwns or
+    /// ResourceExhausted), after which no guest runs, so the list grows by one failure's owns at most. An
+    /// async call lifts its arguments when its callee starts (on_start), so a subtask cancelled before that
+    /// orphans nothing: its owns stay in the caller's table
+    /// (Unwind.cancelBeforeStartLeavesTheOwnsWithTheCaller).
     /// @param owns The owns.
     /// @throws std::bad_alloc When they cannot be stored.
     void adoptOrphans(std::span<ResourceValue const> owns);

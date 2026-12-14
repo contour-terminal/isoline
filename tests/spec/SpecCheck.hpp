@@ -192,11 +192,6 @@ struct SkipReasonRow
 /// Anything else is refused: an entry without one of these reasons, of its use, fails its file. Adding a
 /// reason is adding a row.
 inline constexpr auto SkipReasons = std::to_array<SkipReasonRow>({
-    { .prefix = "async (P12)",
-      .argument = SkipArgument::None,
-      .suffix = "",
-      .use = ReasonUse::Skip,
-      .meaning = "it runs async code, which P12 implements" },
     { .prefix = "gated ",
       .argument = SkipArgument::Gate,
       .suffix = "",

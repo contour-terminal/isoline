@@ -23,7 +23,6 @@
 #include <isoline/component/binary/testing/Builder.hpp>
 #include <isoline/component/binary/testing/DecoderFixtures.hpp>
 #include <isoline/component/canonical/Layout.hpp>
-#include <isoline/component/testing/StagedFeatures.hpp>
 #include <isoline/component/text/Forms.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/component/validate/Validator.hpp>
@@ -400,23 +399,27 @@ TEST_CASE("Validator.ownNeedsResource")
     CHECK(accepted(good.pool()));
 }
 
-TEST_CASE("Validator.asyncRefusedUntilP12")
+TEST_CASE("Validator.asyncRefusedWithoutItsFeature")
 {
     auto builder = ComponentBuilder {};
     std::ignore = builder.type(TypeDefinition { .type = functionOf({}, std::nullopt, Asyncness::Async) });
-    // Refused even under wasi03(), which enables 🔀: P11 decodes async and does not implement it.
-    for (auto const features: { ComponentFeatureSet::defaults(), ComponentFeatureSet::wasi03() })
+    // Refused by every set without 🔀, such as WASI 0.3's without it; wasi03() admits it (P12 D16), as
+    // Wasmtime 51 enables cm-async by default.
+    auto const withoutAsync =
+        ComponentFeatureSet::defaults().with(ComponentFeature::Map).with(ComponentFeature::Implements);
+    for (auto const features: { ComponentFeatureSet::defaults(), withoutAsync })
     {
         auto const refused = refusal(builder.pool(), features);
         CHECK(refused.code == ValidationErrorCode::FeatureDisabled);
         CHECK(refused.disabled == ComponentFeature::Async);
         CHECK(specMessage(refused) == "async component functions require the component model async feature");
     }
+    CHECK(accepted(builder.pool(), ComponentFeatureSet::wasi03()));
     // So are stream and future, whatever their payload.
-    CHECK(
-        refusalText(oneType(StreamType { .element = PrimitiveValueType::U8 }), ComponentFeatureSet::wasi03())
-        == "`stream` requires the component model async feature");
-    CHECK(refusal(oneType(FutureType {}), ComponentFeatureSet::wasi03()).disabled == ComponentFeature::Async);
+    CHECK(refusalText(oneType(StreamType { .element = PrimitiveValueType::U8 }), withoutAsync)
+          == "`stream` requires the component model async feature");
+    CHECK(refusal(oneType(FutureType {}), withoutAsync).disabled == ComponentFeature::Async);
+    CHECK(accepted(oneType(FutureType {}), ComponentFeatureSet::wasi03()));
     // 📝 is refused whatever the set; 🔧 is implemented (P12 D16), refused only without its feature.
     auto const everything = ComponentFeatureSet::wasi03()
                                 .with(ComponentFeature::FixedLengthLists)
@@ -887,8 +890,7 @@ TEST_CASE("Validator.canonRefusalsAreWasmToolsTexts")
     // once async, which it needs too, is admitted.
     auto const admitting = [](std::optional<ComponentFeature> gate) {
         return gate == ComponentFeature::Forward
-                   ? isoline::component::testing::admittingStaged(
-                         ComponentFeatureSet::defaults().with(ComponentFeature::Async))
+                   ? ComponentFeatureSet::defaults().with(ComponentFeature::Async)
                    : ComponentFeatureSet::defaults();
     };
     for (auto const& row: isoline::component::binary::CanonBuiltinTable)

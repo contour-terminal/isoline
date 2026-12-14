@@ -4,31 +4,16 @@
 #include <cstddef>
 #include <set>
 #include <string_view>
-#include <type_traits>
 
 #include <isoline/component/Features.hpp>
-#include <isoline/component/testing/StagedFeatures.hpp>
 
 using isoline::component::ComponentFeature;
 using isoline::component::ComponentFeatureCount;
-using isoline::component::componentFeatureRow;
 using isoline::component::ComponentFeatureSet;
 using isoline::component::ComponentFeatureTable;
 using isoline::component::decodeAdmits;
 using isoline::component::Implementation;
-using isoline::component::StagedFeaturesKey;
 using isoline::component::validationAdmits;
-using isoline::component::testing::admittingStaged;
-using isoline::component::testing::StagedFeaturesAccess;
-
-namespace
-{
-/// Whether a set admits staged features through a call that names no testing key: an embedder's call,
-/// which the public header must not offer.
-template <typename Set>
-concept AdmitsStagedWithoutKey = requires(Set const set) { set.admittingStaged(); }
-                                 || requires(Set const set) { set.admittingStaged({}); };
-} // namespace
 
 TEST_CASE("Features.tableCoversEveryEnumerator")
 {
@@ -87,8 +72,8 @@ TEST_CASE("Features.namesAreWasmToolsFlags")
 TEST_CASE("Features.p11Support")
 {
     // P11 implements what WASI 0.3.2 adopted bar concurrency and refuses the rest; P12 implements
-    // fixed-length lists and 64-bit memories and stages async, its stackful form, threading and the more
-    // async built-ins (D16).
+    // fixed-length lists, 64-bit memories and the asynchronous half: async, its stackful form, threading, the
+    // more async built-ins and forward (D16).
     for (auto const& row: ComponentFeatureTable)
     {
         auto const expected = [&] {
@@ -97,12 +82,12 @@ TEST_CASE("Features.p11Support")
                 case ComponentFeature::Map:
                 case ComponentFeature::Implements:
                 case ComponentFeature::FixedLengthLists:
-                case ComponentFeature::Memory64: return Implementation::Implemented;
+                case ComponentFeature::Memory64:
                 case ComponentFeature::Async:
                 case ComponentFeature::StackfulAsync:
                 case ComponentFeature::Threading:
                 case ComponentFeature::MoreAsyncBuiltins:
-                case ComponentFeature::Forward: return Implementation::Staged;
+                case ComponentFeature::Forward: return Implementation::Implemented;
                 default: return Implementation::Refused;
             }
         }();
@@ -116,10 +101,12 @@ TEST_CASE("Features.p11Support")
 TEST_CASE("Features.admission")
 {
     auto const wasi = ComponentFeatureSet::wasi03();
-    // Staged: the decoder admits async, the validator does not unless the set admits staged features.
+    // Implemented: both admit it, when the set enables it; an embedder's set validates async (P12).
     CHECK(decodeAdmits(wasi, ComponentFeature::Async));
-    CHECK_FALSE(validationAdmits(wasi, ComponentFeature::Async));
-    // Implemented: both admit it, when the set enables it.
+    CHECK(validationAdmits(wasi, ComponentFeature::Async));
+    CHECK_FALSE(validationAdmits(ComponentFeatureSet::defaults(), ComponentFeature::Async));
+    CHECK_FALSE(validationAdmits(wasi, ComponentFeature::StackfulAsync));
+    CHECK(validationAdmits(wasi.with(ComponentFeature::StackfulAsync), ComponentFeature::StackfulAsync));
     CHECK(decodeAdmits(wasi, ComponentFeature::Map));
     CHECK(validationAdmits(wasi, ComponentFeature::Map));
     CHECK_FALSE(decodeAdmits(ComponentFeatureSet::defaults(), ComponentFeature::Map));
@@ -129,37 +116,4 @@ TEST_CASE("Features.admission")
     CHECK(values.contains(ComponentFeature::Values));
     CHECK_FALSE(decodeAdmits(values, ComponentFeature::Values));
     CHECK_FALSE(validationAdmits(values, ComponentFeature::Values));
-}
-
-TEST_CASE("Features.stagedAdmissionNeedsTheTestingKey")
-{
-    // Only the non-installed testing header (component/testing/StagedFeatures.hpp) makes the key that
-    // admits staged features: the installed header alone offers no call that admits them.
-    CHECK_FALSE(AdmitsStagedWithoutKey<ComponentFeatureSet>);
-    CHECK_FALSE(std::is_default_constructible_v<StagedFeaturesKey>);
-    CHECK(ComponentFeatureSet::wasi03().admittingStaged(StagedFeaturesAccess::key())
-          == admittingStaged(ComponentFeatureSet::wasi03()));
-}
-
-TEST_CASE("Features.stagedAdmittedOnlyWhenAsked")
-{
-    // A staged feature is validated only by a set that admits staged features: the tests and the spec
-    // runner ask for it, an embedder's set does not.
-    CHECK_FALSE(validationAdmits(ComponentFeatureSet::wasi03(), ComponentFeature::Async));
-    CHECK(validationAdmits(admittingStaged(ComponentFeatureSet::wasi03()), ComponentFeature::Async));
-    CHECK_FALSE(validationAdmits(admittingStaged(ComponentFeatureSet::defaults()), ComponentFeature::Async));
-    CHECK(componentFeatureRow(ComponentFeature::Async).p11 == Implementation::Staged);
-    CHECK(componentFeatureRow(ComponentFeature::StackfulAsync).p11 == Implementation::Staged);
-    // Staged admission is a property of the set, not a feature: it changes no feature's membership.
-    CHECK_FALSE(ComponentFeatureSet::wasi03().admitsStaged());
-    CHECK(admittingStaged(ComponentFeatureSet::wasi03()).admitsStaged());
-    CHECK(admittingStaged(ComponentFeatureSet::wasi03()).contains(ComponentFeature::Async));
-    CHECK_FALSE(admittingStaged(ComponentFeatureSet::wasi03()).contains(ComponentFeature::StackfulAsync));
-    CHECK(admittingStaged(ComponentFeatureSet::wasi03()) != ComponentFeatureSet::wasi03());
-    // An implemented feature needs no staging; a refused one is not admitted by it.
-    CHECK(validationAdmits(ComponentFeatureSet::wasi03(), ComponentFeature::Map));
-    auto const values = admittingStaged(ComponentFeatureSet::defaults().with(ComponentFeature::Values));
-    CHECK_FALSE(validationAdmits(values, ComponentFeature::Values));
-    // Staged features are decoded, as Decoded ones are.
-    CHECK(decodeAdmits(ComponentFeatureSet::wasi03(), ComponentFeature::Async));
 }

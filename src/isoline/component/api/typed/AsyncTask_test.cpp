@@ -108,7 +108,7 @@ struct BasicRig
     ApiHarness harness {};
     isoline::component::api::Component component { harness.load(
         isoline::component::runtime::testing::componentOfText(GuestText),
-        ComponentConfig { .features = isoline::component::runtime::testing::stagedOptions(
+        ComponentConfig { .features = isoline::component::runtime::testing::asyncOptions(
                                           isoline::api::ExecutionEngine::Reference)
                                           .features }) };
     Linker linker { ComponentConfig {} };

@@ -101,11 +101,11 @@ using isoline::component::runtime::TaskExclusivity;
 using isoline::component::runtime::Thread;
 using isoline::component::runtime::testing::coreModule;
 using RuntimeCallError = isoline::component::runtime::CallError;
+using isoline::component::runtime::testing::asyncOptions;
 using isoline::component::runtime::testing::embedderFailure;
 using isoline::component::runtime::testing::functionType;
 using isoline::component::runtime::testing::option;
 using isoline::component::runtime::testing::RecordingDestructor;
-using isoline::component::runtime::testing::stagedOptions;
 using isoline::component::types::DefinedType;
 using isoline::component::types::ValueKind;
 using isoline::runtime::testing::ReportedContractChecks;
@@ -2374,7 +2374,7 @@ struct BlockedInHostRig
       (func (export "trap") (canon lift (core func $i "trap")))
       (func (export "overflow") (canon lift (core func $i "overflow")))
       (export "never" (func $g "never"))))"),
-        ComponentConfig { .features = stagedOptions(isoline::api::ExecutionEngine::Reference).features });
+        ComponentConfig { .features = asyncOptions(isoline::api::ExecutionEngine::Reference).features });
     std::shared_ptr<CallbackDestructor> destructor = std::make_shared<CallbackDestructor>();
     HostResourceType type { "r", destructor };
     Linker linker { ComponentConfig {} };
@@ -2641,7 +2641,7 @@ struct FailingOwnsRig
       (export "take" (func $callee "take"))
       (export "return-then-trap" (func $callee "return-then-trap"))
       (export "post-trap" (func $inline "post-trap"))))"),
-        ComponentConfig { .features = stagedOptions(isoline::api::ExecutionEngine::Reference).features });
+        ComponentConfig { .features = asyncOptions(isoline::api::ExecutionEngine::Reference).features });
     std::shared_ptr<RecordingDestructor> destructor = std::make_shared<RecordingDestructor>();
     HostResourceType type { "r", destructor };
     Linker linker { ComponentConfig {} };

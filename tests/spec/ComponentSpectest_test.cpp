@@ -17,7 +17,6 @@
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
-#include <isoline/component/testing/StagedFeatures.hpp>
 #include <isoline/component/text/Forms.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -103,8 +102,7 @@ TEST_CASE("ComponentSpectest.asyncRowsResolve")
     using isoline::component::api::PendingState;
     using isoline::component::api::RunOutcome;
     auto const engine = isoline::api::Engine { isoline::api::EngineConfig {} };
-    auto const config = ComponentConfig { .features = isoline::component::testing::admittingStaged(
-                                              isoline::component::ComponentFeatureSet::wasi03()) };
+    auto const config = ComponentConfig { .features = isoline::component::ComponentFeatureSet::wasi03() };
     auto linker = makeComponentSpectest(engine, config);
     if (!linker)
         FAIL(linker.error());

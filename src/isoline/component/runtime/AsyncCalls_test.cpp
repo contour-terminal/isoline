@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Async lift and lower, task.return and the two loops of P12 D10 (Task 4c): each component is written in the
-// text format, loaded with the staged features admitted, and called on every engine.
+// text format, loaded with the async features, and called on every engine.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
@@ -36,7 +36,6 @@
 #include <isoline/component/runtime/Waitables.hpp>
 #include <isoline/component/runtime/testing/Concurrency.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
-#include <isoline/component/testing/StagedFeatures.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/fiber/testing/SystemFiberStacks.hpp>
 
@@ -53,6 +52,7 @@ using isoline::component::runtime::StoreState;
 using isoline::component::runtime::WaitableEntry;
 using isoline::component::runtime::WaitableSet;
 using isoline::component::runtime::WaitableSetEntry;
+using isoline::component::runtime::testing::asyncOptions;
 using isoline::component::runtime::testing::call;
 using isoline::component::runtime::testing::componentOfText;
 using isoline::component::runtime::testing::concurrencyOf;
@@ -63,19 +63,18 @@ using isoline::component::runtime::testing::Harness;
 using isoline::component::runtime::testing::HarnessOptions;
 using isoline::component::runtime::testing::hostFunction;
 using isoline::component::runtime::testing::importsOf;
-using isoline::component::runtime::testing::stagedOptions;
 using isoline::component::runtime::testing::trapCodeOf;
 using isoline::component::runtime::testing::u32Result;
 
 namespace
 {
 
-/// A harness of @p text on @p engine, the staged features admitted, its calls on fibers by @p fibers.
+/// A harness of @p text on @p engine, the async features on, its calls on fibers by @p fibers.
 [[nodiscard]] Harness asyncHarness(std::string_view text,
                                    isoline::api::ExecutionEngine engine,
                                    FiberPolicy fibers = FiberPolicy::Static)
 {
-    return Harness { componentOfText(text), stagedOptions(engine, fibers) };
+    return Harness { componentOfText(text), asyncOptions(engine, fibers) };
 }
 
 // Catch2's assertions throw, and a host function runs inside noexcept frames: each host function below
@@ -547,7 +546,7 @@ TEST_CASE("AsyncCalls.threadCapRefusalLeaksNothing")
     // fiber pool and the instance's thread table as they were, and the call fails Threads.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
-    auto options = stagedOptions(engine);
+    auto options = asyncOptions(engine);
     options.limits.maxThreads = 1;
     auto harness = Harness { componentOfText(callbackComponent(
                                  "(i32.or (i32.shl (call $set-new) (i32.const 4)) (i32.const 2))")),
@@ -796,7 +795,7 @@ TEST_CASE("AsyncCalls.waitingCallbackTasksHoldNoStack")
     // all of them complete once their events come.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
-    auto options = stagedOptions(engine);
+    auto options = asyncOptions(engine);
     options.limits.maxFiberStackBytes = 4 * options.limits.fiberHostReserveBytes;
     auto harness = Harness { componentOfText(WaitingCallbackTasks), options };
     auto threadsAtProbe = std::optional<std::size_t> {};
@@ -855,7 +854,7 @@ TEST_CASE("AsyncCalls.asyncLowerRefusalReleasesSubtask")
     // it charged no longer.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
-    auto options = stagedOptions(engine);
+    auto options = asyncOptions(engine);
     options.limits.maxThreads = 1;
     auto harness = Harness { componentOfText(ReturnsAgainFromCallback), options };
     auto const instance = harness.instance();
@@ -1138,7 +1137,7 @@ TEST_CASE("AsyncCalls.directCallOnAFiberWithAFullThreadTableTrapsThreads")
     // before `get` runs, and locks the store down at once, as a trap does.
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
-    auto options = stagedOptions(engine);
+    auto options = asyncOptions(engine);
     options.limits.maxThreads = 1;
     auto harness = Harness { componentOfText(AsyncCallerOfDirectTaskReturn), options };
     auto& store = *harness.store;

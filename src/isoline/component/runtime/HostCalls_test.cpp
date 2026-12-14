@@ -57,6 +57,7 @@ using isoline::component::runtime::ResolvedImports;
 using isoline::component::runtime::StoreState;
 using isoline::component::runtime::Subtask;
 using isoline::component::runtime::testing::ArgumentOwnership;
+using isoline::component::runtime::testing::asyncOptions;
 using isoline::component::runtime::testing::call;
 using isoline::component::runtime::testing::CallOutcome;
 using isoline::component::runtime::testing::componentOfText;
@@ -64,7 +65,6 @@ using isoline::component::runtime::testing::embedderFailure;
 using isoline::component::runtime::testing::Engines;
 using isoline::component::runtime::testing::Harness;
 using isoline::component::runtime::testing::HarnessOptions;
-using isoline::component::runtime::testing::stagedOptions;
 using isoline::component::runtime::testing::trapCodeOf;
 using isoline::component::runtime::testing::u32Result;
 using isoline::component::runtime::testing::Watchdog;
@@ -259,7 +259,7 @@ constexpr auto StartedAtOne = (1U << 4U) | 1U;
 struct HostRig
 {
     explicit HostRig(AsyncHost::Body body,
-                     HarnessOptions const& options = stagedOptions(isoline::api::ExecutionEngine::Reference)):
+                     HarnessOptions const& options = asyncOptions(isoline::api::ExecutionEngine::Reference)):
         host { std::make_shared<AsyncHost>(std::move(body)) },
         imports { .values = { std::shared_ptr<IAsyncHostCallee> { host } }, .imports = { 0 } },
         harness { componentOfText(HostCaller), withAsyncCancel(options) },
@@ -415,7 +415,7 @@ TEST_CASE("HostCalls.settledDuringStartReturnsAtOnce")
                             completion->resolve(returning(args.root(0).scalar<uint32_t>() + 1));
                             return {};
                         },
-                         stagedOptions(engine) };
+                         asyncOptions(engine) };
     CHECK(u32Result(rig.callExport("sync")) == 8);
     CHECK(u32Result(rig.callExport("typed")) == 8);
     CHECK(u32Result(rig.callExport("async")) == packed(2, Subtask::State::Returned, 8));
@@ -447,7 +447,7 @@ TEST_CASE("HostCalls.settledLaterFromAnotherThread", "[threading]")
                             });
                             return {};
                         },
-                         stagedOptions(engine) };
+                         asyncOptions(engine) };
     CHECK(u32Result(rig.callExport("sync")) == 8);
     CHECK(u32Result(rig.callExport("typed")) == 8);
     CHECK(u32Result(rig.callExport("async")) == packed(StartedAtOne, Subtask::State::Returned, 8));
@@ -581,7 +581,7 @@ TEST_CASE("HostCalls.cancellationReachesTheHost")
                                 });
                                 return {};
                             },
-                             stagedOptions(engine) };
+                             asyncOptions(engine) };
         // Settled under the request, delivered before the cancel returns: even one that does not wait sees
         // it.
         auto const how = GENERATE(as<std::string_view> {}, "cancel", "cancel-async");
@@ -599,7 +599,7 @@ TEST_CASE("HostCalls.cancellationReachesTheHost")
                                 });
                                 return {};
                             },
-                             stagedOptions(engine) };
+                             asyncOptions(engine) };
         CHECK(u32Result(rig.callExport("cancel")) == packed(StartedAtOne, Subtask::State::Returned, 9));
         CHECK(called == 1);
         rig.checkNothingLeft();
@@ -617,7 +617,7 @@ TEST_CASE("HostCalls.cancellationReachesTheHost")
                                 });
                                 return {};
                             },
-                             stagedOptions(engine) };
+                             asyncOptions(engine) };
         CHECK(u32Result(rig.callExport("cancel"))
               == packed(StartedAtOne, Subtask::State::CancelledBeforeReturned, 0));
         threads.clear();
@@ -628,7 +628,7 @@ TEST_CASE("HostCalls.cancellationReachesTheHost")
     {
         // Nothing answers the request, as for the reference's never-return.
         auto rig = HostRig { [&](ComponentStore&, Values, Completion const&) -> HostResult { return {}; },
-                             stagedOptions(engine) };
+                             asyncOptions(engine) };
         CHECK(trapCodeOf(rig.callExport("cancel")) == TrapCode::Deadlock);
         rig.checkNothingLeft();
     }
@@ -819,7 +819,7 @@ TEST_CASE("HostCalls.recordsAreCharged")
     // Each outstanding call is charged HostCallBytes: a guest that keeps the host waiting runs into
     // maxLiveValueBytes, and the call refused never starts the host.
     isoline::fiber::testing::requireFiberBackends();
-    auto options = stagedOptions(isoline::api::ExecutionEngine::Reference);
+    auto options = asyncOptions(isoline::api::ExecutionEngine::Reference);
     options.limits.maxLiveValueBytes = isoline::component::runtime::HostCallBytes * 8;
     auto kept = std::vector<Completion> {};
     auto rig = HostRig { [&](ComponentStore&, Values, Completion completion) -> HostResult {
@@ -961,7 +961,7 @@ TEST_CASE("HostCalls.nestedCallRunsOnlyItsCalleesInstance")
                             });
                             return {};
                         },
-                         stagedOptions(engine) };
+                         asyncOptions(engine) };
     other = rig.anotherInstance();
     CHECK(u32Result(rig.callExport("async")) == packed(StartedAtOne, Subtask::State::Returned, 3));
     REQUIRE(inner.has_value());
@@ -1033,7 +1033,7 @@ TEST_CASE("HostCalls.nestedHostCalleeRunsOnlyItsInstancesCompletions")
                             });
                             return {};
                         },
-                         stagedOptions(engine) };
+                         asyncOptions(engine) };
     other = rig.anotherInstance();
     CHECK(u32Result(rig.callExport("async")) == packed(StartedAtOne, Subtask::State::Returned, 3));
     REQUIRE(inner.has_value());
@@ -1246,7 +1246,7 @@ TEST_CASE("HostCalls.workCallsAnExportWhoseLoopDrains")
                                 });
                             return posted ? HostResult {} : std::unexpected { embedderFailure() };
                         },
-                         stagedOptions(engine) };
+                         asyncOptions(engine) };
     instances = { rig.instance, rig.anotherInstance(), rig.anotherInstance() };
     CHECK(u32Result(rig.callExport("typed")) == 10);
     REQUIRE(inner.size() == 2);
@@ -1291,7 +1291,7 @@ TEST_CASE("HostCalls.workBlockingOnAFiberLeavesItsDrainSuspended")
                             std::ignore = postWork(store, noting("posted second", nullptr));
                             return {};
                         },
-                         stagedOptions(engine) };
+                         asyncOptions(engine) };
     other = rig.anotherInstance();
     CHECK(u32Result(rig.callExport("relay")) == 1);
     REQUIRE(inner.has_value());
@@ -1319,7 +1319,7 @@ TEST_CASE("HostCalls.worksNestNoDeeperThanInvocations")
     };
     auto const where = GENERATE(Where::HostStack, Where::Fiber);
     auto const onFiber = where == Where::Fiber;
-    auto options = stagedOptions(isoline::api::ExecutionEngine::Reference);
+    auto options = asyncOptions(isoline::api::ExecutionEngine::Reference);
     options.limits.maxNestedCalls = nesting;
     auto kept = std::vector<Completion> {};
     auto stack = std::vector<std::uintptr_t> {};
@@ -1379,7 +1379,7 @@ TEST_CASE("HostCalls.endlessWorkEnds")
     // loop ends with an interrupt, or, when the work calls the guest, with the entry's step budget.
     isoline::fiber::testing::requireFiberBackends();
     auto const name = GENERATE(as<std::string_view> {}, "sync", "typed");
-    auto options = stagedOptions(isoline::api::ExecutionEngine::Reference);
+    auto options = asyncOptions(isoline::api::ExecutionEngine::Reference);
     auto kept = std::vector<Completion> {};
     auto handle = std::optional<CompletionHandle> {};
     auto runs = 0U;

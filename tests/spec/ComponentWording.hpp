@@ -122,6 +122,9 @@ inline constexpr auto ComponentWording = std::to_array<WordingRow>({
       .wording = "expected type `$1`, found type `$2`" },
     // A text error: wasm-tools' crates/wast (lexer.rs, resolve/names.rs, component/*.rs).
     { .stage = Stage::Decode, .pattern = "^illegal escape", .wording = "invalid string escape" },
+    // A keyword the text does not know where it expects one of several, such as a canon builtin the
+    // component model removed: parser.rs's Lookahead1::error, "unexpected token, expected one of: …".
+    { .stage = Stage::Decode, .pattern = "^unknown operator", .wording = "unexpected token" },
     // A u32 the text gives past 2^32 - 1, such as a fixed-length list's length (lexer.rs: integers).
     { .stage = Stage::Decode,
       .pattern = "^i32 constant out of range",

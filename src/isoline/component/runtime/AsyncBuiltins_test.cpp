@@ -62,6 +62,7 @@ using isoline::component::runtime::taskCancel;
 using isoline::component::runtime::TaskExclusivity;
 using isoline::component::runtime::TaskId;
 using isoline::component::runtime::taskReturn;
+using isoline::component::runtime::testing::asyncOptions;
 using isoline::component::runtime::testing::call;
 using isoline::component::runtime::testing::componentOfText;
 using isoline::component::runtime::testing::CoreStore;
@@ -73,7 +74,6 @@ using isoline::component::runtime::testing::HarnessOptions;
 using isoline::component::runtime::testing::hostFunction;
 using isoline::component::runtime::testing::importsOf;
 using isoline::component::runtime::testing::SchedulerHarness;
-using isoline::component::runtime::testing::stagedOptions;
 using isoline::component::runtime::testing::trapCodeOf;
 using isoline::component::runtime::testing::u32Result;
 
@@ -178,7 +178,7 @@ class AsyncFunction
 [[nodiscard]] HarnessOptions threadingOptions(isoline::api::ExecutionEngine engine,
                                               FiberPolicy fibers = FiberPolicy::Static)
 {
-    auto options = stagedOptions(engine, fibers);
+    auto options = asyncOptions(engine, fibers);
     options.features = options.features.with(isoline::component::ComponentFeature::Threading)
                            .with(isoline::component::ComponentFeature::MoreAsyncBuiltins);
     return options;
@@ -1425,7 +1425,7 @@ TEST_CASE("AsyncBuiltins.taskReturnFromSyncTaskTraps")
     auto const asyncness = GENERATE(std::string_view {}, std::string_view { "async" });
     CAPTURE(asyncness);
     auto harness =
-        Harness { componentOfText(syncLiftCallingTaskReturn(asyncness)), stagedOptions(engine, fibers) };
+        Harness { componentOfText(syncLiftCallingTaskReturn(asyncness)), asyncOptions(engine, fibers) };
     CHECK(trapCodeOf(call(*harness.store, harness.instance(), "f")) == TrapCode::TaskSynchronous);
 }
 
