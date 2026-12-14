@@ -315,8 +315,10 @@ source.component-model.repository = https://github.com/WebAssembly/component-mod
 source.component-model.commit = f78ac03c178ad0f51b307852087792f1f164dc34
 source.component-model.tests = test
 source.component-model.features-from = lock
-# The features test/README.md runs the reference tests with, as Wasmtime's `-W` flags name them.
-source.component-model.features = cm-more-async-builtins,cm-threading,cm-async-stackful,cm-implements,cm-fixed-length-lists,cm-map
+# The features test/README.md runs the reference tests with, as Wasmtime's `-W` flags name them, and
+# cm-forward, which README.md leaves out because the files that need it (forward.wast, post-return.wast) are
+# in the suite's nyi.txt for Wasmtime; the pinned wasm-tools validates them with it.
+source.component-model.features = cm-more-async-builtins,cm-threading,cm-async-stackful,cm-implements,cm-fixed-length-lists,cm-map,cm-forward
 # The wasm-tools release the oracle is (wasm-tools.version above).
 source.component-wasm-tools.repository = https://github.com/bytecodealliance/wasm-tools
 source.component-wasm-tools.commit = 7a2fa422cdf9aeeaf488a2acac8bc94a078bfa32

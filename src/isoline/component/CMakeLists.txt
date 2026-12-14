@@ -22,6 +22,7 @@ target_sources(isoline_component
         validate/Names.cpp
         validate/Subtyping.cpp
         runtime/AsyncBuiltins.cpp
+        runtime/BuiltinCalls.cpp
         runtime/Builtins.cpp
         runtime/ElementTypes.cpp
         runtime/HandleTable.cpp
@@ -33,6 +34,7 @@ target_sources(isoline_component
         runtime/Calls.cpp
         runtime/Waitables.cpp
         runtime/Streams.cpp
+        runtime/StreamBuiltins.cpp
         runtime/Threads.cpp
         runtime/Scheduler.cpp
         validate/Validator.cpp
@@ -59,6 +61,7 @@ target_sources(isoline_component
             validate/Subtyping.hpp
             validate/ValidatedComponent.hpp
             runtime/AsyncBuiltins.hpp
+            runtime/BuiltinCalls.hpp
             runtime/Builtins.hpp
             runtime/ElementTypes.hpp
             runtime/HandleTable.hpp
@@ -70,6 +73,7 @@ target_sources(isoline_component
             runtime/Calls.hpp
             runtime/Waitables.hpp
             runtime/Streams.hpp
+            runtime/StreamBuiltins.hpp
             runtime/Growth.hpp
             runtime/CallSides.hpp
             runtime/Threads.hpp

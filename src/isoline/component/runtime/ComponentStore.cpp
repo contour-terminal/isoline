@@ -642,7 +642,16 @@ struct ComponentStore::Instantiation
                 return fail(InstantiationFailureKind::ImportMismatch); // uncovered(validated-slot)
             table = *found;
         }
+        // An end's element type is identified once per store; a built-in's type no function passes is
+        // identified here, before its factory asks for it (elementsOf()).
+        if (row.operand == BuiltinOperand::EndType)
+        {
+            Require(step.valueType.has_value());
+            if (auto identified = identifyEnds(frame, *step.valueType); !identified)
+                return identified;
+        }
         auto const builtin = row.factory(BuiltinBinding { .host = store,
+                                                          .builtin = step.builtin,
                                                           .instance = frame.instance,
                                                           .type = type,
                                                           .side = sideOf(frame),

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <isoline/component/binary/Decoder.hpp>
+#include <isoline/component/runtime/Builtins.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::component::runtime
@@ -236,7 +237,7 @@ namespace
                                                              .builtin = canon.builtin,
                                                              .immediates = canon.immediates,
                                                              .options = optionsOf(canon),
-                                                             .valueType = valueTypeOf(canon.result),
+                                                             .valueType = valueTypeOf(canon),
                                                              .startType = startTypeOf(canon) });
                     return;
             }
@@ -292,6 +293,18 @@ namespace
                 std::get_if<types::CoreFunctionTypeId>(&_info.coreTypes[canon.immediates[0]]);
             Require(function != nullptr);
             return _arena[*function];
+        }
+
+        /// The value type the built-in @p canon names, resolved in the arena: the stream or future type of a
+        /// built-in of BuiltinOperand::EndType (its first immediate, validated), else its `resultlist`'s.
+        [[nodiscard]] std::optional<types::TypeId> valueTypeOf(binary::CanonDefinition const& canon) const
+        {
+            if (builtinHandlerRow(canon.builtin).operand != BuiltinOperand::EndType)
+                return valueTypeOf(canon.result);
+            Require(!canon.immediates.empty() && canon.immediates[0] < _info.types.size());
+            auto const* defined = std::get_if<types::TypeId>(&_info.types[canon.immediates[0]].type);
+            Require(defined != nullptr); // validation found a stream or a future type there
+            return *defined;
         }
 
         /// The value type @p type names in the scope, resolved in the arena; none for none.

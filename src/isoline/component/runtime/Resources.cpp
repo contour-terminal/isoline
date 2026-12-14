@@ -190,6 +190,22 @@ std::expected<Waitable*, Trap> waitableAt(InstanceTables& instances,
     return waitable->waitable;
 }
 
+std::expected<End*, Trap> endAt(
+    InstanceTables& instances, uint32_t instance, uint32_t index, WaitableKind kind, ElementTypeId elements)
+{
+    auto const found = waitableAt(instances, instance, index, kind);
+    if (!found)
+        return std::unexpected { found.error() };
+    auto* const end = static_cast<End*>(*found);
+    if (end->elementType().identity != elements)
+    {
+        auto const word = WaitableKindWords[static_cast<std::size_t>(kind)];
+        return std::unexpected { trapOf(
+            TrapCode::WrongHandleType, index, word, std::format("a {} of other elements", word)) };
+    }
+    return end;
+}
+
 std::expected<WaitableSet*, Trap> waitableSetAt(InstanceTables& instances, uint32_t instance, uint32_t index)
 {
     auto entry = instances[instance].handles.get(index);
@@ -288,16 +304,11 @@ std::expected<canonical::EndValue, Trap> ResourceOperations::liftEnd(types::Type
                                                                      uint32_t index)
 {
     auto const wanted = readableEndOf(arena, type, *_bindings);
-    auto const found = waitableAt(_resources->instances(), _instance, index, wanted.kind);
+    auto const found =
+        endAt(_resources->instances(), _instance, index, wanted.kind, wanted.elements.identity);
     if (!found)
         return std::unexpected { found.error() };
-    auto& end = static_cast<End&>(**found);
-    if (end.elementType().identity != wanted.elements.identity)
-    {
-        auto const word = WaitableKindWords[static_cast<std::size_t>(wanted.kind)];
-        return std::unexpected { trapOf(
-            TrapCode::WrongHandleType, index, word, std::format("a {} of other elements", word)) };
-    }
+    auto& end = **found;
     if (auto const admitted = end.admitLift(); !admitted)
         return std::unexpected { admitted.error() };
     auto const removed = table().remove(index);

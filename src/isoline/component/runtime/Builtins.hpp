@@ -22,6 +22,7 @@ namespace isoline::component::runtime
 
 struct BuiltinBinding;
 class ComponentStore;
+class EndTable;
 class Task;
 
 /// What a canonical built-in reaches of its store while a core instance calls it. Task 15's
@@ -34,6 +35,10 @@ class IBuiltinHost
     /// The store's resource state.
     /// @return It.
     [[nodiscard]] virtual ResourceStore& resources() noexcept = 0;
+
+    /// The store's stream and future ends, which the stream and future built-ins make, copy through and drop.
+    /// @return Its EndTable.
+    [[nodiscard]] virtual EndTable& ends() noexcept = 0;
 
     /// Where a built-in's trap waits while it crosses the core frames as carrierTrap().
     /// @return The store's carrier.
@@ -127,12 +132,15 @@ enum class BuiltinSupport : uint8_t
 /// immediates name there, and its canonical options resolved.
 struct BuiltinBinding
 {
-    IBuiltinHost& host;         ///< The store; outlives the function.
+    IBuiltinHost& host; ///< The store; outlives the function.
+    /// The built-in, for a factory that makes the core functions of several (makeEndBuiltin()).
+    binary::CanonBuiltin builtin = binary::CanonBuiltin::ResourceNew;
     uint32_t instance = 0;      ///< The component instance whose `canon` defines it.
     ResourceTypeIndex type {};  ///< The runtime resource type of its type index, for a resource built-in.
     InstanceSide side {};       ///< The defining instance's types and bindings.
     ResolvedOptions options {}; ///< Its canonical options, resolved.
-    /// The value type its `resultlist` names, in the side's arena: `task.return`'s result, if any.
+    /// The value type it names, in the side's arena: `task.return`'s result, if any, or the stream or future
+    /// type of a built-in of BuiltinOperand::EndType.
     std::optional<types::TypeId> valueType {};
     std::optional<isoline::api::Table> table {}; ///< The table it reads (`thread.new-indirect`).
     /// Its stored immediates, as binary::CanonDefinition keeps them (`context.get`'s type and slot,
@@ -153,6 +161,9 @@ enum class BuiltinOperand : uint8_t
     /// Its second immediate is a core table, BuiltinBinding::table, and its start type is resolved:
     /// BuiltinBinding::startType (`thread.new-indirect`).
     StartTable,
+    /// Its first immediate is a stream or a future type, BuiltinBinding::valueType, whose ends' element type
+    /// instantiation identifies before the factory runs (ElementTypeTable::identify()).
+    EndType,
 };
 
 /// A built-in's core function: its core type and implementation, for api::Store::define().
@@ -229,6 +240,10 @@ struct BuiltinHandlerRow
 /// @copydoc makeBackpressureInc
 [[nodiscard]] BuiltinFunction makeThreadYieldThenPromote(BuiltinBinding const& binding);
 
+/// The core function of a stream or future built-in (StreamBuiltins.cpp), the one BuiltinBinding::builtin
+/// names, of the core type validation gives it. Precondition: the binding has a store and a valueType.
+[[nodiscard]] BuiltinFunction makeEndBuiltin(BuiltinBinding const& binding);
+
 /// A row of BuiltinHandlerTable for a built-in that needs no operand.
 /// @param builtin The built-in.
 /// @param factory What makes its core function.
@@ -240,6 +255,17 @@ struct BuiltinHandlerRow
                                .support = BuiltinSupport::Implemented,
                                .factory = factory,
                                .operand = BuiltinOperand::None };
+}
+
+/// A row of BuiltinHandlerTable for a stream or future built-in (BuiltinOperand::EndType).
+/// @param builtin The built-in.
+/// @return Its row.
+[[nodiscard]] consteval BuiltinHandlerRow endBuiltin(binary::CanonBuiltin builtin) noexcept
+{
+    return BuiltinHandlerRow { .builtin = builtin,
+                               .support = BuiltinSupport::Implemented,
+                               .factory = &makeEndBuiltin,
+                               .operand = BuiltinOperand::EndType };
 }
 
 /// The first built-in BuiltinHandlerTable holds: `lift` and `lower` are not built-ins of their own but
@@ -282,22 +308,22 @@ inline constexpr auto BuiltinHandlerTable = std::to_array<BuiltinHandlerRow>({
     implemented(binary::CanonBuiltin::ContextSet, &makeContextSet),
     implemented(binary::CanonBuiltin::SubtaskCancel, &makeSubtaskCancel),
     implemented(binary::CanonBuiltin::SubtaskDrop, &makeSubtaskDrop),
-    unimplemented(binary::CanonBuiltin::StreamNew),
-    unimplemented(binary::CanonBuiltin::StreamRead),
-    unimplemented(binary::CanonBuiltin::StreamWrite),
-    unimplemented(binary::CanonBuiltin::StreamCancelRead),
-    unimplemented(binary::CanonBuiltin::StreamCancelWrite),
-    unimplemented(binary::CanonBuiltin::StreamDropReadable),
-    unimplemented(binary::CanonBuiltin::StreamDropWritable),
-    unimplemented(binary::CanonBuiltin::StreamForward),
-    unimplemented(binary::CanonBuiltin::FutureNew),
-    unimplemented(binary::CanonBuiltin::FutureRead),
-    unimplemented(binary::CanonBuiltin::FutureWrite),
-    unimplemented(binary::CanonBuiltin::FutureCancelRead),
-    unimplemented(binary::CanonBuiltin::FutureCancelWrite),
-    unimplemented(binary::CanonBuiltin::FutureDropReadable),
-    unimplemented(binary::CanonBuiltin::FutureDropWritable),
-    unimplemented(binary::CanonBuiltin::FutureForward),
+    endBuiltin(binary::CanonBuiltin::StreamNew),
+    endBuiltin(binary::CanonBuiltin::StreamRead),
+    endBuiltin(binary::CanonBuiltin::StreamWrite),
+    endBuiltin(binary::CanonBuiltin::StreamCancelRead),
+    endBuiltin(binary::CanonBuiltin::StreamCancelWrite),
+    endBuiltin(binary::CanonBuiltin::StreamDropReadable),
+    endBuiltin(binary::CanonBuiltin::StreamDropWritable),
+    endBuiltin(binary::CanonBuiltin::StreamForward),
+    endBuiltin(binary::CanonBuiltin::FutureNew),
+    endBuiltin(binary::CanonBuiltin::FutureRead),
+    endBuiltin(binary::CanonBuiltin::FutureWrite),
+    endBuiltin(binary::CanonBuiltin::FutureCancelRead),
+    endBuiltin(binary::CanonBuiltin::FutureCancelWrite),
+    endBuiltin(binary::CanonBuiltin::FutureDropReadable),
+    endBuiltin(binary::CanonBuiltin::FutureDropWritable),
+    endBuiltin(binary::CanonBuiltin::FutureForward),
     unimplemented(binary::CanonBuiltin::ErrorContextNew),
     unimplemented(binary::CanonBuiltin::ErrorContextDebugMessage),
     unimplemented(binary::CanonBuiltin::ErrorContextDrop),

@@ -503,7 +503,8 @@ class Thread
     [[nodiscard]] std::expected<WaitOutcome, canonical::Trap> suspend(Cancellable cancellable);
 
     /// Waits until @p ready holds (definitions.py's wait_until). It always suspends, even when @p ready holds
-    /// already (D9: a wait never returns early), and a tick resumes it once it holds.
+    /// already (D9: a wait never returns early; WaitableSet::wait() looks first), and a tick resumes it once
+    /// it holds.
     /// @param ready The predicate.
     /// @param cancellable Whether a cancellation may wake it.
     /// @return As suspend().

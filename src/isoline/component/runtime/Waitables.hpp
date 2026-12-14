@@ -253,7 +253,9 @@ class WaitableSet
     [[nodiscard]] SetWaitScope beginWaiting() noexcept;
 
     /// definitions.py's WaitableSet.wait (`waitable-set.wait`): @p current waits, counted as a waiter, until
-    /// a member has an event pending, and takes the first in join order. It always suspends (D9). A built-in,
+    /// a member has an event pending, and takes the first in join order. With one pending already it takes
+    /// it at once, without suspending, as Wasmtime 51 does and the reference may (D9's one early return;
+    /// the reference suite's async/big-interleaving-test asserts it). A built-in,
     /// it blocks not cancellable: a cancellation of its task neither ends the wait nor is delivered by it
     /// (Wasmtime's waitable-set.wait filters Cancelled out too); only a callback's WAIT is cancellable.
     /// @param current The thread that runs now (checked).

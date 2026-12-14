@@ -389,6 +389,19 @@ class ResourceStore
 class End;
 class EndTable;
 
+/// The stream or future end at @p index of @p instance's table, if it is one of @p kind carrying @p elements:
+/// what a lift and the stream and future built-ins check first (definitions.py's isinstance, then
+/// `end.t != t`).
+/// @param instances The store's instance tables.
+/// @param instance The instance whose table it is (checked).
+/// @param index The guest's handle index.
+/// @param kind The end kind expected.
+/// @param elements What its elements must be.
+/// @return The end; or UnknownHandle, or WrongHandleType for any other entry or an end of other elements.
+/// @throws std::bad_alloc When a trap's message cannot be stored.
+[[nodiscard]] std::expected<End*, Trap> endAt(
+    InstanceTables& instances, uint32_t instance, uint32_t index, WaitableKind kind, ElementTypeId elements);
+
 /// The scope a side's borrows belong to (definitions.py's LiftLowerContext.borrow_scope): the Task of
 /// the call a callee is entered by, where borrows are lowered; the Subtask of the call a caller makes,
 /// where borrows are lifted; none where no borrow may pass (a `realloc`, a result).

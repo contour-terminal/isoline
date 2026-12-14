@@ -1009,7 +1009,9 @@ class ComponentSkipsTest(unittest.TestCase):
             manifest(failures=[])
 
     def test_file_skips(self):
-        self.assertEqual(importer.fileSkipOf("component-model", "async/forward"), "async (P12)")
+        self.assertEqual(importer.fileSkipOf("component-wasm-tools", "async/task-builtins"), "async (P12)")
+        # A file STAGED_FILES lists escapes the staged gates' rule.
+        self.assertIsNone(importer.fileSkipOf("component-model", "async/forward"))
         self.assertEqual(importer.fileSkipOf("component-wasm-tools", "gc/gc"), "core feature cut gc")
         # A gate Isoline implements skips no file: its files run (P12 D16).
         self.assertIsNone(importer.fileSkipOf("component-wasm-tools", "fixed-length-lists"))

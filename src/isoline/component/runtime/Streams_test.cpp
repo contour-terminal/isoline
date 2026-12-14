@@ -449,11 +449,19 @@ TEST_CASE("Streams.busyEndsTrap")
     REQUIRE(copyOf(pair.writer, ends.offering({ 1 }), CopyDirection::Write).has_value());
     CHECK(trapCodeIn(copyOf(pair.writer, ends.offering({ 1 }), CopyDirection::Write))
           == TrapCode::ConcurrentFutureStreamOp);
+    // A busy readable end's handle is removed, as a lift removes it; a writable one's dropped (Wasmtime 51's
+    // handle_table.rs, drop-stream.wast:158-160).
     CHECK(trapCodeIn(pair.writer.dropEnd()) == TrapCode::DropBusyStream);
-    auto future = newPair(ends.table, WaitableKind::ReadableFuture, ends.u32());
     auto out = std::vector<uint32_t> {};
+    auto reading = newPair(ends.table, WaitableKind::ReadableStream, ends.u32());
+    REQUIRE(copyOf(reading.reader, EndsFixture::receiving(1, out), CopyDirection::Read).has_value());
+    CHECK(trapCodeIn(reading.reader.dropEnd()) == TrapCode::RemoveBusyStream);
+    auto future = newPair(ends.table, WaitableKind::ReadableFuture, ends.u32());
     REQUIRE(copyOf(future.reader, EndsFixture::receiving(1, out), CopyDirection::Read).has_value());
-    CHECK(trapCodeIn(future.reader.dropEnd()) == TrapCode::DropBusyFuture);
+    CHECK(trapCodeIn(future.reader.dropEnd()) == TrapCode::RemoveBusyFuture);
+    auto writing = newPair(ends.table, WaitableKind::ReadableFuture, ends.u32());
+    REQUIRE(copyOf(writing.writer, ends.offering({ 1 }), CopyDirection::Write).has_value());
+    CHECK(trapCodeIn(writing.writer.dropEnd()) == TrapCode::DropBusyFuture);
 }
 
 TEST_CASE("Streams.endTableChargesItsBudget")
@@ -1356,7 +1364,7 @@ TEST_CASE("Streams.cancelReportsWhatMoved")
         CHECK(trapCodeIn(copyOf(pair.reader, EndsFixture::receiving(4, out), CopyDirection::Read))
               == TrapCode::ConcurrentFutureStreamOp);
         CHECK(trapCodeIn(pair.reader.cancel(Asyncness::Async)) == TrapCode::CancelWithoutCopy);
-        CHECK(trapCodeIn(pair.reader.dropEnd()) == TrapCode::DropBusyStream);
+        CHECK(trapCodeIn(pair.reader.dropEnd()) == TrapCode::RemoveBusyStream);
         CHECK(pair.reader.takePendingEvent().p2 == packed(CopyResult::Cancelled, 0));
         CHECK(pair.reader.dropEnd().has_value());
     }

@@ -231,37 +231,6 @@ Skips by file and reason:
 
 <!-- component-skips:begin -->
 ```text
-component-model async/big-interleaving-test: 57 × async (P12)
-component-model async/builtin-trap-poisons-instance: 8 × async (P12)
-component-model async/cancel-and-exclusive-lock: 2 × async (P12)
-component-model async/cancel-delivery: 4 × async (P12)
-component-model async/cancel-not-delivered: 2 × async (P12)
-component-model async/cancel-resumed-callback-switch: 4 × async (P12)
-component-model async/cancel-stream: 15 × async (P12)
-component-model async/cancel-subtask: 4 × async (P12)
-component-model async/cancel-targeted-resume: 10 × async (P12)
-component-model async/closed-stream: 3 × async (P12)
-component-model async/cross-task-future: 2 × async (P12)
-component-model async/drop-cross-task-borrow: 7 × async (P12)
-component-model async/drop-stream: 5 × async (P12)
-component-model async/empty-wait: 2 × async (P12)
-component-model async/forward: 95 × async (P12)
-component-model async/future-completion-order: 5 × async (P12)
-component-model async/futures-must-write: 14 × async (P12)
-component-model async/idle-drop: 38 × async (P12)
-component-model async/partial-stream-copies: 9 × async (P12)
-component-model async/passing-resources: 3 × async (P12)
-component-model async/same-component-stream-future: 9 × async (P12)
-component-model async/switch-to-ready-callback: 17 × async (P12)
-component-model async/sync-barges-in: 3 × async (P12)
-component-model async/sync-streams: 2 × async (P12)
-component-model async/trap-if-block-and-sync: 48 × async (P12)
-component-model async/trap-if-done: 31 × async (P12)
-component-model async/trap-if-sync-and-waitable-set: 29 × async (P12)
-component-model async/trap-if-transfer-in-waitable-set: 5 × async (P12)
-component-model async/validate-no-stream-char: 1 × async (P12)
-component-model async/wait-during-callback: 2 × async (P12)
-component-model async/zero-length: 27 × async (P12)
 component-model binary/binary: 4 × async (P12)
 component-model binary/binary: 3 × core feature cut gc
 component-model binary/binary: 11 × upstream nyi.txt
@@ -270,11 +239,7 @@ component-model validation/indicies: 1 × gated 🧵
 component-model validation/instantiation: 1 × core feature cut threads
 component-model validation/kebab: 1 × upstream nyi.txt
 component-model validation/max-value-size: 1 × async (P12)
-component-model values/post-return: 5 × async (P12)
-component-model values/post-return: 61 × upstream nyi.txt
-component-wasm-tools async/async-builtins: 19 × async (P12)
-component-wasm-tools async/futures: 24 × async (P12)
-component-wasm-tools async/streams: 23 × async (P12)
+component-model values/post-return: 66 × async (P12)
 component-wasm-tools async/task-builtins: 49 × async (P12)
 component-wasm-tools attribute-order: 5 × gated 🔗
 component-wasm-tools canon-names: 21 × gated 🔗
