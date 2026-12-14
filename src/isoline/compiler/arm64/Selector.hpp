@@ -182,7 +182,6 @@ enum class EmitterKind : uint8_t
     CallImport,       ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
     CallStub,         ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
     TrapIf,           ///< A comparison of the condition with #0, then Pseudo::TrapIf on ne.
-    TrapIfSubject,    ///< The same, its site storing the subject (Pseudo::TrapIfSubject).
     CheckMemory,      ///< checkMemory32() or checkMemory64(), by the index's type.
     GuardAddress,     ///< guardAddress().
     InBoundsAddress,  ///< inBoundsAddress().
@@ -195,7 +194,7 @@ enum class EmitterKind : uint8_t
     LoadTableElement, ///< loadRef().
     StoreTableElement,      ///< storeRef().
     TableSize,              ///< A table's size through its view.
-    CheckDispatch,          ///< checkDispatch() on the store's dispatch rows.
+    LoadTableRow,           ///< loadTableRow(): a table slot's dispatch row.
     LoadDispatchType,       ///< A dispatch row's TypeId.
     CheckFunctionReference, ///< checkFunctionReference() on the store's dispatch rows.
     TypeId,                 ///< A module type's TypeId.
@@ -204,7 +203,7 @@ enum class EmitterKind : uint8_t
     RefIsNull,              ///< Whether a Ref's kind is Null: tst of its kind byte, cset eq.
     LoadGlobal,             ///< A global's cell read.
     StoreGlobal,            ///< A global's cell written.
-    CallIndirect,           ///< A call through checkDispatch's or checkFunctionReference's row
+    CallIndirect,           ///< A call through loadTableRow's or checkFunctionReference's row
                             ///< (Pseudo::CallDispatched).
     CheckAlignment,         ///< checkAlignment(): tst of the address's low bits, UnalignedAtomic on ne.
     AtomicLoad,             ///< atomicLoad(): ldar.
@@ -255,7 +254,7 @@ enum class EmitterKind : uint8_t
     /// A return_call (P5b Decision D7): of a function of the module, Pseudo::TailCallDirect; of an import,
     /// Pseudo::TailCallDispatched through the import's dispatch row.
     TailCall,
-    /// A return_call_indirect or return_call_ref through checkDispatch's or checkFunctionReference's row:
+    /// A return_call_indirect or return_call_ref through loadTableRow's or checkFunctionReference's row:
     /// Pseudo::TailCallDispatched.
     TailCallIndirect,
     /// throw (P5b Decision D15): its payload to the host scratch, the Throw stub of its tag, then

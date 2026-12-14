@@ -248,19 +248,21 @@ ISOLINE_OPERATION(LoadTableElement, "load_table_element", Pointer, Ref, ReadsMem
 ISOLINE_OPERATION(StoreTableElement, "store_table_element", StoreReference, None, WritesMemory, TableElement)
 ISOLINE_OPERATION(TableSize, "table_size", None, I64, ReadsContext, Table)
 
-// Indirect calls. checkDispatch(reference) returns the guarded address of the dispatch row of the non-null
-// reference's function (guardFunctionAddress()): store-issued, its address lies below the store's functions,
-// so it never traps; under SpectreGuard::Enabled an address at or past the rows' capacity, which only a
-// misspeculated path forms, selects 0. The rows never move, so it is pure. loadDispatchType reads the row's
-// TypeId, typeId the TypeId of a type of the module.
-ISOLINE_OPERATION(CheckDispatch, "check_dispatch", Ref, Pointer, Pure, None)
+// Indirect calls. loadTableRow(slot, index) reads the dispatch row a table slot holds (runtime::RefSlot), what
+// call_indirect calls through, and traps with its `trap` code (UninitializedElement), naming the index as its
+// subject, where the row is null: a null reference's. The slot is checkTable's guarded address; the row was
+// formed within the store's rows where the slot was made (Store::slotOf(), storeTableElement's clamp), so
+// nothing selects it here. loadDispatchType reads the row's TypeId, typeId the TypeId of a type of the module.
+ISOLINE_OPERATION(LoadTableRow, "load_table_row", PointerIndex, Pointer, MayTrap, TableRow)
 ISOLINE_OPERATION(LoadDispatchType, "load_dispatch_type", Pointer, I32, ReadsMemory, None)
 ISOLINE_OPERATION(TypeId, "type_id", None, I32, ReadsContext, TypeIndex)
 // call_ref's callee. checkFunctionReference(reference) traps with its `trap` code (NullFunctionReference)
-// when the reference is null, and returns the guarded address of its function's dispatch row. A non-null
-// function reference's address is one the store issued, always below its dispatch rows, so the address is
-// clamped (SpectreGuard::Enabled) but never compared to trap; the validator typed the reference, so no
-// TypeId is compared either (P5b Decision D8).
+// when the reference is null, and returns the guarded address of its function's dispatch row
+// (guardFunctionAddress()): rows + address × 24. A non-null function reference's address is one the store
+// issued, always below its dispatch rows, so the address is never compared to trap; under
+// SpectreGuard::Enabled an address at or past the rows' capacity, which only a misspeculated path forms,
+// selects 0. The validator typed the reference, so no TypeId is compared either (P5b Decision D8). It is
+// the root guard of every use of a dispatch row (GuardedUseTable), loadTableRow's included.
 ISOLINE_OPERATION(CheckFunctionReference, "check_function_reference", Ref, Pointer, MayTrap, Trap)
 
 // References: a Ref is one 64-bit word, kind | heap.kind << 8 | address << 32.
@@ -296,7 +298,7 @@ ISOLINE_OPERATION(EnterFrame, "enter_frame", None, None, Poll, FrameCost)
 ISOLINE_OPERATION(LeaveFrame, "leave_frame", None, None, Poll, FrameCost)
 
 // Calls: their operands are the arguments (call_indirect's first is the callee's dispatch row, which
-// checkDispatch returned; call_reference's is checkFunctionReference's), their results the callee's. A
+// loadTableRow returned; call_reference's is checkFunctionReference's), their results the callee's. A
 // stub's operands are its RuntimeStub row's. Where its module uses exception handling, a call of the function
 // index space (call, callIndirect, callReference, callImport) is a safepoint (P5b Decision D16): it appends
 // SafepointSite's immediates to its own, and its exception roots, then its exception edges' arguments, to its
@@ -307,10 +309,9 @@ ISOLINE_OPERATION(CallReference, "call_reference", PointerVariadic, Multiple, Ca
 ISOLINE_OPERATION(CallImport, "call_import", Variadic, Multiple, Call, Function)
 ISOLINE_OPERATION(CallStub, "call_stub", Variadic, Multiple, Call, Stub)
 
-// Traps with its `trap` code when its I32 condition is non-zero; trapIfSubject also names its second
-// operand, an element index, zero-extended, as the trap's subject (runtime::TrapDetail::Index).
+// Traps with its `trap` code when its I32 condition is non-zero. A trap that names an element index as its
+// subject (runtime::TrapDetail::Index) is its guard's own: checkTable's, loadTableRow's.
 ISOLINE_OPERATION(TrapIf, "trap_if", I32, None, MayTrap, Trap)
-ISOLINE_OPERATION(TrapIfSubject, "trap_if_subject", ConditionIndex, None, MayTrap, Trap)
 
 // Exception handling (P5b Decision D15). caughtValue [cell, type] is a value a landing pad receives: the
 // caught exception's payload, one ExecutionState::hostScratch cell per value, then, for a clause that hands

@@ -1292,7 +1292,7 @@ TEST_CASE("Translator.callRefChecksNullOnly")
     CHECK(countOf(text, "call_reference") == 1);
     CHECK(countOf(text, "type_id") == 0);
     CHECK(countOf(text, "load_dispatch_type") == 0);
-    CHECK(countOf(text, "check_dispatch") == 0);
+    CHECK(countOf(text, "load_table_row") == 0);
     CHECK(countOf(text, "trap_if") == 0);
 }
 
@@ -1742,13 +1742,8 @@ TEST_CASE("Translator.returnCallIndirectChecksBeforeLeaving")
         auto const leave = operationLine(lines, "leave_frame");
         auto const jump = operationLine(lines, "return_call_indirect");
         CHECK(jump == leave + 1);
-        for (auto const check: { "check_table",
-                                 "load_table_element",
-                                 "trap_if_subject",
-                                 "check_dispatch",
-                                 "load_dispatch_type",
-                                 "type_id",
-                                 "trap_if" })
+        for (auto const check:
+             { "check_table", "load_table_row", "load_dispatch_type", "type_id", "trap_if" })
         {
             INFO(check);
             CHECK(operationLine(lines, check) < leave);

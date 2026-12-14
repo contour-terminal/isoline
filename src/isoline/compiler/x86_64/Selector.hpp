@@ -214,7 +214,7 @@ enum class EmitterKind : uint8_t
     LoadTableElement,       ///< loadRef().
     StoreTableElement,      ///< storeRef().
     TableSize,              ///< A table's size through its view.
-    CheckDispatch,          ///< checkDispatch() on the store's dispatch rows.
+    LoadTableRow,           ///< loadTableRow(): a table slot's dispatch row.
     LoadDispatchType,       ///< A dispatch row's TypeId.
     CheckFunctionReference, ///< checkFunctionReference() on the store's dispatch rows.
     TypeId,                 ///< A module type's TypeId.
@@ -243,7 +243,6 @@ enum class EmitterKind : uint8_t
     FillMemory, ///< Pseudo::FillMemory: memory.fill's checks and fill call inline, its stub out of line.
     SharedFillMemory, ///< Pseudo::SharedFillMemory: a shared memory.fill's, through the fill kernel.
     TrapIf,           ///< test, a trap on non-zero.
-    TrapIfSubject,    ///< test, a trap on non-zero naming the element index.
     Jump,             ///< jmp, its arguments the edge's.
     Branch,           ///< The Branch pseudo-instruction.
     CompareBranch,    ///< The CompareBranch pseudo-instruction on the folded comparison.

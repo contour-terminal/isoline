@@ -230,8 +230,8 @@ inline constexpr auto TranslationCeilingCheck = CeilingCheck::Enforced;
 /// the context values after; a 32-bit memory's or table's size or grow result is narrowed by
 /// i32.wrap_i64. A defined table's table.get and table.set are inline: checkTable
 /// (OutOfBoundsTableAccess), then loadTableElement or storeTableElement. call_indirect is checkTable
-/// (UndefinedElement), loadTableElement, trapIfSubject of a null element (UninitializedElement),
-/// checkDispatch, the type compare (IndirectCallTypeMismatch), then callIndirect of the dispatch row. Each
+/// (UndefinedElement), loadTableRow of the slot's dispatch row (UninitializedElement where it is null), the
+/// type compare (IndirectCallTypeMismatch), then callIndirect of the row. Each
 /// call instruction is its CallFormTable row (TailCalls.hpp): a tail call (return_call, return_call_indirect,
 /// return_call_ref) makes its call's checks, then leaves the frame and ends its block with its terminator
 /// (returnCall, returnCallIndirect, returnCallReference; P5b Decision D7), after which the code is dead.

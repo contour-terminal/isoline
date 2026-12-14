@@ -214,8 +214,8 @@ enum class OperandSignature : uint8_t
     /// clamped index it takes (clampAddress).
     IndexBaseGuard,
     Base,              ///< A memory's base (Pointer): an address no guard returned, which no access takes.
-    ConditionIndex,    ///< An I32 condition, then an index (I32 or I64): a trap's subject.
     RefIndex,          ///< A Ref, then an index (I32 or I64): a trap's subject.
+    PointerIndex,      ///< A Pointer, then an index (I32 or I64): a trap's subject.
     Variadic,          ///< Any number of values.
     PointerVariadic,   ///< A Pointer, then any number of values.
     ConditionVariadic, ///< An I32 condition or index, then any number of values.
@@ -287,11 +287,11 @@ inline constexpr auto OperandSignatureTable = std::to_array<OperandSignatureRow>
       .types = { OperandType::Integer, OperandType::Pointer, OperandType::Pointer },
       .count = 3 },
     { .signature = OperandSignature::Base, .types = { OperandType::Pointer }, .count = 1 },
-    { .signature = OperandSignature::ConditionIndex,
-      .types = { OperandType::I32, OperandType::Integer },
-      .count = 2 },
     { .signature = OperandSignature::RefIndex,
       .types = { OperandType::Ref, OperandType::Integer },
+      .count = 2 },
+    { .signature = OperandSignature::PointerIndex,
+      .types = { OperandType::Pointer, OperandType::Integer },
       .count = 2 },
     { .signature = OperandSignature::Variadic, .tail = OperandTail::Variadic },
     { .signature = OperandSignature::PointerVariadic,
@@ -629,6 +629,9 @@ enum class ImmediateSchema : uint8_t
     /// {table, word_offset, row_offset}: loadTableElement and storeTableElement, which read a table slot's
     /// word at the first offset, and write it there and its dispatch row at the second.
     TableElement,
+    /// {table, row_offset, trap}: loadTableRow, which reads a table slot's dispatch row at the offset and
+    /// traps with the code where it is null.
+    TableRow,
     TypeIndex,    ///< {type_index}: typeId.
     GlobalType,   ///< {global, type}: loadGlobal, whose result is a numeric type or Ref.
     Global,       ///< {global}: storeGlobal.
@@ -707,6 +710,7 @@ namespace detail
     inline constexpr auto TableCheckFields = std::to_array({ Table, Trap });
     inline constexpr auto TableFields = std::to_array({ Table });
     inline constexpr auto TableElementFields = std::to_array({ Table, WordOffset, RowOffset });
+    inline constexpr auto TableRowFields = std::to_array({ Table, RowOffset, Trap });
     inline constexpr auto TypeIndexFields = std::to_array({ TypeIndex });
     inline constexpr auto GlobalTypeFields = std::to_array({ Global, Type });
     inline constexpr auto GlobalFields = std::to_array({ Global });
@@ -776,6 +780,7 @@ inline constexpr auto ImmediateSchemaTable = std::to_array<ImmediateSchemaRow>({
     { .schema = ImmediateSchema::TableElement,
       .fixed = detail::TableElementFields,
       .repeated = detail::NoFields },
+    { .schema = ImmediateSchema::TableRow, .fixed = detail::TableRowFields, .repeated = detail::NoFields },
     { .schema = ImmediateSchema::TypeIndex, .fixed = detail::TypeIndexFields, .repeated = detail::NoFields },
     { .schema = ImmediateSchema::GlobalType,
       .fixed = detail::GlobalTypeFields,

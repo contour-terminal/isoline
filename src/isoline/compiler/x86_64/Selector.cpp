@@ -2872,12 +2872,16 @@ namespace
         auto const spectre = _context.config.spectre;
         switch (row.emitter.kind)
         {
-            case EmitterKind::CheckDispatch:
+            case EmitterKind::LoadTableRow:
+                // The subject zero-extended: an I32's register may hold anything above bit 31.
                 define(index,
-                       checkDispatch(_writer,
-                                     DispatchCheck { .reference = registerOf(operands[0]),
-                                                     .rows = dispatchRows(),
-                                                     .spectre = spectre }));
+                       loadTableRow(_writer,
+                                    TableRowLoad { .slot = registerOf(operands[0]),
+                                                   .index = _function.typeOf(operands[1]) == Type::I32
+                                                                ? copyOf(operands[1], Type::I32)
+                                                                : registerOf(operands[1]),
+                                                   .rowOffset = static_cast<int64_t>(immediates[1]),
+                                                   .code = static_cast<runtime::TrapCode>(immediates[2]) }));
                 return;
             case EmitterKind::CheckFunctionReference:
                 define(index,
@@ -3068,7 +3072,7 @@ namespace
             }
                 return;
             case EmitterKind::CallIndirect:
-                // checkDispatch's or checkFunctionReference's row (GuardedUseTable).
+                // loadTableRow's or checkFunctionReference's row (GuardedUseTable).
                 Require(definitionOf(operands[0]).has_value());
                 defineAll(index,
                           callIndirect(_writer,
@@ -3109,7 +3113,7 @@ namespace
             }
                 return;
             case EmitterKind::TailCallIndirect:
-                // checkDispatch's or checkFunctionReference's row (GuardedUseTable).
+                // loadTableRow's or checkFunctionReference's row (GuardedUseTable).
                 Require(definitionOf(operands[0]).has_value());
                 tailCallIndirect(_writer,
                                  _conventions,
@@ -3138,24 +3142,12 @@ namespace
                     define(index, value);
             }
                 return;
-            case EmitterKind::TrapIf:
-            case EmitterKind::TrapIfSubject: {
+            case EmitterKind::TrapIf: {
                 auto const condition = registerOf(operands[0]);
                 _writer.emit(Mnemonic::Test32RR, { _writer.use(condition), _writer.use(condition) });
-                auto const code = immediate(static_cast<int64_t>(immediates[0]));
-                if (emitter.kind == EmitterKind::TrapIf)
-                    _writer.emitTrap(Pseudo::TrapIf, { conditionOperand(ConditionCode::NotEqual), code });
-                else
-                {
-                    auto const subjectValue = operands[1];
-                    auto const subject = _function.typeOf(subjectValue) == Type::I32
-                                             ? copyOf(subjectValue, Type::I32)
-                                             : registerOf(subjectValue);
-                    // The zero-extension's mov keeps the flags: test's condition reaches the branch.
-                    _writer.emitTrap(
-                        Pseudo::TrapIfSubject,
-                        { conditionOperand(ConditionCode::NotEqual), code, _writer.use(subject) });
-                }
+                _writer.emitTrap(Pseudo::TrapIf,
+                                 { conditionOperand(ConditionCode::NotEqual),
+                                   immediate(static_cast<int64_t>(immediates[0])) });
             }
                 return;
             case EmitterKind::Jump: {

@@ -1701,10 +1701,10 @@ namespace
     Translation::Outcome Translation::callIndirect(binary::Instruction const& instruction,
                                                    CallFormRow const& form)
     {
-        // The reference's order, all before the callee's FunctionEntry poll: the element (UndefinedElement
+        // The reference's order, all before the callee's FunctionEntry poll: the slot (UndefinedElement
         // past the table's end), a null one (UninitializedElement), its type (IndirectCallTypeMismatch),
-        // read from its dispatch row. Both element traps name the index; a non-null element's row exists, as
-        // the store issued its address.
+        // read from its dispatch row. Both slot traps name the index. The row is the slot's own
+        // (runtime::RefSlot), null exactly for a null reference: the word is never read.
         auto const typeIndex = instruction.a;
         auto const table = instruction.b;
         auto const& type = _module.types[typeIndex];
@@ -1718,14 +1718,13 @@ namespace
         // Stored once for the call, before its trap sites, which then store nothing.
         if (_storedCountdown != _context[0])
             storeCountdown();
-        auto const element = checkTable(table, index, runtime::TrapCode::UndefinedElement);
-        auto const reference = emitValue(
-            Operation::LoadTableElement, Type::Ref, std::array { element }, tableElementImmediates(table));
-        auto const isNull = emitValue(Operation::RefIsNull, Type::I32, std::array { reference });
-        emitEffect(Operation::TrapIfSubject,
-                   std::array { isNull, index },
-                   std::array { immediateOf(runtime::TrapCode::UninitializedElement) });
-        auto const row = emitValue(Operation::CheckDispatch, Type::Pointer, std::array { reference });
+        auto const slot = checkTable(table, index, runtime::TrapCode::UndefinedElement);
+        auto const row = emitValue(Operation::LoadTableRow,
+                                   Type::Pointer,
+                                   std::array { slot, index },
+                                   std::array { uint64_t { table },
+                                                uint64_t { runtime::RefSlot::layout().rowOffset },
+                                                immediateOf(runtime::TrapCode::UninitializedElement) });
         auto const actual = emitValue(Operation::LoadDispatchType, Type::I32, std::array { row });
         auto const expected =
             emitValue(Operation::TypeId, Type::I32, {}, std::array { uint64_t { typeIndex } });
