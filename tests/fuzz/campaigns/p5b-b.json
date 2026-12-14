@@ -10,26 +10,28 @@
             "lane": "lane 1",
             "budgetCpuHours": 100,
             "what": "reference x compiled x86-64, lane 1, all tiers, for P5b-b's features (exception handling)",
-            "cpuHoursDoneCI": 275.0,
-            "cpuHoursDoneCIOnFinalTree": 80.0,
-            "localPending": 40
+            "cpuHoursCounted": 275.0,
+            "cpuHoursOnFixedTreeInfo": 80.0,
+            "localDesktopCpuHours": 40.0,
+            "localDesktopNote": "counted as extra; clean"
         },
         {
             "run": "lane2-x86-64",
             "lane": "lane 2",
             "budgetCpuHours": 100,
             "what": "reference x compiled x86-64, lane 2, all tiers",
-            "cpuHoursDoneCI": 250.0,
-            "cpuHoursDoneCIOnFinalTree": 60.0,
-            "localPending": 50
+            "cpuHoursCounted": 250.0,
+            "cpuHoursOnFixedTreeInfo": 60.0,
+            "localDesktopCpuHours": 53.0,
+            "localDesktopNote": "about 53 h with 2 findings of the OPEN AVX-512 kind; not counted until fixed and replayed green"
         },
         {
             "run": "lane1-arm64",
             "lane": "lane 1",
             "budgetCpuHours": 100,
             "what": "reference x compiled arm64, lane 1, native arm64 runners",
-            "cpuHoursDoneCI": 245.0,
-            "cpuHoursDoneCIOnFinalTree": 40.0,
+            "cpuHoursCounted": 245.0,
+            "cpuHoursOnFixedTreeInfo": 40.0,
             "localExtraCpuHours": 24.0
         },
         {
@@ -37,8 +39,8 @@
             "lane": "compile",
             "budgetCpuHours": 10,
             "what": "isoline_compile_fuzzer",
-            "cpuHoursDoneCI": 30.0,
-            "cpuHoursDoneCIOnFinalTree": 0,
+            "cpuHoursCounted": 30.0,
+            "cpuHoursOnFixedTreeInfo": 0,
             "localCpuHours": 10.1
         }
     ],
@@ -444,8 +446,8 @@
                 {
                     "input": "crash-2bfcc49e",
                     "lane": "production",
-                    "result": "not replayed: the run was cancelled, no artifact, and the log does not carry the input",
-                    "coveredBy": "probably #326/#328: its log shows the production-lane globals divergence (inferred)"
+                    "result": "lost (run cancelled), not reproducible; its class is covered by the other inputs of run 49129398023, which replay clean",
+                    "coveredBy": "class covered by crash-bd7923fa and crash-042e276e of the same run (replay clean)"
                 }
             ]
         },
@@ -2153,18 +2155,18 @@
             "runId": null,
             "url": null,
             "host": "Zen 5 9950X3D local",
-            "status": "running",
-            "cpuFeatureCap": "avx512 / avx512-full",
+            "local": true,
+            "status": "ended clean",
+            "cpuFeatureCap": "avx512 and avx512-full",
             "run": "differential",
-            "budgetCpuHours": 40,
-            "started": "2026-12-14 ~11:00 local",
-            "expectedEnd": "~17:30 local",
-            "cpuHours": null,
+            "processes": 6,
+            "secondsPerProcess": 24000,
+            "cpuHours": 40.0,
             "execs": null,
             "corpusBefore": null,
             "corpusAfter": null,
-            "findings": null,
-            "note": "to be filled in from the desktop"
+            "findings": [],
+            "note": "about 40 CPU-hours (6 processes x 6.67 h); the per-cap split, exact hours and execs are to be filled in from the desktop"
         },
         {
             "name": "lane2-x86-64-avx512.local",
@@ -2172,21 +2174,50 @@
             "runId": null,
             "url": null,
             "host": "Zen 5 9950X3D local",
-            "status": "running",
-            "cpuFeatureCap": "avx512 / avx512-full",
+            "local": true,
+            "status": "ended with 2 findings",
+            "cpuFeatureCap": "avx512 and avx512-full",
             "run": "differential-production",
-            "budgetCpuHours": 50,
-            "started": "2026-12-14 ~11:00 local",
-            "expectedEnd": "~17:30 local",
-            "cpuHours": null,
+            "processes": 8,
+            "secondsPerProcess": 24000,
+            "cpuHours": 53.0,
             "execs": null,
             "corpusBefore": null,
             "corpusAfter": null,
+            "findings": [
+                {
+                    "ref": "avx512-refused-to-lower",
+                    "status": "OPEN",
+                    "note": "'compiled.production refused to lower, reference lowered'; 2 findings, reproducing at avx512 and avx512-full but not at avx2; being fixed on branch fix/fuzz-avx512-refused-to-lower",
+                    "evidenceFiles": "PLACEHOLDER: file names to follow from the desktop"
+                }
+            ],
+            "note": "about 53 CPU-hours (8 processes x 6.67 h); the 14 desktop processes together did 93 CPU-hours and 6.6 M execs; after the fix lane 2 AVX-512 hours are re-run on the fixed tree"
+        },
+        {
+            "name": "mac-2026-12-14",
+            "workflow": null,
+            "runId": null,
+            "url": null,
+            "host": "macOS arm64 local (agent fuzzmac2, ../isoline-fuzzmac2)",
+            "local": true,
+            "extra": true,
+            "commit": "833b5e75",
+            "status": "in progress; to be filled in from tests/fuzz/campaigns/mac-2026-12-14.json (expected about 19:30)",
+            "run": "differential, lanes deterministic and production",
+            "cpuHours": null,
+            "execs": null,
             "findings": null,
-            "note": "to be filled in from the desktop"
+            "note": "production lane 3 h, clean; the deterministic lane had a pause, its 5 timeouts were pause artifacts that replay clean (per the lead, not yet checked against the file)"
         }
     ],
     "findings": [
+        {
+            "id": "avx512-refused-to-lower",
+            "pr": "branch fix/fuzz-avx512-refused-to-lower (no PR yet)",
+            "status": "OPEN: new AVX-512-tier finding, 2026-12-14; fix in progress; lane 2 AVX-512 hours to be re-run on the fixed tree",
+            "note": "desktop Zen 5 local, lane 2 (production): 'compiled.production refused to lower, reference lowered'; reproduces at the avx512 and avx512-full caps, not at avx2; evidence files: PLACEHOLDER (to follow from the desktop)"
+        },
         {
             "id": "arm64-and-compile-parallelmoves-double-root-store",
             "pr": "#264",
@@ -2225,7 +2256,7 @@
             "note": "x86-64 'refused to lower': a live-through exnref root stored again on a block edge; hit by CI run 49141987994 (crash-769104fd) and by master-dispatched lane-1 runs 48976164856 and 48976173094 (arm64, 'compiled.deterministic ... refused to lower'). A P5b-b finding, listed in both records"
         }
     ],
-    "findingsOpen": "Replay on master 833b5e75 of every failure input of the shared runs (21 recovered inputs; 17 differential inputs on arm64 natively, the x86-64 ones also under a Rosetta x86-64 build, 4 compile inputs both ways): none reproduces, none is 'new'. Not matched by the logs to a known finding, only by lane and commit: x86-64 run 49129398023's crash-bd7923fa and crash-042e276e (deadly signal, no message; probably #326/#328) and arm64 run 49129428481's crash-127bb983 (probably #325); 49129398023's third crash 2bfcc49e (globals divergence, probably #326/#328) could not be recovered (cancelled run, no artifact). Residual risk: the Rosetta build runs no AVX-512 tier, so x86-64 AVX-512-only paths are covered by the desktop's local runs.",
+    "findingsOpen": "OPEN: the AVX-512 refused-to-lower finding of the desktop's lane 2 (see findings). Replay on master 833b5e75 of every failure input of the shared runs (21 recovered inputs; 17 differential inputs on arm64 natively, the x86-64 ones also under a Rosetta x86-64 build, 4 compile inputs both ways): none reproduces, none is 'new'. Not matched by the logs to a known finding, only by lane and commit: x86-64 run 49129398023's crash-bd7923fa and crash-042e276e (deadly signal, no message; probably #326/#328) and arm64 run 49129428481's crash-127bb983 (probably #325); 49129398023's third crash 2bfcc49e (globals divergence, probably #326/#328) is lost (run cancelled), not reproducible; its class is covered by the other inputs of run 49129398023, which replay clean. Residual risk: the Rosetta build runs no AVX-512 tier, so x86-64 AVX-512-only paths are covered by the desktop's local runs.",
     "sharedRunIds": [
         48948956344,
         48948958912,
@@ -2300,7 +2331,7 @@
         49199237906,
         49199240930
     ],
-    "notes": "CPU-hours are the sum of each process's 'Done N runs in S second(s)' line (processes x seconds / 3600); a process that crashed or was cancelled has no such line and counts 0 (cpuHoursUpperBound is processes x the Fuzz step's elapsed time, an upper bound only). Runs that failed in the build (apt could not install LLVM 22), were refused by the plan step, or were cancelled before fuzzing count 0. execs sums the per-process executed-unit counts of the processes that finished; corpusBefore/After are null: the corpora are not uploaded and only the findings and logs are. Commits: 5518d68 has the ParallelMoves fix (#322) only; 9d8f914 adds the relaxed-reference fixes (#326, #328); 8ef9471f (tip of fuzz/p5b-c-desktop) adds the UBSan entry fix (#325) and the exnref-root fix (the branch's 816fc642; master's #335). Hours before 8ef9471f ran on trees that still had a finding; cpuHoursDoneCIOnFinalTree counts only 8ef9471f runs. Runs without a cap (5518d68 and 9d8f914 on x86-64) ran on whatever tier the runner hardware gave and are credited to no forced tier. The 22 master-dispatched runs of 2026-12-12 (commits 69b8d373, 4a55240e, b9536f14, after the exception-handling merge) are runs of this campaign; they ran with no forced tier and are credited to no tier. The policy on counting hours from before a fix is the owner's: every gate records cpuHoursDoneCI (all hours) and cpuHoursDoneCIOnFinalTree (only runs on 8ef9471f, the tree with every fix listed in findings; none of the master runs qualifies). Each run lists its replays.",
+    "notes": "CPU-hours are the sum of each process's 'Done N runs in S second(s)' line (processes x seconds / 3600); a process that crashed or was cancelled has no such line and counts 0 (cpuHoursUpperBound is processes x the Fuzz step's elapsed time, an upper bound only). Runs that failed in the build (apt could not install LLVM 22), were refused by the plan step, or were cancelled before fuzzing count 0. execs sums the per-process executed-unit counts of the processes that finished; corpusBefore/After are null: the corpora are not uploaded and only the findings and logs are. Commits: 5518d68 has the ParallelMoves fix (#322) only; 9d8f914 adds the relaxed-reference fixes (#326, #328); 8ef9471f (tip of fuzz/p5b-c-desktop) adds the UBSan entry fix (#325) and the exnref-root fix (the branch's 816fc642; master's #335). Hours before 8ef9471f ran on trees that still had a finding; cpuHoursDoneCIOnFinalTree counts only 8ef9471f runs. Runs without a cap (5518d68 and 9d8f914 on x86-64) ran on whatever tier the runner hardware gave and are credited to no forced tier. The 22 master-dispatched runs of 2026-12-12 (commits 69b8d373, 4a55240e, b9536f14, after the exception-handling merge) are runs of this campaign; they ran with no forced tier and are credited to no tier. Owner's ruling, 2026-12-14: hours on pre-fix trees COUNT, provided the finding they hit is fixed on master and replays green (every pre-fix finding of the CI runs is; the AVX-512 lane-2 finding below is not yet). every gate records cpuHoursCounted (all hours, counted under the owner's ruling) and cpuHoursOnFixedTreeInfo (information only: only runs on 8ef9471f, the tree with every fix listed in findings; none of the master runs qualifies). Each run lists its replays.",
     "exceptionCoverage": null,
     "exceptionCoverageNote": "try_table / throw / throw_ref / exnref counts in the corpora: evidence to come from the desktop (the CI corpora are not uploaded)."
 }
