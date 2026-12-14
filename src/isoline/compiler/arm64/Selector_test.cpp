@@ -445,6 +445,7 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::FloatCompare:
             return { { form }, { "CsincW", "BCond", "CselW", "CselX", "FcselS", "FcselD" } };
         case EmitterKind::UnaryPair:
+        case EmitterKind::HighHalf:
         case EmitterKind::RotateLeft:
         case EmitterKind::CarryChain:
         case EmitterKind::WideProduct: return { { form }, { alternate } };
@@ -465,7 +466,8 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::Select:
         case EmitterKind::CompareSelect:
             return { { "CselW", "CselX", "FcselS", "FcselD", "BslSixteenBytes" } };
-        case EmitterKind::SwappedBinary: return { { form } };
+        case EmitterKind::SwappedBinary:
+        case EmitterKind::ByLaneZero: return { { form } };
         case EmitterKind::VectorShiftImmediate: return { { form, alternate } };
         case EmitterKind::VectorSequence: {
             // Every step's form, from the sequence's row (a Constant step's MoveConstant).
@@ -696,6 +698,7 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
             return emitters::access(emitter.kind,
                                     static_cast<isoline::compiler::arm64::AccessAddress>(emitter.parameter));
         case EmitterKind::UnaryPair:
+        case EmitterKind::HighHalf:
         case EmitterKind::Remainder:
         case EmitterKind::ArithmeticImmediate:
         case EmitterKind::RotateLeft:
@@ -990,6 +993,24 @@ std::vector<Example> vectorExamples()
         add(std::format("{} by a constant", shift),
             std::format("(module (func (param v128) ({} (local.get 0) (i32.const 3)) drop))", shift),
             isoline::runtime::ExecutionMode::Production);
+    add("a product by a splat of singles",
+        "(module (func (param v128 f32) (result v128) (f32x4.mul (local.get 0) (f32x4.splat (local.get "
+        "1)))))",
+        isoline::runtime::ExecutionMode::Production);
+    add("a product by a splat of doubles",
+        "(module (func (param v128 f64) (result v128) (f64x2.mul (f64x2.splat (local.get 1)) (local.get "
+        "0))))",
+        isoline::runtime::ExecutionMode::Production);
+    add("a conversion of a high half, signed",
+        "(module (func (param v128) (result v128) (f64x2.convert_low_i32x4_s (i8x16.shuffle 8 9 10 11 12 13 "
+        "14 15 "
+        "8 9 10 11 12 13 14 15 (local.get 0) (local.get 0)))))",
+        isoline::runtime::ExecutionMode::Production);
+    add("a conversion of a high half, unsigned",
+        "(module (func (param v128 v128) (result v128) (f64x2.convert_low_i32x4_u (i8x16.shuffle 24 25 26 27 "
+        "28 29 "
+        "30 31 0 1 2 3 4 5 6 7 (local.get 0) (local.get 1)))))",
+        isoline::runtime::ExecutionMode::Production);
     add("a shuffle of a shuffle",
         "(module (func (param v128) (result v128) (i8x16.shuffle 0 1 2 3 4 5 6 7 10 11 8 9 14 15 12 13 "
         "(i8x16.shuffle 2 3 0 1 6 7 4 5 8 9 10 11 12 13 14 15 (local.get 0) (local.get 0)) (local.get 0))))",
@@ -1826,6 +1847,92 @@ TEST_CASE("Arm64Selector.shuffleOfAShuffleComposes")
         INFO(joined(names));
         CHECK(std::ranges::count(names, std::string_view { "TblOneRegister" }) == 2);
         CHECK_FALSE(contains(names, "Rev32EightHalfwords"));
+    }
+}
+
+TEST_CASE("Arm64Selector.productBySplatTakesLaneZero")
+{
+    // f32x4.mul and f64x2.mul by a single-use splat of a scalar, on either side: one fmul by lane 0 of the
+    // scalar's register, no dup; a splat of another use stays, and the product takes its register.
+    struct Case
+    {
+        std::string_view body; ///< The function's body: of v128 parameter 0, f32 1 and f64 2.
+        std::string_view form; ///< The form it selects.
+        bool isFolded;         ///< Whether the splat folds.
+    };
+    auto const cases = std::to_array<Case>({
+        { "(f32x4.mul (local.get 0) (f32x4.splat (local.get 1)))", "FmulLaneZeroFourSingles", true },
+        { "(f32x4.mul (f32x4.splat (local.get 1)) (local.get 0))", "FmulLaneZeroFourSingles", true },
+        { "(f64x2.mul (local.get 0) (f64x2.splat (local.get 2)))", "FmulLaneZeroTwoDoubles", true },
+        { "(f64x2.mul (f64x2.splat (local.get 2)) (local.get 0))", "FmulLaneZeroTwoDoubles", true },
+        { "(local.set 3 (f32x4.splat (local.get 1))) (f32x4.add (local.get 3) (f32x4.mul (local.get 0) "
+          "(local.get 3)))",
+          "FmulFourSingles",
+          false },
+    });
+    for (auto const& entry: cases)
+    {
+        auto const wat =
+            std::format("(module (func (param v128 f32 f64) (result v128) (local v128) {}))", entry.body);
+        INFO(wat);
+        auto selected = selectOf(isoline::compiler::arm64::testing::bytesOf(wat), SelectionOptions {});
+        auto const instructions = instructionsOf(*selected->function);
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        auto const products = named(instructions, entry.form);
+        REQUIRE(products.size() == 1);
+        auto const dups = std::ranges::count(names, std::string_view { "DupElementFourWords" })
+                          + std::ranges::count(names, std::string_view { "DupElementTwoDoublewords" });
+        CHECK(dups == (entry.isFolded ? 0 : 1));
+    }
+}
+
+TEST_CASE("Arm64Selector.conversionOfAHighHalf")
+{
+    // f64x2.convert_low_i32x4_{s,u} of a single-use shuffle whose low doubleword is an operand's high one:
+    // sshll2 or ushll2 of that operand, then the conversion; no dup, no shuffle. Any other shuffle stays.
+    struct Case
+    {
+        std::string_view body;    ///< Of v128 parameters 0 and 1.
+        std::string_view widen;   ///< The widening form, or empty where nothing folds.
+        std::string_view convert; ///< The conversion.
+    };
+    auto const cases = std::to_array<Case>({
+        { "(f64x2.convert_low_i32x4_u (i8x16.shuffle 8 9 10 11 12 13 14 15 8 9 10 11 12 13 14 15 "
+          "(local.get 0) (local.get 0)))",
+          "Ushll2TwoDoublewords",
+          "UcvtfTwoDoubles" },
+        { "(f64x2.convert_low_i32x4_s (i8x16.shuffle 24 25 26 27 28 29 30 31 0 1 2 3 4 5 6 7 (local.get 0) "
+          "(local.get 1)))",
+          "Sshll2TwoDoublewords",
+          "ScvtfTwoDoubles" },
+        { "(f64x2.convert_low_i32x4_u (i8x16.shuffle 12 13 14 15 8 9 10 11 0 1 2 3 4 5 6 7 (local.get 0) "
+          "(local.get 0)))",
+          "",
+          "UcvtfTwoDoubles" },
+    });
+    for (auto const& entry: cases)
+    {
+        auto const wat = std::format("(module (func (param v128 v128) (result v128) {}))", entry.body);
+        INFO(wat);
+        auto selected = selectOf(isoline::compiler::arm64::testing::bytesOf(wat), SelectionOptions {});
+        auto const instructions = instructionsOf(*selected->function);
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(contains(names, entry.convert));
+        if (entry.widen.empty())
+        {
+            CHECK_FALSE(contains(names, "Ushll2TwoDoublewords"));
+            CHECK(contains(names, "UshllTwoDoublewords"));
+            continue;
+        }
+        auto const widened = named(instructions, entry.widen);
+        REQUIRE(widened.size() == 1);
+        CHECK_FALSE(contains(names, "DupElementTwoDoublewords"));
+        CHECK_FALSE(contains(names, "TblOneRegister"));
+        CHECK_FALSE(contains(names, "ExtSixteenBytes"));
+        CHECK_FALSE(contains(names, "UshllTwoDoublewords"));
+        CHECK_FALSE(contains(names, "SshllTwoDoublewords"));
     }
 }
 

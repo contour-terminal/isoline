@@ -95,10 +95,16 @@ enum class Pattern : uint8_t
     /// A leaveFrame right before a return_call of a function of the module: the release is the callee's tail
     /// entry's to make (Pseudo::TailCallDirect's pending release), together with its own charge.
     IntoDirectTailCall,
+    /// A float vector product with an operand a single-use splat of a scalar, in the block
+    /// (SplatOperandTable): the product by lane 0 of the scalar's register.
+    SplatOperand,
+    /// A conversion of the low half whose operand is a single-use shuffle, in the block, that moves an
+    /// operand's high doubleword down: the high half converted (HighHalf).
+    HighHalfOperand,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::IntoDirectTailCall;
+inline constexpr auto LastPattern = Pattern::HighHalfOperand;
 
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
@@ -192,6 +198,11 @@ enum class EmitterKind : uint8_t
     /// cell.
     CaughtValue,
     SwappedBinary, ///< Three registers, the operands exchanged: form (cmgt b, a for a.lt_s).
+    /// The other operand and lane 0 of the folded splat's scalar (SplatOperand): form (fmul by element).
+    ByLaneZero,
+    /// The folded shuffle's source's high half widened (form: ushll2, sshll2), then converted (alternate)
+    /// (HighHalfOperand).
+    HighHalf,
     /// A vector shift by a constant count (RhsShiftImmediate): form (shl, sshr or ushr) by the count masked
     /// to the lane's bits, the parameter; a count of 0 the alternate (shl #0, a copy), as sshr and ushr
     /// encode 1 … lane bits alone.

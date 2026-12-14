@@ -15,7 +15,9 @@
 //   access at offset 0), GuardPageAccess (an access of a guard-page address), ShuffleOfShuffle (a shuffle of
 //   a single-use shuffle, composed into one), CheckedOnlyFrame (a function whose frame is checked, never
 //   charged), ZeroSecondHigh (a 128-bit add's or sub's second high half 0),
-//   IntoDirectTailCall (a leaveFrame its block's return_call of the module leaves to the callee).
+//   IntoDirectTailCall (a leaveFrame its block's return_call of the module leaves to the callee), SplatOperand
+//   (a product of a single-use splat, by its lane 0), HighHalfOperand (a conversion of a high doubleword moved
+//   down).
 // - Requires: the CPU features the row needs (Cssc, Lse), or Baseline. Every operation's last row is its baseline:
 //   Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -535,6 +537,7 @@ ISOLINE_ARM64_SELECTION(F32x4Neg,                      F32x4Neg,                
 ISOLINE_ARM64_SELECTION(F32x4Sqrt,                     F32x4Sqrt,                     Any, Baseline, 1, of(Unary, FsqrtFourSingles))
 ISOLINE_ARM64_SELECTION(F32x4Add,                      F32x4Add,                      Any, Baseline, 1, of(Binary, FaddFourSingles))
 ISOLINE_ARM64_SELECTION(F32x4Sub,                      F32x4Sub,                      Any, Baseline, 1, of(Binary, FsubFourSingles))
+ISOLINE_ARM64_SELECTION(F32x4MulSplat,                 F32x4Mul,                      SplatOperand, Baseline, 1, of(ByLaneZero, FmulLaneZeroFourSingles))
 ISOLINE_ARM64_SELECTION(F32x4Mul,                      F32x4Mul,                      Any, Baseline, 1, of(Binary, FmulFourSingles))
 ISOLINE_ARM64_SELECTION(F32x4Div,                      F32x4Div,                      Any, Baseline, 1, of(Binary, FdivFourSingles))
 ISOLINE_ARM64_SELECTION(F32x4Min,                      F32x4Min,                      Any, Baseline, 1, of(Binary, FminFourSingles))
@@ -546,6 +549,7 @@ ISOLINE_ARM64_SELECTION(F64x2Neg,                      F64x2Neg,                
 ISOLINE_ARM64_SELECTION(F64x2Sqrt,                     F64x2Sqrt,                     Any, Baseline, 1, of(Unary, FsqrtTwoDoubles))
 ISOLINE_ARM64_SELECTION(F64x2Add,                      F64x2Add,                      Any, Baseline, 1, of(Binary, FaddTwoDoubles))
 ISOLINE_ARM64_SELECTION(F64x2Sub,                      F64x2Sub,                      Any, Baseline, 1, of(Binary, FsubTwoDoubles))
+ISOLINE_ARM64_SELECTION(F64x2MulSplat,                 F64x2Mul,                      SplatOperand, Baseline, 1, of(ByLaneZero, FmulLaneZeroTwoDoubles))
 ISOLINE_ARM64_SELECTION(F64x2Mul,                      F64x2Mul,                      Any, Baseline, 1, of(Binary, FmulTwoDoubles))
 ISOLINE_ARM64_SELECTION(F64x2Div,                      F64x2Div,                      Any, Baseline, 1, of(Binary, FdivTwoDoubles))
 ISOLINE_ARM64_SELECTION(F64x2Min,                      F64x2Min,                      Any, Baseline, 1, of(Binary, FminTwoDoubles))
@@ -558,7 +562,9 @@ ISOLINE_ARM64_SELECTION(F32x4ConvertI32x4S,            F32x4ConvertI32x4S,      
 ISOLINE_ARM64_SELECTION(F32x4ConvertI32x4U,            F32x4ConvertI32x4U,            Any, Baseline, 1, of(Unary, UcvtfFourSingles))
 ISOLINE_ARM64_SELECTION(I32x4TruncSatF64x2SZero,       I32x4TruncSatF64x2SZero,       Any, Baseline, 2, sequence(arm64::VectorSequence::TruncateSignedDoublesZero))
 ISOLINE_ARM64_SELECTION(I32x4TruncSatF64x2UZero,       I32x4TruncSatF64x2UZero,       Any, Baseline, 2, sequence(arm64::VectorSequence::TruncateUnsignedDoublesZero))
+ISOLINE_ARM64_SELECTION(F64x2ConvertHighI32x4S,        F64x2ConvertLowI32x4S,         HighHalfOperand, Baseline, 2, pair(HighHalf, Sshll2TwoDoublewords, ScvtfTwoDoubles))
 ISOLINE_ARM64_SELECTION(F64x2ConvertLowI32x4S,         F64x2ConvertLowI32x4S,         Any, Baseline, 2, sequence(arm64::VectorSequence::ConvertLowSigned))
+ISOLINE_ARM64_SELECTION(F64x2ConvertHighI32x4U,        F64x2ConvertLowI32x4U,         HighHalfOperand, Baseline, 2, pair(HighHalf, Ushll2TwoDoublewords, UcvtfTwoDoubles))
 ISOLINE_ARM64_SELECTION(F64x2ConvertLowI32x4U,         F64x2ConvertLowI32x4U,         Any, Baseline, 2, sequence(arm64::VectorSequence::ConvertLowUnsigned))
 ISOLINE_ARM64_SELECTION(I8x16RelaxedSwizzle, I8x16RelaxedSwizzle, Any, Baseline, 1, of(Binary, TblOneRegister))
 ISOLINE_ARM64_SELECTION(I32x4RelaxedTruncF32x4S, I32x4RelaxedTruncF32x4S, Any, Baseline, 1, of(Unary, FcvtzsFourSingles))
