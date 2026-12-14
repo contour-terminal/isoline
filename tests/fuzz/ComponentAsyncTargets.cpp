@@ -711,10 +711,12 @@ std::expected<void, std::string> runAsync(std::span<std::byte const> input)
             agreed = std::move(*outcome);
         else if (*outcome != *agreed)
             return std::unexpected { std::format(
-                "{} (seed {}, parameters {}): the {} engine gave '{}', the reference '{}'",
+                "{} (seed {}, parameters [{}, {}, {}]): the {} engine gave '{}', the reference '{}'",
                 row.exportName,
                 decoded.seed,
-                decoded.parameters,
+                decoded.parameters.at(0),
+                decoded.parameters.at(1),
+                decoded.parameters.at(2),
                 engine.name,
                 *outcome,
                 *agreed) };
