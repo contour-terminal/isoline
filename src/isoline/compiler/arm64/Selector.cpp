@@ -483,6 +483,19 @@ namespace
         MultiplySide side;  ///< Where the mul may stand.
     };
 
+    /// A root a SplatOperand row folds a splat into: the splat of its lanes' type. Either operand may be
+    /// the splat: a product commutes.
+    struct SplatOperandRoot
+    {
+        Operation root;  ///< The product.
+        Operation splat; ///< The splat of its lane type.
+    };
+
+    constexpr auto SplatOperandTable = std::to_array<SplatOperandRoot>({
+        { .root = Operation::F32x4Mul, .splat = Operation::F32x4Splat },
+        { .root = Operation::F64x2Mul, .splat = Operation::F64x2Splat },
+    });
+
     constexpr auto MultiplyAccumulateTable = std::to_array<MultiplyAccumulateRoot>({
         { .root = Operation::I32Add, .multiply = Operation::I32Mul, .side = MultiplySide::Either },
         { .root = Operation::I32Sub, .multiply = Operation::I32Mul, .side = MultiplySide::Second },
@@ -737,6 +750,39 @@ namespace
             return definition;
         }
 
+        /// The splat the product at @p index may fold, and which operand it is: a single-use splat of the
+        /// product's lane type (SplatOperandTable), earlier in the block, the second operand tried first.
+        [[nodiscard]] std::optional<std::pair<uint32_t, std::size_t>> splatOperandOf(
+            uint32_t index) const noexcept
+        {
+            auto const operation = _function.instruction(index).operation;
+            auto const root = std::ranges::find(SplatOperandTable, operation, &SplatOperandRoot::root);
+            if (root == SplatOperandTable.end())
+                return std::nullopt; // uncovered(splat-operand-row-without-root)
+            auto const operands = operandsOf(index);
+            for (auto const side: { std::size_t { 1 }, std::size_t { 0 } })
+                if (auto const splat = foldable(index, operands[side], std::array { root->splat }))
+                    return std::pair { *splat, side };
+            return std::nullopt;
+        }
+
+        /// The shuffle the instruction at @p index may fold as the high half of one of its operands, and that
+        /// operand: a single-use Shuffle, earlier in the block, whose low doubleword is the high doubleword
+        /// of one operand (its high doubleword unread).
+        [[nodiscard]] std::optional<std::pair<uint32_t, ValueId>> highHalfOf(uint32_t index) const noexcept
+        {
+            auto const shuffle = foldable(index, operandsOf(index)[0], std::array { Operation::Shuffle });
+            if (!shuffle)
+                return std::nullopt;
+            auto const lanes = immediatesOf(*shuffle);
+            for (auto const operand: { uint64_t { 0 }, uint64_t { 1 } })
+                if (std::ranges::all_of(std::views::iota(uint64_t { 0 }, uint64_t { 8 }), [&](uint64_t lane) {
+                        return lanes[lane] == (operand * 16) + 8 + lane;
+                    }))
+                    return std::pair { *shuffle, operandsOf(*shuffle)[operand] };
+            return std::nullopt;
+        }
+
         /// The lanes of the shuffle at @p index; composed with those of @p inner, a shuffle it reads every
         /// lane of, each the inner lane it reads, of the inner shuffle's operands.
         [[nodiscard]] ShuffleLanes shuffleLanesOf(uint32_t index,
@@ -976,6 +1022,18 @@ namespace
                     if (!isLoadedI32(operands[0]))
                         return std::nullopt;
                     return Match {};
+                case Pattern::SplatOperand: {
+                    auto const splat = splatOperandOf(index);
+                    if (!splat)
+                        return std::nullopt;
+                    return Match { .folded = { splat->first } };
+                }
+                case Pattern::HighHalfOperand: {
+                    auto const high = highHalfOf(index);
+                    if (!high)
+                        return std::nullopt;
+                    return Match { .folded = { high->first } };
+                }
                 case Pattern::ShuffleOfShuffle: {
                     auto const inner = innerShuffleOf(index);
                     if (!inner)
@@ -1594,6 +1652,8 @@ namespace
                 case EmitterKind::Fence:
                 case EmitterKind::SharedMemorySize:
                 case EmitterKind::SwappedBinary:
+                case EmitterKind::ByLaneZero:
+                case EmitterKind::HighHalf:
                 case EmitterKind::VectorShiftImmediate:
                 case EmitterKind::VectorSequence:
                 case EmitterKind::CanonicalizeNanVector:
@@ -3612,6 +3672,25 @@ namespace
             case EmitterKind::Trap:
                 _machine.setEdges(_writer.block(), {});
                 _writer.emitTrap(Pseudo::Trap, { immediate(static_cast<int64_t>(immediatesOf(index)[0])) });
+                return;
+            case EmitterKind::HighHalf: {
+                auto const high = highHalfOf(index);
+                Require(high.has_value()); // HighHalfOperand matched it
+                auto const widened = _writer.createVector();
+                _writer.emit(emitter.form, { _writer.def(widened), use(high->second) });
+                _writer.emit(emitter.alternate, { _writer.def(resultOf(index)), _writer.use(widened) });
+            }
+                return;
+            case EmitterKind::ByLaneZero: {
+                // The product commutes: the other operand by lane 0 of the splat's scalar, which is its
+                // register's lane 0.
+                auto const splat = splatOperandOf(index);
+                Require(splat.has_value()); // SplatOperand matched it
+                _writer.emit(emitter.form,
+                             { _writer.def(resultOf(index)),
+                               use(operands[1 - splat->second]),
+                               use(operandsOf(splat->first)[0]) });
+            }
                 return;
             case EmitterKind::SwappedBinary:
                 _writer.emit(emitter.form,

@@ -641,6 +641,9 @@ ISOLINE_ARM64_ENCODING(FsubFourSingles,         0x0EA0D400, (Destination, FirstS
 ISOLINE_ARM64_ENCODING(FsubTwoDoubles,          0x0EE0D400, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector2D, Vector2D, Vector2D), None, Overwritten, Canonical, None, Unfused, "fsub {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(FmulFourSingles,         0x2E20DC00, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector4S, Vector4S, Vector4S), None, Overwritten, Canonical, None, Unfused, "fmul {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(FmulTwoDoubles,          0x2E60DC00, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector2D, Vector2D, Vector2D), None, Overwritten, Canonical, None, Unfused, "fmul {0}, {1}, {2}")
+// fmul by lane 0 of a register (by element, H:L 0): a product by a splat scalar without its dup.
+ISOLINE_ARM64_ENCODING(FmulLaneZeroFourSingles, 0x0F809000, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector4S, Vector4S, Vector), None, Overwritten, Canonical, None, Unfused, "fmul {0}, {1}, {2}.s[0]")
+ISOLINE_ARM64_ENCODING(FmulLaneZeroTwoDoubles,  0x0FC09000, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector2D, Vector2D, Vector), None, Overwritten, Canonical, None, Unfused, "fmul {0}, {1}, {2}.d[0]")
 ISOLINE_ARM64_ENCODING(FdivFourSingles,         0x2E20FC00, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector4S, Vector4S, Vector4S), None, Overwritten, Canonical, None, Unfused, "fdiv {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(FdivTwoDoubles,          0x2E60FC00, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector2D, Vector2D, Vector2D), None, Overwritten, Canonical, None, Unfused, "fdiv {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(FminFourSingles,         0x0EA0F400, (Destination, FirstSource, SecondSource, fixed(Quadword, 1)), (Vector4S, Vector4S, Vector4S), None, Overwritten, Canonical, None, Unfused, "fmin {0}, {1}, {2}")
