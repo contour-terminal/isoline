@@ -592,6 +592,16 @@ writes this block into its artifact's copy of this page (`performance-arm64.md`)
 Not measured on master yet: the first Linux arm64 run of `Benchmark arm64` writes it.
 <!-- benchmark:p5b-a:end -->
 
+### P5b-b cells (D20)
+
+The exception-handling guests on arm64: `eh-deep-throw`, `eh-no-throw` (the normal-path cost of a `try_table`
+that never catches) and the C++ exnref guest `eh-cxx-expressions`. `Benchmark arm64` writes this block into its
+artifact's copy of this page (`performance-arm64.md`), from `benchmark-arm64-p5b-b.json`.
+
+<!-- benchmark:p5b-b:begin -->
+Not measured on master yet: the first Linux arm64 run of `Benchmark arm64` writes it.
+<!-- benchmark:p5b-b:end -->
+
 ### P5b-c cells (D20, D28)
 
 The SIMD guests on arm64. `Benchmark arm64` writes this block into its artifact's copy of this page

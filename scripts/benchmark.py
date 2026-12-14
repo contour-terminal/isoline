@@ -457,6 +457,8 @@ P5B_CELL_BARS = (
 CELL_GATES = (
     CellGate("p5b-a", "P5b-a cells (D20)", ("tailcall-threaded-interpreter", "tailcall-mutual", "callref-dispatch",
                                             "wide-bignum-mul"), P5B_CELL_BARS, ("aarch64",)),
+    CellGate("p5b-b", "P5b-b cells (D20)", ("eh-deep-throw", "eh-no-throw", "eh-cxx-expressions"), P5B_CELL_BARS,
+             ("aarch64",)),
     CellGate("p5b-c", "P5b-c cells (D20, D28)", ("simd-convert-unsigned", "simd-fir", "simd-i64-arith",
                                                  "simd-i8-shift", "simd-mandelbrot", "simd-matmul-f32",
                                                  "simd-memchr", "simd-popcount", "simd-relaxed-dot",
