@@ -2246,14 +2246,27 @@
             "url": null,
             "host": "Zen 5 9950X3D local",
             "local": true,
-            "status": "running until about 23:30",
+            "commit": "ac90850d (master with #341)",
+            "status": "ended, 46 of 50 CPU-hours; a top-up of about 4 CPU-hours is pending",
             "cpuFeatureCap": "avx512 and avx512-full",
             "run": "differential-production",
             "processes": 14,
-            "cpuHours": null,
+            "cpuHours": 46.0,
+            "cpuHoursByCap": {
+                "avx512-full": 25.0,
+                "avx512": 21.0
+            },
+            "cpuHoursNote": "approximate (about 25 + about 21)",
             "execs": null,
+            "execsNote": "6.x million",
+            "corpusBefore": null,
+            "corpusAfter": null,
             "findings": [],
-            "note": "lane 2 AVX-512 hours on the tree with #341; no findings so far. Deviations: timeouts from runner and agent CPU contention, and relaunched processes seeded from the run's own corpus; to be filled in from the desktop"
+            "deviations": [
+                "10 processes stopped on libFuzzer timeouts from CPU contention (the self-hosted runner and an agent's tests); all 10 inputs replay alone in 0.2-3.0 s against the 10 s limit, so they are not findings",
+                "relaunched processes were seeded from the run's own corpus"
+            ],
+            "note": "no divergence or crash. The top-up of about 4 CPU-hours runs after train 5's verification and brings it to at least 50 hours; cpu.txt and logs to follow from the desktop"
         },
         {
             "name": "lane2-x86-64-avx512.local",
