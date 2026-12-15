@@ -671,7 +671,7 @@
             ]
         },
         "verdict": "every P5b-a instruction is generated in both lanes, none under-weighted against its neighbours (the tail forms at about a third of their non-tail forms, as tailCallee() and tailType() only pick callees and types whose results match the caller's)",
-        "gap": "Cross-instance tail calls are not generated: a module's imports are the harness's host functions (HostImports) and the oracle mode imports nothing, so return_call* reach an import only as a host call, never another instance's function through its dispatch row with the context reload (the gate's crossInstanceRestoresContext); unit tests cover that path, the campaign does not."
+        "gap": "Cross-instance tail calls are not generated: a module's imports are the harness's host functions (HostImports) and the oracle mode imports nothing, so return_call* reach an import only as a host call, never another instance's function through its dispatch row with the callee's context load and the caller's reload (the gate's crossInstanceRestoresContext). Known coverage limit of this campaign; the property test Differential.crossInstanceTailCallsAgree (random provider/consumer pairs, every engine in both lanes, 48 pairs in the unit run and 2'000 in the differential label's isoline_differential_cross_instance) stands in for it, and issue #370 plans a linked-pair differential target."
     },
     "dispatch": {
         "ref": "p5b/a-campaign, reset to the final P5b-a head: git push --force-with-lease=p5b/a-campaign:e96f327d origin <head>:refs/heads/p5b/a-campaign (not a fuzz/** branch, whose push starts a campaign run of its own)",
@@ -689,5 +689,12 @@
         ],
         "capacity": "22 hosted runs of up to 4 h 10 min each; dispatch them when CI is idle and keep the slots fuzz.yml's paragraph asks for free (p5b/a-campaign's note: 25 of the organization's 60 concurrent job slots)"
     },
-    "notes": "CPU-hours are the sum of each process's 'Done N runs in S second(s)' line (processes x seconds / 3600), as p5b-c's record counts them; a process that crashed or was cancelled counts 0. A run counts toward its gate once it ended green. Owner's ruling, 2026-12-14: hours on pre-fix trees count, provided the finding they hit is fixed on master and replays green; each such finding is listed under findings with its fix and replays. Findings are committed under tests/differential/regressions/ with a unit test each (gate #81)."
+    "notes": "CPU-hours are the sum of each process's 'Done N runs in S second(s)' line (processes x seconds / 3600), as p5b-c's record counts them; a process that crashed or was cancelled counts 0. A run counts toward its gate once it ended green. Owner's ruling, 2026-12-14: hours on pre-fix trees count, provided the finding they hit is fixed on master and replays green; each such finding is listed under findings with its fix and replays. Findings are committed under tests/differential/regressions/ with a unit test each (gate #81).",
+    "knownCoverageLimits": [
+        {
+            "what": "cross-instance calls (return_call*, call_ref and call_indirect into another instance, the dispatch rows' context load)",
+            "standIn": "Differential.crossInstanceTailCallsAgree (tests/differential/CrossInstance.cpp)",
+            "followUp": "#370"
+        }
+    ]
 }
