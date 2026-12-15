@@ -1189,6 +1189,55 @@ TEST_CASE("Arm64Memory.checksOfOneIndexShareItsWidening")
     CHECK(std::ranges::count(alone, std::string_view { "OrrW" }) == 1);
 }
 
+TEST_CASE("Arm64Memory.anIndexClampedWindowAddsItsOffsets")
+{
+    // The passes widen a window's loads of one index into its first check, of offset 0, which the memory's
+    // minimum holds: index-clamped (its select leaves the base, never 0). The loads it covers then take their
+    // addresses by one add each, without the 0-keeping compare and select, which an access past a pointer
+    // clamped to 0 needs and one past the base does not: every byte they reach lies within the widened span,
+    // which the minimum holds. The window's index is widened once, for the check and nothing else.
+    auto options = SelectionOptions { .minimums = arm64::testing::MemoryMinimums::Declared };
+    options.optimization = arm64::testing::Optimization::Passes;
+    auto const selection = selectionOf(
+        "(module (memory 1) (func (param i32) (result v128) (v128.xor (v128.xor (v128.load (local.get 0)) "
+        "(v128.load offset=256 (local.get 0))) (v128.load offset=768 (local.get 0)))))",
+        options);
+    auto const names = namesOf(*selection.selected->function);
+    INFO(joined(names));
+    CHECK(selection.selected->statistics.hitsOf(arm64::SelectionRowId::CheckMemory) == 1);
+    CHECK(std::ranges::count(names, std::string_view { "TrapIf" }) == 1);
+    CHECK(std::ranges::count(names, std::string_view { "CselX" }) == 1);
+    CHECK_FALSE(std::ranges::contains(names, std::string_view { "SubsImmediateX" }));
+    CHECK(std::ranges::count(names, std::string_view { "AddImmediateX" }) == 2);
+    CHECK(std::ranges::count(names, std::string_view { "OrrW" }) == 1);
+    SECTION("a window past the declared minimum keeps its 0")
+    {
+        // Explicit bounds, a memory of minimum 0: the widened check's bytes lie beyond what the minimum
+        // holds, so it clamps its pointer to 0, and each later access keeps that 0 by its compare and select.
+        auto const beyond = selectionOf(
+            "(module (memory 0 2) (func (param i32) (result v128) (v128.xor (v128.load (local.get 0)) "
+            "(v128.load offset=256 (local.get 0)))))",
+            options);
+        auto const kept = namesOf(*beyond.selected->function);
+        INFO(joined(kept));
+        CHECK(std::ranges::count(kept, std::string_view { "SubsImmediateX" }) == 1);
+        CHECK(std::ranges::count(kept, std::string_view { "CselX" }) == 2);
+    }
+    SECTION("a window of a pointer clamped to 0 keeps its 0")
+    {
+        // The same loads at offsets past the window's first: its check is not of offset 0, so it clamps the
+        // pointer to 0, and each later access keeps that 0 by its compare and select.
+        auto const offset = selectionOf("(module (memory 1) (func (param i32) (result v128) (v128.xor "
+                                        "(v128.load offset=16 (local.get 0)) "
+                                        "(v128.load offset=256 (local.get 0)))))",
+                                        options);
+        auto const kept = namesOf(*offset.selected->function);
+        INFO(joined(kept));
+        CHECK(std::ranges::count(kept, std::string_view { "SubsImmediateX" }) == 1);
+        CHECK(std::ranges::count(kept, std::string_view { "CselX" }) == 2);
+    }
+}
+
 TEST_CASE("Arm64Memory.indexClampedChecksShareTheWidening")
 {
     // Index-clamped checks of one index in a block, a store between them (no window): each compares the one

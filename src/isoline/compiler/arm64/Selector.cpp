@@ -2533,8 +2533,8 @@ namespace
                                                             : _context.config.spectre;
         }
 
-        /// The guard at the root of @p pointer's guardAddress chain.
-        [[nodiscard]] Operation rootGuardOfPointer(ValueId pointer) const noexcept
+        /// The guard at the root of @p pointer's guardAddress chain: its instruction.
+        [[nodiscard]] uint32_t rootGuardIndexOfPointer(ValueId pointer) const noexcept
         {
             auto value = pointer;
             while (true)
@@ -2542,11 +2542,28 @@ namespace
                 auto const definition = definitionOf(value);
                 // GuardedUseTable: a guardAddress's pointer comes from its guard, through guardAddress only.
                 ISOLINE_INVARIANT(definition.has_value());
-                auto const operation = _function.instruction(*definition).operation;
-                if (operation != Operation::GuardAddress)
-                    return operation;
+                if (_function.instruction(*definition).operation != Operation::GuardAddress)
+                    return *definition;
                 value = operandsOf(*definition)[0];
             }
+        }
+
+        /// The guard at the root of @p pointer's guardAddress chain.
+        [[nodiscard]] Operation rootGuardOfPointer(ValueId pointer) const noexcept
+        {
+            return _function.instruction(rootGuardIndexOfPointer(pointer)).operation;
+        }
+
+        /// Whether a guardAddress of @p pointer keeps its root's 0: not where the root is an index-clamped
+        /// checkMemory (MemoryClamp::Index), whose select leaves the base, never 0, and whose bytes, which
+        /// every access its chain moves to lies within (BoundsChecks' rule (b): it covers them), the memory's
+        /// declared minimum holds; base + offset is then a byte of that minimum under misspeculation too.
+        [[nodiscard]] SpectreGuard guardAddressSpectreOf(ValueId pointer) const noexcept
+        {
+            auto const root = rootGuardIndexOfPointer(pointer);
+            if (_function.instruction(root).operation == Operation::CheckMemory && isIndexClamped(root))
+                return SpectreGuard::Disabled;
+            return spectreOf(_function.instruction(root).operation);
         }
 
         /// The start of the access memory pointer @p pointer was checked for, in a register: the pointer less
@@ -3815,12 +3832,13 @@ namespace
             case EmitterKind::GuardAddress:
                 // Always of a checkMemory's register: the verifier refuses a guardAddress of a guard-page
                 // address (FaultingRoot), so none moves an address of _indexed on.
-                // Its root's select is the clamp, and 0 stays 0; a root that needs none has none to keep.
+                // Its root's select is the clamp, and 0 stays 0; a root that needs none has none to keep, nor
+                // does an index-clamped one, whose select leaves the base (guardAddressSpectreOf()).
                 define(index,
                        guardAddress(_writer,
                                     registerOf(operands[0]),
                                     immediatesOf(index)[0],
-                                    spectreOf(rootGuardOfPointer(operands[0])),
+                                    guardAddressSpectreOf(operands[0]),
                                     _context.config.speculationBarrier));
                 return;
             case EmitterKind::InBoundsAddress:
