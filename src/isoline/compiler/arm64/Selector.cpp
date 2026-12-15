@@ -777,6 +777,14 @@ namespace
         void noteUpperHalves(uint32_t index, uint32_t before)
         {
             auto const& instruction = _function.instruction(index);
+            // An i32.wrap_i64 its operand's register holds, known below 2^32 (Pattern::NarrowI64Operand).
+            if (instruction.operation == Operation::I32WrapI64
+                && _table[_rows[index]].pattern == Pattern::NarrowI64Operand)
+            {
+                _upperHalves[std::to_underlying(_function.operands(instruction.results)[0])] =
+                    UpperHalf::Zero;
+                return;
+            }
             auto const listed = std::ranges::contains(ZeroExtendingI32Operations, instruction.operation);
             for (auto const result: _function.operands(instruction.results))
                 if (_function.typeOf(result) == intermediate::Type::I32
@@ -1144,6 +1152,11 @@ namespace
                 case Pattern::SplatOperand:
                     return splatOperandOf(index).transform(
                         [](auto const& splat) { return Match { .folded = { splat.first } }; });
+                case Pattern::NarrowI64Operand:
+                    if (intermediate::knownBitsOf(_function, _definition, operands[0]).maximum
+                        > std::numeric_limits<uint32_t>::max())
+                        return std::nullopt;
+                    return Match {};
                 case Pattern::HighHalfOperand:
                     return highHalfOf(index).transform(
                         [](auto const& high) { return Match { .folded = { high.first } }; });
