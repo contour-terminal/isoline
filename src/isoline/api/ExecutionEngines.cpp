@@ -310,11 +310,14 @@ namespace
           // engine's own store limits must fit its grant, so that its stores' static limits fire first.
           .admits =
               [](EngineConfig const& config) {
-                  auto const rule = execution::hostFrameRule();
+                  // A host without a frame rule has no stack bound to fit.
+                  auto const fitsGrant = [&](compiler::machine::FrameRule const& rule) {
+                      return config.nativeStackBytes >= execution::requiredNativeStack(
+                                 rule, config.store, compiler::machine::WideValues::No);
+                  };
                   return compiler::compiledFeatures().includes(config.features)
-                         && (config.mode != runtime::ExecutionMode::Deterministic || !rule
-                             || config.nativeStackBytes >= execution::requiredNativeStack(
-                                    *rule, config.store, compiler::machine::WideValues::No));
+                         && (config.mode != runtime::ExecutionMode::Deterministic
+                             || execution::hostFrameRule().transform(fitsGrant).value_or(true));
               },
           .code = &compiledCode,
           .executor = [](ExecutorRequest const& request) -> ExecutorOutcome {

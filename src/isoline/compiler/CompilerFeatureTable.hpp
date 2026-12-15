@@ -214,17 +214,26 @@ static_assert(std::ranges::all_of(CompilerFeatureTable, lowersAsSupported),
     return compiledFeaturesOf(CompilerFeatureTable);
 }
 
+/// The features whose instructions translation lowers by @p rows: every row but the Deferred ones.
+/// translatedFeatures() is this of CompilerFeatureTable; a test passes a table of its own.
+/// @param rows The rows of a feature table.
+/// @return The set.
+[[nodiscard]] constexpr FeatureSet translatedFeaturesOf(std::span<CompilerFeatureRow const> rows) noexcept
+{
+    auto translated = FeatureSet::none();
+    for (auto const& row: rows)
+        if (row.support != CompilerSupport::Deferred)
+            translated = translated.with(row.feature);
+    return translated;
+}
+
 /// The features whose instructions translation lowers: every row but the Deferred ones, as checkOpcode()
 /// admits them, on every target alike (translation is target-independent). What a compile passes translation
 /// (TranslationInput::features); checkModule() refuses up front what its target does not lower yet.
 /// @return The set.
 [[nodiscard]] constexpr FeatureSet translatedFeatures() noexcept
 {
-    auto translated = FeatureSet::none();
-    for (auto const& row: CompilerFeatureTable)
-        if (row.support != CompilerSupport::Deferred)
-            translated = translated.with(row.feature);
-    return translated;
+    return translatedFeaturesOf(CompilerFeatureTable);
 }
 
 /// The features whose modules @p rows compile for @p target: the rows whose lowered column names it.
@@ -252,17 +261,26 @@ static_assert(std::ranges::all_of(CompilerFeatureTable, lowersAsSupported),
     return moduleFeaturesOf(CompilerFeatureTable, target);
 }
 
+/// The features whose modules @p rows compile for some target: the rows whose lowered column names one.
+/// moduleFeatures() is this of CompilerFeatureTable; a test passes a table of its own.
+/// @param rows The rows of a feature table.
+/// @return The set.
+[[nodiscard]] constexpr FeatureSet moduleFeaturesOf(std::span<CompilerFeatureRow const> rows) noexcept
+{
+    auto admitted = FeatureSet::none();
+    for (auto const& row: rows)
+        if (!row.lowered.empty())
+            admitted = admitted.with(row.feature);
+    return admitted;
+}
+
 /// The features whose modules the compiler compiles for some target: CompilerFeatureTable's Compiled and
 /// Staged rows, the union of every target's moduleFeatures(). What the target-independent parts ask (the
 /// compile-weight rows, the translation and optimization samples).
 /// @return The set.
 [[nodiscard]] constexpr FeatureSet moduleFeatures() noexcept
 {
-    auto admitted = FeatureSet::none();
-    for (auto const& row: CompilerFeatureTable)
-        if (!row.lowered.empty())
-            admitted = admitted.with(row.feature);
-    return admitted;
+    return moduleFeaturesOf(CompilerFeatureTable);
 }
 
 /// Whether checkModule() refuses, for @p target, a module that uses @p feature: whether @p target does not

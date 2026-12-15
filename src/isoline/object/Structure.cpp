@@ -438,8 +438,8 @@ namespace
     /// entry does.
     [[nodiscard]] bool hasTailEntries(StructureSubject const& subject) noexcept
     {
-        auto const* const row = compiler::machine::targetRowOf(subject.target.architecture);
-        return row != nullptr && row->tailEntries == compiler::machine::TailEntries::EveryFunction;
+        return compiler::machine::targetRowFor(subject.target.architecture).tailEntries
+               == compiler::machine::TailEntries::EveryFunction;
     }
 
     /// Whether every frame of @p code starts an entry or is one a function opens past its own: the compiler
@@ -555,12 +555,12 @@ namespace
         if (next == offsets.begin())
             return false;
         auto const end = next == offsets.end() ? code.trampolineOffset : *next;
-        auto const* const backend = compiler::machine::targetRowOf(subject.target.architecture);
-        if (site.codeOffset >= end || backend == nullptr)
+        auto const& backend = compiler::machine::targetRowFor(subject.target.architecture);
+        if (site.codeOffset >= end)
             return false;
         auto const function = static_cast<std::size_t>(next - offsets.begin()) - 1;
         auto const frameBytes = compiler::machine::maximumFrameBytes(
-            backend->frameRule, code.frameCosts[function], code.wideValues);
+            backend.frameRule, code.frameCosts[function], code.wideValues);
         auto const displacement = int64_t { site.stepCountdown.frameDisplacement };
         return std::cmp_less_equal(-displacement, frameBytes)
                && std::cmp_less_equal(displacement + SlotBytes, frameBytes);
@@ -780,8 +780,6 @@ namespace
     [[nodiscard]] Checked checkTargetValues(StructureSubject const& subject)
     {
         constexpr auto Mismatch = std::unexpected { PayloadError::ValueMismatch };
-        if (compiler::machine::targetRowOf(subject.target.architecture) == nullptr)
-            return Mismatch; // uncovered(no-backend): none of this build derives them.
         auto const created = compiler::machine::createTarget(subject.target);
         if (!created)
             return Mismatch;
@@ -898,11 +896,9 @@ namespace
     {
         constexpr auto Invalid = std::unexpected { PayloadError::FrameBodyInvalid };
         auto const& code = subject.code;
-        auto const* const backend = compiler::machine::targetRowOf(subject.target.architecture);
-        if (backend == nullptr)
-            return Invalid; // uncovered(no-backend): checkTargetValues() refused it before.
+        auto const& backend = compiler::machine::targetRowFor(subject.target.architecture);
         auto const limit = compiler::machine::maximumFrameBytes(
-            backend->frameRule, code.frameCosts[function], code.wideValues);
+            backend.frameRule, code.frameCosts[function], code.wideValues);
         auto const records = std::span { code.unwindRecords }.subspan(frame.firstRecord, frame.recordCount);
         // How far the stack pointer moved below the entry's after a record; never past the limit, so the sums
         // stay far from wrapping.

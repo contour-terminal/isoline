@@ -714,6 +714,84 @@ TEST_CASE("Store.sweepAbandonedWhileTracingReclaimsNothing")
     CHECK(store.exception(escaped).payload.size() == 5000);
 }
 
+TEST_CASE("Store.interruptAtTheFirstPollEndsTheSweepInEveryScan")
+{
+    // The sweep's first poll comes before its first item, whichever kind of root holds it: the payload being
+    // added, a global, a kept element segment, a registered root, or, with no root at all, the arena's own
+    // slots. An interrupt observed there ends the sweep in that scan, and nothing is reclaimed.
+    enum class FirstItem : uint8_t
+    {
+        Pending,  ///< The payload of the exception being added.
+        Global,   ///< A global.
+        Segment,  ///< An element segment a module keeps.
+        Root,     ///< A registered root's value.
+        ArenaSlot ///< An arena slot: the store has no root.
+    };
+    for (auto const first:
+         { FirstItem::Pending, FirstItem::Global, FirstItem::Segment, FirstItem::Root, FirstItem::ArenaSlot })
+    {
+        INFO("first item " << static_cast<int>(first));
+        auto counter = isoline::runtime::testing::PollCounter { isoline::runtime::testing::PollTrigger {
+            .site = PollSite::Sweep, .ordinal = 1 } };
+        auto allocator = HeapMemoryAllocator {};
+        auto store = Store { StoreLimits { .maxExceptions = 2 },
+                             StoreServices { .allocator = allocator, .pollObserver = &counter } };
+        counter.interruptAtTrigger(store.interrupter());
+        auto const empty = store.addTag(store.internType(FuncType {})).value();
+        auto const carrying =
+            store.addTag(store.internType(FuncType { .params = { isoline::binary::I32 }, .results = {} }))
+                .value();
+        if (first == FirstItem::Global)
+            std::ignore =
+                store.addGlobal(GlobalType { .type = isoline::binary::I32, .mutability = Mutability::Const },
+                                I32 { .bits = 1 });
+        if (first == FirstItem::Segment)
+        {
+            auto segments = isoline::runtime::ModuleInstance {};
+            segments.elements.emplace_back(std::vector {
+                Ref { .kind = RefKind::Null, .heap = isoline::binary::ExnRef.heap, .address = 0 } });
+            std::ignore = store.addModuleInstance(std::move(segments));
+        }
+        auto const roots = HeldRoots { first == FirstItem::Root ? std::vector<Value> { I32 { .bits = 2 } }
+                                                                : std::vector<Value> {} };
+        auto const registration = isoline::runtime::ExceptionRootsRegistration { store, roots };
+        auto const invocation = InvocationScope { store };
+        REQUIRE(store.addException(empty, {}).has_value());
+        REQUIRE(store.addException(empty, {}).has_value());
+        auto const added = first == FirstItem::Pending ? store.addException(carrying, { I32 { .bits = 3 } })
+                                                       : store.addException(empty, {});
+        REQUIRE_FALSE(added.has_value());
+        CHECK(added.error() == Trap { TrapCode::Interrupted });
+        CHECK(counter.count(PollSite::Sweep) == 1);
+        CHECK(store.liveExceptions() == 2);
+    }
+}
+
+TEST_CASE("Store.sweepPassesOverAFreeSlot")
+{
+    // A sweep the payloads' cap forces while a slot an earlier sweep freed is still free: it reclaims the
+    // unreferenced exception, leaves the free slot as it is, and the allocation takes the lowest address.
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits { .maxExceptionValues = 2 }, StoreServices { .allocator = allocator } };
+    using isoline::binary::I32;
+    auto const one = store.addTag(store.internType(FuncType { .params = { I32 }, .results = {} })).value();
+    auto const two =
+        store.addTag(store.internType(FuncType { .params = { I32, I32 }, .results = {} })).value();
+    auto const value = Value { isoline::runtime::I32 { .bits = 7 } };
+    REQUIRE(store.addException(one, { value }).value() == 0);
+    REQUIRE(store.addException(one, { value }).value() == 1);
+    // A third value exceeds the cap: the sweep reclaims both, and slot 1 stays free.
+    REQUIRE(store.addException(one, { value }).value() == 0);
+    REQUIRE(store.liveExceptions() == 1);
+    // Two more exceed it again: the sweep reclaims slot 0 and passes over slot 1.
+    auto const added = store.addException(two, { value, value });
+    REQUIRE(added.has_value());
+    CHECK(*added == 0);
+    CHECK(store.liveExceptions() == 1);
+    CHECK_FALSE(store.isLiveException(1));
+    CHECK(store.exception(*added).payload.size() == 2);
+}
+
 TEST_CASE("Store.memoryLimitIsStoreWide")
 {
     // 100 memories of one page in a store of 10 pages in all: refused before any is allocated.

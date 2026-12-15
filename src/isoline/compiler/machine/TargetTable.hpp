@@ -93,6 +93,12 @@ struct TargetRow
 /// @return Its row; null where no backend generates code for it.
 [[nodiscard]] TargetRow const* targetRowOf(std::optional<Architecture> architecture) noexcept;
 
+/// The backend of @p architecture, which every build has (Require): targetRowOf()'s row, for a caller whose
+/// architecture is one this build describes (a target it was handed, never a payload's claim).
+/// @param architecture The architecture.
+/// @return Its row.
+[[nodiscard]] TargetRow const& targetRowFor(Architecture architecture) noexcept;
+
 /// The row of @p rows the compiled engine runs on @p architecture: targetRowOf()'s, where it is Offered.
 /// @param rows The rows: targetRows(), or a table a test makes.
 /// @param architecture The architecture; none for one the compiler does not describe.

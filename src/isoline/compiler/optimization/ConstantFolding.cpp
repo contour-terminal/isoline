@@ -21,6 +21,7 @@
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/optimization/Rewrite.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/meta/EnumRows.hpp>
 #include <isoline/numerics/CanonicalNan.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/numerics/RelaxedResults.hpp>
@@ -44,21 +45,35 @@ using intermediate::ValueId;
 
 namespace
 {
+    /// The constant operation of one Type.
+    struct ConstantRow
+    {
+        Type type;          ///< The type; equal to the row's index.
+        Operation constant; ///< Its constant operation.
+    };
+
+    /// The constant operation of each Type, in Type order: none (Removed) for Ref and Pointer, whose values
+    /// no fold makes (isFoldable() admits numeric results only).
+    constexpr auto ConstantOperations = std::to_array<ConstantRow>({
+        { Type::I32, Operation::I32Const },
+        { Type::I64, Operation::I64Const },
+        { Type::F32, Operation::F32Const },
+        { Type::F64, Operation::F64Const },
+        { Type::Ref, Operation::Removed },
+        { Type::Pointer, Operation::Removed },
+        { Type::V128, Operation::V128Const },
+    });
+
+    static_assert(meta::firstMisplacedRow<intermediate::LastType>(ConstantOperations, &ConstantRow::type)
+                      == meta::NoMisplacedRow,
+                  "ConstantOperations must hold one row per Type, at the index of its enumerator");
+
     /// The constant operation of each type a folded value may have, by Type.
     [[nodiscard]] constexpr Operation constantOperationOf(Type type) noexcept
     {
-        switch (type)
-        {
-            case Type::I32: return Operation::I32Const;
-            case Type::I64: return Operation::I64Const;
-            case Type::F32: return Operation::F32Const;
-            case Type::F64: return Operation::F64Const;
-            case Type::V128: return Operation::V128Const;
-            case Type::Ref:            // uncovered(constant-of-a-non-numeric-type)
-            case Type::Pointer: break; // uncovered(constant-of-a-non-numeric-type)
-        }
-        ISOLINE_INVARIANT(false);  // uncovered(constant-of-a-non-numeric-type)
-        return Operation::Removed; // uncovered(constant-of-a-non-numeric-type)
+        auto const operation = ConstantOperations[std::to_underlying(type)].constant;
+        ISOLINE_INVARIANT(operation != Operation::Removed);
+        return operation;
     }
 
     /// The integer operations of two operands whose operands commute (commuteConstant()).
@@ -175,6 +190,16 @@ namespace
         }
     };
 
+    /// The shapes of the instructions a kernel folds (evaluateKernel()): a splat's or a lane access's has
+    /// none.
+    constexpr auto KernelShapes = std::to_array<numerics::SimdShape>({
+        numerics::SimdShape::Unary,
+        numerics::SimdShape::Binary,
+        numerics::SimdShape::Ternary,
+        numerics::SimdShape::Test,
+        numerics::SimdShape::Shift,
+    });
+
     /// The fold of vector operation @p operation of @p immediates: a row SimdOperations.def generated from an
     /// instruction a kernel computes (simdShape() Unary, Binary, Ternary, Test or Shift; a splat or a lane's
     /// access has none), a fused multiply-add, or canonicalizeNanVector.
@@ -192,20 +217,9 @@ namespace
         auto const opcode = intermediate::generatedFromOf(operation);
         if (!opcode)
             return std::nullopt;
-        switch (numerics::simdShape(*opcode))
-        {
-            case numerics::SimdShape::Unary:
-            case numerics::SimdShape::Binary:
-            case numerics::SimdShape::Ternary:
-            case numerics::SimdShape::Test:
-            case numerics::SimdShape::Shift:
-                return VectorFold { .kind = VectorFoldKind::Kernel, .opcode = *opcode };
-            case numerics::SimdShape::Splat: break;
-            case numerics::SimdShape::None:               // uncovered(vector-fold-of-another-shape)
-            case numerics::SimdShape::ExtractLane:        // uncovered(vector-fold-of-another-shape)
-            case numerics::SimdShape::ReplaceLane: break; // uncovered(vector-fold-of-another-shape)
-        }
-        return std::nullopt;
+        if (!std::ranges::contains(KernelShapes, numerics::simdShape(*opcode)))
+            return std::nullopt;
+        return VectorFold { .kind = VectorFoldKind::Kernel, .opcode = *opcode };
     }
 
     /// Whether a fold ended its block.

@@ -1138,7 +1138,6 @@ exclude src/isoline/compiler/intermediate/Verifier.cpp immediate-values-without-
 exclude src/isoline/compiler/machine/CallingConvention.cpp type-without-register-class registerClassOf() of an intermediate::Type without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/machine/ConstantDivision.hpp division-kind-without-case quotientOf() of an UnsignedDivisionKind without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/machine/ShadowStackSamples.cpp shadow-stack-row-malformed a ShadowStackTable row whose encoding does not match its text: the row's static_asserts and ShadowStack.gcsRowMatchesTheOracle exclude it
-exclude src/isoline/compiler/optimization/ConstantFolding.cpp constant-of-a-non-numeric-type constantOperationOf() of a Ref or Pointer result: isFoldable() admits numeric results only (its Require), so folding never asks for a constant of another type
 exclude src/isoline/compiler/optimization/ConstantFolding.cpp vector-fold-of-another-shape a vector fold of a SimdShape no generated row has (None, ExtractLane, ReplaceLane), or a kernel fold of a splat's: SimdOperations.def generates rows of instructions without an immediate only, whose shapes are the five kernels' and Splat, and vectorFoldOf() makes no fold of a splat
 exclude src/isoline/compiler/optimization/ConstantFolding.cpp vector-fold-without-case VectorFold::evaluate() of a VectorFoldKind without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one a build error
 exclude src/isoline/compiler/optimization/DeadCode.cpp value-neither-defined-nor-a-parameter needDefinitionOf() of a value no instruction defines and no block takes as a parameter: only an ill-formed function uses one (verify() refuses an undefined value), and dead-code elimination runs on verified functions
@@ -1250,7 +1249,6 @@ exclude src/isoline/meta/FixedText.hpp constant-evaluation-only the body of deta
 exclude src/isoline/object/Sections.hpp code-past-u32 the code section's size past 32 bits: the payload's bytes would have to exceed 4 GiB in memory, which no test can build without exhausting the host (the limit's own refusal, maxPayloadBytes, is covered)
 exclude src/isoline/object/Structure.cpp frame-bodies-checked-before checkSpillRanges()'s refusal of a frame whose body frameBodyOf() refuses: the frame-bodies rule runs before it over every frame with a spill range and refused each such frame already (StructureRules' order)
 exclude src/isoline/object/Structure.cpp frames-checked-before functionFrameHolding()'s refusal of a frame that starts before every function: the frames rule runs before every rule that asks it (StructureRules' order) and admits no frame but the trampoline's and the adapters', which it refused already, that is not a function's own or past one
-exclude src/isoline/object/Structure.cpp no-backend a build with no backend for the target's architecture: no supported build drops a backend (TargetTable has no #if and no CMake option exists), so every architecture of the Architecture enumeration has a row in every build and the refusal cannot be reached
 exclude src/isoline/object/Structure.cpp unwind-entry-field the unwind table's end-address word of an entry unreadable: an entry is a subspan of exactly layout.bytes and the field's offset is a constant of that layout, so the read cannot fall outside it; the refusal stands in for an assertion
 exclude src/isoline/platform/AlternateStackPosix.cpp sigaltstack-disable-refused disabling fails only with EPERM while the thread runs on that stack, inside a signal handler; a token is never released there
 exclude src/isoline/platform/AlternateStackPosix.cpp sigaltstack-query-refused sigaltstack(nullptr, &old) only reads the calling thread's own setting, which POSIX gives no error for (EFAULT needs a bad pointer, which it never passes)
@@ -1636,7 +1634,11 @@ src/isoline/execution/ProfilerFiles.cpp                   100.00 94.28
 src/isoline/execution/ProfilerFiles.hpp                   100.00 -
 src/isoline/execution/ProfilerSinkLinux.cpp               100.00 92.85
 src/isoline/execution/ReturnAddressPortable.cpp           100.00 -
-src/isoline/execution/RuntimeStubs.cpp                    99.48 90.21
+# execution/RuntimeStubs.cpp's branches lowered from 90.21 (P5b): each of its 24 untaken branches is the failing side of a
+# contract check (ISOLINE_PRECONDITION and ISOLINE_INVARIANT of the stub entries, the invocation record and the parked
+# exit frame, the Throw, ThrowReference, FloatRound and FusedMultiplyAdd stubs' table and scratch bounds), which ends
+# the process through _Exit before any profile is written, so no test can record it.
+src/isoline/execution/RuntimeStubs.cpp                    99.48 83.09
 src/isoline/execution/RuntimeStubs.hpp                    100.00 -
 src/isoline/execution/StackAddressGnu.cpp                 100.00 -
 src/isoline/execution/StackBounds.cpp                     100.00 95.45
@@ -1770,7 +1772,10 @@ src/isoline/runtime/SharedCopyX86_64Tiers.cpp             100.00 -
 src/isoline/runtime/SharedLinearMemory.cpp                97.93 78.00
 src/isoline/runtime/SharedLinearMemory.hpp                100.00 100.00
 src/isoline/runtime/StableVector.hpp                      100.00 100.00
-src/isoline/runtime/Store.cpp                             99.77 82.01
+# runtime/Store.cpp's branches lowered from 82.01 (P5b): its untaken branches are the failing sides of Require and contract
+# checks (ending the process before its profile is written), refuseFrame()'s precondition in a function no legal
+# frame reaches, and bindForwarder()'s table element of the call_indirect type but not the import's.
+src/isoline/runtime/Store.cpp                             99.77 81.09
 src/isoline/runtime/Store.hpp                             100.00 78.84
 src/isoline/runtime/Trap.hpp                              100.00 75.00
 src/isoline/runtime/Unwinding.cpp                         100.00 100.00

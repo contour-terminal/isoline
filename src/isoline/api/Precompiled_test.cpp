@@ -191,12 +191,12 @@ void requireCompiledHost()
                                                                                         : CpuFeature::Lzcnt;
 }
 
-/// @p identity with @p change applied.
-template <typename Change>
-[[nodiscard]] EngineIdentity changed(EngineIdentity identity, Change const& change)
+/// @p value (an identity, or the host facts) with @p change applied.
+template <typename Value, typename Change>
+[[nodiscard]] Value changed(Value value, Change const& change)
 {
-    change(identity);
-    return identity;
+    change(value);
+    return value;
 }
 
 /// The code of @p payload, decoded for @p identity (REQUIRE: it decodes).
@@ -1167,6 +1167,13 @@ TEST_CASE("RunnableHere.rows")
                               isoline::api::FeatureSet::none().with(isoline::Feature::ReferenceTypes);
                       }),
               host,
+              PrecompiledRefused { .reason = PrecompiledRefusal::UnsupportedFeatures } },
+        Row { "features the host does not compile",
+              good,
+              changed(host,
+                      [](isoline::api::HostFacts& facts) {
+                          facts.compiledFeatures = isoline::api::FeatureSet::none();
+                      }),
               PrecompiledRefused { .reason = PrecompiledRefusal::UnsupportedFeatures } },
         Row { "a guard of 32 MiB and 4 KiB on 16 KiB pages",
               changed(good,

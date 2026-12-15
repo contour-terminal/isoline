@@ -334,7 +334,11 @@ TEST_CASE("Function.printsEveryFormOfInstruction")
              "  switch v5, b1(), b1()\n"
              "b1():\n"
              "  trap [trap=0]\n");
-    function.remove(function.block(entry).instructions[2]);
+    // A type immediate past the type table, as only a malformed instruction holds, prints as its number.
+    auto const load = function.block(entry).instructions[2];
+    builder.replaceImmediates(load, std::array { immediate(0), immediate(1), immediate(1), immediate(999) });
+    CHECK(print(function).contains("  v4 = load v3 [memory=0, size=1, extension=1, type=999]\n"));
+    function.remove(load);
     CHECK(print(function).contains("  removed\n"));
 }
 

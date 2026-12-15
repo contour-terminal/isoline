@@ -696,6 +696,41 @@ TEST_CASE("FeatureSupport.refusesModulesBeforeStaged")
     }
 }
 
+TEST_CASE("FeatureSupport.translatedAndModuleFeaturesFollowTheirTable")
+{
+    // translatedFeatures() and moduleFeatures() are their *Of() of the table. Every row is Compiled since
+    // P5b, so a copied row is moved back: a Deferred one leaves both sets, an Intermediate one only the
+    // module set (translation lowers it, no target compiles its modules), a Staged one neither.
+    using isoline::compiler::NoTarget;
+    using isoline::compiler::translatedFeaturesOf;
+    static_assert(isoline::compiler::translatedFeatures() == translatedFeaturesOf(CompilerFeatureTable));
+    static_assert(moduleFeatures() == moduleFeaturesOf(std::span(CompilerFeatureTable)));
+    auto const translated = translatedFeaturesOf(CompilerFeatureTable);
+    auto const modules = moduleFeaturesOf(std::span(CompilerFeatureTable));
+    struct Case
+    {
+        CompilerSupport support;
+        ArchitectureSet lowered;
+        bool translates;
+        bool compilesModules;
+    };
+    for (auto const& [support, lowered, translates, compilesModules]: std::to_array<Case>({
+             { CompilerSupport::Deferred, NoTarget, false, false },
+             { CompilerSupport::Intermediate, NoTarget, true, false },
+             { CompilerSupport::Staged, ArchitectureSet {}.with(Architecture::X64), true, true },
+         }))
+    {
+        INFO("support " << static_cast<int>(support));
+        auto table = CompilerFeatureTable;
+        auto& row = table[static_cast<std::size_t>(Feature::Simd)];
+        row.support = support;
+        row.lowered = lowered;
+        CHECK(translatedFeaturesOf(table) == (translates ? translated : translated.without(Feature::Simd)));
+        CHECK(moduleFeaturesOf(std::span<CompilerFeatureRow const>(table))
+              == (compilesModules ? modules : modules.without(Feature::Simd)));
+    }
+}
+
 TEST_CASE("FeatureSupport.checkValueType")
 {
     CHECK(checkValueType(isoline::binary::I64, std::nullopt).has_value());
