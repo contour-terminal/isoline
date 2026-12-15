@@ -181,7 +181,8 @@ namespace
             _interruption { cancellation },
             _module { module },
             _sealer { sealer },
-            _contextReload { translation::contextReloadOf(module) }
+            _contextReload { translation::contextReloadOf(module) },
+            _returnContexts { translation::returnContextsOf(module) }
         {
         }
 
@@ -225,11 +226,10 @@ namespace
                     state.tailEntries.push_back(buffer.createLabel());
             }
             auto constants = machine::VectorConstantPool { buffer, _arena };
-            auto const returnContexts = translation::returnContextsOf(_module);
             auto const labels = machine::ModuleLabels { .functions = state.labels,
                                                         .tailEntries = state.tailEntries,
                                                         .trapExit = buffer.createLabel(),
-                                                        .returnContexts = returnContexts,
+                                                        .returnContexts = _returnContexts,
                                                         .vectorConstants = &constants };
             // Never executed: zeros, which no target needs to decode.
             buffer.emit(std::array<uint8_t, LeadingPadBytes> {});
@@ -459,7 +459,8 @@ namespace
                                                .verification = BuildVerification,
                                                .importedFunctions = importedFunctionsOf(_module.module()),
                                                .codeIndex = codeIndex,
-                                               .contextReload = _contextReload };
+                                               .contextReload = _contextReload,
+                                               .returnContexts = _returnContexts };
             auto charge = ArenaLiveInCharge { _arena };
             auto const allocator = registerallocation::LinearScanAllocator { _config.limits, charge };
             // Every temporary of the function, from its own monotonic arena: given back chunk by chunk once
@@ -623,6 +624,9 @@ namespace
         ICodeSealer* _sealer; ///< Where the code is sealed from the buffer; none to hold it in CompiledCode.
         /// Whether the module's functions reload their context after every call (P5b Decision D7).
         machine::ContextReload _contextReload;
+        /// Per code index, what its function's context register holds when it returns
+        /// (translation::returnContextsOf()).
+        std::vector<machine::ReturnContext> _returnContexts;
         /// Per code index compiled so far, the guest memory accesses translation counted in its function.
         std::vector<uint64_t> _memoryAccesses;
         /// Per code index compiled so far, its stack-map records' count (P5b Decision D22's cap growth).
@@ -916,6 +920,7 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
                                                        .memory = memory,
                                                        .memoryMinimumBytes = input.memoryMinimumBytes,
                                                        .contextReload = input.contextReload,
+                                                       .returnContexts = input.returnContexts,
                                                        .siteTables = siteTablesOf(input),
                                                        .lowered = input.target.loweredFeatures() };
     return translated.and_then([&](intermediate::Function& function) {

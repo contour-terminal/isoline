@@ -66,6 +66,10 @@ struct SelectionContext
     /// call (translation::contextReloadOf(), computed once per module; P5b Decision D7): the machine function
     /// is made with it, so that its frame has the slot. None, P5's frame, where the caller does not say.
     ContextReload contextReload = ContextReload::None;
+    /// Per code index, what its function's context register holds when it returns
+    /// (translation::returnContextsOf()): a function whose direct calls all leave it as it was keeps no
+    /// context slot. Empty where unknown.
+    std::span<ReturnContext const> returnContexts {};
     /// Whether the module's code records an exception site at every call (computed once per module, as the
     /// translation decides it): where it does, a host tail call's out-of-line call is a Discarded site.
     SiteTables siteTables = SiteTables::None;

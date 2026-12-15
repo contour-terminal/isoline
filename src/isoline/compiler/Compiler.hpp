@@ -861,6 +861,9 @@ struct FunctionInput
     uint32_t codeIndex = 0;                       ///< The function, by its code-section index.
     /// The module's translation::contextReloadOf(), computed once per module (P5b Decision D7).
     machine::ContextReload contextReload = machine::ContextReload::None;
+    /// The module's translation::returnContextsOf(), per code index; empty where unknown (every call reloads
+    /// the context).
+    std::span<machine::ReturnContext const> returnContexts {};
     /// The backend rows whose guard-page offer decides a GuardPages compile (machine::offersGuardPages()):
     /// the compiled backends' own table, or one a test makes (a row withholding guard pages).
     std::span<machine::TargetRow const> targetRows = machine::targetRows();

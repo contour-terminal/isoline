@@ -1344,16 +1344,17 @@ TEST_CASE("Arm64Lowering.aSmallCheckedFrameHasNoNativeCheck")
 TEST_CASE("Arm64Frame.aLeafKeepsNoContextSlot")
 {
     // A module with a cross-instance tail call keeps each function's context (x27) in its frame's slot and
-    // reloads it after every call (machine::ContextReload::AfterEveryCall). A function that runs no other
-    // code (FrameAccounting::CheckedOnly) makes no call after which to reload it, and catches nothing: it
-    // keeps no slot, and stores no x27. The function that calls it and tail-calls through the table keeps its
-    // own.
+    // reloads it after every call (machine::ContextReload::AfterEveryCall), where it needs to: a function
+    // that catches nothing and whose direct calls all reach functions that return with its context
+    // (machine::ReturnContext::Own) keeps no slot, and stores no x27: the leaf, and $middle, which calls it.
+    // The function that calls one that tail-calls through the table keeps its own.
     constexpr auto Wat = std::string_view { R"((module
   (type $t (func (param i32) (result i32)))
   (table 1 funcref)
   (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
-  (func $caller (param i32) (result i32)
-    (return_call_indirect (type $t) (call $leaf (local.get 0)) (i32.const 0))))
+  (func $middle (param i32) (result i32)
+    (return_call_indirect (type $t) (call $leaf (local.get 0)) (i32.const 0)))
+  (func $caller (param i32) (result i32) (i32.add (call $middle (local.get 0)) (i32.const 1))))
 )" };
     auto const storesContext = [](Disassembly const& function) {
         return std::ranges::any_of(function.positionsOf(Mnemonic::StrX), [&](std::size_t at) {
@@ -1361,12 +1362,14 @@ TEST_CASE("Arm64Frame.aLeafKeepsNoContextSlot")
         });
     };
     auto const code = compiled(Wat);
-    auto const leaf = functionOf(code, 0);
-    INFO(leaf.text());
-    CHECK_FALSE(storesContext(leaf));
-    auto const caller = functionOf(code, 1);
-    INFO(caller.text());
-    CHECK(storesContext(caller));
+    for (auto const [codeIndex, keeps]:
+         std::to_array<std::pair<uint32_t, bool>>({ { 0, false }, { 1, false }, { 2, true } }))
+    {
+        CAPTURE(codeIndex);
+        auto const function = functionOf(code, codeIndex);
+        INFO(function.text());
+        CHECK(storesContext(function) == keeps);
+    }
 }
 
 TEST_CASE("Arm64Frame.aCallReloadsTheContextOnlyWhereItsCalleeMayLeaveAnother")
@@ -2056,7 +2059,6 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "BCond",
             "StpXPreIndex",
             "AddImmediateX",
-            "StrX",
             "OrrX",
             "LdrX",
             "LdpX",
@@ -2195,7 +2197,6 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "BCond",
             "StpXPreIndex",
             "AddImmediateX",
-            "StrX",
             "OrrX",
             "LdrX",
             "LdpX",
@@ -2335,7 +2336,6 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "BCond",
             "StpXPreIndex",
             "AddImmediateX",
-            "StrX",
             "OrrX",
             "LdrX",
             "LdpX",
