@@ -649,7 +649,7 @@ TEST_CASE("StackMaps.landingPadsToALoopGrowAsForwardEdges")
             return static_cast<std::ptrdiff_t>(compiled->adapterOffsets[1])
                    - static_cast<std::ptrdiff_t>(compiled->functionOffsets[1]);
         };
-        for (auto const [calls, clauses]: { std::pair { 10, 2 }, std::pair { 40, 4 }, std::pair { 80, 8 } })
+        for (auto const& [calls, clauses]: { std::pair { 10, 2 }, std::pair { 40, 4 }, std::pair { 80, 8 } })
         {
             INFO(calls << " calls, " << clauses << " clauses");
             auto const toLoop = bytesOf(moduleText(calls, clauses, "l"));

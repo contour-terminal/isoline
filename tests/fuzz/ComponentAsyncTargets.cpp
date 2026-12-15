@@ -70,7 +70,8 @@ namespace
     ///
     /// Memory: 0 the read buffer, 64 the waited event, 128 the writer's bytes, 256 the forward chain's ends,
     /// 512 the futures' ends, 600 the relay's values, 700 the hops' values, 1024 the yield log.
-    constexpr auto GuestText = std::string_view { R"((component
+    constexpr auto GuestText =
+        std::string_view { R"((component
   (type $s (stream u8))
   (type $f (future u32))
   (import "get" (func $get (result $s)))
@@ -281,7 +282,8 @@ namespace
       (if (i32.eq (local.get $status) (i32.const -1))
         (then
           (block $yielded (loop $next
-            (br_if $yielded (i32.ge_u (local.get $i) (local.get $yields)))
+)"
+                           R"(            (br_if $yielded (i32.ge_u (local.get $i) (local.get $yields)))
             (drop (call $yield))
             (local.set $i (i32.add (local.get $i) (i32.const 1)))
             (br $next)))
