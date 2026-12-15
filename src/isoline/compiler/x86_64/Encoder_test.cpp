@@ -548,6 +548,28 @@ TEST_CASE("Encoder.refusesUnencodable")
     // An opmask register's operand that is no immediate, or one past k7.
     CHECK(refusalOf(Mnemonic::KmovbKR, Gpr::Rax, Gpr::Rcx) == EncodeError::OperandMismatch);
     CHECK(refusalOf(Mnemonic::KmovbKR, int64_t { 8 }, Gpr::Rcx) == EncodeError::OperandMismatch);
+    CHECK(refusalOf(Mnemonic::KmovbKR, int64_t { -1 }, Gpr::Rcx) == EncodeError::OperandMismatch);
+    // A physical register past its file: a general one past r15, a vector one past xmm31.
+    auto const pastFile = [](RegisterClass registerClass, uint32_t number) {
+        return MachineOperand { RegisterOperand { .name = RegisterName { .kind = RegisterKind::Physical,
+                                                                         .registerClass = registerClass,
+                                                                         .number = number } } };
+    };
+    CHECK(refusalOf(Mnemonic::Add64RR, Gpr::Rax, pastFile(RegisterClass::General, RegistersPerFile))
+          == EncodeError::OperandMismatch);
+    CHECK(refusalOf(Mnemonic::VpadddRRR,
+                    Xmm::Xmm1,
+                    Xmm::Xmm2,
+                    pastFile(RegisterClass::Float,
+                             static_cast<uint32_t>(isoline::compiler::x86_64::EvexVectorRegisters)))
+          == EncodeError::OperandMismatch);
+    // A virtual register in a vector slot, which no EVEX choice looks past.
+    CHECK(refusalOf(Mnemonic::VpadddRRR,
+                    Xmm::Xmm1,
+                    Xmm::Xmm2,
+                    MachineOperand { RegisterOperand {
+                        .name = RegisterName::of(VirtualRegister { 3 }, RegisterClass::Float) } })
+          == EncodeError::UnallocatedRegister);
     CHECK(refusalOf(Mnemonic::Add64RM, Gpr::Rax, Gpr::Rcx) == EncodeError::OperandMismatch);
     CHECK(refusalOf(Mnemonic::Mov64RM, Gpr::Rax, Xmm::Xmm0) == EncodeError::OperandMismatch);
     auto const virtualRegister = MachineOperand { RegisterOperand {
