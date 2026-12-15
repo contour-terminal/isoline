@@ -782,9 +782,10 @@ TEST_CASE("Engine.preparedThreadsTakeFaults", "[guardpages]")
 /// Calls a guard-mode compiled guest whose host function, as a fiber migrating would, comes back on another
 /// thread by @p stacks' account: the thread compiled code resumes on is @p stacks' in every other respect.
 /// @return The call's results.
+/// @pre The host runs guard-page code (requireGuardPageCode(), called by the test case itself: a SKIP thrown
+///      inside a CHECK's expression is caught by the CHECK and reported as an unexpected exception).
 [[nodiscard]] static auto resumeOnAnotherThread(std::shared_ptr<FakeAlternateStack> const& stacks)
 {
-    isoline::execution::testing::requireGuardPageCode();
     auto handler = FaultHandler::install(FaultHandlerConfig {}, isoline::platform::systemFaultInterception());
     REQUIRE(handler.has_value());
     auto config =
@@ -819,6 +820,7 @@ TEST_CASE("Engine.compiledResumeOnAnotherThreadNeedsItPrepared", "[guardpages]")
 {
     // Compiled code a host function returns to on another thread than it left asks whether that thread is
     // prepared (P12 reconciliation item 21); a prepared one, or a system needing none, resumes it.
+    isoline::execution::testing::requireGuardPageCode();
     auto const stacks = std::make_shared<FakeAlternateStack>();
     SECTION("an alternate signal stack large enough")
     {
@@ -854,6 +856,7 @@ TEST_CASE("Contract.ExecutionContext.compiledResumeNeedsAPreparedThread", "[.con
 {
     // A fiber running compiled code resumed on a thread the embedder never prepared: a fault there would find
     // no alternate signal stack to run the handler on.
+    isoline::execution::testing::requireGuardPageCode();
     isoline::runtime::testing::endAtContractViolation();
     std::ignore = resumeOnAnotherThread(std::make_shared<FakeAlternateStack>());
     FAIL("SURVIVED: compiled code resumed on an unprepared thread");
