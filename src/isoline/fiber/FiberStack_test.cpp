@@ -230,7 +230,10 @@ TEST_CASE("FiberStack.releasesWhatItOwns")
     REQUIRE(reserves.size() == 1);
     CHECK(releases.front().region == reserves.front().region);
     REQUIRE(shadow.unmapped().size() == 1);
-    CHECK(shadow.unmapped().front() == shadow.mapped().front());
+    REQUIRE(shadow.mapped().size() == 1);
+    // The vectors whole, not their fronts: GCC's s390x release build reports the front of the fresh vector
+    // mapped() returns as a potential null dereference (-Werror=null-dereference).
+    CHECK(shadow.unmapped() == shadow.mapped());
 }
 
 TEST_CASE("FiberStack.decommitsAndCommitsItsUsablePages")

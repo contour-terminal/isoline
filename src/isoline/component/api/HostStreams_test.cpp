@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -84,6 +85,65 @@ namespace
 
 /// The longest a test waits for a store's loop before it fails (Watchdog).
 constexpr auto Deadline = std::chrono::seconds { 5 };
+
+/// Whether @p Buffer offers writeDirect() or readDirect(): only an integer row's does, on a little-endian
+/// host (HostStreams.hpp's IsDirectRow); a float's, whose NaNs are canonicalized as they cross, does not.
+template <typename Buffer>
+concept HasDirect = requires(Buffer& buffer) {
+    buffer.writeDirect([](std::span<std::byte>) { return uint32_t { 0 }; });
+} || requires(Buffer& buffer) {
+    buffer.readDirect([](std::span<std::byte const>) { return uint32_t { 0 }; });
+};
+
+/// Whether this host offers direct buffers at all: on a little-endian host alone, whose integers' bytes are
+/// the guest's (HostStreams.hpp's IsDirectRow).
+constexpr auto HostHasDirectBuffers = std::endian::native == std::endian::little;
+
+/// Why a test of the direct buffers themselves skips on a big-endian host (CTest's SKIP_REGULAR_EXPRESSION of
+/// a contract test that runs one alone matches it too).
+constexpr auto NoDirectBuffers = "no direct buffers on a big-endian host";
+
+/// Skips the running test where the host offers no direct buffers (HostHasDirectBuffers).
+void requireDirectBuffers()
+{
+    if constexpr (!HostHasDirectBuffers)
+        SKIP(NoDirectBuffers);
+}
+
+/// Writes @p text into @p destination, as much as the guest takes: through its direct bytes where the host
+/// offers them, else by lowering its elements, which a u8's byte order does not change. A template, so that
+/// the branch a host does not take is never instantiated.
+/// @return How much it wrote.
+template <typename Buffer>
+[[nodiscard]] uint32_t writeText(Buffer& destination, std::string_view text)
+{
+    if constexpr (HasDirect<Buffer>)
+        return destination.writeDirect([text](std::span<std::byte> bytes) {
+            auto const count = std::min(bytes.size(), text.size());
+            std::memcpy(bytes.data(), text.data(), count);
+            return static_cast<uint32_t>(count);
+        });
+    else
+    {
+        auto const elements = std::vector<uint8_t>(text.begin(), text.end());
+        return destination.write(std::span<uint8_t const> { elements }).value_or(0);
+    }
+}
+
+/// Reads every element @p source offers into @p received: through its direct bytes where the host offers
+/// them, else by lifting them (as writeText()).
+template <typename Buffer>
+void readInto(Buffer& source, std::vector<uint8_t>& received)
+{
+    if constexpr (HasDirect<Buffer>)
+        std::ignore = source.readDirect([&received](std::span<std::byte const> bytes) {
+            for (auto const byte: bytes)
+                received.push_back(static_cast<uint8_t>(byte));
+            return static_cast<uint32_t>(bytes.size());
+        });
+    else if (auto const elements = source.read(source.remaining()))
+        received.insert(received.end(), elements->begin(), elements->end());
+}
 
 /// A guest over the host's `get: func() -> stream<u8>`, `get-future: func() -> future`,
 /// `take: func(s: stream<u8>)`, `ignore: func(s: stream<u8>)`, `ignore-async: async func(s: stream<u8>)`,
@@ -612,11 +672,7 @@ struct Rig
             asks.push_back(Ask { .remaining = source.remaining(), .finish = finish });
             if (body)
                 return body(source, finish, waker);
-            std::ignore = source.readDirect([this](std::span<std::byte const> bytes) {
-                for (auto const byte: bytes)
-                    received.push_back(static_cast<uint8_t>(byte));
-                return static_cast<uint32_t>(bytes.size());
-            });
+            readInto(source, received);
             return Progress::Completed;
         }
 
@@ -698,16 +754,6 @@ struct Rig
         };
 };
 
-/// Writes @p text through @p destination's direct bytes, as much as fits; returns how much it wrote.
-[[nodiscard]] uint32_t writeDirect(Destination<uint8_t>& destination, std::string_view text)
-{
-    return destination.writeDirect([text](std::span<std::byte> bytes) {
-        auto const count = std::min(bytes.size(), text.size());
-        std::memcpy(bytes.data(), text.data(), count);
-        return static_cast<uint32_t>(count);
-    });
-}
-
 /// The trap code of @p called's failure; none when it did not trap.
 [[nodiscard]] std::optional<isoline::component::canonical::TrapCode> trapCodeOf(
     std::expected<uint32_t, isoline::component::api::ComponentCallError> const& called)
@@ -732,7 +778,7 @@ TEST_CASE("HostStreams.producerFillsGuestRead")
 {
     auto rig = Rig {
         [](Destination<uint8_t>& destination, Finish, Waker const&) -> std::expected<Progress, HostFailure> {
-            std::ignore = writeDirect(destination, "hello");
+            std::ignore = writeText(destination, "hello");
             return Progress::Completed;
         }
     };
@@ -846,7 +892,7 @@ TEST_CASE("HostStreams.droppedEndsStream")
 {
     auto rig = Rig {
         [](Destination<uint8_t>& destination, Finish, Waker const&) -> std::expected<Progress, HostFailure> {
-            std::ignore = writeDirect(destination, "ab");
+            std::ignore = writeText(destination, "ab");
             return Progress::Dropped;
         }
     };
@@ -959,7 +1005,7 @@ TEST_CASE("HostStreams.nestedCancelOfServedReadIsLeftToTheServe")
         if (finish == Finish::No)
         {
             nested = self->call("cancel-again");
-            std::ignore = writeDirect(destination, "ab");
+            std::ignore = writeText(destination, "ab");
             progress = Progress::Pending;
         }
         --depth;
@@ -987,7 +1033,7 @@ TEST_CASE("HostStreams.nestedSyncCancelOfServedReadCannotWait")
         [&](Destination<uint8_t>& destination, Finish, Waker const&) -> std::expected<Progress, HostFailure> {
             if (!nested)
                 nested = self->call("cancel-again-sync");
-            std::ignore = writeDirect(destination, "a");
+            std::ignore = writeText(destination, "a");
             return Progress::Completed;
         }
     };
@@ -1019,7 +1065,7 @@ TEST_CASE("HostStreams.syncCancelFromAnotherStackWaitsForTheServe")
         if (finish == Finish::Yes)
             return Progress::Cancelled;
         nested = self->call("write-ignored-async");
-        std::ignore = writeDirect(destination, "ab");
+        std::ignore = writeText(destination, "ab");
         return Progress::Pending;
     } };
     self = &rig;
@@ -1069,11 +1115,11 @@ TEST_CASE("HostStreams.selfWakeDrainedInsideBlockingExportIsLeftToTheServe")
         {
             waker.wake();
             nested = self->call("write-ignored-async");
-            std::ignore = writeDirect(destination, "ab");
+            std::ignore = writeText(destination, "ab");
             progress = Progress::Pending;
         }
         else
-            std::ignore = writeDirect(destination, "c");
+            std::ignore = writeText(destination, "c");
         --depth;
         return progress;
     } };
@@ -1106,18 +1152,20 @@ TEST_CASE("HostStreams.directBytesWithStoreEntryIsAContractViolation", "[.contra
     // store may not be entered while its callable runs (runtime::NoStoreEntry), here by an export that grows
     // the memory. Hidden: CTest runs it alone and expects the report
     // (isoline_component_contract_host_stream_direct_reenters).
+    requireDirectBuffers();
     isoline::runtime::testing::ReportedContractChecks const checks;
     Rig* self = nullptr;
-    auto rig = Rig {
-        [&](Destination<uint8_t>& destination, Finish, Waker const&) -> std::expected<Progress, HostFailure> {
+    // Generic, so that the direct call is instantiated only where the host offers it.
+    auto rig = Rig { [&]<typename Buffer>(
+                         Buffer& destination, Finish, Waker const&) -> std::expected<Progress, HostFailure> {
+        if constexpr (HasDirect<Buffer>)
             std::ignore = destination.writeDirect([&](std::span<std::byte> bytes) {
                 std::ignore = self->call("grow");
                 bytes[0] = std::byte { 1 };
                 return uint32_t { 1 };
             });
-            return Progress::Completed;
-        }
-    };
+        return Progress::Completed;
+    } };
     self = &rig;
     std::ignore = rig.call("read", { 4 });
     FAIL("a host's direct bytes outlived a call into the store");
@@ -1435,15 +1483,6 @@ constexpr auto ElementGuest = std::string_view { R"((component
   (func (export "relay-strings") (param "n" u32) (result u32) (canon lift (core func $i "relay-strings"))))
 )" };
 
-/// Whether @p Buffer offers writeDirect() or readDirect(): only an integer row's does, on a little-endian
-/// host (HostStreams.hpp's IsDirectRow); a float's, whose NaNs are canonicalized as they cross, does not.
-template <typename Buffer>
-concept HasDirect = requires(Buffer& buffer) {
-    buffer.writeDirect([](std::span<std::byte>) { return uint32_t { 0 }; });
-} || requires(Buffer& buffer) {
-    buffer.readDirect([](std::span<std::byte const>) { return uint32_t { 0 }; });
-};
-
 /// The host resource type `r` (and `q`, which no Own of the host's names).
 struct Pane
 {
@@ -1678,8 +1717,8 @@ TEST_CASE("HostStreams.nonIntegerUsesLiftLower")
     static_assert(!HasDirect<Source<std::string>>);
     static_assert(!HasDirect<Destination<float>>);
     static_assert(!HasDirect<Source<double>>);
-    static_assert(HasDirect<Destination<uint8_t>>);
-    static_assert(HasDirect<Source<uint8_t>>);
+    static_assert(HasDirect<Destination<uint8_t>> == HostHasDirectBuffers);
+    static_assert(HasDirect<Source<uint8_t>> == HostHasDirectBuffers);
     auto rig = ElementRig {};
     rig.stringsProducer->elements = { "ab", "", "cde" };
     // The strings go to the guest by lowering (its realloc) and come back by lifting.
@@ -1827,11 +1866,7 @@ class CountedConsumer final: public IStreamConsumer<uint8_t>
                                                                Finish,
                                                                Waker const&) noexcept override
     {
-        std::ignore = source.readDirect([this](std::span<std::byte const> bytes) {
-            for (auto const byte: bytes)
-                received.push_back(static_cast<uint8_t>(byte));
-            return static_cast<uint32_t>(bytes.size());
-        });
+        readInto(source, received);
         return Progress::Completed;
     }
 
@@ -2112,7 +2147,7 @@ TEST_CASE("HostStreams.cancelWhilePendingReportsProgressWritten")
                         Finish finish,
                         Waker const&) -> std::expected<Progress, HostFailure> {
         if (finish == Finish::No)
-            std::ignore = writeDirect(destination, "ab");
+            std::ignore = writeText(destination, "ab");
         return Progress::Pending;
     } };
     CHECK(rig.call("read-cancel", { 4 }) == payload(2, 2));
@@ -2212,7 +2247,7 @@ TEST_CASE("HostStreams.producerCompletesFinishAfterPartialPending")
                         Waker const&) -> std::expected<Progress, HostFailure> {
         if (finish == Finish::Yes)
             return Progress::Completed;
-        std::ignore = writeDirect(destination, "ab");
+        std::ignore = writeText(destination, "ab");
         return Progress::Pending;
     } };
     CHECK(rig.call("read-cancel", { 4 }) == payload(2, 2));
@@ -2300,7 +2335,7 @@ TEST_CASE("HostStreams.typedRowsHandTheirEndsOver")
     // the handle it leaves behind drops nothing as it goes.
     auto rig = Rig {
         [](Destination<uint8_t>& destination, Finish, Waker const&) -> std::expected<Progress, HostFailure> {
-            std::ignore = writeDirect(destination, "xyz");
+            std::ignore = writeText(destination, "xyz");
             return Progress::Completed;
         },
         {},
@@ -2400,7 +2435,7 @@ TEST_CASE("HostStreams.nestedDropOfServedEndTraps")
                              ? std::expected<uint32_t, isoline::component::api::ComponentCallError> { 0U }
                              : std::unexpected { dropped.error() };
             }
-            std::ignore = writeDirect(destination, "a");
+            std::ignore = writeText(destination, "a");
             return Progress::Completed;
         }
     };

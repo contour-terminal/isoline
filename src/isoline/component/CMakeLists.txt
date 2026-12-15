@@ -199,6 +199,10 @@ if(ISOLINE_TESTING)
                               CHECK "[^\n]*_callerCode == CallerCode::Outside[^\n]*"
                               COMMAND isoline_component_test
                                       "HostStreams.directBytesWithStoreEntryIsAContractViolation")
+    # A big-endian host offers no direct buffers (HostStreams.hpp's IsDirectRow): the case skips there, with
+    # this reason.
+    set_tests_properties(isoline_component_contract_host_stream_direct_reenters PROPERTIES
+                         SKIP_REGULAR_EXPRESSION "no direct buffers on a big-endian host")
     # An own among values passed as holding none (PassedValues::withoutOwns()): a contract violation.
     isoline_add_contract_test(NAME isoline_component_contract_passed_without_owns SPELLING contract
                               CHECK "ownsOf[(]values[)][.]empty[(][)]"
