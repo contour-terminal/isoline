@@ -545,12 +545,30 @@ namespace
         { .operation = Operation::I64Ne, .test = ZeroTest::IsNonZero, .operandCount = 2 },
     });
 
-    /// Whether @p function keeps no InstanceContext slot in any module: it runs no other code
-    /// (intermediate::FrameAccounting::CheckedOnly), so it makes no call, and it has no exception handler.
-    [[nodiscard]] bool keepsNoContext(intermediate::Function const& function) noexcept
+    /// Whether @p function keeps no InstanceContext slot in any module: it has no exception handler, whose
+    /// landing pads reload the context from the slot, and each of its direct calls reaches a function that
+    /// returns with its caller's context (machine::ContextOnReturn::Kept, @p contextOnReturn), after which
+    /// nothing reloads it. Its other calls leave the context as they found it: a dispatched call restores it,
+    /// a stub is host code, and a tail call does not return.
+    [[nodiscard]] bool keepsNoContext(intermediate::Function const& function,
+                                      std::span<machine::ContextOnReturn const> contextOnReturn,
+                                      uint32_t importedFunctions) noexcept
     {
-        return function.handlers().empty()
-               && intermediate::frameAccountingOf(function) == intermediate::FrameAccounting::CheckedOnly;
+        if (!function.handlers().empty())
+            return false;
+        for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        {
+            auto const& instruction = function.instruction(index);
+            if (instruction.operation != Operation::Call)
+                continue;
+            auto const callee = function.immediates(instruction.immediates)[0];
+            if (callee < importedFunctions)
+                continue; // an import's row: a dispatched call
+            if (callee - importedFunctions >= contextOnReturn.size()
+                || contextOnReturn[callee - importedFunctions] != machine::ContextOnReturn::Kept)
+                return false;
+        }
+        return true;
     }
 
     /// How many access sizes a bound's definition makes bound − size for (1 to 16 bytes, by their log2).
@@ -616,13 +634,15 @@ namespace
             _ranges { ranges },
             _statistics { statistics },
             _memory { context.memory },
-            // A function that runs no other code (FrameAccounting::CheckedOnly) and catches nothing keeps no
-            // context slot, whatever its module's ContextReload says: it makes no call after which to reload
-            // x27, and no unwinder reads a catching frame's instance from it.
+            // A function that catches nothing and calls nothing that may leave another context keeps no
+            // context slot, whatever its module's ContextReload says (keepsNoContext()).
             _machine { context.memory,
-                       keepsNoContext(function) ? machine::ContextReload::None : context.contextReload,
-                       keepsNoContext(function) ? machine::ContextSlot::None
-                                                : machine::contextSlotOf(context.contextReload),
+                       keepsNoContext(function, context.contextOnReturn, context.importedFunctions)
+                           ? machine::ContextReload::None
+                           : context.contextReload,
+                       keepsNoContext(function, context.contextOnReturn, context.importedFunctions)
+                           ? machine::ContextSlot::None
+                           : machine::contextSlotOf(context.contextReload),
                        context.config.spectre == SpectreGuard::Disabled ? SpeculationBarrier::None
                                                                         : context.config.speculationBarrier },
             _writer { _machine, machine::BlockId { 0 } },
