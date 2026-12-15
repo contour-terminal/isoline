@@ -9,6 +9,7 @@
 // code a new target brings. What code is generated for, TargetDescription, lives in its own data-only
 // header, so that what names a target (CompileConfig, an artifact's key) needs nothing of the backend.
 
+#include <algorithm>
 #include <cstdint>
 #include <expected>
 #include <initializer_list>
@@ -96,6 +97,8 @@ enum class TailEntryKind : uint8_t
 /// How many tail entries each function has: one per TailEntryKind.
 inline constexpr auto TailEntryKinds = std::size_t { std::to_underlying(TailEntryKind::Equal) } + 1;
 
+/// Both spans of entries ascend by label, as the Compiler creates their labels in order before any
+/// function's code: that a label is an entry is a binary search (isEntryLabel()).
 struct ModuleLabels
 {
     std::span<CodeLabel const> functions {}; ///< Per code index, the label of the function's entry.
@@ -111,6 +114,17 @@ struct ModuleLabels
     /// for a module the encoding of which reaches no pool (a test's of no vector constant).
     VectorConstantPool* vectorConstants = nullptr;
 };
+
+/// Whether @p label is a function's entry or one of its tail entries in @p labels: a binary search of each
+/// span, which ascend by label (ModuleLabels).
+/// @param labels The module's labels.
+/// @param label The label.
+/// @return Whether it is an entry.
+[[nodiscard]] inline bool isEntryLabel(ModuleLabels const& labels, CodeLabel label) noexcept
+{
+    return std::ranges::binary_search(labels.functions, label)
+           || std::ranges::binary_search(labels.tailEntries, label);
+}
 
 /// A code generator for one instruction set and operating-system ABI.
 ///

@@ -159,11 +159,16 @@ std::optional<uint64_t> CodeBuffer::labelOffset(CodeLabel label) const noexcept
 
 std::optional<uint64_t> CodeBuffer::fixupTarget(uint64_t site) const noexcept
 {
+    return fixupLabel(site).and_then([this](CodeLabel label) { return labelOffset(label); });
+}
+
+std::optional<CodeLabel> CodeBuffer::fixupLabel(uint64_t site) const noexcept
+{
     // Recorded in emission order, so by ascending site.
     auto const fixup = std::ranges::lower_bound(_fixups, site, {}, &Fixup::site);
     if (fixup == _fixups.end() || fixup->site != site)
         return std::nullopt;
-    return labelOffset(fixup->request.target);
+    return fixup->request.target;
 }
 
 void CodeBuffer::emit(std::span<uint8_t const> bytes)
