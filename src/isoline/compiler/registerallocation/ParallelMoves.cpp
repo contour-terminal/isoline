@@ -179,11 +179,11 @@ std::pmr::vector<Move> sequentializeParallelMoves(std::span<Move const> moves,
             // whole, or its reader's restore reads stale bytes into its high lanes. The place has exactly one
             // pending reader: with nothing ready, every pending move's destination is read by a pending move,
             // and as each place is written once, the pending moves are disjoint cycles.
-            auto const reader = std::ranges::find_if(savedReaders, [&](uint32_t candidate) {
+            auto const pendingReader = std::ranges::find_if(savedReaders, [&](uint32_t candidate) {
                 return done[candidate] == 0 && source[candidate] == saved;
             });
-            Require(reader != savedReaders.end()); // in a cycle, the place has a pending reader
-            auto const held = pending[*reader].from;
+            Require(pendingReader != savedReaders.end()); // in a cycle, the place has a pending reader
+            auto const held = pending[*pendingReader].from;
             result.push_back(Move { .from = held, .to = as(scratch, held) });
             for (auto const reader: savedReaders)
                 if (done[reader] == 0 && source[reader] == saved)
