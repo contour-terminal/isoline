@@ -668,7 +668,7 @@ namespace
                 return std::nullopt;
             auto const operands = operandsOf(*definition);
             if (operands.size() != 2 || !fitsImmediate(operands[1], conjunction.type))
-                return std::nullopt; // uncovered(binary-operation-of-two-operands)
+                return std::nullopt;
             return TestedAnd { .conjunction = *definition, .mask = operands[1] };
         }
 
