@@ -146,7 +146,7 @@ struct Disassembly
     return word;
 }
 
-/// Where function @p codeIndex's tail entry (FunctionLowering::tailEntry()) begins: the last range of its
+/// Where function @p codeIndex's tail entries (FunctionLowering::tailEntry()) begin: the first range of its
 /// code whose first word, past the call target's hardening, loads the interrupt flag's address into x16 or
 /// the frame counts' pair into x12 and x13; its code's end where it has none.
 [[nodiscard]] std::size_t tailEntryOffsetOf(CompiledCode const& code, uint32_t codeIndex)
@@ -172,7 +172,7 @@ struct Disassembly
             offset += 4;
         if (offset + 4 <= end
             && (codeWordAt(code, offset) == loadFlag || codeWordAt(code, offset) == loadPair))
-            found = frame.functionOffset;
+            found = std::min(found, std::size_t { frame.functionOffset });
     }
     return found;
 }
@@ -582,21 +582,25 @@ constexpr auto PollingModule = std::string_view {
 TEST_CASE("Arm64Lowering.leafChecksItsFrameWithoutCharging")
 {
     // A function that runs no other code while its frame lives (FrameAccounting::CheckedOnly) checks the two
-    // counts as a charge would, trapping by b.lo, and stores nothing: no stp at entry, no release before its
-    // ret. Its caller charges and releases.
+    // counts where a charge would trap, and stores nothing: no stp at entry, no release before its ret. The
+    // call depth left is tested for 0 (cbz w17) rather than charged, the stack values by b.lo, both into the
+    // one CallStackExhausted trap. Its caller charges and releases.
     auto const code = compiled(CallingModule);
     auto const leaf = functionOf(code, 1);
     INFO(leaf.text());
-    auto const check = std::to_array({ Mnemonic::LdpX,
-                                       Mnemonic::SubsImmediateW,
-                                       Mnemonic::BCond,
-                                       Mnemonic::SubsImmediateX,
-                                       Mnemonic::BCond });
+    auto const check =
+        std::to_array({ Mnemonic::LdpX, Mnemonic::CbzW, Mnemonic::SubsImmediateX, Mnemonic::BCond });
     auto const checked = leaf.find(check);
     REQUIRE(checked.has_value());
     CHECK(leaf.rows[*checked + check.size()] != std::optional<Mnemonic> { Mnemonic::StpX });
-    for (auto const position: { *checked + 2, *checked + 4 })
-        CHECK((leaf.words[position] & 0xFU) == 3U); // lo
+    CHECK(registerAt(leaf.words[*checked + 1], 0) == 17);
+    CHECK((leaf.words[*checked + 3] & 0xFU) == 3U); // lo
+    // imm19, in words, from each branch: the same trap.
+    auto const targetOf = [&](std::size_t position) {
+        return static_cast<std::ptrdiff_t>(position)
+               + (static_cast<int32_t>(leaf.words[position] << 8) >> 13);
+    };
+    CHECK(targetOf(*checked + 1) == targetOf(*checked + 3));
     auto const release =
         std::to_array({ Mnemonic::LdpX, Mnemonic::AddImmediateW, Mnemonic::AddImmediateX, Mnemonic::StpX });
     CHECK_FALSE(leaf.find(release).has_value());

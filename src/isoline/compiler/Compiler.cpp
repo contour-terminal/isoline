@@ -80,7 +80,7 @@ namespace
         std::pmr::vector<uint8_t> pageSizes;
         machine::CodeBuffer buffer;
         std::pmr::vector<machine::CodeLabel> labels;
-        /// Per code index, the label of the function's tail entry (machine::ModuleLabels::tailEntries).
+        /// Per code index, the labels of the function's tail entries (machine::ModuleLabels::tailEntries).
         std::pmr::vector<machine::CodeLabel> tailEntries;
     };
 
@@ -220,7 +220,8 @@ namespace
                 row != nullptr && row->tailEntries == machine::TailEntries::EveryFunction)
             {
                 state.tailEntries.reserve(functionCount);
-                for ([[maybe_unused]] auto const function: std::views::iota(uint32_t { 0 }, functionCount))
+                for ([[maybe_unused]] auto const label:
+                     std::views::iota(std::size_t { 0 }, functionCount * machine::TailEntryKinds))
                     state.tailEntries.push_back(buffer.createLabel());
             }
             auto constants = machine::VectorConstantPool { buffer, _arena };
@@ -463,7 +464,8 @@ namespace
                                             .landingPads = state.buffer.landingPads().size() };
                         auto own = labels;
                         if (!state.tailEntries.empty())
-                            own.tailEntry = state.tailEntries[codeIndex];
+                            own.ownTailEntries = std::span { state.tailEntries }.subspan(
+                                std::size_t { codeIndex } * machine::TailEntryKinds, machine::TailEntryKinds);
                         return _target.encode(function.function, frame, own, state.buffer, _interruption)
                             .and_then([&] {
                                 return placeSafepoints(

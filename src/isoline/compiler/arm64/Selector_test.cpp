@@ -1293,34 +1293,32 @@ TEST_CASE("Arm64Selector.tableIsComplete")
     }
 }
 
-TEST_CASE("Arm64Selector.extendOfALoadedI32ReusesItsRegister")
+TEST_CASE("Arm64Selector.extendOfAZeroExtendedI32ReusesItsRegister")
 {
-    // A W register's write zeroes its upper half, so i64.extend_i32_u of an I32 a load wrote is that register
-    // (I64ExtendLoadedI32U, no mov); of an argument, whose upper half AAPCS64 leaves unspecified, it is the
-    // mov.
-    /// How the extend makes its I64: the I32's own register, or a mov (OrrW) into one.
-    enum class Extension : uint8_t
-    {
-        Reused,
-        Moved,
-    };
+    // A W register's write zeroes its upper half, so i64.extend_i32_u of an I32 a load or an i32.wrap_i64's W
+    // move wrote is that register (I64ExtendZeroExtendedI32U, no mov); of an argument, whose upper half
+    // AAPCS64 leaves unspecified, it is the mov.
     struct Row
     {
         std::string_view wat;
         isoline::compiler::arm64::SelectionRowId row;
-        Extension extension;
+        std::ptrdiff_t
+            moves; ///< The W moves (OrrW): a load's check widening its index, a wrap, the extend's.
     };
     for (
         auto const& row: std::to_array<Row>({
             { R"((module (memory 1) (func (param i32) (result i64) (i64.extend_i32_u (i32.load (local.get 0))))))",
-              isoline::compiler::arm64::SelectionRowId::I64ExtendLoadedI32U,
-              Extension::Reused },
+              isoline::compiler::arm64::SelectionRowId::I64ExtendZeroExtendedI32U,
+              1 },
             { R"((module (memory 1) (func (param i32) (result i64) (i64.extend_i32_u (i32.load16_s (local.get 0))))))",
-              isoline::compiler::arm64::SelectionRowId::I64ExtendLoadedI32U,
-              Extension::Reused },
+              isoline::compiler::arm64::SelectionRowId::I64ExtendZeroExtendedI32U,
+              1 },
+            { R"((module (func (param i64) (result i64) (i64.extend_i32_u (i32.wrap_i64 (local.get 0))))))",
+              isoline::compiler::arm64::SelectionRowId::I64ExtendZeroExtendedI32U,
+              1 },
             { R"((module (memory 1) (func (param i32) (result i64) (i64.extend_i32_u (local.get 0)))))",
               isoline::compiler::arm64::SelectionRowId::I64ExtendI32U,
-              Extension::Moved },
+              1 },
         }))
     {
         CAPTURE(row.wat);
@@ -1329,10 +1327,52 @@ TEST_CASE("Arm64Selector.extendOfALoadedI32ReusesItsRegister")
         auto const names = namesOf(*selected->function);
         INFO(joined(names));
         CHECK(selected->statistics.hitsOf(row.row) == 1);
-        // A load's check widens its index by a W move too: the extend adds one of its own only when moved.
-        auto const checks = row.wat.contains("load") ? 1 : 0;
-        CHECK(std::ranges::count(names, std::string_view { "OrrW" })
-              == checks + (row.extension == Extension::Moved ? 1 : 0));
+        CHECK(std::ranges::count(names, std::string_view { "OrrW" }) == row.moves);
+    }
+}
+
+TEST_CASE("Arm64Selector.zeroExtendedI32IndexIsGuardedAsItIs")
+{
+    // An I32 index whose register a W write defined (a load's, an i32.wrap_i64's) is zero-extended already:
+    // the table, dispatch and memory guards read it as it is, with no W move of their own. An argument's
+    // index keeps its move.
+    struct Row
+    {
+        std::string_view wat;
+        std::ptrdiff_t moves; ///< The W moves (OrrW) left.
+    };
+    for (
+        auto const& row: std::to_array<Row>({
+            // The wrap's move alone; the table guard's is gone.
+            { R"((module (table 8 funcref) (func (param i64) (result funcref)
+                    (table.get 0 (i32.wrap_i64 (local.get 0))))))",
+              1 },
+            // The argument's move, by the table guard.
+            { R"((module (table 8 funcref) (func (param i32) (result funcref) (table.get 0 (local.get 0)))))",
+              1 },
+            // The load's check widens its argument; the table guard reads the loaded index as it is.
+            { R"((module (memory 1) (table 8 funcref) (func (param i32) (result funcref)
+                    (table.get 0 (i32.load (local.get 0))))))",
+              1 },
+            // A pointer chase: the outer access's index is the inner load's register.
+            { R"((module (memory 1) (func (param i32) (result i32) (i32.load (i32.load (local.get 0))))))",
+              1 },
+            { R"((module (memory 1) (func (param i32) (result i32)
+                    (i32.load offset=4096 (i32.load (local.get 0))))))",
+              1 },
+            // call_indirect of a loaded element index: neither the table guard nor the dispatch's subject
+            // moves it.
+            { R"((module (memory 1) (type $t (func)) (table 8 funcref) (func (param i32)
+                    (call_indirect (type $t) (i32.load (local.get 0))))))",
+              1 },
+        }))
+    {
+        CAPTURE(row.wat);
+        auto const selected =
+            selectOf(isoline::compiler::arm64::testing::bytesOf(row.wat), SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "OrrW" }) == row.moves);
     }
 }
 
@@ -1439,6 +1479,171 @@ TEST_CASE("Arm64Selector.aWrappedSingleBitTestBranchesOnTheBit")
               == row.folds);
         CHECK(contains(names, "Tbnz") == row.folds);
         CHECK(contains(names, "AndImmediateX") != row.folds);
+    }
+}
+
+TEST_CASE("Arm64Selector.zeroExtendingOperationsWriteOnlyWRegisters")
+{
+    // ZeroExtendingI32Operations vouches that its results' upper halves are zero, which memory checks rely
+    // on to skip zero-extending an index: every row of each emits W forms alone (its form and its second
+    // one), whose destination is a W register. The selector still checks what each row emitted; this holds
+    // the list to the table, so that a row of another width added to a listed operation fails here.
+    using isoline::compiler::arm64::encodingRow;
+    using isoline::compiler::arm64::Mnemonic;
+    using isoline::compiler::arm64::RegisterView;
+    using isoline::compiler::arm64::RowWidth;
+    auto const writesW = [](Mnemonic form) {
+        auto const& row = encodingRow(form);
+        return row.width == RowWidth::W32 && !row.slots.empty()
+               && row.slots.front().view == RegisterView::Word;
+    };
+    auto const allRowsWriteW = [&](isoline::compiler::intermediate::Operation operation) {
+        auto rows = 0;
+        for (auto const& row: SelectionTable)
+        {
+            if (row.root != operation)
+                continue;
+            ++rows;
+            if (!writesW(row.emitter.form)
+                || (row.emitter.alternate != Mnemonic::Brk && !writesW(row.emitter.alternate)))
+                return false;
+        }
+        return rows != 0;
+    };
+    for (auto const operation: isoline::compiler::arm64::ZeroExtendingI32Operations)
+    {
+        INFO(std::to_underlying(operation));
+        CHECK(allRowsWriteW(operation));
+    }
+    // The check is no tautology: an X row, and an I32 operation one of whose rows is X, fail it.
+    CHECK_FALSE(allRowsWriteW(isoline::compiler::intermediate::Operation::I64Add));
+    CHECK_FALSE(allRowsWriteW(isoline::compiler::intermediate::Operation::I64Mul));
+}
+
+TEST_CASE("Arm64Selector.anIndexAWInstructionWroteIsNotZeroExtendedAgain")
+{
+    // A check of an index a W instruction wrote takes its register as it is (the write cleared its upper
+    // half): an i32.add's, a W load's, an i32.wrap_i64's W move. Every other index is zero-extended by a W
+    // move first: a function's parameter (AAPCS64 leaves its upper half unspecified), a call's result, and a
+    // block's or a loop's parameter (a merge of what its edges pass, though each edge passes a W write); each
+    // check of one takes its own move.
+    struct Row
+    {
+        std::string_view name;
+        std::string_view wat;
+        uint32_t codeIndex;
+        std::size_t moves;
+    };
+    for (auto const& row: std::to_array<Row>({
+             { "an i32.add's",
+               "(module (memory 1) (func (param i32) (result i64) (i64.load (i32.add (local.get 0) "
+               "(i32.const 64)))))",
+               0,
+               0 },
+             { "an i32.sub's",
+               "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.sub (local.get 0) "
+               "(local.get 1)))))",
+               0,
+               0 },
+             { "an i32.mul's",
+               "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.mul (local.get 0) "
+               "(local.get 1)))))",
+               0,
+               0 },
+             { "an i32.add of a product's",
+               "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.add (local.get 0) "
+               "(i32.mul (local.get 0) (local.get 1))))))",
+               0,
+               0 },
+             { "an i32.add of a shift's",
+               "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.add (local.get 0) "
+               "(i32.shl (local.get 1) (i32.const 3))))))",
+               0,
+               0 },
+             { "an i32.and's",
+               "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.and (local.get 0) "
+               "(local.get 1)))))",
+               0,
+               0 },
+             { "an i32.or's, its own orr",
+               "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.or (local.get 0) "
+               "(local.get 1)))))",
+               0,
+               1 },
+             { "an i32.xor's",
+               "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.xor (local.get 0) "
+               "(i32.const 255)))))",
+               0,
+               0 },
+             { "an i32.shl's",
+               "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.shl (local.get 0) "
+               "(local.get 1)))))",
+               0,
+               0 },
+             { "an i32.shl by a constant's",
+               "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.shl (local.get 0) "
+               "(i32.const 4)))))",
+               0,
+               0 },
+             { "an i32.shr_s's",
+               "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.shr_s (local.get 0) "
+               "(i32.const 4)))))",
+               0,
+               0 },
+             { "an i32.shr_u's",
+               "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.shr_u (local.get 0) "
+               "(local.get 1)))))",
+               0,
+               0 },
+             { "an i32.rotl's",
+               "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.rotl (local.get 0) "
+               "(local.get 1)))))",
+               0,
+               0 },
+             { "an i32.rotr by a constant's",
+               "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.rotr (local.get 0) "
+               "(i32.const 7)))))",
+               0,
+               0 },
+             { "an i32.wrap_i64's, its own W move: the extend's and its own, none of the check's",
+               "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.wrap_i64 "
+               "(i64.extend_i32_u (local.get 0))))))",
+               0,
+               2 },
+             { "a parameter's",
+               "(module (memory 1) (func (param i32) (result i64) (i64.load (local.get 0))))",
+               0,
+               1 },
+             { "a loaded value's",
+               "(module (memory 1) (func (param i32) (result i64) (i64.load (i32.load (local.get 0)))))",
+               0,
+               1 },
+             { "an i32.sub's, through a block's result",
+               "(module (memory 1) (func (param i32) (result i64) (i64.load (block (result i32)"
+               " (br_if 0 (i32.sub (local.get 0) (i32.const 8)) (local.get 0)) (drop) (i32.const 16)))))",
+               0,
+               1 },
+             { "a call's result",
+               "(module (memory 1) (func $f (result i32) (i32.const 8)) (func (result i64) (i64.load (call "
+               "$f))))",
+               1,
+               1 },
+             { "a loop's parameter",
+               "(module (memory 1) (func (param i32) (result i64) (local i64)"
+               " (loop $l (local.set 1 (i64.load (local.get 0)))"
+               " (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 8))))) (local.get 1)))",
+               0,
+               1 },
+         }))
+    {
+        INFO(row.name);
+        auto options =
+            SelectionOptions { .minimums = isoline::compiler::arm64::testing::MemoryMinimums::Declared };
+        options.translation.codeIndex = row.codeIndex;
+        auto const selected = selectOf(isoline::compiler::arm64::testing::bytesOf(row.wat), options);
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::cmp_equal(std::ranges::count(names, std::string_view { "OrrW" }), row.moves));
     }
 }
 
@@ -2741,4 +2946,49 @@ TEST_CASE("Arm64Selector.selectsByItsOwnTable")
     CHECK_FALSE(contains(names, "AddImmediateW"));
     auto const full = selectOf(moduleOf(I32, I32, body));
     CHECK(contains(namesOf(*full->function), "AddImmediateW"));
+}
+
+TEST_CASE("Arm64Selector.aDirectTailCallCarriesTheCostsTheEntriesCharge")
+{
+    // A direct tail call's caller and callee costs (TailCallDirect's second and third operands), which pick
+    // the callee's tail entry (machine::TailEntryKind::Equal where they are equal), are the stack values each
+    // function's own entry charges (Pseudo::Entry's third operand): the same ValidatedModule::frameCost. The
+    // call depth the entries charge is one call each, which a tail call's release and charge always cancel.
+    // Equal costs ($a and $b, of the same signature, locals and body shape) and unequal ones alike.
+    constexpr auto Wat = std::string_view { R"((module
+  (func $a (param i32) (result i32) (local i64)
+    (if (result i32) (i32.eqz (local.get 0)) (then (return_call $c (i32.const 1)))
+      (else (return_call $b (i32.sub (local.get 0) (i32.const 1))))))
+  (func $b (param i32) (result i32) (local i64)
+    (if (result i32) (i32.eqz (local.get 0)) (then (return_call $c (i32.const 2)))
+      (else (return_call $a (i32.sub (local.get 0) (i32.const 1))))))
+  (func $c (param i32) (result i32) (local i64 i64 i64 i64)
+    (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 3))
+      (else (return_call $a (i32.const 0))))))
+)" };
+    auto const costOf = [&](uint32_t codeIndex) {
+        auto options = SelectionOptions { .frame = FrameRewrite::None };
+        options.translation.codeIndex = codeIndex;
+        auto const selected = selectOf(isoline::compiler::arm64::testing::bytesOf(Wat), options);
+        auto const instructions = instructionsOf(*selected->function);
+        auto const entries = named(instructions, "Entry");
+        REQUIRE(entries.size() == 1);
+        auto calls = std::vector<std::pair<int64_t, int64_t>> {};
+        for (auto const& call: named(instructions, "TailCallDirect"))
+            calls.emplace_back(immediateAt(call, 1), immediateAt(call, 2));
+        return std::pair { immediateAt(entries[0], 2), calls };
+    };
+    auto const [a, fromA] = costOf(0);
+    auto const [b, fromB] = costOf(1);
+    auto const [c, fromC] = costOf(2);
+    CHECK(a == b);
+    CHECK(a < c);
+    // $a's calls of $c and $b, $b's of $c and $a, $c's of $a: caller's cost, then callee's.
+    CHECK(fromA.size() == 2);
+    CHECK(std::ranges::contains(fromA, std::pair { a, c }));
+    CHECK(std::ranges::contains(fromA, std::pair { a, b }));
+    CHECK(fromB.size() == 2);
+    CHECK(std::ranges::contains(fromB, std::pair { b, c }));
+    CHECK(std::ranges::contains(fromB, std::pair { b, a }));
+    CHECK(fromC == std::vector { std::pair { c, a } });
 }
