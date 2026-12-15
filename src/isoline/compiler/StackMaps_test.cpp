@@ -10,7 +10,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
-#include <iterator>
+#include <istream>
 #include <memory>
 #include <memory_resource>
 #include <ranges>
@@ -88,6 +88,21 @@ TEST_CASE("StackMaps.recordsDefaultToNothing")
 
 namespace
 {
+/// The text of @p stream, read line by line: slurped through an istreambuf_iterator instead, GCC 14's
+/// release build reports a potential null dereference of the stream buffer (-Werror=null-dereference).
+/// @param stream The open stream.
+/// @return Its text, each line ending in a line feed.
+std::string textOf(std::istream& stream)
+{
+    auto text = std::string {};
+    auto line = std::string {};
+    while (std::getline(stream, line))
+    {
+        text += line;
+        text += '\n';
+    }
+    return text;
+}
 
 /// Synthetic records of two functions, as their encodings might place them: a function's in-line sites, a
 /// site of an out-of-line path past its body, the second function's sites between.
@@ -535,8 +550,7 @@ TEST_CASE("StackMaps.rootLiveIntoACallBlockIsStoredAtItsDefinitionAlone")
     auto file = std::ifstream { std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "differential"
                                 / "exceptions" / "root-live-into-a-call-block.wat" };
     REQUIRE(file.good());
-    auto const wat =
-        std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+    auto const wat = textOf(file);
     auto const module = isoline::execution::testing::moduleOf(wat);
     for (auto const architecture:
          { isoline::compiler::machine::Architecture::X64, isoline::compiler::machine::Architecture::Arm64 })
@@ -571,8 +585,7 @@ TEST_CASE("StackMaps.landingPadsToALoopStayWithinTheirCap")
     auto file = std::ifstream { std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "differential"
                                 / "exceptions" / "landing-pads-to-a-loop.wat" };
     REQUIRE(file.good());
-    auto const wat =
-        std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+    auto const wat = textOf(file);
     auto const module = isoline::execution::testing::moduleOf(wat);
     // arm64's baseline, then every x86-64 tier.
     auto targets = std::vector<isoline::compiler::x86_64::SimdTierRow> { { "arm64", {} } };
