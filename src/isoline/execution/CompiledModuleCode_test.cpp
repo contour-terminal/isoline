@@ -290,10 +290,11 @@ TEST_CASE("CompiledModuleCode.trampolineFollowsZeros")
     auto const* const prefix = static_cast<std::byte const*>(
         (*code)->at(compiled.trampolineOffset - isoline::compiler::EntryPrefixBytes));
     auto const bytes = std::span { prefix, isoline::compiler::EntryPrefixBytes };
-    INFO(std::format(
-        "trampoline at {:#x}, after {::02x}",
-        compiled.trampolineOffset,
-        bytes | std::views::transform([](std::byte byte) { return std::to_integer<unsigned>(byte); })));
+    // Formatted byte by byte: libstdc++ 14 has no formatter for a range (CI's Linux rows).
+    auto prefixBytes = std::string {};
+    for (auto const byte: bytes)
+        prefixBytes += std::format(" {:02x}", std::to_integer<unsigned>(byte));
+    INFO(std::format("trampoline at {:#x}, after{}", compiled.trampolineOffset, prefixBytes));
     CHECK(std::ranges::all_of(bytes, [](std::byte byte) { return byte == std::byte { 0 }; }));
 }
 
