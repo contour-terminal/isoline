@@ -1401,6 +1401,32 @@ TEST_CASE("Arm64Frame.aCallReloadsTheContextOnlyWhereItsCalleeMayLeaveAnother")
     CHECK(reloadsContext(caller.words[calls[1] + 1]));
 }
 
+TEST_CASE("Arm64Lowering.aMoveIntoARegisterHoldingItsValueIsLeftOut")
+{
+    // A value live across a call is copied out of its argument register into a callee-saved one at the
+    // entry; passed to the call, it is moved back into x0, which still holds it: the encoding leaves that
+    // move out, across the entry block's fall-through into the body too. A value the body changed in between
+    // is moved: the second call's argument, x0 the first call's result by then.
+    constexpr auto Wat = std::string_view { R"((module
+  (func $f (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+  (func (param i32) (result i32)
+    (i32.add (call $f (local.get 0)) (call $f (local.get 0)))))
+)" };
+    auto const code = compiled(Wat);
+    auto const function = functionOf(code, 1);
+    INFO(function.text());
+    auto const calls = function.positionsOf(Mnemonic::Bl);
+    REQUIRE(calls.size() == 2);
+    // mov x0, xN (orr x0, xzr, xN) right before each bl.
+    auto const movesIntoX0 = [&](std::size_t at) {
+        auto const word = function.words[at - 1];
+        return function.rows[at - 1] == Mnemonic::OrrX && registerAt(word, 0) == 0
+               && registerAt(word, 5) == 31;
+    };
+    CHECK_FALSE(movesIntoX0(calls[0]));
+    CHECK(movesIntoX0(calls[1]));
+}
+
 TEST_CASE("Arm64Lowering.nativeCheckAddsTheFrameByItsParts")
 {
     // The native check loads the floor (the limit with StubReserveBytes folded in) and adds the frame's bytes
