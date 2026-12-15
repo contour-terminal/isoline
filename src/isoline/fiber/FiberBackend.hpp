@@ -32,13 +32,19 @@ enum class FiberBackend : uint8_t
 /// The last FiberBackend enumerator; it must name whichever enumerator is listed last above.
 inline constexpr auto LastFiberBackend = FiberBackend::UContext;
 
-/// Whether a backend runs fibers while the process runs on a shadow stack (Intel CET, the arm64 GCS).
+/// Whether a backend runs fibers while the process runs on a shadow stack (Intel CET, the arm64 GCS), and who
+/// keeps the fibers' shadow stacks when it does.
 enum class UnderShadowStack : uint8_t
 {
-    Runs, ///< It does: it switches the fiber's shadow stack itself, or the OS does.
     /// It does not: its prepare() refuses, with Unsupported, every stack while the process runs on a shadow
     /// stack and a stack that carries one; Fiber::create refuses the latter before preparing.
     Refused,
+    /// It does, switching the fiber's shadow stack itself: the stack carries the region Isoline mapped for it
+    /// (FiberStack::shadowStack()), on which the fiber runs.
+    SwitchedByBackend,
+    /// It does, the OS switching the fibers' shadow stacks: the stack carries no region of Isoline's, the OS
+    /// keeping the fiber's shadow stack where Isoline cannot see it.
+    SwitchedByOs,
 };
 
 /// One backend: D3's table as data.
@@ -48,8 +54,8 @@ struct FiberBackendRow
     std::string_view name;                     ///< Its name, for messages and the benchmark.
     /// Who places the stacks it runs fibers on: what a SystemFiberStackAllocator for it is configured with.
     StackPlacement stackPlacement = StackPlacement::Isoline;
-    /// Whether it runs fibers while the process runs on a shadow stack.
-    UnderShadowStack underShadowStack = UnderShadowStack::Runs;
+    /// Whether it runs fibers while the process runs on a shadow stack, and who keeps their shadow stacks.
+    UnderShadowStack underShadowStack = UnderShadowStack::Refused;
     std::string_view notes; ///< Where it is the default, and what it keeps.
 };
 
@@ -58,18 +64,20 @@ inline constexpr auto FiberBackendTable = std::to_array<FiberBackendRow>({
     { .backend = FiberBackend::None,
       .name = "none",
       .stackPlacement = StackPlacement::Isoline,
-      .underShadowStack = UnderShadowStack::Runs,
+      // Vacuous: it runs no fiber, its prepare() refusing every one; not Refused, so that a fiber on it is
+      // refused by that prepare() alike, whatever its stack carries.
+      .underShadowStack = UnderShadowStack::SwitchedByBackend,
       .notes = "a target without a backend: every fiber is refused with Unsupported" },
     { .backend = FiberBackend::Switch,
       .name = "switch",
       .stackPlacement = StackPlacement::Isoline,
-      .underShadowStack = UnderShadowStack::Runs,
+      .underShadowStack = UnderShadowStack::SwitchedByBackend,
       .notes = "Linux, macOS, FreeBSD on x86-64 (System V: rbx, rbp, r12-r15, rsp; the CET shadow stack) and "
                "arm64 (AAPCS64: x19-x30, d8-d15, sp; the GCS; BTI-clean); no FP control state" },
     { .backend = FiberBackend::WindowsFiber,
       .name = "windows-fiber",
       .stackPlacement = StackPlacement::System,
-      .underShadowStack = UnderShadowStack::Runs,
+      .underShadowStack = UnderShadowStack::SwitchedByOs,
       .notes =
           "Windows on x86-64 and arm64: CreateFiberEx and SwitchToFiber keep the TIB's stack bounds, the "
           "SEH chain, DeallocationStack and CET consistent; FIBER_FLAG_FLOAT_SWITCH; a thread that is no "
@@ -108,7 +116,7 @@ static_assert(meta::firstMisplacedRow<LastFiberBackend>(FiberBackendTable, &Fibe
 [[nodiscard]] inline bool runsUnderItsShadowStack(FiberBackend backend, FiberStack const& stack) noexcept
 {
     return !stack.shadowStack().has_value()
-           || fiberBackendRow(backend).underShadowStack == UnderShadowStack::Runs;
+           || fiberBackendRow(backend).underShadowStack != UnderShadowStack::Refused;
 }
 
 /// One fiber's saved execution, as its backend keeps it. Each call is a switch: nothing thread-affine may be

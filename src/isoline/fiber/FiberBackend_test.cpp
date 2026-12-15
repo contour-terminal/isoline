@@ -183,6 +183,15 @@ TEST_CASE("FiberBackend.onlyUContextIsRefusedUnderAShadowStack")
         CHECK((row.underShadowStack == UnderShadowStack::Refused) == (row.backend == FiberBackend::UContext));
 }
 
+TEST_CASE("FiberBackend.onlyWindowsFibersLeaveShadowStacksToTheOs")
+{
+    // SwitchToFiber switches the fiber's shadow stack, which the OS keeps (/CETCOMPAT); every other backend
+    // that runs under one switches the region Isoline maps for the stack.
+    for (auto const& row: FiberBackendTable)
+        CHECK((row.underShadowStack == UnderShadowStack::SwitchedByOs)
+              == (row.backend == FiberBackend::WindowsFiber));
+}
+
 TEST_CASE("FiberBackend.ucontextRefusesAStackWithAShadowStack")
 {
     // Fiber::create refuses it before the backend prepares anything (UContext's prepare() refuses it too):

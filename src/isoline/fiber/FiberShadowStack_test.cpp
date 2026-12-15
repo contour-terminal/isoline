@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Fibers on shadow stacks (D5), where this process runs on one: CET's on x86-64, the GCS on arm64. Each case
 // skips, or fails, as the shadow-stack decision says (execution/testing/ShadowStacks.hpp); the clang-cet
-// preset and CI's Linux arm64 GCS step run them.
+// preset, CI's Linux arm64 GCS step and its Windows /CETCOMPAT job run them. Where the backend's row leaves
+// the fibers' shadow stacks to the OS (UnderShadowStack::SwitchedByOs: SwitchToFiber), the stack carries no
+// region of Isoline's: the cases still run every switch under the shadow stack, and check only what Isoline
+// owns.
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
@@ -22,12 +25,15 @@
 
 using isoline::fiber::backendOf;
 using isoline::fiber::Fiber;
+using isoline::fiber::fiberBackendRow;
 using isoline::fiber::FiberPoolConfig;
 using isoline::fiber::FiberStackConfig;
 using isoline::fiber::FiberState;
 using isoline::fiber::PooledFiberStackAllocator;
 using isoline::fiber::ResumeSignal;
 using isoline::fiber::ShadowStackRegion;
+using isoline::fiber::StackPlacement;
+using isoline::fiber::UnderShadowStack;
 using isoline::fiber::testing::readShadowStackPointer;
 using isoline::fiber::testing::requireFiberBackends;
 using isoline::fiber::testing::runningFiberBackends;
@@ -53,33 +59,46 @@ ISOLINE_TEST_NOINLINE void callDeep(std::size_t depth, std::function<void()> con
     return region.base <= pointer && pointer <= region.top();
 }
 
+/// Whether the host backend's fiber stacks carry the shadow stack Isoline maps for them: they do where the
+/// backend switches it itself, and carry none where the OS keeps it.
+/// @return Whether they do.
+[[nodiscard]] bool fiberStacksCarryIsolinesShadowStack()
+{
+    auto const keeper = fiberBackendRow(runningFiberBackends().front()).underShadowStack;
+    REQUIRE(keeper != UnderShadowStack::Refused);
+    return keeper == UnderShadowStack::SwitchedByBackend;
+}
+
 } // namespace
 
 TEST_CASE("Fiber.switchesShadowStacks", "[shadow-stack]")
 {
     isoline::execution::testing::requireShadowStacks();
     requireFiberBackends();
+    auto const ownsRegion = fiberStacksCarryIsolinesShadowStack();
     auto stacks = SystemFiberStacks {};
     static constexpr auto Cycles = 1'000;
     auto insideFiber = 0;
     auto outsideResumer = 0;
+    // Where the OS keeps the shadow stacks there is no region of Isoline's to place the pointer in: each side
+    // counts the switches it ran instead.
     auto fiber = Fiber::create(
         backendOf(runningFiberBackends().front()), stacks.stack(uint64_t { 256 } * 1024), [&](Fiber& self) {
-            auto const region = *self.stack().shadowStack();
+            auto const region = self.stack().shadowStack();
             for ([[maybe_unused]] auto const cycle: std::views::iota(0, Cycles))
                 callDeep(50, [&] {
-                    insideFiber += within(readShadowStackPointer(), region) ? 1 : 0;
+                    insideFiber += !region || within(readShadowStackPointer(), *region) ? 1 : 0;
                     std::ignore = self.suspend();
                 });
         });
     REQUIRE(fiber.has_value());
-    REQUIRE((*fiber)->stack().shadowStack().has_value());
-    auto const region = *(*fiber)->stack().shadowStack();
+    REQUIRE((*fiber)->stack().shadowStack().has_value() == ownsRegion);
+    auto const region = (*fiber)->stack().shadowStack();
     auto state = FiberState::Suspended;
     for ([[maybe_unused]] auto const cycle: std::views::iota(0, Cycles + 1))
     {
         state = (*fiber)->resume(ResumeSignal::Continue);
-        outsideResumer += within(readShadowStackPointer(), region) ? 0 : 1;
+        outsideResumer += region && within(readShadowStackPointer(), *region) ? 0 : 1;
     }
     CHECK(state == FiberState::Finished);
     CHECK(insideFiber == Cycles);
@@ -92,6 +111,7 @@ TEST_CASE("Fiber.pooledStackReusedUnderShadowStacks", "[shadow-stack]")
     // one (D5), or rstorssp / gcsss1 faults.
     isoline::execution::testing::requireShadowStacks();
     requireFiberBackends();
+    auto const ownsRegion = fiberStacksCarryIsolinesShadowStack();
     auto stacks = SystemFiberStacks {};
     auto pool = PooledFiberStackAllocator { stacks.allocator(), FiberPoolConfig {} };
     auto& backend = backendOf(runningFiberBackends().front());
@@ -101,10 +121,14 @@ TEST_CASE("Fiber.pooledStackReusedUnderShadowStacks", "[shadow-stack]")
     {
         auto stack = pool.allocate(FiberStackConfig { .usableBytes = uint64_t { 128 } * 1024 });
         REQUIRE(stack.has_value());
-        REQUIRE(stack->shadowStack().has_value());
-        if (lowest == 0)
-            lowest = stack->lowest();
-        CHECK(stack->lowest() == lowest);
+        REQUIRE(stack->shadowStack().has_value() == ownsRegion);
+        // A system-placed stack keeps its address to itself; pooled() shows its reuse alike.
+        if (stack->placement() == StackPlacement::Isoline)
+        {
+            if (lowest == 0)
+                lowest = stack->lowest();
+            CHECK(stack->lowest() == lowest);
+        }
         auto fiber = Fiber::create(backend, std::move(*stack), [&](Fiber& self) {
             callDeep(10, [&] { std::ignore = self.suspend(); });
             ++runs;

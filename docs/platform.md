@@ -557,7 +557,11 @@ its own from the injected `IShadowStackAllocator`: on Linux `map_shadow_stack(2)
 - **The ELF objects** carry the GNU property note: x86-64 IBT and SHSTK, arm64 BTI, PAC and GCS.
 
 `Fiber.switchesShadowStacks` and `Fiber.pooledStackReusedUnderShadowStacks` (`[shadow-stack]`) run under the
-`clang-cet` preset and CI's Linux arm64 GCS step.
+`clang-cet` preset, CI's Linux arm64 GCS step and its Windows `/CETCOMPAT` job. The backend's row says who keeps
+the fibers' shadow stacks (`underShadowStack`): `SwitchedByBackend` (switch), whose stacks carry the region
+Isoline mapped and the cases check the shadow-stack pointer within it, inside the fiber, and outside it, in the
+resumer; or `SwitchedByOs` (windows-fiber: `SwitchToFiber` switches the shadow stack the OS keeps), whose stacks
+carry none, the cases requiring that and running every switch under the shadow stack all the same.
 
 **The pool.** `PooledFiberStackAllocator` keeps released stacks for reuse in front of another allocator
 (`FiberPoolConfig`: capacity 16, resident limit 4). An allocation takes the most recently released stack of
