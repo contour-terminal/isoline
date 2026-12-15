@@ -162,6 +162,7 @@ struct Field
         { 21, { limits.maxRootCells } },                 //
         { 22, { limits.maxStackMapSlots } },             //
         { 23, { 0 } },                                   // speculation barrier: None
+        { 24, { 0 } },                                   // row context entry: AlwaysLoaded
     };
 }
 
@@ -328,6 +329,7 @@ TEST_CASE("IdentityEncoding.refusesUnknownEnumerators")
         { "dispatch past the last", withField(18, { 1, 3 }) },
         { "observer polls past the last", withField(19, { 2 }) },
         { "speculation barrier past the last", withField(23, { 2 }) },
+        { "row context entry past the last", withField(24, { 2 }) },
         { "unknown feature bit", withField(2, { uint64_t { 1 } << isoline::FeatureCount }) },
         { "unknown CPU feature bit",
           withField(16, { uint64_t { 1 } << isoline::compiler::machine::CpuFeatureCount }) },
@@ -359,10 +361,10 @@ TEST_CASE("IdentityEncoding.refusesMalformedBytes")
           [] {
               // {..., dispatch id, Present, enumerator, observer polls id, enumerator, then the exception
               // edges', root cells' and stack-map slots' ids and varints (4'000'000 in four bytes, 100'000 in
-              // three, 16'000'000 in four), the speculation barrier's id and enumerator}: the presence byte
-              // alone is wrong.
+              // three, 16'000'000 in four), the speculation barrier's and the row context entry's ids and
+              // enumerators}: the presence byte alone is wrong.
               auto bytes = encodeIdentity(identityOf(IdentityRows[2].inputs));
-              auto const presence = std::prev(bytes.end(), 20);
+              auto const presence = std::prev(bytes.end(), 22);
               REQUIRE(*presence == std::byte { 1 });
               *presence = std::byte { 2 };
               return bytes;
@@ -372,7 +374,7 @@ TEST_CASE("IdentityEncoding.refusesMalformedBytes")
         { "unknown field id",
           [] {
               auto fields = defaultFields();
-              fields.push_back({ 23, { 0 } });
+              fields.push_back({ 25, { 0 } });
               return bytesOf(fields);
           }() },
         { "fields out of order",

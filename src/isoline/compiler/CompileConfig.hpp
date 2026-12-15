@@ -10,6 +10,7 @@
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/ObserverPolls.hpp>
+#include <isoline/compiler/RowContextEntry.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -88,8 +89,9 @@ struct CompileConfig
     ///                 every one the compiler compiles unless the caller names others; the Compiler requires
     ///                 them within plannedFeatures().
     /// @param speculationBarrier Whether a Spectre clamp is followed by a speculation barrier; None unless
-    /// the caller
-    ///                           opts in.
+    ///                           the caller opts in.
+    /// @param rowContextEntry How a call through a dispatch row enters the row's context; AlwaysLoaded
+    ///                        unless the caller opts into SameInstanceKept.
     CompileConfig(machine::TargetDescription target,
                   runtime::ExecutionMode mode,
                   SpectreGuard spectre = SpectreGuard::Enabled,
@@ -98,7 +100,8 @@ struct CompileConfig
                   runtime::MemoryLayout layout = {},
                   ObserverPolls observerPolls = ObserverPolls::Omitted,
                   FeatureSet features = compiledFeatures(),
-                  SpeculationBarrier speculationBarrier = SpeculationBarrier::None) noexcept:
+                  SpeculationBarrier speculationBarrier = SpeculationBarrier::None,
+                  RowContextEntry rowContextEntry = RowContextEntry::AlwaysLoaded) noexcept:
         target { target },
         mode { mode },
         spectre { spectre },
@@ -107,7 +110,8 @@ struct CompileConfig
         layout { layout },
         observerPolls { observerPolls },
         features { features },
-        speculationBarrier { speculationBarrier }
+        speculationBarrier { speculationBarrier },
+        rowContextEntry { rowContextEntry }
     {
         Require(boundsMode == BoundsMode::GuardPages ? runtime::isWellFormed(layout)
                                                      : layout == runtime::MemoryLayout {});
@@ -128,6 +132,10 @@ struct CompileConfig
     /// Whether a Spectre clamp is followed by a speculation barrier (arm64's csdb); ignored under
     /// SpectreGuard::Disabled, and by x86-64.
     SpeculationBarrier speculationBarrier;
+    /// How a call through a dispatch row enters the row's context (arm64's x27; ruling
+    /// docs/design/rulings/p5b/2026-12-15-row-context-always-loaded.md); x86-64 ignores it, and arm64's
+    /// strict speculation policy loads unconditionally whatever it says (arm64::RowContextEntryTable).
+    RowContextEntry rowContextEntry;
 
     /// Whether both configure the same compile.
     [[nodiscard]] bool operator==(CompileConfig const&) const = default;

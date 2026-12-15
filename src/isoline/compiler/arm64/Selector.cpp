@@ -636,7 +636,8 @@ namespace
                            ? machine::ContextSlot::None
                            : machine::contextSlotOf(context.contextReload),
                        context.config.spectre == SpectreGuard::Disabled ? SpeculationBarrier::None
-                                                                        : context.config.speculationBarrier },
+                                                                        : context.config.speculationBarrier,
+                       context.config.rowContextEntry },
             _writer { _machine, machine::BlockId { 0 } },
             _definition(function.valueCount(), intermediate::Unnumbered, &_memory),
             _uses(function.valueCount(), 0, &_memory),

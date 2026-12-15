@@ -66,6 +66,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/RowContextEntry.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/arm64/AtomicInstructions.hpp>
@@ -276,32 +277,22 @@ static_assert(layoutOf(FrameCountPair[1]).offset == layoutOf(FrameCountPair[0]).
                          == layoutOf(FrameCountPair[1]).offset + 4,
               "the stack values and the call depth must be adjacent words, padding after the depth");
 
-/// How a call or tail call through a dispatch row enters the row's context (x27).
-enum class RowContextEntry : uint8_t
-{
-    /// Loaded into x17 and moved into x27 only where it differs (ruling
-    /// docs/design/rulings/p5b/2026-12-13-same-instance-calls-keep-the-context.md): a same-instance call
-    /// leaves x27 as it was, so nothing the callee derives from it waits on the row's load. A mispredicted
-    /// b.eq runs a cross-instance callee speculatively with the caller's context, within the caller's own
-    /// memories and tables.
-    SameInstanceKept,
-    /// Loaded into x27 unconditionally: no speculation window across instances, the row's load on the
-    /// callee's chain.
-    AlwaysLoaded,
-};
-
-/// One speculation policy's entry into a dispatch row's context.
+/// One speculation policy's rule for a dispatch row's context entry (compiler::RowContextEntry): the entry it
+/// forces whatever the compile asks, or none to take the compile's.
 struct RowContextEntryRow
 {
-    SpeculationBarrier barrier; ///< The policy (MachineFunction::speculationBarrier()).
-    RowContextEntry entry;      ///< How a call through a row enters its context under it.
+    SpeculationBarrier barrier;               ///< The policy (MachineFunction::speculationBarrier()).
+    std::optional<RowContextEntry> forced {}; ///< The entry it forces; none: the compile's choice.
 };
 
-/// Every speculation policy's entry into a row's context, in SpeculationBarrier order: the strict policy
-/// (AfterClamp) keeps no speculation window open, the default keeps a same-instance call's x27.
+/// Every speculation policy's rule, in SpeculationBarrier order (ruling
+/// docs/design/rulings/p5b/2026-12-15-row-context-always-loaded.md): the default (None) takes the compile's
+/// CompileConfig::rowContextEntry, AlwaysLoaded unless an embedder opts into SameInstanceKept; the strict
+/// policy (AfterClamp) keeps no speculation window open across instances, and so loads unconditionally
+/// whatever the compile asks.
 inline constexpr auto RowContextEntryTable = std::to_array<RowContextEntryRow>({
-    { .barrier = SpeculationBarrier::None, .entry = RowContextEntry::SameInstanceKept },
-    { .barrier = SpeculationBarrier::AfterClamp, .entry = RowContextEntry::AlwaysLoaded },
+    { .barrier = SpeculationBarrier::None, .forced = std::nullopt },
+    { .barrier = SpeculationBarrier::AfterClamp, .forced = RowContextEntry::AlwaysLoaded },
 });
 
 static_assert(RowContextEntryTable.size() == std::size_t { std::to_underlying(LastSpeculationBarrier) } + 1
@@ -312,10 +303,12 @@ static_assert(RowContextEntryTable.size() == std::size_t { std::to_underlying(La
                                          }),
               "RowContextEntryTable must have one row per SpeculationBarrier, in its order");
 
-/// How a call through a dispatch row enters its context under @p barrier.
-[[nodiscard]] constexpr RowContextEntry rowContextEntryOf(SpeculationBarrier barrier) noexcept
+/// How a call through a dispatch row enters its context under @p barrier when the compile asks for
+/// @p requested: the policy's forced entry, else the one asked for.
+[[nodiscard]] constexpr RowContextEntry rowContextEntryOf(SpeculationBarrier barrier,
+                                                          RowContextEntry requested) noexcept
 {
-    return RowContextEntryTable[std::to_underlying(barrier)].entry;
+    return RowContextEntryTable[std::to_underlying(barrier)].forced.value_or(requested);
 }
 
 /// What Pseudo::Entry's prologue does with the frame counts (its second operand): nothing, the charge, or

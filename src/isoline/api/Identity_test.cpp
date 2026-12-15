@@ -20,6 +20,7 @@
 #include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/RunnableHere.hpp>
+#include <isoline/cache/IdentityEncoding.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
@@ -448,6 +449,26 @@ TEST_CASE("Identity.speculationBarrierKeysTheCompiledEngine")
           == isoline::compiler::SpeculationBarrier::AfterClamp);
     config.engine = ExecutionEngine::Interpreter;
     CHECK(config.identity().speculationBarrier == isoline::compiler::SpeculationBarrier::None);
+}
+
+TEST_CASE("Identity.rowContextEntryIsPartOfTheIdentity")
+{
+    // Ruling 2026-12-15 (arm64's row context loaded unconditionally): EngineConfig::rowContextEntry reaches
+    // the identity, so a module compiled to keep a same-instance caller's context never runs in a store of
+    // an engine that loads it, nor shares its cached artifact; the interpreters ignore it and keep the
+    // default, AlwaysLoaded.
+    using isoline::compiler::RowContextEntry;
+    auto config = EngineConfig { .engine = ExecutionEngine::Compiled };
+    REQUIRE(config.rowContextEntry == RowContextEntry::AlwaysLoaded);
+    auto const loaded = config.identity();
+    config.rowContextEntry = RowContextEntry::SameInstanceKept;
+    auto const kept = config.identity();
+    CHECK(kept != loaded);
+    CHECK(kept.rowContextEntry == RowContextEntry::SameInstanceKept);
+    CHECK(isoline::api::compileConfigOf(kept).rowContextEntry == RowContextEntry::SameInstanceKept);
+    CHECK(isoline::cache::encodeIdentity(kept) != isoline::cache::encodeIdentity(loaded));
+    config.engine = ExecutionEngine::Interpreter;
+    CHECK(config.identity().rowContextEntry == RowContextEntry::AlwaysLoaded);
 }
 
 TEST_CASE("Identity.hostTargetIsTheBuildsHost")

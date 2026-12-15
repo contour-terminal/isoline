@@ -447,11 +447,11 @@ TEST_CASE("CacheKey.isAKnownAnswer")
 {
     // SHA-256("isoline-cache-key-v1" ‖ 01..08 ‖ 00 ‖ 32 × 00 ‖ 32 × 22 ‖ encodeIdentity(EngineIdentity {})),
     // computed apart from Isoline (Python's hashlib over the hand-written encoding of
-    // IdentityEncoding.isTheWrittenFormat). It changes only with that format: last with field 23, the
-    // speculation barrier (ruling 2026-12-12, arm64's clamp without csdb).
+    // IdentityEncoding.isTheWrittenFormat). It changes only with that format: last with field 24, the
+    // row context entry (ruling 2026-12-15, arm64's row context loaded unconditionally).
     auto const key = deriveKey(countingKeyId(),
                                CoreModuleSource { .moduleHash = isoline::cache::Digest {} },
                                BuildIdentity { .value = filledDigest(0x22) },
                                EngineIdentity {});
-    CHECK(toHex(key) == "61e06cf460581232e2b65a3ff4f2c4f3f9ff878d7524121cafea8f1700646698");
+    CHECK(toHex(key) == "b4b8964f532693b8f51ab11d00c74fb5235c4096fef68739c327452d0c71e192");
 }

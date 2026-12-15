@@ -20,6 +20,7 @@ compiler::CompileConfig compileConfigOf(EngineIdentity const& identity)
         identity.observerPolls,
         identity.features,
         identity.speculationBarrier,
+        identity.rowContextEntry,
     };
     // Exact arity (P8 D2): a field added to CompileConfig fails to compile here until the identity carries it
     // and the constructor call above sets it from there.
@@ -31,7 +32,8 @@ compiler::CompileConfig compileConfigOf(EngineIdentity const& identity)
                                   layout,
                                   observerPolls,
                                   features,
-                                  speculationBarrier] = config;
+                                  speculationBarrier,
+                                  rowContextEntry] = config;
     return config;
 }
 

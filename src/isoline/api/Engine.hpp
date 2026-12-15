@@ -128,6 +128,14 @@ struct EngineConfig
     /// it, and so does SpectreGuard::Disabled.
     compiler::SpeculationBarrier speculationBarrier = compiler::SpeculationBarrier::None;
 
+    /// How the compiled engine's calls and tail calls through a dispatch row (call_indirect, call_ref and
+    /// their tail forms) enter the row's context: AlwaysLoaded by default, one load; SameInstanceKept, the
+    /// opt-in, keeps a same-instance caller's (ruling
+    /// docs/design/rulings/p5b/2026-12-15-row-context-always-loaded.md). Part of the engine's identity.
+    /// arm64 alone reads it, and loads unconditionally under SpeculationBarrier::AfterClamp whatever it says;
+    /// x86-64 and the interpreters ignore it.
+    compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::AlwaysLoaded;
+
     /// Whether the compiled engine's code has the poll sites a store polls only when it has a poll observer
     /// (P21 D10: the Atomic poll before every threads instruction but a wait). Omitted by default, which
     /// production code pays nothing for; a store with a poll observer then refuses a module that has such a
