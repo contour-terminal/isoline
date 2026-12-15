@@ -111,6 +111,10 @@ struct ModuleLabels
     /// module's compile.
     std::span<CodeLabel const> ownTailEntries {};
     CodeLabel trapExit {}; ///< The trampoline's trap exit.
+    /// Per code index, what its function's InstanceContext register holds when it returns
+    /// (translation::returnContextsOf()): a direct call of an Own one needs no reload of its context after
+    /// it; empty outside a module's compile, where every call reloads it.
+    std::span<ReturnContext const> returnContexts {};
     /// The module's vector constants (P5b Decision D11), which the Compiler emits after its functions; none
     /// for a module the encoding of which reaches no pool (a test's of no vector constant).
     VectorConstantPool* vectorConstants = nullptr;

@@ -225,9 +225,11 @@ namespace
                     state.tailEntries.push_back(buffer.createLabel());
             }
             auto constants = machine::VectorConstantPool { buffer, _arena };
+            auto const returnContexts = translation::returnContextsOf(_module);
             auto const labels = machine::ModuleLabels { .functions = state.labels,
                                                         .tailEntries = state.tailEntries,
                                                         .trapExit = buffer.createLabel(),
+                                                        .returnContexts = returnContexts,
                                                         .vectorConstants = &constants };
             // Never executed: zeros, which no target needs to decode.
             buffer.emit(std::array<uint8_t, LeadingPadBytes> {});

@@ -22,6 +22,17 @@ enum class ContextReload : uint8_t
     AfterEveryCall, ///< Stored to the context slot at entry, reloaded from it after every call.
 };
 
+/// What a function's InstanceContext register holds when it returns: its caller's, which is its own (a direct
+/// call reaches the caller's instance), unless a tail call through a row or of an import, its own or one of
+/// the same module's functions it tail-calls, returned to its caller from another instance (P5b Decision D7).
+/// Its own calls leave it as they found it: a dispatched call restores it, and a direct one reloads it
+/// where its callee may leave another's.
+enum class ReturnContext : uint8_t
+{
+    MayBeForeign, ///< Another instance's, maybe: a caller reloads its own after the call.
+    Own,          ///< Its caller's: no reload after a call of it.
+};
+
 /// The last ContextReload enumerator; it must name whichever enumerator is listed last above.
 inline constexpr auto LastContextReload = ContextReload::AfterEveryCall;
 
