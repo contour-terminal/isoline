@@ -17,7 +17,7 @@
 //   charged), ZeroSecondHigh (a 128-bit add's or sub's second high half 0),
 //   IntoDirectTailCall (a leaveFrame its block's return_call of the module leaves to the callee), SplatOperand
 //   (a product of a single-use splat, by its lane 0), HighHalfOperand (a conversion of a high doubleword moved
-//   down).
+//   down), NarrowI64Operand (an i32.wrap_i64 of an operand known below 2^32).
 // - Requires: the CPU features the row needs (Cssc, Lse), or Baseline. Every operation's last row is its baseline:
 //   Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -193,6 +193,7 @@ ISOLINE_ARM64_SELECTION(F64Div,             F64Div,            Any,             
 ISOLINE_ARM64_SELECTION(F64Min,             F64Min,            Any,                    Baseline, 1,  of(Binary, FminD))
 ISOLINE_ARM64_SELECTION(F64Max,             F64Max,            Any,                    Baseline, 1,  of(Binary, FmaxD))
 ISOLINE_ARM64_SELECTION(F64Copysign,        F64Copysign,       Any,                    Baseline, 6,  special(CopySign))
+ISOLINE_ARM64_SELECTION(I32WrapI64Narrow,   I32WrapI64,        NarrowI64Operand,       Baseline, 0,  special(SameRegister))
 ISOLINE_ARM64_SELECTION(I32WrapI64,         I32WrapI64,        Any,                    Baseline, 1,  of(Move, OrrW))
 ISOLINE_ARM64_SELECTION(I32TruncF32S,       I32TruncF32S,      Any,                    Baseline, 11, of(TruncateChecked, FcvtzsWS))
 ISOLINE_ARM64_SELECTION(I32TruncF32U,       I32TruncF32U,      Any,                    Baseline, 11, of(TruncateChecked, FcvtzuWS))

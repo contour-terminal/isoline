@@ -423,6 +423,11 @@ std::vector<Example> foldingExamples()
             Example { .name = "an f64 constant",
                       .module = moduleOf(F64, F64, code({ localGet(0), f64Const(bits), { 0x61 }, drop() })),
                       .options = {} });
+    // i32.wrap_i64 of an i64.shr_u by 61, known below 2^32: its operand's register (NarrowI64Operand).
+    result.push_back(Example {
+        .name = "a wrap of a narrow shift",
+        .module = moduleOf(I64, I64, code({ localGet(0), i64Const(61), { 0x88 }, { 0xA7 }, drop() })),
+        .options = {} });
     return result;
 }
 
@@ -1592,11 +1597,16 @@ TEST_CASE("Arm64Selector.anIndexAWInstructionWroteIsNotZeroExtendedAgain")
                "(i32.const 7)))))",
                0,
                0 },
-             { "an i32.wrap_i64's, its own W move: the extend's and its own, none of the check's",
+             { "an i32.wrap_i64 of a shift right by 61, known below 2^32: no move",
+               "(module (memory 1) (func (param i64) (result i64) (i64.load (i32.wrap_i64 (i64.shr_u "
+               "(local.get 0) (i64.const 61))))))",
+               0,
+               0 },
+             { "an i32.wrap_i64 of a zero extension, known below 2^32: the extend's W move alone",
                "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.wrap_i64 "
                "(i64.extend_i32_u (local.get 0))))))",
                0,
-               2 },
+               1 },
              { "a parameter's",
                "(module (memory 1) (func (param i32) (result i64) (i64.load (local.get 0))))",
                0,
