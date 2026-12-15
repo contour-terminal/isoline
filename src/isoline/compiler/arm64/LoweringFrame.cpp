@@ -58,7 +58,7 @@ namespace
     [[nodiscard]] constexpr std::size_t pollSiteOperand(std::optional<Registers> const& registers) noexcept
     {
         if (!registers)
-            return 0;
+            return 0; // uncovered(stored-poll-only-at-entry)
         return registers->flag ? 2 : 1;
     }
 
@@ -227,8 +227,9 @@ namespace
                  { reg(destination), reg(source), immediate(static_cast<int64_t>(part)), immediate(shift) });
             source = destination;
         }
+        // No bytes: a copy (add #0), which names sp too.
         if (source != destination)
-            moveStack(assembler, destination, base); // no bytes: a copy (add #0), which names sp too
+            moveStack(assembler, destination, base); // uncovered(offset-of-no-bytes)
     }
 
     /// sp moved by @p bytes in @p direction (offsetRegister()): nothing for none.
@@ -749,10 +750,10 @@ FunctionLowering::FunctionLowering(machine::MachineFunction const& function,
             if (edge.kind == machine::EdgeKind::Exceptional)
                 _blockEntries[std::to_underlying(edge.target)] = BlockEntry::LandingPad;
     if (function.blockCount() == 0)
-        return;
+        return; // uncovered(entry-opens-every-function)
     auto const instructions = function.instructions(machine::BlockId { 0 });
     if (instructions.empty() || function.instruction(instructions[0]).opcode != opcodeOf(Pseudo::Entry))
-        return;
+        return; // uncovered(entry-opens-every-function)
     if (auto const entry = function.operands(instructions[0]); entry.size() > 3)
         _incomingStackBytes = static_cast<uint64_t>(immediateOf(entry[3]));
 }

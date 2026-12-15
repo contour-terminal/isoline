@@ -335,7 +335,7 @@ enum class EntryFrame : uint8_t
         case intermediate::FrameAccounting::Charged: return EntryFrame::Charge;
         case intermediate::FrameAccounting::CheckedOnly: return EntryFrame::Check;
     }
-    return EntryFrame::Charge;
+    return EntryFrame::Charge; // uncovered(accounting-without-case)
 }
 
 /// The position of @p field in FrameCountPair (Require: one of it).

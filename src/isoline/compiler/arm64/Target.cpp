@@ -270,9 +270,11 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
         boundLabels.push_back(relative(offset));
     if (auto const verified = verifyTailBranches(functionCode, directBranches, boundLabels, _hardening);
         !verified)
+        // uncovered-begin(tail-branch-refused)
         return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
                                                 .pass = "tail-branches",
                                                 .codeOffset = verified.error().offset } };
+    // uncovered-end(tail-branch-refused)
     // Every LL/SC loop's exclusive pair holds its own instructions alone (Lowering.hpp's atomics section).
     // Its branches are not resolved yet: a b's target is its fixup's label.
     auto const targetOf = [&buffer, start](std::size_t at) {

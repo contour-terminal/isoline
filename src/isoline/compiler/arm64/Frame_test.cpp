@@ -3,6 +3,7 @@
 // for arm64 on any host (P6 Task 9): every word decoded to its encoding row by the rows' own patterns
 // (Encoder.hpp's RowPatterns), so that a shape is checked on the bytes that run, not on a model of them.
 
+#include <core/Utils.hpp>
 #include <core/platform/NativeFileSystem.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -380,6 +381,38 @@ TEST_CASE("Arm64Lowering.allocatorMovesTakeTheirForms")
                            Mnemonic::MovzW,
                            Mnemonic::MovkW,
                            Mnemonic::AddExtendedX });
+}
+
+TEST_CASE("Arm64Lowering.vectorSlotToSlotMovesBothWords")
+{
+    // A V128's move from a slot to a slot (P5b Decision D4) carries its 16 bytes as two words through x17:
+    // ldr and str of the low word, then of the high one, each at its slot's offset and 8 past it.
+    using isoline::compiler::machine::Location;
+    using isoline::compiler::machine::Move;
+    using isoline::compiler::machine::RegisterClass;
+    using isoline::compiler::machine::ValueWidth;
+    constexpr auto From = uint32_t { 32 };
+    constexpr auto To = uint32_t { 64 };
+    auto arena = std::pmr::monotonic_buffer_resource {};
+    auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+    auto assembler = isoline::compiler::arm64::BufferAssembler { buffer, {}, arena };
+    isoline::compiler::arm64::expandMove(
+        assembler,
+        Move { .from = Location::slot(RegisterClass::Float, From, ValueWidth::Vector),
+               .to = Location::slot(RegisterClass::Float, To, ValueWidth::Vector) });
+    auto const code = disassembled(std::as_bytes(buffer.bytes()));
+    CHECK(code.rows
+          == std::vector<std::optional<Mnemonic>> {
+              Mnemonic::LdrX, Mnemonic::StrX, Mnemonic::LdrX, Mnemonic::StrX });
+    REQUIRE(code.words.size() == 4);
+    auto const offsets = std::to_array({ From, To, From + 8, To + 8 });
+    for (auto const [index, word]: core::views::enumerate(code.words))
+    {
+        INFO(index);
+        CHECK(registerAt(word, 0) == 17);
+        CHECK(registerAt(word, 5) == 31);                    // sp
+        CHECK(((word >> 10) & 0xFFF) * 8 == offsets[index]); // the scaled 12-bit offset
+    }
 }
 
 TEST_CASE("Arm64Lowering.carryChainUnbroken")

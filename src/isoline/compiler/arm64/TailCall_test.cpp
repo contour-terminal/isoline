@@ -975,6 +975,31 @@ TEST_CASE("Arm64Hardening.tailBranchesAuthenticate")
     auto const movzW17 = uint32_t { 0x5280'0011 } | (0x10U << 5);  // movz w17, #0x10
     auto const movkW17 = uint32_t { 0x72A0'0011 } | (0x200U << 5); // movk w17, #0x200, lsl #16
     auto const addSpW17 = uint32_t { 0x8B31'43FF };                // add sp, sp, w17, uxtw
+    // The entry's sp past 2^24 bytes up: movz, movk of w17, then add x16, sp, w17, uxtw (three words). The
+    // offset built in another register is no part of it.
+    auto const entryIntoX16PastReach = uint32_t { 0x8B31'43F0 }; // add x16, sp, w17, uxtw
+    auto const farAway =
+        std::vector { movzW17, movkW17, entryIntoX16PastReach, keepLink, autia1716, restoreLink,
+                      addSp32, directB };
+    CHECK(check(farAway, { 28 }, {}, systemV).has_value());
+    auto const movzW16 = (movzW17 & ~0x1FU) | 16U; // movz w16, #0x10
+    CHECK(
+        check({ movzW16, movkW17, entryIntoX16PastReach, keepLink, autia1716, restoreLink, addSp32, directB },
+              { 28 },
+              {},
+              systemV)
+            .has_value());
+    CHECK(check({ entryIntoX16PastReach, keepLink, autia1716, restoreLink, addSp32, directB },
+                { 20 },
+                {},
+                systemV)
+              .has_value());
+    auto const fromX9PastReach = uint32_t { 0x8B31'4130 }; // add x16, x9, w17, uxtw: not the entry's sp
+    CHECK(check({ movzW17, movkW17, fromX9PastReach, keepLink, autia1716, restoreLink, addSp32, directB },
+                { 28 },
+                {},
+                systemV)
+          == unauthenticated(28));
     auto const returning = std::vector { autiasp, movzW17, movkW17, addSpW17, wordOf(Mnemonic::Ret) };
     auto bytes = std::vector<std::byte>(4 * returning.size());
     std::memcpy(bytes.data(), returning.data(), bytes.size());
