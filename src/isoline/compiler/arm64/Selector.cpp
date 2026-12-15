@@ -1571,6 +1571,68 @@ namespace
             }
         }
 
+        /// A context value's load: an execution-state field through x28, or a word of memory 0's
+        /// view, two adjacent ones by one ldp (viewLoadPairedWith()).
+        void emitLoadContext(uint32_t index)
+        {
+            if (index == _entryCountdownLoad)
+                return; // emitEntry() bound it to the entry poll's countdown
+            auto const& context = ContextValueTable[immediatesOf(index)[0]];
+            if (context.state)
+            {
+                _writer.emit(Mnemonic::LdrX, { _writer.def(resultOf(index)), stateAt(*context.state) });
+                return;
+            }
+            if (index == _pairedViewLoad)
+                return; // the load before it read both of the view's words (viewLoadPairedWith())
+            auto const view = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::LdrX, { _writer.def(view), contextAt(InstanceContextField::Memory0) });
+            auto const offset = static_cast<int64_t>(layoutOf(context.view).offset);
+            if (auto const next = viewLoadPairedWith(index))
+            {
+                // Both words of the view by one ldp, the lower first: the next load's is the other.
+                auto const nextOffset =
+                    static_cast<int64_t>(layoutOf(ContextValueTable[immediatesOf(*next)[0]].view).offset);
+                auto words = std::array { _writer.def(resultOf(index)), _writer.def(resultOf(*next)) };
+                if (nextOffset < offset)
+                    std::swap(words[0], words[1]);
+                _writer.emit(Mnemonic::LdpX,
+                             { words[0], words[1], _writer.at(view, std::min(offset, nextOffset)) });
+                _pairedViewLoad = next;
+                return;
+            }
+            _writer.emit(Mnemonic::LdrX, { _writer.def(resultOf(index)), _writer.at(view, offset) });
+        }
+
+        /// checkTable of the table its immediate names: its view's data and size by one ldp, then the guard.
+        void emitCheckTable(uint32_t index)
+        {
+            auto const operands = operandsOf(index);
+            auto const immediates = immediatesOf(index);
+            auto const view = tableViewOf(immediates[0]);
+            // The view's data and size, adjacent words, by one ldp.
+            static_assert(layoutOf(TableViewField::Size).offset == layoutOf(TableViewField::Data).offset + 8
+                              && layoutOf(TableViewField::Data).size == 8
+                              && layoutOf(TableViewField::Size).size == 8,
+                          "a table view's data and size are one pair of words");
+            auto const data = _writer.create(RegisterClass::General);
+            auto const size = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::LdpX,
+                         { _writer.def(data),
+                           _writer.def(size),
+                           _writer.at(view, static_cast<int64_t>(layoutOf(TableViewField::Data).offset)) });
+            define(index,
+                   checkTable(_writer,
+                              TableCheck { .index = registerOf(operands[0]),
+                                           .indexType = _function.typeOf(operands[0]),
+                                           .indexHighHalf = indexHighHalfOf(operands[0]),
+                                           .data = data,
+                                           .size = size,
+                                           .code = static_cast<runtime::TrapCode>(immediates[1]),
+                                           .spectre = _context.config.spectre,
+                                           .barrier = _context.config.speculationBarrier }));
+        }
+
         /// Whether @p reference is non-null at the instruction at @p index: a trapIf on its ref.is_null (as
         /// ref.as_non_null makes) comes before it, in its block or, while a block has only one incoming edge,
         /// in the block it comes from; or such a block ends in a branch on its ref.is_null (as br_on_null
@@ -3855,36 +3917,7 @@ namespace
                 emitSelect(index, ConditionCode::NotEqual);
                 return;
             case EmitterKind::CompareSelect: emitSelect(index, emitFlags(foldedAt(index, 2))); return;
-            case EmitterKind::LoadContext: {
-                if (index == _entryCountdownLoad)
-                    return; // emitEntry() bound it to the entry poll's countdown
-                auto const& context = ContextValueTable[immediatesOf(index)[0]];
-                if (context.state)
-                {
-                    _writer.emit(Mnemonic::LdrX, { _writer.def(resultOf(index)), stateAt(*context.state) });
-                    return;
-                }
-                if (index == _pairedViewLoad)
-                    return; // the load before it read both of the view's words (viewLoadPairedWith())
-                auto const view = _writer.create(RegisterClass::General);
-                _writer.emit(Mnemonic::LdrX, { _writer.def(view), contextAt(InstanceContextField::Memory0) });
-                auto const offset = static_cast<int64_t>(layoutOf(context.view).offset);
-                if (auto const next = viewLoadPairedWith(index))
-                {
-                    // Both words of the view by one ldp, the lower first: the next load's is the other.
-                    auto const nextOffset =
-                        static_cast<int64_t>(layoutOf(ContextValueTable[immediatesOf(*next)[0]].view).offset);
-                    auto words = std::array { _writer.def(resultOf(index)), _writer.def(resultOf(*next)) };
-                    if (nextOffset < offset)
-                        std::swap(words[0], words[1]);
-                    _writer.emit(Mnemonic::LdpX,
-                                 { words[0], words[1], _writer.at(view, std::min(offset, nextOffset)) });
-                    _pairedViewLoad = next;
-                    return;
-                }
-                _writer.emit(Mnemonic::LdrX, { _writer.def(resultOf(index)), _writer.at(view, offset) });
-                return;
-            }
+            case EmitterKind::LoadContext: emitLoadContext(index); return;
             case EmitterKind::StoreContext: {
                 auto const& context = ContextValueTable[immediatesOf(index)[0]];
                 Require(context.state.has_value()); // only the countdown is stored
@@ -4103,34 +4136,7 @@ namespace
                 atomicLoad(_writer, AtomicAccess { .address = address, .bytes = 8 }, resultOf(index));
             }
                 return;
-            case EmitterKind::CheckTable: {
-                auto const immediates = immediatesOf(index);
-                auto const view = tableViewOf(immediates[0]);
-                // The view's data and size, adjacent words, by one ldp.
-                static_assert(layoutOf(TableViewField::Size).offset
-                                      == layoutOf(TableViewField::Data).offset + 8
-                                  && layoutOf(TableViewField::Data).size == 8
-                                  && layoutOf(TableViewField::Size).size == 8,
-                              "a table view's data and size are one pair of words");
-                auto const data = _writer.create(RegisterClass::General);
-                auto const size = _writer.create(RegisterClass::General);
-                _writer.emit(
-                    Mnemonic::LdpX,
-                    { _writer.def(data),
-                      _writer.def(size),
-                      _writer.at(view, static_cast<int64_t>(layoutOf(TableViewField::Data).offset)) });
-                define(index,
-                       checkTable(_writer,
-                                  TableCheck { .index = registerOf(operands[0]),
-                                               .indexType = _function.typeOf(operands[0]),
-                                               .indexHighHalf = indexHighHalfOf(operands[0]),
-                                               .data = data,
-                                               .size = size,
-                                               .code = static_cast<runtime::TrapCode>(immediates[1]),
-                                               .spectre = _context.config.spectre,
-                                               .barrier = _context.config.speculationBarrier }));
-            }
-                return;
+            case EmitterKind::CheckTable: emitCheckTable(index); return;
             case EmitterKind::LoadTableElement:
             case EmitterKind::StoreTableElement: {
                 auto const immediates = immediatesOf(index);
