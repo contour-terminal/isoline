@@ -235,13 +235,17 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
                                     .tags = instance.tags.data(),
                                     .table0 = prepared->tables.empty() ? nullptr : prepared->tables.front() };
     // The instance's own functions, past its imports, run its code.
+    // A tail call through a row enters at the function's Dispatched tail entry where the code has them.
     auto const& offsets = code->compiled().functionOffsets;
+    auto const& tailOffsets = code->compiled().tailCodeOffsets;
     auto const imported = instance.functions.size() - offsets.size();
     for (auto const codeIndex: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(offsets.size())))
         store.bindDispatch(instance.functions[imported + codeIndex],
                            moduleInstance,
-                           code->function(codeIndex),
-                           &prepared->context);
+                           runtime::DispatchTargets {
+                               .code = code->function(codeIndex),
+                               .tailCode = tailOffsets.empty() ? nullptr : code->at(tailOffsets[codeIndex]),
+                               .context = &prepared->context });
     // A host function that instantiates mid-call reaches the new code through a shared table without
     // re-entering the trampoline (and its isb): this thread synchronizes here instead.
     code->synchronizeThisThread();

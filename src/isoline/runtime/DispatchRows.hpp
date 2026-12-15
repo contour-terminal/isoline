@@ -56,6 +56,14 @@ static_assert(offsetof(FunctionDispatch, tailCode) == offsetof(FunctionDispatch,
 static_assert(sizeof(FunctionDispatch) == (3 * sizeof(void const*)) + sizeof(TypeId) + sizeof(FuncAddr));
 static_assert(sizeof(void const*) != 8 || sizeof(FunctionDispatch) == 4 * sizeof(void const*));
 
+/// What an executor binds a module function's dispatch row to (Store::bindDispatch()).
+struct DispatchTargets
+{
+    void const* code = nullptr;     ///< The function's entry (FunctionDispatch::code).
+    void const* tailCode = nullptr; ///< Its tail entry, or null for none (FunctionDispatch::tailCode).
+    void const* context = nullptr;  ///< What its code runs against (FunctionDispatch::context).
+};
+
 /// Whether a store keeps a dispatch row per function: what only an executor whose code calls through the
 /// rows needs (api::ExecutionEngines' rows), so that every other store reserves nothing for them.
 enum class DispatchRows : uint8_t

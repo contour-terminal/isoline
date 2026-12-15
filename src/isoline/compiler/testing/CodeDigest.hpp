@@ -74,6 +74,7 @@ namespace detail
                      trampolineOffset,
                      trapExitOffset,
                      frameCosts,
+                     tailCodeOffsets,
                      hostScratchValues,
                      adapterAreaBytes,
                      dataRanges,
@@ -100,6 +101,7 @@ namespace detail
         hashWords(metadataHasher, adapterOffsets);
         hashWord(metadataHasher, trampolineOffset);
         hashWords(metadataHasher, frameCosts);
+        hashWords(metadataHasher, tailCodeOffsets);
         hashWords(metadataHasher, hostScratchValues);
         hashWords(metadataHasher, adapterAreaBytes);
         hashWord(metadataHasher, trapExitOffset);

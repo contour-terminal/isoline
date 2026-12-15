@@ -422,10 +422,7 @@ FuncAddr Store::addFunction(FunctionInstance function)
     return address;
 }
 
-void Store::bindDispatch(FuncAddr address,
-                         uint32_t moduleInstance,
-                         void const* code,
-                         void const* context) noexcept
+void Store::bindDispatch(FuncAddr address, uint32_t moduleInstance, DispatchTargets const& targets) noexcept
 {
     requireUnobserved();
     ISOLINE_PRECONDITION(_dispatchRows.has_value());
@@ -434,8 +431,9 @@ void Store::bindDispatch(FuncAddr address,
     ISOLINE_PRECONDITION(!functions[address].isHost());
     ISOLINE_PRECONDITION(functions[address].moduleInstance == moduleInstance);
     auto& row = _dispatchRows->rows()[address];
-    row.code = code;
-    row.context = context;
+    row.code = targets.code;
+    row.tailCode = targets.tailCode;
+    row.context = targets.context;
 }
 
 std::expected<TableAddr, AllocationError> Store::addTable(binary::TableType type, Ref init)
