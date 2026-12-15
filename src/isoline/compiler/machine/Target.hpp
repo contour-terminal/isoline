@@ -91,10 +91,14 @@ enum class TailEntryKind : uint8_t
     /// every frame does, one call of the depth: the release and the charge cancel and cannot borrow, so that
     /// the counts are neither loaded nor stored. x15 is not set.
     Equal,
+    /// A tail call through a dispatch row (return_call_indirect, return_call_ref), whose caller knows its own
+    /// frame's cost alone: x15 that cost, released here with this function's charge. Reached by br through
+    /// the row's tailCode (runtime::FunctionDispatch), so its first word is a call target's landing pad.
+    Dispatched,
 };
 
 /// How many tail entries each function has: one per TailEntryKind.
-inline constexpr auto TailEntryKinds = std::size_t { std::to_underlying(TailEntryKind::Equal) } + 1;
+inline constexpr auto TailEntryKinds = std::size_t { std::to_underlying(TailEntryKind::Dispatched) } + 1;
 
 struct ModuleLabels
 {

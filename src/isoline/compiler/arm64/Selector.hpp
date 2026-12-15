@@ -92,9 +92,10 @@ enum class Pattern : uint8_t
     /// A 128-bit add's or sub's second high half (its fourth operand) a constant 0: adc or sbc of xzr, as a
     /// 64-bit addend widened is.
     ZeroSecondHigh,
-    /// A leaveFrame right before a return_call of a function of the module: the release is the callee's tail
-    /// entry's to make (Pseudo::TailCallDirect's pending release), together with its own charge.
-    IntoDirectTailCall,
+    /// A leaveFrame right before a tail call: the release is the callee's tail entry's to make, together with
+    /// its own charge (Pseudo::TailCallDirect's and Pseudo::TailCallDispatched's pending release), or,
+    /// through a row without one, the tail call's own.
+    IntoTailCall,
     /// A float vector product with an operand a single-use splat of a scalar, in the block
     /// (SplatOperandTable): the product by lane 0 of the scalar's register.
     SplatOperand,

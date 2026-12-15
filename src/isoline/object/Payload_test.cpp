@@ -74,6 +74,7 @@ namespace
         .trampolineOffset = 32,
         .trapExitOffset = 40,
         .frameCosts = { uint64_t { 1 } << 40 },
+        .tailCodeOffsets = { 24 },
         .hostScratchValues = { 3 },
         .adapterAreaBytes = { 24 },
         .dataRanges = { { .offset = 20, .size = 8 } },
@@ -254,6 +255,7 @@ constexpr auto RowSections = std::to_array<RowSection>({
     rowSection<&CompiledCode::landingPads>(SectionId::LandingPads),
     rowSection<&CompiledCode::stackMaps>(SectionId::StackMaps),
     rowSection<&CompiledCode::stackMapSlots>(SectionId::StackMapSlots),
+    rowSection<&CompiledCode::tailCodeOffsets>(SectionId::TailCodeOffsets),
 });
 
 /// The sample with one row in every vector section, each field at its widest encoding: every integer at its
@@ -266,6 +268,7 @@ constexpr auto RowSections = std::to_array<RowSection>({
     code.functionOffsets = { U32 };
     code.adapterOffsets = { U32 };
     code.frameCosts = { U64 };
+    code.tailCodeOffsets = { U32 };
     code.hostScratchValues = { U32 };
     code.adapterAreaBytes = { U64 };
     code.dataRanges = { { .offset = U32, .size = U32 } };

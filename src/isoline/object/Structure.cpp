@@ -442,6 +442,35 @@ namespace
         return row != nullptr && row->tailEntries == compiler::machine::TailEntries::EveryFunction;
     }
 
+    /// Per function, where the backend gives its functions tail entries (hasTailEntries()), its Dispatched
+    /// tail entry: past its entry and before the next function's (or the trampoline), at the start of one of
+    /// the code's frames, as the compiler opens one for every tail entry. A dispatch row's tailCode is
+    /// entered by an indirect branch, so no offset may point anywhere else. None for a backend without tail
+    /// entries.
+    [[nodiscard]] Checked checkTailCodeOffsets(StructureSubject const& subject)
+    {
+        auto const& code = subject.code;
+        if (!hasTailEntries(subject))
+        {
+            if (!code.tailCodeOffsets.empty())
+                return std::unexpected { PayloadError::CountMismatch };
+            return {};
+        }
+        if (code.tailCodeOffsets.size() != code.functionOffsets.size())
+            return std::unexpected { PayloadError::CountMismatch };
+        for (auto const [index, offset]: core::views::enumerate(code.tailCodeOffsets))
+        {
+            auto const function = static_cast<std::size_t>(index);
+            auto const end = function + 1 < code.functionOffsets.size() ? code.functionOffsets[function + 1]
+                                                                        : code.trampolineOffset;
+            if (offset <= code.functionOffsets[function] || offset >= end)
+                return std::unexpected { PayloadError::OffsetOutOfCode };
+            if (!std::ranges::binary_search(code.frames, offset, {}, &FrameDescription::functionOffset))
+                return std::unexpected { PayloadError::FrameMismatch };
+        }
+        return {};
+    }
+
     /// Whether every frame of @p code starts an entry or is one a function opens past its own: the compiler
     /// opens one frame per function, per adapter and for the trampoline, and past a function's own, within
     /// its range, the slow path of a FunctionEntry poll (unsigned, last) and its tail calls' ranges
@@ -1166,6 +1195,7 @@ namespace
         { .name = "entry-offsets", .check = &checkEntryOffsets },
         { .name = "call-targets", .check = &checkCallTargets },
         { .name = "frames", .check = &checkFrames },
+        { .name = "tail-code-offsets", .check = &checkTailCodeOffsets },
         { .name = "fault-sites", .check = &checkFaultSites },
         { .name = "unwind-records", .check = &checkUnwindRecords },
         { .name = "unwind-table", .check = &checkUnwindTable },

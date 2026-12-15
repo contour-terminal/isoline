@@ -216,7 +216,7 @@ std::vector<RefusedAct> const& refusedActs()
         { "runtime::Store::chargeFrame", [](Runtime& r) { std::ignore = r.store.chargeFrame(1); }, {} },
         { "runtime::Store::releaseFrame", [](Runtime& r) { r.store.releaseFrame(0); }, {} },
         { "runtime::Store::bindDispatch",
-          [](Runtime& r) { r.store.bindDispatch(0, 0, nullptr, nullptr); },
+          [](Runtime& r) { r.store.bindDispatch(0, 0, isoline::runtime::DispatchTargets {}); },
           {} },
         { "runtime::InvocationScope",
           [](Runtime& r) { auto const invocation = InvocationScope { r.store }; },

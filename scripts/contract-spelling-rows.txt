@@ -229,6 +229,7 @@ compiler/Compiler.cpp | ModuleCompile::unwindTableOf | 1 | allocates (std::bad_a
 compiler/Compiler.cpp | ModuleCompile::codeOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | ModuleCompile::placeSafepoints | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | Compiler::Compiler | 2 | a throwing interface
+compiler/Compiler.cpp | ModuleCompile::compileModule | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/FunctionArena.cpp | FunctionArena::do_deallocate | 1 | a throwing interface
 compiler/FunctionArena.cpp | FunctionArena::bump | 1 | a throwing interface
 compiler/StackMaps.cpp | buildExceptionTables | 5 | allocates (std::bad_alloc reaches the P17 boundary)

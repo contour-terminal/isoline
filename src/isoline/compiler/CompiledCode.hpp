@@ -78,6 +78,10 @@ struct CompiledCode
     /// (ExecutionState::faultResume, execution::FaultHandler).
     uint32_t trapExitOffset = 0;
     std::vector<uint64_t> frameCosts; ///< Per code index, its frame's cost in stack values (charged).
+    /// Per code index, the offset into code of its function's Dispatched tail entry
+    /// (machine::TailEntryKind::Dispatched), which a dispatch row's tailCode points at
+    /// (runtime::FunctionDispatch); empty where the target gives its functions no tail entries.
+    std::vector<uint32_t> tailCodeOffsets;
     /// Per imported function, in import order, the host-call scratch cells a call of it takes:
     /// max(params, results), the RawValue cells a CallHost of it marshals through
     /// (ExecutionState::hostScratch).
