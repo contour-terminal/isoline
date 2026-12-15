@@ -3728,10 +3728,10 @@ namespace
             }
                 return;
             case EmitterKind::CallImport: {
-                auto const row = importRow(immediatesOf(index)[0]);
+                auto const calleeRow = importRow(immediatesOf(index)[0]);
                 auto const arguments = callArguments(index, 0);
                 auto const results = resultTypesOf(index);
-                defineAll(index, callThroughRow(row, arguments, results));
+                defineAll(index, callThroughRow(calleeRow, arguments, results));
             }
                 return;
             case EmitterKind::TailCall: {
