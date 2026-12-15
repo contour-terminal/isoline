@@ -441,10 +441,11 @@ enum class FunctionDispatchField : uint8_t
     Context,
     TypeId,
     Address,
+    TailCode,
 };
 
 /// The last FunctionDispatchField enumerator.
-inline constexpr auto LastFunctionDispatchField = FunctionDispatchField::Address;
+inline constexpr auto LastFunctionDispatchField = FunctionDispatchField::TailCode;
 
 /// A field of a table slot (runtime::RefSlot) as generated code reads and writes it in place
 /// (runtime::RefSlotLayout), in the order of its offsets.
@@ -761,6 +762,11 @@ inline constexpr auto FunctionDispatchLayout = std::to_array<ContextLayoutRow<Fu
       .offset = offsetof(runtime::FunctionDispatch, address),
       .size = sizeof(decltype(runtime::FunctionDispatch::address)),
       .alignment = alignof(decltype(runtime::FunctionDispatch::address)) },
+    { .field = FunctionDispatchField::TailCode,
+      .name = "tailCode",
+      .offset = offsetof(runtime::FunctionDispatch, tailCode),
+      .size = sizeof(decltype(runtime::FunctionDispatch::tailCode)),
+      .alignment = alignof(decltype(runtime::FunctionDispatch::tailCode)) },
 });
 
 /// runtime::RefSlot's fields as runtime::RefSlot::layout() places them: what a table element is read and
