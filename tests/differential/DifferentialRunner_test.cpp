@@ -28,6 +28,7 @@
 
 #include "Comparison.hpp"
 #include "Corpus.hpp"
+#include "CrossInstance.hpp"
 #include "DifferentialRunner.hpp"
 #include "Observation.hpp"
 #include "Reach.hpp"
@@ -1666,77 +1667,11 @@ constexpr auto CrossInstanceConsumer = std::string_view { R"((module
 /// The arguments each export of the cross-instance consumer is called with.
 constexpr auto CrossInstanceArguments = std::to_array<uint32_t>({ 0, 1, 2, 41, 0xFFFF'FFFB });
 
-/// The validated module of the text @p wat, with every feature (Require: it compiles and validates).
-[[nodiscard]] std::shared_ptr<validate::ValidatedModule const> validatedText(std::string_view wat)
+/// The hand-written cross-instance pair (instancePairCalls()).
+[[nodiscard]] InstancePair crossInstancePair()
 {
-    auto const bytes = text::compileText(wat, text::TextLimits {});
-    REQUIRE(bytes.has_value());
-    auto module = validate::ValidatedModule::load(*bytes, FeatureSet::all(), binary::DecodeLimits {});
-    REQUIRE(module.has_value());
-    return std::move(*module);
-}
-
-/// What @p participant makes of the cross-instance pair in @p lane: the provider and the consumer
-/// instantiated in one store of FuzzLimits, the consumer's imports bound to the provider's exports, then each
-/// of the consumer's exports called with each of CrossInstanceArguments, in export order; one line per call,
-/// its export, its argument and its outcome. Run on a thread of the participant's stack when it names one.
-[[nodiscard]] std::expected<std::vector<std::string>, LoweringRefusal> crossInstanceCalls(
-    Participant const& participant, Lane lane)
-{
-    auto const provider = validatedText(CrossInstanceProvider);
-    auto const consumer = validatedText(CrossInstanceConsumer);
-    auto const providerCode = participant.lowerModule(provider, modeOf(lane));
-    if (!providerCode)
-        return std::unexpected { providerCode.error() };
-    auto const consumerCode = participant.lowerModule(consumer, modeOf(lane));
-    if (!consumerCode)
-        return std::unexpected { consumerCode.error() };
-    auto calls = std::vector<std::string> {};
-    auto const here = [&] {
-        auto executor = participant.makeExecutor(FuzzLimits);
-        auto heap = runtime::HeapMemoryAllocator {};
-        auto store = runtime::Store { FuzzLimits,
-                                      runtime::StoreServices {
-                                          .allocator = heap,
-                                          .dispatchRows = runtime::testing::dispatchRowsOf(
-                                              participant.dispatchRows, FuzzLimits.maxFunctionInstances) } };
-        // No assertion here, which may run on a thread of its own: a failure is a line that differs.
-        auto const theirs = runtime::instantiate(store, *executor, provider, *providerCode, {});
-        if (!theirs)
-        {
-            calls.push_back("provider: " + describe(theirs.error()));
-            return;
-        }
-        // The provider's exports, in its export order: "theirs", then "table".
-        auto imports = std::vector<runtime::ExternValue> {};
-        for (auto const& [name, value]: store.moduleInstance(*theirs).exports)
-            imports.push_back(value);
-        auto const mine = runtime::instantiate(store, *executor, consumer, *consumerCode, imports);
-        if (!mine)
-        {
-            calls.push_back("consumer: " + describe(mine.error()));
-            return;
-        }
-        for (auto const& [name, value]: store.moduleInstance(*mine).exports)
-        {
-            if (value.kind != binary::ExternKind::Func)
-                continue;
-            for (auto const argument: CrossInstanceArguments)
-            {
-                auto const args = std::vector<runtime::Value> { runtime::I32 { argument } };
-                auto results = std::vector<runtime::Value>(1);
-                auto const invoked = runtime::invokeChecked(store, *executor, value.address, args, results);
-                auto const outcome = invoked.outcome ? CallOutcome { std::move(results) }
-                                                     : CallOutcome { invoked.outcome.error() };
-                calls.push_back(std::format("{}({}): {}", name, argument, describe(outcome)));
-            }
-        }
-    };
-    if (!participant.threadStackBytes)
-        here();
-    else
-        REQUIRE(runtime::testing::runOnSmallStack(*participant.threadStackBytes, here).has_value());
-    return calls;
+    return InstancePair { .provider = std::string { CrossInstanceProvider },
+                          .consumer = std::string { CrossInstanceConsumer } };
 }
 
 } // namespace
@@ -1787,14 +1722,16 @@ TEST_CASE("Differential.tailAndReferenceCorpusAgrees")
     for (auto const lane: EveryLane)
     {
         auto const participants = everyEngine(lane);
-        auto const expected = crossInstanceCalls(participants.front(), lane);
+        auto const expected =
+            instancePairCalls(participants.front(), lane, crossInstancePair(), CrossInstanceArguments);
         REQUIRE(expected.has_value());
-        // Six exports, each called with every argument: the pair instantiated.
-        CHECK(expected->size() == 6 * CrossInstanceArguments.size());
+        // Six exports, each called with every argument, and the two instances' states: the pair instantiated.
+        CHECK(expected->size() == (6 * CrossInstanceArguments.size()) + 2);
         for (auto const& participant: participants | std::views::drop(1))
         {
             INFO(participant.name << " in lane " << nameOf(lane));
-            auto const actual = crossInstanceCalls(participant, lane);
+            auto const actual =
+                instancePairCalls(participant, lane, crossInstancePair(), CrossInstanceArguments);
             REQUIRE(actual.has_value());
             CHECK(*actual == *expected);
         }

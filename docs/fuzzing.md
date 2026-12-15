@@ -42,6 +42,19 @@ observables exactly, in this order (`ObservationFields`, `tests/differential/REA
 The first difference is a finding. It also checks the instantiation, and a generated module that does not
 validate is a finding against the generator (participant `generator`, field `validation`).
 
+*One instance at a time.* The target instantiates one generated module per store, whose imports are the
+recording host's functions: no call it makes crosses into another instance, so a callee's context load
+(the dispatch rows', P5b Decision D7) and a caller's reload after a call into another instance are not
+fuzzed. A property test stands in for a linked-pair target until one exists
+(`Differential.crossInstanceTailCallsAgree`, `tests/differential/CrossInstance.cpp`): random pairs of a
+provider and a consumer that imports its functions and table reach it by `return_call`,
+`return_call_indirect` through either instance's table, `return_call_ref` and `call_ref` of an import's
+reference, every callee and caller reading its own instance's global and memory, and every engine of the
+host agrees in both lanes call by call and on both instances' state. Its seed count is a row of
+`SeedCountTable`, which `ISOLINE_CROSS_INSTANCE_SEEDS` names: `unit` (48 pairs) in the unit run, `differential`
+(2'000) in the `isoline_differential_cross_instance` entry of the `differential` label, which CI's differential
+job and the nightly run.
+
 *Lanes.* A lane is an execution mode, and how its modules are generated (`DifferentialLanes`). Both are
 active. Lane 1, `deterministic`, generates with `NanPolicy::Raw`, in the harness's mode or the compiled one (the
 seed's high half picks), and compares every observable exactly. Lane 2, `production`, where the compiled engine

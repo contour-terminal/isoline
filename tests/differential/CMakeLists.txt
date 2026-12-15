@@ -69,7 +69,8 @@ target_link_libraries(isoline_threads_runner_standin PRIVATE isoline_differentia
 isoline_apply_target_policy(isoline_threads_runner_standin TEST)
 
 add_executable(isoline_differential_test
-               CorpusReplay_test.cpp DifferentialRunner_test.cpp ProcessRunner_test.cpp WasmtimeOracle_test.cpp
+               CorpusReplay_test.cpp CrossInstance.cpp CrossInstance_test.cpp DifferentialRunner_test.cpp
+               ProcessRunner_test.cpp WasmtimeOracle_test.cpp
                ThreadsCpuClock_test.cpp ThreadsSettle_test.cpp WorkBudget_test.cpp)
 target_link_libraries(isoline_differential_test PRIVATE isoline_differential core::platform Catch2::Catch2WithMain)
 # The tests read their modules from the source tree: tests/spec's binaries, the edge modules, the
@@ -195,6 +196,13 @@ add_test(NAME isoline_differential_corpus.total COMMAND isoline_differential_tes
 set_tests_properties(isoline_differential_corpus.total PROPERTIES
                      LABELS differential SKIP_RETURN_CODE 4 FIXTURES_REQUIRED isolineCorpusShards
                      ENVIRONMENT "${isolineCorpusEnvironment}")
+# The cross-instance property test at its differential row (CrossInstance_test.cpp's SeedCountTable): many
+# random pairs of instances, in CI's differential job and nightly; the unit run compares its few.
+add_test(NAME isoline_differential_cross_instance COMMAND isoline_differential_test
+         "Differential.crossInstanceTailCallsAgree")
+set_tests_properties(isoline_differential_cross_instance PROPERTIES
+                     LABELS differential TIMEOUT ${isolineCorpusTimeout}
+                     ENVIRONMENT "ISOLINE_CROSS_INSTANCE_SEEDS=differential")
 # Wasmtime on the edge modules, where ISOLINE_WASMTIME names it; skipped without it.
 add_test(NAME isoline_differential_oracle_edges COMMAND isoline_differential_test
          "WasmtimeOracle.agreesWithTheReferenceOnTheEdges")
