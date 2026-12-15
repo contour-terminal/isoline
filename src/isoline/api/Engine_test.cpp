@@ -862,12 +862,15 @@ TEST_CASE("Engine.deterministicCompiledNeedsAFittingGrant")
 
 TEST_CASE("Contract.Engine.deterministicCompiledNeedsAFittingGrant", "[.contract]")
 {
+    // Without a backend no frame rule sizes the grant, so none is checked: the case's subject is absent, and
+    // it skips (its CTest entry's SKIP_RETURN_CODE).
+    if (!isoline::execution::hostRunsCompiledCode())
+        SKIP("this host runs no compiled code");
     isoline::runtime::testing::endAtContractViolation();
     auto config = compiledConfig();
     config.mode = ExecutionMode::Deterministic;
-    // Without a backend no frame rule sizes the grant, so none is checked, and no other precondition of the
-    // row is left to violate there (compiledFeatures() is every feature since P5b Task 28): such a host
-    // survives.
+    // No other precondition of the row is left to violate (compiledFeatures() is every feature since P5b
+    // Task 28): only the grant's fit ends it.
     std::ignore = Engine { config };
     FAIL("SURVIVED: a Deterministic compiled engine whose grant its limits do not fit");
 }
