@@ -2,19 +2,19 @@
   "date": "2026-12-15",
   "instructions": {
     "isoline-compiled": {
-      "sightglass-blake3-simd": 389435,
-      "sightglass-intgemm-simd": 8826687,
-      "simd-convert-unsigned": 33902,
-      "simd-fir": 903298,
-      "simd-i64-arith": 31852,
-      "simd-i8-shift": 67693,
-      "simd-mandelbrot": 507815,
-      "simd-matmul-f32": 882214,
-      "simd-memchr": 199507,
-      "simd-popcount": 63587,
-      "simd-relaxed-dot": 32891,
-      "simd-relaxed-madd": 75433,
-      "simd-transpose-shuffle": 20943
+      "sightglass-blake3-simd": 383407,
+      "sightglass-intgemm-simd": 8201654,
+      "simd-convert-unsigned": 33900,
+      "simd-fir": 836735,
+      "simd-i64-arith": 31850,
+      "simd-i8-shift": 67691,
+      "simd-mandelbrot": 507814,
+      "simd-matmul-f32": 635808,
+      "simd-memchr": 199505,
+      "simd-popcount": 63585,
+      "simd-relaxed-dot": 30712,
+      "simd-relaxed-madd": 73369,
+      "simd-transpose-shuffle": 17101
     },
     "isoline-interpreter-tailcall": {
       "sightglass-blake3-simd": 30578437,
@@ -32,19 +32,19 @@
       "simd-transpose-shuffle": 1232972
     },
     "wasmtime-p5b": {
-      "sightglass-blake3-simd": 471774,
-      "sightglass-intgemm-simd": 9202822,
-      "simd-convert-unsigned": 44550,
-      "simd-fir": 1030531,
-      "simd-i64-arith": 39107,
-      "simd-i8-shift": 87564,
-      "simd-mandelbrot": 702015,
-      "simd-matmul-f32": 978067,
-      "simd-memchr": 265826,
-      "simd-popcount": 81996,
-      "simd-relaxed-dot": 35559,
-      "simd-relaxed-madd": 95293,
-      "simd-transpose-shuffle": 20228
+      "sightglass-blake3-simd": 471572,
+      "sightglass-intgemm-simd": 9201984,
+      "simd-convert-unsigned": 43293,
+      "simd-fir": 1034068,
+      "simd-i64-arith": 38786,
+      "simd-i8-shift": 89882,
+      "simd-mandelbrot": 703702,
+      "simd-matmul-f32": 976647,
+      "simd-memchr": 270437,
+      "simd-popcount": 79976,
+      "simd-relaxed-dot": 34101,
+      "simd-relaxed-madd": 95230,
+      "simd-transpose-shuffle": 18936
     }
   },
   "provenance": {

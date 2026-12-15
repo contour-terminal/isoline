@@ -1,7 +1,7 @@
-head 9452f832 (master with the instruction-count lane, before #348 and #361)
-run https://github.com/contour-terminal/isoline/actions/runs/49440993860 (Benchmark arm64, job "Floor and Wasmtime bars (arm64)")
-start 2026-12-15T01:45:50Z on the Linux arm64 runner, end 2026-12-15T05:42:32Z
+head 57197ce9 (master, after #348; before #343 and #361)
+run https://github.com/contour-terminal/isoline/actions/runs/49479772793 (Benchmark arm64, job "Floor and Wasmtime bars (arm64)"; the run's failure is the two P5b-a cells, which #343 is not in)
+start 2026-12-15T06:30:28Z on the Linux arm64 runner, end 2026-12-15T10:27:11Z
 counts callgrind, scripts/benchmark.py instructions --cells p5b-c (instructions-arm64-p5b-c.json): the decider (the 2026-12-14 ruling: arm64 cells are counted by instructions)
-time scripts/benchmark.py run --cells p5b-c, 10 pairs per runner and guest (benchmark-arm64-p5b-c.json): published; worst A/A spread 0.30 % (isoline-interpreter-tailcall)
-earlier run https://github.com/contour-terminal/isoline/actions/runs/49374304291 (head e1ecd842): the same cells, superseded by the run above
-to replace by run 49479772793 (master 57197ce9, after #348) once it completes, and re-measure intgemm after #361 (master 1010df5a)
+time scripts/benchmark.py run --cells p5b-c, 10 pairs per runner and guest (benchmark-arm64-p5b-c.json): published; worst A/A spread 0.52 % (isoline-interpreter-tailcall)
+earlier runs https://github.com/contour-terminal/isoline/actions/runs/49440993860 (head 9452f832, transpose 1.0353 before #348) and https://github.com/contour-terminal/isoline/actions/runs/49374304291 (head e1ecd842): the same cells, superseded by the run above
+to re-measure sightglass-intgemm-simd on a head at or after #361 (master 1010df5a)
