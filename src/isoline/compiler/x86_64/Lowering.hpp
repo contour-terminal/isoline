@@ -748,12 +748,18 @@ struct RegisterPair
 /// moves there (spills, reloads and copies, none of which writes them).
 /// @param writer Where the instructions go.
 /// @param low The low halves' form: Add64RR or Sub64RR.
-/// @param high The high halves' form: Adc64RR or Sbb64RR.
+/// @param high The high halves' form: Adc64RR or Sbb64RR of a register, Adc64RI8 or Sbb64RI8 of an imm8.
 /// @param lhs The left value, the halves the chain writes into copies of.
-/// @param rhs The right value, read.
+/// @param rhsLow The right value's low half, read.
+/// @param rhsHigh The right value's high half: a register read (Writer::use()) or an immediate(), as
+///        @p high takes it.
 /// @return The result's halves.
-[[nodiscard]] RegisterPair carryChain(
-    Writer const& writer, Mnemonic low, Mnemonic high, RegisterPair const& lhs, RegisterPair const& rhs);
+[[nodiscard]] RegisterPair carryChain(Writer const& writer,
+                                      Mnemonic low,
+                                      Mnemonic high,
+                                      RegisterPair const& lhs,
+                                      machine::VirtualRegister rhsLow,
+                                      machine::MachineOperand const& rhsHigh);
 
 /// i64.mul_wide_s or i64.mul_wide_u (D9): @p a copied into rax, then the one-operand @p form (imul, mul) of
 /// @p b, which leaves the full product's low half in rax and its high half in rdx.
@@ -766,6 +772,19 @@ struct RegisterPair
                                        Mnemonic form,
                                        machine::VirtualRegister a,
                                        machine::VirtualRegister b);
+
+/// i64.mul_wide_u with BMI2 (D9): mulx, which reads @p a in rdx and writes the full product's halves into
+/// two registers of its own. Neither operand is copied first, rax is not touched and no flag is written, so
+/// only the multiplicand's move into rdx is left of wideProduct()'s fixed registers.
+/// @param writer Where the instructions go.
+/// @param form Mulx64RRR.
+/// @param a The multiplicand, read in rdx.
+/// @param b The multiplier, the form's operand.
+/// @return The product's halves.
+[[nodiscard]] RegisterPair wideProductInRegisters(Writer const& writer,
+                                                  Mnemonic form,
+                                                  machine::VirtualRegister a,
+                                                  machine::VirtualRegister b);
 
 /// div_u or rem_u of a 32-bit @p a by a constant, as @p plan computes it (machine/ConstantDivision.hpp): in
 /// 64-bit registers from a's zero-extension (a itself when the block last wrote it with a 32-bit form,

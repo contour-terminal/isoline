@@ -46,9 +46,13 @@ namespace isoline::compiler::x86_64
 /// What a row asks of its root instruction's operands beyond their types: the Pattern column.
 enum class Pattern : uint8_t
 {
-    Any,               ///< Nothing: every operand in a register.
-    RhsConst32,        ///< The second operand a constant that fits a sign-extended 32-bit immediate.
-    RhsNonZeroConst,   ///< The second operand a nonzero constant: a divisor that cannot trap.
+    Any,             ///< Nothing: every operand in a register.
+    RhsConst32,      ///< The second operand a constant that fits a sign-extended 32-bit immediate.
+    RhsNonZeroConst, ///< The second operand a nonzero constant: a divisor that cannot trap.
+    /// A 128-bit add's or sub's right high half (its fourth operand) a constant that fits a sign-extended
+    /// 8-bit immediate: adc or sbb of the immediate, the constant in no register (most often zero, a word
+    /// added to a 128-bit value).
+    HighRhsConst8,
     StoredConst,       ///< A store's value a constant its immediate form holds (StoreFormTable).
     RhsSingleUseLoad,  ///< The second operand a full-width load of one use, in the block, foldable here.
     AddressAddConst,   ///< An add of a 32-bit constant, as lea: the result in a register of its own.
@@ -152,8 +156,14 @@ enum class EmitterKind : uint8_t
     Rounding,          ///< roundss/roundsd with its mode (SSE4.1).
     RoundingStub,      ///< callStub(FloatRound) with its operation (baseline).
     CarryChain,        ///< carryChain(): form on the low halves, alternate (adc, sbb) on the high ones.
-    WideProduct,       ///< wideProduct(): the one-operand form, the full product in rdx:rax.
-    Sequence,          ///< A lowering sequence (Lowering.hpp), by its Sequence.
+    /// carryChain() of a constant right high half (HighRhsConst8): form on the low halves, alternate (adc,
+    /// sbb of an imm8) on the high ones.
+    CarryChainImmediate,
+    WideProduct, ///< wideProduct(): the one-operand form, the full product in rdx:rax.
+    /// wideProductInRegisters(): mulx (BMI2), the multiplicand in rdx and the full product in two registers
+    /// of its own.
+    WideProductInRegisters,
+    Sequence, ///< A lowering sequence (Lowering.hpp), by its Sequence.
     /// A vector sequence (VectorSequences.hpp), by its VectorSequence, in the row's VectorEncoding.
     VectorSequence,
     /// canonicalizeNanVector: the CanonicalizeNanSingles or CanonicalizeNanDoubles sequence, by the lanes
@@ -365,6 +375,12 @@ namespace emitters
     constexpr Emission carryChain(Mnemonic low, Mnemonic high) noexcept
     {
         return Emission { .kind = EmitterKind::CarryChain, .form = low, .alternate = high };
+    }
+
+    /// CarryChainImmediate of @p low on the low halves, then @p high (an imm8 form) of the constant high one.
+    constexpr Emission carryChainImmediate(Mnemonic low, Mnemonic high) noexcept
+    {
+        return Emission { .kind = EmitterKind::CarryChainImmediate, .form = low, .alternate = high };
     }
 
     /// TestZero of @p form.

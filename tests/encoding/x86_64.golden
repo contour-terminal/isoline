@@ -11134,6 +11134,166 @@
 4d 19 ef	sbb r15, r13	Sbb64RR
 4d 19 f7	sbb r15, r14	Sbb64RR
 4d 19 ff	sbb r15, r15	Sbb64RR
+48 83 d0 00	adc rax, 0	Adc64RI8
+48 83 d0 01	adc rax, 1	Adc64RI8
+48 83 d0 ff	adc rax, -1	Adc64RI8
+48 83 d0 7f	adc rax, 127	Adc64RI8
+48 83 d0 80	adc rax, -128	Adc64RI8
+48 83 d1 00	adc rcx, 0	Adc64RI8
+48 83 d1 01	adc rcx, 1	Adc64RI8
+48 83 d1 ff	adc rcx, -1	Adc64RI8
+48 83 d1 7f	adc rcx, 127	Adc64RI8
+48 83 d1 80	adc rcx, -128	Adc64RI8
+48 83 d2 00	adc rdx, 0	Adc64RI8
+48 83 d2 01	adc rdx, 1	Adc64RI8
+48 83 d2 ff	adc rdx, -1	Adc64RI8
+48 83 d2 7f	adc rdx, 127	Adc64RI8
+48 83 d2 80	adc rdx, -128	Adc64RI8
+48 83 d3 00	adc rbx, 0	Adc64RI8
+48 83 d3 01	adc rbx, 1	Adc64RI8
+48 83 d3 ff	adc rbx, -1	Adc64RI8
+48 83 d3 7f	adc rbx, 127	Adc64RI8
+48 83 d3 80	adc rbx, -128	Adc64RI8
+48 83 d4 00	adc rsp, 0	Adc64RI8
+48 83 d4 01	adc rsp, 1	Adc64RI8
+48 83 d4 ff	adc rsp, -1	Adc64RI8
+48 83 d4 7f	adc rsp, 127	Adc64RI8
+48 83 d4 80	adc rsp, -128	Adc64RI8
+48 83 d5 00	adc rbp, 0	Adc64RI8
+48 83 d5 01	adc rbp, 1	Adc64RI8
+48 83 d5 ff	adc rbp, -1	Adc64RI8
+48 83 d5 7f	adc rbp, 127	Adc64RI8
+48 83 d5 80	adc rbp, -128	Adc64RI8
+48 83 d6 00	adc rsi, 0	Adc64RI8
+48 83 d6 01	adc rsi, 1	Adc64RI8
+48 83 d6 ff	adc rsi, -1	Adc64RI8
+48 83 d6 7f	adc rsi, 127	Adc64RI8
+48 83 d6 80	adc rsi, -128	Adc64RI8
+48 83 d7 00	adc rdi, 0	Adc64RI8
+48 83 d7 01	adc rdi, 1	Adc64RI8
+48 83 d7 ff	adc rdi, -1	Adc64RI8
+48 83 d7 7f	adc rdi, 127	Adc64RI8
+48 83 d7 80	adc rdi, -128	Adc64RI8
+49 83 d0 00	adc r8, 0	Adc64RI8
+49 83 d0 01	adc r8, 1	Adc64RI8
+49 83 d0 ff	adc r8, -1	Adc64RI8
+49 83 d0 7f	adc r8, 127	Adc64RI8
+49 83 d0 80	adc r8, -128	Adc64RI8
+49 83 d1 00	adc r9, 0	Adc64RI8
+49 83 d1 01	adc r9, 1	Adc64RI8
+49 83 d1 ff	adc r9, -1	Adc64RI8
+49 83 d1 7f	adc r9, 127	Adc64RI8
+49 83 d1 80	adc r9, -128	Adc64RI8
+49 83 d2 00	adc r10, 0	Adc64RI8
+49 83 d2 01	adc r10, 1	Adc64RI8
+49 83 d2 ff	adc r10, -1	Adc64RI8
+49 83 d2 7f	adc r10, 127	Adc64RI8
+49 83 d2 80	adc r10, -128	Adc64RI8
+49 83 d3 00	adc r11, 0	Adc64RI8
+49 83 d3 01	adc r11, 1	Adc64RI8
+49 83 d3 ff	adc r11, -1	Adc64RI8
+49 83 d3 7f	adc r11, 127	Adc64RI8
+49 83 d3 80	adc r11, -128	Adc64RI8
+49 83 d4 00	adc r12, 0	Adc64RI8
+49 83 d4 01	adc r12, 1	Adc64RI8
+49 83 d4 ff	adc r12, -1	Adc64RI8
+49 83 d4 7f	adc r12, 127	Adc64RI8
+49 83 d4 80	adc r12, -128	Adc64RI8
+49 83 d5 00	adc r13, 0	Adc64RI8
+49 83 d5 01	adc r13, 1	Adc64RI8
+49 83 d5 ff	adc r13, -1	Adc64RI8
+49 83 d5 7f	adc r13, 127	Adc64RI8
+49 83 d5 80	adc r13, -128	Adc64RI8
+49 83 d6 00	adc r14, 0	Adc64RI8
+49 83 d6 01	adc r14, 1	Adc64RI8
+49 83 d6 ff	adc r14, -1	Adc64RI8
+49 83 d6 7f	adc r14, 127	Adc64RI8
+49 83 d6 80	adc r14, -128	Adc64RI8
+49 83 d7 00	adc r15, 0	Adc64RI8
+49 83 d7 01	adc r15, 1	Adc64RI8
+49 83 d7 ff	adc r15, -1	Adc64RI8
+49 83 d7 7f	adc r15, 127	Adc64RI8
+49 83 d7 80	adc r15, -128	Adc64RI8
+48 83 d8 00	sbb rax, 0	Sbb64RI8
+48 83 d8 01	sbb rax, 1	Sbb64RI8
+48 83 d8 ff	sbb rax, -1	Sbb64RI8
+48 83 d8 7f	sbb rax, 127	Sbb64RI8
+48 83 d8 80	sbb rax, -128	Sbb64RI8
+48 83 d9 00	sbb rcx, 0	Sbb64RI8
+48 83 d9 01	sbb rcx, 1	Sbb64RI8
+48 83 d9 ff	sbb rcx, -1	Sbb64RI8
+48 83 d9 7f	sbb rcx, 127	Sbb64RI8
+48 83 d9 80	sbb rcx, -128	Sbb64RI8
+48 83 da 00	sbb rdx, 0	Sbb64RI8
+48 83 da 01	sbb rdx, 1	Sbb64RI8
+48 83 da ff	sbb rdx, -1	Sbb64RI8
+48 83 da 7f	sbb rdx, 127	Sbb64RI8
+48 83 da 80	sbb rdx, -128	Sbb64RI8
+48 83 db 00	sbb rbx, 0	Sbb64RI8
+48 83 db 01	sbb rbx, 1	Sbb64RI8
+48 83 db ff	sbb rbx, -1	Sbb64RI8
+48 83 db 7f	sbb rbx, 127	Sbb64RI8
+48 83 db 80	sbb rbx, -128	Sbb64RI8
+48 83 dc 00	sbb rsp, 0	Sbb64RI8
+48 83 dc 01	sbb rsp, 1	Sbb64RI8
+48 83 dc ff	sbb rsp, -1	Sbb64RI8
+48 83 dc 7f	sbb rsp, 127	Sbb64RI8
+48 83 dc 80	sbb rsp, -128	Sbb64RI8
+48 83 dd 00	sbb rbp, 0	Sbb64RI8
+48 83 dd 01	sbb rbp, 1	Sbb64RI8
+48 83 dd ff	sbb rbp, -1	Sbb64RI8
+48 83 dd 7f	sbb rbp, 127	Sbb64RI8
+48 83 dd 80	sbb rbp, -128	Sbb64RI8
+48 83 de 00	sbb rsi, 0	Sbb64RI8
+48 83 de 01	sbb rsi, 1	Sbb64RI8
+48 83 de ff	sbb rsi, -1	Sbb64RI8
+48 83 de 7f	sbb rsi, 127	Sbb64RI8
+48 83 de 80	sbb rsi, -128	Sbb64RI8
+48 83 df 00	sbb rdi, 0	Sbb64RI8
+48 83 df 01	sbb rdi, 1	Sbb64RI8
+48 83 df ff	sbb rdi, -1	Sbb64RI8
+48 83 df 7f	sbb rdi, 127	Sbb64RI8
+48 83 df 80	sbb rdi, -128	Sbb64RI8
+49 83 d8 00	sbb r8, 0	Sbb64RI8
+49 83 d8 01	sbb r8, 1	Sbb64RI8
+49 83 d8 ff	sbb r8, -1	Sbb64RI8
+49 83 d8 7f	sbb r8, 127	Sbb64RI8
+49 83 d8 80	sbb r8, -128	Sbb64RI8
+49 83 d9 00	sbb r9, 0	Sbb64RI8
+49 83 d9 01	sbb r9, 1	Sbb64RI8
+49 83 d9 ff	sbb r9, -1	Sbb64RI8
+49 83 d9 7f	sbb r9, 127	Sbb64RI8
+49 83 d9 80	sbb r9, -128	Sbb64RI8
+49 83 da 00	sbb r10, 0	Sbb64RI8
+49 83 da 01	sbb r10, 1	Sbb64RI8
+49 83 da ff	sbb r10, -1	Sbb64RI8
+49 83 da 7f	sbb r10, 127	Sbb64RI8
+49 83 da 80	sbb r10, -128	Sbb64RI8
+49 83 db 00	sbb r11, 0	Sbb64RI8
+49 83 db 01	sbb r11, 1	Sbb64RI8
+49 83 db ff	sbb r11, -1	Sbb64RI8
+49 83 db 7f	sbb r11, 127	Sbb64RI8
+49 83 db 80	sbb r11, -128	Sbb64RI8
+49 83 dc 00	sbb r12, 0	Sbb64RI8
+49 83 dc 01	sbb r12, 1	Sbb64RI8
+49 83 dc ff	sbb r12, -1	Sbb64RI8
+49 83 dc 7f	sbb r12, 127	Sbb64RI8
+49 83 dc 80	sbb r12, -128	Sbb64RI8
+49 83 dd 00	sbb r13, 0	Sbb64RI8
+49 83 dd 01	sbb r13, 1	Sbb64RI8
+49 83 dd ff	sbb r13, -1	Sbb64RI8
+49 83 dd 7f	sbb r13, 127	Sbb64RI8
+49 83 dd 80	sbb r13, -128	Sbb64RI8
+49 83 de 00	sbb r14, 0	Sbb64RI8
+49 83 de 01	sbb r14, 1	Sbb64RI8
+49 83 de ff	sbb r14, -1	Sbb64RI8
+49 83 de 7f	sbb r14, 127	Sbb64RI8
+49 83 de 80	sbb r14, -128	Sbb64RI8
+49 83 df 00	sbb r15, 0	Sbb64RI8
+49 83 df 01	sbb r15, 1	Sbb64RI8
+49 83 df ff	sbb r15, -1	Sbb64RI8
+49 83 df 7f	sbb r15, 127	Sbb64RI8
+49 83 df 80	sbb r15, -128	Sbb64RI8
 48 29 00	sub qword ptr [rax], rax	Sub64MR
 48 29 48 08	sub qword ptr [rax + 8], rcx	Sub64MR
 48 29 50 80	sub qword ptr [rax - 128], rdx	Sub64MR
@@ -25136,6 +25296,518 @@ c4 42 10 f2 fe	andn r15d, r13d, r14d	Andn32RRR
 c4 62 08 f2 ff	andn r15d, r14d, edi	Andn32RRR
 c4 42 08 f2 ff	andn r15d, r14d, r15d	Andn32RRR
 c4 62 00 f2 ff	andn r15d, r15d, edi	Andn32RRR
+c4 e2 fb f6 c0	mulx rax, rax, rax	Mulx64RRR
+c4 e2 f3 f6 c9	mulx rcx, rcx, rcx	Mulx64RRR
+c4 e2 eb f6 d2	mulx rdx, rdx, rdx	Mulx64RRR
+c4 e2 e3 f6 db	mulx rbx, rbx, rbx	Mulx64RRR
+c4 e2 db f6 e4	mulx rsp, rsp, rsp	Mulx64RRR
+c4 e2 d3 f6 ed	mulx rbp, rbp, rbp	Mulx64RRR
+c4 e2 cb f6 f6	mulx rsi, rsi, rsi	Mulx64RRR
+c4 e2 c3 f6 ff	mulx rdi, rdi, rdi	Mulx64RRR
+c4 42 bb f6 c0	mulx r8, r8, r8	Mulx64RRR
+c4 42 b3 f6 c9	mulx r9, r9, r9	Mulx64RRR
+c4 42 ab f6 d2	mulx r10, r10, r10	Mulx64RRR
+c4 42 a3 f6 db	mulx r11, r11, r11	Mulx64RRR
+c4 42 9b f6 e4	mulx r12, r12, r12	Mulx64RRR
+c4 42 93 f6 ed	mulx r13, r13, r13	Mulx64RRR
+c4 42 8b f6 f6	mulx r14, r14, r14	Mulx64RRR
+c4 42 83 f6 ff	mulx r15, r15, r15	Mulx64RRR
+c4 e2 fb f6 c1	mulx rax, rax, rcx	Mulx64RRR
+c4 c2 fb f6 c0	mulx rax, rax, r8	Mulx64RRR
+c4 e2 f3 f6 c0	mulx rax, rcx, rax	Mulx64RRR
+c4 c2 f3 f6 c0	mulx rax, rcx, r8	Mulx64RRR
+c4 e2 eb f6 c1	mulx rax, rdx, rcx	Mulx64RRR
+c4 c2 eb f6 c1	mulx rax, rdx, r9	Mulx64RRR
+c4 e2 e3 f6 c1	mulx rax, rbx, rcx	Mulx64RRR
+c4 c2 e3 f6 c1	mulx rax, rbx, r9	Mulx64RRR
+c4 e2 db f6 c2	mulx rax, rsp, rdx	Mulx64RRR
+c4 c2 db f6 c2	mulx rax, rsp, r10	Mulx64RRR
+c4 e2 d3 f6 c2	mulx rax, rbp, rdx	Mulx64RRR
+c4 c2 d3 f6 c2	mulx rax, rbp, r10	Mulx64RRR
+c4 e2 cb f6 c3	mulx rax, rsi, rbx	Mulx64RRR
+c4 c2 cb f6 c3	mulx rax, rsi, r11	Mulx64RRR
+c4 e2 c3 f6 c3	mulx rax, rdi, rbx	Mulx64RRR
+c4 c2 c3 f6 c3	mulx rax, rdi, r11	Mulx64RRR
+c4 e2 bb f6 c4	mulx rax, r8, rsp	Mulx64RRR
+c4 c2 bb f6 c4	mulx rax, r8, r12	Mulx64RRR
+c4 e2 b3 f6 c4	mulx rax, r9, rsp	Mulx64RRR
+c4 c2 b3 f6 c4	mulx rax, r9, r12	Mulx64RRR
+c4 e2 ab f6 c5	mulx rax, r10, rbp	Mulx64RRR
+c4 c2 ab f6 c5	mulx rax, r10, r13	Mulx64RRR
+c4 e2 a3 f6 c5	mulx rax, r11, rbp	Mulx64RRR
+c4 c2 a3 f6 c5	mulx rax, r11, r13	Mulx64RRR
+c4 e2 9b f6 c6	mulx rax, r12, rsi	Mulx64RRR
+c4 c2 9b f6 c6	mulx rax, r12, r14	Mulx64RRR
+c4 e2 93 f6 c6	mulx rax, r13, rsi	Mulx64RRR
+c4 c2 93 f6 c6	mulx rax, r13, r14	Mulx64RRR
+c4 e2 8b f6 c7	mulx rax, r14, rdi	Mulx64RRR
+c4 c2 8b f6 c7	mulx rax, r14, r15	Mulx64RRR
+c4 e2 83 f6 c7	mulx rax, r15, rdi	Mulx64RRR
+c4 e2 fb f6 c8	mulx rcx, rax, rax	Mulx64RRR
+c4 c2 fb f6 c8	mulx rcx, rax, r8	Mulx64RRR
+c4 e2 f3 f6 c8	mulx rcx, rcx, rax	Mulx64RRR
+c4 c2 f3 f6 c8	mulx rcx, rcx, r8	Mulx64RRR
+c4 e2 eb f6 c9	mulx rcx, rdx, rcx	Mulx64RRR
+c4 c2 eb f6 c9	mulx rcx, rdx, r9	Mulx64RRR
+c4 e2 e3 f6 c9	mulx rcx, rbx, rcx	Mulx64RRR
+c4 c2 e3 f6 c9	mulx rcx, rbx, r9	Mulx64RRR
+c4 e2 db f6 ca	mulx rcx, rsp, rdx	Mulx64RRR
+c4 c2 db f6 ca	mulx rcx, rsp, r10	Mulx64RRR
+c4 e2 d3 f6 ca	mulx rcx, rbp, rdx	Mulx64RRR
+c4 c2 d3 f6 ca	mulx rcx, rbp, r10	Mulx64RRR
+c4 e2 cb f6 cb	mulx rcx, rsi, rbx	Mulx64RRR
+c4 c2 cb f6 cb	mulx rcx, rsi, r11	Mulx64RRR
+c4 e2 c3 f6 cb	mulx rcx, rdi, rbx	Mulx64RRR
+c4 c2 c3 f6 cb	mulx rcx, rdi, r11	Mulx64RRR
+c4 e2 bb f6 cc	mulx rcx, r8, rsp	Mulx64RRR
+c4 c2 bb f6 cc	mulx rcx, r8, r12	Mulx64RRR
+c4 e2 b3 f6 cc	mulx rcx, r9, rsp	Mulx64RRR
+c4 c2 b3 f6 cc	mulx rcx, r9, r12	Mulx64RRR
+c4 e2 ab f6 cd	mulx rcx, r10, rbp	Mulx64RRR
+c4 c2 ab f6 cd	mulx rcx, r10, r13	Mulx64RRR
+c4 e2 a3 f6 cd	mulx rcx, r11, rbp	Mulx64RRR
+c4 c2 a3 f6 cd	mulx rcx, r11, r13	Mulx64RRR
+c4 e2 9b f6 ce	mulx rcx, r12, rsi	Mulx64RRR
+c4 c2 9b f6 ce	mulx rcx, r12, r14	Mulx64RRR
+c4 e2 93 f6 ce	mulx rcx, r13, rsi	Mulx64RRR
+c4 c2 93 f6 ce	mulx rcx, r13, r14	Mulx64RRR
+c4 e2 8b f6 cf	mulx rcx, r14, rdi	Mulx64RRR
+c4 c2 8b f6 cf	mulx rcx, r14, r15	Mulx64RRR
+c4 e2 83 f6 cf	mulx rcx, r15, rdi	Mulx64RRR
+c4 e2 fb f6 d0	mulx rdx, rax, rax	Mulx64RRR
+c4 c2 fb f6 d0	mulx rdx, rax, r8	Mulx64RRR
+c4 e2 f3 f6 d0	mulx rdx, rcx, rax	Mulx64RRR
+c4 c2 f3 f6 d0	mulx rdx, rcx, r8	Mulx64RRR
+c4 e2 eb f6 d1	mulx rdx, rdx, rcx	Mulx64RRR
+c4 c2 eb f6 d1	mulx rdx, rdx, r9	Mulx64RRR
+c4 e2 e3 f6 d1	mulx rdx, rbx, rcx	Mulx64RRR
+c4 c2 e3 f6 d1	mulx rdx, rbx, r9	Mulx64RRR
+c4 e2 db f6 d2	mulx rdx, rsp, rdx	Mulx64RRR
+c4 c2 db f6 d2	mulx rdx, rsp, r10	Mulx64RRR
+c4 e2 d3 f6 d2	mulx rdx, rbp, rdx	Mulx64RRR
+c4 c2 d3 f6 d2	mulx rdx, rbp, r10	Mulx64RRR
+c4 e2 cb f6 d3	mulx rdx, rsi, rbx	Mulx64RRR
+c4 c2 cb f6 d3	mulx rdx, rsi, r11	Mulx64RRR
+c4 e2 c3 f6 d3	mulx rdx, rdi, rbx	Mulx64RRR
+c4 c2 c3 f6 d3	mulx rdx, rdi, r11	Mulx64RRR
+c4 e2 bb f6 d4	mulx rdx, r8, rsp	Mulx64RRR
+c4 c2 bb f6 d4	mulx rdx, r8, r12	Mulx64RRR
+c4 e2 b3 f6 d4	mulx rdx, r9, rsp	Mulx64RRR
+c4 c2 b3 f6 d4	mulx rdx, r9, r12	Mulx64RRR
+c4 e2 ab f6 d5	mulx rdx, r10, rbp	Mulx64RRR
+c4 c2 ab f6 d5	mulx rdx, r10, r13	Mulx64RRR
+c4 e2 a3 f6 d5	mulx rdx, r11, rbp	Mulx64RRR
+c4 c2 a3 f6 d5	mulx rdx, r11, r13	Mulx64RRR
+c4 e2 9b f6 d6	mulx rdx, r12, rsi	Mulx64RRR
+c4 c2 9b f6 d6	mulx rdx, r12, r14	Mulx64RRR
+c4 e2 93 f6 d6	mulx rdx, r13, rsi	Mulx64RRR
+c4 c2 93 f6 d6	mulx rdx, r13, r14	Mulx64RRR
+c4 e2 8b f6 d7	mulx rdx, r14, rdi	Mulx64RRR
+c4 c2 8b f6 d7	mulx rdx, r14, r15	Mulx64RRR
+c4 e2 83 f6 d7	mulx rdx, r15, rdi	Mulx64RRR
+c4 e2 fb f6 d8	mulx rbx, rax, rax	Mulx64RRR
+c4 c2 fb f6 d8	mulx rbx, rax, r8	Mulx64RRR
+c4 e2 f3 f6 d8	mulx rbx, rcx, rax	Mulx64RRR
+c4 c2 f3 f6 d8	mulx rbx, rcx, r8	Mulx64RRR
+c4 e2 eb f6 d9	mulx rbx, rdx, rcx	Mulx64RRR
+c4 c2 eb f6 d9	mulx rbx, rdx, r9	Mulx64RRR
+c4 e2 e3 f6 d9	mulx rbx, rbx, rcx	Mulx64RRR
+c4 c2 e3 f6 d9	mulx rbx, rbx, r9	Mulx64RRR
+c4 e2 db f6 da	mulx rbx, rsp, rdx	Mulx64RRR
+c4 c2 db f6 da	mulx rbx, rsp, r10	Mulx64RRR
+c4 e2 d3 f6 da	mulx rbx, rbp, rdx	Mulx64RRR
+c4 c2 d3 f6 da	mulx rbx, rbp, r10	Mulx64RRR
+c4 e2 cb f6 db	mulx rbx, rsi, rbx	Mulx64RRR
+c4 c2 cb f6 db	mulx rbx, rsi, r11	Mulx64RRR
+c4 e2 c3 f6 db	mulx rbx, rdi, rbx	Mulx64RRR
+c4 c2 c3 f6 db	mulx rbx, rdi, r11	Mulx64RRR
+c4 e2 bb f6 dc	mulx rbx, r8, rsp	Mulx64RRR
+c4 c2 bb f6 dc	mulx rbx, r8, r12	Mulx64RRR
+c4 e2 b3 f6 dc	mulx rbx, r9, rsp	Mulx64RRR
+c4 c2 b3 f6 dc	mulx rbx, r9, r12	Mulx64RRR
+c4 e2 ab f6 dd	mulx rbx, r10, rbp	Mulx64RRR
+c4 c2 ab f6 dd	mulx rbx, r10, r13	Mulx64RRR
+c4 e2 a3 f6 dd	mulx rbx, r11, rbp	Mulx64RRR
+c4 c2 a3 f6 dd	mulx rbx, r11, r13	Mulx64RRR
+c4 e2 9b f6 de	mulx rbx, r12, rsi	Mulx64RRR
+c4 c2 9b f6 de	mulx rbx, r12, r14	Mulx64RRR
+c4 e2 93 f6 de	mulx rbx, r13, rsi	Mulx64RRR
+c4 c2 93 f6 de	mulx rbx, r13, r14	Mulx64RRR
+c4 e2 8b f6 df	mulx rbx, r14, rdi	Mulx64RRR
+c4 c2 8b f6 df	mulx rbx, r14, r15	Mulx64RRR
+c4 e2 83 f6 df	mulx rbx, r15, rdi	Mulx64RRR
+c4 e2 fb f6 e0	mulx rsp, rax, rax	Mulx64RRR
+c4 c2 fb f6 e0	mulx rsp, rax, r8	Mulx64RRR
+c4 e2 f3 f6 e0	mulx rsp, rcx, rax	Mulx64RRR
+c4 c2 f3 f6 e0	mulx rsp, rcx, r8	Mulx64RRR
+c4 e2 eb f6 e1	mulx rsp, rdx, rcx	Mulx64RRR
+c4 c2 eb f6 e1	mulx rsp, rdx, r9	Mulx64RRR
+c4 e2 e3 f6 e1	mulx rsp, rbx, rcx	Mulx64RRR
+c4 c2 e3 f6 e1	mulx rsp, rbx, r9	Mulx64RRR
+c4 e2 db f6 e2	mulx rsp, rsp, rdx	Mulx64RRR
+c4 c2 db f6 e2	mulx rsp, rsp, r10	Mulx64RRR
+c4 e2 d3 f6 e2	mulx rsp, rbp, rdx	Mulx64RRR
+c4 c2 d3 f6 e2	mulx rsp, rbp, r10	Mulx64RRR
+c4 e2 cb f6 e3	mulx rsp, rsi, rbx	Mulx64RRR
+c4 c2 cb f6 e3	mulx rsp, rsi, r11	Mulx64RRR
+c4 e2 c3 f6 e3	mulx rsp, rdi, rbx	Mulx64RRR
+c4 c2 c3 f6 e3	mulx rsp, rdi, r11	Mulx64RRR
+c4 e2 bb f6 e4	mulx rsp, r8, rsp	Mulx64RRR
+c4 c2 bb f6 e4	mulx rsp, r8, r12	Mulx64RRR
+c4 e2 b3 f6 e4	mulx rsp, r9, rsp	Mulx64RRR
+c4 c2 b3 f6 e4	mulx rsp, r9, r12	Mulx64RRR
+c4 e2 ab f6 e5	mulx rsp, r10, rbp	Mulx64RRR
+c4 c2 ab f6 e5	mulx rsp, r10, r13	Mulx64RRR
+c4 e2 a3 f6 e5	mulx rsp, r11, rbp	Mulx64RRR
+c4 c2 a3 f6 e5	mulx rsp, r11, r13	Mulx64RRR
+c4 e2 9b f6 e6	mulx rsp, r12, rsi	Mulx64RRR
+c4 c2 9b f6 e6	mulx rsp, r12, r14	Mulx64RRR
+c4 e2 93 f6 e6	mulx rsp, r13, rsi	Mulx64RRR
+c4 c2 93 f6 e6	mulx rsp, r13, r14	Mulx64RRR
+c4 e2 8b f6 e7	mulx rsp, r14, rdi	Mulx64RRR
+c4 c2 8b f6 e7	mulx rsp, r14, r15	Mulx64RRR
+c4 e2 83 f6 e7	mulx rsp, r15, rdi	Mulx64RRR
+c4 e2 fb f6 e8	mulx rbp, rax, rax	Mulx64RRR
+c4 c2 fb f6 e8	mulx rbp, rax, r8	Mulx64RRR
+c4 e2 f3 f6 e8	mulx rbp, rcx, rax	Mulx64RRR
+c4 c2 f3 f6 e8	mulx rbp, rcx, r8	Mulx64RRR
+c4 e2 eb f6 e9	mulx rbp, rdx, rcx	Mulx64RRR
+c4 c2 eb f6 e9	mulx rbp, rdx, r9	Mulx64RRR
+c4 e2 e3 f6 e9	mulx rbp, rbx, rcx	Mulx64RRR
+c4 c2 e3 f6 e9	mulx rbp, rbx, r9	Mulx64RRR
+c4 e2 db f6 ea	mulx rbp, rsp, rdx	Mulx64RRR
+c4 c2 db f6 ea	mulx rbp, rsp, r10	Mulx64RRR
+c4 e2 d3 f6 ea	mulx rbp, rbp, rdx	Mulx64RRR
+c4 c2 d3 f6 ea	mulx rbp, rbp, r10	Mulx64RRR
+c4 e2 cb f6 eb	mulx rbp, rsi, rbx	Mulx64RRR
+c4 c2 cb f6 eb	mulx rbp, rsi, r11	Mulx64RRR
+c4 e2 c3 f6 eb	mulx rbp, rdi, rbx	Mulx64RRR
+c4 c2 c3 f6 eb	mulx rbp, rdi, r11	Mulx64RRR
+c4 e2 bb f6 ec	mulx rbp, r8, rsp	Mulx64RRR
+c4 c2 bb f6 ec	mulx rbp, r8, r12	Mulx64RRR
+c4 e2 b3 f6 ec	mulx rbp, r9, rsp	Mulx64RRR
+c4 c2 b3 f6 ec	mulx rbp, r9, r12	Mulx64RRR
+c4 e2 ab f6 ed	mulx rbp, r10, rbp	Mulx64RRR
+c4 c2 ab f6 ed	mulx rbp, r10, r13	Mulx64RRR
+c4 e2 a3 f6 ed	mulx rbp, r11, rbp	Mulx64RRR
+c4 c2 a3 f6 ed	mulx rbp, r11, r13	Mulx64RRR
+c4 e2 9b f6 ee	mulx rbp, r12, rsi	Mulx64RRR
+c4 c2 9b f6 ee	mulx rbp, r12, r14	Mulx64RRR
+c4 e2 93 f6 ee	mulx rbp, r13, rsi	Mulx64RRR
+c4 c2 93 f6 ee	mulx rbp, r13, r14	Mulx64RRR
+c4 e2 8b f6 ef	mulx rbp, r14, rdi	Mulx64RRR
+c4 c2 8b f6 ef	mulx rbp, r14, r15	Mulx64RRR
+c4 e2 83 f6 ef	mulx rbp, r15, rdi	Mulx64RRR
+c4 e2 fb f6 f0	mulx rsi, rax, rax	Mulx64RRR
+c4 c2 fb f6 f0	mulx rsi, rax, r8	Mulx64RRR
+c4 e2 f3 f6 f0	mulx rsi, rcx, rax	Mulx64RRR
+c4 c2 f3 f6 f0	mulx rsi, rcx, r8	Mulx64RRR
+c4 e2 eb f6 f1	mulx rsi, rdx, rcx	Mulx64RRR
+c4 c2 eb f6 f1	mulx rsi, rdx, r9	Mulx64RRR
+c4 e2 e3 f6 f1	mulx rsi, rbx, rcx	Mulx64RRR
+c4 c2 e3 f6 f1	mulx rsi, rbx, r9	Mulx64RRR
+c4 e2 db f6 f2	mulx rsi, rsp, rdx	Mulx64RRR
+c4 c2 db f6 f2	mulx rsi, rsp, r10	Mulx64RRR
+c4 e2 d3 f6 f2	mulx rsi, rbp, rdx	Mulx64RRR
+c4 c2 d3 f6 f2	mulx rsi, rbp, r10	Mulx64RRR
+c4 e2 cb f6 f3	mulx rsi, rsi, rbx	Mulx64RRR
+c4 c2 cb f6 f3	mulx rsi, rsi, r11	Mulx64RRR
+c4 e2 c3 f6 f3	mulx rsi, rdi, rbx	Mulx64RRR
+c4 c2 c3 f6 f3	mulx rsi, rdi, r11	Mulx64RRR
+c4 e2 bb f6 f4	mulx rsi, r8, rsp	Mulx64RRR
+c4 c2 bb f6 f4	mulx rsi, r8, r12	Mulx64RRR
+c4 e2 b3 f6 f4	mulx rsi, r9, rsp	Mulx64RRR
+c4 c2 b3 f6 f4	mulx rsi, r9, r12	Mulx64RRR
+c4 e2 ab f6 f5	mulx rsi, r10, rbp	Mulx64RRR
+c4 c2 ab f6 f5	mulx rsi, r10, r13	Mulx64RRR
+c4 e2 a3 f6 f5	mulx rsi, r11, rbp	Mulx64RRR
+c4 c2 a3 f6 f5	mulx rsi, r11, r13	Mulx64RRR
+c4 e2 9b f6 f6	mulx rsi, r12, rsi	Mulx64RRR
+c4 c2 9b f6 f6	mulx rsi, r12, r14	Mulx64RRR
+c4 e2 93 f6 f6	mulx rsi, r13, rsi	Mulx64RRR
+c4 c2 93 f6 f6	mulx rsi, r13, r14	Mulx64RRR
+c4 e2 8b f6 f7	mulx rsi, r14, rdi	Mulx64RRR
+c4 c2 8b f6 f7	mulx rsi, r14, r15	Mulx64RRR
+c4 e2 83 f6 f7	mulx rsi, r15, rdi	Mulx64RRR
+c4 e2 fb f6 f8	mulx rdi, rax, rax	Mulx64RRR
+c4 c2 fb f6 f8	mulx rdi, rax, r8	Mulx64RRR
+c4 e2 f3 f6 f8	mulx rdi, rcx, rax	Mulx64RRR
+c4 c2 f3 f6 f8	mulx rdi, rcx, r8	Mulx64RRR
+c4 e2 eb f6 f9	mulx rdi, rdx, rcx	Mulx64RRR
+c4 c2 eb f6 f9	mulx rdi, rdx, r9	Mulx64RRR
+c4 e2 e3 f6 f9	mulx rdi, rbx, rcx	Mulx64RRR
+c4 c2 e3 f6 f9	mulx rdi, rbx, r9	Mulx64RRR
+c4 e2 db f6 fa	mulx rdi, rsp, rdx	Mulx64RRR
+c4 c2 db f6 fa	mulx rdi, rsp, r10	Mulx64RRR
+c4 e2 d3 f6 fa	mulx rdi, rbp, rdx	Mulx64RRR
+c4 c2 d3 f6 fa	mulx rdi, rbp, r10	Mulx64RRR
+c4 e2 cb f6 fb	mulx rdi, rsi, rbx	Mulx64RRR
+c4 c2 cb f6 fb	mulx rdi, rsi, r11	Mulx64RRR
+c4 e2 c3 f6 fb	mulx rdi, rdi, rbx	Mulx64RRR
+c4 c2 c3 f6 fb	mulx rdi, rdi, r11	Mulx64RRR
+c4 e2 bb f6 fc	mulx rdi, r8, rsp	Mulx64RRR
+c4 c2 bb f6 fc	mulx rdi, r8, r12	Mulx64RRR
+c4 e2 b3 f6 fc	mulx rdi, r9, rsp	Mulx64RRR
+c4 c2 b3 f6 fc	mulx rdi, r9, r12	Mulx64RRR
+c4 e2 ab f6 fd	mulx rdi, r10, rbp	Mulx64RRR
+c4 c2 ab f6 fd	mulx rdi, r10, r13	Mulx64RRR
+c4 e2 a3 f6 fd	mulx rdi, r11, rbp	Mulx64RRR
+c4 c2 a3 f6 fd	mulx rdi, r11, r13	Mulx64RRR
+c4 e2 9b f6 fe	mulx rdi, r12, rsi	Mulx64RRR
+c4 c2 9b f6 fe	mulx rdi, r12, r14	Mulx64RRR
+c4 e2 93 f6 fe	mulx rdi, r13, rsi	Mulx64RRR
+c4 c2 93 f6 fe	mulx rdi, r13, r14	Mulx64RRR
+c4 e2 8b f6 ff	mulx rdi, r14, rdi	Mulx64RRR
+c4 c2 8b f6 ff	mulx rdi, r14, r15	Mulx64RRR
+c4 e2 83 f6 ff	mulx rdi, r15, rdi	Mulx64RRR
+c4 62 fb f6 c0	mulx r8, rax, rax	Mulx64RRR
+c4 42 fb f6 c0	mulx r8, rax, r8	Mulx64RRR
+c4 62 f3 f6 c0	mulx r8, rcx, rax	Mulx64RRR
+c4 42 f3 f6 c0	mulx r8, rcx, r8	Mulx64RRR
+c4 62 eb f6 c1	mulx r8, rdx, rcx	Mulx64RRR
+c4 42 eb f6 c1	mulx r8, rdx, r9	Mulx64RRR
+c4 62 e3 f6 c1	mulx r8, rbx, rcx	Mulx64RRR
+c4 42 e3 f6 c1	mulx r8, rbx, r9	Mulx64RRR
+c4 62 db f6 c2	mulx r8, rsp, rdx	Mulx64RRR
+c4 42 db f6 c2	mulx r8, rsp, r10	Mulx64RRR
+c4 62 d3 f6 c2	mulx r8, rbp, rdx	Mulx64RRR
+c4 42 d3 f6 c2	mulx r8, rbp, r10	Mulx64RRR
+c4 62 cb f6 c3	mulx r8, rsi, rbx	Mulx64RRR
+c4 42 cb f6 c3	mulx r8, rsi, r11	Mulx64RRR
+c4 62 c3 f6 c3	mulx r8, rdi, rbx	Mulx64RRR
+c4 42 c3 f6 c3	mulx r8, rdi, r11	Mulx64RRR
+c4 62 bb f6 c4	mulx r8, r8, rsp	Mulx64RRR
+c4 42 bb f6 c4	mulx r8, r8, r12	Mulx64RRR
+c4 62 b3 f6 c4	mulx r8, r9, rsp	Mulx64RRR
+c4 42 b3 f6 c4	mulx r8, r9, r12	Mulx64RRR
+c4 62 ab f6 c5	mulx r8, r10, rbp	Mulx64RRR
+c4 42 ab f6 c5	mulx r8, r10, r13	Mulx64RRR
+c4 62 a3 f6 c5	mulx r8, r11, rbp	Mulx64RRR
+c4 42 a3 f6 c5	mulx r8, r11, r13	Mulx64RRR
+c4 62 9b f6 c6	mulx r8, r12, rsi	Mulx64RRR
+c4 42 9b f6 c6	mulx r8, r12, r14	Mulx64RRR
+c4 62 93 f6 c6	mulx r8, r13, rsi	Mulx64RRR
+c4 42 93 f6 c6	mulx r8, r13, r14	Mulx64RRR
+c4 62 8b f6 c7	mulx r8, r14, rdi	Mulx64RRR
+c4 42 8b f6 c7	mulx r8, r14, r15	Mulx64RRR
+c4 62 83 f6 c7	mulx r8, r15, rdi	Mulx64RRR
+c4 62 fb f6 c8	mulx r9, rax, rax	Mulx64RRR
+c4 42 fb f6 c8	mulx r9, rax, r8	Mulx64RRR
+c4 62 f3 f6 c8	mulx r9, rcx, rax	Mulx64RRR
+c4 42 f3 f6 c8	mulx r9, rcx, r8	Mulx64RRR
+c4 62 eb f6 c9	mulx r9, rdx, rcx	Mulx64RRR
+c4 42 eb f6 c9	mulx r9, rdx, r9	Mulx64RRR
+c4 62 e3 f6 c9	mulx r9, rbx, rcx	Mulx64RRR
+c4 42 e3 f6 c9	mulx r9, rbx, r9	Mulx64RRR
+c4 62 db f6 ca	mulx r9, rsp, rdx	Mulx64RRR
+c4 42 db f6 ca	mulx r9, rsp, r10	Mulx64RRR
+c4 62 d3 f6 ca	mulx r9, rbp, rdx	Mulx64RRR
+c4 42 d3 f6 ca	mulx r9, rbp, r10	Mulx64RRR
+c4 62 cb f6 cb	mulx r9, rsi, rbx	Mulx64RRR
+c4 42 cb f6 cb	mulx r9, rsi, r11	Mulx64RRR
+c4 62 c3 f6 cb	mulx r9, rdi, rbx	Mulx64RRR
+c4 42 c3 f6 cb	mulx r9, rdi, r11	Mulx64RRR
+c4 62 bb f6 cc	mulx r9, r8, rsp	Mulx64RRR
+c4 42 bb f6 cc	mulx r9, r8, r12	Mulx64RRR
+c4 62 b3 f6 cc	mulx r9, r9, rsp	Mulx64RRR
+c4 42 b3 f6 cc	mulx r9, r9, r12	Mulx64RRR
+c4 62 ab f6 cd	mulx r9, r10, rbp	Mulx64RRR
+c4 42 ab f6 cd	mulx r9, r10, r13	Mulx64RRR
+c4 62 a3 f6 cd	mulx r9, r11, rbp	Mulx64RRR
+c4 42 a3 f6 cd	mulx r9, r11, r13	Mulx64RRR
+c4 62 9b f6 ce	mulx r9, r12, rsi	Mulx64RRR
+c4 42 9b f6 ce	mulx r9, r12, r14	Mulx64RRR
+c4 62 93 f6 ce	mulx r9, r13, rsi	Mulx64RRR
+c4 42 93 f6 ce	mulx r9, r13, r14	Mulx64RRR
+c4 62 8b f6 cf	mulx r9, r14, rdi	Mulx64RRR
+c4 42 8b f6 cf	mulx r9, r14, r15	Mulx64RRR
+c4 62 83 f6 cf	mulx r9, r15, rdi	Mulx64RRR
+c4 62 fb f6 d0	mulx r10, rax, rax	Mulx64RRR
+c4 42 fb f6 d0	mulx r10, rax, r8	Mulx64RRR
+c4 62 f3 f6 d0	mulx r10, rcx, rax	Mulx64RRR
+c4 42 f3 f6 d0	mulx r10, rcx, r8	Mulx64RRR
+c4 62 eb f6 d1	mulx r10, rdx, rcx	Mulx64RRR
+c4 42 eb f6 d1	mulx r10, rdx, r9	Mulx64RRR
+c4 62 e3 f6 d1	mulx r10, rbx, rcx	Mulx64RRR
+c4 42 e3 f6 d1	mulx r10, rbx, r9	Mulx64RRR
+c4 62 db f6 d2	mulx r10, rsp, rdx	Mulx64RRR
+c4 42 db f6 d2	mulx r10, rsp, r10	Mulx64RRR
+c4 62 d3 f6 d2	mulx r10, rbp, rdx	Mulx64RRR
+c4 42 d3 f6 d2	mulx r10, rbp, r10	Mulx64RRR
+c4 62 cb f6 d3	mulx r10, rsi, rbx	Mulx64RRR
+c4 42 cb f6 d3	mulx r10, rsi, r11	Mulx64RRR
+c4 62 c3 f6 d3	mulx r10, rdi, rbx	Mulx64RRR
+c4 42 c3 f6 d3	mulx r10, rdi, r11	Mulx64RRR
+c4 62 bb f6 d4	mulx r10, r8, rsp	Mulx64RRR
+c4 42 bb f6 d4	mulx r10, r8, r12	Mulx64RRR
+c4 62 b3 f6 d4	mulx r10, r9, rsp	Mulx64RRR
+c4 42 b3 f6 d4	mulx r10, r9, r12	Mulx64RRR
+c4 62 ab f6 d5	mulx r10, r10, rbp	Mulx64RRR
+c4 42 ab f6 d5	mulx r10, r10, r13	Mulx64RRR
+c4 62 a3 f6 d5	mulx r10, r11, rbp	Mulx64RRR
+c4 42 a3 f6 d5	mulx r10, r11, r13	Mulx64RRR
+c4 62 9b f6 d6	mulx r10, r12, rsi	Mulx64RRR
+c4 42 9b f6 d6	mulx r10, r12, r14	Mulx64RRR
+c4 62 93 f6 d6	mulx r10, r13, rsi	Mulx64RRR
+c4 42 93 f6 d6	mulx r10, r13, r14	Mulx64RRR
+c4 62 8b f6 d7	mulx r10, r14, rdi	Mulx64RRR
+c4 42 8b f6 d7	mulx r10, r14, r15	Mulx64RRR
+c4 62 83 f6 d7	mulx r10, r15, rdi	Mulx64RRR
+c4 62 fb f6 d8	mulx r11, rax, rax	Mulx64RRR
+c4 42 fb f6 d8	mulx r11, rax, r8	Mulx64RRR
+c4 62 f3 f6 d8	mulx r11, rcx, rax	Mulx64RRR
+c4 42 f3 f6 d8	mulx r11, rcx, r8	Mulx64RRR
+c4 62 eb f6 d9	mulx r11, rdx, rcx	Mulx64RRR
+c4 42 eb f6 d9	mulx r11, rdx, r9	Mulx64RRR
+c4 62 e3 f6 d9	mulx r11, rbx, rcx	Mulx64RRR
+c4 42 e3 f6 d9	mulx r11, rbx, r9	Mulx64RRR
+c4 62 db f6 da	mulx r11, rsp, rdx	Mulx64RRR
+c4 42 db f6 da	mulx r11, rsp, r10	Mulx64RRR
+c4 62 d3 f6 da	mulx r11, rbp, rdx	Mulx64RRR
+c4 42 d3 f6 da	mulx r11, rbp, r10	Mulx64RRR
+c4 62 cb f6 db	mulx r11, rsi, rbx	Mulx64RRR
+c4 42 cb f6 db	mulx r11, rsi, r11	Mulx64RRR
+c4 62 c3 f6 db	mulx r11, rdi, rbx	Mulx64RRR
+c4 42 c3 f6 db	mulx r11, rdi, r11	Mulx64RRR
+c4 62 bb f6 dc	mulx r11, r8, rsp	Mulx64RRR
+c4 42 bb f6 dc	mulx r11, r8, r12	Mulx64RRR
+c4 62 b3 f6 dc	mulx r11, r9, rsp	Mulx64RRR
+c4 42 b3 f6 dc	mulx r11, r9, r12	Mulx64RRR
+c4 62 ab f6 dd	mulx r11, r10, rbp	Mulx64RRR
+c4 42 ab f6 dd	mulx r11, r10, r13	Mulx64RRR
+c4 62 a3 f6 dd	mulx r11, r11, rbp	Mulx64RRR
+c4 42 a3 f6 dd	mulx r11, r11, r13	Mulx64RRR
+c4 62 9b f6 de	mulx r11, r12, rsi	Mulx64RRR
+c4 42 9b f6 de	mulx r11, r12, r14	Mulx64RRR
+c4 62 93 f6 de	mulx r11, r13, rsi	Mulx64RRR
+c4 42 93 f6 de	mulx r11, r13, r14	Mulx64RRR
+c4 62 8b f6 df	mulx r11, r14, rdi	Mulx64RRR
+c4 42 8b f6 df	mulx r11, r14, r15	Mulx64RRR
+c4 62 83 f6 df	mulx r11, r15, rdi	Mulx64RRR
+c4 62 fb f6 e0	mulx r12, rax, rax	Mulx64RRR
+c4 42 fb f6 e0	mulx r12, rax, r8	Mulx64RRR
+c4 62 f3 f6 e0	mulx r12, rcx, rax	Mulx64RRR
+c4 42 f3 f6 e0	mulx r12, rcx, r8	Mulx64RRR
+c4 62 eb f6 e1	mulx r12, rdx, rcx	Mulx64RRR
+c4 42 eb f6 e1	mulx r12, rdx, r9	Mulx64RRR
+c4 62 e3 f6 e1	mulx r12, rbx, rcx	Mulx64RRR
+c4 42 e3 f6 e1	mulx r12, rbx, r9	Mulx64RRR
+c4 62 db f6 e2	mulx r12, rsp, rdx	Mulx64RRR
+c4 42 db f6 e2	mulx r12, rsp, r10	Mulx64RRR
+c4 62 d3 f6 e2	mulx r12, rbp, rdx	Mulx64RRR
+c4 42 d3 f6 e2	mulx r12, rbp, r10	Mulx64RRR
+c4 62 cb f6 e3	mulx r12, rsi, rbx	Mulx64RRR
+c4 42 cb f6 e3	mulx r12, rsi, r11	Mulx64RRR
+c4 62 c3 f6 e3	mulx r12, rdi, rbx	Mulx64RRR
+c4 42 c3 f6 e3	mulx r12, rdi, r11	Mulx64RRR
+c4 62 bb f6 e4	mulx r12, r8, rsp	Mulx64RRR
+c4 42 bb f6 e4	mulx r12, r8, r12	Mulx64RRR
+c4 62 b3 f6 e4	mulx r12, r9, rsp	Mulx64RRR
+c4 42 b3 f6 e4	mulx r12, r9, r12	Mulx64RRR
+c4 62 ab f6 e5	mulx r12, r10, rbp	Mulx64RRR
+c4 42 ab f6 e5	mulx r12, r10, r13	Mulx64RRR
+c4 62 a3 f6 e5	mulx r12, r11, rbp	Mulx64RRR
+c4 42 a3 f6 e5	mulx r12, r11, r13	Mulx64RRR
+c4 62 9b f6 e6	mulx r12, r12, rsi	Mulx64RRR
+c4 42 9b f6 e6	mulx r12, r12, r14	Mulx64RRR
+c4 62 93 f6 e6	mulx r12, r13, rsi	Mulx64RRR
+c4 42 93 f6 e6	mulx r12, r13, r14	Mulx64RRR
+c4 62 8b f6 e7	mulx r12, r14, rdi	Mulx64RRR
+c4 42 8b f6 e7	mulx r12, r14, r15	Mulx64RRR
+c4 62 83 f6 e7	mulx r12, r15, rdi	Mulx64RRR
+c4 62 fb f6 e8	mulx r13, rax, rax	Mulx64RRR
+c4 42 fb f6 e8	mulx r13, rax, r8	Mulx64RRR
+c4 62 f3 f6 e8	mulx r13, rcx, rax	Mulx64RRR
+c4 42 f3 f6 e8	mulx r13, rcx, r8	Mulx64RRR
+c4 62 eb f6 e9	mulx r13, rdx, rcx	Mulx64RRR
+c4 42 eb f6 e9	mulx r13, rdx, r9	Mulx64RRR
+c4 62 e3 f6 e9	mulx r13, rbx, rcx	Mulx64RRR
+c4 42 e3 f6 e9	mulx r13, rbx, r9	Mulx64RRR
+c4 62 db f6 ea	mulx r13, rsp, rdx	Mulx64RRR
+c4 42 db f6 ea	mulx r13, rsp, r10	Mulx64RRR
+c4 62 d3 f6 ea	mulx r13, rbp, rdx	Mulx64RRR
+c4 42 d3 f6 ea	mulx r13, rbp, r10	Mulx64RRR
+c4 62 cb f6 eb	mulx r13, rsi, rbx	Mulx64RRR
+c4 42 cb f6 eb	mulx r13, rsi, r11	Mulx64RRR
+c4 62 c3 f6 eb	mulx r13, rdi, rbx	Mulx64RRR
+c4 42 c3 f6 eb	mulx r13, rdi, r11	Mulx64RRR
+c4 62 bb f6 ec	mulx r13, r8, rsp	Mulx64RRR
+c4 42 bb f6 ec	mulx r13, r8, r12	Mulx64RRR
+c4 62 b3 f6 ec	mulx r13, r9, rsp	Mulx64RRR
+c4 42 b3 f6 ec	mulx r13, r9, r12	Mulx64RRR
+c4 62 ab f6 ed	mulx r13, r10, rbp	Mulx64RRR
+c4 42 ab f6 ed	mulx r13, r10, r13	Mulx64RRR
+c4 62 a3 f6 ed	mulx r13, r11, rbp	Mulx64RRR
+c4 42 a3 f6 ed	mulx r13, r11, r13	Mulx64RRR
+c4 62 9b f6 ee	mulx r13, r12, rsi	Mulx64RRR
+c4 42 9b f6 ee	mulx r13, r12, r14	Mulx64RRR
+c4 62 93 f6 ee	mulx r13, r13, rsi	Mulx64RRR
+c4 42 93 f6 ee	mulx r13, r13, r14	Mulx64RRR
+c4 62 8b f6 ef	mulx r13, r14, rdi	Mulx64RRR
+c4 42 8b f6 ef	mulx r13, r14, r15	Mulx64RRR
+c4 62 83 f6 ef	mulx r13, r15, rdi	Mulx64RRR
+c4 62 fb f6 f0	mulx r14, rax, rax	Mulx64RRR
+c4 42 fb f6 f0	mulx r14, rax, r8	Mulx64RRR
+c4 62 f3 f6 f0	mulx r14, rcx, rax	Mulx64RRR
+c4 42 f3 f6 f0	mulx r14, rcx, r8	Mulx64RRR
+c4 62 eb f6 f1	mulx r14, rdx, rcx	Mulx64RRR
+c4 42 eb f6 f1	mulx r14, rdx, r9	Mulx64RRR
+c4 62 e3 f6 f1	mulx r14, rbx, rcx	Mulx64RRR
+c4 42 e3 f6 f1	mulx r14, rbx, r9	Mulx64RRR
+c4 62 db f6 f2	mulx r14, rsp, rdx	Mulx64RRR
+c4 42 db f6 f2	mulx r14, rsp, r10	Mulx64RRR
+c4 62 d3 f6 f2	mulx r14, rbp, rdx	Mulx64RRR
+c4 42 d3 f6 f2	mulx r14, rbp, r10	Mulx64RRR
+c4 62 cb f6 f3	mulx r14, rsi, rbx	Mulx64RRR
+c4 42 cb f6 f3	mulx r14, rsi, r11	Mulx64RRR
+c4 62 c3 f6 f3	mulx r14, rdi, rbx	Mulx64RRR
+c4 42 c3 f6 f3	mulx r14, rdi, r11	Mulx64RRR
+c4 62 bb f6 f4	mulx r14, r8, rsp	Mulx64RRR
+c4 42 bb f6 f4	mulx r14, r8, r12	Mulx64RRR
+c4 62 b3 f6 f4	mulx r14, r9, rsp	Mulx64RRR
+c4 42 b3 f6 f4	mulx r14, r9, r12	Mulx64RRR
+c4 62 ab f6 f5	mulx r14, r10, rbp	Mulx64RRR
+c4 42 ab f6 f5	mulx r14, r10, r13	Mulx64RRR
+c4 62 a3 f6 f5	mulx r14, r11, rbp	Mulx64RRR
+c4 42 a3 f6 f5	mulx r14, r11, r13	Mulx64RRR
+c4 62 9b f6 f6	mulx r14, r12, rsi	Mulx64RRR
+c4 42 9b f6 f6	mulx r14, r12, r14	Mulx64RRR
+c4 62 93 f6 f6	mulx r14, r13, rsi	Mulx64RRR
+c4 42 93 f6 f6	mulx r14, r13, r14	Mulx64RRR
+c4 62 8b f6 f7	mulx r14, r14, rdi	Mulx64RRR
+c4 42 8b f6 f7	mulx r14, r14, r15	Mulx64RRR
+c4 62 83 f6 f7	mulx r14, r15, rdi	Mulx64RRR
+c4 62 fb f6 f8	mulx r15, rax, rax	Mulx64RRR
+c4 42 fb f6 f8	mulx r15, rax, r8	Mulx64RRR
+c4 62 f3 f6 f8	mulx r15, rcx, rax	Mulx64RRR
+c4 42 f3 f6 f8	mulx r15, rcx, r8	Mulx64RRR
+c4 62 eb f6 f9	mulx r15, rdx, rcx	Mulx64RRR
+c4 42 eb f6 f9	mulx r15, rdx, r9	Mulx64RRR
+c4 62 e3 f6 f9	mulx r15, rbx, rcx	Mulx64RRR
+c4 42 e3 f6 f9	mulx r15, rbx, r9	Mulx64RRR
+c4 62 db f6 fa	mulx r15, rsp, rdx	Mulx64RRR
+c4 42 db f6 fa	mulx r15, rsp, r10	Mulx64RRR
+c4 62 d3 f6 fa	mulx r15, rbp, rdx	Mulx64RRR
+c4 42 d3 f6 fa	mulx r15, rbp, r10	Mulx64RRR
+c4 62 cb f6 fb	mulx r15, rsi, rbx	Mulx64RRR
+c4 42 cb f6 fb	mulx r15, rsi, r11	Mulx64RRR
+c4 62 c3 f6 fb	mulx r15, rdi, rbx	Mulx64RRR
+c4 42 c3 f6 fb	mulx r15, rdi, r11	Mulx64RRR
+c4 62 bb f6 fc	mulx r15, r8, rsp	Mulx64RRR
+c4 42 bb f6 fc	mulx r15, r8, r12	Mulx64RRR
+c4 62 b3 f6 fc	mulx r15, r9, rsp	Mulx64RRR
+c4 42 b3 f6 fc	mulx r15, r9, r12	Mulx64RRR
+c4 62 ab f6 fd	mulx r15, r10, rbp	Mulx64RRR
+c4 42 ab f6 fd	mulx r15, r10, r13	Mulx64RRR
+c4 62 a3 f6 fd	mulx r15, r11, rbp	Mulx64RRR
+c4 42 a3 f6 fd	mulx r15, r11, r13	Mulx64RRR
+c4 62 9b f6 fe	mulx r15, r12, rsi	Mulx64RRR
+c4 42 9b f6 fe	mulx r15, r12, r14	Mulx64RRR
+c4 62 93 f6 fe	mulx r15, r13, rsi	Mulx64RRR
+c4 42 93 f6 fe	mulx r15, r13, r14	Mulx64RRR
+c4 62 8b f6 ff	mulx r15, r14, rdi	Mulx64RRR
+c4 42 8b f6 ff	mulx r15, r14, r15	Mulx64RRR
+c4 62 83 f6 ff	mulx r15, r15, rdi	Mulx64RRR
 f3 48 0f bd c0	lzcnt rax, rax	Lzcnt64RR
 f3 48 0f bd c1	lzcnt rax, rcx	Lzcnt64RR
 f3 48 0f bd c2	lzcnt rax, rdx	Lzcnt64RR
