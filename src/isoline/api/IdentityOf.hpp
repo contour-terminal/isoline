@@ -10,6 +10,7 @@
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/ObserverPolls.hpp>
+#include <isoline/compiler/RowContextEntry.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -38,6 +39,8 @@ struct IdentityInputs
     compiler::ObserverPolls observerPolls = compiler::ObserverPolls::Omitted;
     /// Whether the compiled engine's Spectre clamps are followed by a speculation barrier.
     compiler::SpeculationBarrier speculationBarrier = compiler::SpeculationBarrier::None;
+    /// How the compiled engine's calls through a dispatch row enter the row's context.
+    compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::AlwaysLoaded;
 };
 
 /// The canonical target of the interpreted engines, whose code depends on no target: every interpreting
