@@ -2676,8 +2676,11 @@ void requireRegressionsAgree()
         UNSCOPED_INFO(modules.error());
     REQUIRE(modules.has_value());
     REQUIRE_FALSE(modules->empty());
-    for (auto const& [path, seed, nans]: *modules)
+    for (auto const& entry: *modules)
     {
+        auto const& path = entry.path;
+        auto const seed = entry.seed;
+        auto const nans = entry.nans;
         auto const module = readModule(path);
         REQUIRE(module.has_value());
         auto const bytes = seedBytes(seed);
@@ -2727,8 +2730,11 @@ TEST_CASE("Differential.regressionCorpusAgreesInGuardMode", "[guardpages]")
         UNSCOPED_INFO(modules.error());
     REQUIRE(modules.has_value());
     REQUIRE_FALSE(modules->empty());
-    for (auto const& [path, seed, nans]: *modules)
+    for (auto const& entry: *modules)
     {
+        auto const& path = entry.path;
+        auto const seed = entry.seed;
+        auto const nans = entry.nans;
         auto const module = readModule(path);
         REQUIRE(module.has_value());
         auto const bytes = seedBytes(seed);

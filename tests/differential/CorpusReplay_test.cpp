@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -246,15 +247,20 @@ TEST_CASE("CorpusReplay.everyRegressionAgrees")
 namespace
 {
 
-/// The reference, and the reference whose every f32 NaN result carries a payload bit: a NaN bug, which only
-/// a canonicalized module's exact comparison sees in lane 2.
-[[nodiscard]] std::vector<Participant> withAPayloadBug(Lane /*lane*/)
+/// A change a planted bug makes to a result.
+using ResultBug = void (*)(runtime::Value& result);
+
+/// The reference, and the reference with each result of each call changed by @p Bug after it: a participant
+/// with a planted bug.
+/// @param name The planted participant's name, a literal: Participant::name views it.
+template <ResultBug Bug>
+[[nodiscard]] std::vector<Participant> withPlantedBug(std::string_view name)
 {
     auto planted = referenceParticipant();
-    planted.name = "payload-bug";
+    planted.name = name;
     planted.makeExecutor =
         [](runtime::StoreLimits const& /*limits*/) -> std::unique_ptr<runtime::ICodeExecutor> {
-        class PayloadBug final: public runtime::ICodeExecutor
+        class PlantedBug final: public runtime::ICodeExecutor
         {
           public:
             [[nodiscard]] runtime::ExecutionEngine engine() const noexcept override
@@ -269,19 +275,93 @@ namespace
             {
                 auto outcome = _inner.invoke(store, function, args, results);
                 for (auto& result: results)
-                    if (auto* single = std::get_if<runtime::F32>(&result);
-                        single != nullptr && numerics::isNan(*single))
-                        single->bits |= 1U;
+                    Bug(result);
                 return outcome;
             }
 
           private:
             reference::ReferenceInterpreter _inner;
         };
-        return std::make_unique<PayloadBug>();
+        return std::make_unique<PlantedBug>();
     };
     return { referenceParticipant(), std::move(planted) };
 }
+
+/// Leaves a result as it is: no bug.
+void noBug(runtime::Value& /*result*/) noexcept
+{
+}
+
+/// Sets a payload bit of every f32 NaN result.
+void setNanPayloadBit(runtime::Value& result) noexcept
+{
+    if (auto* single = std::get_if<runtime::F32>(&result); single != nullptr && numerics::isNan(*single))
+        single->bits |= 1U;
+}
+
+/// Flips the low bit of every i32 result: an integer bug, which no NaN rule tolerates.
+void flipIntegerLowBit(runtime::Value& result) noexcept
+{
+    if (auto* integer = std::get_if<runtime::I32>(&result); integer != nullptr)
+        integer->bits ^= 1U;
+}
+
+/// The reference, and the reference whose every f32 NaN result carries a payload bit: a NaN bug, which only
+/// a canonicalized module's exact comparison sees in lane 2.
+[[nodiscard]] std::vector<Participant> withAPayloadBug(Lane /*lane*/)
+{
+    return withPlantedBug<&setNanPayloadBit>("payload-bug");
+}
+
+/// The reference twice in lane 1, and the reference with an integer bug in lane 2.
+[[nodiscard]] std::vector<Participant> withALaneTwoIntegerBug(Lane lane)
+{
+    if (lane == Lane::Deterministic)
+        return withPlantedBug<&noBug>("no-bug");
+    return withPlantedBug<&flipIntegerLowBit>("integer-bug");
+}
+
+/// The lane-2 divergences of a replay.
+[[nodiscard]] std::vector<std::string> laneTwoDivergencesOf(ReplayTally const& tally)
+{
+    auto divergences = std::vector<std::string> {};
+    std::ranges::copy_if(
+        tally.divergences, std::back_inserter(divergences), [](std::string const& divergence) {
+            return divergence.contains("production lane");
+        });
+    return divergences;
+}
+
+/// A NaN the CPU makes, reaching an integer: f32x4.nearest of a signalling NaN is any arithmetic NaN by the
+/// text, and its low byte is extracted into an i32 global. The reference makes the canonical NaN (0x00); a
+/// production lowering that leaves the CPU's NaN gives the payload's (0xf0): the shape of corpus seeds 1456
+/// and 2328, which lane 2 cannot compare on the module itself.
+constexpr auto NanReachingAnInteger = std::string_view { R"((module
+  (global $a (mut v128) (v128.const i32x4 0x7fa000f0 0x7fa000f0 0x7fa000f0 0x7fa000f0))
+  (global $r (mut i32) (i32.const 0))
+  (func (export "f")
+    global.get $a
+    f32x4.nearest
+    i8x16.extract_lane_u 8
+    global.set $r)))" };
+
+/// NanReachingAnInteger's canonical twin, as scripts/make-differential-corpus.py makes it: the NaN maker's
+/// result canonicalized lane by lane, x == x ? x : the canonical NaN, so that every engine extracts the
+/// canonical NaN's byte and every other value is the module's.
+constexpr auto NanReachingAnIntegerCanonical = std::string_view { R"((module
+  (global $a (mut v128) (v128.const i32x4 0x7fa000f0 0x7fa000f0 0x7fa000f0 0x7fa000f0))
+  (global $r (mut i32) (i32.const 0))
+  (func (export "f") (local $isoline_nan_v128 v128)
+    global.get $a
+    f32x4.nearest
+    local.tee $isoline_nan_v128
+    v128.const f32x4 nan nan nan nan
+    local.get $isoline_nan_v128
+    local.get $isoline_nan_v128
+    f32x4.eq
+    v128.bitselect
+    i8x16.extract_lane_u 8
+    global.set $r)))" };
 
 } // namespace
 
@@ -305,19 +385,14 @@ TEST_CASE("CorpusReplay.regressionsReplayByTheirPolicy")
     REQUIRE(modules->size() == 1);
     CHECK(modules->front().nans == ModuleNans::Canonical);
     // Lane 1 compares exactly whatever the policy; lane 2 by it.
-    auto const laneTwoDivergences = [](ReplayTally const& tally) {
-        return std::ranges::count_if(tally.divergences, [](std::string const& divergence) {
-            return divergence.contains("production lane");
-        });
-    };
     auto const replayed = replayCorpus(*modules, ReplayScope {}, nullptr, &withAPayloadBug);
     CHECK(replayed.divergences.size() == 2);
-    CHECK(laneTwoDivergences(replayed) == 1);
+    CHECK(laneTwoDivergencesOf(replayed).size() == 1);
     auto arbitrary = *modules;
     arbitrary.front().nans = ModuleNans::Arbitrary;
     auto const lenient = replayCorpus(arbitrary, ReplayScope {}, nullptr, &withAPayloadBug);
     CHECK(lenient.divergences.size() == 1);
-    CHECK(laneTwoDivergences(lenient) == 0);
+    CHECK(laneTwoDivergencesOf(lenient).empty());
 
     // A module without a policy, or with a wrong one, is refused rather than replayed by a default.
     writeFile(scratch.path() / "8.wasm", compiled(R"((module))"));
@@ -327,6 +402,64 @@ TEST_CASE("CorpusReplay.regressionsReplayByTheirPolicy")
     CHECK_FALSE(parsePolicy("lane production\nnans canonical\nnans arbitrary\n").has_value());
 }
 
+TEST_CASE("CorpusReplay.laneTwoReplaysTheCanonicalTwin")
+{
+    // A corpus module whose NaN reaches an integer: lane 2 replays its canonical twin, exactly, on every
+    // engine of the build, so the CPU's NaN is no divergence; lane 1 replays the module itself.
+    auto const scratch = ScratchDirectory { std::filesystem::current_path() / "corpus-replay-twin" };
+    writeFile(scratch.path() / "0.wasm", compiled(NanReachingAnInteger));
+    writeFile(canonicalTwinPathOf(scratch.path() / "0.wasm"), compiled(NanReachingAnIntegerCanonical));
+    CHECK(canonicalTwinPathOf(scratch.path() / "0.wasm") == scratch.path() / "0.canonical.wasm");
+    auto const modules = corpusModules(scratch.path(), ModuleNans::Arbitrary);
+    REQUIRE(modules.size() == 1);
+    CHECK(modules.front().nans == ModuleNans::Arbitrary);
+    REQUIRE(modules.front().canonicalTwin.has_value());
+    CHECK(*modules.front().canonicalTwin == scratch.path() / "0.canonical.wasm");
+    auto const tally = replayCorpus(modules, ReplayScope {}, nullptr);
+    INFO(describe(tally));
+    for (auto const& divergence: tally.divergences)
+        UNSCOPED_INFO(divergence);
+    CHECK(tally.divergences.empty());
+    CHECK(tally.sampled == 1);
+    CHECK(tally.twins == 1);
+    CHECK(describe(tally).contains("(canonical twins 1)"));
+
+    // A module without a twin keeps lane 2 on itself.
+    auto untwinned = modules;
+    untwinned.front().canonicalTwin.reset();
+    CHECK(replayCorpus(untwinned, ReplayScope {}, nullptr).twins == 0);
+}
+
+TEST_CASE("CorpusReplay.canonicalTwinStillCatchesIntegerAndNanBugs")
+{
+    // The twin is compared exactly: an integer bug in lane 2 is a divergence of the twin, reproduced with
+    // --nans canonical, and so is a NaN payload bug, which lane 2's rule for the module itself would pass.
+    auto const scratch = ScratchDirectory { std::filesystem::current_path() / "corpus-replay-twin-bugs" };
+    auto const module = compiled(
+        R"((module (func (export "i") (result i32) (i32.const 6))
+                   (func (export "nan") (result f32) (f32.div (f32.const 0) (f32.const 0)))))");
+    writeFile(scratch.path() / "8.wasm", module);
+    writeFile(scratch.path() / "8.canonical.wasm", module);
+    auto const modules = corpusModules(scratch.path(), ModuleNans::Arbitrary);
+    REQUIRE(modules.size() == 1);
+
+    auto const integer = replayCorpus(modules, ReplayScope {}, nullptr, &withALaneTwoIntegerBug);
+    INFO(describe(integer));
+    auto const integerDivergences = laneTwoDivergencesOf(integer);
+    REQUIRE(integerDivergences.size() == 1);
+    CHECK(integer.divergences.size() == 1);
+    CHECK(integerDivergences.front().contains("8.canonical.wasm"));
+    CHECK(integerDivergences.front().contains("--lane production --nans canonical"));
+
+    auto const payload = replayCorpus(modules, ReplayScope {}, nullptr, &withAPayloadBug);
+    auto const payloadDivergences = laneTwoDivergencesOf(payload);
+    REQUIRE(payloadDivergences.size() == 1);
+    CHECK(payloadDivergences.front().contains("8.canonical.wasm"));
+    auto untwinned = modules;
+    untwinned.front().canonicalTwin.reset();
+    CHECK(laneTwoDivergencesOf(replayCorpus(untwinned, ReplayScope {}, nullptr, &withAPayloadBug)).empty());
+}
+
 TEST_CASE("CorpusReplay.everyCorpusModuleAgrees", "[differential]")
 {
     // One shard of the corpus (ISOLINE_DIFFERENTIAL_SHARD of ISOLINE_DIFFERENTIAL_SHARDS, which CMake sets
@@ -334,9 +467,16 @@ TEST_CASE("CorpusReplay.everyCorpusModuleAgrees", "[differential]")
     auto const directory = corpusDirectory();
     if (!std::filesystem::is_directory(directory))
         SKIP(std::format("no corpus at {}: run scripts/make-differential-corpus.py", directory.string()));
-    // wasm-tools smith's modules: any NaN.
+    // wasm-tools smith's modules: any NaN, each with its canonical twin for lane 2.
     auto const all = corpusModules(directory, ModuleNans::Arbitrary);
     REQUIRE_FALSE(all.empty());
+    auto const untwinned = std::ranges::count_if(
+        all, [](CorpusModule const& module) { return !module.canonicalTwin.has_value(); });
+    if (untwinned != 0)
+        FAIL(std::format(
+            "{} corpus modules have no canonical twin (<seed>.canonical.wasm): regenerate the corpus "
+            "with scripts/make-differential-corpus.py",
+            untwinned));
     auto const shards = isoline::execution::testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SHARDS", 1);
     auto const shard = isoline::execution::testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SHARD", 0);
     REQUIRE(shard < shards);
@@ -374,6 +514,7 @@ TEST_CASE("CorpusReplay.everyCorpusModuleAgrees", "[differential]")
     for (auto const& divergence: tally.divergences)
         UNSCOPED_INFO(divergence);
     CHECK(tally.divergences.empty());
+    CHECK(tally.twins == tally.sampled);
     // wasm-tools validated every module with the cut's features: one Isoline refuses is a validator
     // divergence.
     CHECK(tally.modules[std::to_underlying(Applicability::Invalid)] == 0);
