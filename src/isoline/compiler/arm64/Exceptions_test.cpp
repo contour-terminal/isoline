@@ -19,8 +19,10 @@
 #include <cstring>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -564,6 +566,47 @@ TEST_CASE("Arm64Exceptions.payloadOfEveryTypeArrives")
         CHECK(wide == resultsOf({ I64 { 1000 + 741 + 1039 } }));
         auto const references = std::vector<Value> { I32 { 0 } };
         CHECK(instance->call(4, references) == runReference(module, 4, references).outcome);
+    }
+}
+
+TEST_CASE("Arm64Exceptions.payloadPastTheCellsReachArrives")
+{
+    // A payload of 300 values: its cells of the host scratch reach past 4 KiB, the reach of an access's
+    // immediate (scratchCellOf()), so that the throw stores and the landing pad loads each later one from a
+    // base of its own. The first and the last value arrive, each where its pad reads it.
+    constexpr auto Values = 300;
+    auto types = std::string {};
+    auto thrown = std::string {};
+    auto drops = std::string {};
+    for (auto const index: std::views::iota(0, Values))
+    {
+        types += " i64";
+        thrown += index + 1 == Values ? " (i64.add (local.get 0) (i64.const 299))"
+                                      : std::format(" (i64.const {})", index + 5);
+    }
+    for ([[maybe_unused]] auto const index: std::views::iota(0, Values - 2))
+        drops += " (drop)";
+    auto const wat = std::format(R"((module
+  (tag $wide (param{0}))
+  (func $throwWide (param i64) (throw $wide{1}))
+  (func (param i64) (result i64) (local $last i64)
+    (block $h (result{0})
+      (try_table (catch $wide $h) (call $throwWide (local.get 0)))
+      (unreachable))
+    (local.set $last){2}
+    (i64.add (local.get $last))))
+)",
+                                 types,
+                                 thrown,
+                                 drops);
+    auto const module = moduleOf(wat);
+    for (auto const mode: { ExecutionMode::Deterministic, ExecutionMode::Production })
+    {
+        auto instance = compiled(module, mode);
+        auto const arguments = std::vector<Value> { I64 { 1000 } };
+        auto const caught = instance->call(1, arguments);
+        CHECK(caught == runReference(module, 1, arguments).outcome);
+        CHECK(caught == resultsOf({ I64 { 5 + 1000 + 299 } }));
     }
 }
 

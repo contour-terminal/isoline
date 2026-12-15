@@ -268,11 +268,10 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
     auto boundLabels = std::pmr::vector<uint32_t> { &memory };
     for (auto const offset: assembler.boundOffsets())
         boundLabels.push_back(relative(offset));
-    if (auto const verified = verifyTailBranches(functionCode, directBranches, boundLabels, _hardening);
-        !verified)
-        return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
-                                                .pass = "tail-branches",
-                                                .codeOffset = verified.error().offset } };
+    // The lowering emits each direct tail call's b right after the authentication its row asks for
+    // (verifyTailBranches()'s refusals are tested on words: Arm64Hardening.tailBranchesAuthenticate).
+    auto const tailBranches = verifyTailBranches(functionCode, directBranches, boundLabels, _hardening);
+    Require(tailBranches.has_value());
     // Every LL/SC loop's exclusive pair holds its own instructions alone (Lowering.hpp's atomics section).
     // Its branches are not resolved yet: a b's target is its fixup's label.
     auto const targetOf = [&buffer, start](std::size_t at) {

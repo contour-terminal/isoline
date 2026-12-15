@@ -505,6 +505,14 @@ namespace
         { .root = Operation::F32x4Mul, .splat = Operation::F32x4Splat },
         { .root = Operation::F64x2Mul, .splat = Operation::F64x2Splat },
     });
+    static_assert(std::ranges::all_of(SelectionTable,
+                                      [](SelectionRow const& row) {
+                                          return row.pattern != Pattern::SplatOperand
+                                                 || std::ranges::find(
+                                                        SplatOperandTable, row.root, &SplatOperandRoot::root)
+                                                        != SplatOperandTable.end();
+                                      }),
+                  "every SplatOperand row's root must have a SplatOperandTable row");
 
     constexpr auto MultiplyAccumulateTable = std::to_array<MultiplyAccumulateRoot>({
         { .root = Operation::I32Add, .multiply = Operation::I32Mul, .side = MultiplySide::Either },
@@ -1490,6 +1498,7 @@ namespace
                 auto pad = destination;
                 auto padArguments = std::span<VirtualRegister const> { passed };
                 if (_predecessors[std::to_underlying(target.block)] > 1)
+                // uncovered-begin(pad-not-alone)
                 {
                     pad = _machine.createBlock(intermediate::Hotness::Cold);
                     _machine.setEdges(
@@ -1498,6 +1507,7 @@ namespace
                         _machine.append(pad, opcodeOf(Mnemonic::B), std::array { labelOf(destination) });
                     padArguments = {};
                 }
+                // uncovered-end(pad-not-alone)
                 edges.push_back(machine::EdgeTo {
                     .target = pad, .arguments = padArguments, .kind = machine::EdgeKind::Exceptional });
             }
@@ -1543,14 +1553,16 @@ namespace
                     };
                     switch (intermediate::countdownRuleOf(instruction.operation))
                     {
+                        // uncovered-begin(tail-countdown-unstored)
                         case intermediate::CountdownRule::Changes:
                             return { .source = Source::Value,
                                      .value = _function.operands(instruction.results)[0] };
+                        // uncovered-end(tail-countdown-unstored)
                         case intermediate::CountdownRule::Stores:
                             if (isCountdown())
                                 return { .source = Source::Value,
                                          .value = _function.operands(instruction.operands)[0] };
-                            break;
+                            break; // uncovered(store-of-another-context-value)
                         case intermediate::CountdownRule::Reloads:
                             if (isCountdown())
                                 return { .source = Source::Value,
@@ -1559,7 +1571,7 @@ namespace
                         case intermediate::CountdownRule::ReadsStored:
                             if (block == 0 && _position[at] == 0 && isAtFunctionEntry(at))
                                 return { .source = Source::Entry };
-                            return {};
+                            return {}; // uncovered(stored-poll-only-at-entry)
                         case intermediate::CountdownRule::Call: return {};
                         case intermediate::CountdownRule::Neutral:
                         case intermediate::CountdownRule::TrapSite:
@@ -1571,7 +1583,8 @@ namespace
                     return {};
                 end = _function.block(BlockId { block }).instructions.size();
             }
-            return {}; // a cycle of single edges, which no reachable block is on
+            // A cycle of single edges, which no reachable block is on.
+            return {}; // uncovered(single-edge-cycle)
         }
 
         /// Whether a direct tail call of the function hands its callee the countdown the FunctionEntry poll
@@ -2550,12 +2563,6 @@ namespace
             }
         }
 
-        /// The guard at the root of @p pointer's guardAddress chain.
-        [[nodiscard]] Operation rootGuardOfPointer(ValueId pointer) const noexcept
-        {
-            return _function.instruction(rootGuardIndexOfPointer(pointer)).operation;
-        }
-
         /// Whether a guardAddress of @p pointer keeps its root's 0: not where the root is an index-clamped
         /// checkMemory (MemoryClamp::Index), whose select leaves the base, never 0, and whose bytes, which
         /// every access its chain moves to lies within (BoundsChecks' rule (b): it covers them), the memory's
@@ -3207,7 +3214,7 @@ namespace
             auto const instructions = std::span { _function.block(BlockId { _blockOf[index] }).instructions };
             auto const position = _position[index];
             if (position + 1 >= instructions.size())
-                return std::nullopt;
+                return std::nullopt; // uncovered(leave-frame-ends-no-block)
             auto const next = instructions[position + 1];
             if (_function.instruction(next).operation != Operation::ReturnCall
                 || immediatesOf(next)[0] < _context.importedFunctions)
@@ -3758,8 +3765,8 @@ namespace
                                          .arguments = arguments,
                                          .results = {},
                                          .stackBytes = TrailingStackBytes::WhereItHasAny });
-            }
                 return;
+            }
             case EmitterKind::TailCallIndirect: {
                 // As CallIndirect: the row loadTableRow or checkFunctionReference returned.
                 auto const check = definitionOf(operands[0]);

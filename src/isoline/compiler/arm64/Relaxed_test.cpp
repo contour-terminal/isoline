@@ -16,6 +16,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -198,4 +199,17 @@ TEST_CASE("Arm64Relaxed.deterministicRowsMatchTheProfile")
     runRelaxed(ExecutionMode::Deterministic, [](isoline::binary::Opcode opcode) {
         return isoline::numerics::RelaxedChoicePolicy::deterministic().choiceOf(opcode);
     });
+}
+
+TEST_CASE("Arm64Relaxed.policyIsNormativeAtRunTime")
+{
+    // RelaxedChoices.hpp's static_assert, run at run time on any host: Arm64RelaxedChoiceTable's policy is
+    // normative, and it is the table's, row by row.
+    auto const policy = isoline::compiler::arm64::arm64RelaxedPolicy();
+    CHECK(isoline::numerics::checkNormative(policy).has_value());
+    for (auto const& row: isoline::compiler::arm64::Arm64RelaxedChoiceTable)
+    {
+        INFO(std::to_underlying(row.opcode));
+        CHECK(policy.choiceOf(row.opcode) == row.choice);
+    }
 }

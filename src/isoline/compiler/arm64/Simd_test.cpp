@@ -501,6 +501,41 @@ TEST_CASE("Arm64Simd.shufflePatternsMatchTheKernel")
     }
 }
 
+TEST_CASE("Arm64Simd.shufflePatternsTakeWholeLanesOnly")
+{
+    // An Insert row writes one whole lane of its width: the first operand but for one halfword, filled by
+    // bytes 17 and 18 of the second, which straddle two of its halfwords, is no halfword's insert (nor a
+    // byte's, two bytes differing); tbl of both registers computes it. A shape no fixed generator describes
+    // (an Insert's, a table's) has no lanes of its own: matchShuffle() takes those by their own rules.
+    using isoline::compiler::arm64::ShuffleLanes;
+    using isoline::compiler::arm64::ShufflePattern;
+    using isoline::compiler::arm64::ShufflePatternTable;
+    using isoline::compiler::arm64::ShuffleShape;
+    auto straddling = ShuffleLanes {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { 16 }))
+        straddling[index] = static_cast<uint8_t>(index);
+    straddling[0] = 17;
+    straddling[1] = 18;
+    auto const& halfword = ShufflePatternTable[std::to_underlying(ShufflePattern::InsertHalfword)];
+    CHECK_FALSE(isoline::compiler::arm64::matchShuffle(halfword, straddling).has_value());
+    auto aligned = straddling;
+    aligned[0] = 18;
+    aligned[1] = 19;
+    auto const inserted = isoline::compiler::arm64::matchShuffle(halfword, aligned);
+    REQUIRE(inserted.has_value());
+    CHECK(inserted->parameter == 0);  // the lane written
+    CHECK(inserted->sourceLane == 1); // the second operand's halfword 1
+    CHECK(isoline::compiler::arm64::selectShuffle(straddling).pattern == ShufflePattern::TableTwo);
+    for (auto const& row: ShufflePatternTable)
+    {
+        INFO(std::to_underlying(row.pattern));
+        auto const generated = isoline::compiler::arm64::detail::lanesOf(row, 0, 1, 0);
+        auto const described = row.shape != ShuffleShape::Insert && row.shape != ShuffleShape::TableOne
+                               && row.shape != ShuffleShape::TableTwo;
+        CHECK(generated.has_value() == described);
+    }
+}
+
 TEST_CASE("Arm64Simd.constantPoolReachedByAdrp")
 {
     // P5b Decision D11: a v128.const no modified immediate writes is the module pool's, after every function,
