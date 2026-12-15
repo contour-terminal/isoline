@@ -3181,10 +3181,6 @@ namespace
             }
         }
 
-        /// @p check of the 32-bit memory check at @p index, given its index's widening where checks share it:
-        /// where its end would be an add of it (takesAWidenedIndex()) and its index is that of another check,
-        /// the index zero-extended once in its block (a W move), each check of it there then an X add of its
-        /// span to that.
         /// The return_call of a function of the module right after the instruction at @p index in its block,
         /// if one is: what a leaveFrame there leaves its release to (Pattern::IntoDirectTailCall).
         [[nodiscard]] std::optional<uint32_t> directTailCallAfter(uint32_t index) const noexcept
@@ -3268,8 +3264,8 @@ namespace
             return check;
         }
 
-        /// @p check as checkMemory32() takes it: index-clamped with its limit (clampedFor()), or else with
-        /// its index widened where its checks share it (widenedFor()).
+        /// @p check as checkMemory32() takes it: index-clamped with its limit (clampedFor()), and its index
+        /// the register a W write defined, or else widened where its checks share it (widenedFor()).
         [[nodiscard]] MemoryCheck clampedOrWidenedFor(uint32_t index, MemoryCheck check)
         {
             // An index a W instruction of its own wrote is zero-extended already: its register is its
@@ -3277,13 +3273,18 @@ namespace
             if (isZeroExtendedI32(operandsOf(index)[0]))
                 check.widenedIndex = registerOf(operandsOf(index)[0]);
             auto const clamped = clampedFor(index, check);
-            return clamped.limit || clamped.widenedIndex ? clamped : widenedFor(index, clamped);
+            return clamped.widenedIndex ? clamped : widenedFor(index, clamped);
         }
 
+        /// @p check of the 32-bit memory check at @p index, given its index's widening where checks share it:
+        /// where its index is that of another check and the check reads it widened (index-clamped, or an end
+        /// that is an add of it: takesAWidenedIndex()), the index zero-extended once in its block (a W move),
+        /// each check of it there reading that.
         [[nodiscard]] MemoryCheck widenedFor(uint32_t index, MemoryCheck check)
         {
             auto const value = operandsOf(index)[0];
-            if (!takesAWidenedIndex(check) || _checkedIndexUses[std::to_underlying(value)] < 2)
+            if ((!check.limit && !takesAWidenedIndex(check))
+                || _checkedIndexUses[std::to_underlying(value)] < 2)
                 return check;
             auto& widened = _widened[std::to_underlying(value)];
             if (!widened || widened->first != _blockOf[index])

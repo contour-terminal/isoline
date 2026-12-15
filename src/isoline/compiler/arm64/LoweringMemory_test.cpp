@@ -1189,6 +1189,20 @@ TEST_CASE("Arm64Memory.checksOfOneIndexShareItsWidening")
     CHECK(std::ranges::count(alone, std::string_view { "OrrW" }) == 1);
 }
 
+TEST_CASE("Arm64Memory.indexClampedChecksShareTheWidening")
+{
+    // Index-clamped checks of one index in a block, a store between them (no window): each compares the one
+    // widened index with its limit and adds it to the base, the index zero-extended once.
+    auto const selection =
+        selectionOf(moduleOf("i32",
+                             "i32",
+                             "(v128.store (local.get 0) (v128.const i64x2 0 0)) "
+                             "(v128.store offset=0 (local.get 0) (v128.const i64x2 1 1))"));
+    auto const names = namesOf(*selection.selected->function);
+    INFO(joined(names));
+    CHECK(std::ranges::count(names, std::string_view { "OrrW" }) == 1);
+}
+
 TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
 {
     // Every guard's lowering executed on every edge row of intermediate/testing/GuardEdges.hpp, past its trap
