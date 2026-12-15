@@ -2337,8 +2337,8 @@
             "note": "about 53 CPU-hours (8 processes x 6.67 h); the 14 desktop processes together did 93 CPU-hours and 6.6 M execs; after the fix lane 2 AVX-512 hours are re-run on the fixed tree"
         }
     ],
-    "complete": true,
-    "completeNote": "every hour budget met, no open finding",
+    "complete": false,
+    "completeNote": "open finding: the arm64 SIMD wrong code since #267 (see findings); every hour budget was met, but the record is not complete until the fix merges and its corpus inputs replay green",
     "findings": [
         {
             "id": "avx512-refused-to-lower",
@@ -2382,9 +2382,17 @@
             "pr": "#335",
             "status": "closed: fixed, merged 2026-12-14",
             "note": "x86-64 'refused to lower': a live-through exnref root stored again on a block edge; hit by CI run 49141987994 (crash-769104fd) and by master-dispatched lane-1 runs 48976164856 and 48976173094 (arm64, 'compiled.deterministic ... refused to lower'). A P5b-b finding, listed in both records"
+        },
+        {
+            "id": "arm64-simd-wrong-code-since-267",
+            "pr": "branch fix/arm64-corpus-divergence (no merge yet)",
+            "status": "OPEN",
+            "source": "CI corpus replay, not the campaign; the campaign missed it, analysis pending",
+            "note": "arm64 SIMD wrong code on master since #267 (merge 01068f36, P5b Tasks 25/26, arm64 SIMD lowering). Found by full lane run 49455680532, job 'Linux Clang (differential corpus, Wasmtime oracle) arm64 / Replay (sample 1/8)', with `--lane production --nans arbitrary`: corpus 1456 (an i32 global: expected 0xfffffc00, got 0xfffffc01) and corpus 2328 (expected 0x20, got 0x01).",
+            "evidenceRun": "https://github.com/contour-terminal/isoline/actions/runs/49455680532"
         }
     ],
-    "findingsOpen": "No open finding is known: the AVX-512 refused-to-lower finding of the desktop's lane 2 is fixed by #341 (see findings). Replay on master 833b5e75 of every failure input of the shared runs (21 recovered inputs; 17 differential inputs on arm64 natively, the x86-64 ones also under a Rosetta x86-64 build, 4 compile inputs both ways): none reproduces, none is 'new'. Not matched by the logs to a known finding, only by lane and commit: x86-64 run 49129398023's crash-bd7923fa and crash-042e276e (deadly signal, no message; probably #326/#328) and arm64 run 49129428481's crash-127bb983 (probably #325); 49129398023's third crash 2bfcc49e (globals divergence, probably #326/#328) is lost (run cancelled), not reproducible; its class is covered by the other inputs of run 49129398023, which replay clean. Residual risk: the Rosetta build runs no AVX-512 tier, so x86-64 AVX-512-only paths are covered by the desktop's local runs.",
+    "findingsOpen": "OPEN: arm64-simd-wrong-code-since-267, found by the CI corpus replay (run 49455680532), being fixed on fix/arm64-corpus-divergence; the campaign missed it, analysis pending. Before it: the AVX-512 refused-to-lower finding of the desktop's lane 2 is fixed by #341 (see findings). Replay on master 833b5e75 of every failure input of the shared runs (21 recovered inputs; 17 differential inputs on arm64 natively, the x86-64 ones also under a Rosetta x86-64 build, 4 compile inputs both ways): none reproduces, none is 'new'. Not matched by the logs to a known finding, only by lane and commit: x86-64 run 49129398023's crash-bd7923fa and crash-042e276e (deadly signal, no message; probably #326/#328) and arm64 run 49129428481's crash-127bb983 (probably #325); 49129398023's third crash 2bfcc49e (globals divergence, probably #326/#328) is lost (run cancelled), not reproducible; its class is covered by the other inputs of run 49129398023, which replay clean. Residual risk: the Rosetta build runs no AVX-512 tier, so x86-64 AVX-512-only paths are covered by the desktop's local runs.",
     "sharedRunIds": [
         48948956344,
         48948958912,
