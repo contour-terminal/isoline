@@ -1238,83 +1238,97 @@ struct TableCheck
 };
 
 /// checkTable: an I32 index zero-extended by a W move unless its upper half is 0, `cmp index, size; b.hs
-/// trap`, the element's address data + index << log2(sizeof(Ref)), and under SpectreGuard::Enabled `csel …,
-/// xzr, lo; csdb`. Its fields are then read at their RefLayout offsets, within the element or the first bytes
+/// trap`, the element's address data + index << log2(sizeof(RefSlot)), and under SpectreGuard::Enabled `csel
+/// …, xzr, lo; csdb`. Its fields are then read at their RefSlot offsets, within the slot or the first bytes
 /// past 0.
 [[nodiscard]] machine::VirtualRegister checkTable(Writer const& writer, TableCheck const& check);
 
-/// One checkDispatch's operands.
-struct DispatchCheck
+/// One loadTableRow's operands.
+struct TableRowLoad
 {
-    machine::VirtualRegister reference {}; ///< The non-null Ref's word.
-    machine::VirtualRegister index {};     ///< The element index it came from: the trap's subject.
-    intermediate::Type indexType = intermediate::Type::I32;  ///< The index's type.
-    IndexHighHalf indexHighHalf = IndexHighHalf::Unknown;    ///< An I32 index's upper half.
-    machine::VirtualRegister view {};                        ///< The store's DispatchView.
-    runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap.
-    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the address and the pointer are clamped.
-    SpeculationBarrier barrier = SpeculationBarrier::None; ///< Whether each clamp is followed by csdb.
+    machine::VirtualRegister slot {};  ///< The slot: checkTable's guarded address.
+    machine::VirtualRegister index {}; ///< The slot's index, which the trap names.
+    int64_t rowOffset = 0;             ///< Where the slot's row lies (runtime::RefSlotLayout::rowOffset).
+    runtime::TrapCode code =
+        runtime::TrapCode::Unreachable; ///< The trap of a null row: UninitializedElement.
 };
 
-/// checkDispatch: the reference's address (word >> 32) against the view's rows (`b.hs trap`, naming the
-/// element index), then its row's address through its chunk. Under SpectreGuard::Enabled the address is
-/// clamped to 0 (csel, csdb) before its chunk is loaded, and the row's address to 0 where it traps.
-[[nodiscard]] machine::VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check);
+/// loadTableRow: the dispatch row a table slot holds, in one load (ldur x), then `cmp row, #0` and a trap
+/// naming the index where it is null. Nothing selects the row, under either SpeculationBarrier: the store
+/// formed it within its rows where it made the slot (runtime::Store::slotOf(), storeRef's clamp and its
+/// csdb), and the slot's pointer is checkTable's, 0 under SpectreGuard::Enabled ahead of a mispredicted
+/// check. A misspeculated null row reaches only the first page.
+[[nodiscard]] machine::VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load);
 
 /// One checkFunctionReference's operands.
 struct FunctionReferenceCheck
 {
-    machine::VirtualRegister reference {};                   ///< The Ref's word, null or not.
-    machine::VirtualRegister view {};                        ///< The store's DispatchView.
+    machine::VirtualRegister reference {}; ///< The Ref's word, null or not.
+    machine::VirtualRegister rows {};      ///< The store's dispatch rows.
+    /// Their capacity (ExecutionState::dispatchCapacity), which SpectreGuard::Enabled compares against;
+    /// unread under SpectreGuard::Disabled.
+    machine::VirtualRegister capacity {};
     runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap of a null reference.
-    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the address and the pointer are clamped.
-    SpeculationBarrier barrier = SpeculationBarrier::None; ///< Whether each clamp is followed by csdb.
+    SpectreGuard spectre = SpectreGuard::Enabled;            ///< Whether the row is clamped.
+    SpeculationBarrier barrier = SpeculationBarrier::None;   ///< Whether its clamp is followed by csdb.
 };
 
-/// checkFunctionReference: a null reference's kind byte traps (`tst …, #0xff; b.eq trap`), then its row's
-/// address through its chunk. The address is never compared to trap, as the store issued it (P5b Decision
-/// D8); under SpectreGuard::Enabled checkDispatch's selects clamp it all the same: where it is not below the
-/// view's rows, the chunk is loaded for address 0, and the row's address is 0.
+/// checkFunctionReference: a null reference's kind byte traps (`tst …, #0xff; b.eq trap`), then the row of
+/// the reference's address (word >> 32), rows + address × 24 (P5b Decision D8). The address is never compared
+/// to trap, as the store issued it; under SpectreGuard::Enabled it is compared against the rows' capacity,
+/// and at or past it `csel …, xzr, lo` (then csdb under SpeculationBarrier::AfterClamp) replaces the row's
+/// address by 0.
 [[nodiscard]] machine::VirtualRegister checkFunctionReference(Writer const& writer,
                                                               FunctionReferenceCheck const& check);
 
-/// The function address call_indirect passes beside @p row, checkDispatch's row of @p reference: the
-/// reference's address (word >> 32). Under SpectreGuard::Enabled it is clamped to 0 where the row is (cmp,
-/// csel, csdb): misspeculated past checkDispatch's trap, the row was clamped to 0, so the address is too.
-/// @param spectre Whether the address is clamped.
-/// @param barrier Whether its clamp is followed by csdb.
-[[nodiscard]] machine::VirtualRegister dispatchAddressOf(Writer const& writer,
-                                                         machine::VirtualRegister row,
-                                                         machine::VirtualRegister reference,
-                                                         SpectreGuard spectre,
-                                                         SpeculationBarrier barrier);
-
-/// The dispatch row of function address @p address in @p view: chunk address >> log2(DispatchChunkRows) of
-/// the view's chunks, row address % DispatchChunkRows in it. What checkDispatch and an import's call reach.
+/// The dispatch row of function address @p address (a valid one, zero-extended) in @p rows: rows + address ×
+/// sizeof(FunctionDispatch), as `add t, a, a, lsl #1; add row, rows, t, lsl #3`. What checkFunctionReference
+/// and an import's call reach.
 [[nodiscard]] machine::VirtualRegister dispatchRowOf(Writer const& writer,
-                                                     machine::VirtualRegister view,
+                                                     machine::VirtualRegister rows,
                                                      machine::VirtualRegister address);
 
-/// Where a table element's fields lie: the immediates of loadTableElement and storeTableElement.
-struct RefOffsets
+/// Where a table slot's fields lie (runtime::RefSlot): the immediates of loadTableElement and
+/// storeTableElement.
+struct RefSlotOffsets
 {
-    int64_t kind = 0;          ///< Ref::kind.
-    int64_t heapKind = 0;      ///< Ref::heap's kind.
-    int64_t heapTypeIndex = 0; ///< Ref::heap's type index.
-    int64_t address = 0;       ///< Ref::address.
+    int64_t word = 0; ///< The reference's word.
+    int64_t row = 0;  ///< Its function's dispatch row.
 };
 
-/// A table element at @p pointer read field by field into a Ref's word: kind | heap.kind << 8 | address <<
-/// 32 (ldurb, ldurb, orr lsl 8, ldur w, orr lsl 32), never as one 16-byte copy.
+/// loadTableElement: a table slot's word at @p pointer in one load (ldur x): the Ref's word as it is.
 [[nodiscard]] machine::VirtualRegister loadRef(Writer const& writer,
                                                machine::VirtualRegister pointer,
-                                               RefOffsets const& offsets);
+                                               RefSlotOffsets const& offsets);
 
-/// A Ref's word @p word written into the table element at @p pointer field by field, its heap type index 0.
-void storeRef(Writer const& writer,
-              machine::VirtualRegister pointer,
-              machine::VirtualRegister word,
-              RefOffsets const& offsets);
+/// One storeTableElement's operands.
+struct RefStore
+{
+    machine::VirtualRegister pointer {}; ///< The slot, checkTable's guarded address.
+    machine::VirtualRegister word {};    ///< The Ref's word.
+    machine::VirtualRegister rows {};    ///< The store's dispatch rows (ExecutionState::dispatchRows).
+    /// Their capacity (ExecutionState::dispatchCapacity), which SpectreGuard::Enabled compares against;
+    /// unread under SpectreGuard::Disabled.
+    machine::VirtualRegister capacity {};
+    RefSlotOffsets offsets {};                             ///< Where the slot's fields lie.
+    SpectreGuard spectre = SpectreGuard::Enabled;          ///< Whether the row is clamped.
+    SpeculationBarrier barrier = SpeculationBarrier::None; ///< Whether its clamp is followed by csdb.
+};
+
+/// The row a table slot holding the word has, as the store makes it (runtime::Store::slotOf()):
+/// checkFunctionReference's row of the word's address, clamped as it clamps it (`csel …, xzr, lo`, then
+/// csdb under SpeculationBarrier::AfterClamp), replaced by 0 (`uxtb`, `cmp #Func`, `csel …, xzr, eq`, then
+/// csdb under SpectreGuard::Enabled and AfterClamp, as every select of the zero register takes) unless the
+/// word's kind is a function's. The address comes from a register a guest chose, so the row, which a
+/// later call_indirect jumps through, is formed only within the rows. RefStore's pointer and offsets are
+/// unread.
+/// @param writer Where the instructions go.
+/// @param store The word, the rows, their capacity and the modes.
+/// @return The row, or 0.
+[[nodiscard]] machine::VirtualRegister slotRowOf(Writer const& writer, RefStore const& store);
+
+/// storeTableElement: the word written in one store (stur x), then the slot's row (slotRowOf()).
+void storeRef(Writer const& writer, RefStore const& store);
 
 // --- Atomics (P21 Task 17)
 // ---------------------------------------------------------------------------------------------------

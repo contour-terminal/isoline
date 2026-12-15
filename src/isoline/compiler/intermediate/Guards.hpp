@@ -2,7 +2,7 @@
 #pragma once
 
 // The lowering contract of the operations that guard an access: what checkMemory, checkTable,
-// checkDispatch and guardAddress compute, exactly, as data and as constexpr functions. Selection (P5
+// checkFunctionReference and guardAddress compute, exactly, as data and as constexpr functions. Selection (P5
 // Task 13) lowers each of them to a compare, a branch to the trap and, under SpectreGuard::Enabled, a
 // select that replaces the guarded pointer by 0. The select's condition must be the trap's, bit for bit,
 // so that code running ahead of a mispredicted branch reads through a null pointer and never through
@@ -19,8 +19,8 @@
 //    without treating a negative difference as past the end, lets a memory smaller than its access, or an
 //    offset that wraps, through.
 //
-// Nothing but fixed field offsets is ever added to a guarded pointer after its select: a table element's
-// RefLayout offsets and a dispatch row's FunctionDispatch offsets, which stay within the element or row the
+// Nothing but fixed field offsets is ever added to a guarded pointer after its select: a table slot's
+// RefSlot offsets and a dispatch row's FunctionDispatch offsets, which stay within the slot or row the
 // select chose or within the first bytes past 0. A load or store has no offset of its own, and every use of
 // a pointer is held to come from its guard (GuardedUseTable), so an offset the guest chose never reaches an
 // address after its select, where it would make 0 + offset a guest-chosen absolute address under
@@ -79,22 +79,28 @@
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/Value.hpp>
 
 namespace isoline::compiler::intermediate
 {
 
-/// The bit at which a Ref's word holds its heap's kind: the word is kind | heap.kind << 8 | address << 32.
-inline constexpr auto RefWordHeapKindShift = 8U;
-/// The bit at which a Ref's word holds its address: the word is kind | heap.kind << 8 | address << 32.
-inline constexpr auto RefWordAddressShift = 32U;
+/// The bit at which a Ref's word holds its heap's kind (runtime::wordOf()).
+inline constexpr auto RefWordHeapKindShift = runtime::RefWordHeapKindShift;
+/// The bit at which a Ref's word holds its address (runtime::wordOf()).
+inline constexpr auto RefWordAddressShift = runtime::RefWordAddressShift;
 
 /// What a guard's index is compared against.
 enum class GuardBound : uint8_t
 {
-    None,         ///< Nothing: guardAddress and clampAddress compare nothing, their dominating check did.
-    MemoryBytes,  ///< The memory's bound operand: its size in bytes.
-    TableSize,    ///< The table's size (runtime::TableView::size).
-    DispatchRows, ///< The store's dispatch rows (runtime::DispatchView::rows).
+    None,        ///< Nothing: guardAddress and clampAddress compare nothing, their dominating check did.
+    MemoryBytes, ///< The memory's bound operand: its size in bytes.
+    TableSize,   ///< The table's size (runtime::TableView::size).
+    /// The capacity of the store's dispatch rows (ExecutionState::dispatchCapacity), compared only for the
+    /// select: an address the store issued lies below it, so nothing traps.
+    DispatchCapacity,
+    /// Nothing but null: a row a table slot holds (loadTableRow), formed within the store's dispatch rows
+    /// where the slot was made, is selected there; a null one traps.
+    StoredRow,
     /// The memory's declared minimum in bytes, statically: inBoundsAddress compares nothing at run time, and
     /// the verifier holds its offset + size to the minimum it is given.
     MemoryMinimum,
@@ -116,9 +122,8 @@ enum class EndOverflow : uint8_t
 /// UndefinedElement: the element index.
 enum class GuardSubject : uint8_t
 {
-    None,          ///< Nothing.
-    GuardedIndex,  ///< Its guarded index operand: checkTable's.
-    SecondOperand, ///< Its second operand: checkDispatch's, the element index the reference came from.
+    None,         ///< Nothing.
+    GuardedIndex, ///< Its guarded index operand: checkTable's.
 };
 
 /// Where a guard-page guard's index comes from under SpectreGuard::Enabled, the select that keeps a
@@ -259,21 +264,25 @@ inline constexpr auto GuardTable = std::to_array<GuardRow>({
       .subject = GuardSubject::GuardedIndex,
       .serves = Operation::CheckTable,
       .baseOperand = NoBaseOperand },
-    { .operation = Operation::CheckDispatch,
-      .indexOperand = 0,
-      .bound = GuardBound::DispatchRows,
+    // call_indirect's: the row a table slot holds, formed within the store's dispatch rows where the slot was
+    // made (Store::slotOf(), storeTableElement's clamp), so it compares nothing but null, which traps naming
+    // its index operand, the slot's; the slot's own pointer is checkTable's, clamped.
+    { .operation = Operation::LoadTableRow,
+      .indexOperand = 1,
+      .bound = GuardBound::StoredRow,
       .overflow = EndOverflow::Impossible,
-      .subject = GuardSubject::SecondOperand,
-      .serves = Operation::CheckDispatch,
+      .subject = GuardSubject::GuardedIndex,
+      .serves = Operation::CheckFunctionReference,
       .baseOperand = NoBaseOperand },
-    // call_ref's: it traps on a null reference, never on its address, which the store issued and so lies
-    // below its dispatch rows; its select clamps the address all the same (P5b Decision D8).
+    // call_ref's, the root of every dispatch row's use: it traps on a null reference, never on its address,
+    // which the store issued and so lies below its dispatch rows; its select clamps the row all the same (P5b
+    // Decision D8).
     { .operation = Operation::CheckFunctionReference,
       .indexOperand = 0,
-      .bound = GuardBound::DispatchRows,
+      .bound = GuardBound::DispatchCapacity,
       .overflow = EndOverflow::Impossible,
       .subject = GuardSubject::None,
-      .serves = Operation::CheckDispatch,
+      .serves = Operation::CheckFunctionReference,
       .baseOperand = NoBaseOperand },
 });
 
@@ -491,29 +500,34 @@ inline constexpr auto GuardedUseTable = std::to_array<GuardedUseRow>({
       .guard = Operation::CheckTable,
       .scope = GuardScope::Table,
       .extent = UseExtent::Element },
+    { .operation = Operation::LoadTableRow,
+      .operand = 0,
+      .guard = Operation::CheckTable,
+      .scope = GuardScope::Table,
+      .extent = UseExtent::Element },
     { .operation = Operation::LoadDispatchType,
       .operand = 0,
-      .guard = Operation::CheckDispatch,
+      .guard = Operation::CheckFunctionReference,
       .scope = GuardScope::None,
       .extent = UseExtent::Element },
     { .operation = Operation::CallIndirect,
       .operand = 0,
-      .guard = Operation::CheckDispatch,
+      .guard = Operation::CheckFunctionReference,
       .scope = GuardScope::None,
       .extent = UseExtent::Element },
     { .operation = Operation::CallReference,
       .operand = 0,
-      .guard = Operation::CheckDispatch,
+      .guard = Operation::CheckFunctionReference,
       .scope = GuardScope::None,
       .extent = UseExtent::Element },
     { .operation = Operation::ReturnCallIndirect,
       .operand = 0,
-      .guard = Operation::CheckDispatch,
+      .guard = Operation::CheckFunctionReference,
       .scope = GuardScope::None,
       .extent = UseExtent::Element },
     { .operation = Operation::ReturnCallReference,
       .operand = 0,
-      .guard = Operation::CheckDispatch,
+      .guard = Operation::CheckFunctionReference,
       .scope = GuardScope::None,
       .extent = UseExtent::Element },
     { .operation = Operation::LoadVector,
@@ -629,16 +643,17 @@ static_assert(
     return index;
 }
 
-/// What checkDispatch computes: the function address whose row its guarded address points at; none where
-/// it traps, which is where its select leaves 0.
+/// What checkFunctionReference computes of a non-null reference under SpectreGuard::Enabled, and the row
+/// storeTableElement writes beside a function's word: the function address whose row its guarded address
+/// points at; none at or past the capacity, which only a misspeculated path forms, where its select leaves 0.
 /// @param reference The non-null Ref's word: its address is bits 32 to 63.
-/// @param rows The store's dispatch rows.
-/// @return The address when it is below rows.
+/// @param capacity The capacity of the store's dispatch rows.
+/// @return The address when it is below capacity.
 [[nodiscard]] constexpr std::optional<uint64_t> guardFunctionAddress(uint64_t reference,
-                                                                     uint64_t rows) noexcept
+                                                                     uint64_t capacity) noexcept
 {
     auto const address = reference >> RefWordAddressShift;
-    if (address >= rows)
+    if (address >= capacity)
         return std::nullopt;
     return address;
 }

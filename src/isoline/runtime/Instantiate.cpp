@@ -65,9 +65,8 @@ namespace
     /// validation applies (validate::tableTypeMatches()), concrete types compared by TypeId.
     [[nodiscard]] bool tableMatches(TableInstance const& table, binary::TableType const& required)
     {
-        auto const current =
-            binary::TableType { .element = table.type.element,
-                                .limits = currentLimits(table.elements().size(), table.type.limits) };
+        auto const current = binary::TableType { .element = table.type.element,
+                                                 .limits = currentLimits(table.size(), table.type.limits) };
         return validate::tableTypeMatches(current, required, sameTypeId);
     }
 
@@ -276,7 +275,8 @@ namespace
         // --- Allocation ---
 
         /// What the module's own entities claim of the store's limits: its defined memories and
-        /// tables with their minimum sizes, the types the store does not hold yet, and its tags.
+        /// tables with their minimum sizes, the types the store does not hold yet, its tags and its
+        /// functions.
         [[nodiscard]] InstanceDemand demand() const noexcept
         {
             auto demand = InstanceDemand { .memories = module().memories.size(),
@@ -284,7 +284,8 @@ namespace
                                            .memoryBytes = 0,
                                            .tableElements = 0,
                                            .typeUnits = _newTypeUnits,
-                                           .tags = module().tags.size() };
+                                           .tags = module().tags.size(),
+                                           .functions = module().functions.size() };
             for (auto const& memory: module().memories)
                 demand.memoryBytes = saturatingAdd(demand.memoryBytes, minimumBytes(memory));
             for (auto const& table: module().tables)
@@ -305,6 +306,10 @@ namespace
                 return std::unexpected { admitted.error() };
             if (auto const fits = _store.checkInstanceDemand(demand()); !fits)
                 return std::unexpected { InstantiationError { fits.error() } };
+            // The functions' dispatch rows, committed before anything is added: rows committed for an
+            // instantiation that fails later are only the store's room for the next one.
+            if (auto const room = _store.reserveFunctions(module().functions.size()); !room)
+                return std::unexpected { instantiationError(room.error()) };
             auto pending = ModuleInstance { .validated = _validated,
                                             .module = _module,
                                             .code = _code,
@@ -444,8 +449,8 @@ namespace
                     continue;
                 auto const value = evaluate(table.init);
                 Require(std::holds_alternative<Ref>(value));
-                auto const elements = _store.table(instance().tables.at(imported + index)).elements();
-                std::ranges::fill(elements, std::get<Ref>(value));
+                auto const slots = _store.table(instance().tables.at(imported + index)).slots();
+                std::ranges::fill(slots, _store.slotOf(std::get<Ref>(value)));
             }
             return {};
         }
@@ -543,14 +548,16 @@ namespace
                 {
                     auto const offset = evaluate(segment.offset);
                     auto const refs = std::span<Ref const> { *instance().elements[index] };
-                    auto const elements = _store.table(instance().tables[segment.table]).elements();
-                    if (auto const copied = copySegment(refs,
-                                                        0,
-                                                        refs.size(),
-                                                        std::span { elements },
-                                                        addressOf(offset),
-                                                        TrapCode::OutOfBoundsTableAccess,
-                                                        granulePoll());
+                    auto const slots = _store.table(instance().tables[segment.table]).slots();
+                    if (auto const copied =
+                            copySegment(refs,
+                                        0,
+                                        refs.size(),
+                                        slots,
+                                        addressOf(offset),
+                                        TrapCode::OutOfBoundsTableAccess,
+                                        granulePoll(),
+                                        [this](Ref const& reference) { return _store.slotOf(reference); });
                         !copied)
                         return std::unexpected { copied.error() };
                 }

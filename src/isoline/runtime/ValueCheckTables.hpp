@@ -49,6 +49,25 @@ static_assert(meta::firstMisplacedRow<LastRefKind>(ReferenceTable, &ReferenceRow
                   == meta::NoMisplacedRow,
               "ReferenceTable must hold one row per RefKind, at the index of its enumerator");
 
+/// @p reference as every engine stores it: a null as its hierarchy's bottom (nullReference()), and anything
+/// else with the top of its kind's hierarchy as its heap, type index 0, since a non-null reference's heap
+/// depends only on its kind. What a host's reference, which checkValues() accepts naming any heap of its
+/// hierarchy, becomes in a table slot (Store::slotOf()).
+/// @param reference Any reference.
+/// @return Its stored form; a reference of no RefKind as it is.
+[[nodiscard]] constexpr Ref storedFormOf(Ref const& reference) noexcept
+{
+    auto const index = static_cast<std::size_t>(reference.kind);
+    if (index >= ReferenceTable.size())
+        return reference;
+    auto const& top = ReferenceTable[index].top;
+    if (!top)
+        return nullReference(reference.heap);
+    return Ref { .kind = reference.kind,
+                 .heap = binary::HeapType { .kind = *top, .typeIndex = 0 },
+                 .address = reference.address };
+}
+
 /// Which non-null references of its hierarchy a heap of some rank accepts.
 enum class Acceptance : uint8_t
 {

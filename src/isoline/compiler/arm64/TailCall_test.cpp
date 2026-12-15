@@ -12,7 +12,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <expected>
 #include <format>
 #include <memory>
@@ -35,6 +34,7 @@
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/testing/CodeBytes.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/RequireShadowStacks.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -52,6 +52,8 @@ using isoline::compiler::arm64::Mnemonic;
 using isoline::compiler::arm64::verifyTailBranches;
 using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::OperatingSystemAbi;
+using isoline::compiler::machine::testing::codeOf;
+using isoline::compiler::machine::testing::putWord;
 using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::compileModule;
 using isoline::execution::testing::configFor;
@@ -396,8 +398,8 @@ TEST_CASE("Arm64TailCall.branchesThroughX16")
         if (words[index] == BranchX16)
         {
             first = first.value_or(index);
-            auto const viaX9 = std::to_array<uint32_t>({ 0xAA0B'03E9U, 0xD61F'0120U }); // mov x9, x11; br x9
-            std::memcpy(mutated.data() + (4 * (index - 1)), viaX9.data(), sizeof(viaX9));
+            putWord(mutated, 4 * (index - 1), 0xAA0B'03E9U); // mov x9, x11
+            putWord(mutated, 4 * index, 0xD61F'0120U);       // br x9
         }
     REQUIRE(first.has_value());
     CHECK(verifyTailBranches(mutated, {}, {}, systemV)
@@ -641,9 +643,7 @@ TEST_CASE("MachineVerifier.noScratchWriteBeforeTheTailBranch")
     auto const fromX17 = moveIntoX16(17);                          // mov x16, x17
     auto const check = [](std::vector<uint32_t> const& words,
                           isoline::compiler::arm64::OsHardeningRow const& row) {
-        auto bytes = std::vector<std::byte>(4 * words.size());
-        std::memcpy(bytes.data(), words.data(), bytes.size());
-        return verifyTailBranches(bytes, {}, {}, row);
+        return verifyTailBranches(codeOf(words), {}, {}, row);
     };
     auto const failure = [](HardeningError error, uint32_t offset) {
         return std::expected<void, HardeningFailure> { std::unexpected {
@@ -946,9 +946,7 @@ TEST_CASE("Arm64Hardening.tailBranchesAuthenticate")
                           std::vector<uint32_t> const& direct,
                           std::vector<uint32_t> const& labels,
                           isoline::compiler::arm64::OsHardeningRow const& row) {
-        auto bytes = std::vector<std::byte>(4 * words.size());
-        std::memcpy(bytes.data(), words.data(), bytes.size());
-        return verifyTailBranches(bytes, direct, labels, row);
+        return verifyTailBranches(codeOf(words), direct, labels, row);
     };
     auto const unauthenticated = [](uint32_t offset) {
         return std::expected<void, HardeningFailure> { std::unexpected {
@@ -976,9 +974,7 @@ TEST_CASE("Arm64Hardening.tailBranchesAuthenticate")
     auto const movkW17 = uint32_t { 0x72A0'0011 } | (0x200U << 5); // movk w17, #0x200, lsl #16
     auto const addSpW17 = uint32_t { 0x8B31'43FF };                // add sp, sp, w17, uxtw
     auto const returning = std::vector { autiasp, movzW17, movkW17, addSpW17, wordOf(Mnemonic::Ret) };
-    auto bytes = std::vector<std::byte>(4 * returning.size());
-    std::memcpy(bytes.data(), returning.data(), bytes.size());
-    CHECK(isoline::compiler::arm64::verifyLandingPads(bytes, {}, {}, systemV).has_value());
+    CHECK(isoline::compiler::arm64::verifyLandingPads(codeOf(returning), {}, {}, systemV).has_value());
 }
 
 namespace

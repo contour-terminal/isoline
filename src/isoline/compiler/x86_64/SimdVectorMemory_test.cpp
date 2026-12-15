@@ -38,6 +38,7 @@
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/VectorConstantPool.hpp>
+#include <isoline/compiler/machine/testing/CodeBytes.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/ShufflePatterns.hpp>
@@ -57,6 +58,7 @@
 
 using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::CpuFeatures;
+using isoline::compiler::machine::testing::littleEndianAt;
 using isoline::compiler::x86_64::SelectionRowCount;
 using isoline::compiler::x86_64::SelectionTable;
 using isoline::compiler::x86_64::ShuffleLanes;
@@ -569,11 +571,10 @@ TEST_CASE("X86_64Simd.constantPoolIsDeterministic")
             REQUIRE(compiled.code.size() >= start + poolBytes);
             for (auto const [index, constant]: core::views::enumerate(expected))
             {
-                auto entry = std::array<uint64_t, 2> {};
-                std::memcpy(
-                    entry.data(), compiled.code.data() + start + (16 * static_cast<std::size_t>(index)), 16);
-                CHECK(entry[0] == constant.first);
-                CHECK(entry[1] == constant.second);
+                // Each half little-endian, as x86-64's data is on every host.
+                auto const at = start + (16 * static_cast<std::size_t>(index));
+                CHECK(littleEndianAt<uint64_t>(compiled.code, at) == constant.first);
+                CHECK(littleEndianAt<uint64_t>(compiled.code, at + 8) == constant.second);
             }
         }
     atTiers(moduleOf(textOf(First)), ProductionOnly, [&](TierRun const& run) {

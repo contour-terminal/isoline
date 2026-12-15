@@ -214,8 +214,8 @@ enum class OperandSignature : uint8_t
     /// clamped index it takes (clampAddress).
     IndexBaseGuard,
     Base,              ///< A memory's base (Pointer): an address no guard returned, which no access takes.
-    ConditionIndex,    ///< An I32 condition, then an index (I32 or I64): a trap's subject.
     RefIndex,          ///< A Ref, then an index (I32 or I64): a trap's subject.
+    PointerIndex,      ///< A Pointer, then an index (I32 or I64): a trap's subject.
     Variadic,          ///< Any number of values.
     PointerVariadic,   ///< A Pointer, then any number of values.
     ConditionVariadic, ///< An I32 condition or index, then any number of values.
@@ -287,11 +287,11 @@ inline constexpr auto OperandSignatureTable = std::to_array<OperandSignatureRow>
       .types = { OperandType::Integer, OperandType::Pointer, OperandType::Pointer },
       .count = 3 },
     { .signature = OperandSignature::Base, .types = { OperandType::Pointer }, .count = 1 },
-    { .signature = OperandSignature::ConditionIndex,
-      .types = { OperandType::I32, OperandType::Integer },
-      .count = 2 },
     { .signature = OperandSignature::RefIndex,
       .types = { OperandType::Ref, OperandType::Integer },
+      .count = 2 },
+    { .signature = OperandSignature::PointerIndex,
+      .types = { OperandType::Pointer, OperandType::Integer },
       .count = 2 },
     { .signature = OperandSignature::Variadic, .tail = OperandTail::Variadic },
     { .signature = OperandSignature::PointerVariadic,
@@ -351,6 +351,18 @@ enum class Extension : uint8_t
 
 /// The last Extension enumerator, for the range of an Extension immediate.
 inline constexpr auto LastExtension = Extension::Sign;
+
+/// What is known of a reference's nullness where checkFunctionReference reads it: its `nullness` immediate.
+enum class Nullness : uint8_t
+{
+    MaybeNull, ///< Nothing: the check tests the kind byte and traps on a null.
+    /// Not null: every path to the check passed a br_on_null's fall-through or a ref.as_non_null of the same
+    /// value, so its trap never fires and need not be emitted.
+    NonNull,
+};
+
+/// The last Nullness enumerator, for the range of a Nullness immediate.
+inline constexpr auto LastNullness = Nullness::NonNull;
 
 /// What a vector load does with the bytes it reads (P5b Task 18): the loadVector's `vector_load` immediate,
 /// one enumerator per form of binary::VectorShape a load takes, by width and extension.
@@ -424,26 +436,23 @@ enum class ImmediateField : uint8_t
     /// The bytes a check covers past its address: its access's width, or the span bounds-check elimination
     /// widened it to over the checks of its window (up to MaximumCheckSpan).
     Span,
-    Extension,           ///< An Extension.
-    Type,                ///< A Type: a FromImmediate result's.
-    Trap,                ///< A runtime::TrapCode.
-    Site,                ///< A runtime::PollSite.
-    FrameCost,           ///< A frame's stack values (validate::ValidatedModule::frameCost).
-    Stub,                ///< A runtime stub (the execution layer's RuntimeStubTable row).
-    Field,               ///< A ContextValue: what loadContext and storeContext name.
-    KindOffset,          ///< The byte offset of a table element's kind (runtime::RefLayout::kindOffset).
-    HeapKindOffset,      ///< The byte offset of its heap's kind (runtime::RefLayout::heapKindOffset).
-    HeapTypeIndexOffset, ///< The byte offset of its heap's type index
-                         ///< (runtime::RefLayout::heapTypeIndexOffset).
-    AddressOffset,       ///< The byte offset of its address (runtime::RefLayout::addressOffset).
-    Target,              ///< A branch target's BlockId; an ArgumentCount always follows it.
-    ArgumentCount,       ///< How many arguments the target before it takes.
-    AtomicOperation,     ///< A binary::AtomicOperation: an atomic read-modify-write's.
-    Lane,                ///< A vector's lane, counted in lanes of the instruction's `size`: below 16 / size.
-    ShuffleLane,         ///< One of i8x16.shuffle's lane indices: a byte of its two operands, below 32.
-    VectorLoad,          ///< A VectorLoad: what a loadVector does with the bytes it reads.
-    Lanes,               ///< A vector's float lane type, F32 or F64: what canonicalizeNanVector names.
-    Tag,                 ///< A tag index of the module: what a throw throws (P5b Decision D15).
+    Extension,       ///< An Extension.
+    Type,            ///< A Type: a FromImmediate result's.
+    Trap,            ///< A runtime::TrapCode.
+    Site,            ///< A runtime::PollSite.
+    FrameCost,       ///< A frame's stack values (validate::ValidatedModule::frameCost).
+    Stub,            ///< A runtime stub (the execution layer's RuntimeStubTable row).
+    Field,           ///< A ContextValue: what loadContext and storeContext name.
+    WordOffset,      ///< The byte offset of a table slot's word (runtime::RefSlotLayout::wordOffset).
+    RowOffset,       ///< The byte offset of its dispatch row (runtime::RefSlotLayout::rowOffset).
+    Target,          ///< A branch target's BlockId; an ArgumentCount always follows it.
+    ArgumentCount,   ///< How many arguments the target before it takes.
+    AtomicOperation, ///< A binary::AtomicOperation: an atomic read-modify-write's.
+    Lane,            ///< A vector's lane, counted in lanes of the instruction's `size`: below 16 / size.
+    ShuffleLane,     ///< One of i8x16.shuffle's lane indices: a byte of its two operands, below 32.
+    VectorLoad,      ///< A VectorLoad: what a loadVector does with the bytes it reads.
+    Lanes,           ///< A vector's float lane type, F32 or F64: what canonicalizeNanVector names.
+    Tag,             ///< A tag index of the module: what a throw throws (P5b Decision D15).
     /// How many of a safepoint's operands are its exception roots (P5b Decision D16): the root set's exnrefs,
     /// dead ones included, which follow its own operands.
     Roots,
@@ -454,11 +463,12 @@ enum class ImmediateField : uint8_t
     /// The innermost try_table around a safepoint, by its index among its function's handler records;
     /// NoHandler for none (ExceptionSite::innermostHandler).
     Handler,
-    Cell, ///< Which ExecutionState::hostScratch cell a caught value is read from (caughtValue).
+    Cell,     ///< Which ExecutionState::hostScratch cell a caught value is read from (caughtValue).
+    Nullness, ///< A Nullness: what is known of checkFunctionReference's reference.
 };
 
 /// The last ImmediateField enumerator, for checking ImmediateFieldTable's size.
-inline constexpr auto LastImmediateField = ImmediateField::Cell;
+inline constexpr auto LastImmediateField = ImmediateField::Nullness;
 
 /// One immediate field: its name in the Printer's text, and the values it may hold.
 struct ImmediateFieldRow
@@ -551,20 +561,12 @@ inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
       .name = "field",
       .values = ImmediateValues::UpTo,
       .maximum = std::to_underlying(LastContextValue) },
-    { .field = ImmediateField::KindOffset,
-      .name = "kind_offset",
+    { .field = ImmediateField::WordOffset,
+      .name = "word_offset",
       .values = ImmediateValues::UpTo,
       .maximum = detail::IndexMaximum },
-    { .field = ImmediateField::HeapKindOffset,
-      .name = "heap_kind_offset",
-      .values = ImmediateValues::UpTo,
-      .maximum = detail::IndexMaximum },
-    { .field = ImmediateField::HeapTypeIndexOffset,
-      .name = "heap_type_index_offset",
-      .values = ImmediateValues::UpTo,
-      .maximum = detail::IndexMaximum },
-    { .field = ImmediateField::AddressOffset,
-      .name = "address_offset",
+    { .field = ImmediateField::RowOffset,
+      .name = "row_offset",
       .values = ImmediateValues::UpTo,
       .maximum = detail::IndexMaximum },
     { .field = ImmediateField::Target,
@@ -619,6 +621,10 @@ inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
       .name = "cell",
       .values = ImmediateValues::UpTo,
       .maximum = detail::IndexMaximum },
+    { .field = ImmediateField::Nullness,
+      .name = "nullness",
+      .values = ImmediateValues::UpTo,
+      .maximum = std::to_underlying(LastNullness) },
 });
 
 /// The immediate layouts of Operations.def's ImmediateSchema column: the rows of ImmediateSchemaTable.
@@ -637,9 +643,12 @@ enum class ImmediateSchema : uint8_t
     Offset,      ///< {offset}: guardAddress.
     TableCheck,  ///< {table, trap}: checkTable.
     Table,       ///< {table}: tableSize.
-    /// {table, kind_offset, heap_kind_offset, heap_type_index_offset, address_offset}: loadTableElement and
-    /// storeTableElement, which read and write a table element's fields one by one at these offsets.
+    /// {table, word_offset, row_offset}: loadTableElement and storeTableElement, which read a table slot's
+    /// word at the first offset, and write it there and its dispatch row at the second.
     TableElement,
+    /// {table, row_offset, trap}: loadTableRow, which reads a table slot's dispatch row at the offset and
+    /// traps with the code where it is null.
+    TableRow,
     TypeIndex,    ///< {type_index}: typeId.
     GlobalType,   ///< {global, type}: loadGlobal, whose result is a numeric type or Ref.
     Global,       ///< {global}: storeGlobal.
@@ -669,12 +678,13 @@ enum class ImmediateSchema : uint8_t
     /// may unwind to in its own function, in unwind order (P5b Decisions D15 and D16). throwReference's, and
     /// what a call of SafepointCallTable appends to its own immediates where it is a safepoint.
     SafepointSite,
-    ThrowSite,   ///< {tag}, then SafepointSite's fields and exception edges: throw.
-    CaughtValue, ///< {cell, type}: caughtValue.
+    ThrowSite,              ///< {tag}, then SafepointSite's fields and exception edges: throw.
+    CaughtValue,            ///< {cell, type}: caughtValue.
+    FunctionReferenceCheck, ///< {trap, nullness}: checkFunctionReference.
 };
 
 /// The last ImmediateSchema enumerator, for checking ImmediateSchemaTable's size.
-inline constexpr auto LastImmediateSchema = ImmediateSchema::CaughtValue;
+inline constexpr auto LastImmediateSchema = ImmediateSchema::FunctionReferenceCheck;
 
 /// Which type a memory access's `size` immediate is checked against: an access is at most as wide as its
 /// type, a float access is as wide as its type, and only a narrower load extends with a sign.
@@ -717,8 +727,8 @@ namespace detail
     inline constexpr auto OffsetFields = std::to_array({ Offset });
     inline constexpr auto TableCheckFields = std::to_array({ Table, Trap });
     inline constexpr auto TableFields = std::to_array({ Table });
-    inline constexpr auto TableElementFields =
-        std::to_array({ Table, KindOffset, HeapKindOffset, HeapTypeIndexOffset, AddressOffset });
+    inline constexpr auto TableElementFields = std::to_array({ Table, WordOffset, RowOffset });
+    inline constexpr auto TableRowFields = std::to_array({ Table, RowOffset, Trap });
     inline constexpr auto TypeIndexFields = std::to_array({ TypeIndex });
     inline constexpr auto GlobalTypeFields = std::to_array({ Global, Type });
     inline constexpr auto GlobalFields = std::to_array({ Global });
@@ -759,6 +769,7 @@ namespace detail
     /// the site (P5b Decision D15).
     inline constexpr auto ExceptionEdgeFields = TargetFields;
     inline constexpr auto CaughtValueFields = std::to_array({ Cell, Type });
+    inline constexpr auto FunctionReferenceCheckFields = std::to_array({ Trap, Nullness });
 } // namespace detail
 
 /// Every immediate layout, in ImmediateSchema order.
@@ -788,6 +799,7 @@ inline constexpr auto ImmediateSchemaTable = std::to_array<ImmediateSchemaRow>({
     { .schema = ImmediateSchema::TableElement,
       .fixed = detail::TableElementFields,
       .repeated = detail::NoFields },
+    { .schema = ImmediateSchema::TableRow, .fixed = detail::TableRowFields, .repeated = detail::NoFields },
     { .schema = ImmediateSchema::TypeIndex, .fixed = detail::TypeIndexFields, .repeated = detail::NoFields },
     { .schema = ImmediateSchema::GlobalType,
       .fixed = detail::GlobalTypeFields,
@@ -848,6 +860,9 @@ inline constexpr auto ImmediateSchemaTable = std::to_array<ImmediateSchemaRow>({
       .fixed = detail::CaughtValueFields,
       .repeated = detail::NoFields,
       .types = WasmTypes },
+    { .schema = ImmediateSchema::FunctionReferenceCheck,
+      .fixed = detail::FunctionReferenceCheckFields,
+      .repeated = detail::NoFields },
 });
 
 /// Every operation of the intermediate representation, generated from Operations.def. Two bytes: P5b's

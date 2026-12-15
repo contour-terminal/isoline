@@ -284,7 +284,6 @@ namespace
                 {
                     case Operation::Removed: break;
                     case Operation::TrapIf:
-                    case Operation::TrapIfSubject:
                         if (foldTrapIf(block, position, index) == BlockEnd::Ended)
                             return {};
                         break;
@@ -339,8 +338,6 @@ namespace
                 _function.remove(index);
                 return BlockEnd::Continues;
             }
-            if (instruction.operation == Operation::TrapIfSubject)
-                return BlockEnd::Continues;
             auto const code = static_cast<runtime::TrapCode>(_function.immediates(instruction.immediates)[0]);
             endWithTrap(block, position, code);
             return BlockEnd::Ended;

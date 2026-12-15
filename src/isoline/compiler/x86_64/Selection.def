@@ -9,8 +9,9 @@
 // - Name: the SelectionRowId enumerator.
 // - RootOperation: the intermediate::Operation it selects.
 // - Pattern: what it asks of the operands (Pattern): Any, RhsConst32, RhsNonZeroConst, HighRhsConst8, StoredConst,
-//   RhsSingleUseLoad, AddressAddConst, ScaledIndexAdd, CompareIntoBranch, CompareIntoSelect, NarrowMemoryCopy,
-//   NarrowSharedMemoryCopy, UnusedResultConst, UnusedResult, StoredReadModifyWriteConst, StoredReadModifyWrite;
+//   RhsSingleUseLoad, AddressAddConst, ScaledIndexAdd, CompareIntoBranch, CompareIntoSelect, CompareIntoTrap,
+//   NarrowMemoryCopy, NarrowSharedMemoryCopy, UnusedResultConst, UnusedResult, StoredReadModifyWriteConst,
+//   StoredReadModifyWrite;
 //   and D23's fusions (Task 23c), each ahead of the rows it replaces: BitwiseTree3, RotateWordsByConstant,
 //   RotateQuadwordsByConstant, DotAccumulate.
 // - Requires: the CPU features the row needs, a set (requirements::Ssse3, Sse41, Sse41Tier, Sse42, Avx, AvxSsse3,
@@ -287,13 +288,13 @@ ISOLINE_SELECTION(AtomicCompareExchange, AtomicCompareExchange, Any,     Baselin
 ISOLINE_SELECTION(Fence,             Fence,             Any,               Baseline, 1,  of(Fence, Mfence))
 ISOLINE_SELECTION(SharedMemorySize,  SharedMemorySize,  Any,               Baseline, 2,  special(MemoryBound))
 ISOLINE_SELECTION(CheckTable,        CheckTable,        Any,               Baseline, 7,  special(CheckTable))
-ISOLINE_SELECTION(LoadTableElement,  LoadTableElement,  Any,               Baseline, 2,  special(LoadTableElement))
-ISOLINE_SELECTION(StoreTableElement, StoreTableElement, Any,               Baseline, 2,  special(StoreTableElement))
+ISOLINE_SELECTION(LoadTableElement,  LoadTableElement,  Any,               Baseline, 1,  special(LoadTableElement))
+ISOLINE_SELECTION(StoreTableElement, StoreTableElement, Any,               Baseline, 12, special(StoreTableElement))
 ISOLINE_SELECTION(TableSize,         TableSize,         Any,               Baseline, 2,  special(TableSize))
-ISOLINE_SELECTION(CheckDispatch,     CheckDispatch,     Any,               Baseline, 12, special(CheckDispatch))
+ISOLINE_SELECTION(LoadTableRow,      LoadTableRow,      Any,               Baseline, 3,  special(LoadTableRow))
 ISOLINE_SELECTION(LoadDispatchType,  LoadDispatchType,  Any,               Baseline, 2,  special(LoadDispatchType))
 ISOLINE_SELECTION(TypeId,            TypeId,            Any,               Baseline, 2,  special(TypeId))
-ISOLINE_SELECTION(CheckFunctionReference, CheckFunctionReference, Any,     Baseline, 12, special(CheckFunctionReference))
+ISOLINE_SELECTION(CheckFunctionReference, CheckFunctionReference, Any,     Baseline, 9,  special(CheckFunctionReference))
 ISOLINE_SELECTION(RefNull,           RefNull,           Any,               Baseline, 2,  special(RefNull))
 ISOLINE_SELECTION(RefFunc,           RefFunc,           Any,               Baseline, 2,  special(RefFunc))
 ISOLINE_SELECTION(RefIsNull,         RefIsNull,         Any,               Baseline, 2,  special(RefIsNull))
@@ -319,8 +320,8 @@ ISOLINE_SELECTION(SharedCopyMemory,  CallStub,          NarrowSharedMemoryCopy, 
 ISOLINE_SELECTION(FillMemory,        CallStub,          NarrowMemoryFill,  Baseline, 24, special(FillMemory))
 ISOLINE_SELECTION(SharedFillMemory,  CallStub,          NarrowSharedMemoryFill, Baseline, 24, special(SharedFillMemory))
 ISOLINE_SELECTION(CallStub,          CallStub,          Any,               Baseline, 8,  special(CallStub))
+ISOLINE_SELECTION(TrapIfCompare,     TrapIf,            CompareIntoTrap,   Baseline, 2,  special(CompareTrapIf))
 ISOLINE_SELECTION(TrapIf,            TrapIf,            Any,               Baseline, 2,  special(TrapIf))
-ISOLINE_SELECTION(TrapIfSubject,     TrapIfSubject,     Any,               Baseline, 2,  special(TrapIfSubject))
 ISOLINE_SELECTION(CaughtValue,        CaughtValue,       Any,                    Baseline, 2,  special(EmitterKind::CaughtValue))
 ISOLINE_SELECTION(Jump,              Jump,              Any,               Baseline, 2,  special(Jump))
 ISOLINE_SELECTION(BranchCompare,     Branch,            CompareIntoBranch, Baseline, 2,  special(CompareBranch))

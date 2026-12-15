@@ -324,6 +324,31 @@ std::vector<Example> vectorExamples()
     return result;
 }
 
+/// A dispatch row's TypeId read into a register: a type check whose cmp cannot read it in memory, the TypeId
+/// used twice. No translation emits that; the rewrite builds it.
+Example typeIdInARegister()
+{
+    auto checked = ModuleBuilder {};
+    checked.type(FuncType {});
+    checked.table(isoline::compiler::translation::testing::tableOf(isoline::binary::AddressType::I32));
+    checked.function(0, {}, code({ i32Const(0), { 0x11, 0x00, 0x00 } }));
+    return Example { .name = "a dispatch row's TypeId in a register",
+                     .module = std::move(checked),
+                     .options = SelectionOptions {
+                         .rewrite = [](isoline::compiler::intermediate::Function& function) {
+                             auto read = std::optional<isoline::compiler::intermediate::ValueId> {};
+                             for (auto const index: std::views::iota(0U, function.instructionCount()))
+                             {
+                                 auto const& instruction = function.instruction(index);
+                                 if (instruction.operation == Operation::LoadDispatchType)
+                                     read = function.operands(instruction.results)[0];
+                                 else if (instruction.operation == Operation::I32Ne && read)
+                                     std::ranges::fill(function.operands(instruction.operands), *read);
+                             }
+                             REQUIRE(read.has_value());
+                         } } };
+}
+
 /// Every opcode sample of the translation suite at @p features, and every numeric operation of two operands
 /// with its right operand a local, a constant and a load, with its comparisons into a branch and a select.
 std::vector<Example> examples()
@@ -609,6 +634,7 @@ std::vector<Example> examples()
                                        .module = std::move(dispatched),
                                        .options = SelectionOptions { .spectre = spectre, .abi = abi } });
         }
+    result.push_back(typeIdInARegister());
     // The entry poll and charge where the prologue cannot run them: after another poll, after another
     // instruction, in another block. No translation emits that; the rewrite builds it.
     auto late = ModuleBuilder {};
@@ -1423,6 +1449,60 @@ TEST_CASE("Selector.floatOrderingsFoldIntoTheirBranchAndSelect")
     }
 }
 
+TEST_CASE("Selector.andsWithAConstantTestIntoTheirBranchAndSelect")
+{
+    // A branch or a select on an and with a constant of one use, in the block, or on its zero test, tests the
+    // operand against the constant (test x, imm) with no and, no copy for it and no test of its result: the
+    // callref benchmark's mov r13, rbx; and r13d, 15; test r13d, r13d; je is test ebx, 15; je. An and of a
+    // second use, or with a constant no immediate holds, keeps its and. Lowering.andsWithAConstantTested-
+    // MatchTheReference runs them.
+    auto const i32 = isoline::binary::I32;
+    auto const i64 = isoline::binary::I64;
+    struct Row
+    {
+        std::string_view name;
+        ValueType type;
+        Bytes condition;       ///< Its instructions, leaving the I32 condition.
+        std::string_view test; ///< The test it emits; empty where its and stays.
+    };
+    auto const and32 = code({ localGet(0), i32Const(15), { 0x71 } });
+    auto const and64 = code({ localGet(0), i64Const(-16), { 0x83 } });
+    auto const wide64 = code({ localGet(0), i64Const(int64_t { 1 } << 40), { 0x83 } });
+    auto const rows = std::to_array<Row>({
+        { "i32: x & 15", i32, and32, "Test32RI" },
+        { "i32: eqz(x & 15)", i32, code({ and32, { 0x45 } }), "Test32RI" },
+        { "i64: x & -16, wrapped", i64, code({ and64, { 0xA7 } }), "" },
+        { "i64: eqz(x & -16)", i64, code({ and64, { 0x50 } }), "Test64RI" },
+        { "i64: eqz(x & 1 << 40), no immediate", i64, code({ wide64, { 0x50 } }), "" },
+        { "i32: eqz(x & 15), the and stored too",
+          i32,
+          code({ and32, { 0x22, 0x02 }, { 0x45 }, i32Const(0), localGet(2), { 0x36, 0x02, 0x00 } }),
+          "" },
+    });
+    auto const isAnd = [](std::string_view name) {
+        return name.starts_with("And");
+    };
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        // block (br_if 0 (condition)) end: a branch on it.
+        auto const branch = selectOf(
+            moduleOf(row.type, row.type, code({ { 0x02, 0x40 }, row.condition, { 0x0D, 0x00 }, { 0x0B } })));
+        auto const branchNames = namesOf(*branch->function);
+        INFO(joined(branchNames));
+        // select(1, 0, condition): a cmov on it.
+        auto const select = selectOf(moduleOf(
+            row.type, row.type, code({ i32Const(1), i32Const(0), row.condition, { 0x1B }, { 0x1A } })));
+        auto const selectNames = namesOf(*select->function);
+        INFO(joined(selectNames));
+        auto const fused = !row.test.empty();
+        CHECK((std::ranges::count_if(branchNames, isAnd) == 0) == fused);
+        CHECK((std::ranges::count_if(selectNames, isAnd) == 0) == fused);
+        if (fused)
+            CHECK(std::ranges::contains(selectNames, row.test));
+    }
+}
+
 TEST_CASE("Selector.twoAddressCopiesMoveTheWholeRegister")
 {
     // A two-address I32 operation copies its first operand and rewrites the copy with a 32-bit form, which
@@ -2146,4 +2226,74 @@ TEST_CASE("Selector.spectreRowsFollowStrategy")
             CHECK(std::ranges::contains(names, std::string_view { "Cmovcc64RM" })
                   == (!elided && spectre == SpectreGuard::Enabled));
         }
+}
+
+TEST_CASE("Selector.comparisonsFoldIntoTrapsAndNullTests")
+{
+    // A trap's or a branch's condition defined by a comparison of one use in the block is that comparison's
+    // flags (CompareIntoTrap, CompareIntoBranch): no setcc, no movzx, no second test. ref.is_null is such a
+    // comparison, a test of the Ref's kind byte; and call_ref tests no reference translation proved not null.
+    struct Case
+    {
+        std::string_view name;              ///< What it is.
+        std::string_view body;              ///< Function 0's body, of (param i32 i32) (result i32).
+        std::vector<SelectionRowId> rows;   ///< The fusing rows it selects, once each.
+        std::vector<SelectionRowId> unused; ///< The rows it no longer selects.
+        uint32_t byteTests; ///< How many Test8RR it holds outside a compare-branch, which names its form.
+    };
+    using enum SelectionRowId;
+    auto const cases = std::to_array<Case>({
+        { "call_indirect: the type check",
+          "(call_indirect $t (type $unary) (local.get 1) (local.get 0))",
+          { TrapIfCompare },
+          { TrapIf, I32Ne, LoadDispatchType },
+          0 },
+        { "ref.as_non_null, then call_ref: one test, the trap's",
+          "(call_ref $unary (local.get 1) (ref.as_non_null (table.get $typed (local.get 0))))",
+          { TrapIfCompare },
+          { TrapIf, RefIsNull },
+          1 },
+        { "br_on_null, then call_ref: one test, the branch's",
+          "(block $null (return (call_ref $unary (local.get 1)"
+          " (br_on_null $null (table.get $typed (local.get 0)))))) (i32.const -1)",
+          { BranchCompare },
+          { Branch, RefIsNull },
+          0 },
+        { "call_ref of a reference not proved: its own test",
+          "(call_ref $unary (local.get 1) (table.get $typed (local.get 0)))",
+          {},
+          { RefIsNull },
+          1 },
+        { "a division's zero divisor",
+          "(i32.div_u (local.get 0) (local.get 1))",
+          { TrapIfCompare },
+          { TrapIf, I32Eqz },
+          0 },
+    });
+    for (auto const& [name, body, rows, unused, byteTests]: cases)
+    {
+        INFO(name);
+        auto const wat = std::format(R"((module
+  (type $unary (func (param i32) (result i32)))
+  (table $t 2 funcref)
+  (table $typed 2 (ref null $unary))
+  (func (param i32 i32) (result i32) {}))
+)",
+                                     body);
+        auto bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+        REQUIRE(bytes.has_value());
+        auto const selected = selectOf(*bytes);
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        for (auto const row: rows)
+            CHECK(selected->statistics.hitsOf(row) == 1);
+        for (auto const row: unused)
+            CHECK(selected->statistics.hitsOf(row) == 0);
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "Setcc8R" }));
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "Movzx32R8" }));
+        CHECK(std::ranges::count(names, std::string_view { "Test8RR" }) == byteTests);
+        // call_indirect's type check reads the row's TypeId in memory.
+        if (name.starts_with("call_indirect"))
+            CHECK(std::ranges::contains(names, std::string_view { "Cmp32RM" }));
+    }
 }

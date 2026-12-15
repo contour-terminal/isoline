@@ -34,6 +34,10 @@
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
+#ifdef __linux__
+    #include <sys/stat.h> // mkfifo: the sink's system is Linux's alone (ProfilerSinkLinux.cpp)
+#endif
+
 using isoline::compiler::CodeRegion;
 using isoline::compiler::CodeRegionKind;
 using isoline::execution::IProfilerSink;
@@ -841,9 +845,19 @@ TEST_CASE("Profiler.hostSystemIsLinuxs")
     CHECK(posix.open(link.string(), FileCreation::Append) == std::unexpected { FileFailure::Refused });
     CHECK(posix.open((scratch.path() / "missing" / "file").string(), FileCreation::Append)
           == std::unexpected { FileFailure::Refused });
-    // A device that refuses writes, and has no mapping.
+    // A device that refuses writes.
     auto full = posix.open("/dev/full", FileCreation::Append);
     REQUIRE(full.has_value());
     CHECK((*full)->write(bytesOfText("x")) == std::unexpected { FileFailure::Refused });
-    CHECK((*full)->mapExecutable() == std::unexpected { FileFailure::Refused });
+#ifdef __linux__
+    // A file that has no mapping: a FIFO of the test's own (mmap answers ENODEV). Not /dev/full, whose
+    // mapping SELinux denies with an audit alert on every run; the FIFO is an ordinary temporary file to it.
+    // The sink opens O_RDWR, which on Linux, the one system this sink runs on, opens a FIFO without waiting
+    // for a peer.
+    auto const fifo = scratch.path() / "fifo";
+    REQUIRE(::mkfifo(fifo.c_str(), 0600) == 0);
+    auto pipe = posix.open(fifo.string(), FileCreation::Append);
+    REQUIRE(pipe.has_value());
+    CHECK((*pipe)->mapExecutable() == std::unexpected { FileFailure::Refused });
+#endif
 }

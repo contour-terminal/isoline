@@ -126,10 +126,11 @@ constexpr auto LargeElements = uint32_t { (2 * BulkPollElements) + 100 };
     return module;
 }
 
-/// The elements of table 0 of @p harness.
-[[nodiscard]] std::span<Ref> tableOf(Harness& harness)
+/// The references table 0 of @p harness holds.
+[[nodiscard]] std::vector<Ref> tableOf(Harness& harness)
 {
-    return harness.store().table(harness.instance().tables.at(0)).elements();
+    auto const elements = harness.store().table(harness.instance().tables.at(0)).elements();
+    return { elements.begin(), elements.end() };
 }
 
 /// A funcref to function 0 of @p harness, null where @p present is false.
@@ -145,9 +146,9 @@ constexpr auto LargeElements = uint32_t { (2 * BulkPollElements) + 100 };
 /// Sets the elements of table 0 of @p harness to alternate: function 0 at the indices of @p parity.
 void alternate(Harness& harness, uint32_t parity)
 {
-    auto const elements = tableOf(harness);
-    for (auto const index: std::views::iota(std::size_t { 0 }, elements.size()))
-        elements[index] = functionOrNull(harness, index % 2 == parity);
+    auto const slots = harness.store().table(harness.instance().tables.at(0)).slots();
+    for (auto const index: std::views::iota(std::size_t { 0 }, slots.size()))
+        slots[index] = harness.store().slotOf(functionOrNull(harness, index % 2 == parity));
 }
 
 /// Whether each element of @p elements is null.

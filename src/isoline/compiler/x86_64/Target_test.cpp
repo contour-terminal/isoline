@@ -93,14 +93,14 @@ TEST_CASE("Target.constraintsFollowTheEncodingTable")
     CHECK(divide[1].role == isoline::compiler::machine::OperandRole::UseDef);
     CHECK(divide[2].fixed == 2);
     CHECK(target->constraints(opcodeOf(Mnemonic::Push64R)).size() == 1);
-    // A Wasm call's rows: the target and the bytes it pops, six General and eight Float arguments, one
-    // clobber set (not one row per register it clobbers), two General and two Float results; a stub's the
-    // host's General ones. A tail call's: its four leading operands, the arguments and the clobbers, no
-    // result.
+    // A Wasm call's rows: the target, the bytes it pops and the callee's ContextOnReturn, six General and
+    // eight Float arguments, one clobber set (not one row per register it clobbers), two General and two
+    // Float results; a stub's the host's General ones. A tail call's: its four leading operands, the
+    // arguments and the clobbers, no result.
     auto const direct = target->constraints(opcodeOf(Pseudo::CallDirect));
-    CHECK(direct.size() == 2 + 6 + 8 + 1 + 4);
-    CHECK(direct[2 + 6 + 8].role == isoline::compiler::machine::OperandRole::Clobber);
-    CHECK(direct[2 + 6 + 8 + 1].fixed == 0);
+    CHECK(direct.size() == 3 + 6 + 8 + 1 + 4);
+    CHECK(direct[3 + 6 + 8].role == isoline::compiler::machine::OperandRole::Clobber);
+    CHECK(direct[3 + 6 + 8 + 1].fixed == 0);
     auto const tail = target->constraints(opcodeOf(Pseudo::TailCallDirect));
     CHECK(tail.size() == 4 + 6 + 8 + 1);
     CHECK(tail.back().role == isoline::compiler::machine::OperandRole::Clobber);
@@ -365,7 +365,7 @@ TEST_CASE("Target.constraintTablesRebuildAtRuntime")
                                  std::span { built.rows }.first(built.count)));
     }
     using Constraints = x64::PseudoConstraints<x64::SystemVConvention>;
-    auto lead = std::array { x64::detail::NotRead, x64::detail::NotRead };
+    auto lead = std::array { x64::detail::NotRead, x64::detail::NotRead, x64::detail::NotRead };
     auto const direct = x64::detail::callRows<Constraints::DirectLayout.size()>(
         lead, x64::WasmInternalConvention, x64::detail::Positions::Each, x64::detail::Positions::Each);
     CHECK(std::ranges::equal(direct, Constraints::CallDirect));
@@ -374,8 +374,9 @@ TEST_CASE("Target.constraintTablesRebuildAtRuntime")
         lead, x64::WasmInternalConvention, x64::detail::Positions::None, x64::detail::Positions::None);
     CHECK(bare[0] == lead[0]);
     CHECK(bare[1] == lead[1]);
-    CHECK(bare[2].role == isoline::compiler::machine::OperandRole::Clobber);
-    CHECK(std::ranges::all_of(std::span { bare }.subspan(3), [](auto const& row) {
+    CHECK(bare[2] == lead[2]);
+    CHECK(bare[3].role == isoline::compiler::machine::OperandRole::Clobber);
+    CHECK(std::ranges::all_of(std::span { bare }.subspan(4), [](auto const& row) {
         return row == isoline::compiler::machine::OperandConstraint {};
     }));
     auto const leadCount = lead.size();

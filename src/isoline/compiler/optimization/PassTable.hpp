@@ -10,14 +10,14 @@
 // removed while a path reaches it, nor moved, nor merged with another, but a load ForwardStoredValues
 // replaces by the value its block already holds for those bytes; so every reachable poll, pollStored,
 // enterFrame, leaveFrame, storeContext, call, store and trap stays where translation put it, and every
-// guard (checkMemory, checkTable, checkDispatch) with it. No pass folds an offset into an address, merges two
-// guards, or reuses one guard's result for another access, but EliminateBoundsChecks: it alone removes
-// checkMemory, by intermediate/Guards.hpp's two rules (a constant index within the memory's declared minimum
-// becomes inBoundsAddress; a check a dominating one covers takes its address, through guardAddress), after
-// widening a block's first check of an index to the bytes of its window's later ones, which traps where any
-// of them would and nothing observable lies between; it counts each in PassStatistics, and no other pass
-// creates or rewrites a Pointer. Code no path reaches (after a
-// trap, or in a block no edge enters) goes with its polls and guards, which never run.
+// guard (checkMemory, checkTable, loadTableRow, checkFunctionReference) with it. No pass folds an offset into
+// an address, merges two guards, or reuses one guard's result for another access, but EliminateBoundsChecks:
+// it alone removes checkMemory, by intermediate/Guards.hpp's two rules (a constant index within the memory's
+// declared minimum becomes inBoundsAddress; a check a dominating one covers takes its address, through
+// guardAddress), after widening a block's first check of an index to the bytes of its window's later ones,
+// which traps where any of them would and nothing observable lies between; it counts each in PassStatistics,
+// and no other pass creates or rewrites a Pointer. Code no path reaches (after a trap, or in a block no edge
+// enters) goes with its polls and guards, which never run.
 
 #include <algorithm>
 #include <array>

@@ -66,7 +66,24 @@ A `Ref` travels through compiled code as one 64-bit word, `kind | heap.kind << 8
 (`RefWordHeapKindShift`, `RefWordAddressShift`): in a register, a spill slot, a block parameter or an argument
 like an `I64`. It is exact with typed function references too (P5b Decision D3): a non-null reference's head
 depends only on its kind and a null's only on its hierarchy (its bottom), so `heap.typeIndex` is always 0.
-Table elements are read and written field by field through the published `RefLayout`.
+A table slot (`runtime::RefSlot`, 16 bytes) holds that word, read and written whole, and beside it the dispatch row
+of the function it names, null for any other reference: what the store gives a reference it puts in a table
+(`Store::slotOf()`), and what compiled `table.set` computes from the word as the store does (`slotRowOf()`), the
+address clamped against `dispatchCapacity` under Spectre mitigation like every other step from an address to a
+row. Only those two make a slot; everything else copies slots, which carry their rows.
+
+A function's dispatch row (`runtime::FunctionDispatch`: code, context, `TypeId` and its own function address,
+24 bytes) lies at `dispatchRows + address × 24`: the store reserves its rows once
+(`runtime::DispatchRowTable`, `StoreLimits::maxFunctionInstances` of them) and commits them as functions are added, so
+they never move, and `ExecutionState::dispatchRows` and `dispatchCapacity` are fixed for the store's life. A
+row's address is two instructions from the Ref word's (`lea t, [a + a*2]; lea row, [rows + t*8]`, arm64's
+`add t, a, a, lsl #1; add row, rows, t, lsl #3`), and every such step from an address compares nothing to trap,
+as the store issued the address: under `SpectreGuard::Enabled` the address is compared against the capacity,
+and at or past it, which only a misspeculated path forms, the row's address is replaced by 0. `call_indirect`
+takes no such step: `loadTableRow` reads the row its table slot holds, which the store or `table.set` formed
+that way, and traps `UninitializedElement` where it is null. A call through a row loads its code and context;
+a host row's (code null) path reads the function address it passes to `CallHost` from the row, so no address
+travels beside the row, and a clamped row of 0 makes that load fault.
 
 `call_ref` (P5b Decision D8) is `checkFunctionReference`, which traps `NullFunctionReference` on a null
 reference and returns its dispatch row's guarded address, then `callReference` through that row, as
@@ -481,7 +498,8 @@ by the difference and switches `rbp` to it out of line, in a link-only code rang
 established), then moves the arguments and jumps alike; it reserves twice the callee's area as its outgoing area, so
 that the moved link never lands on an argument still to move, and nothing is ever written below `rsp`. A tail call
 through a dispatch row takes `r14` from the row and jumps to its code; a host row (code null) is called out of line
-instead, its results returned by the function's own epilogue, the frame released before the call as the reference
+instead, by the function address the row holds (`FunctionDispatch::address`, so that no address travels beside
+the row), its results returned by the function's own epilogue, the frame released before the call as the reference
 releases it. A jump leaves the shadow stack as the chain's first call left it, so CET needs nothing. A tail call
 reserves compile memory as its call does (`CompileWeightOpcodes`: `return_call` a call, `return_call_indirect` and
 `return_call_ref` a `call_indirect`); no weight probe of its own measures it yet (`Hostile_test.cpp`'s
@@ -741,8 +759,8 @@ holds it), and `throw` and `throw_ref` are terminators. The edge count per funct
 Each (site, clause) gets a landing pad of its own, a split edge block: it reads the caught values with
 `caught_value` from `ExecutionState::hostScratch` (the payload one value per cell where the clause catches by tag,
 then the exnref in the next cell, `exceptionReferenceCell()`, where it hands it), reloads the context values the
-function reads (memory base and bound, table views, the dispatch view), and jumps to the label as a branch from
-outside the `try_table`. Where the clause's label is a `loop`, the pad jumps instead to the loop's *exception back
+function reads (memory base and bound, table views), and jumps to the label as a branch from outside the
+`try_table`. Where the clause's label is a `loop`, the pad jumps instead to the loop's *exception back
 edge*: one cold block per loop (and per `BackEdgePoll` its pads need), made by the first pad that needs it, which
 polls `PollSite::LoopBackEdge` and jumps to the header. So each taken edge still charges its step, as the
 reference's branch does, but the function has one poll for all of those pads rather than one per pad. A poll's
@@ -1424,7 +1442,7 @@ speculationBarrier`, part of the engine identity and so of the cache key). The s
 - **Without the guard** the sequence is the same without `csel` and `csdb`. A check of offset 0 whose one
   access is in its block leaves the address to that access: `[xBase, wIndex, uxtw]`.
 - **Tables** clamp the element pointer, `data + index << 4`, with `csel …, lo[; csdb]`. **Dispatch rows**
-  clamp the function address before the chunk walk and the row after it. **br_table** clamps its index to
+  clamp the row's address, `rows + address × 24`, with `cmp xAddress, xCapacity; csel …, lo[; csdb]`. **br_table** clamps its index to
   the default entry (Task 9).
 
 A memory pointer's register therefore holds the end of the access its root check covered, and each access

@@ -42,6 +42,7 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
+#include <isoline/runtime/testing/DispatchRows.hpp>
 #include <isoline/runtime/testing/ProvidedMemory.hpp>
 
 using isoline::execution::FaultHandler;
@@ -404,10 +405,11 @@ TEST_CASE("GuardPages.providedMemoryWithAShortGuardIsRefused", "[guardpages]")
             [](uint64_t) { return isoline::runtime::testing::GrowDecision::Grant; }
         };
         auto store = Store { cappedLimits(),
-                             isoline::runtime::StoreServices { .allocator = allocator,
-                                                               .guardPageLayout = published.layout,
-                                                               .dispatchRows =
-                                                                   isoline::runtime::DispatchRows::Kept } };
+                             isoline::runtime::StoreServices {
+                                 .allocator = allocator,
+                                 .guardPageLayout = published.layout,
+                                 .dispatchRows = isoline::runtime::testing::keptDispatchRows(
+                                     cappedLimits().maxFunctionInstances) } };
         auto const bounds = isoline::execution::ThreadStackBounds {};
         auto executor = isoline::execution::CompiledExecutor::create(
             isoline::execution::CompiledExecutorConfig {
@@ -528,7 +530,8 @@ void instantiateUnder(MemoryLayout codeLayout,
         Store { cappedLimits(),
                 isoline::runtime::StoreServices { .allocator = allocator,
                                                   .guardPageLayout = storeLayout,
-                                                  .dispatchRows = isoline::runtime::DispatchRows::Kept } };
+                                                  .dispatchRows = isoline::runtime::testing::keptDispatchRows(
+                                                      cappedLimits().maxFunctionInstances) } };
     auto const bounds = isoline::execution::ThreadStackBounds {};
     auto const config =
         isoline::execution::CompiledExecutorConfig { Deterministic, uint64_t { 1 } << 20, executorLayout };

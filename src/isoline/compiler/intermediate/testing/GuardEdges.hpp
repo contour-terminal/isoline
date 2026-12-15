@@ -21,6 +21,9 @@ enum class EdgeOutcome : uint8_t
 {
     Traps, ///< It traps, and its select leaves 0.
     Fits,  ///< It passes, and its pointer addresses the row's `fits`.
+    /// It does not trap, as only a misspeculated path forms it: under SpectreGuard::Enabled its select
+    /// leaves 0 (checkFunctionReference's address at or past the capacity, and slotRowOf()'s).
+    Clamps,
 };
 
 namespace detail
@@ -126,12 +129,12 @@ inline constexpr auto TableGuardEdges = std::to_array<TableGuardEdge>({
     { Type::I64, detail::All - 1, detail::All, EdgeOutcome::Fits, detail::All - 1 },
 });
 
-/// One input of checkDispatch.
+/// One input of checkFunctionReference's row, and of slotRowOf()'s.
 struct DispatchGuardEdge
 {
     uint64_t reference;  ///< The non-null Ref's word: its address in bits 32 to 63.
-    uint64_t rows;       ///< The store's dispatch rows.
-    EdgeOutcome outcome; ///< Whether it fits.
+    uint64_t capacity;   ///< The capacity of the store's dispatch rows.
+    EdgeOutcome outcome; ///< Whether it fits, or is clamped.
     uint64_t fits;       ///< The function address when it fits; 0 otherwise.
 };
 
@@ -141,14 +144,16 @@ struct DispatchGuardEdge
     return (address << RefWordAddressShift) | low;
 }
 
-/// checkDispatch's edges: the last row of a chunk, the rows themselves, an address past 2^31, no rows; the
-/// word's low bits never move the row.
+/// The dispatch row's edges: the last row of the default capacity (StoreLimits::maxFunctionInstances), the
+/// capacity itself, 2^32 - 1, an address whose row lies past 2^32 * 8 bytes (address * 3 overflows 32 bits),
+/// no rows; the word's low bits never move the row.
 inline constexpr auto DispatchGuardEdges = std::to_array<DispatchGuardEdge>({
     { refWordOf(0, 1), 1, EdgeOutcome::Fits, 0 },
-    { refWordOf(4'095, 0xFFFF), 4'096, EdgeOutcome::Fits, 4'095 },
-    { refWordOf(4'096, 0), 4'096, EdgeOutcome::Traps, 0 },
-    { refWordOf(0xFFFF'FFFF, 1), 4'096, EdgeOutcome::Traps, 0 },
-    { refWordOf(7, 1), 0, EdgeOutcome::Traps, 0 },
+    { refWordOf(4'194'303, 0xFFFF), 4'194'304, EdgeOutcome::Fits, 4'194'303 },
+    { refWordOf(4'194'304, 0), 4'194'304, EdgeOutcome::Clamps, 0 },
+    { refWordOf(0xFFFF'FFFF, 1), 4'194'304, EdgeOutcome::Clamps, 0 },
+    { refWordOf(0xFFFF'FFFE, 1), 0xFFFF'FFFF, EdgeOutcome::Fits, 0xFFFF'FFFE },
+    { refWordOf(7, 1), 0, EdgeOutcome::Clamps, 0 },
 });
 
 } // namespace isoline::compiler::intermediate::testing

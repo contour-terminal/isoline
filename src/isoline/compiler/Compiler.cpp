@@ -181,7 +181,11 @@ namespace
             _interruption { cancellation },
             _module { module },
             _sealer { sealer },
-            _contextReload { translation::contextReloadOf(module) }
+            _contextReload { translation::contextReloadOf(module) },
+            // Only a module that reloads its context after every call reads it.
+            _contextOnReturn { _contextReload == machine::ContextReload::AfterEveryCall
+                                   ? translation::contextOnReturnOf(module)
+                                   : std::vector<machine::ContextOnReturn> {} }
         {
         }
 
@@ -444,7 +448,8 @@ namespace
                                                .verification = BuildVerification,
                                                .importedFunctions = importedFunctionsOf(_module.module()),
                                                .codeIndex = codeIndex,
-                                               .contextReload = _contextReload };
+                                               .contextReload = _contextReload,
+                                               .contextOnReturn = _contextOnReturn };
             auto charge = ArenaLiveInCharge { _arena };
             auto const allocator = registerallocation::LinearScanAllocator { _config.limits, charge };
             // Every temporary of the function, from its own monotonic arena: given back chunk by chunk once
@@ -608,6 +613,9 @@ namespace
         ICodeSealer* _sealer; ///< Where the code is sealed from the buffer; none to hold it in CompiledCode.
         /// Whether the module's functions reload their context after every call (P5b Decision D7).
         machine::ContextReload _contextReload;
+        /// Per code index, whether its function returns with its caller's context (P5b Decision D7); empty
+        /// where the module does not reload its context.
+        std::vector<machine::ContextOnReturn> _contextOnReturn;
         /// Per code index compiled so far, the guest memory accesses translation counted in its function.
         std::vector<uint64_t> _memoryAccesses;
         /// Per code index compiled so far, its stack-map records' count (P5b Decision D22's cap growth).
@@ -901,6 +909,7 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
                                                        .memory = memory,
                                                        .memoryMinimumBytes = input.memoryMinimumBytes,
                                                        .contextReload = input.contextReload,
+                                                       .contextOnReturn = input.contextOnReturn,
                                                        .siteTables = siteTablesOf(input),
                                                        .lowered = input.target.loweredFeatures() };
     return translated.and_then([&](intermediate::Function& function) {

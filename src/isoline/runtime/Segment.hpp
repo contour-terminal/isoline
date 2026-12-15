@@ -8,10 +8,12 @@
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <functional>
 #include <limits>
 #include <ranges>
 #include <span>
 #include <type_traits>
+#include <utility>
 
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/OptimizationBarrier.hpp>
@@ -337,26 +339,28 @@ template <RangeWidth Width = RangeWidth::Wide, typename T, GranulePoll Poll>
 }
 
 /// Copies part of a segment into a table or memory, as table.init and memory.init do, and as
-/// instantiation does with each whole active segment: both ranges are checked before anything is
-/// copied, so an out-of-bounds copy changes nothing, and masked by rangeMask(), so that code ahead of a
-/// mispredicted check copies nothing. The copy runs in granules of BulkPollBytes
-/// bytes, polling before each, so a poll that fails leaves the granules before it copied.
+/// instantiation does with each whole active segment, each item made what @p target holds by @p project:
+/// both ranges are checked before anything is copied, so an out-of-bounds copy changes nothing, and masked by
+/// rangeMask(), so that code ahead of a mispredicted check copies nothing. The copy runs in granules of
+/// BulkPollBytes bytes, polling before each, so a poll that fails leaves the granules before it copied.
 /// @param segment The segment's items: element references or data bytes; empty once dropped.
 /// @param source The first item of @p segment to copy.
 /// @param count How many items to copy.
-/// @param target The table's elements or the memory's bytes; of the item type @p segment names.
+/// @param target The table's slots or the memory's bytes.
 /// @param destination Where in @p target the first item goes.
 /// @param outOfBounds The trap either range out of bounds ends with.
 /// @param poll Polled before each granule.
+/// @param project What a segment's item is in @p target: a reference's table slot (Store::slotOf()).
 /// @return Nothing, the trap @p outOfBounds, or the poll's error.
-template <typename T, GranulePoll Poll>
-[[nodiscard]] std::expected<void, Trap> copySegment(std::span<T const> segment,
+template <typename S, typename T, GranulePoll Poll, std::invocable<S const&> Project>
+[[nodiscard]] std::expected<void, Trap> copySegment(std::span<S const> segment,
                                                     uint64_t source,
                                                     uint64_t count,
-                                                    std::type_identity_t<std::span<T>> target,
+                                                    std::span<T> target,
                                                     uint64_t destination,
                                                     TrapCode outOfBounds,
-                                                    Poll poll)
+                                                    Poll poll,
+                                                    Project project)
 {
     // Spectre: ahead of a mispredicted check both ranges are masked to empty ones at the start (rangeMask()).
     auto const checked = checkedRanges<RangeWidth::Wide>(std::array {
@@ -370,16 +374,39 @@ template <typename T, GranulePoll Poll>
     // A segment is never the table or memory it is copied into, so the granules go upwards. By value: a
     // captured local's address would keep it in memory, where the mask's value reaches the copy only through
     // it.
-    return forEachGranule(count,
-                          GranuleItems<T>,
-                          GranuleOrder::Ascending,
-                          poll,
-                          [segment, target, source, destination](uint64_t offset, uint64_t size) {
-                              std::ranges::copy(segment.subspan(static_cast<std::size_t>(source + offset),
-                                                                static_cast<std::size_t>(size)),
-                                                target.begin()
-                                                    + static_cast<std::ptrdiff_t>(destination + offset));
-                          });
+    return forEachGranule(
+        count,
+        GranuleItems<T>,
+        GranuleOrder::Ascending,
+        poll,
+        [segment, target, source, destination, &project](uint64_t offset, uint64_t size) {
+            std::ranges::transform(
+                segment.subspan(static_cast<std::size_t>(source + offset), static_cast<std::size_t>(size)),
+                target.begin() + static_cast<std::ptrdiff_t>(destination + offset),
+                project);
+        });
+}
+
+/// copySegment() of items @p target holds as they are: a data segment's bytes.
+/// @param segment The segment's items; empty once dropped.
+/// @param source The first item of @p segment to copy.
+/// @param count How many items to copy.
+/// @param target The memory's bytes; of the item type @p segment names.
+/// @param destination Where in @p target the first item goes.
+/// @param outOfBounds The trap either range out of bounds ends with.
+/// @param poll Polled before each granule.
+/// @return Nothing, the trap @p outOfBounds, or the poll's error.
+template <typename T, GranulePoll Poll>
+[[nodiscard]] std::expected<void, Trap> copySegment(std::span<T const> segment,
+                                                    uint64_t source,
+                                                    uint64_t count,
+                                                    std::type_identity_t<std::span<T>> target,
+                                                    uint64_t destination,
+                                                    TrapCode outOfBounds,
+                                                    Poll poll)
+{
+    return copySegment(
+        segment, source, count, target, destination, outOfBounds, std::move(poll), std::identity {});
 }
 
 /// copySegment() of a data segment into a shared memory, as memory.init and an active data segment do there:

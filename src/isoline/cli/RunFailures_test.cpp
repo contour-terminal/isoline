@@ -48,6 +48,10 @@ TEST_CASE("RunFailures.storeRefusalsNameTheirReason")
         storeFailure(api::StoreError::NoBackendForHost, "a.wasm"),
         Refusal::EngineRefused,
         "a.wasm: error: the engine cannot run here: the compiled engine has no backend for this host");
+    requireFailure(storeFailure(api::StoreError::HostMemory, "a.wasm"),
+                   Refusal::EngineRefused,
+                   "a.wasm: error: the engine cannot run here: the host refused the address space of the "
+                   "store's dispatch rows");
 }
 
 TEST_CASE("RunFailures.callsEndInATrapOrAnInternalError")

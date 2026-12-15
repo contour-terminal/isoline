@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <optional>
 #include <ranges>
+#include <vector>
 
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
@@ -157,5 +158,17 @@ inline constexpr auto ContextSlotReaders = std::to_array({ binary::Opcode::TryTa
 /// @param module The validated module.
 /// @return Its ContextReload.
 [[nodiscard]] machine::ContextReload contextReloadOf(validate::ValidatedModule const& module);
+
+/// Per code index of @p module, whether its function returns with the InstanceContext register it was
+/// entered with (machine::ContextOnReturn): MayDiffer for a body holding a call whose row's ReloadCause says
+/// it may leave another instance's context behind (return_call_indirect, return_call_ref, a return_call of an
+/// import), dead code included, and for every function that reaches one by direct return_calls of the
+/// module's functions; Kept for every other. Its other calls restore the register (the context slot's reload,
+/// RestoreInstanceContext, the host convention's callee-saved r14/x27), so they never make it MayDiffer.
+/// Linear: one pass over the bodies, then one over the direct tail-call edges.
+/// @param module The validated module.
+/// @return One ContextOnReturn per function of its code section.
+[[nodiscard]] std::vector<machine::ContextOnReturn> contextOnReturnOf(
+    validate::ValidatedModule const& module);
 
 } // namespace isoline::compiler::translation

@@ -433,7 +433,7 @@ VirtualRegister loadField(Writer const& writer, VirtualRegister record, uint64_t
 
 VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
 {
-    static_assert(std::has_single_bit(RefBytes), "a table element is addressed by a shift");
+    static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
     auto const index = guardedIndex(writer, check.indexType, check.index, check.indexHighHalf);
     compare(writer, index, check.size);
     trapNaming(writer, ConditionCode::CarrySet, check.code, index);
@@ -443,77 +443,67 @@ VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
                   writer.use(check.data),
                   writer.use(index),
                   immediate(0),
-                  immediate(std::countr_zero(RefBytes)) });
+                  immediate(std::countr_zero(RefSlotBytes)) });
     if (check.spectre == SpectreGuard::Disabled)
         return pointer;
     return clamped(writer, pointer, ConditionCode::CarryClear, check.barrier);
 }
 
-VirtualRegister dispatchRowOf(Writer const& writer, VirtualRegister view, VirtualRegister address)
+VirtualRegister dispatchRowOf(Writer const& writer, VirtualRegister rows, VirtualRegister address)
 {
-    static_assert(std::has_single_bit(runtime::DispatchChunkRows));
-    constexpr auto ChunkShift = std::countr_zero(runtime::DispatchChunkRows);
-    auto const chunks = loadField(
-        writer, view, layoutOf(DispatchViewField::Chunks).offset, layoutOf(DispatchViewField::Chunks).size);
-    // lsr #k is ubfm #k, #63.
-    auto const chunk = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::UbfmX,
-                { writer.def(chunk), writer.use(address), immediate(ChunkShift), immediate(63) });
-    auto const rows = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::LdrXRegister, { writer.def(rows), writer.indexed(chunks, chunk, 8) });
-    // The row within the chunk, times the row's size, plus the chunk's rows.
-    auto const within = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::UbfmX,
-                { writer.def(within), writer.use(address), immediate(0), immediate(ChunkShift - 1) });
-    auto const size = constantOf(writer, sizeof(runtime::FunctionDispatch));
+    static_assert(sizeof(runtime::FunctionDispatch) == std::size_t { 3 } * 8,
+                  "a row is three words: address * 3 * 8");
+    auto const triple = writer.create(RegisterClass::General);
+    writer.emit(Mnemonic::AddShiftedX,
+                { writer.def(triple), writer.use(address), writer.use(address), immediate(0), immediate(1) });
     auto const pointer = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::MaddX,
-                { writer.def(pointer), writer.use(within), writer.use(size), writer.use(rows) });
+    writer.emit(Mnemonic::AddShiftedX,
+                { writer.def(pointer), writer.use(rows), writer.use(triple), immediate(0), immediate(3) });
     return pointer;
 }
 
 namespace
 {
-    /// The dispatch row of @p address under SpectreGuard::Enabled: the flags hold the compare of @p address
-    /// with @p rows, and an address at or past the rows selects row 0 of chunk 0 and returns 0 for its
-    /// pointer (checkDispatch's and checkFunctionReference's selects).
+    /// The dispatch row of the address @p reference holds (word >> 32) in @p rows: under
+    /// SpectreGuard::Enabled replaced by 0 where the address is at or past @p capacity, which only a
+    /// misspeculated path forms (checkFunctionReference's select, and slotRowOf()'s), and followed by csdb
+    /// where @p barrier asks.
     /// @param writer Where the instructions go.
-    /// @param view The dispatch view.
-    /// @param address The reference's address.
-    /// @param rows The view's row count.
-    /// @param barrier Whether each select is followed by csdb.
+    /// @param reference The Ref's word.
+    /// @param rows The store's dispatch rows.
+    /// @param capacity Their capacity; unread under SpectreGuard::Disabled.
+    /// @param spectre Whether the row is clamped.
+    /// @param barrier Whether its clamp is followed by csdb.
     /// @return The row's pointer, or 0.
-    [[nodiscard]] VirtualRegister clampedDispatchRowOf(Writer const& writer,
-                                                       VirtualRegister view,
-                                                       VirtualRegister address,
+    [[nodiscard]] VirtualRegister guardedDispatchRowOf(Writer const& writer,
+                                                       VirtualRegister reference,
                                                        VirtualRegister rows,
+                                                       VirtualRegister capacity,
+                                                       SpectreGuard spectre,
                                                        SpeculationBarrier barrier)
     {
-        auto const pointer =
-            dispatchRowOf(writer, view, clamped(writer, address, ConditionCode::CarryClear, barrier));
-        // The compare is repeated for the second select rather than trusted across the chunk walk.
-        compare(writer, address, rows);
+        auto const address = writer.create(RegisterClass::General);
+        writer.emit(Mnemonic::UbfmX,
+                    { writer.def(address),
+                      writer.use(reference),
+                      immediate(intermediate::RefWordAddressShift),
+                      immediate(63) });
+        auto const pointer = dispatchRowOf(writer, rows, address);
+        if (spectre == SpectreGuard::Disabled)
+            return pointer;
+        compare(writer, address, capacity);
         return clamped(writer, pointer, ConditionCode::CarryClear, barrier);
     }
 } // namespace
 
-VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check)
+VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load)
 {
-    auto const rows = loadField(
-        writer, check.view, layoutOf(DispatchViewField::Rows).offset, layoutOf(DispatchViewField::Rows).size);
-    auto const address = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::UbfmX,
-                { writer.def(address),
-                  writer.use(check.reference),
-                  immediate(intermediate::RefWordAddressShift),
-                  immediate(63) });
-    auto const subject = guardedIndex(writer, check.indexType, check.index, check.indexHighHalf);
-    compare(writer, address, rows);
-    trapNaming(writer, ConditionCode::CarrySet, check.code, subject);
-    if (check.spectre == SpectreGuard::Disabled)
-        return dispatchRowOf(writer, check.view, address);
-    // Misspeculated past the trap, the chunk is loaded for address 0, and the row's address is 0.
-    return clampedDispatchRowOf(writer, check.view, address, rows, check.barrier);
+    auto const row = writer.create(RegisterClass::General);
+    writer.emit(Mnemonic::LdurX, { writer.def(row), writer.at(load.slot, load.rowOffset) });
+    writer.emit(Mnemonic::SubsImmediateX,
+                { zeroRegister(machine::OperandRole::Def), writer.use(row), immediate(0), immediate(0) });
+    trapNaming(writer, ConditionCode::Equal, load.code, load.index);
+    return row;
 }
 
 VirtualRegister checkFunctionReference(Writer const& writer, FunctionReferenceCheck const& check)
@@ -522,85 +512,42 @@ VirtualRegister checkFunctionReference(Writer const& writer, FunctionReferenceCh
     writer.emit(Mnemonic::AndsImmediateX,
                 { zeroRegister(machine::OperandRole::Def), writer.use(check.reference), immediate(0xFF) });
     trapIf(writer, ConditionCode::Equal, check.code);
-    auto const address = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::UbfmX,
-                { writer.def(address),
-                  writer.use(check.reference),
-                  immediate(intermediate::RefWordAddressShift),
-                  immediate(63) });
-    if (check.spectre == SpectreGuard::Disabled)
-        return dispatchRowOf(writer, check.view, address);
-    // checkDispatch's selects without its trap: an address past the rows loads the chunk of address 0, and
-    // its row's address is 0.
-    auto const rows = loadField(
-        writer, check.view, layoutOf(DispatchViewField::Rows).offset, layoutOf(DispatchViewField::Rows).size);
-    compare(writer, address, rows);
-    return clampedDispatchRowOf(writer, check.view, address, rows, check.barrier);
+    return guardedDispatchRowOf(
+        writer, check.reference, check.rows, check.capacity, check.spectre, check.barrier);
 }
 
-VirtualRegister dispatchAddressOf(Writer const& writer,
-                                  VirtualRegister row,
-                                  VirtualRegister reference,
-                                  SpectreGuard spectre,
-                                  SpeculationBarrier barrier)
+VirtualRegister loadRef(Writer const& writer, VirtualRegister pointer, RefSlotOffsets const& offsets)
 {
-    auto const address = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::UbfmX,
-                { writer.def(address),
-                  writer.use(reference),
-                  immediate(intermediate::RefWordAddressShift),
-                  immediate(63) });
-    if (spectre == SpectreGuard::Disabled)
-        return address;
-    // A real row never lies at address 0.
-    writer.emit(Mnemonic::SubsImmediateX,
-                { zeroRegister(machine::OperandRole::Def), writer.use(row), immediate(0), immediate(0) });
-    return clamped(writer, address, ConditionCode::NotEqual, barrier);
-}
-
-VirtualRegister loadRef(Writer const& writer, VirtualRegister pointer, RefOffsets const& offsets)
-{
-    auto const kind = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::LdurB, { writer.def(kind), writer.at(pointer, offsets.kind) });
-    auto const heap = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::LdurB, { writer.def(heap), writer.at(pointer, offsets.heapKind) });
-    auto const kinds = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::OrrShiftedW,
-                { writer.def(kinds),
-                  writer.use(kind),
-                  writer.use(heap),
-                  immediate(0),
-                  immediate(intermediate::RefWordHeapKindShift) });
-    auto const address = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::LdurW, { writer.def(address), writer.at(pointer, offsets.address) });
     auto const word = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::OrrShiftedX,
-                { writer.def(word),
-                  writer.use(kinds),
-                  writer.use(address),
-                  immediate(0),
-                  immediate(intermediate::RefWordAddressShift) });
+    writer.emit(Mnemonic::LdurX, { writer.def(word), writer.at(pointer, offsets.word) });
     return word;
 }
 
-void storeRef(Writer const& writer, VirtualRegister pointer, VirtualRegister word, RefOffsets const& offsets)
+VirtualRegister slotRowOf(Writer const& writer, RefStore const& store)
 {
-    // lsr #n is ubfm #n, #63; a byte store writes the register's low byte.
-    auto const shifted = [&](uint32_t shift) {
-        auto const result = writer.create(RegisterClass::General);
-        writer.emit(Mnemonic::UbfmX,
-                    { writer.def(result), writer.use(word), immediate(shift), immediate(63) });
-        return result;
-    };
-    writer.emit(Mnemonic::SturB, { writer.use(word), writer.at(pointer, offsets.kind) });
-    writer.emit(
-        Mnemonic::SturB,
-        { writer.use(shifted(intermediate::RefWordHeapKindShift)), writer.at(pointer, offsets.heapKind) });
-    writer.emit(Mnemonic::SturW,
-                { zeroRegister(machine::OperandRole::Use), writer.at(pointer, offsets.heapTypeIndex) });
-    writer.emit(
-        Mnemonic::SturW,
-        { writer.use(shifted(intermediate::RefWordAddressShift)), writer.at(pointer, offsets.address) });
+    auto const row =
+        guardedDispatchRowOf(writer, store.word, store.rows, store.capacity, store.spectre, store.barrier);
+    // uxtb is ubfm #0, #7: the kind byte.
+    auto const kind = writer.create(RegisterClass::General);
+    writer.emit(Mnemonic::UbfmX, { writer.def(kind), writer.use(store.word), immediate(0), immediate(7) });
+    writer.emit(Mnemonic::SubsImmediateX,
+                { zeroRegister(machine::OperandRole::Def),
+                  writer.use(kind),
+                  immediate(std::to_underlying(runtime::RefKind::Func)),
+                  immediate(0) });
+    // Not a bound, but a select of the zero register all the same, which takes the barrier every such select
+    // takes (Arm64Memory.speculationBarrierOnlyWhereAskedFor).
+    return clamped(writer,
+                   row,
+                   ConditionCode::Equal,
+                   store.spectre == SpectreGuard::Enabled ? store.barrier : SpeculationBarrier::None);
+}
+
+void storeRef(Writer const& writer, RefStore const& store)
+{
+    writer.emit(Mnemonic::SturX, { writer.use(store.word), writer.at(store.pointer, store.offsets.word) });
+    writer.emit(Mnemonic::SturX,
+                { writer.use(slotRowOf(writer, store)), writer.at(store.pointer, store.offsets.row) });
 }
 
 } // namespace isoline::compiler::arm64

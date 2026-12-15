@@ -28,6 +28,7 @@
 #include <isoline/compiler/translation/testing/Translation.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/RefSlot.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 using isoline::binary::AddressType;
@@ -281,10 +282,10 @@ TEST_CASE("MemoryTranslation.everyStubRowCallsItsStub")
 
 TEST_CASE("MemoryTranslation.callIndirectCheckOrder")
 {
-    // call_indirect, in the reference's order: the element (UndefinedElement), a null element
-    // (UninitializedElement, naming the index), the dispatch row (UndefinedElement, naming the index), the
-    // type (IndirectCallTypeMismatch), then the call of the row, all before the callee's entry. The countdown
-    // stored at the first trap site is the call's: no second store.
+    // call_indirect, in the reference's order: the slot (UndefinedElement), its dispatch row, read from the
+    // slot, null for a null element (UninitializedElement, naming the index), the type
+    // (IndirectCallTypeMismatch), then the call of the row, all before the callee's entry. The word is never
+    // read. The countdown stored at the first trap site is the call's: no second store.
     auto builder = ModuleBuilder {};
     builder.type(FuncType { .params = { I64 }, .results = { I32 } });
     builder.type(FuncType { .params = { I64, I32 }, .results = { I32 } });
@@ -294,10 +295,7 @@ TEST_CASE("MemoryTranslation.callIndirectCheckOrder")
     auto const& function = *translated->function;
     auto const first = onlyOf(function, Operation::CheckTable);
     auto const expected = std::to_array({ Operation::CheckTable,
-                                          Operation::LoadTableElement,
-                                          Operation::RefIsNull,
-                                          Operation::TrapIfSubject,
-                                          Operation::CheckDispatch,
+                                          Operation::LoadTableRow,
                                           Operation::LoadDispatchType,
                                           Operation::TypeId,
                                           Operation::I32Ne,
@@ -309,16 +307,17 @@ TEST_CASE("MemoryTranslation.callIndirectCheckOrder")
     auto const index = operandsOf(function, first)[0];
     CHECK(function.typeOf(index) == Type::I32);
     CHECK(immediatesOf(function, first)[1] == immediateOf(TrapCode::UndefinedElement));
-    auto const nullTrap = first + 3;
-    CHECK(operandsOf(function, nullTrap)[1] == index);
-    CHECK(immediatesOf(function, nullTrap)[0] == immediateOf(TrapCode::UninitializedElement));
-    auto const dispatch = first + 4;
-    CHECK(operandsOf(function, dispatch)[0] == resultOf(function, first + 1));
+    auto const dispatch = first + 1;
+    REQUIRE(operandsOf(function, dispatch).size() == 2);
+    CHECK(operandsOf(function, dispatch)[0] == resultOf(function, first));
     CHECK(operandsOf(function, dispatch)[1] == index);
-    CHECK(immediatesOf(function, dispatch)[0] == immediateOf(TrapCode::UndefinedElement));
-    CHECK(immediatesOf(function, first + 6)[0] == 0);
-    CHECK(immediatesOf(function, first + 8)[0] == immediateOf(TrapCode::IndirectCallTypeMismatch));
-    auto const call = first + 9;
+    CHECK(std::ranges::equal(immediatesOf(function, dispatch),
+                             std::array { uint64_t { 0 },
+                                          uint64_t { isoline::runtime::RefSlot::layout().rowOffset },
+                                          immediateOf(TrapCode::UninitializedElement) }));
+    CHECK(immediatesOf(function, first + 3)[0] == 0);
+    CHECK(immediatesOf(function, first + 5)[0] == immediateOf(TrapCode::IndirectCallTypeMismatch));
+    auto const call = first + 6;
     auto const arguments = operandsOf(function, call);
     REQUIRE(arguments.size() == 2);
     CHECK(arguments[0] == resultOf(function, dispatch));
@@ -330,8 +329,8 @@ TEST_CASE("MemoryTranslation.callIndirectCheckOrder")
 TEST_CASE("MemoryTranslation.tableElementsByField")
 {
     // A defined table's table.set: checkTable (OutOfBoundsTableAccess), then storeTableElement, whose
-    // immediates name the table and RefLayout's four field offsets; no 16-byte access anywhere. table.get
-    // reads the same fields.
+    // immediates name the table and where RefSlot's word and row lie; no 16-byte access anywhere. table.get
+    // reads the same slot.
     auto builder = oneFunction(FuncType { .params = { I32 }, .results = {} },
                                {},
                                code({ localGet(0),
@@ -342,10 +341,8 @@ TEST_CASE("MemoryTranslation.tableElementsByField")
     auto const translated = translateOf(builder);
     auto const& function = *translated->function;
     CHECK(instructionsOf(function, Operation::CallStub).empty());
-    auto const& layout = isoline::runtime::RefLayoutOfRef;
-    auto const fields = std::array<uint64_t, 5> {
-        0, layout.kindOffset, layout.heapKindOffset, layout.heapTypeIndexOffset, layout.addressOffset
-    };
+    constexpr auto Layout = isoline::runtime::RefSlot::layout();
+    auto const fields = std::array<uint64_t, 3> { 0, Layout.wordOffset, Layout.rowOffset };
     auto const store = onlyOf(function, Operation::StoreTableElement);
     CHECK(std::ranges::equal(immediatesOf(function, store), fields));
     CHECK(std::ranges::equal(immediatesOf(function, onlyOf(function, Operation::LoadTableElement)), fields));

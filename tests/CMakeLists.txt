@@ -218,6 +218,13 @@ set_tests_properties(spec-selftest-component-core-skip PROPERTIES LABELS unit
 # exactly as many commands as the row pins. An `exclude` row names a file that is deliberately not imported.
 # The rules each source's files run by: wasm-tools' own tests validate their components and run nothing
 # else, so a component of them is instantiated only when a command acts on it.
+# The engines a file of the staged async features runs on: the compiled engine only where the core suites run
+# it too, a backend generating code for the host (ISOLINE_HOST_RUNS_COMPILED_CODE, tests/spec/CMakeLists.txt).
+get_property(componentSpecHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+set(componentSpecEngines reference interpreter)
+if(componentSpecHostRunsCompiledCode)
+    list(APPEND componentSpecEngines compiled)
+endif()
 set(componentSuite_component-model component)
 set(componentSuite_component-wasm-tools wasm-tools)
 set(componentSuite_component-wasmtime component)
@@ -246,7 +253,7 @@ foreach(entry IN LISTS componentSpecFiles)
         --features "${CMAKE_MATCH_4}" --suite "${componentSuite_${CMAKE_MATCH_1}}"
         --component-features "${CMAKE_MATCH_5}")
     if(CMAKE_MATCH_5 MATCHES "(^|,)cm-async(,|$)")
-        foreach(engine IN ITEMS reference interpreter compiled)
+        foreach(engine IN LISTS componentSpecEngines)
             foreach(mode IN ITEMS production deterministic)
                 add_test(NAME ${testName}.${engine}.${mode}
                          COMMAND isoline_spec_runner ${componentRunArguments} --engine ${engine} --mode ${mode})
@@ -640,6 +647,12 @@ if(Python3_Interpreter_FOUND)
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select_test.py")
     set_tests_properties(check-spectre-select-selftest PROPERTIES LABELS lint)
     get_property(isolineDispatchNames GLOBAL PROPERTY ISOLINE_INTERPRETER_DISPATCH_NAMES)
+    # The target's objdump where the toolchain names one (CMAKE_OBJDUMP: a cross build's
+    # s390x-linux-gnu-objdump), so that the checker reads a cross build's objects, then skips an ISA it has
+    # no rule for (SKIP_RETURN_CODE below) rather than failing to read them.
+    if(CMAKE_OBJDUMP)
+        set(ISOLINE_OBJDUMP "${CMAKE_OBJDUMP}" CACHE FILEPATH "The objdump interpreter-spectre-select reads with")
+    endif()
     find_program(ISOLINE_OBJDUMP NAMES objdump llvm-objdump)
     if(isolineDispatchNames AND ISOLINE_OBJDUMP AND NOT WIN32 AND NOT APPLE
        AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$" AND NOT ISOLINE_SANITIZE
@@ -993,6 +1006,9 @@ add_test(NAME CpuFeatureCap.absentWithoutTheTests
          COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckCpuFeatureCapSelection.cmake")
 set_tests_properties(CpuFeatureCap.absentWithoutTheTests PROPERTIES LABELS unit)
+# A cross build's emulator, for a cmake -P script that runs a test binary itself: a list, passed with | between
+# its items (the -P scripts split it again). Defined before its first use, CpuFeatureCap.unknownNameAborts'.
+string(REPLACE ";" "|" isolineTestEmulator "${CMAKE_CROSSCOMPILING_EMULATOR}")
 # Where the build has the cap, each platform's reader runs with a value in its environment (#185 review): a
 # known cap is read and caps the probe; an unknown name aborts, naming the caps. The target's name, so that a
 # cross build runs it through its emulator.
@@ -1393,11 +1409,11 @@ set(isolineContractRows
     "Contract.Observer.releaseFrameWithTheBudgetLent|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Store.invocationEndsSettled|_store->_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Store.bindOnlyModuleFunctions|!functions\\[address\\]\\.isHost\\(\\)"
-    "Contract.Store.bindOnlyExistingFunctions|address < _dispatchView\\.rows"
+    "Contract.Store.bindOnlyExistingFunctions|address < _functions\\.size\\(\\)"
     # GCC 16 with modules prints this expression elaborated: "...FunctionInstance::moduleInstance) ==
     # ((unsigned int)((const uint32_t)moduleInstance))".
     "Contract.Store.bindOnlyTheInstancesOwnFunctions|.*functions.*moduleInstance\\)? == .*moduleInstance"
-    "Contract.Store.bindOnlyWhereRowsAreKept|_dispatchRows == DispatchRows::Kept"
+    "Contract.Store.bindOnlyWhereRowsAreKept|_dispatchRows\\.has_value\\(\\)"
     "Contract.Store.refusedGrowLeavesTheMemory|_view\\.bytes == before\\.bytes && \\(before\\.bytes == 0 \\|\\| _view\\.base == before\\.base\\)"
     "Contract.Store.grantedGrowReachesItsSize|_view\\.bytes == newBytes"
     "Contract.Listing.wholeOperations|row\\.words <= code\\.size\\(\\)"
@@ -1503,8 +1519,6 @@ endforeach()
 # Every [.contract] case of isoline_test has a row above, and every row a case: a case without a row
 # would never run.
 string(REPLACE ";" "," isolineContractCaseList "${isolineContractCases}")
-# A cross build's emulator runs the binary there too; a list, passed with | between its items.
-string(REPLACE ";" "|" isolineTestEmulator "${CMAKE_CROSSCOMPILING_EMULATOR}")
 add_test(NAME contract-rows-complete
          COMMAND ${CMAKE_COMMAND} -DTEST_BINARY=$<TARGET_FILE:isoline_test> "-DTEST_EMULATOR=${isolineTestEmulator}"
                  "-DEXPECTED=${isolineContractCaseList}" -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckContractRows.cmake")

@@ -24,6 +24,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
@@ -394,6 +395,71 @@ TEST_CASE("Lowering.andsOfANotMatchTheReference")
                               == Value { I64 { .bits = (~a & b) ^ (a + b) } });
                 }
     }
+}
+
+TEST_CASE("Lowering.andsWithAConstantTestedMatchTheReference")
+{
+    // A branch and a select on an and with a constant, or on its zero test, as test x, imm (testedAndOf()),
+    // executed: masks of the sign bit and of high bits, whose immediates sign-extend, over values that set
+    // and clear each of them.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    struct Row
+    {
+        std::string_view type; ///< i32 or i64.
+        int64_t mask;          ///< The and's constant.
+        bool zeroTest;         ///< Whether the condition is the and's zero test.
+    };
+    constexpr auto Rows = std::to_array<Row>({ { "i32", 15, false },
+                                               { "i32", 15, true },
+                                               { "i32", std::numeric_limits<int32_t>::min(), false },
+                                               { "i32", std::numeric_limits<int32_t>::min(), true },
+                                               { "i64", -16, true },
+                                               { "i64", 0x7fff'ffff, true },
+                                               { "i64", std::numeric_limits<int32_t>::min(), true } });
+    auto wat = std::string { "(module" };
+    for (auto const& row: Rows)
+    {
+        auto const masked = std::format("({0}.and (local.get 0) ({0}.const {1}))", row.type, row.mask);
+        // An i64's condition is its zero test: br_if and select read an i32.
+        auto const condition = row.zeroTest ? std::format("({}.eqz {})", row.type, masked) : masked;
+        // The branch's: br_if out with 1, else 2. The select's: 3 or 4.
+        wat += std::format(" (func (param {0}) (result i32) (block (br_if 0 {1}) (return (i32.const 2)))"
+                           " (i32.const 1))",
+                           row.type,
+                           condition);
+        wat += std::format(
+            " (func (param {0}) (result i32) (select (i32.const 3) (i32.const 4) {1}))", row.type, condition);
+    }
+    wat += ")";
+    auto created =
+        CompiledInstance::create(moduleOf(wat), hostConfig(isoline::runtime::ExecutionMode::Production, {}));
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    constexpr auto Values = std::to_array<uint64_t>({ 0,
+                                                      1,
+                                                      0x10,
+                                                      0x7fff'ffffU,
+                                                      0x8000'0000U,
+                                                      0xffff'fff0U,
+                                                      0x1'0000'0000U,
+                                                      0x8000'0000'0000'0000U,
+                                                      0xffff'ffff'ffff'ffffU });
+    for (auto const [index, row]: core::views::enumerate(Rows))
+        for (auto const value: Values)
+        {
+            CAPTURE(row.type, row.mask, row.zeroTest, value);
+            auto const isI32 = row.type == "i32";
+            auto const bits =
+                isI32 ? (value & static_cast<uint32_t>(row.mask)) : (value & static_cast<uint64_t>(row.mask));
+            auto const taken = (bits != 0) != row.zeroTest;
+            auto const argument = isI32 ? Value { I32 { .bits = static_cast<uint32_t>(value) } }
+                                        : Value { I64 { .bits = value } };
+            auto const function = static_cast<uint32_t>(index) * 2;
+            CHECK(resultOf(instance, function, { argument }) == Value { I32 { .bits = taken ? 1U : 2U } });
+            CHECK(resultOf(instance, function + 1, { argument })
+                  == Value { I32 { .bits = taken ? 3U : 4U } });
+        }
 }
 
 TEST_CASE("Lowering.switchesOnABoundedIndexMatchTheReference")
@@ -833,4 +899,140 @@ TEST_CASE("Lowering.entryTrapsAsTheReferenceDoes")
         CHECK(instance.store().used(isoline::runtime::Limit::Steps) == reference.steps);
         CHECK(instance.store().chargedStackValues() == 0);
     }
+}
+
+TEST_CASE("Lowering.foldedTrapsAndNullChecksMatchTheReference")
+{
+    // Every trap a comparison folds into (CompareIntoTrap: call_indirect's type check and null check, a
+    // division's zero divisor, ref.as_non_null), every branch and select on a folded ref.is_null, and the
+    // null tests call_ref omits where translation proved the reference not null (Nullness::NonNull): each
+    // against the reference interpreter, in both Spectre modes and under every feature set of this CPU. The
+    // proofs are held to their scope: one made in an if's arm or a block reaches neither the else arm nor the
+    // code after the block, where a null still traps NullFunctionReference.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    constexpr auto Wat = std::string_view { R"((module
+  (type $unary (func (param i32) (result i32)))
+  (type $nothing (func))
+  (table $t 4 funcref)
+  (table $typed 4 (ref null $unary))
+  (func $double (type $unary) (i32.mul (local.get 0) (i32.const 2)))
+  (func $none (type $nothing))
+  (elem (table $t) (i32.const 0) func $double $none)
+  (elem (table $typed) (i32.const 0) (ref null $unary) (ref.func $double))
+  ;; 2: call_indirect: UndefinedElement, UninitializedElement, IndirectCallTypeMismatch.
+  (func (param $element i32) (param $value i32) (result i32)
+    (call_indirect $t (type $unary) (local.get $value) (local.get $element)))
+  ;; 3: return_call_indirect, the same checks.
+  (func (param $element i32) (param $value i32) (result i32)
+    (return_call_indirect $t (type $unary) (local.get $value) (local.get $element)))
+  ;; 4: br_on_null, then call_ref of the value it passes on: -1 for a null.
+  (func (param $element i32) (param $value i32) (result i32)
+    (block $null
+      (return (call_ref $unary (local.get $value) (br_on_null $null (table.get $typed (local.get $element))))))
+    (i32.const -1))
+  ;; 5: ref.as_non_null, then call_ref: NullReference for a null.
+  (func (param $element i32) (param $value i32) (result i32)
+    (call_ref $unary (local.get $value) (ref.as_non_null (table.get $typed (local.get $element)))))
+  ;; 6: a proof in the then arm: the else arm's call_ref still tests.
+  (func (param $flag i32) (param $element i32) (result i32) (local $f (ref null $unary))
+    (local.set $f (table.get $typed (local.get $element)))
+    (if (result i32) (local.get $flag)
+      (then (call_ref $unary (i32.const 5) (ref.as_non_null (local.get $f))))
+      (else (call_ref $unary (i32.const 5) (local.get $f)))))
+  ;; 7: a proof in a block a branch skips: the call_ref after it still tests.
+  (func (param $skip i32) (param $element i32) (result i32) (local $f (ref null $unary))
+    (local.set $f (table.get $typed (local.get $element)))
+    (block $b (br_if $b (local.get $skip)) (drop (ref.as_non_null (local.get $f))))
+    (call_ref $unary (i32.const 5) (local.get $f)))
+  ;; 8: a proof before a loop holds in it.
+  (func (param $count i32) (param $element i32) (result i32) (local $f (ref null $unary)) (local $acc i32)
+    (local.set $f (ref.as_non_null (table.get $typed (local.get $element))))
+    (local.set $acc (i32.const 1))
+    (loop $again
+      (local.set $acc (call_ref $unary (local.get $acc) (local.get $f)))
+      (br_if $again (local.tee $count (i32.sub (local.get $count) (i32.const 1)))))
+    (local.get $acc))
+  ;; 9: a select on ref.is_null.
+  (func (param $element i32) (param $value i32) (result i32)
+    (select (local.get $value) (i32.const 77) (ref.is_null (table.get $typed (local.get $element)))))
+  ;; 10: an if on ref.is_null.
+  (func (param $element i32) (param $value i32) (result i32)
+    (if (result i32) (ref.is_null (table.get $t (local.get $element)))
+      (then (i32.const 88)) (else (local.get $value))))
+  ;; 11: a division: IntegerDivideByZero, IntegerOverflow.
+  (func (param $a i32) (param $b i32) (result i32) (i32.div_s (local.get $a) (local.get $b)))
+  ;; 12: an unsigned remainder: IntegerDivideByZero.
+  (func (param $a i32) (param $b i32) (result i32) (i32.rem_u (local.get $a) (local.get $b)))
+))" };
+    auto const module = moduleOf(Wat);
+    struct Call
+    {
+        uint32_t function; ///< Its code index.
+        uint32_t first;    ///< Its first argument.
+        uint32_t second;   ///< Its second argument.
+    };
+    auto calls = std::vector<Call> {};
+    for (auto const function: { 2U, 3U, 4U, 5U, 9U, 10U })
+        for (auto const element: { 0U, 1U, 2U, 3U, 4U, 0xFFFF'FFFFU })
+            calls.push_back(Call { .function = function, .first = element, .second = 21 });
+    for (auto const function: { 6U, 7U })
+        for (auto const flag: { 0U, 1U })
+            for (auto const element: { 0U, 1U })
+                calls.push_back(Call { .function = function, .first = flag, .second = element });
+    for (auto const element: { 0U, 1U })
+        calls.push_back(Call { .function = 8, .first = 3, .second = element });
+    for (auto const function: { 11U, 12U })
+        for (auto const [a, b]: std::to_array<std::pair<uint32_t, uint32_t>>(
+                 { { 7, 2 }, { 7, 0 }, { 0x8000'0000U, 0xFFFF'FFFFU }, { 0xFFFF'FFF9U, 2 } }))
+            calls.push_back(Call { .function = function, .first = a, .second = b });
+    for (auto const features: featureSetsOfThisCpu())
+        for (auto const spectre:
+             { isoline::compiler::SpectreGuard::Enabled, isoline::compiler::SpectreGuard::Disabled })
+        {
+            CAPTURE(features.contains(CpuFeature::Sse41), static_cast<int>(spectre));
+            auto const host = hostConfig(Deterministic, features);
+            auto created = CompiledInstance::create(
+                module, isoline::compiler::CompileConfig { host.target, host.mode, spectre, host.limits });
+            REQUIRE(created.has_value());
+            auto& instance = **created;
+            for (auto const& call: calls)
+            {
+                CAPTURE(call.function, call.first, call.second);
+                auto const arguments = std::vector<Value> { I32 { call.first }, I32 { call.second } };
+                auto const expected = runReference(module, call.function, arguments);
+                auto const actual = instance.call(call.function, arguments);
+                REQUIRE(actual.has_value() == expected.outcome.has_value());
+                if (actual.has_value())
+                    CHECK(*actual == *expected.outcome);
+                else
+                    CHECK(actual.error() == expected.outcome.error());
+            }
+            // The traps the reference agrees on, named: none of them went unchecked.
+            struct Trapping
+            {
+                Call call;     ///< The call.
+                TrapCode code; ///< Its trap.
+            };
+            for (auto const& [call, code]: std::to_array<Trapping>({
+                     { { 2, 4, 21 }, TrapCode::UndefinedElement },
+                     { { 2, 2, 21 }, TrapCode::UninitializedElement },
+                     { { 2, 1, 21 }, TrapCode::IndirectCallTypeMismatch },
+                     { { 3, 1, 21 }, TrapCode::IndirectCallTypeMismatch },
+                     { { 5, 1, 21 }, TrapCode::NullReference },
+                     { { 6, 0, 1 }, TrapCode::NullFunctionReference },
+                     { { 6, 1, 1 }, TrapCode::NullReference },
+                     { { 7, 1, 1 }, TrapCode::NullFunctionReference },
+                     { { 7, 0, 1 }, TrapCode::NullReference },
+                     { { 8, 3, 1 }, TrapCode::NullReference },
+                     { { 11, 7, 0 }, TrapCode::IntegerDivideByZero },
+                     { { 11, 0x8000'0000U, 0xFFFF'FFFFU }, TrapCode::IntegerOverflow },
+                     { { 12, 7, 0 }, TrapCode::IntegerDivideByZero },
+                 }))
+            {
+                CAPTURE(call.function, call.first, call.second);
+                CHECK(resultOf(instance, call.function, { I32 { call.first }, I32 { call.second } })
+                      == std::unexpected { code });
+            }
+        }
 }

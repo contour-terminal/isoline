@@ -39,6 +39,7 @@
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/testing/CodeBytes.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
@@ -68,6 +69,8 @@ using isoline::compiler::arm64::placementOf;
 using isoline::compiler::arm64::verifyLandingPads;
 using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::OperatingSystemAbi;
+using isoline::compiler::machine::testing::codeOf;
+using isoline::compiler::machine::testing::putWord;
 using isoline::execution::HardwareCapabilityWord;
 using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::compileModule;
@@ -110,22 +113,6 @@ constexpr auto NopWord = uint32_t { 0xD503'201F };
 {
     auto const pattern = patternOf(encodingRow(form));
     return (word & pattern.mask) == pattern.value;
-}
-
-/// Writes @p word into @p code at byte @p offset, little-endian as arm64 code is on every host.
-void putWord(std::span<std::byte> code, std::size_t offset, uint32_t word)
-{
-    for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { 4 }))
-        code[offset + index] = static_cast<std::byte>(word >> (8 * index));
-}
-
-/// @p words as code bytes.
-[[nodiscard]] std::vector<std::byte> codeOf(std::span<uint32_t const> words)
-{
-    auto code = std::vector<std::byte>(words.size() * sizeof(uint32_t));
-    for (auto const [index, word]: core::views::enumerate(words))
-        putWord(code, static_cast<std::size_t>(index) * 4, word);
-    return code;
 }
 
 /// The words of @p bytes.

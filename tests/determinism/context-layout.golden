@@ -21,10 +21,11 @@ ExecutionState callDepthPadding 28 4
 ExecutionState nativeStackFloor 32 8
 ExecutionState entryStackPointer 40 8
 ExecutionState stubs 48 8
-ExecutionState dispatch 56 8
+ExecutionState dispatchRows 56 8
 ExecutionState pending 64 16
 ExecutionState hostScratch 80 8
 ExecutionState hostScratchCapacity 88 4
+ExecutionState dispatchCapacity 92 4
 ExecutionState executorState 96 8
 ExecutionState copyBytes 104 8
 ExecutionState copyStored 112 8
@@ -55,11 +56,8 @@ TableView size 8 8
 FunctionDispatch code 0 8
 FunctionDispatch context 8 8
 FunctionDispatch typeId 16 4
-DispatchView chunks 0 8
-DispatchView rows 8 4
-Ref kind 0 1
-Ref heap.kind 4 1
-Ref heap.typeIndex 8 4
-Ref address 12 4
+FunctionDispatch address 20 4
+RefSlot word 0 8
+RefSlot row 8 8
 ContextSlot x64 -8 8
 ContextSlot arm64 16 8
