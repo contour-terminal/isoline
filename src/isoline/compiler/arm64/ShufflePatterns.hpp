@@ -192,31 +192,33 @@ namespace detail
         auto const count = 16 / size;
         for (auto const first: { uint8_t { 0 }, uint8_t { 1 } })
         {
-            auto differing = std::optional<std::size_t> {};
+            // The differing lane, count while there is none; no optional, whose engaged value GCC's release
+            // optimizer reports as maybe-uninitialized (-Werror=maybe-uninitialized).
+            auto differing = count;
             auto several = false;
             for (auto const lane: std::views::iota(std::size_t { 0 }, count))
                 for (auto const byte: std::views::iota(std::size_t { 0 }, size))
                     if (lanes[(lane * size) + byte] != byteOf(first, (lane * size) + byte))
                     {
-                        several = several || (differing && *differing != lane);
+                        several = several || (differing != count && differing != lane);
                         differing = lane;
                     }
-            if (!differing || several)
+            if (differing == count || several)
                 continue;
             // The lane written must be one whole lane of some operand.
-            auto const head = lanes[*differing * size];
+            auto const head = lanes[differing * size];
             if (head % size != 0)
                 continue;
             auto const whole =
                 std::ranges::all_of(std::views::iota(std::size_t { 0 }, size), [&](std::size_t byte) {
-                    return lanes[(*differing * size) + byte] == head + byte;
+                    return lanes[(differing * size) + byte] == head + byte;
                 });
             if (!whole)
                 continue;
             return ShuffleMatch { .pattern = row.pattern,
                                   .first = first,
                                   .second = static_cast<uint8_t>(head / 16),
-                                  .parameter = static_cast<uint8_t>(*differing),
+                                  .parameter = static_cast<uint8_t>(differing),
                                   .sourceLane = static_cast<uint8_t>((head % 16) / size) };
         }
         return std::nullopt;
