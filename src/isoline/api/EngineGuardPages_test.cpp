@@ -818,7 +818,10 @@ TEST_CASE("Engine.preparedThreadsTakeFaults", "[guardpages]")
 TEST_CASE("Engine.compiledResumeOnAnotherThreadNeedsItPrepared", "[guardpages]")
 {
     // Compiled code a host function returns to on another thread than it left asks whether that thread is
-    // prepared (P12 reconciliation item 21); a prepared one, or a system needing none, resumes it.
+    // prepared (P12 reconciliation item 21); a prepared one, or a system needing none, resumes it. Skipped
+    // first where no guard-page code runs, never from within a check, which would report the skip as an
+    // exception.
+    isoline::execution::testing::requireGuardPageCode();
     auto const stacks = std::make_shared<FakeAlternateStack>();
     SECTION("an alternate signal stack large enough")
     {
