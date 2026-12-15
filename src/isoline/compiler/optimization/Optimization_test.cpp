@@ -2704,6 +2704,64 @@ TEST_CASE("Optimization.loopConstantsSkipUnreachableBlocks")
     CHECK(statistics.count(PassStatistic::LoopConstantsHoisted) == 1);
 }
 
+TEST_CASE("Optimization.loopConstantsOfOneValueShareARegister")
+{
+    // A loop multiplying by one 64-bit constant four times (an unrolled FNV-1a step), then xoring another: on
+    // an allowance of two registers (its pressure is 2), the prime's copies share the one hoisted and the
+    // other takes the second, where each copy took a register of its own and the allowance's end left three
+    // materialized in the loop.
+    auto fixture = Fixture {};
+    auto& builder = fixture.builder;
+    auto const loop = builder.createBlock();
+    auto const exit = builder.createBlock();
+    auto const start = builder.addParameter(fixture.entry, Type::I64);
+    builder.jump(loop, std::array { start });
+    builder.switchTo(loop);
+    auto const hash = builder.addParameter(loop, Type::I64);
+    auto value = hash;
+    for ([[maybe_unused]] auto const step: std::views::iota(0, 4))
+        value = fixture.emit(
+            Operation::I64Mul, Type::I64, std::array { value, fixture.constant(Type::I64, 0x100'0000'01B3) });
+    value = fixture.emit(Operation::I64Xor, Type::I64, std::array { value, fixture.constant(Type::I64, 7) });
+    auto const done = fixture.emit(Operation::I64Eqz, Type::I32, std::array { value });
+    builder.branch(done, exit, {}, loop, std::array { value });
+    builder.switchTo(exit);
+    builder.ret({});
+
+    auto passes = Passes {};
+    passes.loopRegisterBudget = 4;
+    auto const statistics = passes.run(fixture.function, rowOf(Pass::HoistLoopConstants));
+    // The prime once and the 7: every copy of the prime takes the one moved.
+    CHECK(statistics.count(PassStatistic::LoopConstantsHoisted) == 2);
+    CHECK(std::ranges::none_of(fixture.function.block(loop).instructions, [&](uint32_t instruction) {
+        return fixture.function.instruction(instruction).operation == Operation::I64Const;
+    }));
+}
+
+TEST_CASE("Optimization.loopConstantsOnlyAnEdgePassesStay")
+{
+    // An inner loop's counter starts at a constant 0 its outer loop passes on the edge into it: hoisted, the
+    // edge would copy the hoisted register into the parameter's, a move where the constant was one
+    // materialization, so it stays.
+    auto fixture = Fixture {};
+    auto& builder = fixture.builder;
+    auto const loop = builder.createBlock();
+    auto const exit = builder.createBlock();
+    auto const start = builder.addParameter(fixture.entry, Type::I32);
+    builder.jump(loop, std::array { start });
+    builder.switchTo(loop);
+    auto const counter = builder.addParameter(loop, Type::I32);
+    auto const zero = fixture.constant(Type::I32, 0);
+    builder.branch(counter, loop, std::array { zero }, exit, {});
+    builder.switchTo(exit);
+    builder.ret({});
+
+    auto passes = Passes {};
+    passes.loopRegisterBudget = 8;
+    auto const statistics = passes.run(fixture.function, rowOf(Pass::HoistLoopConstants));
+    CHECK(statistics.count(PassStatistic::LoopConstantsHoisted) == 0);
+}
+
 TEST_CASE("Optimization.loopConstantsGiveUpOnAHugeLiveness")
 {
     // Twenty values live across a loop, whose constant hoists while the live-in entries and the predecessors
