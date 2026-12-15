@@ -3450,9 +3450,14 @@ namespace
     /// (shuffleWords()).
     void FunctionSelection::emitShuffle(uint32_t index)
     {
+        // Index the lanes by their own extent, not the immediates': GCC's release optimizer cannot bound
+        // the immediates' count and reports the store as a stringop-overflow (-Werror=stringop-overflow=).
+        auto const immediates = immediatesOf(index);
+        Require(immediates.size()
+                == std::tuple_size_v<ShuffleLanes>); // i8x16.shuffle has sixteen lane immediates
         auto lanes = ShuffleLanes {};
-        for (auto const [position, lane]: core::views::enumerate(immediatesOf(index)))
-            lanes[static_cast<std::size_t>(position)] = static_cast<uint8_t>(lane);
+        for (auto const position: std::views::iota(std::size_t { 0 }, lanes.size()))
+            lanes[position] = static_cast<uint8_t>(immediates[position]);
         auto const encoding = vectorEncodingFor(_features);
         auto const match = selectShuffle(lanes, _features);
         if (auto const sequence = shuffleSequenceOf(lanes, match))
