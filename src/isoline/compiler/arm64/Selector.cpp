@@ -537,6 +537,14 @@ namespace
         { .operation = Operation::I64Ne, .test = ZeroTest::IsNonZero, .operandCount = 2 },
     });
 
+    /// Whether @p function keeps no InstanceContext slot in any module: it runs no other code
+    /// (intermediate::FrameAccounting::CheckedOnly), so it makes no call, and it has no exception handler.
+    [[nodiscard]] bool keepsNoContext(intermediate::Function const& function) noexcept
+    {
+        return function.handlers().empty()
+               && intermediate::frameAccountingOf(function) == intermediate::FrameAccounting::CheckedOnly;
+    }
+
     /// How many access sizes a bound's definition makes bound − size for (1 to 16 bytes, by their log2).
     constexpr auto BoundLessSizes = uint8_t { 5 };
 
@@ -600,8 +608,13 @@ namespace
             _ranges { ranges },
             _statistics { statistics },
             _memory { context.memory },
+            // A function that runs no other code (FrameAccounting::CheckedOnly) and catches nothing keeps no
+            // context slot, whatever its module's ContextReload says: it makes no call after which to reload
+            // x27, and no unwinder reads a catching frame's instance from it.
             _machine { context.memory,
-                       context.contextReload,
+                       keepsNoContext(function) ? machine::ContextReload::None : context.contextReload,
+                       keepsNoContext(function) ? machine::ContextSlot::None
+                                                : machine::contextSlotOf(context.contextReload),
                        context.config.spectre == SpectreGuard::Disabled ? SpeculationBarrier::None
                                                                         : context.config.speculationBarrier },
             _writer { _machine, machine::BlockId { 0 } },
