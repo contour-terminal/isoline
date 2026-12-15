@@ -1342,13 +1342,47 @@ TEST_CASE("Arm64Lowering.entryWithoutAPollHasNoSlowPath")
     CHECK(bare.words.size() < polled.words.size());
 }
 
+TEST_CASE("Arm64Lowering.aSmallCheckedFrameHasNoNativeCheck")
+{
+    // A function whose frame is only checked (a leaf: no call, stub or poll but its entry's) builds a frame
+    // within machine::UncheckedLeafFrameBytes without a native stack check of its own: every way into it ran
+    // one that kept StubReserveBytes free. A function that calls still checks. Both modes.
+    auto const floor = static_cast<uint32_t>(
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::NativeStackFloor).offset);
+    auto const checks = [&](Disassembly const& function) {
+        return std::ranges::any_of(function.positionsOf(Mnemonic::LdrX), [&](std::size_t at) {
+            auto const word = function.words[at];
+            return registerAt(word, 5) == 28 && ((word >> 10) & 0xFFF) * 8 == floor;
+        });
+    };
+    constexpr auto Wat = std::string_view { R"((module
+  (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+  (func $caller (param i32) (result i32) (call $leaf (local.get 0))))
+)" };
+    for (auto const mode: { Deterministic, isoline::runtime::ExecutionMode::Production })
+    {
+        CAPTURE(static_cast<int>(mode));
+        auto const code = compiled(Wat, mode);
+        auto const leaf = functionOf(code, 0);
+        INFO(leaf.text());
+        CHECK_FALSE(checks(leaf));
+        auto const caller = functionOf(code, 1);
+        INFO(caller.text());
+        CHECK(checks(caller));
+    }
+    static_assert(isoline::compiler::machine::UncheckedLeafFrameBytes
+                  < isoline::compiler::machine::StubReserveBytes);
+}
+
 TEST_CASE("Arm64Lowering.nativeCheckAddsTheFrameByItsParts")
 {
     // The native check loads the floor (the limit with StubReserveBytes folded in) and adds the frame's bytes
     // alone by one add immediate per part: the 4 KiB multiples (lsl #12), then the rest, which a frame of a
-    // 4 KiB multiple has none of; then cmp sp, x16 directly, and b.lo.
+    // 4 KiB multiple has none of; then cmp sp, x16 directly, and b.lo. A function that calls, whose frame is
+    // charged: a small frame only checked has no native check (aSmallCheckedFrameHasNoNativeCheck).
     auto const additionsOf = [](uint64_t frameBytes) {
-        auto const function = encodedWithFrame(1, frameBytes);
+        auto const function = encodedWithFrame(
+            1, frameBytes, "(module (func (param i32) (result i32) (call 0 (local.get 0))))");
         INFO(function.text());
         auto const floor = static_cast<uint32_t>(
             isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::NativeStackFloor).offset);

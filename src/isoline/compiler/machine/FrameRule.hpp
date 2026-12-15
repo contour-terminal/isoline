@@ -34,6 +34,17 @@ namespace isoline::compiler::machine
 /// the same C++ on each.
 inline constexpr auto StubReserveBytes = uint64_t { 16 } * 1024;
 
+/// The largest frame a function whose frame is only checked (intermediate::FrameAccounting::CheckedOnly: no
+/// call, stub or poll but its entry's runs while the frame lives) builds without a native stack check of its
+/// own. Every way into it ran one that kept StubReserveBytes free below: its caller's prologue, a tail
+/// caller's (whose frame the tail call released), or the host entry's room for the entry. Its entry poll's
+/// slow path runs before the frame, within that reserve as every callee's does, and nothing runs on the frame
+/// but the function itself, so a frame this small fits beside it with the reserve's margin to spare. Wasmtime
+/// checks no leaf's stack either.
+inline constexpr auto UncheckedLeafFrameBytes = uint64_t { 1024 };
+static_assert(UncheckedLeafFrameBytes * 8 <= StubReserveBytes,
+              "a leaf's unchecked frame takes a small part of the reserve");
+
 /// The stack a runtime stub other than a host call may take below its caller, at the most, on one
 /// architecture: what StackBounds.stubReserveCoversEveryStub measures every stub against by stack painting,
 /// on every build flavour of it. The stubs are the same C++ everywhere, but each architecture compiles them

@@ -898,7 +898,9 @@ void FunctionLowering::prologue(IAssembler& assembler)
             entryCharge(assembler, static_cast<uint64_t>(immediateOf(operands[2])), frame);
     }
     assembler.bind(_entry.nativeCheck);
-    nativeStackCheck(assembler);
+    // A frame only checked, and small, needs no check of its own (machine::UncheckedLeafFrameBytes).
+    if (_entry.frame != EntryFrame::Check || _frame->totalBytes > machine::UncheckedLeafFrameBytes)
+        nativeStackCheck(assembler);
     buildFrame(assembler);
     _prologueTrapSites = _trapSites.size();
     _prologueDeferred = _deferred.size();
