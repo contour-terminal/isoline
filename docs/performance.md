@@ -716,26 +716,26 @@ Wall clock, published: each bar's ratio.
 
 <!-- benchmark:p5b-c:end -->
 
-**x86-64 (D28).** Isoline compiled over Wasmtime 50.0.3 at the same tier, on the reference machine. The AVX2 counts are
-callgrind's at master `b139c613` (#104's comment of 2026-12-14); the AVX-512 counts (Intel SDE `-icount`,
-`docs/design/rulings/p5b/2026-12-13-avx512-cells-counted-by-sde.md`) and both tiers' wall clock with their A/A spreads are
-the desktop's to record.
+**x86-64 (D28).** Isoline compiled over Wasmtime 50.0.3 at the same tier, on the reference machine, at master
+`b139c613` (#104's comment of 2026-12-14): the AVX2 counts callgrind's, the AVX-512 counts Intel SDE `-icount`'s, which
+decide that tier (`docs/design/rulings/p5b/2026-12-13-avx512-cells-counted-by-sde.md`). All 26 cells are met. Both tiers'
+wall clock with their A/A spreads are the desktop's to record.
 
 | cell | AVX2 instructions | AVX2 wall clock | AVX-512 instructions (SDE) | AVX-512 wall clock |
 |---|---:|---:|---:|---:|
-| simd-convert-unsigned | 0.884 | TODO | TODO | TODO |
-| simd-fir | 0.773 | TODO | TODO | TODO |
-| simd-i64-arith | 0.822 | TODO | TODO | TODO |
-| simd-i8-shift | 0.848 | TODO | TODO | TODO |
-| simd-mandelbrot | 0.905 | TODO | TODO | TODO |
-| simd-matmul-f32 | 0.754 | TODO | TODO | TODO |
-| simd-memchr | 0.724 | TODO | TODO | TODO |
-| simd-popcount | 0.784 | TODO | TODO | TODO |
-| simd-relaxed-dot | 0.773 | TODO | TODO | TODO |
-| simd-relaxed-madd | 0.930 | TODO | TODO | TODO |
-| simd-transpose-shuffle | 0.915 | TODO | TODO | TODO |
-| sightglass-blake3-simd | 0.949 | TODO | TODO | TODO |
-| sightglass-intgemm-simd | 0.861 | TODO | TODO | TODO |
+| simd-convert-unsigned | 0.884 | TODO | 0.597 | TODO |
+| simd-fir | 0.773 | TODO | 0.773 | TODO |
+| simd-i64-arith | 0.822 | TODO | 0.688 | TODO |
+| simd-i8-shift | 0.848 | TODO | 0.712 | TODO |
+| simd-mandelbrot | 0.905 | TODO | 0.904 | TODO |
+| simd-matmul-f32 | 0.754 | TODO | 0.754 | TODO |
+| simd-memchr | 0.724 | TODO | 0.724 | TODO |
+| simd-popcount | 0.784 | TODO | 0.742 | TODO |
+| simd-relaxed-dot | 0.773 | TODO | 0.773 | TODO |
+| simd-relaxed-madd | 0.930 | TODO | 0.918 | TODO |
+| simd-transpose-shuffle | 0.915 | TODO | 0.916 | TODO |
+| sightglass-blake3-simd | 0.949 | TODO | 0.701 | TODO |
+| sightglass-intgemm-simd | 0.861 | TODO | 0.866 | TODO |
 
 ## Threads
 
