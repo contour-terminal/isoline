@@ -2494,9 +2494,9 @@ TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectre")
     using isoline::compiler::intermediate::Nullness;
     for (auto const& edge: isoline::compiler::intermediate::testing::DispatchGuardEdges)
         for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
-            for (auto const [isNull, nullness]: { std::pair { false, Nullness::MaybeNull },
-                                                  std::pair { true, Nullness::MaybeNull },
-                                                  std::pair { false, Nullness::NonNull } })
+            for (auto const& [isNull, nullness]: { std::pair { false, Nullness::MaybeNull },
+                                                   std::pair { true, Nullness::MaybeNull },
+                                                   std::pair { false, Nullness::NonNull } })
             {
                 auto const address = edge.reference >> isoline::compiler::intermediate::RefWordAddressShift;
                 auto const word =
