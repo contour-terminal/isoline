@@ -1552,7 +1552,7 @@ namespace
                     passed.push_back(registerOf(value));
                 // A landing pad is its edge's alone (D15): the verifier lets no other edge enter one.
                 auto const predecessors = _predecessors[std::to_underlying(target.block)];
-                ISOLINE_INVARIANT(predecessors <= 1);
+                Require(predecessors <= 1);
                 edges.push_back(machine::EdgeTo { .target = blockOf(target.block),
                                                   .arguments = passed,
                                                   .kind = machine::EdgeKind::Exceptional });
