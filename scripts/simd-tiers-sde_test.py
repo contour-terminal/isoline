@@ -151,15 +151,18 @@ class TaggedCasesTest(unittest.TestCase):
 
 
 class RunTest(unittest.TestCase):
+    # The fake build trees are POSIX paths on every host (PurePosixPath), so that the commands and messages
+    # they make read alike on Windows, whose Path would spell /b as \b.
+
     def test_theSimdCasesRunUnderTheChip(self):
         run = FakeRun(catch2Answer([("SimdTierTable.a", False)]))
-        self.assertIsNone(quietly(sde.runCatch2, pathlib.Path("/sde/sde64"), pathlib.Path("/b"), CHIPS["icx"], run))
+        self.assertIsNone(quietly(sde.runCatch2, pathlib.PurePosixPath("/sde/sde64"), pathlib.PurePosixPath("/b"), CHIPS["icx"], run))
         command = run.commands[0][0]
         self.assertEqual(command[:5], ["/sde/sde64", "-icx", "--", "/b/src/isoline/isoline_test", "[simd]"])
 
     def test_aMissingReportIsNoCaseRun(self):
         run = FakeRun(lambda command, kwargs: (1, ""))
-        self.assertIn("no [simd] case ran", quietly(sde.runCatch2, "sde64", pathlib.Path("/b"), CHIPS["hsw"], run))
+        self.assertIn("no [simd] case ran", quietly(sde.runCatch2, "sde64", pathlib.PurePosixPath("/b"), CHIPS["hsw"], run))
 
     def test_eachSpecTestRunsUnderTheChipInItsDirectory(self):
         listing = {"tests": [
@@ -174,7 +177,7 @@ class RunTest(unittest.TestCase):
             return (3 if "b.wast" in command else 0), ""
 
         run = FakeRun(answer)
-        errors = quietly(sde.runSpec, "sde64", pathlib.Path("/b"), CHIPS["hsw"], "core/simd", 2, run)
+        errors = quietly(sde.runSpec, "sde64", pathlib.PurePosixPath("/b"), CHIPS["hsw"], "core/simd", 2, run)
         self.assertEqual(errors, ["sde64 -hsw: spec.compiled.deterministic.wasm3.core.simd.a failed (exit status 3)"])
         ctest = run.commands[0][0]
         self.assertEqual(ctest[:5], ["ctest", "--test-dir", "/b", "--show-only=json-v1", "-R"])
@@ -185,7 +188,7 @@ class RunTest(unittest.TestCase):
 
     def test_aDirectoryWithoutTestsFails(self):
         run = FakeRun(lambda command, kwargs: (0, json.dumps({"tests": []})))
-        self.assertEqual(quietly(sde.runSpec, "sde64", pathlib.Path("/b"), CHIPS["icx"], "core/simd", 1, run),
+        self.assertEqual(quietly(sde.runSpec, "sde64", pathlib.PurePosixPath("/b"), CHIPS["icx"], "core/simd", 1, run),
                          ["sde64 -icx: no compiled spec test of core/simd in /b"])
 
 
