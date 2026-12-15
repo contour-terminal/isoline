@@ -32,9 +32,11 @@ geomean over the fast interpreter's at or below 1.00, and the Wasmtime bar, P4's
 ruling, Task 19); both block. Guard pages (P7) are held to explicit checks, each published layout's shootout
 geomean at or below 1.00 (blocking), and to Wasmtime with the same layout (published; P9 makes the capped one
 Contour's gate). `faults` times the first fault of a process, from the call to its trap returned: a cold row.
-P5b's cells are gated one by one (CELL_GATES, D20): with --cells, `run` measures a gate's cells on its rows, `gate`
-holds each cell to its bars by P4's rule (an unmeasured cell, or one measured on a machine whose wall clock does
-not decide it, is not met), and `report` writes the gate's own block of the document.
+P5b's cells are gated one by one (CELL_GATES, D20): with --cells, `instructions --json` counts a gate's cells on its
+rows and `run` times them, `gate` holds each cell to its bars by P4's rule on the gate's metric (CELL_METRICS: on
+arm64 the instruction counts, the wall clock published beside them; an unmeasured cell, or one measured on a
+machine whose measurement does not decide it, is not met), and `report` writes the gate's own block of the
+document.
 
 Every C and C++ build of the runners takes the one flag table (FLAG_TABLE), recorded in benchmark.json with
 the compilers' versions; `build` configures the trees with it.
@@ -52,10 +54,12 @@ Usage: python3 -I scripts/benchmark.py build [--jobs N] [--pace-scheduler HOST:P
        python3 -I scripts/benchmark.py faults [--runners a,b,...] [--rounds 30] [--core 2] [--tree BUILD=DIR ...]
                                               [--json out/benchmark.json]
        python3 -I scripts/benchmark.py combine LANE.json... [--json out/benchmark-combined.json]
-       python3 -I scripts/benchmark.py instructions (--update | --compare) [--tree BUILD=DIR ...]
+       python3 -I scripts/benchmark.py instructions (--update | --compare | --matrix | --json FILE) [--cells GATE]
+                                                    [--tree BUILD=DIR ...]
        python3 -I scripts/benchmark.py merge BASE.json RERUN.json... [--json out/benchmark.json]
-       python3 -I scripts/benchmark.py report [--json out/benchmark.json] [--doc docs/performance.md] [--cells GATE]
-       python3 -I scripts/benchmark.py gate [--json out/benchmark.json] [--cells GATE]
+       python3 -I scripts/benchmark.py report [--json out/benchmark.json] [--doc docs/performance.md]
+                                              [--cells GATE [--instructions FILE]]
+       python3 -I scripts/benchmark.py gate [--json out/benchmark.json] [--cells GATE [--instructions FILE]]
        python3 -I scripts/benchmark.py threads [--rows a,b,...] [--columns a,b,...] [--runs 10] [--core N]
                                                [--passes 2] [--tree out/clang-release] [--dry-run]
                                                [--json out/benchmark-threads.json]
@@ -427,13 +431,14 @@ class CellBar:
 class CellGate:
     """A phase's performance cells, gated one by one rather than over the shootout (P5b's D20): its name (what
     `run`, `report` and `gate` take with --cells), its report title, its guests, each a cell that is not met unless
-    measured, the bars every cell is held to (P4's rule: its ratio plus its A/A spread below the limit), and the
-    machines whose wall clock decides a cell, as platform.machine() names them; elsewhere a cell is unmeasured
-    (x86-64's cells are decided by instruction counts, `instructions`)."""
+    measured, the bars every cell is held to (P4's rule: its ratio plus its A/A spread below the limit), the metric
+    that decides a cell (a name of CELL_METRICS; the others are published beside it), and the machines whose
+    measurement of that metric decides it, as platform.machine() names them; elsewhere a cell is unmeasured."""
     name: str
     title: str
     guests: tuple
     bars: tuple
+    metric: str
     machines: tuple
     limit: float = 1.00
 
@@ -451,18 +456,21 @@ P5B_CELL_BARS = (
     CellBar("floor", "isoline-compiled", "isoline-interpreter-tailcall", "Floor"),
 )
 
-# The cell gates. Adding a phase's cells is adding a row. An arm64 cell is decided by wall clock on Linux arm64
-# (the owner's ruling of 2026-12-09, D20): `Benchmark arm64` measures it on ubuntu-24.04-arm; Apple Silicon numbers
-# are not a verdict.
+# The cell gates. Adding a phase's cells is adding a row. An arm64 cell is measured on Linux arm64 (the owner's
+# ruling of 2026-12-09, D20) and decided by its callgrind instruction count there, as an x86-64 cell is on the
+# reference machine (the owner's ruling of 2026-12-14): `Benchmark arm64` counts it on ubuntu-24.04-arm and
+# publishes its wall clock beside it; Apple Silicon numbers are not a verdict.
 CELL_GATES = (
     CellGate("p5b-a", "P5b-a cells (D20)", ("tailcall-threaded-interpreter", "tailcall-mutual", "callref-dispatch",
-                                            "wide-bignum-mul"), P5B_CELL_BARS, ("aarch64",)),
+                                            "wide-bignum-mul"), P5B_CELL_BARS, "instructions", ("aarch64",)),
+    CellGate("p5b-b", "P5b-b cells (D20)", ("eh-deep-throw", "eh-no-throw", "eh-cxx-expressions"), P5B_CELL_BARS,
+             "instructions", ("aarch64",)),
     CellGate("p5b-c", "P5b-c cells (D20, D28)", ("simd-convert-unsigned", "simd-fir", "simd-i64-arith",
                                                  "simd-i8-shift", "simd-mandelbrot", "simd-matmul-f32",
                                                  "simd-memchr", "simd-popcount", "simd-relaxed-dot",
                                                  "simd-relaxed-madd", "simd-transpose-shuffle",
                                                  "sightglass-blake3-simd", "sightglass-intgemm-simd"),
-             P5B_CELL_BARS, ("aarch64",)),
+             P5B_CELL_BARS, "instructions", ("aarch64",)),
 )
 
 # The runner every table's ratios are over: Contour's WAMR, which ships.
@@ -961,12 +969,11 @@ def cellGateNamed(name):
     raise Refused(f"unknown cell gate '{name}'; the cell gates are {', '.join(g.name for g in CELL_GATES)}")
 
 
-def cellOf(result, gate, bar, guest):
-    """One cell of @p gate in @p result (a benchmark.json): @p bar's ratio on @p guest and the A/A spread it carries,
-    where measured, and its state. Met or missed by P4's rule (underLimit()); unmeasured, with why, where the guest
-    or either row was not measured, a time is not positive (validCell()), no A/A run measured a spread, the spread
-    says the machine was not quiet, or the run's machine is not one whose wall clock decides the cell. An
-    unmeasured cell is never met."""
+def wallClockCell(result, bar, guest):
+    """@p bar's wall-clock cell on @p guest in @p result (a benchmark.json `run --cells` wrote): its ratio of the
+    times per iteration and the A/A spread it carries; unmeasured, with why, where the guest or either row was not
+    measured, a time is not positive (validCell()), no A/A run measured a spread, or the spread says the machine was
+    not quiet."""
     entry = result.get("kernels", {}).get(guest)
     if entry is None or not {bar.runner, bar.against} <= entry["runners"].keys():
         failure = result.get("failed", {}).get(guest)
@@ -977,61 +984,166 @@ def cellOf(result, gate, bar, guest):
     times = entry["runners"]
     cell = {"ratio": times[bar.runner]["per_iteration"] / times[bar.against]["per_iteration"],
             "spread": cellSpread(entry, bar.runner, bar.against)}
-    machine = machineOf(result)
     if not all("aa_spread" in times[name] for name in (bar.runner, bar.against)):
         return {**cell, "state": "unmeasured", "why": "no A/A run"}
     if cell["spread"] >= AA_SPREAD_LIMIT:
         return {**cell, "state": "unmeasured", "why": f"the A/A spread is {AA_SPREAD_LIMIT * 100:.0f} % or more"}
+    return cell
+
+
+def instructionCell(counts, bar, guest):
+    """@p bar's instruction-count cell on @p guest in @p counts (the JSON `instructions --json` wrote): the ratio of
+    the two rows' instructions per kernel iteration, exact, so with no spread; unmeasured, with why, where either
+    row has no count of the guest, or one that is not positive."""
+    rows = counts.get("instructions", {})
+    if not all(guest in rows.get(name, {}) for name in (bar.runner, bar.against)):
+        return {"state": "unmeasured", "why": f"{guest} was not counted on {bar.runner} and {bar.against}"}
+    if rows[bar.against][guest] <= 0:
+        return {"state": "unmeasured", "why": f"{bar.against} counted no instructions of {guest}"}
+    return {"ratio": rows[bar.runner][guest] / rows[bar.against][guest]}
+
+
+@dataclasses.dataclass(frozen=True)
+class CellMetric:
+    """A measurement a cell gate reads its cells from: its name (CellGate.metric), what reports call it, the
+    command line that writes its JSON (run with --cells GATE) and the option of `gate` and `report` that reads it,
+    the cell of a bar on a guest it reads (cell(measurement, bar, guest): a ratio, with its spread where it has
+    one, or an unmeasured state), a row's raw value of a guest (value(measurement, runner, guest), None where it
+    has none), and the sentence saying where and when it was measured (source(measurement))."""
+    name: str
+    title: str
+    command: str
+    option: str
+    cell: typing.Callable
+    value: typing.Callable
+    source: typing.Callable
+
+
+def wallClockValue(result, runner, guest):
+    """@p runner's time per iteration of @p guest in @p result, with its N, where measured."""
+    row = result.get("kernels", {}).get(guest, {}).get("runners", {}).get(runner)
+    return f"{formatPerIteration(row['per_iteration'])} (N {row['iterations']})" if row else None
+
+
+def instructionValue(counts, runner, guest):
+    """@p runner's instructions per kernel iteration of @p guest in @p counts, where counted."""
+    count = counts.get("instructions", {}).get(runner, {}).get(guest)
+    return f"{count:,}".replace(",", "'") if count is not None else None
+
+
+# The metrics a cell gate decides its cells by (CellGate.metric) or publishes beside them. Adding one is adding a
+# row: what measures it, which option of `gate` and `report` reads its JSON, and how its cells are read.
+CELL_METRICS = {metric.name: metric for metric in (
+    CellMetric("instructions", "callgrind instruction count", "instructions", "instructions", instructionCell,
+               instructionValue,
+               lambda counts: f"counted {counts.get('date', '')} on {machineOf(counts)}, an iteration less none"),
+    CellMetric("wall-clock", "wall clock", "run", "json", wallClockCell, wallClockValue,
+               lambda result: f"measured {result.get('date', '')} on {machineOf(result)}, {result.get('runs')} "
+                              f"pairs per runner and guest"),
+)}
+
+
+def cellOf(measurements, gate, bar, guest):
+    """One cell of @p gate in @p measurements ({metric name: its JSON, or None where not measured}): @p bar's ratio
+    on @p guest by the gate's metric (CellGate.metric), and its state, met or missed by P4's rule (underLimit(), a
+    spread of none where the metric has none); unmeasured, with why, where that metric was not measured, its cell is
+    unmeasured (CellMetric.cell), or its machine is not one whose measurement decides the cell. An unmeasured cell
+    is never met. The gate's other metrics are published beside it, under "published" ({metric name: its cell})."""
+    metric = CELL_METRICS[gate.metric]
+    published = {name: CELL_METRICS[name].cell(measurement, bar, guest)
+                 for name, measurement in measurements.items() if name != gate.metric and measurement is not None}
+    extra = {"published": published} if published else {}
+    measurement = measurements.get(gate.metric)
+    if measurement is None:
+        return {"state": "unmeasured", "why": f"no {metric.title}: `benchmark.py {metric.command} --cells "
+                f"{gate.name}` wrote none", **extra}
+    cell = metric.cell(measurement, bar, guest)
+    if "state" in cell:
+        return {**cell, **extra}
+    machine = machineOf(measurement)
     if machine not in gate.machines:
-        return {**cell, "state": "unmeasured", "why": f"measured on {machine}: wall clock decides this cell on "
-                f"{', '.join(gate.machines)} alone"}
-    return {**cell, "state": "met" if underLimit(cell["ratio"], cell["spread"], gate.limit) else "missed"}
+        return {**cell, "state": "unmeasured", "why": f"measured on {machine}: the {metric.title} decides this cell "
+                f"on {', '.join(gate.machines)} alone", **extra}
+    met = underLimit(cell["ratio"], cell.get("spread", 0.0), gate.limit)
+    return {**cell, "state": "met" if met else "missed", **extra}
 
 
-def cellStates(result, gate):
-    """{bar: {guest: cell}} of every cell of @p gate in @p result (cellOf())."""
-    return {bar.name: {guest: cellOf(result, gate, bar, guest) for guest in gate.guests} for bar in gate.bars}
+def cellStates(measurements, gate):
+    """{bar: {guest: cell}} of every cell of @p gate in @p measurements (cellOf())."""
+    return {bar.name: {guest: cellOf(measurements, gate, bar, guest) for guest in gate.guests}
+            for bar in gate.bars}
+
+
+def ratioDetail(cell):
+    """A cell's ratio, with its A/A spread where it carries one, and why it is unmeasured: what a report says of a
+    cell beside its state."""
+    parts = [f"{cell['ratio']:.4f}" + (f" +{cell['spread'] * 100:.1f} % A/A" if "spread" in cell else "")
+             if "ratio" in cell else ""]
+    return "; ".join(part for part in [*parts, cell.get("why", "")] if part)
 
 
 def cellDetail(cell):
-    """What the gate and the report say of a cell beside its state: its ratio and spread where measured, and why it
-    is unmeasured."""
-    parts = [f"{cell['ratio']:.4f} +{cell['spread'] * 100:.1f} % A/A"] if "ratio" in cell else []
-    return "; ".join([*parts, *([cell["why"]] if "why" in cell else [])])
+    """What the gate says of a cell beside its state: its ratio and spread where measured, why it is unmeasured,
+    and each published metric's ratio (or why it has none)."""
+    published = [f"{CELL_METRICS[name].title} {ratioDetail(other)}, published"
+                 for name, other in cell.get("published", {}).items()]
+    return "; ".join(part for part in (ratioDetail(cell), *published) if part)
 
 
 def describeCell(cell):
-    """A cell as the report states it: its state and cellDetail()."""
-    return f"{cell['state']} ({cellDetail(cell)})"
+    """A cell as the report states it: its state and ratioDetail()."""
+    return f"{cell['state']} ({ratioDetail(cell)})"
 
 
-def cellsMarkdown(result, gate):
-    """The report of @p gate's cells in @p result: each cell's state per bar, each row's time per iteration, and
-    the A/A verdicts."""
-    states = cellStates(result, gate)
+def cellsMarkdown(measurements, gate):
+    """The report of @p gate's cells in @p measurements ({metric name: its JSON, or None}): each cell's state per
+    bar by the gate's metric, each published metric's ratios beside them, each row's raw value per metric, and the
+    A/A verdicts of the wall-clock run."""
+    states = cellStates(measurements, gate)
     counts = {state: sum(1 for cells in states.values() for cell in cells.values() if cell["state"] == state)
               for state in ("met", "missed", "unmeasured")}
-    lines = [f"Measured {result.get('date', '')} on {machineOf(result)}, {result.get('runs')} pairs per runner and "
-             f"guest, by `scripts/benchmark.py run --cells {gate.name}`.", "",
-             f"**{gate.title}**: each cell's ratio plus its A/A spread below {gate.limit:.2f} over each bar's row; "
-             f"decided by wall clock on {', '.join(gate.machines)} alone. {counts['met']} met, {counts['missed']} "
-             f"missed, {counts['unmeasured']} unmeasured.", "",
+    measured = {name: measurement for name, measurement in measurements.items() if measurement is not None}
+    order = sorted(measured, key=lambda name: name != gate.metric)
+    lines = [" ".join(f"{CELL_METRICS[name].title.capitalize()} {CELL_METRICS[name].source(measured[name])}, by "
+                      f"`scripts/benchmark.py {CELL_METRICS[name].command} --cells {gate.name}`."
+                      for name in order) or "Nothing measured.", "",
+             f"**{gate.title}**: each cell's ratio, plus its A/A spread where it has one, below {gate.limit:.2f} "
+             f"over each bar's row; "
+             f"decided by {CELL_METRICS[gate.metric].title} on {', '.join(gate.machines)} alone"
+             + "".join(f", {CELL_METRICS[name].title} published beside it" for name in order if name != gate.metric)
+             + f". {counts['met']} met, {counts['missed']} missed, {counts['unmeasured']} unmeasured.", "",
              "| cell | " + " | ".join(f"{bar.title}: {bar.runner} over {bar.against}" for bar in gate.bars) + " |",
              "|---|" + "---|" * len(gate.bars)]
     for guest in gate.guests:
         lines.append(f"| {guest} | " + " | ".join(describeCell(states[bar.name][guest]) for bar in gate.bars) + " |")
-    runners = gate.runners
-    lines += ["", "| guest | " + " | ".join(runners) + " |", "|---|" + "---:|" * len(runners)]
-    for guest in gate.guests:
-        row = result.get("kernels", {}).get(guest, {}).get("runners", {})
-        lines.append(f"| {guest} | " + " | ".join(
-            f"{formatPerIteration(row[name]['per_iteration'])} (N {row[name]['iterations']})" if name in row else "–"
-            for name in runners) + " |")
-    if result.get("aa"):
+    for name in order:
+        metric = CELL_METRICS[name]
+        if name != gate.metric:
+            lines += ["", f"{metric.title.capitalize()}, published: each bar's ratio.", "",
+                      "| cell | " + " | ".join(bar.title for bar in gate.bars) + " |",
+                      "|---|" + "---:|" * len(gate.bars)]
+            for guest in gate.guests:
+                lines.append(f"| {guest} | " + " | ".join(
+                    ratioDetail(states[bar.name][guest]["published"][name]) for bar in gate.bars) + " |")
+        runners = gate.runners
+        lines += ["", f"| guest ({metric.title}) | " + " | ".join(runners) + " |", "|---|" + "---:|" * len(runners)]
+        for guest in gate.guests:
+            lines.append(f"| {guest} | " + " | ".join(metric.value(measured[name], runner, guest) or "–"
+                                                     for runner in runners) + " |")
+    aa = (measured.get("wall-clock") or {}).get("aa")
+    if aa:
         lines += ["", "| runner | worst A/A spread | verdict |", "|---|---:|---|"]
-        for runner, (spread, verdict) in sorted(result["aa"].items()):
+        for runner, (spread, verdict) in sorted(aa.items()):
             lines.append(f"| {runner} | {spread * 100:.2f} % | {verdict} |")
     return "\n".join(lines) + "\n"
+
+
+def readMeasurements(arguments):
+    """{metric name: its JSON} of the cell metrics (CELL_METRICS) whose option of @p arguments names a file that
+    exists; None for the others, so that a gate is decided by what was measured and a missing one is unmeasured."""
+    paths = {name: getattr(arguments, metric.option, "") for name, metric in CELL_METRICS.items()}
+    return {name: json.loads(pathlib.Path(path).read_text()) if path and pathlib.Path(path).is_file() else None
+            for name, path in paths.items()}
 
 
 # ---- running ---------------------------------------------------------------------------------------------
@@ -1501,10 +1613,12 @@ def iterationsOf(counter, guest, baseline):
 def comparedRunners(runner, runners=RUNNERS):
     """The names of the runners of @p runners whose counts a ratio compares with @p runner's, directly or through
     another: each dispatch row (a blocking or published one) with the row it is over (Runner.against), each engine
-    bar's runner with its (ENGINE_BARS); @p runner among them, alone where nothing compares it."""
+    bar's runner with its (ENGINE_BARS), each cell bar's (CELL_GATES); @p runner among them, alone where nothing
+    compares it."""
     names = {runner.name}
     pairs = [(r.name, r.against) for r in runners if {"blocking", "published"} & set(r.roles)]
     pairs += [(bar.runner, bar.against) for bar in ENGINE_BARS]
+    pairs += [(bar.runner, bar.against) for gate in CELL_GATES for bar in gate.bars]
     while True:
         grown = names | {b for a, b in pairs if a in names} | {a for a, b in pairs if b in names}
         if grown == names:
@@ -2024,10 +2138,21 @@ def instructionRows(runners, guests, commandOf, baseline):
     return runners, rows
 
 
+def writeCellCounts(path, measured, machine=None, date=None):
+    """Writes @p measured ({runner: {guest: instructions per kernel iteration}}) to @p path with the machine they
+    were counted on (this one's, platform.machine(), where @p machine is None) and the date, as instructionCell()
+    and machineOf() read them."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"schema": 1, "date": date or time.strftime("%Y-%m-%d"),
+                                "provenance": {"machine": {"machine": machine or platform.machine()}},
+                                "instructions": measured}, indent=2, sort_keys=True) + "\n")
+
+
 def commandInstructions(arguments):
     """valgrind (counterFor()) on every runner of INSTRUCTION_KINDS and guest at the iterations it shares with the
     runners compared with it (guestIterations()) less at 0, --jobs processes at once: --update writes the measured
-    runners into the baseline, --compare fails on a kernel that moved by more than the tolerance; --matrix measures
+    runners into the baseline, --compare fails on a kernel that moved by more than the tolerance, --json writes the
+    counts with the machine they were counted on (what a cell gate decides by: CELL_METRICS); --matrix measures
     nothing and prints the blocking rows' ratios (instructionMatrix()), failing on a miss and on a blocking row or
     bar the baseline cannot hold (missingBars())."""
     if arguments.matrix:
@@ -2064,6 +2189,10 @@ def commandInstructions(arguments):
         measured = {}
         for runner, row, combine, counts in futures:
             measured.setdefault(runner.name, {})[row] = combine(*(future.result() for future in counts))
+    if arguments.json:
+        writeCellCounts(pathlib.Path(arguments.json), measured)
+        print(f"wrote {arguments.json}")
+        return 0
     if arguments.update:
         known = {guest.name for guest in checkGuests()} | {CALL_INSTRUCTION_ROW}
         INSTRUCTIONS_BASELINE.write_text(json.dumps(mergedInstructions(baseline, measured, known), indent=2,
@@ -2112,19 +2241,21 @@ def gateOf(result):
     return states
 
 
-def cellGateOf(result, gate):
-    """Each cell's state of the cell gate @p gate in @p result, as gateOf() states a bar's: {"bar guest": (state,
-    why)}."""
+def cellGateOf(measurements, gate):
+    """Each cell's state of the cell gate @p gate in @p measurements (readMeasurements()), as gateOf() states a
+    bar's: {"bar guest": (state, why)}."""
     return {f"{bar} {guest}": (cell["state"], cellDetail(cell))
-            for bar, cells in cellStates(result, gate).items() for guest, cell in cells.items()}
+            for bar, cells in cellStates(measurements, gate).items() for guest, cell in cells.items()}
 
 
 def commandGate(arguments):
     """The merge gate over a benchmark.json: exits 0 where every blocking engine bar (or, with --cells, every cell
-    of that gate) is met, EXIT_MISSED where one is missed, and EXIT_UNMEASURED where one is unmeasured and none
-    missed."""
-    result = json.loads(pathlib.Path(arguments.json).read_text())
-    states = cellGateOf(result, cellGateNamed(arguments.cells)) if arguments.cells else gateOf(result)
+    of that gate, by its metric: CellGate.metric) is met, EXIT_MISSED where one is missed, and EXIT_UNMEASURED where
+    one is unmeasured and none missed."""
+    if arguments.cells:
+        states = cellGateOf(readMeasurements(arguments), cellGateNamed(arguments.cells))
+    else:
+        states = gateOf(json.loads(pathlib.Path(arguments.json).read_text()))
     for name, (state, why) in states.items():
         print(f"{name}: {state} ({why})")
     if any(state == "missed" for state, _ in states.values()):
@@ -2135,12 +2266,12 @@ def commandGate(arguments):
 
 
 def commandReport(arguments):
-    result = json.loads(pathlib.Path(arguments.json).read_text())
     if arguments.cells:
-        writeReport(arguments.doc, cellsMarkdown(result, cellGateNamed(arguments.cells)),
+        writeReport(arguments.doc, cellsMarkdown(readMeasurements(arguments), cellGateNamed(arguments.cells)),
                     reportMarkers(arguments.cells))
         print(f"wrote {arguments.doc}")
         return 0
+    result = json.loads(pathlib.Path(arguments.json).read_text())
     instructions = json.loads(INSTRUCTIONS_BASELINE.read_text()) if INSTRUCTIONS_BASELINE.is_file() else None
     writeReport(arguments.doc, reportMarkdown(result, instructions))
     print(f"wrote {arguments.doc}")
@@ -2495,6 +2626,14 @@ def cellsOption(command, what):
     command.add_argument("--cells", default="", choices=["", *(gate.name for gate in CELL_GATES)], help=what)
 
 
+def cellCountsOption(command):
+    """Adds --instructions, the instruction counts of a cell gate (`instructions --cells GATE --json`), to
+    @p command: the measurement its cells are decided by (CELL_METRICS), the wall clock of --json published beside
+    them."""
+    command.add_argument("--instructions", default="", help="with --cells: the cells' instruction counts, as "
+                         "`instructions --cells GATE --json` wrote them; a missing file leaves the cells unmeasured")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -2551,6 +2690,8 @@ def main(argv=None):
     mode.add_argument("--update", action="store_true")
     mode.add_argument("--compare", action="store_true")
     mode.add_argument("--matrix", action="store_true")
+    mode.add_argument("--json", default="", help="write the counts, with the machine, to this file (a cell gate's "
+                      "instruction counts, which `gate --cells GATE --instructions` decides by), not the baseline")
 
     merge = commands.add_parser("merge", help="splice re-measured guests into a run, its bar and A/A again")
     merge.add_argument("base", help="the run's benchmark.json")
@@ -2565,10 +2706,12 @@ def main(argv=None):
     report.add_argument("--json", default=str(DEFAULT_JSON))
     report.add_argument("--doc", default=str(DEFAULT_DOC))
     cellsOption(report, "the cell gate's report, into its own block of --doc")
+    cellCountsOption(report)
 
     gate = commands.add_parser("gate", help="exit non-zero unless every blocking engine bar of a benchmark.json is met")
     gate.add_argument("--json", default=str(DEFAULT_JSON))
     cellsOption(gate, "gate the cells of this cell gate instead of the engine bars")
+    cellCountsOption(gate)
 
     threads = commands.add_parser("threads", help="the threads kernels (D14) through their protocol runners")
     threads.add_argument("--rows", default="", help="the rows by name (default: every one)")

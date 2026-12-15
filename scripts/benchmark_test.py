@@ -1318,10 +1318,13 @@ class BenchmarkTest(unittest.TestCase):
         # MSVC's rows are over its own WAMR: their counter's N, not Wasmtime's.
         self.assertEqual(benchmark.guestIterations(benchmark.runnerNamed("isoline-interpreter-switch-msvc"), a,
                                                    baseline), benchmark.INSTRUCTION_COUNTERS["perf"].iterations)
-        # Every pair a ratio reads shares its N: each dispatch row with its baseline, each engine bar's two rows.
+        # Every pair a ratio reads shares its N: each dispatch row with its baseline, each engine bar's two rows,
+        # each cell bar's (the arm64 cells are decided by these counts).
         pairs = [(runner.name, runner.against) for runner in benchmark.RUNNERS
                  if {"blocking", "published"} & set(runner.roles)]
         pairs += [(bar.runner, bar.against) for bar in benchmark.ENGINE_BARS]
+        pairs += [(bar.runner, bar.against) for gate in benchmark.CELL_GATES for bar in gate.bars]
+        self.assertIn("wasmtime-p5b", benchmark.comparedRunners(benchmark.runnerNamed("isoline-compiled")))
         for first, second in pairs:
             self.assertEqual(benchmark.guestIterations(benchmark.runnerNamed(first), a, baseline),
                              benchmark.guestIterations(benchmark.runnerNamed(second), a, baseline), (first, second))
@@ -1351,35 +1354,74 @@ def cellRun(ratios, machine="aarch64", spread=0.005, overInterpreter=0.5, gate="
             "provenance": {"machine": {"machine": machine}}}
 
 
+def cellCounts(ratios, machine="aarch64", overInterpreter=0.5):
+    """The instruction counts of the P5b cells as `instructions --cells GATE --json` writes them (writeCellCounts()):
+    guest by guest, the compiled engine at ratios[guest] times wasmtime-p5b's count and @p overInterpreter times the
+    fast interpreter's. A guest @p ratios does not name was not counted."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = pathlib.Path(directory) / "counts.json"
+        measured = {"isoline-compiled": {}, "wasmtime-p5b": {}, "isoline-interpreter-tailcall": {}}
+        for name, ratio in ratios.items():
+            measured["isoline-compiled"][name] = 1_000_000
+            measured["wasmtime-p5b"][name] = round(1_000_000 / ratio)
+            measured["isoline-interpreter-tailcall"][name] = round(1_000_000 / overInterpreter)
+        benchmark.writeCellCounts(path, measured, machine=machine, date="2026-12-14")
+        return json.loads(path.read_text())
+
+
 class CellGateTest(unittest.TestCase):
-    """The cell gates (CELL_GATES): P5b's per-cell bar (D20) over the P5b-a cells, its Wasmtime row with the lock's
-    feature flags, its selection, gate and report."""
+    """The cell gates (CELL_GATES): P5b's per-cell bar (D20) over the P5b-a cells, decided by callgrind instruction
+    counts on Linux arm64 with the wall clock published beside them (the owner's ruling of 2026-12-14), its
+    Wasmtime row with the lock's feature flags, its selection, gate and report."""
 
     gate = benchmark.cellGateNamed("p5b-a")
     cells = ("tailcall-threaded-interpreter", "tailcall-mutual", "callref-dispatch", "wide-bignum-mul")
 
-    def gateStatus(self, result):
-        """gate --cells p5b-a's exit status and output over @p result."""
+    def gateStatus(self, counts, wallClock=None):
+        """gate --cells p5b-a's exit status and output over @p counts (None: no counts file) and @p wallClock (None:
+        no run)."""
         with tempfile.TemporaryDirectory() as directory:
-            path = pathlib.Path(directory) / "benchmark.json"
-            path.write_text(json.dumps(result))
+            countsPath = pathlib.Path(directory) / "counts.json"
+            runPath = pathlib.Path(directory) / "benchmark.json"
+            if counts is not None:
+                countsPath.write_text(json.dumps(counts))
+            if wallClock is not None:
+                runPath.write_text(json.dumps(wallClock))
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
-                status = benchmark.main(["gate", "--json", str(path), "--cells", "p5b-a"])
+                status = benchmark.main(["gate", "--json", str(runPath), "--instructions", str(countsPath),
+                                         "--cells", "p5b-a"])
         return status, output.getvalue()
+
+    def test_arm64_cells_are_decided_by_instruction_counts(self):
+        # The owner's ruling of 2026-12-14: every P5b cell gate decides its cells by callgrind instruction count,
+        # on Linux arm64 (aarch64) alone; the wall clock is a metric of its own, published beside them.
+        self.assertEqual(set(benchmark.CELL_METRICS), {"instructions", "wall-clock"})
+        for gate in benchmark.CELL_GATES:
+            self.assertEqual((gate.metric, gate.machines), ("instructions", ("aarch64",)), gate.name)
+        self.assertEqual(benchmark.CELL_METRICS["instructions"].command, "instructions")
 
     def test_p5b_a_cells_are_committed_guests_every_bar_row_runs(self):
         # D20's P5b-a cells: the tail-call, typed-reference and wide-arithmetic kernels, each pinned in the guest
         # lock and run by both of each bar's rows; the bars are the Wasmtime bar and the floor, over no guard layout.
         self.assertEqual(self.gate.guests, self.cells)
         self.assertEqual(self.gate.runners, ("isoline-compiled", "wasmtime-p5b", "isoline-interpreter-tailcall"))
-        self.assertEqual(self.gate.machines, ("aarch64",))
         committed = {g.name: g for g in benchmark.checkGuests()}
         for name in self.gate.guests:
             for runner in self.gate.runners:
                 self.assertTrue(benchmark.runnerNamed(runner).runs(committed[name]), (runner, name))
         with self.assertRaises(benchmark.Refused):
             benchmark.cellGateNamed("p5b-z")
+
+    def test_p5b_b_cells_are_committed_guests_every_bar_row_runs(self):
+        # D20's P5b-b cells (#89): the throwing and the non-throwing exception kernels and the C++ exnref guest,
+        # each pinned in the guest lock and run by both of each bar's rows.
+        gate = benchmark.cellGateNamed("p5b-b")
+        self.assertEqual(gate.guests, ("eh-deep-throw", "eh-no-throw", "eh-cxx-expressions"))
+        committed = {g.name: g for g in benchmark.checkGuests()}
+        for name in gate.guests:
+            for runner in gate.runners:
+                self.assertTrue(benchmark.runnerNamed(runner).runs(committed[name]), (runner, name))
 
     def test_wasmtime_p5b_row_adds_the_locks_feature_flags(self):
         # D20's baseline: the wasmtime row with wasmtime.flags.p5b-features of scripts/tools.lock, the flags' one
@@ -1411,41 +1453,54 @@ class CellGateTest(unittest.TestCase):
         self.assertEqual([g.name for g in chosen], ["tailcall-threaded-interpreter", "tailcall-mutual"])
 
     def test_every_cell_below_wasmtime_meets_the_gate(self):
-        status, output = self.gateStatus(cellRun(dict.fromkeys(self.cells, 0.9)))
+        status, output = self.gateStatus(cellCounts(dict.fromkeys(self.cells, 0.9)))
         self.assertEqual(status, 0)
         self.assertEqual(output.count(": met"), 8)
 
-    def test_one_cell_at_wasmtime_with_its_spread_misses(self):
-        # P4's rule: 0.99 plus a 1.5 % A/A spread is not below 1.00, and a miss outranks an unmeasured cell.
+    def test_a_count_at_wasmtime_misses_whatever_the_wall_clock(self):
+        # Instruction counts are exact: no spread, and a ratio of 1.00 is not below 1.00. The wall clock decides
+        # nothing: a cell met by count stays met when its time is behind, and is published beside it.
         ratios = dict.fromkeys(self.cells, 0.9)
-        ratios["callref-dispatch"] = 0.99
+        ratios["callref-dispatch"] = 1.0
         del ratios["wide-bignum-mul"]
-        status, output = self.gateStatus(cellRun(ratios, spread=0.015))
+        wallClock = cellRun(dict.fromkeys(self.cells, 1.2), spread=0.015)
+        status, output = self.gateStatus(cellCounts(ratios), wallClock)
         self.assertEqual(status, benchmark.EXIT_MISSED)
-        self.assertIn("wasmtime callref-dispatch: missed (0.9900 +1.5 % A/A)", output)
-        self.assertIn("wasmtime wide-bignum-mul: unmeasured", output)
+        self.assertIn("wasmtime callref-dispatch: missed (1.0000; wall clock 1.2000 +1.5 % A/A, published)", output)
+        self.assertIn("wasmtime tailcall-mutual: met (0.9000; wall clock 1.2000 +1.5 % A/A, published)", output)
+        self.assertIn("wasmtime wide-bignum-mul: unmeasured (wide-bignum-mul was not counted on isoline-compiled "
+                      "and wasmtime-p5b", output)
 
     def test_floor_is_held_per_cell(self):
-        status, output = self.gateStatus(cellRun(dict.fromkeys(self.cells, 0.9), overInterpreter=1.01))
+        status, output = self.gateStatus(cellCounts(dict.fromkeys(self.cells, 0.9), overInterpreter=1.01))
         self.assertEqual(status, benchmark.EXIT_MISSED)
         self.assertIn("floor tailcall-mutual: missed", output)
         self.assertNotIn("wasmtime tailcall-mutual: missed", output)
 
     def test_unmeasured_cells_are_never_met(self):
-        # An unmeasured cell fails the gate: a guest not run, no A/A run, a noisy spread, or a machine whose wall
-        # clock does not decide the cell (Apple Silicon's arm64, x86-64's: instruction counts decide those).
-        for result, why in ((cellRun({}), "was not measured"), (cellRun(dict.fromkeys(self.cells, 0.9), spread=None),
-                                                                 "no A/A run"),
-                            (cellRun(dict.fromkeys(self.cells, 0.9), spread=0.02), "A/A spread is 2 % or more"),
-                            (cellRun(dict.fromkeys(self.cells, 0.9), machine="arm64"), "measured on arm64"),
-                            (cellRun(dict.fromkeys(self.cells, 0.9), machine="x86_64"), "measured on x86_64")):
-            status, output = self.gateStatus(result)
+        # An unmeasured cell fails the gate: no counts (a wall-clock run alone, however fast, decides nothing), a
+        # guest not counted, or counts of a machine that does not decide the cell (Apple Silicon's arm64; x86-64's
+        # cells are counted on the reference machine).
+        met = dict.fromkeys(self.cells, 0.9)
+        for counts, why in ((None, "no callgrind instruction count"), (cellCounts({}), "was not counted"),
+                            (cellCounts(met, machine="arm64"), "measured on arm64"),
+                            (cellCounts(met, machine="x86_64"), "measured on x86_64")):
+            status, output = self.gateStatus(counts, cellRun(dict.fromkeys(self.cells, 0.5)))
             self.assertEqual(status, benchmark.EXIT_UNMEASURED, why)
             self.assertIn(why, output)
             self.assertNotIn(": met", output)
+
+    def test_the_wall_clock_is_published_with_its_own_reasons(self):
+        # The published wall clock keeps its A/A rule and its failures, as information beside the decided cell.
         failed = cellRun({})
         failed["failed"] = {"tailcall-mutual": "Refused: the runner crashed"}
-        self.assertIn("failed: Refused: the runner crashed", self.gateStatus(failed)[1])
+        output = self.gateStatus(cellCounts(dict.fromkeys(self.cells, 0.9)), failed)[1]
+        self.assertIn("wasmtime tailcall-mutual: met (0.9000; wall clock failed: Refused: the runner crashed, "
+                      "published)", output)
+        noisy = cellRun(dict.fromkeys(self.cells, 0.9), spread=0.02)
+        status, output = self.gateStatus(cellCounts(dict.fromkeys(self.cells, 0.9)), noisy)
+        self.assertEqual(status, 0)
+        self.assertIn("A/A spread is 2 % or more, published", output)
 
     def test_report_writes_the_cells_into_their_own_block(self):
         # report --cells writes the gate's block alone, so that the run's report and the cells' share one document.
@@ -1455,18 +1510,24 @@ class CellGateTest(unittest.TestCase):
         ratios["wide-bignum-mul"] = 1.2
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "benchmark.json"
-            path.write_text(json.dumps(cellRun(ratios)))
+            path.write_text(json.dumps(cellRun(dict.fromkeys(self.cells, 1.1))))
+            counts = pathlib.Path(directory) / "counts.json"
+            counts.write_text(json.dumps(cellCounts(ratios)))
             doc = pathlib.Path(directory) / "performance.md"
             doc.write_text(f"{benchmark.REPORT_BEGIN}\nrun\n{benchmark.REPORT_END}\n{begin}\nold\n{end}\n")
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(benchmark.main(["report", "--json", str(path), "--doc", str(doc), "--cells",
-                                                 "p5b-a"]), 0)
+                self.assertEqual(benchmark.main(["report", "--json", str(path), "--instructions", str(counts),
+                                                 "--doc", str(doc), "--cells", "p5b-a"]), 0)
             text = doc.read_text()
         self.assertIn(f"{benchmark.REPORT_BEGIN}\nrun\n{benchmark.REPORT_END}", text)
         self.assertNotIn("old", text)
+        self.assertIn("Callgrind instruction count counted 2026-12-14 on aarch64", text)
         self.assertIn("**P5b-a cells (D20)**", text)
+        self.assertIn("decided by callgrind instruction count on aarch64 alone, wall clock published beside it", text)
         self.assertIn("7 met, 1 missed, 0 unmeasured", text)
-        self.assertIn("| wide-bignum-mul | missed (1.2000 +0.5 % A/A) | met (0.5000 +0.5 % A/A) |", text)
+        self.assertIn("| wide-bignum-mul | missed (1.2000) | met (0.5000) |", text)
+        self.assertIn("| wide-bignum-mul | 1.1000 +0.5 % A/A | 0.5000 +0.5 % A/A |", text)
+        self.assertIn("| wide-bignum-mul | 1'000'000 | 833'333 | 2'000'000 |", text)
 
 
 class ThreadsGroupTest(unittest.TestCase):
