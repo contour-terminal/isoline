@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Assert.hpp>
+
 #include <algorithm>
 #include <array>
 #include <compare>
@@ -110,6 +112,20 @@ namespace
         std::ranges::count(LoopConstantTable, Copies::Shared, &LoopConstantRow::copies) == 1,
         "hoistLoopConstants keeps one shared value per block: a second shared operation needs one per "
         "operation");
+
+    static_assert(std::ranges::none_of(LoopConstantTable,
+                                       [](LoopConstantRow const& row) {
+                                           return row.copies == Copies::ByValue
+                                                  && std::ranges::any_of(
+                                                      LoopConstantTable,
+                                                      [&row](LoopConstantRow const& other) {
+                                                          return other.copies == Copies::Shared
+                                                                 && other.round == row.round;
+                                                      });
+                                       }),
+                  "Taking::take() pays for a shared value from the allowance its block was let in with: no "
+                  "operation taken "
+                  "by value may share its round, and spend that allowance first");
 
     /// How many rounds the pass takes constants in.
     constexpr auto LoopConstantRounds = uint8_t { 2 };
@@ -457,8 +473,9 @@ namespace
             auto& paid = _paidShared[std::to_underlying(header)];
             if (paid == Payment::Unpaid)
             {
-                if (left == 0)
-                    return false;
+                // takesMore() let the block in with room, and nothing of a shared operation's round spends
+                // the allowance before its first copy pays (LoopConstantTable).
+                Require(left != 0);
                 --left;
             }
             paid = Payment::Paid;

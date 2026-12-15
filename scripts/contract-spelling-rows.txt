@@ -380,6 +380,7 @@ compiler/optimization/ConstantFolding.cpp | Folding::foldBranch | 1 | a throwing
 compiler/optimization/ConstantFolding.cpp | Folding::foldCheckAlignment | 1 | calls a function that may throw
 compiler/optimization/ConstantFolding.cpp | Folding::foldWide | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/optimization/ControlFlow.cpp | Threading::redirect | 2 | a throwing interface
+compiler/optimization/LoopConstants.cpp | Taking::take | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/optimization/Rewrite.cpp | Substitution::replace | 2 | a throwing interface
 compiler/optimization/Rewrite.cpp | dropParameters | 4 | a throwing interface
 compiler/registerallocation/LinearScan.cpp | rowOf | 1 | a throwing interface

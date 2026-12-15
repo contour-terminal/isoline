@@ -45,6 +45,7 @@
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/NestedInvocationBytes.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
@@ -1810,7 +1811,71 @@ class ExhaustedStackBounds final: public isoline::api::IStackBounds
     return created.error();
 }
 
+/// The system's address space, which refuses every reservation once told to: an engine made over it before
+/// reserves what it needs, and what is reserved after finds no room.
+class ExhaustibleVirtualMemory final: public isoline::platform::IVirtualMemory
+{
+  public:
+    /// Refuses every reserve() from now on.
+    void exhaust() noexcept { _state = State::Exhausted; }
+
+    [[nodiscard]] uint64_t pageSize() const noexcept override { return _system.pageSize(); }
+    [[nodiscard]] uint64_t allocationGranularity() const noexcept override
+    {
+        return _system.allocationGranularity();
+    }
+    [[nodiscard]] uint64_t reservableBytes() const noexcept override { return _system.reservableBytes(); }
+    [[nodiscard]] isoline::platform::DecommitKind decommitKind() const noexcept override
+    {
+        return _system.decommitKind();
+    }
+    [[nodiscard]] std::expected<isoline::platform::Region, isoline::platform::VirtualMemoryFailure> reserve(
+        uint64_t bytes) noexcept override
+    {
+        if (_state == State::Exhausted)
+            return std::unexpected { isoline::platform::VirtualMemoryFailure {} };
+        return _system.reserve(bytes);
+    }
+    [[nodiscard]] std::expected<void, isoline::platform::VirtualMemoryFailure> protect(
+        isoline::platform::Region region, isoline::platform::Protection protection) noexcept override
+    {
+        return _system.protect(region, protection);
+    }
+    [[nodiscard]] std::expected<void, isoline::platform::VirtualMemoryFailure> release(
+        isoline::platform::Region region) noexcept override
+    {
+        return _system.release(region);
+    }
+
+  private:
+    /// Whether reservations are still passed on.
+    enum class State : uint8_t
+    {
+        Reserving, ///< They are.
+        Exhausted, ///< They are refused.
+    };
+
+    State _state = State::Reserving;
+    isoline::platform::SystemVirtualMemory _system {};
+};
+
 } // namespace
+
+TEST_CASE("Store.createRefusesDispatchRowsItCannotReserve", "[api]")
+{
+    // A compiled store reserves its dispatch rows in its engine's address space: where that refuses them, so
+    // does Store::create(), with HostMemory.
+    if (!isoline::api::hostFrameRule())
+        SKIP("no compiled backend on this host");
+    auto memory = std::make_shared<ExhaustibleVirtualMemory>();
+    auto config = compiledStoreConfig();
+    config.virtualMemory = memory;
+    auto const engine = Engine { config };
+    auto allocator = HeapMemoryAllocator {};
+    REQUIRE(Store::create(engine, allocator).has_value());
+    memory->exhaust();
+    CHECK(refusalOf(Store::create(engine, allocator)) == StoreError::HostMemory);
+}
 
 TEST_CASE("Store.createChecksTheNativeStack", "[api]")
 {

@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <isoline/binary/Types.hpp>
@@ -102,6 +103,12 @@ TEST_CASE("Store.storedFormsNameTheirKindsHeap")
           == referenceOf(RefKind::Null, AbstractHeapType::NoFunc, 0));
     CHECK(storedFormOf(referenceOf(RefKind::Exn, AbstractHeapType::Exn, 6))
           == referenceOf(RefKind::Exn, AbstractHeapType::Exn, 6));
+    // A reference of no RefKind, as a corrupt word decodes to (refOf()), stays as it is.
+    auto const unknown =
+        Ref { .kind = static_cast<RefKind>(std::to_underlying(isoline::runtime::LastRefKind) + 1),
+              .heap = concrete,
+              .address = 7 };
+    CHECK(storedFormOf(unknown) == unknown);
 }
 
 TEST_CASE("Store.slotsCarryTheirFunctionsRow")
