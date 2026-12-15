@@ -53,11 +53,15 @@
 #include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/runtime/testing/ThreadCpuTime.hpp>
 #include <isoline/text/TextError.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -2136,6 +2140,29 @@ void requireCompilesUnderTheDefaultBudget(ValidatedModule const& module)
     return {};
 }
 
+/// What @p instance's @p function returns for @p arguments, invoked on a thread whose stack holds the native
+/// stack its store's limits grant an invocation of its code (requiredNativeStack(), at its code's rate), and
+/// the host frames above the entry besides (SmallStackBytes): Deterministic mode refuses an entry with less
+/// than its grant left below it (CallStackExhausted, before any guest code runs), so that the store's static
+/// limits always fire before the native one (P5 Decision "Native stack limit"). For a store whose limits
+/// raise the grant past what the test thread's own stack holds: Windows reserves its main thread 1 MiB, which
+/// HarnessLimits is sized for. Catch2 asserts nothing on the thread: the caller checks the result.
+[[nodiscard]] std::expected<std::vector<isoline::runtime::Value>, isoline::runtime::Abrupt>
+invokeOnGrantedStack(isoline::execution::testing::CompiledInstance& instance,
+                     isoline::runtime::FuncAddr function,
+                     std::vector<isoline::runtime::Value> const& arguments)
+{
+    auto const grant = isoline::execution::requiredNativeStack(*isoline::execution::hostFrameRule(),
+                                                               instance.store().limits(),
+                                                               instance.code().compiled().wideValues);
+    auto result = std::expected<std::vector<isoline::runtime::Value>, isoline::runtime::Abrupt> {};
+    auto const ran = isoline::runtime::testing::runOnSmallStack(
+        static_cast<std::size_t>(grant) + isoline::runtime::testing::SmallStackBytes,
+        [&] { result = instance.invoke(function, arguments); });
+    REQUIRE(ran.has_value());
+    return result;
+}
+
 } // namespace
 
 TEST_CASE("Hostile.tailCallChainsWithThousandArguments", "[.hostile]")
@@ -2193,8 +2220,9 @@ TEST_CASE("Hostile.fiftyThousandReferenceLocals", "[.hostile]")
             isoline::execution::testing::hostConfig(mode, {}),
             isoline::execution::testing::InstanceOptions { .limits = limits });
         REQUIRE(instance.has_value());
-        CHECK((*instance)->invoke(exportedFunction(**instance, "run"), std::vector<Value> { I32 { 3U } })
-              == std::vector<Value> { I32 { 0U } });
+        auto const ran = invokeOnGrantedStack(
+            **instance, exportedFunction(**instance, "run"), std::vector<Value> { I32 { 3U } });
+        CHECK(ran == std::vector<Value> { I32 { 0U } });
     }
 }
 
@@ -3319,8 +3347,9 @@ TEST_CASE("Hostile.fiftyThousandVectorsLiveAcrossALoop", "[.hostile]")
         for (auto const countdown: { 1U, 2U, 7U, 1'000U })
         {
             CAPTURE(mode, countdown);
-            CHECK((*instance)->invoke(exportedFunction(**instance, "run"),
-                                      std::vector<Value> { I32 { countdown } })
+            CHECK(invokeOnGrantedStack(**instance,
+                                       exportedFunction(**instance, "run"),
+                                       std::vector<Value> { I32 { countdown } })
                   == std::vector<Value> { I32 { vectorLocalsSum(countdown) } });
         }
     }
