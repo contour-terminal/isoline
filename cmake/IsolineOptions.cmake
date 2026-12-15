@@ -278,13 +278,21 @@ set(ISOLINE_TAILCALL_PROBE_FAMILIES "GNU" "Clang AppleClang")
 # uninstrumented build its tests run, with a margin: CMAKE_CROSSCOMPILING_EMULATOR's (qemu, wine), whose slowest
 # area runs about 8 times slower and still ends well within 4; AddressSanitizer's and ThreadSanitizer's, about 2
 # to 3 times slower on x86-64 and arm64 alike, which took Translator past 300 s and Disassembler past 120 s on a
-# loaded arm64 runner; coverage instrumentation's. A row is <variable>|<the value it must have, or * for any
-# true one>|<factor>; a new slow mode is a row.
+# loaded arm64 runner; coverage instrumentation's; MSVC's Debug build, unoptimized and with its run-time checks,
+# whose ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2 parts took 757 s of their 900 and past it on
+# Windows ARM64 (full lane 49527124654). A row is <variable>|<the value it must have, or * for any true
+# one>|<factor>; a new slow mode is a row.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(isolineMsvcDebug ON)
+else()
+    set(isolineMsvcDebug OFF)
+endif()
 set(isolineTimeoutFactorRows
     "CMAKE_CROSSCOMPILING_EMULATOR|*|4"
     "ISOLINE_SANITIZE|address|3"
     "ISOLINE_SANITIZE|thread|3"
-    "ISOLINE_COVERAGE|*|2")
+    "ISOLINE_COVERAGE|*|2"
+    "isolineMsvcDebug|*|2")
 set(isolineDefaultTimeoutFactor 1)
 foreach(row IN LISTS isolineTimeoutFactorRows)
     string(REPLACE "|" ";" fields "${row}")
@@ -303,7 +311,7 @@ foreach(row IN LISTS isolineTimeoutFactorRows)
     endif()
 endforeach()
 set(ISOLINE_TEST_TIMEOUT_FACTOR ${isolineDefaultTimeoutFactor} CACHE STRING
-    "The whole number every test row's TIMEOUT is multiplied by: by default the product of isolineTimeoutFactorRows' rows that apply (an emulator 4, ASan or TSan 3, coverage 2)")
+    "The whole number every test row's TIMEOUT is multiplied by: by default the product of isolineTimeoutFactorRows' rows that apply (an emulator 4, ASan or TSan 3, coverage 2, MSVC Debug 2)")
 if(NOT ISOLINE_TEST_TIMEOUT_FACTOR MATCHES "^[1-9][0-9]*$")
     message(FATAL_ERROR "ISOLINE_TEST_TIMEOUT_FACTOR must be a positive whole number, not '${ISOLINE_TEST_TIMEOUT_FACTOR}'.")
 endif()
