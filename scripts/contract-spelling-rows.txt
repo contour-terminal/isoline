@@ -309,6 +309,7 @@ compiler/arm64/LoweringFrame.cpp | trailingSignatureOf | 1 | allocates (std::bad
 compiler/arm64/LoweringFrame.cpp | transferSaves | 1 | calls a function that may throw
 compiler/arm64/LoweringMemory.cpp | loadField | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/LoweringMemory.cpp | indexClampedPointer | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/LoweringMemory.cpp | loadTableRow | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::accessAddressOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::bind | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitAccess | 1 | allocates (std::bad_alloc reaches the P17 boundary)

@@ -778,18 +778,20 @@ TEST_CASE("Arm64Memory.tableSlotsByField")
 TEST_CASE("Arm64Memory.callIndirectChecksInTheReferenceOrder")
 {
     // P5's order: the table check, the null check, the type; the slot traps naming the index, its pointer
-    // clamped, and its row read from it (loadTableRow) null-checked, naming the index, and clamped nowhere:
+    // clamped, and its row read from it (loadTableRow) null-checked by one cbz, naming the index, and clamped
+    // nowhere:
     // the store formed it within its rows. The function address is no operand of the call: its host-call path
     // reads it from the row.
     auto const selection = selectionOf(R"((module (type $t (func (param i32))) (table 2 funcref)
   (func (param i32) (call_indirect (type $t) (local.get 0) (local.get 0)))))");
     auto traps = std::vector<std::pair<std::string_view, TrapCode>> {};
     for (auto const& instruction: selection.instructions)
-        if (instruction.name == "TrapIf" || instruction.name == "TrapIfSubject")
+        if (instruction.name == "TrapIf" || instruction.name == "TrapIfSubject"
+            || instruction.name == "TrapIfZeroSubject")
             traps.emplace_back(instruction.name, static_cast<TrapCode>(immediateAt(instruction, 1)));
     auto const expected = std::vector<std::pair<std::string_view, TrapCode>> {
         { "TrapIfSubject", TrapCode::UndefinedElement },
-        { "TrapIfSubject", TrapCode::UninitializedElement },
+        { "TrapIfZeroSubject", TrapCode::UninitializedElement },
         { "TrapIf", TrapCode::IndirectCallTypeMismatch },
     };
     CHECK(traps == expected);
