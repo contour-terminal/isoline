@@ -1890,7 +1890,10 @@ void FunctionLowering::expand(IAssembler& assembler,
                     assembler,
                     static_cast<uint64_t>(immediateOf(operands[pseudoRows::DirectLayout.size()])),
                     StackDirection::Down);
-            reloadContext(assembler);
+            // A callee that returns with its caller's context (ReturnContext::Own) leaves x27 as it was.
+            if (codeIndex >= _labels->returnContexts.size()
+                || _labels->returnContexts[codeIndex] != machine::ReturnContext::Own)
+                reloadContext(assembler);
         }
             return;
         case Pseudo::CallDispatched: callDispatched(assembler, instruction); return;
