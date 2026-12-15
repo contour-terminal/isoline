@@ -2665,6 +2665,8 @@ namespace
 
 /// Function 0 of @p wat compiled for x86-64 in Production mode under @p spectre, decoded: each instruction's
 /// row name, and its text for a failure's message. The pad past the function (zero bytes) is not decoded.
+/// For System V on every host: Windows' host convention returns a stub's result through a pointer, which adds
+/// instructions around each stub's call.
 struct DecodedFunction
 {
     Names names;      ///< Each instruction's row name, in order.
@@ -2677,6 +2679,7 @@ DecodedFunction decodedFunctionOf(std::string_view wat, SpectreGuard spectre)
     auto config = isoline::execution::testing::configFor(
         isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
     config.spectre = spectre;
+    config.target.abi = isoline::compiler::machine::OperatingSystemAbi::SystemV;
     auto const target = x64::X64Target::create(config.target);
     REQUIRE(target.has_value());
     auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32U, *std::pmr::new_delete_resource() };
