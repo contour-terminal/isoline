@@ -644,7 +644,7 @@ static_assert(
             case VectorEncoding::Vex: return row.requirement.containsAll(requirements::Avx);
             case VectorEncoding::Evex: return row.requirement.containsAll(requirements::Avx512);
         }
-        return false;
+        return false; // uncovered(encoding-without-case)
     });
 }
 

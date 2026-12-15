@@ -113,7 +113,7 @@ namespace
         {
             case EvexBroadcast::Bits32: return { "dword ptr ", 4 };
             case EvexBroadcast::Bits64: return { "qword ptr ", 8 };
-            case EvexBroadcast::None: break;
+            case EvexBroadcast::None: break; // uncovered(no-broadcast-is-never-spelled)
         }
         return { "", 1 }; // uncovered(no-broadcast-is-never-spelled)
     }
@@ -208,11 +208,6 @@ namespace
         }
     }
 } // namespace
-
-std::string instructionText(Mnemonic mnemonic, std::span<MachineOperand const> operands, int64_t relative)
-{
-    return instructionText(mnemonic, operands, relative, EvexOptions {});
-}
 
 std::string instructionText(Mnemonic mnemonic,
                             std::span<MachineOperand const> operands,

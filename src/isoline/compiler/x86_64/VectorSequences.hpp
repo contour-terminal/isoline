@@ -194,7 +194,7 @@ enum class ByteShift : uint8_t
         case ByteShift::RightUnsigned: return Identity << bits;
         case ByteShift::RightSigned: return (Identity << bits) | (SignBits & ((uint64_t { 1 } << bits) - 1U));
     }
-    return Identity;
+    return Identity; // uncovered(byte-shift-without-case)
 }
 
 /// Which mask of a constant count a ShiftMask step loads.
@@ -222,7 +222,7 @@ enum class ShiftMask : uint8_t
         case ShiftMask::BytesRightUnsigned: return EveryByte * (Byte >> (count & 7U));
         case ShiftMask::QuadwordSign: return Sign >> (count & 63U);
     }
-    return 0;
+    return 0; // uncovered(shift-mask-without-case)
 }
 
 /// The most operands a sequence step has: a destination, the source a two-address form's destination starts
@@ -780,7 +780,7 @@ static_assert(
             return prefix == PrefixKind::Evex ? std::nullopt : vexFormOf(form);
         case VectorEncoding::Evex: return isVexOrEvexForm(form) ? std::optional { form } : vexFormOf(form);
     }
-    return std::nullopt;
+    return std::nullopt; // uncovered(encoding-without-case)
 }
 
 /// The explicit operands of @p row: those encode() takes, in its form's order.

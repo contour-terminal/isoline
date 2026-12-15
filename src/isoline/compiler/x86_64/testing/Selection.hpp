@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <memory_resource>
@@ -25,6 +26,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
@@ -134,9 +136,10 @@ struct Selected
 };
 
 /// Selects function @p options.translation.codeIndex of the module @p bytes encode for @p options; the
-/// function must translate, select and pass the machine verifier.
-inline std::unique_ptr<Selected> selectOf(std::vector<std::byte> const& bytes,
-                                          SelectionOptions const& options = {})
+/// function must translate, and what selection makes of it pass the machine verifier.
+/// @return The selected function; or the error selection refused it with.
+inline std::expected<std::unique_ptr<Selected>, CompileError> trySelectOf(
+    std::vector<std::byte> const& bytes, SelectionOptions const& options = {})
 {
     auto selected = std::make_unique<Selected>();
     selected->translated = translation::testing::translateOf(bytes, options.translation);
@@ -204,7 +207,8 @@ inline std::unique_ptr<Selected> selectOf(std::vector<std::byte> const& bytes,
     }
     auto selector = Selector { options.features, selected->target->conventions(), options.table };
     auto function = selector.select(*selected->translated->function, context);
-    REQUIRE(function.has_value());
+    if (!function)
+        return std::unexpected { function.error() };
     auto const verified = machine::verifyMachineFunction(*function, *selected->target);
     INFO(selected->translated->text());
     REQUIRE(verified.has_value());
@@ -212,6 +216,18 @@ inline std::unique_ptr<Selected> selectOf(std::vector<std::byte> const& bytes,
     selected->function.emplace(std::move(*function));
     selected->codeIndex = options.translation.codeIndex;
     return selected;
+}
+
+/// Selects function @p options.translation.codeIndex of the module @p bytes encode for @p options; the
+/// function must translate, select and pass the machine verifier.
+inline std::unique_ptr<Selected> selectOf(std::vector<std::byte> const& bytes,
+                                          SelectionOptions const& options = {})
+{
+    auto selected = trySelectOf(bytes, options);
+    if (!selected)
+        UNSCOPED_INFO("refused: " << describe(selected.error()));
+    REQUIRE(selected.has_value());
+    return std::move(*selected);
 }
 
 /// Selects function @p options.translation.codeIndex of @p builder's module for @p options, as selectOf() of
