@@ -1006,6 +1006,142 @@ TEST_CASE("Arm64Hardening.tailBranchesAuthenticate")
     CHECK(isoline::compiler::arm64::verifyLandingPads(bytes, {}, {}, systemV).has_value());
 }
 
+TEST_CASE("Arm64Hardening.tailBranchesRefuseOtherShapes")
+{
+    // verifyTailBranches()'s word patterns, one departure at a time from the shapes the lowering emits, each
+    // refused: what comes between x30's authentication and the b must move sp to the callee (add or sub of
+    // sp, an immediate or w17, movz or movk of w17); the entry's sp in x16 comes from sp, in at most three
+    // words, through w17 alone; and br x16 follows mov x16, xN of no scratch register, unshifted. A row that
+    // signs but has no authentication away from the entry (key B) accepts autibsp's form alone.
+    auto const& systemV = hardeningFor(OperatingSystemAbi::SystemV);
+    auto const autia1716 = wordOf(Mnemonic::Autia1716);
+    constexpr auto AddSp32 = uint32_t { 0x9100'83FF };        // add sp, sp, #32
+    constexpr auto EntryIntoX16 = uint32_t { 0x9100'C3F0 };   // add x16, sp, #48
+    constexpr auto KeepLink = uint32_t { 0xAA1E'03F1 };       // mov x17, x30
+    constexpr auto RestoreLink = uint32_t { 0xAA11'03FE };    // mov x30, x17
+    constexpr auto DirectB = uint32_t { 0x1400'0000 };        // b, its target a fixup
+    constexpr auto Nop = uint32_t { 0xD503'201F };            // nop
+    constexpr auto MovzW17 = uint32_t { 0x5280'0211 };        // movz w17, #0x10
+    constexpr auto MovkW17 = uint32_t { 0x72A0'4011 };        // movk w17, #0x200, lsl #16
+    constexpr auto EntryPastReach = uint32_t { 0x8B31'43F0 }; // add x16, sp, w17, uxtw
+    constexpr auto MoveIntoX16 = uint32_t { 0xAA0B'03F0 };    // mov x16, x11
+    auto const authenticated = [&](std::vector<uint32_t> head) {
+        head.insert(head.end(), { KeepLink, autia1716, RestoreLink });
+        return head;
+    };
+    auto const check = [](std::vector<uint32_t> const& words,
+                          isoline::compiler::arm64::OsHardeningRow const& row) {
+        auto bytes = std::vector<std::byte>(4 * words.size());
+        std::memcpy(bytes.data(), words.data(), bytes.size());
+        auto direct = std::vector<uint32_t> {};
+        if (words.back() == DirectB)
+            direct.push_back(static_cast<uint32_t>(4 * (words.size() - 1)));
+        return verifyTailBranches(bytes, direct, {}, row);
+    };
+    auto const ending = [](std::vector<uint32_t> words, std::initializer_list<uint32_t> tail) {
+        words.insert(words.end(), tail);
+        return words;
+    };
+    struct Row
+    {
+        std::string_view name;
+        std::vector<uint32_t> words;
+        std::optional<HardeningError> refusal;
+    };
+    auto const unauthenticated = HardeningError::UnauthenticatedTailBranch;
+    auto const scratchWrite = HardeningError::ScratchWriteBeforeTailBranch;
+    for (auto const& row: std::to_array<Row>({
+             { "the entry's sp past 2^24 moved to in one go",
+               ending(authenticated({ EntryIntoX16 }), { 0x8B31'43FF, DirectB }),
+               std::nullopt },
+             { "an add between of another register than sp",
+               ending(authenticated({ EntryIntoX16 }), { 0x9100'8129, DirectB }),
+               unauthenticated },
+             { "an add of a w register between, from another register than sp",
+               ending(authenticated({ EntryIntoX16 }), { 0x8B31'43E9, DirectB }),
+               unauthenticated },
+             { "an add to sp of another w register than w17",
+               ending(authenticated({ EntryIntoX16 }), { 0x8B2F'43FF, DirectB }),
+               unauthenticated },
+             { "a movz of another register than w17 between",
+               ending(authenticated({ EntryIntoX16 }), { 0x5280'0210, DirectB }),
+               unauthenticated },
+             { "too few words for the authentication", { RestoreLink, AddSp32, DirectB }, unauthenticated },
+             { "no autia1716",
+               { EntryIntoX16, KeepLink, Nop, RestoreLink, AddSp32, DirectB },
+               unauthenticated },
+             { "x30 not kept in x17",
+               { EntryIntoX16, Nop, autia1716, RestoreLink, AddSp32, DirectB },
+               unauthenticated },
+             { "the entry's sp not into x16",
+               ending(authenticated({ 0x9100'C3E9 }), { AddSp32, DirectB }),
+               unauthenticated },
+             { "the entry's sp into x16 from x16 alone",
+               ending(authenticated({ 0x9100'2210 }), { AddSp32, DirectB }),
+               unauthenticated },
+             { "the entry's sp past 2^24 into another register than x16",
+               ending(authenticated({ MovzW17, MovkW17, 0x8B31'43E9 }), { AddSp32, DirectB }),
+               unauthenticated },
+             { "the entry's sp past 2^24 through another w register than w17",
+               ending(authenticated({ 0x8B2F'43F0 }), { AddSp32, DirectB }),
+               unauthenticated },
+             { "a fourth word of the entry's sp, which is left out",
+               ending(authenticated({ MovzW17, MovzW17, MovkW17, EntryPastReach }), { AddSp32, DirectB }),
+               std::nullopt },
+             { "br x16 after a move into another register than x16",
+               ending(authenticated({ EntryIntoX16 }), { AddSp32, (MoveIntoX16 & ~0x1FU) | 15U, BranchX16 }),
+               scratchWrite },
+             { "br x16 after an orr of another register than xzr",
+               ending(authenticated({ EntryIntoX16 }),
+                      { AddSp32, (MoveIntoX16 & ~(0x1FU << 5)) | (12U << 5), BranchX16 }),
+               scratchWrite },
+             { "br x16 after a move of x16",
+               ending(authenticated({ EntryIntoX16 }), { AddSp32, moveIntoX16(16), BranchX16 }),
+               scratchWrite },
+             { "br x16 after a shifted move",
+               ending(authenticated({ EntryIntoX16 }), { AddSp32, MoveIntoX16 | (1U << 10), BranchX16 }),
+               scratchWrite },
+             { "br x16 after a move shifted right by 0",
+               ending(authenticated({ EntryIntoX16 }), { AddSp32, MoveIntoX16 | (1U << 22), BranchX16 }),
+               scratchWrite },
+         }))
+    {
+        INFO(row.name);
+        auto const checked = check(row.words, systemV);
+        if (!row.refusal)
+            CHECK(checked.has_value());
+        else
+        {
+            REQUIRE_FALSE(checked.has_value());
+            CHECK(checked.error().error == *row.refusal);
+        }
+    }
+}
+
+TEST_CASE("Arm64Hardening.returnsFollowTheirAuthentication")
+{
+    // verifyLandingPads()'s rets: an add of sp of another w register than w17 is no pop of the stack
+    // arguments, so the ret after it is unsigned; a label at a pop three pops before a ret skips the autiasp
+    // before them, and a label at pops the code ends in binds no ret.
+    auto const autiasp = wordOf(Mnemonic::Autiasp);
+    auto const ret = wordOf(Mnemonic::Ret);
+    constexpr auto AddSp32 = uint32_t { 0x9100'83FF }; // add sp, sp, #32
+    auto const verified = [](std::vector<uint32_t> const& words, std::vector<uint32_t> const& labels) {
+        auto bytes = std::vector<std::byte>(4 * words.size());
+        std::memcpy(bytes.data(), words.data(), bytes.size());
+        return isoline::compiler::arm64::verifyLandingPads(
+            bytes, {}, labels, hardeningFor(OperatingSystemAbi::SystemV));
+    };
+    auto const unsignedAt = [](uint32_t offset) {
+        return std::expected<void, HardeningFailure> { std::unexpected {
+            HardeningFailure { .error = HardeningError::UnsignedReturn, .offset = offset } } };
+    };
+    CHECK(verified({ autiasp, 0x8B2F'43FF, ret }, {}) == unsignedAt(8)); // add sp, sp, w15, uxtw
+    CHECK(verified({ autiasp, AddSp32, AddSp32, AddSp32, ret }, {}).has_value());
+    CHECK(verified({ autiasp, AddSp32, AddSp32, AddSp32, ret }, { 4 }) == unsignedAt(4));
+    CHECK(verified({ autiasp, ret, AddSp32 }, { 8 }).has_value());
+}
+
 namespace
 {
 

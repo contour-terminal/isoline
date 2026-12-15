@@ -2563,12 +2563,6 @@ namespace
             }
         }
 
-        /// The guard at the root of @p pointer's guardAddress chain.
-        [[nodiscard]] Operation rootGuardOfPointer(ValueId pointer) const noexcept
-        {
-            return _function.instruction(rootGuardIndexOfPointer(pointer)).operation;
-        }
-
         /// Whether a guardAddress of @p pointer keeps its root's 0: not where the root is an index-clamped
         /// checkMemory (MemoryClamp::Index), whose select leaves the base, never 0, and whose bytes, which
         /// every access its chain moves to lies within (BoundsChecks' rule (b): it covers them), the memory's
