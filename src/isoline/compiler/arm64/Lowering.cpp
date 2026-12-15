@@ -106,7 +106,7 @@ FloatWidth floatWidthOf(intermediate::Type type) noexcept
 void Writer::emitTrap(Pseudo pseudo, std::initializer_list<machine::MachineOperand> operands) const
 {
     Require(pseudo == Pseudo::Trap || pseudo == Pseudo::TrapIf || pseudo == Pseudo::TrapIfSubject
-            || pseudo == Pseudo::TrapIfZero);
+            || pseudo == Pseudo::TrapIfZero || pseudo == Pseudo::TrapIfZeroSubject);
     if (!_trapCountdown)
     {
         emit(pseudo, operands);

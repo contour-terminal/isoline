@@ -500,9 +500,10 @@ VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load)
 {
     auto const row = writer.create(RegisterClass::General);
     writer.emit(Mnemonic::LdurX, { writer.def(row), writer.at(load.slot, load.rowOffset) });
-    writer.emit(Mnemonic::SubsImmediateX,
-                { zeroRegister(machine::OperandRole::Def), writer.use(row), immediate(0), immediate(0) });
-    trapNaming(writer, ConditionCode::Equal, load.code, load.index);
+    // One cbz, naming the index (UninitializedElement's subject): no flags.
+    Require(std::ranges::contains(SubjectTrapCodes, load.code));
+    writer.emitTrap(Pseudo::TrapIfZeroSubject,
+                    { writer.use(row), immediate(std::to_underlying(load.code)), writer.use(load.index) });
     return row;
 }
 

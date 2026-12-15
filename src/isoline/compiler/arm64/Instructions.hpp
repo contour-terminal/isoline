@@ -80,6 +80,9 @@ enum class Pseudo : uint8_t
     /// To a trap site of its code (an Immediate) when a General Use, at its OperandWidth (an Immediate), is
     /// zero: one cbz, which needs no flags (a division's zero divisor).
     TrapIfZero,
+    /// TrapIfZero of a 64-bit General Use, the site also storing its second General Use as the trap's subject
+    /// (TrapIfSubject's): one cbz (a table slot's null row, naming its index).
+    TrapIfZeroSubject,
     /// Terminator: to a trap site of its code (an Immediate).
     Trap,
     /// Terminator: on an I32 Use, through a jump table of count + 1 entries to one of its labels: the count
@@ -534,6 +537,10 @@ namespace pseudoRows
                                                        detail::NotRead,
                                                        detail::NotRead,
                                                        detail::general(OperandRole::Use) });
+    inline constexpr auto TrapIfZeroSubject = std::to_array({ detail::general(OperandRole::Use),
+                                                              detail::NotRead,
+                                                              detail::general(OperandRole::Use),
+                                                              detail::general(OperandRole::Use) });
     inline constexpr auto Trap = std::to_array({ detail::NotRead, detail::general(OperandRole::Use) });
     /// The index, then the count, the guard and the labels, none of which is read.
     inline constexpr auto Switch = std::to_array({ detail::general(OperandRole::Use), detail::NotRead });
@@ -615,6 +622,9 @@ inline constexpr auto PseudoTable = std::to_array<PseudoRow>({
     { .pseudo = Pseudo::TrapIfSubject, .name = "TrapIfSubject", .constraints = pseudoRows::TrapIfSubject },
     { .pseudo = Pseudo::TrapIfPending, .name = "TrapIfPending", .constraints = pseudoRows::TrapIfPending },
     { .pseudo = Pseudo::TrapIfZero, .name = "TrapIfZero", .constraints = pseudoRows::TrapIfZero },
+    { .pseudo = Pseudo::TrapIfZeroSubject,
+      .name = "TrapIfZeroSubject",
+      .constraints = pseudoRows::TrapIfZeroSubject },
     { .pseudo = Pseudo::Trap, .name = "Trap", .constraints = pseudoRows::Trap },
     { .pseudo = Pseudo::Switch, .name = "Switch", .constraints = pseudoRows::Switch },
     { .pseudo = Pseudo::Return, .name = "Return", .constraints = pseudoRows::Return },
