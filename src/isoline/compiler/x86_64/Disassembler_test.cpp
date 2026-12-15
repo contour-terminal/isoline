@@ -174,6 +174,9 @@ TEST_CASE("Disassembler.refusesWhatTheTableDoesNotHold")
     CHECK(decoded("c4 e3 69 4c cb c1") == std::unexpected { DecodeFailure::UnencodableOperand });
     CHECK(decoded("48 8b 04 25 00 00 00 00")
           == std::unexpected { DecodeFailure::UnencodableOperand }); // absolute
+    // An index without a base (SIB base 101 under mod 00): a lea's product, its disp32 0 unwritten.
+    CHECK(decoded("48 8d 04 8d 00 00 00 00") == "lea rax, [4*rcx]");
+    CHECK(decoded("48 8d 04 8d 00 00") == std::unexpected { DecodeFailure::Truncated }); // its disp32 short
 }
 
 TEST_CASE("Disassembler.namesItsFailures")

@@ -1291,7 +1291,7 @@ struct FunctionReferenceCheck
                                                               FunctionReferenceCheck const& check);
 
 /// The dispatch row of function address @p address (a valid one, zero-extended) in @p rows: rows + address ×
-/// sizeof(FunctionDispatch), as `add t, a, a, lsl #1; add row, rows, t, lsl #3`. What checkFunctionReference
+/// sizeof(FunctionDispatch), as `add row, rows, a, lsl #5`. What checkFunctionReference
 /// and an import's call reach.
 [[nodiscard]] machine::VirtualRegister dispatchRowOf(Writer const& writer,
                                                      machine::VirtualRegister rows,

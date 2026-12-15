@@ -39,16 +39,22 @@ struct FunctionDispatch
     /// The row's own function address, which the store writes with typeId: what the host-call path of a
     /// call through the row passes to CallHost, read from the row rather than carried beside it.
     FuncAddr address = 0;
+    /// Where a tail call through the row enters the function with the caller's frame release left to it (its
+    /// dispatched tail entry, arm64's machine::TailEntryKind::Dispatched), the executor's to define with
+    /// code; null where the function has none (a host function, an unbound one, another target's code), whose
+    /// tail callers release their frame and enter at code.
+    void const* tailCode = nullptr;
 };
 static_assert(std::is_standard_layout_v<FunctionDispatch> && std::is_trivially_copyable_v<FunctionDispatch>);
 static_assert(offsetof(FunctionDispatch, code) == 0);
 static_assert(offsetof(FunctionDispatch, context) == sizeof(void const*));
 static_assert(offsetof(FunctionDispatch, typeId) == 2 * sizeof(void const*));
 static_assert(offsetof(FunctionDispatch, address) == offsetof(FunctionDispatch, typeId) + sizeof(TypeId));
-// A row is two pointers and two 32-bit words: three pointers wide on a 64-bit host, where address takes what
-// was typeId's padding. Generated code strides by it.
-static_assert(sizeof(FunctionDispatch) == (2 * sizeof(void const*)) + sizeof(TypeId) + sizeof(FuncAddr));
-static_assert(sizeof(void const*) != 8 || sizeof(FunctionDispatch) == 3 * sizeof(void const*));
+static_assert(offsetof(FunctionDispatch, tailCode) == offsetof(FunctionDispatch, address) + sizeof(FuncAddr));
+// A row is three pointers and two 32-bit words: four pointers wide on a 64-bit host, a power of two that
+// generated code strides by with one shift.
+static_assert(sizeof(FunctionDispatch) == (3 * sizeof(void const*)) + sizeof(TypeId) + sizeof(FuncAddr));
+static_assert(sizeof(void const*) != 8 || sizeof(FunctionDispatch) == 4 * sizeof(void const*));
 
 /// Whether a store keeps a dispatch row per function: what only an executor whose code calls through the
 /// rows needs (api::ExecutionEngines' rows), so that every other store reserves nothing for them.

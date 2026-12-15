@@ -446,14 +446,24 @@ namespace
             auto const index =
                 static_cast<uint8_t>(((*sib >> 3U) & 0x07U) | ((rex & RexBitX) != 0 ? 8U : 0U));
             auto const base = static_cast<uint8_t>(*sib & 0x07U);
-            if (base == RmRipOrNoBase && mod == 0)
-                return std::unexpected { DecodeFailure::UnencodableOperand }; // no base: an absolute address
-            address.base = generalName(static_cast<uint8_t>(base | ((rex & RexBitB) != 0 ? 8U : 0U)));
             if (index != SibNoIndex)
             {
                 address.index = generalName(index);
                 address.scale = static_cast<uint8_t>(1U << (*sib >> 6U));
             }
+            if (base == RmRipOrNoBase && mod == 0)
+            {
+                // No base: [index × scale + disp32] (a lea's product); without an index too, an absolute
+                // address, which nothing emits.
+                if (index == SibNoIndex)
+                    return std::unexpected { DecodeFailure::UnencodableOperand };
+                auto const displacement = reader.take(4);
+                if (!displacement)
+                    return std::unexpected { DecodeFailure::Truncated };
+                address.displacement = signExtended(*displacement, 4);
+                return MachineOperand { address };
+            }
+            address.base = generalName(static_cast<uint8_t>(base | ((rex & RexBitB) != 0 ? 8U : 0U)));
         }
         else if (rm == RmRipOrNoBase && mod == 0)
         {
