@@ -114,7 +114,9 @@ class PassedValues
     {
         if (auto const* owned = std::get_if<canonical::Values>(&_values))
             return *owned;
-        return std::get_if<std::reference_wrapper<canonical::Values const>>(&_values)->get();
+        // std::get, not a dereferenced get_if: GCC 14's release build reports the latter's pointer as a
+        // potential null dereference (-Werror=null-dereference).
+        return std::get<std::reference_wrapper<canonical::Values const>>(_values).get();
     }
 
     /// The receiver has the owns: they are in its table, or the host's.

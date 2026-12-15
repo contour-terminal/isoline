@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <ios>
 #include <memory>
 #include <ranges>
 #include <span>
@@ -83,12 +84,17 @@ template <std::size_t Tier>
     return tier == 0 ? maskedRow<0>() : maskedRow<2>();
 }
 
-/// The text of the file at @p path.
+/// The text of the file at @p path, read whole by its size: slurped through an istreambuf_iterator instead,
+/// GCC 14's release build reports a potential null dereference of the stream buffer
+/// (-Werror=null-dereference).
 [[nodiscard]] std::string textOf(std::filesystem::path const& path)
 {
     auto stream = std::ifstream { path, std::ios::binary };
     REQUIRE(stream.good());
-    return std::string { std::istreambuf_iterator<char> { stream }, std::istreambuf_iterator<char> {} };
+    auto text = std::string(static_cast<std::size_t>(std::filesystem::file_size(path)), '\0');
+    stream.read(text.data(), static_cast<std::streamsize>(text.size()));
+    REQUIRE(stream.gcount() == static_cast<std::streamsize>(text.size()));
+    return text;
 }
 
 /// Every .wast of the wasm3 suite's core/simd and core/relaxed-simd, in name order.
