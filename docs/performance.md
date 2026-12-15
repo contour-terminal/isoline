@@ -623,9 +623,120 @@ The SIMD guests on arm64. `Benchmark arm64` writes this block into its artifact'
 counted on the reference machine: callgrind where it runs both sides, Intel SDE's `-icount` where it does not
 (`docs/design/rulings/p5b/2026-12-13-avx512-cells-counted-by-sde.md`).
 
+**arm64 (2026-12-15): all 13 Wasmtime cells met.** The block below is `Benchmark arm64` run
+[49479772793](https://github.com/contour-terminal/isoline/actions/runs/49479772793) at master `57197ce9`, committed with its
+raw counts and times in `benchmarks/results/2026-12-15/` (`provenance.txt` the head and the run). The cells are decided by
+callgrind instruction count (`docs/design/rulings/p5b/2026-12-14-arm64-cells-counted-by-instructions.md`); the wall clock
+is published beside it, every runner's A/A spread at most 0.52 %. The worst cell is `simd-relaxed-dot` at 0.9006; **no
+arm64 SIMD cell is above 0.95 any more**, so #359 stays a follow-up rather than a condition of the gate.
+
+- `simd-transpose-shuffle` counts 0.9031 (17'101 instructions against Wasmtime's 18'936), after #348; the earlier run
+  [49440993860](https://github.com/contour-terminal/isoline/actions/runs/49440993860) at `9452f832`, before it, counted
+  1.0353.
+- `sightglass-intgemm-simd` counts 0.8913, **pre-#361**: Isoline's count fell from 8'826'687 to 8'201'654 between the two
+  runs (#348's widening and the other compiler changes up to `57197ce9`), Wasmtime's stayed at 9'202'822 and 9'201'984.
+  #361 (merged at `1010df5a`) cuts its four checksum loops from 84 to 72 instructions per iteration; **re-measure** it on
+  a head at or after `1010df5a`.
+
 <!-- benchmark:p5b-c:begin -->
-Not measured on master yet: the first Linux arm64 run of `Benchmark arm64` writes it.
+Callgrind instruction count counted 2026-12-15 on aarch64, an iteration less none, by `scripts/benchmark.py instructions --cells p5b-c`. Wall clock measured 2026-12-15 on aarch64, 10 pairs per runner and guest, by `scripts/benchmark.py run --cells p5b-c`.
+
+**P5b-c cells (D20, D28)**: each cell's ratio, plus its A/A spread where it has one, below 1.00 over each bar's row; decided by callgrind instruction count on aarch64 alone, wall clock published beside it. 26 met, 0 missed, 0 unmeasured.
+
+| cell | Wasmtime bar: isoline-compiled over wasmtime-p5b | Floor: isoline-compiled over isoline-interpreter-tailcall |
+|---|---|---|
+| simd-convert-unsigned | met (0.7830) | met (0.0181) |
+| simd-fir | met (0.8092) | met (0.1042) |
+| simd-i64-arith | met (0.8212) | met (0.0931) |
+| simd-i8-shift | met (0.7531) | met (0.0280) |
+| simd-mandelbrot | met (0.7216) | met (0.0356) |
+| simd-matmul-f32 | met (0.6510) | met (0.0559) |
+| simd-memchr | met (0.7377) | met (0.0920) |
+| simd-popcount | met (0.7951) | met (0.0564) |
+| simd-relaxed-dot | met (0.9006) | met (0.0769) |
+| simd-relaxed-madd | met (0.7704) | met (0.0376) |
+| simd-transpose-shuffle | met (0.9031) | met (0.0139) |
+| sightglass-blake3-simd | met (0.8130) | met (0.0125) |
+| sightglass-intgemm-simd | met (0.8913) | met (0.0247) |
+
+| guest (callgrind instruction count) | isoline-compiled | wasmtime-p5b | isoline-interpreter-tailcall |
+|---|---:|---:|---:|
+| simd-convert-unsigned | 33'900 | 43'293 | 1'868'687 |
+| simd-fir | 836'735 | 1'034'068 | 8'031'361 |
+| simd-i64-arith | 31'850 | 38'786 | 342'045 |
+| simd-i8-shift | 67'691 | 89'882 | 2'419'744 |
+| simd-mandelbrot | 507'814 | 703'702 | 14'255'969 |
+| simd-matmul-f32 | 635'808 | 976'647 | 11'377'425 |
+| simd-memchr | 199'505 | 270'437 | 2'169'614 |
+| simd-popcount | 63'585 | 79'976 | 1'127'575 |
+| simd-relaxed-dot | 30'712 | 34'101 | 399'240 |
+| simd-relaxed-madd | 73'369 | 95'230 | 1'952'150 |
+| simd-transpose-shuffle | 17'101 | 18'936 | 1'232'972 |
+| sightglass-blake3-simd | 383'407 | 471'572 | 30'578'437 |
+| sightglass-intgemm-simd | 8'201'654 | 9'201'984 | 331'496'368 |
+
+Wall clock, published: each bar's ratio.
+
+| cell | Wasmtime bar | Floor |
+|---|---:|---:|
+| simd-convert-unsigned | 0.8541 +0.1 % A/A | 0.0275 +0.1 % A/A |
+| simd-fir | 0.6991 +0.1 % A/A | 0.0674 +0.0 % A/A |
+| simd-i64-arith | 0.7896 +0.0 % A/A | 0.0887 +0.0 % A/A |
+| simd-i8-shift | 0.9298 +0.1 % A/A | 0.0267 +0.0 % A/A |
+| simd-mandelbrot | 0.8424 +0.1 % A/A | 0.0756 +0.3 % A/A |
+| simd-matmul-f32 | 0.6261 +0.1 % A/A | 0.0375 +0.1 % A/A |
+| simd-memchr | 0.8035 +0.0 % A/A | 0.0789 +0.0 % A/A |
+| simd-popcount | 0.8224 +0.1 % A/A | 0.0368 +0.1 % A/A |
+| simd-relaxed-dot | 0.8548 +0.0 % A/A | 0.0560 +0.0 % A/A |
+| simd-relaxed-madd | 0.8027 +0.2 % A/A | 0.0357 +0.5 % A/A |
+| simd-transpose-shuffle | 0.7878 +0.0 % A/A | 0.0100 +0.1 % A/A |
+| sightglass-blake3-simd | 0.8218 +0.0 % A/A | 0.0269 +0.1 % A/A |
+| sightglass-intgemm-simd | 0.8933 +0.0 % A/A | 0.0253 +0.1 % A/A |
+
+| guest (wall clock) | isoline-compiled | wasmtime-p5b | isoline-interpreter-tailcall |
+|---|---:|---:|---:|
+| simd-convert-unsigned | 3.49 µs (N 284620) | 4.09 µs (N 249837) | 127 µs (N 7754) |
+| simd-fir | 45.5 µs (N 21982) | 65.1 µs (N 15710) | 675 µs (N 1479) |
+| simd-i64-arith | 2.24 µs (N 443548) | 2.83 µs (N 349433) | 25.2 µs (N 39594) |
+| simd-i8-shift | 5.33 µs (N 187131) | 5.73 µs (N 175335) | 200 µs (N 4986) |
+| simd-mandelbrot | 79.7 µs (N 12487) | 94.6 µs (N 10440) | 1.05 ms (N 947) |
+| simd-matmul-f32 | 35.5 µs (N 27979) | 56.8 µs (N 17702) | 948 µs (N 1053) |
+| simd-memchr | 16.8 µs (N 59326) | 20.9 µs (N 47470) | 213 µs (N 4701) |
+| simd-popcount | 4.29 µs (N 230280) | 5.22 µs (N 191752) | 117 µs (N 8552) |
+| simd-relaxed-dot | 1.73 µs (N 574067) | 2.02 µs (N 504741) | 30.9 µs (N 32582) |
+| simd-relaxed-madd | 5.76 µs (N 173351) | 7.17 µs (N 141360) | 161 µs (N 6278) |
+| simd-transpose-shuffle | 919 ns (N 1075009) | 1.17 µs (N 875122) | 91.6 µs (N 10936) |
+| sightglass-blake3-simd | 64.9 µs (N 15337) | 79 µs (N 12866) | 2.41 ms (N 415) |
+| sightglass-intgemm-simd | 678 µs (N 1480) | 759 µs (N 1337) | 26.8 ms (N 38) |
+
+| runner | worst A/A spread | verdict |
+|---|---:|---|
+| isoline-compiled | 0.07 % | ok |
+| isoline-interpreter-tailcall | 0.52 % | ok |
+| wasmtime-p5b | 0.16 % | ok |
+
 <!-- benchmark:p5b-c:end -->
+
+**x86-64 (D28).** Isoline compiled over Wasmtime 50.0.3 at the same tier, on the reference machine, at master
+`b139c613` (#104's comment of 2026-12-14): the AVX2 counts callgrind's, the AVX-512 counts Intel SDE `-icount`'s, which
+decide that tier (`docs/design/rulings/p5b/2026-12-13-avx512-cells-counted-by-sde.md`). All 26 cells are met. Both tiers'
+wall clock with their A/A spreads are the desktop's to record.
+
+| cell | AVX2 instructions | AVX2 wall clock | AVX-512 instructions (SDE) | AVX-512 wall clock |
+|---|---:|---:|---:|---:|
+| simd-convert-unsigned | 0.884 | TODO | 0.597 | TODO |
+| simd-fir | 0.773 | TODO | 0.773 | TODO |
+| simd-i64-arith | 0.822 | TODO | 0.688 | TODO |
+| simd-i8-shift | 0.848 | TODO | 0.712 | TODO |
+| simd-mandelbrot | 0.905 | TODO | 0.904 | TODO |
+| simd-matmul-f32 | 0.754 | TODO | 0.754 | TODO |
+| simd-memchr | 0.724 | TODO | 0.724 | TODO |
+| simd-popcount | 0.784 | TODO | 0.742 | TODO |
+| simd-relaxed-dot | 0.773 | TODO | 0.773 | TODO |
+| simd-relaxed-madd | 0.930 | TODO | 0.918 | TODO |
+| simd-transpose-shuffle | 0.915 | TODO | 0.916 | TODO |
+| sightglass-blake3-simd | 0.949 | TODO | 0.701 | TODO |
+| sightglass-intgemm-simd | 0.861 | TODO | 0.866 | TODO |
 
 ## Threads
 
