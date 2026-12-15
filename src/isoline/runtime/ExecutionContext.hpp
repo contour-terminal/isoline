@@ -250,12 +250,10 @@ struct FittedNesting
         case ExecutionMode::Production:
             return FittedNesting { .nesting = static_cast<uint32_t>(std::min<uint64_t>(limit, room)),
                                    .hostBytes = reserveBytes };
-        case ExecutionMode::Deterministic:
-            return FittedNesting { .nesting = limit,
-                                   .hostBytes =
-                                       std::max(reserveBytes, uint64_t { limit } * hop + cost.base) };
+        case ExecutionMode::Deterministic: break;
     }
-    return FittedNesting { .nesting = limit, .hostBytes = reserveBytes }; // uncovered(exhaustive-switch)
+    return FittedNesting { .nesting = limit,
+                           .hostBytes = std::max(reserveBytes, uint64_t { limit } * hop + cost.base) };
 }
 
 /// Makes a context current in a store for as long as it lives (Store::switchExecutionContext()), and the one
