@@ -1,9 +1,9 @@
 {
     "campaign": "p5b-a",
     "plan": "P5b D21: the fuzz campaign gates the merge of P5b-a (issue #81): tail calls (return_call, return_call_indirect, return_call_ref), typed function references (call_ref, br_on_null, br_on_non_null, ref.as_non_null, concrete funcref types, call_indirect through the dispatch rows) and wide arithmetic, the rows its gate flips to Compiled. The AVX-512 tier split (D27) is P5b-c's, not this campaign's: the x86-64 runs force no tier. Supersedes the paused WideArithmetic-only ledger of p5b/a-campaign (e5f0e6d59), whose 22 runs were all cancelled before fuzzing and count 0.",
-    "commit": "TBD: the final P5b-a head, once the desktop's #343/#344/#351 stack and p5ba-arm64-2's two arm64 PRs are on master; every run names its own commit",
+    "commit": "TBD: the final P5b-a head, once PR A and PR B (p5ba-arm64-3) are on master; latest base f31bb0fd (#373 merged); every run names its own commit",
     "status": "planned",
-    "asOf": "2026-12-15, draft; nothing dispatched",
+    "asOf": "2026-12-15, draft rebased onto master f31bb0fd; nothing dispatched",
     "gates": [
         {
             "run": "lane1-x86-64",
@@ -606,7 +606,7 @@
     "findings": [],
     "findingsOpen": "none yet: nothing ran",
     "generatorCheck": {
-        "asOf": "2026-12-15, master b9998cfb (TailCall, TypedFunctionReferences and WideArithmetic already Compiled in CompilerFeatureTable.hpp, so GeneratorMode::Compiled draws them; both lanes use that mode, lane 1 also the harness mode, whose counts are the same)",
+        "asOf": "2026-12-15, master b9998cfb, unchanged in the generator through f31bb0fd (TailCall, TypedFunctionReferences and WideArithmetic already Compiled in CompilerFeatureTable.hpp, so GeneratorMode::Compiled draws them; both lanes use that mode, lane 1 also the harness mode, whose counts are the same)",
         "method": "generateModule() over 3000 seeds of ModuleGenerator_test's entropy, GeneratorLimits {}, GeneratorMode::Compiled; 2'295'966 instructions; per 10'000 instructions, and the share of modules with at least one",
         "perTenThousandAndModules": {
             "call": [
@@ -693,7 +693,7 @@
     "knownCoverageLimits": [
         {
             "what": "cross-instance calls (return_call*, call_ref and call_indirect into another instance, the dispatch rows' context load)",
-            "standIn": "Differential.crossInstanceTailCallsAgree (tests/differential/CrossInstance.cpp)",
+            "standIn": "Differential.crossInstanceTailCallsAgree (tests/differential/CrossInstance.cpp, #373, on master since f31bb0fd)",
             "followUp": "#370"
         }
     ]
