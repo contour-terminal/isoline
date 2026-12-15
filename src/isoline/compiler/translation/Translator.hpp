@@ -102,8 +102,8 @@ class ModuleIndex
 /// What translate() translates, and within which caps.
 struct TranslationInput
 {
-    /// The module, validated. Translation refuses a deferred feature where it meets one (checkOpcode(),
-    /// checkValueType()), so it needs no checkModule() first.
+    /// The module, validated. Translation refuses a feature outside `features` where it meets one
+    /// (checkOpcodeWithin(), checkValueTypeWithin()), so it needs no checkModule() first.
     validate::ValidatedModule const& module;
     ModuleIndex const& index;    ///< The module's index, built once for all its functions.
     uint32_t codeIndex;          ///< The function, by its index in the code section.
@@ -119,8 +119,9 @@ struct TranslationInput
     runtime::MemoryLayout const& layout;
     /// What the target's stores do when they straddle the end: whether the guard may catch a wide store.
     runtime::StoreFaultAtomicity storeAtomicity;
-    /// The features whose instructions translation lowers (checkOpcodeWithin()): translatedFeatures() for a
-    /// compile; a translation test of a feature no target selects yet adds it.
+    /// The features whose instructions and values translation lowers (checkOpcodeWithin(),
+    /// checkValueTypeWithin()): translatedFeatures() for a compile; a translation test of a feature no
+    /// target selects yet adds it, and one of a refusal leaves one out.
     FeatureSet const& features;
     /// Whether the observer-only poll sites are emitted (CompileConfig::observerPolls), and so whether every
     /// schedule-point poll reloads the shared memories' bounds (translation/Atomics.hpp).

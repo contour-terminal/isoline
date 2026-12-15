@@ -1996,7 +1996,7 @@ namespace
                 // (a call's result, dead but for the safepoints that list it) has none at all once its copy
                 // out trims it: it is stored from its fixed register, in the gap of that copy.
                 if (_facts.ranges.of(reg).empty() && fixedOut.empty())
-                    return refused();
+                    return refused(); // uncovered(allocator-invariant)
                 auto start = uint32_t { 0 };
                 if (write != uses.end())
                     start = write->position;
@@ -2004,11 +2004,11 @@ namespace
                     start = fixedOut.front().gap - 1; // a definition fixed to a register, copied out after
                 else if (auto const block = parameterBlocks[reg]; block != None)
                     start = _layout.start(*_order.position(BlockId { block }));
-                else
+                else                  // uncovered(allocator-invariant)
                     return refused(); // uncovered(allocator-invariant)
                 auto const gap = start + 1U;
                 if (!_layout.isGap(gap))
-                    return refused();
+                    return refused(); // uncovered(allocator-invariant)
                 auto const to = Location::slot(_facts.classes[reg], *cell);
                 // Live past the gap in a register: stored from there once the split placed it. Split into
                 // its slot right there, the child is the cell itself, and splits() moves nothing into it:
@@ -2027,7 +2027,7 @@ namespace
                 auto const from =
                     out != fixedOut.end() ? Location::of(out->fixed) : _placements.at(reg, start);
                 if (from.kind == LocationKind::None)
-                    return refused();
+                    return refused(); // uncovered(allocator-invariant)
                 add(gap, Phase::Split, from, to);
             }
             return {};
@@ -2603,7 +2603,7 @@ namespace
         // name the virtual registers.
         if (!function.safepoints().empty())
             if (auto checked = machine::verifyRootCells(function); !checked)
-                return std::unexpected { checked.error() };
+                return std::unexpected { checked.error() }; // uncovered(allocator-invariant)
         return rewriteOperands(function, target, live, placements, poll).transform([&] { return frame; });
     }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <memory_resource>
@@ -144,6 +145,36 @@ TEST_CASE("MachineVerifier.refusesOperandsAgainstTheirRows")
     }));
 }
 
+TEST_CASE("MachineVerifier.allocatedMovesStayInTheFile")
+{
+    // An allocated function's moves name registers of the target's file only: a Float register FakeTarget
+    // does not allocate, as either end of a move, is refused; one it allocates is kept.
+    using isoline::compiler::machine::Location;
+    using isoline::compiler::machine::Move;
+    using isoline::compiler::machine::verifyAllocatedMachineFunction;
+    auto const verified = [](PhysicalRegister from, PhysicalRegister to) {
+        std::pmr::monotonic_buffer_resource memory;
+        auto function = MachineFunction { memory };
+        auto const block = function.createBlock(Hotness::Normal);
+        auto const ret = function.append(block, opcodeOf(FakeOpcode::Return), {});
+        function.setEdges(block, {});
+        function.setMovesBefore(ret,
+                                std::array { Move { .from = Location::of(from), .to = Location::of(to) } });
+        return verifyAllocatedMachineFunction(function, FakeTarget {});
+    };
+    auto const kept = isoline::compiler::machine::testing::FakeFloatRegisters[0];
+    auto const outside = PhysicalRegister { .registerClass = RegisterClass::Float, .number = 31 };
+    REQUIRE_FALSE(std::ranges::contains(FakeTarget {}.allocatable(RegisterClass::Float), outside));
+    CHECK(verified(kept, kept).has_value());
+    for (auto const& [from, to]: { std::pair { outside, kept }, std::pair { kept, outside } })
+    {
+        auto const refused = verified(from, to);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().code == CompileErrorCode::InternalVerificationFailed);
+        CHECK(refused.error().pass == "machine-verifier");
+    }
+}
+
 TEST_CASE("MachineVerifier.aClobberSetDefinesItsRegisters")
 {
     // A call's clobber set writes every register its convention does not preserve, so g0 read after it in
@@ -278,6 +309,7 @@ TEST_CASE("MachineVerifier.localStoredAtLocalSet")
     {
         AtDefinition, ///< In the gap after x's definition.
         AtSafepoint,  ///< In the gap before the call.
+        Twice,        ///< In both: after x's definition, and again before the call.
         Missing,      ///< Nowhere.
     };
     enum class Cell : uint8_t
@@ -308,14 +340,15 @@ TEST_CASE("MachineVerifier.localStoredAtLocalSet")
         auto const g0 = PhysicalRegister { .registerClass = RegisterClass::General, .number = 0 };
         auto const moves = std::array { Move { .from = Location::of(g0),
                                                .to = Location::slot(RegisterClass::General, Offset) } };
-        if (store == Store::AtDefinition)
+        if (store == Store::AtDefinition || store == Store::Twice)
             function.setMovesBefore(afterX, moves);
-        if (store == Store::AtSafepoint)
+        if (store == Store::AtSafepoint || store == Store::Twice)
             function.setMovesBefore(call, moves);
         return verifyRootCells(function);
     };
     CHECK(verified(Store::AtDefinition, Cell::Given).has_value());
     for (auto const& [store, cell]: { std::pair { Store::AtSafepoint, Cell::Given },
+                                      std::pair { Store::Twice, Cell::Given },
                                       std::pair { Store::Missing, Cell::Given },
                                       std::pair { Store::AtDefinition, Cell::Missing } })
     {

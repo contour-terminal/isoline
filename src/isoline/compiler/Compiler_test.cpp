@@ -525,6 +525,67 @@ TEST_CASE("Compiler.refusesByUseWhatNoTargetLowersYet")
         SKIP("every target lowers every planned feature");
 }
 
+namespace
+{
+
+/// A target answering as the one it is given, but lowering no SIMD: what a target whose vector lowering is
+/// still open answers.
+class LoweringNoSimdTarget final: public isoline::compiler::machine::testing::ForwardingTarget
+{
+  public:
+    using ForwardingTarget::ForwardingTarget;
+
+    [[nodiscard]] isoline::FeatureSet loweredFeatures() const noexcept override
+    {
+        return ForwardingTarget::loweredFeatures().without(isoline::Feature::Simd);
+    }
+};
+
+} // namespace
+
+TEST_CASE("Compiler.refusesByUseWhatItsTargetDoesNotLower")
+{
+    // The compile asks its own target what it lowers (ITarget::loweredFeatures()) before any function: a
+    // module using a feature outside it is refused UnsupportedFeature naming it, one that does not use it
+    // compiles. Compile-only: the host's target, answering for any host.
+    auto const config = hostConfig(ExecutionMode::Production, {});
+    auto const host = isoline::compiler::machine::createTarget(config.target);
+    REQUIRE(host.has_value());
+    auto const target = LoweringNoSimdTarget { **host };
+    auto const compile = [&](std::string_view wat) {
+        auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
+        auto const cancellation = CompileCancellation {};
+        return Compiler { config, target, arena, cancellation }.compile(*moduleOf(wat));
+    };
+    auto const refused = compile("(module (func (param v128)))");
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == CompileErrorCode::UnsupportedFeature);
+    CHECK(refused.error().feature == isoline::Feature::Simd);
+    CHECK(compile("(module (func (param i64)))").has_value());
+}
+
+TEST_CASE("Compiler.refusesPastTheRootCellCap")
+{
+    // An exnref live across a call takes a root cell (P5b Decision D22): refused TooManyRootCells under a cap
+    // of none, naming what it asked, and compiled under a cap of one. On every target, from any host.
+    constexpr auto Wat = std::string_view {
+        R"((module (import "m" "f" (func $f)) (func (param exnref) (result exnref) (call $f) (local.get 0))))"
+    };
+    for (auto const& row: isoline::compiler::machine::ArchitectureTable)
+    {
+        INFO(static_cast<int>(row.architecture));
+        auto config = configFor(row.architecture, ExecutionMode::Production, {});
+        config.limits.maxRootCells = 0;
+        auto const refused = compileOf(Wat, config);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().code == CompileErrorCode::TooManyRootCells);
+        CHECK(refused.error().requested == 1);
+        CHECK(refused.error().limit == 0);
+        config.limits.maxRootCells = 1;
+        CHECK(compileOf(Wat, config).has_value());
+    }
+}
+
 TEST_CASE("Compiler.cancels")
 {
     // A cancelled compile fails Cancelled wherever the cancellation lands: before the compile, in

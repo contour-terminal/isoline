@@ -13,10 +13,7 @@ namespace isoline::api
 
 FeatureSet compiledPart(FeatureSet chosen) noexcept
 {
-    for (auto const& row: compiler::CompilerFeatureTable)
-        if (row.support != compiler::CompilerSupport::Compiled)
-            chosen = chosen.without(row.feature);
-    return chosen;
+    return compiler::compiledPartOf(compiler::CompilerFeatureTable, chosen);
 }
 
 compiler::machine::TargetDescription hostTarget(compiler::machine::CpuFeatures features) noexcept

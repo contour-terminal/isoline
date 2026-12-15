@@ -132,10 +132,6 @@ class ExecutionContext
     /// @return It; nullopt where that limit alone holds (the thread's own stack).
     [[nodiscard]] std::optional<uint32_t> nestingCap() const noexcept { return _nestingCap; }
 
-    /// How many invocations are in progress on the stack (InvocationScope), nested ones included.
-    /// @return Their count.
-    [[nodiscard]] uint32_t invocationDepth() const noexcept { return _invocationDepth; }
-
     /// Whether one more invocation may begin on the stack while it is a store's current context: fewer are
     /// in progress on it than that store's StoreLimits::maxNestedInvocations and its own nestingCap(). One
     /// compare: the store folds the two into the context's limit when it makes the context current.
@@ -148,7 +144,8 @@ class ExecutionContext
 
     /// Whether an invocation is in progress or held on the stack: what a store counts of the contexts it does
     /// not run on (Store::~Store()).
-    /// @return Whether invocationDepth() > 0 or heldInvocationDepth() is set.
+    /// @return Whether an invocation is in progress on it (Store::invocationDepth()) or
+    ///         heldInvocationDepth() is set.
     [[nodiscard]] bool hasInvocations() const noexcept
     {
         return _invocationDepth > 0 || _heldDepth.has_value();
@@ -161,10 +158,6 @@ class ExecutionContext
     /// What the compiled executor keeps for the stack.
     /// @return It, mutable: the executor's to change.
     [[nodiscard]] NativeStackState& nativeStack() noexcept { return _native; }
-
-    /// What the compiled executor keeps for the stack.
-    /// @return It.
-    [[nodiscard]] NativeStackState const& nativeStack() const noexcept { return _native; }
 
     /// Marks the stack as unwinding (P12 D13): a component thread's fiber resumed to end its frames, which
     /// run no guest code. A host function returning on it skips its HostReturn poll (callHostFunction()), so
@@ -251,19 +244,16 @@ struct FittedNesting
 {
     auto const limit = std::min(maxNestedCalls, maxNestedInvocations);
     auto const hop = std::max(cost.bytesPerHop, uint64_t { 1 });
+    auto const room = reserveBytes > cost.base ? (reserveBytes - cost.base) / hop : uint64_t { 0 };
     switch (mode)
     {
-        case ExecutionMode::Production: {
-            auto const room = reserveBytes > cost.base ? (reserveBytes - cost.base) / hop : uint64_t { 0 };
+        case ExecutionMode::Production:
             return FittedNesting { .nesting = static_cast<uint32_t>(std::min<uint64_t>(limit, room)),
                                    .hostBytes = reserveBytes };
-        }
-        case ExecutionMode::Deterministic:
-            return FittedNesting { .nesting = limit,
-                                   .hostBytes =
-                                       std::max(reserveBytes, uint64_t { limit } * hop + cost.base) };
+        case ExecutionMode::Deterministic: break;
     }
-    return FittedNesting { .nesting = limit, .hostBytes = reserveBytes };
+    return FittedNesting { .nesting = limit,
+                           .hostBytes = std::max(reserveBytes, uint64_t { limit } * hop + cost.base) };
 }
 
 /// Makes a context current in a store for as long as it lives (Store::switchExecutionContext()), and the one

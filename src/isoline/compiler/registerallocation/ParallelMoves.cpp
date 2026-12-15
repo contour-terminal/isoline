@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <optional>
 #include <ranges>
 #include <utility>
 
@@ -175,17 +174,17 @@ std::pmr::vector<Move> sequentializeParallelMoves(std::span<Move const> moves,
             auto const saved = places.of(broken.to);
             auto const savedReaders = std::span { readerList }.subspan(
                 readerBegin[saved], readerBegin[saved + 1] - readerBegin[saved]);
-            // The save keeps the value the place holds now, as its readers read it: of their class and the
-            // widest of their widths, not of the value the broken move brings there. A v128 in v0 that an
-            // f64 replaces is saved whole, or its reader's restore reads stale bytes into its high lanes.
-            auto held = std::optional<Location> {};
-            for (auto const reader: savedReaders)
-                if (done[reader] == 0 && source[reader] == saved
-                    && (!held
-                        || machine::bytesOf(pending[reader].from.width) > machine::bytesOf(held->width)))
-                    held = pending[reader].from;
-            Require(held.has_value()); // in a cycle, the place has a pending reader
-            result.push_back(Move { .from = *held, .to = as(scratch, *held) });
+            // The save keeps the value the place holds now, as its reader reads it: of its class and width,
+            // not of the value the broken move brings there. A v128 in v0 that an f64 replaces is saved
+            // whole, or its reader's restore reads stale bytes into its high lanes. The place has exactly one
+            // pending reader: with nothing ready, every pending move's destination is read by a pending move,
+            // and as each place is written once, the pending moves are disjoint cycles.
+            auto const reader = std::ranges::find_if(savedReaders, [&](uint32_t candidate) {
+                return done[candidate] == 0 && source[candidate] == saved;
+            });
+            Require(reader != savedReaders.end()); // in a cycle, the place has a pending reader
+            auto const held = pending[*reader].from;
+            result.push_back(Move { .from = held, .to = as(scratch, held) });
             for (auto const reader: savedReaders)
                 if (done[reader] == 0 && source[reader] == saved)
                 {

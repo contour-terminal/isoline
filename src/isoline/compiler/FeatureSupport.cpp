@@ -369,6 +369,13 @@ std::expected<void, CompileError> checkValueType(binary::ValueType const& type,
     return checkValueTypeIn(type, function, translatedFeatures());
 }
 
+std::expected<void, CompileError> checkValueTypeWithin(binary::ValueType const& type,
+                                                       std::optional<uint32_t> function,
+                                                       FeatureSet lowered) noexcept
+{
+    return checkValueTypeIn(type, function, lowered);
+}
+
 std::expected<void, CompileError> checkValuesLowered(intermediate::Function const& function,
                                                      FeatureSet lowered,
                                                      uint32_t codeIndex) noexcept

@@ -555,10 +555,14 @@ namespace
                                                     .slots = cells,
                                                     .landingPads = landing });
             }
+            // A backstop: translation refused the function once its roots, a slot each, passed the cap
+            // (withinStackMapSlotCap()), and neither the passes nor selection add a root.
             if (slots > _config.limits.maxStackMapSlots)
+                // uncovered-begin(stack-map-slots-refused-in-translation)
                 return std::unexpected { CompileError { .code = CompileErrorCode::TooManyStackMapSlots,
                                                         .requested = slots,
                                                         .limit = _config.limits.maxStackMapSlots } };
+            // uncovered-end(stack-map-slots-refused-in-translation)
             _records[codeIndex] = FunctionRecords { .entries = placed.sites.size(), .slots = slots };
             _placed.push_back(std::move(placed));
             return {};
@@ -700,7 +704,7 @@ namespace
 
     /// Where the callee type of @p info's instructions is found: a call of any form is of the Call or the
     /// CallIndirect class, and its immediate names the callee or its type.
-    [[nodiscard]] constexpr CalleeType calleeTypeOf(binary::OpcodeInfo const& info) noexcept
+    [[nodiscard]] consteval CalleeType calleeTypeOf(binary::OpcodeInfo const& info) noexcept
     {
         auto const weightClass = WeightClassOfOpcode[std::to_underlying(info.opcode)];
         if (weightClass != CompileWeightClass::Call && weightClass != CompileWeightClass::CallIndirect)
@@ -716,14 +720,19 @@ namespace
 
     // Every call names its callee or its type: a row added to the Call or CallIndirect class with another
     // immediate fails the build, rather than reserving none of its arguments.
-    static_assert(std::ranges::all_of(binary::OpcodeTable, [](binary::OpcodeInfo const& info) {
-        auto const weightClass = WeightClassOfOpcode[std::to_underlying(info.opcode)];
-        return (weightClass != CompileWeightClass::Call && weightClass != CompileWeightClass::CallIndirect)
-               || calleeTypeOf(info) != CalleeType::None;
-    }));
+    static_assert([]() consteval {
+        for (auto const& info: binary::OpcodeTable)
+        {
+            auto const weightClass = WeightClassOfOpcode[std::to_underlying(info.opcode)];
+            if ((weightClass == CompileWeightClass::Call || weightClass == CompileWeightClass::CallIndirect)
+                && calleeTypeOf(info) == CalleeType::None)
+                return false;
+        }
+        return true;
+    }());
 
     /// Every opcode's CalleeType, by its index.
-    constexpr auto CalleeTypeOfOpcode = [] {
+    constexpr auto CalleeTypeOfOpcode = []() consteval {
         auto callees = std::array<CalleeType, binary::OpcodeCount> {};
         for (auto const& info: binary::OpcodeTable)
             callees[std::to_underlying(info.opcode)] = calleeTypeOf(info);

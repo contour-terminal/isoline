@@ -274,9 +274,7 @@ namespace
                 immediates[position + 1] = end.count;
                 ++redirected;
             }
-            // Operands past the targets' (a return's values) are no arguments: they stay as they are.
-            for (auto const operand: std::views::iota(read, operands.size()))
-                operands[write++] = operands[operand];
+            // The arguments are the last operands, so read has reached their end: nothing follows them.
             terminator.operands.count = static_cast<uint32_t>(write);
             return redirected;
         }

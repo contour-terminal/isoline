@@ -1567,6 +1567,47 @@ TEST_CASE("LinearScan.stopsAtEveryPoll")
     }
 }
 
+TEST_CASE("LinearScan.stopsAtEveryPollOfARootsStores")
+{
+    // As stopsAtEveryPoll, over a function with a root (P5b Decision D16): a value in a safepoint's root
+    // set, values live across the call. A Stop lands at every poll of the allocation, the walk that stores
+    // each root into its cell included, and the run no answer stops allocates.
+    auto root = VirtualRegister {};
+    auto const build = [&root](Builder& b) {
+        auto& f = b.function();
+        auto const block = f.createBlock(Hotness::Normal);
+        root = b.general();
+        b.constant(block, root, 7);
+        auto values = std::vector<VirtualRegister> {};
+        for (auto const index: std::views::iota(0, 4))
+        {
+            values.push_back(b.general());
+            b.constant(block, values.back(), index);
+        }
+        auto const call = b.call(block);
+        f.addSafepoint(isoline::compiler::machine::MachineSafepoint { .instruction = call, .opaqueCount = 4 },
+                       std::array { root });
+        b.ret(block, b.sum(block, values));
+    };
+    for (auto const continues: std::views::iota(uint64_t { 0 }))
+    {
+        INFO("stopped at question " << continues + 1);
+        REQUIRE(continues < 100'000);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const interruption =
+            isoline::compiler::intermediate::testing::StoppingInterruption { continues, 1 };
+        auto const allocation = allocateAsking(build, FakeTarget {}, 64, memory, interruption);
+        if (allocation.frame.has_value())
+        {
+            CHECK(continues > 10);
+            CHECK(allocation.after.rootCell(root) != isoline::compiler::machine::NoRootCell);
+            break;
+        }
+        CHECK(allocation.frame.error().code == CompileErrorCode::Cancelled);
+        CHECK(interruption.questions() == continues + 1);
+    }
+}
+
 TEST_CASE("LinearScan.randomFunctionsCheck")
 {
     // Each seed's function is allocated and re-simulated by the AssignmentChecker: every read finds its
@@ -3246,4 +3287,37 @@ TEST_CASE("LinearScan.low16ConstraintIsHonoured")
             lowFunction.createBlock(Hotness::Normal), opcodeOf(FakeOpcode::TestFloat), low);
         CHECK(isoline::compiler::machine::verifyAllocatedMachineFunction(lowFunction, target).has_value());
     }
+}
+
+TEST_CASE("LinearScan.eachChildMeetsItsOwnSubsetUses")
+{
+    // P5b D26: a value read by two vptests, evicted before them by two values defined after it and read
+    // first, on a file of f0 inside RegisterSubset::Low16 and f16 past it. Each window of the value is held
+    // to the narrow uses up to its own end, the later test's being its later window's: both tests read f0.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const target = isoline::compiler::machine::testing::BasicFakeTarget<LowThenUpperFile> {};
+    auto first = uint32_t { 0 };
+    auto second = uint32_t { 0 };
+    auto const allocation = allocateAndCheck(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const block = f.createBlock(Hotness::Normal);
+            auto const value = b.floating();
+            b.constantFloat(block, value, 1);
+            auto const left = b.floating();
+            b.constantFloat(block, left, 2);
+            auto const right = b.floating();
+            b.constantFloat(block, right, 3);
+            std::ignore = b.testFloat(block, left);
+            std::ignore = b.testFloat(block, right);
+            first = b.testFloat(block, value);
+            second = b.testFloat(block, value);
+            auto const result = b.general();
+            b.constant(block, result);
+            b.ret(block, result);
+        },
+        memory,
+        target);
+    CHECK(nameOf(allocation.after, first, 0).number == 0);
+    CHECK(nameOf(allocation.after, second, 0).number == 0);
 }
