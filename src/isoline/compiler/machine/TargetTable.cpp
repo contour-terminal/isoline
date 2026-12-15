@@ -107,12 +107,17 @@ bool offersGuardPages(std::optional<Architecture> architecture) noexcept
     return offersGuardPages(TargetTable, architecture);
 }
 
-TargetOutcome createTarget(TargetDescription const& description)
+TargetRow const& targetRowFor(Architecture architecture) noexcept
 {
     // Every Architecture has a row (TargetTable.oneRowPerArchitecture constructs each).
-    auto const* const row = targetRowOf(description.architecture);
+    auto const* const row = targetRowOf(architecture);
     Require(row != nullptr);
-    return row->create(description);
+    return *row;
+}
+
+TargetOutcome createTarget(TargetDescription const& description)
+{
+    return targetRowFor(description.architecture).create(description);
 }
 
 } // namespace isoline::compiler::machine

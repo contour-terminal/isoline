@@ -428,3 +428,76 @@ TEST_CASE("MachineVerifier.parameterRootPassedToItselfKeepsItsCell")
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code == CompileErrorCode::InternalVerificationFailed);
 }
+
+TEST_CASE("MachineVerifier.rootCellRefusesWhatNoStoreReaches")
+{
+    // Each shape leaves a root's cell unwritten, or its definition ambiguous, and is refused: a parameter of
+    // a block without instructions or edges into it, a parameter no edge passes an argument for, a root
+    // defined twice, and one defined by its block's last instruction, with no gap after it for the store.
+    using isoline::compiler::machine::BlockId;
+    using isoline::compiler::machine::MachineSafepoint;
+    using isoline::compiler::machine::verifyRootCells;
+    using isoline::compiler::machine::VirtualRegister;
+    enum class Shape : uint8_t
+    {
+        ParameterOfAnEmptyBlock,  ///< The root is the parameter of a block that holds nothing.
+        ParameterWithoutArgument, ///< The edge into the root's block passes no argument for it.
+        DefinedTwice,             ///< Two instructions define the root.
+        DefinedLast,              ///< The root's definition ends its block.
+    };
+    auto const verified = [](Shape shape) {
+        std::pmr::monotonic_buffer_resource memory;
+        auto function = MachineFunction { memory };
+        auto const entry = function.createBlock(Hotness::Normal);
+        auto const root = function.createVirtualRegister(RegisterClass::General);
+        auto const constant = [&](BlockId block, VirtualRegister reg) {
+            return function.append(block,
+                                   opcodeOf(FakeOpcode::Constant),
+                                   std::to_array<MachineOperand>({ def(function, reg), Immediate { 1 } }));
+        };
+        auto const call = [&](BlockId block) {
+            auto const instruction = function.append(
+                block, opcodeOf(FakeOpcode::Call), std::to_array<MachineOperand>({ ClobberOperand {} }));
+            function.addSafepoint(MachineSafepoint { .instruction = instruction }, std::array { root });
+        };
+        switch (shape)
+        {
+            case Shape::ParameterOfAnEmptyBlock: {
+                call(entry);
+                terminate(function, entry, {});
+                function.setParameters(function.createBlock(Hotness::Normal), std::array { root });
+                break;
+            }
+            case Shape::ParameterWithoutArgument: {
+                auto const next = function.createBlock(Hotness::Normal);
+                terminate(function, entry, std::array { EdgeTo { .target = next } });
+                function.setParameters(next, std::array { root });
+                call(next);
+                terminate(function, next, {});
+                break;
+            }
+            case Shape::DefinedTwice:
+                std::ignore = constant(entry, root);
+                std::ignore = constant(entry, root);
+                call(entry);
+                terminate(function, entry, {});
+                break;
+            case Shape::DefinedLast:
+                call(entry);
+                std::ignore = constant(entry, root);
+                break;
+        }
+        function.setRootCell(root, uint32_t { 16 });
+        return verifyRootCells(function);
+    };
+    for (auto const shape: { Shape::ParameterOfAnEmptyBlock,
+                             Shape::ParameterWithoutArgument,
+                             Shape::DefinedTwice,
+                             Shape::DefinedLast })
+    {
+        INFO("shape " << static_cast<int>(shape));
+        auto const refused = verified(shape);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().code == CompileErrorCode::InternalVerificationFailed);
+    }
+}

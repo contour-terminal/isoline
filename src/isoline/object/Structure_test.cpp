@@ -1237,6 +1237,18 @@ constexpr auto Defects = std::to_array<DefectRow>({
       },
       "spill-ranges",
       PayloadError::SlotOutOfFrame },
+    { "a spill range over the context slot, in code without exception sites",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          // Without sites the frame-bodies rule checks only the frames with a spill range.
+          code.exceptionSites.clear();
+          auto& frame = frameOfFunction(code, 0);
+          frame.spillOffset = -8;
+          frame.spillBytes = 8;
+      },
+      "spill-ranges",
+      PayloadError::SlotOutOfFrame },
     { "a spill range past its frame",
       X64,
       SystemV,
@@ -1526,6 +1538,56 @@ constexpr auto Defects = std::to_array<DefectRow>({
       },
       "exception-sites",
       PayloadError::ValueMismatch,
+      DefectSample::Exceptions },
+    { "a site with landing pads but no handler marked Discarded",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          auto& site = siteWithoutHandlerOf(code);
+          site.kind = isoline::compiler::SiteKind::Discarded;
+          site.labelDepth = 0;
+          site.firstLandingPad = 0;
+          site.landingPadCount = 1;
+      },
+      "exception-sites",
+      PayloadError::ValueMismatch,
+      DefectSample::Exceptions },
+    { "a site with root slots marked Discarded",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          auto const found = std::ranges::find_if(code.exceptionSites, [&](auto const& site) {
+              return code.stackMaps[site.stackMap].slotCount != 0;
+          });
+          REQUIRE(found != code.exceptionSites.end());
+          found->kind = isoline::compiler::SiteKind::Discarded;
+          found->labelDepth = 0;
+          found->innermostHandler = isoline::compiler::NoHandler;
+          found->landingPadCount = 0;
+      },
+      "exception-sites",
+      PayloadError::ValueMismatch,
+      DefectSample::Exceptions },
+    { "a site's return address past every frame, in the unwind table",
+      X64,
+      Windows,
+      [](CompiledCode& code, TargetDescription&) {
+          REQUIRE(code.unwindTableBytes != 0);
+          code.exceptionSites.back().returnOffset = static_cast<uint32_t>(code.code.size() - 1);
+      },
+      "exception-sites",
+      PayloadError::SafepointOutsideFrame,
+      DefectSample::Exceptions },
+    { "a landing pad in its frame's last byte, its first word past the frame",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          auto& pad = code.landingPads[nestedSiteOf(code).firstLandingPad];
+          auto const& frame = frameHolding(code, pad);
+          pad = frame.functionOffset + frame.functionBytes - 1;
+      },
+      "exception-sites",
+      PayloadError::LandingPadEntryMismatch,
       DefectSample::Exceptions },
     { "a gap before a site's landing pads, inside the pad table",
       X64,

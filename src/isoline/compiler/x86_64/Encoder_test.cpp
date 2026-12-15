@@ -1261,6 +1261,98 @@ TEST_CASE("Encoder.memoryFormsAreTheNextRow")
         }
 }
 
+TEST_CASE("Encoder.memoryOperandBetweenRefusesEveryOtherDifference")
+{
+    // vpand's register and memory forms differ in their last explicit operand alone. A copy of them that
+    // differs in anything else besides, a column of the row or another of its operands, is no memory form.
+    using isoline::compiler::x86_64::EncodingRow;
+    using isoline::compiler::x86_64::EvexForm;
+    using isoline::compiler::x86_64::EvexMasking;
+    using isoline::compiler::x86_64::Immediate;
+    using isoline::compiler::x86_64::memoryOperandBetween;
+    using isoline::compiler::x86_64::ModRm;
+    using isoline::compiler::x86_64::OperandKind;
+    using isoline::compiler::x86_64::OperandSlot;
+    using isoline::compiler::x86_64::Placement;
+    using isoline::compiler::x86_64::RexW;
+    auto const& reg = isoline::compiler::x86_64::encodingRow(Mnemonic::VpandRRR);
+    auto const& memory = isoline::compiler::x86_64::encodingRow(Mnemonic::VpandRRM);
+    REQUIRE(memoryOperandBetween(reg, memory) == std::optional<std::size_t> { 2 });
+    using RowChange = void (*)(EncodingRow&);
+    for (auto const& [what, change]: std::to_array<std::pair<std::string_view, RowChange>>({
+             { "REX.W", [](EncodingRow& row) { row.rexW = row.rexW == RexW::W0 ? RexW::W1 : RexW::W0; } },
+             { "opcode length", [](EncodingRow& row) { ++row.opcode.count; } },
+             { "opcode byte", [](EncodingRow& row) { row.opcode.bytes[0] ^= 1; } },
+             { "ModRM.reg",
+               [](EncodingRow& row) {
+                   row.modRm = row.modRm == ModRm::Digit1 ? ModRm::Digit0 : ModRm::Digit1;
+               } },
+             { "immediate",
+               [](EncodingRow& row) {
+                   row.immediate = row.immediate == Immediate::Bits8 ? Immediate::None : Immediate::Bits8;
+               } },
+             { "operand count", [](EncodingRow& row) { row.slots = row.slots.first(row.slots.size() - 1); } },
+             { "EVEX form",
+               [](EncodingRow& row) {
+                   row.evex.form =
+                       row.evex.form == EvexForm::Available ? EvexForm::None : EvexForm::Available;
+               } },
+             { "EVEX.W",
+               [](EncodingRow& row) { row.evex.w = row.evex.w == RexW::W0 ? RexW::W1 : RexW::W0; } },
+             { "EVEX masking",
+               [](EncodingRow& row) {
+                   row.evex.masking =
+                       row.evex.masking == EvexMasking::None ? EvexMasking::Merge : EvexMasking::None;
+               } },
+         }))
+    {
+        INFO(what);
+        auto changed = memory;
+        change(changed);
+        CHECK_FALSE(memoryOperandBetween(reg, changed).has_value());
+    }
+    using SlotChange = void (*)(std::vector<OperandSlot>& own, std::vector<OperandSlot>& other);
+    for (auto const& [what, change]: std::to_array<std::pair<std::string_view, SlotChange>>({
+             { "a second operand in memory",
+               [](std::vector<OperandSlot>&, std::vector<OperandSlot>& other) {
+                   other[1].kind = OperandKind::Memory128;
+               } },
+             { "the memory operand's role",
+               [](std::vector<OperandSlot>&, std::vector<OperandSlot>& other) {
+                   other[2].role = isoline::compiler::machine::OperandRole::Def;
+               } },
+             { "an implicit register operand",
+               [](std::vector<OperandSlot>& own, std::vector<OperandSlot>&) {
+                   own[2].placement = Placement::Implicit;
+               } },
+             { "an implicit memory operand",
+               [](std::vector<OperandSlot>&, std::vector<OperandSlot>& other) {
+                   other[2].placement = Placement::Implicit;
+               } },
+             { "another operand's placement",
+               [](std::vector<OperandSlot>&, std::vector<OperandSlot>& other) {
+                   other[0].placement = Placement::Implicit;
+               } },
+             { "another operand's fixed register",
+               [](std::vector<OperandSlot>&, std::vector<OperandSlot>& other) {
+                   other[0].fixed =
+                       isoline::compiler::machine::PhysicalRegister { .registerClass = RegisterClass::Float,
+                                                                      .number = 0 };
+               } },
+         }))
+    {
+        INFO(what);
+        auto ownSlots = std::vector<OperandSlot>(reg.slots.begin(), reg.slots.end());
+        auto otherSlots = std::vector<OperandSlot>(memory.slots.begin(), memory.slots.end());
+        change(ownSlots, otherSlots);
+        auto own = reg;
+        own.slots = ownSlots;
+        auto other = memory;
+        other.slots = otherSlots;
+        CHECK_FALSE(memoryOperandBetween(own, other).has_value());
+    }
+}
+
 TEST_CASE("Encoder.aVectorConstantReachesItsModulePoolLabel")
 {
     // A ConstantOperand of ConstantPool::Module names its slot of EncodeLabels::vectorConstants, not of the
