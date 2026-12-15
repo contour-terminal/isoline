@@ -545,6 +545,9 @@ TEST_CASE("Encoder.refusesUnencodable")
     CHECK(refusalOf(Mnemonic::Add64RR, Gpr::Rax, Xmm::Xmm1) == EncodeError::OperandMismatch);
     CHECK(refusalOf(Mnemonic::AddssRR, Xmm::Xmm0, Gpr::Rax) == EncodeError::OperandMismatch);
     CHECK(refusalOf(Mnemonic::Add64RR, Gpr::Rax, int64_t { 1 }) == EncodeError::OperandMismatch);
+    // An opmask register's operand that is no immediate, or one past k7.
+    CHECK(refusalOf(Mnemonic::KmovbKR, Gpr::Rax, Gpr::Rcx) == EncodeError::OperandMismatch);
+    CHECK(refusalOf(Mnemonic::KmovbKR, int64_t { 8 }, Gpr::Rcx) == EncodeError::OperandMismatch);
     CHECK(refusalOf(Mnemonic::Add64RM, Gpr::Rax, Gpr::Rcx) == EncodeError::OperandMismatch);
     CHECK(refusalOf(Mnemonic::Mov64RM, Gpr::Rax, Xmm::Xmm0) == EncodeError::OperandMismatch);
     auto const virtualRegister = MachineOperand { RegisterOperand {
@@ -666,6 +669,73 @@ TEST_CASE("Encoder.wellFormedRefusesBrokenRows")
     broken = legacyBlend;
     broken.slots = generalXmm0;
     CHECK_FALSE(isWellFormed(broken));
+}
+
+TEST_CASE("Encoder.evexColumnAgreesRefusesBrokenColumns")
+{
+    // The table's static_assert, chunk by chunk, at run time; then evexColumnAgrees() of rows whose EVEX
+    // column is broken one way at a time.
+    using isoline::compiler::x86_64::encodingRow;
+    using isoline::compiler::x86_64::EvexBroadcast;
+    using isoline::compiler::x86_64::evexColumnAgrees;
+    using isoline::compiler::x86_64::EvexForm;
+    using isoline::compiler::x86_64::EvexTuple;
+    using isoline::compiler::x86_64::RexW;
+    CHECK(isoline::compiler::x86_64::rowsAreWellFormed(0, MnemonicCount));
+    // An opmask register in a row of no VEX or EVEX prefix.
+    auto broken = encodingRow(Mnemonic::KmovbKR);
+    broken.prefix = encodingRow(Mnemonic::Add64RR).prefix;
+    CHECK_FALSE(evexColumnAgrees(broken));
+    // An EVEX row whose column's W is not its own.
+    auto const evexRow = std::ranges::find_if(EncodingTable, [](auto const& row) {
+        return isoline::compiler::x86_64::prefixRow(row.prefix).kind
+               == isoline::compiler::x86_64::PrefixKind::Evex;
+    });
+    REQUIRE(evexRow != EncodingTable.end());
+    REQUIRE(evexColumnAgrees(*evexRow));
+    broken = *evexRow;
+    broken.evex.w = broken.evex.w == RexW::W0 ? RexW::W1 : RexW::W0;
+    CHECK_FALSE(evexColumnAgrees(broken));
+    // A legacy row that states an EVEX form.
+    broken = encodingRow(Mnemonic::Add64RR);
+    broken.evex.form = EvexForm::Available;
+    CHECK_FALSE(evexColumnAgrees(broken));
+    // A tuple of a form without a memory operand.
+    broken = encodingRow(Mnemonic::VpadddRRR);
+    REQUIRE(evexColumnAgrees(broken));
+    broken.evex.tuple = EvexTuple::Full;
+    CHECK_FALSE(evexColumnAgrees(broken));
+    // A broadcast of an element the tuple takes none of (Half broadcasts a 32-bit one alone), and a
+    // broadcast element as wide as the operand it stands for.
+    broken = encodingRow(Mnemonic::VpadddRRM);
+    REQUIRE(evexColumnAgrees(broken));
+    broken.evex.tuple = EvexTuple::Half;
+    broken.evex.broadcast = EvexBroadcast::Bits64;
+    CHECK_FALSE(evexColumnAgrees(broken));
+    // What a memory operand of no memory kind accesses: nothing.
+    CHECK(isoline::compiler::x86_64::memoryBytesOf(isoline::compiler::x86_64::OperandKind::Vector) == 0);
+    CHECK(isoline::compiler::x86_64::memoryBytesOf(isoline::compiler::x86_64::OperandKind::Address) == 0);
+}
+
+TEST_CASE("Encoder.evexColumnSpellsItsColumn")
+{
+    // Encodings.def's EVEX column, which the table evaluates at compile time, at run time: NoEvex states
+    // none, a column is itself, Evex(...) an available form of its W, tuple, broadcast and masking.
+    namespace spelling = isoline::compiler::x86_64::evexSpelling;
+    using isoline::compiler::x86_64::EvexColumn;
+    CHECK(spelling::evexColumnOf() == EvexColumn {});
+    auto const column = EvexColumn { .form = isoline::compiler::x86_64::EvexForm::None };
+    CHECK(spelling::evexColumnOf(column) == column);
+    auto const form = spelling::Evex { .w = isoline::compiler::x86_64::RexW::W1,
+                                       .tuple = isoline::compiler::x86_64::EvexTuple::Full,
+                                       .broadcast = isoline::compiler::x86_64::EvexBroadcast::Bits64,
+                                       .masking = isoline::compiler::x86_64::EvexMasking::MergeOrZero };
+    CHECK(spelling::evexColumnOf(form)
+          == EvexColumn { .form = isoline::compiler::x86_64::EvexForm::Available,
+                          .w = form.w,
+                          .tuple = form.tuple,
+                          .broadcast = form.broadcast,
+                          .masking = form.masking });
 }
 
 TEST_CASE("Encoder.rolesSpellTheirSlots")

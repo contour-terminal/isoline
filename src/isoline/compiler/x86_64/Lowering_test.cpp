@@ -972,6 +972,11 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         CHECK(std::ranges::equal(std::span { names }.last(2), Names { "Mov64RI", "Sub64RR" }));
         // No FunctionEntry poll was asked for.
         CHECK_FALSE(std::ranges::contains(names, std::string_view { "Cmp8MI" }));
+        // The epilogue gives it back through rbp, as no add's immediate holds it: lea rsp, [rbp - pushed].
+        x64::leaveFrame(harness.emitter, 0);
+        auto const epilogue = harness.names();
+        INFO(joined(epilogue));
+        CHECK(std::ranges::equal(std::span { epilogue }.last(3), Names { "Lea64RM", "Pop64R", "Ret" }));
     }
     SECTION("everything before the frame fits the reserve every caller keeps below its own")
     {

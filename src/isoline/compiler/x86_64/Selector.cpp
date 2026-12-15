@@ -854,9 +854,10 @@ namespace
                 return static_cast<std::size_t>(std::distance(members().begin(), found));
             };
             // The tree's distinct leaves, in first-use order of the nodes in evaluation order (the last
-            // found first: breadth-first order reversed).
+            // found first: breadth-first order reversed). A node joins a tree of at most MaxBitwiseLeaves
+            // leaves and takes one of them for at most two of its own: one leaf more at most.
             auto const leavesOf = [&] {
-                auto leaves = std::array<ValueId, MaxBitwiseNodes + 1> {};
+                auto leaves = std::array<ValueId, MaxBitwiseLeaves + 1> {};
                 auto leafCount = std::size_t { 0 };
                 for (auto const node: members() | std::views::reverse)
                     for (auto const value: operandsOfNode(node))
@@ -864,8 +865,7 @@ namespace
                         if (memberDefining(value)
                             || std::ranges::contains(std::span { leaves.data(), leafCount }, value))
                             continue;
-                        if (leafCount == leaves.size())
-                            return std::pair { leaves, leafCount + 1 };
+                        ISOLINE_INVARIANT(leafCount < leaves.size());
                         leaves[leafCount++] = value;
                     }
                 return std::pair { leaves, leafCount };
@@ -983,7 +983,7 @@ namespace
                 case Pattern::RotateWordsByConstant:
                 case Pattern::RotateQuadwordsByConstant: return rotateOf(pattern, index);
                 case Pattern::DotAccumulate: return dotAccumulateOf(index);
-                default: return std::nullopt;
+                default: return std::nullopt; // uncovered(fusion-of-another-pattern)
             }
         }
 
@@ -1550,25 +1550,12 @@ namespace
                 auto& passed = arguments.emplace_back();
                 for (auto const value: _function.operands(target.arguments))
                     passed.push_back(registerOf(value));
-                // A landing pad is its edge's alone, the unwinder's way in: where the passes left the edge to
-                // a block with other predecessors (a pad that only forwarded, threaded away), a split block
-                // of its own is the pad, as on arm64.
-                auto const destination = blockOf(target.block);
-                auto pad = destination;
-                auto padArguments = std::span<VirtualRegister const> { passed };
-                if (_predecessors[std::to_underlying(target.block)] > 1)
-                {
-                    pad = _machine.createBlock(intermediate::Hotness::Cold);
-                    _machine.setEdges(
-                        pad, std::array { machine::EdgeTo { .target = destination, .arguments = passed } });
-                    std::ignore = _machine.append(
-                        pad,
-                        opcodeOf(Mnemonic::Jmp),
-                        std::array { MachineOperand { machine::LabelOperand { .block = destination } } });
-                    padArguments = {};
-                }
-                edges.push_back(machine::EdgeTo {
-                    .target = pad, .arguments = padArguments, .kind = machine::EdgeKind::Exceptional });
+                // A landing pad is its edge's alone (D15): the verifier lets no other edge enter one.
+                auto const predecessors = _predecessors[std::to_underlying(target.block)];
+                Require(predecessors <= 1);
+                edges.push_back(machine::EdgeTo { .target = blockOf(target.block),
+                                                  .arguments = passed,
+                                                  .kind = machine::EdgeKind::Exceptional });
             }
         }
 
@@ -2357,6 +2344,16 @@ namespace
                 _writer.emit(form, written, options);
         }
 
+        /// The immediate the Count operand @p operand makes of the constant count @p count
+        /// (countImmediateOf()).
+        [[nodiscard]] MachineOperand countOperandOf(SequenceOperand const& operand,
+                                                    ValueId count) const noexcept
+        {
+            auto const constant = constantOf(count);
+            ISOLINE_PRECONDITION(constant.has_value()); // a sequence of a count is a RhsConst32 row's
+            return immediate(static_cast<int64_t>(countImmediateOf(operand.value, *constant)));
+        }
+
         /// The operand a sequence step's @p operand, no register slot, names: an immediate (a lane's, a
         /// count's of the second of @p operands, a fusion's, k1's), a broadcast constant of the function's
         /// pool (which @p options then asks of EVEX), or @p context's access.
@@ -2369,11 +2366,7 @@ namespace
             {
                 case SequenceSlot::Lane:
                     return immediate(LaneImmediate::unpacked(operand.value).of(context.lane));
-                case SequenceSlot::Count: {
-                    auto const count = constantOf(operands[1]);
-                    Require(count.has_value()); // a sequence of a count is a RhsConst32 row's
-                    return immediate(static_cast<int64_t>(countImmediateOf(operand.value, *count)));
-                }
+                case SequenceSlot::Count: return countOperandOf(operand, operands[1]);
                 case SequenceSlot::Fused: return immediate(context.fused);
                 case SequenceSlot::Mask1: return immediate(std::to_underlying(Opmask::K1));
                 case SequenceSlot::Constant:
@@ -2795,8 +2788,8 @@ namespace
                 }
                 else
                     define(index, result);
-            }
                 return;
+            }
             case EmitterKind::VectorConstant: {
                 // Zero, all ones or a pool entry, by the pseudo-instruction's expansion (P5b Decision D11).
                 auto const result = _writer.wide();
@@ -3255,8 +3248,8 @@ namespace
                                frame,
                                callArguments(index, 0),
                                _resultTypes);
-            }
                 return;
+            }
             case EmitterKind::TailCallIndirect:
                 // loadTableRow's or checkFunctionReference's row (GuardedUseTable).
                 Require(definitionOf(operands[0]).has_value());

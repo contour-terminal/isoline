@@ -642,9 +642,9 @@ static_assert(
         {
             case VectorEncoding::Legacy: return true;
             case VectorEncoding::Vex: return row.requirement.containsAll(requirements::Avx);
-            case VectorEncoding::Evex: return row.requirement.containsAll(requirements::Avx512);
+            case VectorEncoding::Evex: break;
         }
-        return false;
+        return row.requirement.containsAll(requirements::Avx512);
     });
 }
 

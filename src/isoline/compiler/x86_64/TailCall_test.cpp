@@ -889,6 +889,18 @@ TEST_CASE("X86_64TailCall.hostAndCrossInstanceStackArguments")
     }
 }
 
+TEST_CASE("X86_64TailCall.onlyACalleePopRowPopsItsStackArguments")
+{
+    // P5b Decision D7: under the internal convention, callee-pop, a callee takes its stack arguments off as
+    // it returns; under a host one, caller-pop, it takes none, however many it has.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const arguments = std::vector(10, isoline::compiler::intermediate::Type::I64);
+    // Six go in registers; the other four take 8 bytes each.
+    CHECK(x64::poppedBytesOf(x64::WasmInternalConvention, arguments, {}, memory) == 32);
+    CHECK(x64::poppedBytesOf(x64::SystemVConvention, arguments, {}, memory) == 0);
+    CHECK(x64::poppedBytesOf(x64::Windows64Convention, arguments, {}, memory) == 0);
+}
+
 TEST_CASE("X86_64TailCall.poppedBytesPastTheCapAreRefused")
 {
     // x86-64's ret imm16 pops at most X64PoppedBytesLimit bytes of the caller's stack arguments: a function
