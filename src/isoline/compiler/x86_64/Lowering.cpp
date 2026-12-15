@@ -1554,17 +1554,19 @@ namespace
 
 std::pmr::vector<VirtualRegister> callDirect(Writer const& writer,
                                              CallConventions const& conventions,
-                                             uint32_t codeIndex,
+                                             DirectCallee const& callee,
                                              std::span<CallValue const> arguments,
                                              std::span<Type const> results)
 {
     auto& memory = writer.function().memory();
     auto const popped = poppedBytesOf(conventions.internal, typesOf(arguments, memory), results, memory);
-    auto const lead = std::array { immediate(codeIndex), immediate(popped) };
+    auto const lead = std::array { immediate(callee.codeIndex),
+                                   immediate(popped),
+                                   immediate(std::to_underlying(callee.onReturn)) };
     return emitCall(
         writer,
         CallShape { .pseudo = Pseudo::CallDirect,
-                    .layout = callLayoutOf(2, conventions.internal, ArgumentFiles::GeneralAndFloat),
+                    .layout = callLayoutOf(lead.size(), conventions.internal, ArgumentFiles::GeneralAndFloat),
                     .convention = conventions.internal,
                     .lead = lead,
                     .arguments = arguments,
@@ -2584,13 +2586,14 @@ namespace
     /// What follows a call of a Wasm function: the stack arguments it popped (@p popped bytes, callee-pop,
     /// P5b Decision D7) subtracted again, so that the frame's bottom is where every call leaves from; then,
     /// in a module that reloads its context, r14 from the context slot (a cross-instance tail call may have
-    /// returned with another instance's).
-    void afterWasmCall(FunctionEmitter& emitter, uint32_t popped)
+    /// returned with another instance's), unless the callee returns with the caller's (@p onReturn Kept).
+    void afterWasmCall(FunctionEmitter& emitter, uint32_t popped, machine::ContextOnReturn onReturn)
     {
         auto& assembler = emitter.assembler();
         if (popped != 0)
             assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(popped) });
-        if (emitter.function().contextReload() == machine::ContextReload::AfterEveryCall)
+        if (emitter.function().contextReload() == machine::ContextReload::AfterEveryCall
+            && onReturn == machine::ContextOnReturn::MayDiffer)
             assembler.emit(
                 Mnemonic::Mov64RM,
                 { gpr(Gpr::R14), at(Gpr::Rbp, contextSlot(machine::Architecture::X64).frameOffset) });
@@ -3432,7 +3435,9 @@ void callDispatched(FunctionEmitter& emitter, uint32_t instruction)
         site = assembler.label();
         assembler.bind(*site);
     }
-    afterWasmCall(emitter, dispatchedPoppedBytesOf(emitter, instruction));
+    // A dispatched callee may be any instance's.
+    afterWasmCall(
+        emitter, dispatchedPoppedBytesOf(emitter, instruction), machine::ContextOnReturn::MayDiffer);
     assembler.bind(resume);
     emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::HostCall,
                                   .label = host,
@@ -3736,7 +3741,9 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
             Require(codeIndex < _labels->functions.size());
             assembler.callTo(_labels->functions[codeIndex]);
             recordReturnAddress(*this, instruction);
-            afterWasmCall(*this, static_cast<uint32_t>(immediateOf(operands[1])));
+            afterWasmCall(*this,
+                          static_cast<uint32_t>(immediateOf(operands[1])),
+                          static_cast<machine::ContextOnReturn>(immediateOf(operands[2])));
         }
             return;
         case Pseudo::CallDispatched: callDispatched(*this, instruction); return;

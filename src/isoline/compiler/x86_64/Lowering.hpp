@@ -1069,10 +1069,19 @@ struct CallShape
 /// @return The results' registers, in order.
 std::pmr::vector<machine::VirtualRegister> emitCall(Writer const& writer, CallShape const& shape);
 
-/// callDirect: a call of the module's function with code index @p codeIndex.
+/// A direct call's callee: a function of the module.
+struct DirectCallee
+{
+    uint32_t codeIndex = 0; ///< Its code index.
+    /// Whether it returns with the caller's InstanceContext (translation::contextOnReturnOf()): Kept spares
+    /// the call its reload in an AfterEveryCall module.
+    machine::ContextOnReturn onReturn = machine::ContextOnReturn::MayDiffer;
+};
+
+/// callDirect: a call of the module's function @p callee.
 std::pmr::vector<machine::VirtualRegister> callDirect(Writer const& writer,
                                                       CallConventions const& conventions,
-                                                      uint32_t codeIndex,
+                                                      DirectCallee const& callee,
                                                       std::span<CallValue const> arguments,
                                                       std::span<intermediate::Type const> results);
 

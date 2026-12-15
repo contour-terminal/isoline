@@ -56,6 +56,17 @@ inline constexpr auto ContextSlotBytes = uint64_t { 8 };
     return contextSlotBytesOf(reload) != 0 ? ContextSlot::Kept : ContextSlot::None;
 }
 
+/// Whether a function returns with the InstanceContext register it was entered with (P5b Decision D7):
+/// what a direct call of it in a ContextReload::AfterEveryCall module decides its reload by
+/// (translation::contextOnReturnOf()).
+enum class ContextOnReturn : uint8_t
+{
+    MayDiffer, ///< It may end in a tail call into another instance: its caller reloads the register.
+    /// It never does, nor does any function it tail-calls directly: every call it makes restores the
+    /// register, so it returns with its caller's, and the caller need not reload it.
+    Kept,
+};
+
 /// The bytes of a context slot of @p slot: ContextSlotBytes when Kept, none otherwise.
 /// @param slot Whether the frame keeps the slot.
 /// @return The bytes.

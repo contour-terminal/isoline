@@ -3137,10 +3137,16 @@ namespace
             case EmitterKind::Call: {
                 Require(immediates[0] >= _context.importedFunctions);
                 auto const codeIndex = static_cast<uint32_t>(immediates[0] - _context.importedFunctions);
-                defineAll(
-                    index,
-                    callDirect(
-                        _writer, _conventions, codeIndex, callArguments(index, 0), resultTypesOf(index)));
+                // Unknown (no per-function table) is MayDiffer: the call reloads.
+                auto const onReturn = codeIndex < _context.contextOnReturn.size()
+                                          ? _context.contextOnReturn[codeIndex]
+                                          : machine::ContextOnReturn::MayDiffer;
+                defineAll(index,
+                          callDirect(_writer,
+                                     _conventions,
+                                     DirectCallee { .codeIndex = codeIndex, .onReturn = onReturn },
+                                     callArguments(index, 0),
+                                     resultTypesOf(index)));
             }
                 return;
             case EmitterKind::CallIndirect:

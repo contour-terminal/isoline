@@ -321,7 +321,13 @@ TEST_CASE("X86_64TailCall.crossInstanceRestoresContext")
   (global $g (mut i32) (i32.const 111))
   (func $a (result i32)
     (i32.add (call $b) (i32.add (global.get $g) (i32.load (i32.const 8)))))
-  (func $b (result i32) (return_call_indirect (type $t) (i32.const 0))))
+  (func $b (result i32) (return_call_indirect (type $t) (i32.const 0)))
+  (func $chained (result i32)
+    (i32.add (call $e) (i32.add (global.get $g) (i32.load (i32.const 8)))))
+  (func $e (result i32) (return_call $b))
+  (func $leafCaller (result i32)
+    (i32.add (call $leaf) (i32.add (global.get $g) (i32.load (i32.const 8)))))
+  (func $leaf (result i32) (i32.const 5)))
 )" };
     for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
     {
@@ -333,6 +339,14 @@ TEST_CASE("X86_64TailCall.crossInstanceRestoresContext")
         CHECK(beside.provider->invoke(beside.functions[0], {})
               == std::expected<std::vector<Value>, Abrupt> {
                   std::vector<Value> { I32 { .bits = (222 + 0xde) + (111 + 0x0b) } } });
+        // Through a direct tail call of $b: still reloaded (translation::contextOnReturnOf()).
+        CHECK(beside.provider->invoke(beside.functions[2], {})
+              == std::expected<std::vector<Value>, Abrupt> {
+                  std::vector<Value> { I32 { .bits = (222 + 0xde) + (111 + 0x0b) } } });
+        // A leaf callee returns with $leafCaller's context, which it reads without a reload.
+        CHECK(beside.provider->invoke(beside.functions[4], {})
+              == std::expected<std::vector<Value>, Abrupt> {
+                  std::vector<Value> { I32 { .bits = 5 + 111 + 0x0b } } });
     }
 }
 
@@ -976,6 +990,124 @@ TEST_CASE("X86_64TailCall.contextSlotFramesOfEveryShape")
             CAPTURE(function);
             auto const arguments = std::vector<Value> { I64 { .bits = 7 } };
             CHECK((*created)->call(function, arguments) == runReference(module, function, arguments).outcome);
+        }
+    }
+}
+
+TEST_CASE("X86_64TailCall.directCallsKeepTheContextOnlyWhereItCannotChange")
+{
+    // Two instances that call each other, in a module that reloads its context after every call (P5b
+    // Decision D7). A direct call skips the reload only where its callee returns with the caller's context
+    // (translation::contextOnReturnOf()). Each case calls one same-module function and then reads the
+    // caller's own global and memory, which a wrong r14 would read in the provider instead:
+    // - a callee ending in a tail call that crosses instances (return_call_ref, return_call of an import,
+    //   return_call_indirect), or reaching one through a direct return_call: the call reloads;
+    // - a callee calling an import that throws in the provider, caught in the caller: the landing pad
+    // reloads;
+    // - a callee calling a host import that re-enters the provider and returns: the callee's own call
+    //   restores its context, so the caller's call needs no reload, and reads its own values.
+    if (!hostRunsX64Code())
+        SKIP("the code is x86-64's");
+    constexpr auto Provider = std::string_view { R"((module
+  (type $t (func (result i32)))
+  (import "host" "h" (func $h (type $t)))
+  (memory 1) (data (i32.const 8) "\de\00\00\00")
+  (global $g (mut i32) (i32.const 222))
+  (tag $e)
+  (table $tab 1 funcref) (elem (table $tab) (i32.const 0) func $c)
+  (func $c (type $t) (i32.add (global.get $g) (i32.load (i32.const 8))))
+  (func $thrower (type $t) (throw $e))
+  (export "e" (tag $e)) (export "table" (table $tab)) (export "c" (func $c)) (export "thrower" (func $thrower))
+  (export "h" (func $h)))
+)" };
+    constexpr auto Main = std::string_view { R"((module
+  (type $t (func (result i32)))
+  (import "p" "e" (tag $e))
+  (import "p" "table" (table 1 funcref))
+  (import "p" "c" (func $c (type $t)))
+  (import "p" "thrower" (func $thrower (type $t)))
+  (import "p" "h" (func $h (type $t)))
+  (memory 1) (data (i32.const 8) "\0b\00\00\00")
+  (global $g (mut i32) (i32.const 111))
+  (elem declare func $c)
+  (func $own (type $t) (i32.add (global.get $g) (i32.load (i32.const 8))))
+  (func $viaRef (type $t) (return_call_ref $t (ref.func $c)))
+  (func $viaImport (type $t) (return_call $c))
+  (func $viaIndirect (type $t) (return_call_indirect (type $t) (i32.const 0)))
+  (func $chain (type $t) (return_call $viaRef))
+  (func $throwsVia (type $t) (call $thrower))
+  (func $viaHost (type $t) (call $h))
+  (func (export "ref") (type $t) (i32.add (call $viaRef) (i32.add (global.get $g) (i32.load (i32.const 8)))))
+  (func (export "import") (type $t)
+    (i32.add (call $viaImport) (i32.add (global.get $g) (i32.load (i32.const 8)))))
+  (func (export "indirect") (type $t)
+    (i32.add (call $viaIndirect) (i32.add (global.get $g) (i32.load (i32.const 8)))))
+  (func (export "chain") (type $t) (i32.add (call $chain) (i32.add (global.get $g) (i32.load (i32.const 8)))))
+  (func (export "catch") (type $t)
+    (block $caught (try_table (catch $e $caught) (drop (call $throwsVia))))
+    (i32.add (global.get $g) (i32.load (i32.const 8))))
+  (func (export "host") (type $t) (i32.add (call $viaHost) (i32.add (global.get $g) (i32.load (i32.const 8))))))
+)" };
+    using isoline::compiler::machine::ContextOnReturn;
+    using enum ContextOnReturn;
+    CHECK(isoline::compiler::translation::contextOnReturnOf(*moduleOf(Main))
+          == std::vector<ContextOnReturn> { Kept,
+                                            MayDiffer,
+                                            MayDiffer,
+                                            MayDiffer,
+                                            MayDiffer,
+                                            Kept,
+                                            Kept,
+                                            Kept,
+                                            Kept,
+                                            Kept,
+                                            Kept,
+                                            Kept,
+                                            Kept });
+    constexpr auto Provided = uint32_t { 222 + 0xde };
+    constexpr auto Owned = uint32_t { 111 + 0x0b };
+    // The main module's functions: its three function imports, then its own in order.
+    constexpr auto First = std::size_t { 3 + 7 };
+    struct Case
+    {
+        std::string_view name; ///< The export.
+        uint32_t result;       ///< What it returns.
+    };
+    for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+    {
+        CAPTURE(mode);
+        // The host import re-enters the provider's $c, whose address is known once the provider is made.
+        auto const provided = std::make_shared<std::optional<isoline::runtime::FuncAddr>>();
+        auto options = InstanceOptions {};
+        options.imports = [provided](isoline::runtime::Store& store) {
+            auto type = isoline::binary::FuncType {};
+            type.results.assign(1, isoline::binary::I32);
+            auto const address = store.addHostFunction(
+                type,
+                isoline::runtime::makeHostFunction(
+                    [provided](isoline::runtime::HostContext& context,
+                               std::span<Value const> /*values*/,
+                               std::span<Value> out) noexcept -> std::expected<void, Abrupt> {
+                        return context.invoke(**provided, {}, out);
+                    }));
+            REQUIRE(address.has_value());
+            return std::vector { isoline::runtime::ExternValue { .kind = isoline::binary::ExternKind::Func,
+                                                                 .address = *address } };
+        };
+        auto const beside = besideProvider(Provider, Main, mode, std::move(options));
+        *provided =
+            beside.provider->store().moduleInstance(beside.provider->context().moduleInstance).functions[1];
+        for (auto const [index, test]:
+             core::views::enumerate(std::to_array<Case>({ { "ref", Provided + Owned },
+                                                          { "import", Provided + Owned },
+                                                          { "indirect", Provided + Owned },
+                                                          { "chain", Provided + Owned },
+                                                          { "catch", Owned },
+                                                          { "host", Provided + Owned } })))
+        {
+            CAPTURE(test.name);
+            CHECK(beside.provider->invoke(beside.functions[First + static_cast<std::size_t>(index)], {})
+                  == Called { std::vector<Value> { I32 { .bits = test.result } } });
         }
     }
 }

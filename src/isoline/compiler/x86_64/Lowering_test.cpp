@@ -8,6 +8,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <functional>
 #include <limits>
 #include <map>
@@ -2873,5 +2874,42 @@ TEST_CASE("Lowering.dispatchSequencesAreGolden")
                            << "\n"
                            << decoded.text);
         CHECK(decoded.names == golden.names);
+    }
+}
+
+TEST_CASE("Lowering.directCallsReloadTheContextOnlyWhereTheCalleeMayChangeIt")
+{
+    // In a module that reloads its context after every call (P5b Decision D7), a direct call reloads r14 from
+    // the context slot only where its callee may return with another instance's
+    // (translation::contextOnReturnOf()): a leaf, and a cycle of direct tail calls, return with the caller's;
+    // a function that ends in return_call_indirect, or tail-calls one that does, may not. Function 0 calls
+    // the one named.
+    struct Case
+    {
+        std::string_view callee; ///< The function function 0 calls.
+        std::size_t reloads;     ///< The reloads after its call.
+    };
+    for (auto const [callee, reloads]:
+         std::to_array<Case>({ { "$leaf", 0 }, { "$ping", 0 }, { "$crosses", 1 }, { "$chain", 1 } }))
+    {
+        INFO(callee);
+        auto const wat = std::format(R"((module
+  (type $t (func (result i32)))
+  (table 1 funcref)
+  (func (result i32) (i32.add (call {}) (i32.const 1)))
+  (func $leaf (result i32) (i32.const 1))
+  (func $ping (result i32) (return_call $pong))
+  (func $pong (result i32) (return_call $ping))
+  (func $crosses (result i32) (return_call_indirect (type $t) (i32.const 0)))
+  (func $chain (result i32) (return_call $crosses)))
+)",
+                                     callee);
+        auto const decoded = decodedFunctionOf(wat, SpectreGuard::Enabled);
+        INFO(decoded.text);
+        auto count = std::size_t { 0 };
+        for (auto const line: decoded.text | std::views::split('\n'))
+            if (std::string_view { line.begin(), line.end() }.contains("mov r14, qword ptr [rbp - 8]"))
+                ++count;
+        CHECK(count == reloads);
     }
 }
