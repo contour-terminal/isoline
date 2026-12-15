@@ -3303,3 +3303,31 @@ TEST_CASE("Arm64Selector.vectorSequencesAreWellFormedAtRunTime")
         CHECK_FALSE(isWellFormed(broken.row));
     }
 }
+
+TEST_CASE("Arm64Selector.aLoopsBoundLimitIsMadeOnceWhereTheBoundIs")
+{
+    // Memory 0's base and bound, loaded one after the other, are one ldp of its view (after the view's own
+    // ldr); and the limit an index-clamped check compares its index with, bound − size, is made right after
+    // the bound's definition, once, before the loop whose every iteration's check reads it: no sub in the
+    // loop's body. The passes run first, as in a compile: the bound is no parameter of the loop.
+    constexpr auto Wat = std::string_view {
+        "(module (memory 1) (func (param i32) (result i64) (local i32 i64)"
+        " (loop $l (local.set 2 (i64.add (local.get 2) (i64.load (local.get 1))))"
+        " (br_if $l (i32.ne (local.tee 1 (i32.add (local.get 1) (i32.const 8))) (i32.const 64))))"
+        " (local.get 2)))"
+    };
+    auto const selected = selectOf(
+        isoline::compiler::arm64::testing::bytesOf(Wat),
+        SelectionOptions { .frame = isoline::compiler::arm64::testing::FrameRewrite::None,
+                           .optimization = isoline::compiler::arm64::testing::Optimization::Passes,
+                           .minimums = isoline::compiler::arm64::testing::MemoryMinimums::Declared });
+    auto const names = namesOf(*selected->function);
+    INFO(joined(names));
+    auto const view =
+        std::ranges::search(names, std::array<std::string_view, 3> { "LdrX", "LdpX", "SubImmediateX" });
+    REQUIRE_FALSE(view.empty());
+    CHECK(std::ranges::count(names, std::string_view { "SubImmediateX" }) == 1);
+    auto const check = std::ranges::find(names, std::string_view { "TrapIf" });
+    REQUIRE(check != names.end());
+    CHECK(view.begin() < check);
+}

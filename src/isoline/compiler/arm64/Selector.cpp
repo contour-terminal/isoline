@@ -545,6 +545,9 @@ namespace
         { .operation = Operation::I64Ne, .test = ZeroTest::IsNonZero, .operandCount = 2 },
     });
 
+    /// How many access sizes a bound's definition makes bound − size for (1 to 16 bytes, by their log2).
+    constexpr auto BoundLessSizes = uint8_t { 5 };
+
     /// What is known of an I32 register's bits 63:32 (isZeroExtendedI32()).
     enum class UpperHalf : uint8_t
     {
@@ -628,6 +631,9 @@ namespace
             _checkedIndexUses(function.valueCount(), 0, &_memory),
             _widened(function.valueCount(), std::nullopt, &_memory),
             _boundLess(function.valueCount(), std::nullopt, &_memory),
+            _boundSizes(function.valueCount(), 0, &_memory),
+            _boundsLess(
+                std::size_t { function.valueCount() } * BoundLessSizes, intermediate::Unnumbered, &_memory),
             _upperHalves(function.valueCount(), UpperHalf::Unknown, &_memory),
             _frameAccounting { intermediate::frameAccountingOf(function) }
         {
@@ -645,6 +651,7 @@ namespace
             readSignature();
             return countUses()
                 .and_then([this] { return decide(); })
+                .transform([this] { noteBoundSizes(); })
                 .and_then([this] { return emit(); })
                 .transform([this] {
                     // A frame only checked ran no other code (FrameAccounting::CheckedOnly): no call site.
@@ -1398,6 +1405,8 @@ namespace
                     parameters.push_back(registerOf(parameter));
                 if (block != 0)
                     _machine.setParameters(blockOf(id), parameters);
+                for (auto const parameter: _function.operands(_function.block(id).parameters))
+                    makeBoundsLess(parameter);
                 for (auto const index: _function.block(id).instructions)
                 {
                     if (auto polled = poll(index); !polled)
@@ -1428,6 +1437,8 @@ namespace
                     if (safepoint)
                         recordSafepoint(index, *safepoint, before);
                     noteUpperHalves(index, before);
+                    for (auto const result: _function.operands(_function.instruction(index).results))
+                        makeBoundsLess(result);
                 }
             }
             return {};
@@ -1511,6 +1522,29 @@ namespace
                 edges.push_back(machine::EdgeTo {
                     .target = pad, .arguments = padArguments, .kind = machine::EdgeKind::Exceptional });
             }
+        }
+
+        /// The load of a word of memory 0's view right after the one at @p index, of the word beside its own,
+        /// which one ldp then reads with it: the translation loads the view's context values one after
+        /// another (Translation::loadContext()), base and bound alike.
+        [[nodiscard]] std::optional<uint32_t> viewLoadPairedWith(uint32_t index) const noexcept
+        {
+            auto const instructions = std::span { _function.block(BlockId { _blockOf[index] }).instructions };
+            auto const position = std::size_t { _position[index] } + 1;
+            if (position >= instructions.size())
+                return std::nullopt;
+            auto const next = instructions[position];
+            if (_function.instruction(next).operation != Operation::LoadContext)
+                return std::nullopt;
+            auto const& own = ContextValueTable[immediatesOf(index)[0]];
+            auto const& other = ContextValueTable[immediatesOf(next)[0]];
+            if (own.state || other.state)
+                return std::nullopt;
+            auto const distance = static_cast<int64_t>(layoutOf(other.view).offset)
+                                  - static_cast<int64_t>(layoutOf(own.view).offset);
+            if (distance != int64_t { 8 } && distance != int64_t { -8 })
+                return std::nullopt;
+            return next;
         }
 
         /// The live step countdown at the instruction at @p index, where a tail call there finds it in a
@@ -3265,6 +3299,62 @@ namespace
                                                                              : AddressUse::Formed);
         }
 
+        /// Notes on each bound the sizes of the index-clamped checks of it (isIndexClamped()), whose limit,
+        /// bound − size, its definition then makes once (makeBoundsLess()): every check of it shares the one
+        /// register wherever the definition dominates, a loop's body too, rather than making it in each
+        /// block.
+        void noteBoundSizes()
+        {
+            for (auto const index: std::views::iota(uint32_t { 0 }, _function.instructionCount()))
+            {
+                auto const operation = _function.instruction(index).operation;
+                if ((operation != Operation::CheckMemory && operation != Operation::CheckMemoryContained)
+                    || _coverage[index] == Coverage::Folded
+                    || _function.typeOf(operandsOf(index)[0]) != Type::I32 || !isIndexClamped(index))
+                    continue;
+                auto const size = immediatesOf(index)[2];
+                if (std::has_single_bit(size) && std::countr_zero(size) < BoundLessSizes)
+                    _boundSizes[std::to_underlying(operandsOf(index)[2])] |=
+                        static_cast<uint8_t>(1U << static_cast<unsigned>(std::countr_zero(size)));
+            }
+        }
+
+        /// Makes bound − size in a register of its own for every size noteBoundSizes() noted on @p value,
+        /// just defined: a sub immediate (a size is at most 16 bytes), which the memory's declared minimum
+        /// keeps from wrapping (memoryClampOf()).
+        void makeBoundsLess(ValueId value)
+        {
+            auto const sizes = _boundSizes[std::to_underlying(value)];
+            for (auto const bit: std::views::iota(uint8_t { 0 }, BoundLessSizes))
+            {
+                if ((sizes & (1U << bit)) == 0)
+                    continue;
+                auto const limit = _writer.create(RegisterClass::General);
+                _writer.emit(Mnemonic::SubImmediateX,
+                             { _writer.def(limit),
+                               _writer.use(registerOf(value)),
+                               immediate(int64_t { 1 } << bit),
+                               immediate(0) });
+                _boundsLess[(std::size_t { std::to_underlying(value) } * BoundLessSizes) + bit] =
+                    std::to_underlying(limit);
+            }
+        }
+
+        /// The limit of the index-clamped check at @p index of @p size its bound's definition made
+        /// (makeBoundsLess()), if it did.
+        [[nodiscard]] std::optional<VirtualRegister> boundLessMade(uint32_t index,
+                                                                   uint64_t size) const noexcept
+        {
+            if (!std::has_single_bit(size) || std::countr_zero(size) >= BoundLessSizes)
+                return std::nullopt;
+            auto const made =
+                _boundsLess[(std::size_t { std::to_underlying(operandsOf(index)[2]) } * BoundLessSizes)
+                            + static_cast<std::size_t>(std::countr_zero(size))];
+            if (made == intermediate::Unnumbered)
+                return std::nullopt;
+            return VirtualRegister { made };
+        }
+
         /// @p check with its clamp, and for an index-clamped one its limit: bound − size, made once per
         /// block, bound and size (a `sub` immediate: a check's size is at most MaximumCheckSpan) and shared
         /// by every check of them in the block.
@@ -3273,6 +3363,11 @@ namespace
             check.clamp = clampOf(index);
             if (!isIndexClamped(index))
                 return check;
+            if (auto const made = boundLessMade(index, check.size))
+            {
+                check.limit = made;
+                return check;
+            }
             auto& limit = _boundLess[std::to_underlying(operandsOf(index)[2])];
             if (!limit || limit->block != _blockOf[index] || limit->size != check.size)
             {
@@ -3455,12 +3550,20 @@ namespace
         };
         /// Per bound value, its latest bound − size register; none before one is made.
         std::pmr::vector<std::optional<BoundLess>> _boundLess;
+        /// Per value, the sizes (bit k for 2^k bytes) of the index-clamped checks it bounds
+        /// (noteBoundSizes()).
+        std::pmr::vector<uint8_t> _boundSizes;
+        /// Per value and size bit, the bound − size register its definition made (makeBoundsLess()), or
+        /// Unnumbered.
+        std::pmr::vector<uint32_t> _boundsLess;
         /// Per value, whether its register's upper half is known zero (noteUpperHalves()).
         std::pmr::vector<UpperHalf> _upperHalves;
         uint32_t _entryInstruction = 0; ///< Pseudo::Entry, in the entry block.
         /// Whether the frame's counts are charged or only checked (intermediate::frameAccountingOf()).
         intermediate::FrameAccounting _frameAccounting;
         std::optional<uint32_t> _entryCountdownLoad {}; ///< entryCountdownLoad(), which emitEntry() binds.
+        /// The view load the one before it read by one ldp (viewLoadPairedWith()); none before one.
+        std::optional<uint32_t> _pairedViewLoad {};
         /// The countdown the FunctionEntry poll left, copied where no load of it takes it but a direct tail
         /// call hands it over (tailCallsHandTheEntryCountdown()).
         std::optional<VirtualRegister> _entryCountdown {};
@@ -3675,11 +3778,25 @@ namespace
                     _writer.emit(Mnemonic::LdrX, { _writer.def(resultOf(index)), stateAt(*context.state) });
                     return;
                 }
+                if (index == _pairedViewLoad)
+                    return; // the load before it read both of the view's words (viewLoadPairedWith())
                 auto const view = _writer.create(RegisterClass::General);
                 _writer.emit(Mnemonic::LdrX, { _writer.def(view), contextAt(InstanceContextField::Memory0) });
-                _writer.emit(Mnemonic::LdrX,
-                             { _writer.def(resultOf(index)),
-                               _writer.at(view, static_cast<int64_t>(layoutOf(context.view).offset)) });
+                auto const offset = static_cast<int64_t>(layoutOf(context.view).offset);
+                if (auto const next = viewLoadPairedWith(index))
+                {
+                    // Both words of the view by one ldp, the lower first: the next load's is the other.
+                    auto const nextOffset =
+                        static_cast<int64_t>(layoutOf(ContextValueTable[immediatesOf(*next)[0]].view).offset);
+                    auto words = std::array { _writer.def(resultOf(index)), _writer.def(resultOf(*next)) };
+                    if (nextOffset < offset)
+                        std::swap(words[0], words[1]);
+                    _writer.emit(Mnemonic::LdpX,
+                                 { words[0], words[1], _writer.at(view, std::min(offset, nextOffset)) });
+                    _pairedViewLoad = next;
+                    return;
+                }
+                _writer.emit(Mnemonic::LdrX, { _writer.def(resultOf(index)), _writer.at(view, offset) });
                 return;
             }
             case EmitterKind::StoreContext: {
