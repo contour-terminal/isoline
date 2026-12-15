@@ -309,6 +309,10 @@ TEST_CASE("Encoder.knownBytes")
     CHECK(bytesOf(Mnemonic::Mov64RM, Gpr::Rax, mem(Gpr::R12)) == "49 8b 04 24");
     CHECK(bytesOf(Mnemonic::Mov64RM, Gpr::Rax, mem(Gpr::R13)) == "49 8b 45 00");
     CHECK(bytesOf(Mnemonic::Movzx32R8, Gpr::Rax, Gpr::Rsi) == "40 0f b6 c6");
+    // A byte register of the first four needs no REX; sil, dil and r9b do, in either field.
+    CHECK(bytesOf(Mnemonic::Test8RR, Gpr::Rax, Gpr::Rcx) == "84 c8");
+    CHECK(bytesOf(Mnemonic::Test8RR, Gpr::Rsi, Gpr::Rdi) == "40 84 fe");
+    CHECK(bytesOf(Mnemonic::Test8RR, Gpr::R9, Gpr::Rax) == "41 84 c1");
 
     // And the special cases one at a time: rsp and rbp bases, a disp32, an index with REX.X, rip.
     CHECK(bytesOf(Mnemonic::Mov64RM, Gpr::Rax, mem(Gpr::Rsp, 8)) == "48 8b 44 24 08");
@@ -345,6 +349,7 @@ TEST_CASE("EncodingSamples.intendedTextNamesEveryOperand")
     CHECK(intendedText(sampleOf(Mnemonic::Mov32RM, 0, Gpr::R9, mem(Gpr::Rcx, Gpr::Rax, 4, -128)))
           == "mov r9d, dword ptr [rcx + 4*rax - 128]");
     CHECK(intendedText(sampleOf(Mnemonic::Movzx32R8, 0, Gpr::Rax, Gpr::Rsi)) == "movzx eax, sil");
+    CHECK(intendedText(sampleOf(Mnemonic::Test8RR, 0, Gpr::Rsi, Gpr::Rdi)) == "test sil, dil");
     CHECK(intendedText(sampleOf(Mnemonic::Lea64RM, 8, Gpr::Rax, MachineOperand { ConstantOperand {} }))
           == "lea rax, [rip + 8]");
     CHECK(intendedText(sampleOf(Mnemonic::Add32RI, 0, Gpr::Rax, int64_t { -1 })) == "add eax, 4294967295");
