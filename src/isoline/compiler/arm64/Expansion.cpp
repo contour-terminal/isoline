@@ -768,6 +768,135 @@ void allocateStack(IAssembler& assembler,
 
 namespace
 {
+    /// Which general registers hold the same value within a block, as its register moves made them: a move
+    /// into a register that already holds its source's value is left out (a call's argument moved back from
+    /// the callee-saved register it was copied to, say). Only the X moves count (orr from the zero register,
+    /// which the allocator's register moves and the selection's copies are); any other write of a register
+    /// gives it a value of its own. Forgotten at every block's start and after every pseudo-instruction,
+    /// whose expansion may write registers its operands do not name, and after an access that writes its base
+    /// back.
+    class RegisterCopies
+    {
+      public:
+        RegisterCopies() noexcept { forget(); }
+
+        /// Forgets every equality.
+        void forget() noexcept
+        {
+            for (auto const [number, value]: core::views::enumerate(_values))
+                value = static_cast<uint32_t>(number);
+            _next = static_cast<uint32_t>(_values.size());
+        }
+
+        /// Whether @p to already holds @p from's value.
+        [[nodiscard]] bool holds(uint32_t to, uint32_t from) const noexcept
+        {
+            return to < _values.size() && from < _values.size() && _values[to] == _values[from];
+        }
+
+        /// @p to now holds @p from's value.
+        void copied(uint32_t to, uint32_t from) noexcept
+        {
+            if (to < _values.size() && from < _values.size())
+                _values[to] = _values[from];
+        }
+
+        /// @p reg now holds a value of its own.
+        void wrote(uint32_t reg) noexcept
+        {
+            if (reg < _values.size())
+                _values[reg] = _next++;
+        }
+
+        /// What instruction @p mnemonic with @p operands, emitted, does to the equalities: an X move copies,
+        /// an access writing its base back forgets them all, any other write gives its register its own
+        /// value.
+        void emitted(Mnemonic mnemonic, std::span<MachineOperand const> operands) noexcept
+        {
+            auto const& row = encodingRow(mnemonic);
+            if (std::ranges::any_of(row.slots, [](OperandSlot const& slot) {
+                    return slot.role == OperandRole::Memory
+                           && (slot.addressForm == AddressForm::PreIndex
+                               || slot.addressForm == AddressForm::PostIndex);
+                }))
+            {
+                forget();
+                return;
+            }
+            if (auto const copy = copyOf(mnemonic, operands))
+            {
+                copied(copy->first, copy->second);
+                return;
+            }
+            for (auto const& operand: operands)
+                if (auto const* const reg = std::get_if<machine::RegisterOperand>(&operand);
+                    reg != nullptr && reg->role != machine::OperandRole::Use)
+                    if (auto const number = generalNumberOf(reg->name))
+                        wrote(*number);
+        }
+
+        /// The (to, from) general registers of an X move (orr to, xzr, from), if @p mnemonic with @p operands
+        /// is one.
+        [[nodiscard]] static std::optional<std::pair<uint32_t, uint32_t>> copyOf(
+            Mnemonic mnemonic, std::span<MachineOperand const> operands) noexcept
+        {
+            if (mnemonic != Mnemonic::OrrX || operands.size() < 3)
+                return std::nullopt;
+            auto const nameAt = [&](std::size_t position) -> std::optional<machine::RegisterName> {
+                if (auto const* const reg = std::get_if<machine::RegisterOperand>(&operands[position]))
+                    return reg->name;
+                return std::nullopt;
+            };
+            auto const to = nameAt(0);
+            auto const zero = nameAt(1);
+            auto const from = nameAt(2);
+            if (!to || !zero || !from || *zero != machine::RegisterName::of(physical(GeneralRegister::Zero)))
+                return std::nullopt;
+            auto const toNumber = generalNumberOf(*to);
+            auto const fromNumber = generalNumberOf(*from);
+            if (!toNumber || !fromNumber)
+                return std::nullopt;
+            return std::pair { *toNumber, *fromNumber };
+        }
+
+      private:
+        /// The number of an allocatable-range general register @p name names (x0 … x30), if it does.
+        [[nodiscard]] static std::optional<uint32_t> generalNumberOf(machine::RegisterName name) noexcept
+        {
+            if (name.kind != machine::RegisterKind::Physical || name.registerClass != RegisterClass::General
+                || name.number >= GeneralCount)
+                return std::nullopt;
+            return name.number;
+        }
+
+        static constexpr auto GeneralCount = uint32_t { 31 }; ///< x0 … x30: the zero register and sp are not.
+        std::array<uint32_t, GeneralCount> _values {};        ///< Per register, the id of the value it holds.
+        uint32_t _next = 0;                                   ///< The next fresh id.
+    };
+
+    /// Emits @p move, unless it moves a general register into one that holds its value already (@p copies),
+    /// and notes what it does to them: a register's move copies, a load from a slot gives its register a
+    /// value of its own, and a slot-to-slot move through x17 (no allocatable register) changes nothing they
+    /// track.
+    void expandTrackedMove(IAssembler& assembler, machine::Move const& move, RegisterCopies& copies)
+    {
+        auto const isGeneralRegister = [](machine::Location const& location) {
+            return location.kind == LocationKind::Register
+                   && location.registerClass == RegisterClass::General;
+        };
+        if (isGeneralRegister(move.from) && isGeneralRegister(move.to))
+        {
+            if (copies.holds(move.to.index, move.from.index))
+                return;
+            expandMove(assembler, move);
+            copies.copied(move.to.index, move.from.index);
+            return;
+        }
+        expandMove(assembler, move);
+        if (isGeneralRegister(move.to))
+            copies.wrote(move.to.index);
+    }
+
     /// The most blocks a branch falls through past (FallThrough::reaches()): a bound that keeps each
     /// question constant-time, so that a chain of forwarding blocks costs linear time, not quadratic.
     constexpr auto MaximumSilentBlocks = std::size_t { 8 };
@@ -835,6 +964,19 @@ void emitBody(machine::MachineFunction const& function,
         lowering->beginBody();
     auto const blocks = order.blocks();
     auto const fallThrough = FallThrough { function, order, lowering };
+    auto copies = RegisterCopies {};
+    // Per block, its incoming edges, and the one block they all come from while it is one: a block whose only
+    // way in is the block laid out before it (by its branch or falling through) starts with that block's
+    // equalities; every other forgets them. An exceptional edge counts as a second way in: unwinding leaves
+    // no register as it was.
+    constexpr auto Several = std::numeric_limits<uint32_t>::max();
+    auto onlyFrom = std::pmr::vector<uint32_t>(function.blockCount(), Several - 1, &memory);
+    for (auto const from: std::views::iota(uint32_t { 0 }, function.blockCount()))
+        for (auto const& edge: function.edges(machine::BlockId { from }))
+        {
+            auto& source = onlyFrom[std::to_underlying(edge.target)];
+            source = source == Several - 1 && edge.kind == machine::EdgeKind::Normal ? from : Several;
+        }
     for (auto const [position, block]: core::views::enumerate(blocks))
     {
         auto const at = static_cast<std::size_t>(position);
@@ -842,6 +984,10 @@ void emitBody(machine::MachineFunction const& function,
             return fallThrough.reaches(at, target);
         };
         assembler.bindBlock(block);
+        if (position == 0
+            || onlyFrom[std::to_underlying(block)]
+                   != std::to_underlying(blocks[static_cast<std::size_t>(position) - 1]))
+            copies.forget();
         if (observer != nullptr)
             observer->blockAt(block, assembler.offset());
         if (lowering != nullptr)
@@ -880,14 +1026,18 @@ void emitBody(machine::MachineFunction const& function,
             }
             emitHeld();
             for (auto const& move: function.movesBefore(index))
-                expandMove(assembler, move);
+                expandTrackedMove(assembler, move, copies);
             if (auto const pseudo = pseudoOf(opcode))
             {
                 expandPseudo(assembler, index, *pseudo, operands, memory, lowering);
+                copies.forget();
                 continue;
             }
             if (isSelfCopy(*mnemonic, operands))
                 continue;
+            if (auto const copy = RegisterCopies::copyOf(*mnemonic, operands);
+                copy && copies.holds(copy->first, copy->second))
+                continue; // its destination holds its source's value already
             // A b to the next block in the layout, or past blocks that emit nothing, falls through.
             if (*mnemonic == Mnemonic::B
                 && fallsThroughTo(std::get<machine::LabelOperand>(operands[0]).block))
@@ -904,6 +1054,7 @@ void emitBody(machine::MachineFunction const& function,
             }
             // A register list's further registers are operands the word does not name (constraintsOf()).
             assembler.emit(*mnemonic, operands.first(encodingRow(*mnemonic).slots.size()));
+            copies.emitted(*mnemonic, operands);
         }
         emitHeld();
     }
