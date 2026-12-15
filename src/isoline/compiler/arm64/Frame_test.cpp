@@ -1341,6 +1341,34 @@ TEST_CASE("Arm64Lowering.aSmallCheckedFrameHasNoNativeCheck")
                   < isoline::compiler::machine::StubReserveBytes);
 }
 
+TEST_CASE("Arm64Frame.aLeafKeepsNoContextSlot")
+{
+    // A module with a cross-instance tail call keeps each function's context (x27) in its frame's slot and
+    // reloads it after every call (machine::ContextReload::AfterEveryCall). A function that runs no other
+    // code (FrameAccounting::CheckedOnly) makes no call after which to reload it, and catches nothing: it
+    // keeps no slot, and stores no x27. The function that calls it and tail-calls through the table keeps its
+    // own.
+    constexpr auto Wat = std::string_view { R"((module
+  (type $t (func (param i32) (result i32)))
+  (table 1 funcref)
+  (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+  (func $caller (param i32) (result i32)
+    (return_call_indirect (type $t) (call $leaf (local.get 0)) (i32.const 0))))
+)" };
+    auto const storesContext = [](Disassembly const& function) {
+        return std::ranges::any_of(function.positionsOf(Mnemonic::StrX), [&](std::size_t at) {
+            return registerAt(function.words[at], 0) == 27 && registerAt(function.words[at], 5) == 29;
+        });
+    };
+    auto const code = compiled(Wat);
+    auto const leaf = functionOf(code, 0);
+    INFO(leaf.text());
+    CHECK_FALSE(storesContext(leaf));
+    auto const caller = functionOf(code, 1);
+    INFO(caller.text());
+    CHECK(storesContext(caller));
+}
+
 TEST_CASE("Arm64Lowering.nativeCheckAddsTheFrameByItsParts")
 {
     // The native check loads the floor (the limit with StubReserveBytes folded in) and adds the frame's bytes
