@@ -13,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -300,15 +301,21 @@ namespace detail
     machine::CpuFeatures features,
     std::span<ShufflePatternRow const> table = ShufflePatternTable) noexcept
 {
-    auto best = std::optional<std::pair<ShuffleMatch, uint8_t>> {};
+    // A cost above every row's (each a uint8_t), so the first match always wins it; no optional, whose
+    // engaged pair GCC's release optimizer reports as maybe-uninitialized (-Werror=maybe-uninitialized).
+    auto best = ShuffleMatch {};
+    auto bestCost = unsigned { std::numeric_limits<uint8_t>::max() } + 1U;
     for (auto const& row: table)
     {
         if (!features.containsAll(row.requirement))
             continue;
-        if (auto const match = matchShuffle(row, lanes); match && (!best || row.cost < best->second))
-            best = std::pair { *match, row.cost };
+        if (auto const match = matchShuffle(row, lanes); match && row.cost < bestCost)
+        {
+            best = *match;
+            bestCost = row.cost;
+        }
     }
-    return best ? best->first : ShuffleMatch {};
+    return best;
 }
 
 /// The vpermi2b indices of @p lanes: each lane's index as it is, bit 4 selecting the second operand; two
