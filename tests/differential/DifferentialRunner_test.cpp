@@ -9,6 +9,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <filesystem>
 #include <format>
@@ -71,6 +72,7 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/DispatchRows.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -246,9 +248,8 @@ struct PerturbationRow
                  std::span<runtime::Value> /*results*/,
                  std::expected<void, runtime::Abrupt>& /*outcome*/) {
                   auto& table = store.table(instanceOf(store, function).tables.front());
-                  table.elements().front() = runtime::Ref { .kind = runtime::RefKind::Func,
-                                                            .heap = table.elements().front().heap,
-                                                            .address = function };
+                  table.slots().front() = store.slotOf(runtime::Ref {
+                      .kind = runtime::RefKind::Func, .heap = table.element(0).heap, .address = function });
               } },
         { .field = "growth",
           .perturbation =
@@ -294,6 +295,22 @@ struct PerturbationRow
                  std::span<runtime::Value> /*results*/,
                  std::expected<void, runtime::Abrupt>& /*outcome*/) {
                   [[maybe_unused]] auto const charged = store.chargeFrame(1);
+              } },
+        { .field = "staleSlots",
+          .perturbation =
+              [](runtime::Store& store,
+                 runtime::ICodeExecutor& /*inner*/,
+                 runtime::FuncAddr function,
+                 std::span<runtime::Value> /*results*/,
+                 std::expected<void, runtime::Abrupt>& /*outcome*/) {
+                  // A row no store gives the slot's word, written over the slot's own as a writer that
+                  // skipped Store::slotOf() would leave it: what call_indirect would jump through.
+                  static auto const forged = runtime::FunctionDispatch {};
+                  auto const row =
+                      std::bit_cast<std::array<std::byte, sizeof(runtime::FunctionDispatch const*)>>(&forged);
+                  auto const bytes = std::as_writable_bytes(
+                      store.table(instanceOf(store, function).tables.front()).slots().first(1));
+                  std::ranges::copy(row, bytes.subspan(runtime::RefSlot::layout().rowOffset).begin());
               } },
         { .field = "hostTrace",
           .perturbation =
@@ -1678,9 +1695,11 @@ constexpr auto CrossInstanceArguments = std::to_array<uint32_t>({ 0, 1, 2, 41, 0
     auto const here = [&] {
         auto executor = participant.makeExecutor(FuzzLimits);
         auto heap = runtime::HeapMemoryAllocator {};
-        auto store = runtime::Store {
-            FuzzLimits, runtime::StoreServices { .allocator = heap, .dispatchRows = participant.dispatchRows }
-        };
+        auto store = runtime::Store { FuzzLimits,
+                                      runtime::StoreServices {
+                                          .allocator = heap,
+                                          .dispatchRows = runtime::testing::dispatchRowsOf(
+                                              participant.dispatchRows, FuzzLimits.maxFunctionInstances) } };
         // No assertion here, which may run on a thread of its own: a failure is a line that differs.
         auto const theirs = runtime::instantiate(store, *executor, provider, *providerCode, {});
         if (!theirs)

@@ -998,7 +998,7 @@ TEST_CASE("Verifier.refusesTheRemainingShapes")
             std::ignore = fixture.builder.emit(Operation::LoadTableElement,
                                                std::array { Type::Ref },
                                                std::array { element },
-                                               std::array<uint64_t, 5> { 0, 0, 1, 4, 8 });
+                                               std::array<uint64_t, 3> { 0, 0, 8 });
             fixture.builder.ret({});
         };
         auto same = Fixture {};
@@ -1013,8 +1013,8 @@ TEST_CASE("Verifier.refusesTheRemainingShapes")
     }
     SECTION("a dispatch row's type read through a table element")
     {
-        // loadDispatchType takes a checkDispatch's row: a checkTable's element, the same shape of pointer, is
-        // refused.
+        // loadDispatchType takes a dispatch row (checkFunctionReference's, or the one loadTableRow reads): a
+        // checkTable's element, the same shape of pointer, is refused.
         auto fixture = Fixture {};
         auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
         auto const element = fixture.builder.emit(Operation::CheckTable,

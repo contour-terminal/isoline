@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -21,6 +22,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Forwarders.hpp>
@@ -31,6 +33,7 @@
 #include <isoline/runtime/MemoryView.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/RefSlot.hpp>
 #include <isoline/runtime/ReservedSharedMemoryAllocator.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/StableVector.hpp>
@@ -42,16 +45,12 @@
 namespace isoline::runtime
 {
 
-/// The address of a function instance in its store.
-using FuncAddr = uint32_t;
 /// The address of a table instance in its store.
 using TableAddr = uint32_t;
 /// The address of a memory instance in its store.
 using MemAddr = uint32_t;
 /// The address of a global instance in its store.
 using GlobalAddr = uint32_t;
-/// A function type's identity in its store: equal types, of whichever modules, have one TypeId.
-using TypeId = uint32_t;
 
 class IHostFunction; // HostFunction.hpp
 class Store;
@@ -62,55 +61,13 @@ class Store;
 /// updates; no generation counts it, so a reader re-reads it after anything that may grow a table.
 struct TableView
 {
-    Ref* data = nullptr; ///< The first slot.
-    uint64_t size = 0;   ///< How many slots there are.
+    RefSlot* data = nullptr; ///< The first slot.
+    uint64_t size = 0;       ///< How many slots there are.
 };
 static_assert(std::is_standard_layout_v<TableView> && std::is_trivially_copyable_v<TableView>);
 static_assert(offsetof(TableView, data) == 0);
-static_assert(offsetof(TableView, size) == sizeof(Ref*));
-static_assert(sizeof(TableView) == sizeof(Ref*) + sizeof(uint64_t));
-
-/// A function's dispatch row: what a call through a function address reaches. The store adds one row
-/// with every function (Store::addHostFunction(), Store::addModuleFunction()) and writes its typeId;
-/// the executor that runs the function's instance writes code and context (Store::bindDispatch()) when
-/// it prepares the instance (ICodeExecutor::prepareInstance()). Laid out for generated code, which
-/// loads every field at a fixed offset.
-struct FunctionDispatch
-{
-    /// The function's entry, the executor's to define; null for a host function, whose calls take the
-    /// host-call path, and for a function no executor bound.
-    void const* code = nullptr;
-    /// What the code runs against, the executor's to define (its instance context); null when unbound.
-    void const* context = nullptr;
-    TypeId typeId = 0; ///< The function's type, which call_indirect compares.
-};
-static_assert(std::is_standard_layout_v<FunctionDispatch> && std::is_trivially_copyable_v<FunctionDispatch>);
-static_assert(offsetof(FunctionDispatch, code) == 0);
-static_assert(offsetof(FunctionDispatch, context) == sizeof(void const*));
-static_assert(offsetof(FunctionDispatch, typeId) == 2 * sizeof(void const*));
-// A row is three pointers wide, typeId padded to the pointer alignment: generated code strides by it.
-static_assert(sizeof(FunctionDispatch) == 3 * sizeof(void const*));
-
-/// How many dispatch rows a chunk holds: rows live in chunks of this many, so that adding functions
-/// never moves a row. Function address a is row a % DispatchChunkRows of chunk a / DispatchChunkRows.
-inline constexpr auto DispatchChunkRows = uint32_t { 4'096 };
-// Generated code splits a function address into chunk and row by a shift and a mask.
-static_assert(std::has_single_bit(DispatchChunkRows));
-
-/// Every function's dispatch row (FunctionDispatch), by function address, as generated code reads
-/// them: through the chunk of a row, then the row in it. The store keeps it at a fixed address
-/// (Store::dispatchView()); adding a function may reallocate chunks, the array of chunk pointers, so
-/// generated code reloads it after every call into the runtime.
-struct DispatchView
-{
-    FunctionDispatch* const* chunks = nullptr; ///< The chunks, each DispatchChunkRows rows.
-    uint32_t rows = 0;                         ///< How many rows exist: every FuncAddr below it.
-};
-static_assert(std::is_standard_layout_v<DispatchView> && std::is_trivially_copyable_v<DispatchView>);
-static_assert(offsetof(DispatchView, chunks) == 0);
-static_assert(offsetof(DispatchView, rows) == sizeof(FunctionDispatch* const*));
-// rows is padded to the pointer alignment.
-static_assert(sizeof(DispatchView) == 2 * sizeof(void const*));
+static_assert(offsetof(TableView, size) == sizeof(RefSlot*));
+static_assert(sizeof(TableView) == sizeof(RefSlot*) + sizeof(uint64_t));
 
 /// What a store's wait does when a guest would park (D8): fixed when the store is made.
 enum class WaitPolicy : uint8_t
@@ -143,14 +100,6 @@ inline constexpr auto WaitPolicyTable = std::to_array<WaitPolicyRow>({
 static_assert(meta::firstMisplacedRow<LastWaitPolicy>(WaitPolicyTable, &WaitPolicyRow::policy)
                   == meta::NoMisplacedRow,
               "WaitPolicyTable must hold one row per WaitPolicy, at the index of its enumerator");
-
-/// Whether a store keeps a dispatch row per function (DispatchView): what only an executor whose code
-/// calls through the rows needs, so that every other store spends nothing on them.
-enum class DispatchRows : uint8_t
-{
-    Omitted, ///< No rows: the view stays empty and nothing may bind one (Store::bindDispatch()).
-    Kept,    ///< A row per function, in chunks of DispatchChunkRows allocated as functions are added.
-};
 
 /// Who holds a store's execution budget: the steps and stack values left (PollGate::lend()).
 enum class BudgetState : uint8_t
@@ -235,14 +184,16 @@ struct FunctionInstance
 
 /// A table instance: its type, and its slots.
 ///
-/// The slots are private, so that only the store, which charges growth against its budget, changes how
-/// many there are; it keeps view() current with every change (Store::growTable()).
+/// How many slots there are is private, so that only the store, which charges growth against its budget,
+/// changes it; it keeps view() current with every change (Store::growTable()). What a slot holds anyone with
+/// the table may write, but only with a slot a store made (RefSlot, Store::slotOf()), so that a slot's row
+/// is always its word's.
 class TableInstance
 {
   public:
     /// @param type Its type as allocated.
-    /// @param elements Its slots.
-    TableInstance(binary::TableType type, std::vector<Ref> elements) noexcept;
+    /// @param slots Its slots.
+    TableInstance(binary::TableType type, std::vector<RefSlot> slots) noexcept;
 
     /// A move keeps the slots' storage, so the view moves with them; the moved-from table is left with
     /// no slots and a view of none. Unlike MemoryInstance, whose storage is behind a pointer, the moves
@@ -254,17 +205,30 @@ class TableInstance
     TableInstance& operator=(TableInstance const&) = delete;
     ~TableInstance() = default;
 
-    binary::TableType type; ///< Its type as allocated; its current size is elements().size().
+    binary::TableType type; ///< Its type as allocated; its current size is size().
 
-    /// Its slots, which a guest or the embedder may write but never resize.
+    /// How many slots it has.
+    /// @return The count.
+    [[nodiscard]] std::size_t size() const noexcept { return _slots.size(); }
+
+    /// The reference slot @p index holds.
+    /// @param index A slot's index (checked: below size()).
+    /// @return The reference, in its stored form.
+    [[nodiscard]] Ref element(std::size_t index) const noexcept;
+
+    /// The references its slots hold, read only: a view of slots().
+    /// @return A random-access view of each slot's Ref, valid until the next growTable() of the table.
+    [[nodiscard]] auto elements() const noexcept { return slots() | std::views::transform(&RefSlot::ref); }
+
+    /// Its slots, which a guest or the embedder may write, with slots a store made, but never resize.
     /// @return The slots; valid until the next growTable() of the table.
-    [[nodiscard]] std::span<Ref> elements() noexcept { return _elements; }
+    [[nodiscard]] std::span<RefSlot> slots() noexcept { return _slots; }
 
-    /// @copydoc elements()
-    [[nodiscard]] std::span<Ref const> elements() const noexcept { return _elements; }
+    /// @copydoc slots()
+    [[nodiscard]] std::span<RefSlot const> slots() const noexcept { return _slots; }
 
     /// Its slots as generated code reads them, at an address stable for the table's lifetime: always
-    /// elements()'s data and size, since growTable() updates it whenever they change.
+    /// slots()'s data and size, since growTable() updates it whenever they change.
     /// @return The view.
     [[nodiscard]] TableView const& view() const noexcept { return _view; }
 
@@ -274,8 +238,8 @@ class TableInstance
     /// Makes the view what the slots are now.
     void refreshView() noexcept;
 
-    std::vector<Ref> _elements; ///< Its slots.
-    TableView _view;            ///< The slots' data and size (view()).
+    std::vector<RefSlot> _slots; ///< Its slots.
+    TableView _view;             ///< The slots' data and size (view()).
 };
 
 /// A memory instance: its type, and its storage: from the store's IMemoryAllocator for an unshared memory, a
@@ -492,9 +456,10 @@ struct StoreServices
     /// unless a test stands in another (FloatEnvironmentScope). Referenced, so it must outlive the store.
     IRoundingMode* roundingMode = &libraryRoundingMode();
 
-    /// Whether the store keeps dispatch rows (Store::dispatchView()): Kept for an executor whose code
-    /// calls through them; omitted otherwise, so that the interpreters' stores allocate none.
-    DispatchRows dispatchRows = DispatchRows::Omitted;
+    /// The store's dispatch rows (Store::dispatchRows()), for an executor whose code calls through them
+    /// (DispatchRows::Kept), reserved for StoreLimits::maxFunctionInstances functions; none otherwise, so
+    /// that the interpreters' stores reserve none.
+    std::optional<DispatchRowTable> dispatchRows = std::nullopt;
 
     /// Reserves the address space of every shared memory the store defines. Referenced, so it must outlive
     /// the store; never null (checked).
@@ -596,11 +561,14 @@ class Store
     /// @param type Its type, in store form (checked).
     /// @param function Its implementation; must not be null (checked).
     /// @return Its address; LimitExceeded of Types when its type is new and its type units exceed
-    ///         those left.
-    [[nodiscard]] std::expected<FuncAddr, LimitExceeded> addHostFunction(
+    ///         those left, or of Functions when the store holds StoreLimits::maxFunctionInstances already; or
+    ///         an AllocationFailure of kind Func when its dispatch row could not be committed
+    ///         (reserveFunctions()).
+    [[nodiscard]] std::expected<FuncAddr, AllocationError> addHostFunction(
         binary::FuncType type, std::shared_ptr<IHostFunction> function);
 
-    /// Adds a module function.
+    /// Adds a module function. Precondition (checked): room for it was made (reserveFunctions()), as
+    /// instantiation makes it for an instance's functions before it changes the store.
     /// @param typeId Its type, interned already.
     /// @param moduleInstance The instance that defines it.
     /// @param codeIndex Its index in that module's code section.
@@ -803,11 +771,41 @@ class Store
     /// @return Settled unless a lease is outstanding.
     [[nodiscard]] BudgetState budgetState() const noexcept { return _frameAdmission.budget; }
 
-    /// Every function's dispatch row, at an address that stays fixed as long as the store: what
-    /// generated code reads to call through a function address.
-    /// @return The view; its rows are functionCount() when the store keeps them
-    ///         (StoreServices::dispatchRows), and none otherwise.
-    [[nodiscard]] DispatchView const& dispatchView() const noexcept { return _dispatchView; }
+    /// Every function's dispatch row, by function address, at an address that stays fixed as long as the
+    /// store: what generated code reads to call through a function address (ExecutionState::dispatchRows).
+    /// @return The first row, of address 0, where the store keeps them (StoreServices::dispatchRows); null
+    ///         otherwise.
+    [[nodiscard]] FunctionDispatch const* dispatchRows() const noexcept
+    {
+        return _dispatchRows ? _dispatchRows->rows() : nullptr;
+    }
+
+    /// How many rows the store's dispatch rows have room for (DispatchRowTable::capacity()), fixed as long as
+    /// the store: the bound a misspeculated function address is clamped to
+    /// (ExecutionState::dispatchCapacity).
+    /// @return It; 0 where the store keeps no rows.
+    [[nodiscard]] uint32_t dispatchCapacity() const noexcept
+    {
+        return _dispatchRows ? _dispatchRows->capacity() : 0;
+    }
+
+    /// The table slot that holds @p reference: its word, and for a function's reference that function's row
+    /// in the store's dispatch rows (null for any other reference, and where the store keeps no rows). The
+    /// one way to make a slot, so that a slot's row is always its word's. The reference is stored in the form
+    /// every engine stores it (storedFormOf()): a host's reference may name any heap of its hierarchy.
+    /// @param reference A reference checkValues() accepts in this store; a function's address is checked to
+    ///                  be one of the store's functions.
+    /// @return The slot.
+    [[nodiscard]] RefSlot slotOf(Ref const& reference) const noexcept;
+
+    /// Makes room for @p count more functions, before any of them is added (addHostFunction() does it for
+    /// itself; instantiation for an instance's functions, before it changes the store): they are checked
+    /// against StoreLimits::maxFunctionInstances, and their dispatch rows committed where the store keeps
+    /// them.
+    /// @param count How many functions are to be added.
+    /// @return Nothing; or LimitExceeded of Functions when they exceed what is left of the limit, or an
+    ///         AllocationFailure of kind Func, HostMemory, when their rows could not be committed.
+    [[nodiscard]] std::expected<void, AllocationError> reserveFunctions(uint64_t count) noexcept;
 
     /// Binds a module function's dispatch row to its executor's code and context: what an executor
     /// does for its instance's functions when it prepares the instance
@@ -1226,7 +1224,9 @@ class Store
         Yes, ///< The outermost calls and instantiations share the held budget.
     };
 
-    /// Adds @p function and its dispatch row, whose typeId it writes.
+    /// Adds @p function and its dispatch row, whose typeId and address it writes. Precondition: room for it
+    /// was made (reserveFunctions()); checked against StoreLimits::maxFunctionInstances, and against the
+    /// committed rows where the store keeps them.
     /// @return Its address.
     [[nodiscard]] FuncAddr addFunction(FunctionInstance function);
 
@@ -1284,13 +1284,9 @@ class Store
     /// Who holds the steps and stack values left, and whether the poll observer is running, which no entry
     /// point that changes the store tolerates.
     FrameAdmission _frameAdmission;
-    DispatchRows _dispatchRows; ///< Whether the dispatch rows are kept.
+    /// The dispatch rows, by function address, where the store keeps them; they never move.
+    std::optional<DispatchRowTable> _dispatchRows;
     StableVector<FunctionInstance> _functions;
-    /// The dispatch rows' chunks, DispatchChunkRows rows each, owned; rows never move.
-    std::vector<std::unique_ptr<std::array<FunctionDispatch, DispatchChunkRows>>> _dispatchChunks;
-    /// The chunks' first rows, in chunk order: what _dispatchView.chunks points at.
-    std::vector<FunctionDispatch*> _dispatchChunkRows;
-    DispatchView _dispatchView; ///< The rows as generated code reads them, at a fixed address.
     StableVector<TableInstance> _tables;
     StableVector<MemoryInstance> _memories;
     StableVector<GlobalInstance> _globals;

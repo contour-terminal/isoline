@@ -263,7 +263,8 @@ class Evaluator
                 return;
             case Mnemonic::Csdb: ++_evaluation.barriers; return;
             case Mnemonic::LdrX:
-            case Mnemonic::LdrXRegister: load(operands[0], operands[1], 8); return;
+            case Mnemonic::LdrXRegister:
+            case Mnemonic::LdurX: load(operands[0], operands[1], 8); return;
             case Mnemonic::LdrW:
             case Mnemonic::LdrWRegister: load(operands[0], operands[1], 4); return;
             default: ++_evaluation.misunderstood; return;

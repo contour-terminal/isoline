@@ -16,6 +16,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -25,6 +26,7 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
@@ -35,11 +37,17 @@
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/ParallelMoves.hpp>
+#include <isoline/compiler/testing/DispatchSamples.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
+#include <isoline/compiler/x86_64/Disassembler.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
+#include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/compiler/x86_64/testing/CanonicalEpilogue.hpp>
 #include <isoline/compiler/x86_64/testing/Evaluator.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/CountingArena.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
@@ -1310,64 +1318,111 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
               std::ignore = x64::checkTable(w,
                                             x64::TableCheck { .index = general(w),
                                                               .indexType = Type::I32,
-                                                              .data = general(w),
-                                                              .size = general(w),
+                                                              .view = general(w),
                                                               .code = TrapCode::UndefinedElement });
           },
-          { "Mov32RR", "Mov64RR", "Shl64RI8", "Lea64RM", "Cmp64RR", "trap-if-subject", "Cmovcc64RM" } },
+          { "Mov32RR",
+            "Mov64RM",
+            "Mov64RR",
+            "Shl64RI8",
+            "Lea64RM",
+            "Cmp64RM",
+            "trap-if-subject",
+            "Cmovcc64RM" } },
         { "checkTable (OutOfBoundsTableAccess): no subject",
           [&](Writer const& w) {
               std::ignore = x64::checkTable(w,
                                             x64::TableCheck { .index = general(w),
                                                               .indexType = Type::I64,
-                                                              .data = general(w),
-                                                              .size = general(w),
+                                                              .view = general(w),
                                                               .code = TrapCode::OutOfBoundsTableAccess });
           },
-          { "Mov64RR", "Shl64RI8", "Lea64RM", "Cmp64RR", "trap-if", "Cmovcc64RM" } },
-        { "checkDispatch (Enabled)",
+          { "Mov64RM", "Mov64RR", "Shl64RI8", "Lea64RM", "Cmp64RM", "trap-if", "Cmovcc64RM" } },
+        { "loadTableRow: the slot's row, its null test naming the index",
           [&](Writer const& w) {
-              std::ignore = x64::checkDispatch(w,
-                                               x64::DispatchCheck { .reference = general(w),
-                                                                    .index = general(w),
-                                                                    .indexType = Type::I32,
-                                                                    .view = general(w),
-                                                                    .code = TrapCode::UndefinedElement });
+              std::ignore = x64::loadTableRow(w,
+                                              x64::TableRowLoad { .slot = general(w),
+                                                                  .index = general(w),
+                                                                  .rowOffset = 8,
+                                                                  .code = TrapCode::UninitializedElement });
           },
-          { "Mov32RM",
-            "Mov64RR",
-            "Shr64RI8",
-            "Mov32RR",
-            "Cmp64RR",
-            "trap-if-subject",
-            "Mov64RR",
-            "Cmovcc64RM",
-            "Mov64RR",
-            "Shr64RI8",
-            "Mov64RM",
-            "Mov64RM",
-            "Mov64RR",
-            "And64RI",
-            "Imul64RRI",
-            "Lea64RM",
-            "Cmp64RR",
-            "Cmovcc64RM" } },
-        { "loadRef: field by field",
+          { "Mov64RM", "Test64RR", "trap-if-subject" } },
+        { "checkFunctionReference (Enabled): the null test, the row of the address clamped against the "
+          "capacity",
           [&](Writer const& w) {
-              std::ignore = x64::loadRef(
+              std::ignore = x64::checkFunctionReference(
                   w,
-                  general(w),
-                  x64::RefOffsets { .kind = 0, .heapKind = 4, .heapTypeIndex = 8, .address = 12 });
+                  x64::FunctionReferenceCheck { .reference = general(w),
+                                                .rows = general(w),
+                                                .code = TrapCode::NullFunctionReference,
+                                                .spectre = SpectreGuard::Enabled });
           },
-          { "Movzx32M8", "Movzx32M8", "Shl32RI8", "Or32RR", "Mov32RM", "Shl64RI8", "Or64RR" } },
-        { "storeRef: field by field, the type index 0",
+          { "Test8RR", "trap-if", "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM", "Cmp32RM", "Cmovcc64RM" } },
+        { "checkFunctionReference (Disabled)",
+          [&](Writer const& w) {
+              std::ignore = x64::checkFunctionReference(
+                  w,
+                  x64::FunctionReferenceCheck { .reference = general(w),
+                                                .rows = general(w),
+                                                .code = TrapCode::NullFunctionReference,
+                                                .spectre = SpectreGuard::Disabled });
+          },
+          { "Test8RR", "trap-if", "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM" } },
+        { "checkFunctionReference (Disabled) of a reference proved not null: no test, no trap",
+          [&](Writer const& w) {
+              std::ignore = x64::checkFunctionReference(
+                  w,
+                  x64::FunctionReferenceCheck { .reference = general(w),
+                                                .rows = general(w),
+                                                .code = TrapCode::NullFunctionReference,
+                                                .spectre = SpectreGuard::Disabled,
+                                                .nullness =
+                                                    isoline::compiler::intermediate::Nullness::NonNull });
+          },
+          { "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM" } },
+        { "loadRef: the slot's word, one load",
+          [&](Writer const& w) {
+              std::ignore = x64::loadRef(w, general(w), x64::RefSlotOffsets { .word = 0, .row = 8 });
+          },
+          { "Mov64RM" } },
+        { "storeRef: the word, then its row clamped, kept for a function's kind (Enabled)",
           [&](Writer const& w) {
               x64::storeRef(w,
-                            general(w),
-                            general(w),
-                            x64::RefOffsets { .kind = 0, .heapKind = 4, .heapTypeIndex = 8, .address = 12 });
+                            x64::RefStore { .pointer = general(w),
+                                            .word = general(w),
+                                            .rows = general(w),
+                                            .offsets = x64::RefSlotOffsets { .word = 0, .row = 8 },
+                                            .spectre = SpectreGuard::Enabled });
           },
-          { "Mov8MR", "Mov64RR", "Shr64RI8", "Mov8MR", "Mov32MI", "Mov64RR", "Shr64RI8", "Mov32MR" } },
+          { "Mov64MR",
+            "Mov64RR",
+            "Shr64RI8",
+            "Lea64RM",
+            "Lea64RM",
+            "Cmp32RM",
+            "Cmovcc64RM",
+            "Movzx32R8",
+            "Cmp32RI8",
+            "Cmovcc64RM",
+            "Mov64MR" } },
+        { "storeRef (Disabled)",
+          [&](Writer const& w) {
+              x64::storeRef(w,
+                            x64::RefStore { .pointer = general(w),
+                                            .word = general(w),
+                                            .rows = general(w),
+                                            .offsets = x64::RefSlotOffsets { .word = 0, .row = 8 },
+                                            .spectre = SpectreGuard::Disabled });
+          },
+          { "Mov64MR",
+            "Mov64RR",
+            "Shr64RI8",
+            "Lea64RM",
+            "Lea64RM",
+            "Movzx32R8",
+            "Cmp32RI8",
+            "Cmovcc64RM",
+            "Mov64MR" } },
         { "chargeFrame",
           [&](Writer const& w) { x64::chargeFrame(w, 5); },
           { "Sub32MI8", "trap-if", "Sub64MI8", "trap-if" } },
@@ -1543,25 +1598,35 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
     SECTION("checkTable")
     {
         constexpr auto Data = uint64_t { 0x2000'0000 };
+        constexpr auto View = uint64_t { 0x1000'0000 };
         for (auto const& edge: isoline::compiler::intermediate::testing::TableGuardEdges)
             for (auto const code: { TrapCode::UndefinedElement, TrapCode::OutOfBoundsTableAccess })
             {
                 INFO("index " << edge.index << " size " << edge.size);
                 auto scratch = Scratch {};
                 auto const index = scratch.writer.general();
-                auto const data = scratch.writer.general();
-                auto const size = scratch.writer.general();
-                auto const pointer = x64::checkTable(scratch.writer,
-                                                     x64::TableCheck { .index = index,
-                                                                       .indexType = edge.indexType,
-                                                                       .data = data,
-                                                                       .size = size,
-                                                                       .code = code });
-                auto const evaluation = evaluate(scratch.function,
-                                                 scratch.block,
-                                                 { { std::to_underlying(index), edge.index },
-                                                   { std::to_underlying(data), Data },
-                                                   { std::to_underlying(size), edge.size } });
+                auto const view = scratch.writer.general();
+                auto const pointer = x64::checkTable(
+                    scratch.writer,
+                    x64::TableCheck {
+                        .index = index, .indexType = edge.indexType, .view = view, .code = code });
+                // The view's two fields, read through it: the size by the cmp itself.
+                auto const read = [&](uint64_t at, uint32_t bytes) -> uint64_t {
+                    REQUIRE(bytes == 8);
+                    if (at
+                        == View + isoline::compiler::layoutOf(isoline::compiler::TableViewField::Data).offset)
+                        return Data;
+                    REQUIRE(
+                        at
+                        == View
+                               + isoline::compiler::layoutOf(isoline::compiler::TableViewField::Size).offset);
+                    return edge.size;
+                };
+                auto const evaluation = evaluate(
+                    scratch.function,
+                    scratch.block,
+                    { { std::to_underlying(index), edge.index }, { std::to_underlying(view), View } },
+                    read);
                 CHECK(evaluation.misunderstood == 0);
                 if (edge.outcome == EdgeOutcome::Traps)
                 {
@@ -1577,66 +1642,53 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                 else
                 {
                     CHECK_FALSE(evaluation.trap.has_value());
-                    CHECK(evaluation.valueOf(pointer) == Data + (edge.fits * isoline::compiler::RefBytes));
+                    CHECK(evaluation.valueOf(pointer)
+                          == Data + (edge.fits * isoline::compiler::RefSlotBytes));
                 }
             }
     }
-    SECTION("checkDispatch")
+    SECTION("loadTableRow")
     {
-        constexpr auto View = uint64_t { 0x3000'0000 };
-        constexpr auto Chunks = uint64_t { 0x4000'0000 };
-        auto const chunkOf = [](uint64_t chunk) {
-            return uint64_t { 0x5000'0000 } + (chunk << 24U);
-        };
-        for (auto const& edge: isoline::compiler::intermediate::testing::DispatchGuardEdges)
-        {
-            INFO("reference " << edge.reference << " rows " << edge.rows);
-            auto scratch = Scratch {};
-            auto const reference = scratch.writer.general();
-            auto const index = scratch.writer.general();
-            auto const view = scratch.writer.general();
-            auto const pointer =
-                x64::checkDispatch(scratch.writer,
-                                   x64::DispatchCheck { .reference = reference,
-                                                        .index = index,
-                                                        .indexType = Type::I32,
-                                                        .view = view,
-                                                        .code = TrapCode::UndefinedElement });
-            auto const rowsAt =
-                View + isoline::compiler::layoutOf(isoline::compiler::DispatchViewField::Rows).offset;
-            auto const chunksAt =
-                View + isoline::compiler::layoutOf(isoline::compiler::DispatchViewField::Chunks).offset;
-            auto const read = [&](uint64_t address, uint32_t /*bytes*/) -> uint64_t {
-                if (address == rowsAt)
-                    return edge.rows;
-                if (address == chunksAt)
-                    return Chunks;
-                REQUIRE(address >= Chunks);
-                REQUIRE((address - Chunks) % 8 == 0);
-                return chunkOf((address - Chunks) / 8);
-            };
-            auto const evaluation = evaluate(scratch.function,
-                                             scratch.block,
-                                             { { std::to_underlying(reference), edge.reference },
-                                               { std::to_underlying(index), 0xFFFF'FFFF'0000'0007U },
-                                               { std::to_underlying(view), View } },
-                                             read);
-            CHECK(evaluation.misunderstood == 0);
-            if (edge.outcome == EdgeOutcome::Traps)
+        // The row a slot holds, read at the slot's row offset: a null one traps UninitializedElement naming
+        // the index; any other is the row, selected by nothing, as the store formed it within its rows. A
+        // slot pointer of 0, which checkTable's select leaves ahead of a mispredicted check, reads the first
+        // page.
+        constexpr auto Rows = uint64_t { 0x3000'0000 };
+        constexpr auto RowOffset = int64_t { 8 };
+        constexpr auto Data = uint64_t { 0x2000'0000 };
+        for (auto const slotAt: { uint64_t { 0 }, Data })
+            for (auto const row: { uint64_t { 0 }, Rows, Rows + (7 * sizeof(runtime::FunctionDispatch)) })
             {
-                CHECK(evaluation.trap == TrapCode::UndefinedElement);
-                CHECK(evaluation.subject == 7);
-                CHECK(evaluation.valueOf(pointer) == 0);
+                INFO("slot " << slotAt << " row " << row);
+                auto scratch = Scratch {};
+                auto const slot = scratch.writer.general();
+                auto const index = scratch.writer.general();
+                auto const loaded =
+                    x64::loadTableRow(scratch.writer,
+                                      x64::TableRowLoad { .slot = slot,
+                                                          .index = index,
+                                                          .rowOffset = RowOffset,
+                                                          .code = TrapCode::UninitializedElement });
+                auto const read = [&](uint64_t address, uint32_t bytes) -> uint64_t {
+                    REQUIRE(address == slotAt + RowOffset);
+                    REQUIRE(bytes == 8);
+                    return row;
+                };
+                auto const evaluation =
+                    evaluate(scratch.function,
+                             scratch.block,
+                             { { std::to_underlying(slot), slotAt }, { std::to_underlying(index), 5 } },
+                             read);
+                CHECK(evaluation.misunderstood == 0);
+                CHECK(evaluation.valueOf(loaded) == row);
+                if (row == 0)
+                {
+                    CHECK(evaluation.trap == TrapCode::UninitializedElement);
+                    CHECK(evaluation.subject == 5);
+                }
+                else
+                    CHECK_FALSE(evaluation.trap.has_value());
             }
-            else
-            {
-                CHECK_FALSE(evaluation.trap.has_value());
-                auto const row = edge.fits % runtime::DispatchChunkRows;
-                CHECK(evaluation.valueOf(pointer)
-                      == chunkOf(edge.fits / runtime::DispatchChunkRows)
-                             + (row * sizeof(runtime::FunctionDispatch)));
-            }
-        }
     }
 }
 
@@ -2425,57 +2477,46 @@ TEST_CASE("Contract.Lowering.foldedOffsetFitsADisplacement", "[.contract]")
 TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectre")
 {
     // checkFunctionReference (P5b Decision D8): a null reference traps NullFunctionReference, a non-null one
-    // is never compared to trap, and under SpectreGuard::Enabled an address past the rows, which only a
-    // misspeculated path forms, reaches the chunk of address 0 and leaves a row address of 0, as
-    // checkDispatch's selects do (DispatchGuardEdges: the same edges, past the rows no trap).
-    constexpr auto View = uint64_t { 0x3000'0000 };
-    constexpr auto Chunks = uint64_t { 0x4000'0000 };
+    // is never compared to trap, and under SpectreGuard::Enabled an address at or past the rows' capacity,
+    // which only a misspeculated path forms, leaves a row of 0, as checkFunctionReference's own select does
+    // (DispatchGuardEdges: the same edges).
+    constexpr auto Rows = uint64_t { 0x3000'0000 };
     constexpr auto FunctionKind = uint64_t { 1 };
-    auto const chunkOf = [](uint64_t chunk) {
-        return uint64_t { 0x5000'0000 } + (chunk << 24U);
+    auto const capacityAt = uint64_t {
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::DispatchCapacity).offset
     };
-    auto const rowOf = [&](uint64_t address) {
-        return chunkOf(address / runtime::DispatchChunkRows)
-               + ((address % runtime::DispatchChunkRows) * sizeof(runtime::FunctionDispatch));
-    };
+    using isoline::compiler::intermediate::Nullness;
     for (auto const& edge: isoline::compiler::intermediate::testing::DispatchGuardEdges)
         for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
-            for (auto const isNull: { false, true })
+            for (auto const [isNull, nullness]: { std::pair { false, Nullness::MaybeNull },
+                                                  std::pair { true, Nullness::MaybeNull },
+                                                  std::pair { false, Nullness::NonNull } })
             {
                 auto const address = edge.reference >> isoline::compiler::intermediate::RefWordAddressShift;
                 auto const word =
                     isNull ? (address << isoline::compiler::intermediate::RefWordAddressShift)
                            : isoline::compiler::intermediate::testing::refWordOf(address, FunctionKind);
-                INFO("address " << address << " rows " << edge.rows << " null " << isNull << " spectre "
-                                << static_cast<int>(spectre));
+                INFO("address " << address << " capacity " << edge.capacity << " null " << isNull
+                                << " spectre " << static_cast<int>(spectre) << " nullness "
+                                << static_cast<int>(nullness));
                 auto scratch = Scratch {};
                 auto const reference = scratch.writer.general();
-                auto const view = scratch.writer.general();
+                auto const rows = scratch.writer.general();
                 auto const pointer = x64::checkFunctionReference(
                     scratch.writer,
                     x64::FunctionReferenceCheck { .reference = reference,
-                                                  .view = view,
+                                                  .rows = rows,
                                                   .code = TrapCode::NullFunctionReference,
-                                                  .spectre = spectre });
-                auto const rowsAt =
-                    View + isoline::compiler::layoutOf(isoline::compiler::DispatchViewField::Rows).offset;
-                auto const chunksAt =
-                    View + isoline::compiler::layoutOf(isoline::compiler::DispatchViewField::Chunks).offset;
-                auto chunkLoads = std::vector<uint64_t> {};
+                                                  .spectre = spectre,
+                                                  .nullness = nullness });
                 auto const read = [&](uint64_t at, uint32_t /*bytes*/) -> uint64_t {
-                    if (at == rowsAt)
-                        return edge.rows;
-                    if (at == chunksAt)
-                        return Chunks;
-                    REQUIRE(at >= Chunks);
-                    REQUIRE((at - Chunks) % 8 == 0);
-                    chunkLoads.push_back((at - Chunks) / 8);
-                    return chunkOf((at - Chunks) / 8);
+                    REQUIRE(at == capacityAt);
+                    return edge.capacity;
                 };
                 auto const evaluation =
                     evaluate(scratch.function,
                              scratch.block,
-                             { { std::to_underlying(reference), word }, { std::to_underlying(view), View } },
+                             { { std::to_underlying(reference), word }, { std::to_underlying(rows), Rows } },
                              read);
                 CHECK(evaluation.misunderstood == 0);
                 CHECK_FALSE(evaluation.subject.has_value());
@@ -2483,19 +2524,53 @@ TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectre")
                     CHECK(evaluation.trap == TrapCode::NullFunctionReference);
                 else
                     CHECK_FALSE(evaluation.trap.has_value());
-                REQUIRE(chunkLoads.size() == 1);
-                if (address < edge.rows)
-                {
-                    CHECK(chunkLoads.front() == address / runtime::DispatchChunkRows);
-                    CHECK(evaluation.valueOf(pointer) == rowOf(address));
-                }
-                else if (spectre == SpectreGuard::Enabled)
-                {
-                    CHECK(chunkLoads.front() == 0);
-                    CHECK(evaluation.valueOf(pointer) == 0);
-                }
+                auto const row = Rows + (address * sizeof(runtime::FunctionDispatch));
+                if (address < edge.capacity || spectre == SpectreGuard::Disabled)
+                    CHECK(evaluation.valueOf(pointer) == row);
                 else
-                    CHECK(evaluation.valueOf(pointer) == rowOf(address));
+                    CHECK(evaluation.valueOf(pointer) == 0);
+            }
+}
+
+TEST_CASE("TypedReferences.slotRowClampHoldsUnderSpectre")
+{
+    // storeTableElement's row (slotRowOf(), P5b-a flat dispatch T3, review finding 1): a function's word
+    // gives its row, any other kind none, and under SpectreGuard::Enabled an address at or past the rows'
+    // capacity, which only a misspeculated path forms, gives none either, as checkFunctionReference's select
+    // does (DispatchGuardEdges: the same edges). The word comes from a register a guest chose.
+    constexpr auto Rows = uint64_t { 0x3000'0000 };
+    auto const capacityAt = uint64_t {
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::DispatchCapacity).offset
+    };
+    for (auto const& edge: isoline::compiler::intermediate::testing::DispatchGuardEdges)
+        for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
+            for (auto const kind:
+                 { runtime::RefKind::Null, runtime::RefKind::Func, runtime::RefKind::Extern })
+            {
+                auto const address = edge.reference >> isoline::compiler::intermediate::RefWordAddressShift;
+                auto const word =
+                    isoline::compiler::intermediate::testing::refWordOf(address, std::to_underlying(kind));
+                INFO("address " << address << " capacity " << edge.capacity << " kind "
+                                << static_cast<int>(kind) << " spectre " << static_cast<int>(spectre));
+                auto scratch = Scratch {};
+                auto const reference = scratch.writer.general();
+                auto const rows = scratch.writer.general();
+                auto const row = x64::slotRowOf(scratch.writer, reference, rows, spectre);
+                auto const read = [&](uint64_t at, uint32_t /*bytes*/) -> uint64_t {
+                    REQUIRE(at == capacityAt);
+                    return edge.capacity;
+                };
+                auto const evaluation =
+                    evaluate(scratch.function,
+                             scratch.block,
+                             { { std::to_underlying(reference), word }, { std::to_underlying(rows), Rows } },
+                             read);
+                CHECK(evaluation.misunderstood == 0);
+                CHECK_FALSE(evaluation.trap.has_value());
+                auto const formed = kind == runtime::RefKind::Func
+                                    && (address < edge.capacity || spectre == SpectreGuard::Disabled);
+                CHECK(evaluation.valueOf(row)
+                      == (formed ? Rows + (address * sizeof(runtime::FunctionDispatch)) : 0));
             }
 }
 
@@ -2582,4 +2657,221 @@ TEST_CASE("Lowering.carryChainUnbroken")
             else
                 CHECK(stores > unpressedStores);
         }
+}
+
+namespace
+{
+
+/// Function 0 of @p wat compiled for x86-64 in Production mode under @p spectre, decoded: each instruction's
+/// row name, and its text for a failure's message. The pad past the function (zero bytes) is not decoded.
+struct DecodedFunction
+{
+    Names names;      ///< Each instruction's row name, in order.
+    std::string text; ///< Each instruction's row name and text, a line each.
+};
+
+DecodedFunction decodedFunctionOf(std::string_view wat, SpectreGuard spectre)
+{
+    auto const module = isoline::execution::testing::moduleOf(wat);
+    auto config = isoline::execution::testing::configFor(
+        isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
+    config.spectre = spectre;
+    auto const target = x64::X64Target::create(config.target);
+    REQUIRE(target.has_value());
+    auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32U, *std::pmr::new_delete_resource() };
+    auto const cancellation = isoline::compiler::CompileCancellation {};
+    auto const code = isoline::compiler::Compiler { config, *target, arena, cancellation }.compile(*module);
+    REQUIRE(code.has_value());
+    REQUIRE_FALSE(code->functionOffsets.empty());
+    auto const begin = std::size_t { code->functionOffsets[0] };
+    auto end =
+        code->functionOffsets.size() > 1 ? std::size_t { code->functionOffsets[1] } : code->trampolineOffset;
+    // The function's constants (a Spectre clamp's zero) are data: its instructions end where they start, less
+    // the rets that align them to 8 bytes (x86-64's emitConstants()). No case here ends in a ret of its own.
+    auto const constants = std::ranges::find_if(
+        code->dataRanges, [&](auto const& data) { return data.offset > begin && data.offset < end; });
+    if (constants != code->dataRanges.end())
+        end = constants->offset;
+    auto bytes = std::vector<uint8_t> {};
+    for (auto const byte: std::span { code->code }.subspan(begin, end - begin))
+        bytes.push_back(std::to_integer<uint8_t>(byte));
+    constexpr auto Ret = uint8_t { 0xC3 };
+    auto padding = std::size_t { 0 };
+    while (constants != code->dataRanges.end() && padding < 7 && !bytes.empty() && bytes.back() == Ret)
+    {
+        bytes.pop_back();
+        ++padding;
+    }
+    auto const remaining = [&](std::size_t at) {
+        return std::span<uint8_t const> { bytes }.subspan(at);
+    };
+    auto decoded = DecodedFunction {};
+    auto at = std::size_t { 0 };
+    while (std::ranges::any_of(remaining(at), [](uint8_t byte) { return byte != 0; }))
+    {
+        auto const instruction = x64::decodeInstruction(remaining(at));
+        REQUIRE(instruction.has_value());
+        auto const name = x64::encodingRow(instruction->mnemonic).name;
+        decoded.names.push_back(name);
+        decoded.text += std::string { name } + ": " + x64::textOf(*instruction) + '\n';
+        at += instruction->length;
+    }
+    return decoded;
+}
+
+} // namespace
+
+TEST_CASE("Lowering.dispatchSequencesAreGolden")
+{
+    // The whole of a function that makes one dispatched call, Spectre on and off (P5b-a flat dispatch, T0):
+    // each later change of the dispatch shows as a diff of these. x86-64 ignores the speculation barrier
+    // (SpeculationBarrier: its clamp is a cmov), so the Spectre modes are the whole space.
+    struct Golden
+    {
+        std::string_view sample; ///< DispatchSamples' row.
+        SpectreGuard spectre;    ///< The guard.
+        Names names;             ///< The function's rows, in order.
+    };
+    auto const goldens = std::to_array<Golden>({
+        { "call_indirect",
+          SpectreGuard::Enabled,
+          { "Endbr64",  "Push64R",   "Mov64RR",    "Mov64RM",  "Cmp8MI",   "Jcc",        "Sub64MI8",
+            "Jcc",      "Sub32MI8",  "Jcc",        "Sub64MI8", "Jcc",      "Mov64RM",    "Add64RI8",
+            "Cmp64RR",  "Jcc",       "Push64R",    "Sub64RI",  "Mov64RM",  "Mov32RR",    "Mov64RM",
+            "Mov64RR",  "Shl64RI8",  "Lea64RM",    "Cmp64RM",  "Jcc",      "Cmovcc64RM", "Mov32RR",
+            "Mov64RM",  "Test64RR",  "Jcc",        "Mov32RM",  "Mov64RM",  "Mov32RM",    "Cmp32RR",
+            "Jcc",      "Mov64RR",   "Mov64RM",    "Test64RR", "Jcc",      "Mov64RM",    "Call64R",
+            "Mov64RR",  "Add32MI8",  "Add64MI8",   "Add64RI",  "Pop64R",   "Pop64R",     "Ret",
+            "Mov32MI",  "Mov64MR",   "Jmp",        "Mov32MI",  "Mov64MR",  "Jmp",        "Mov64RM",
+            "MovdXM",   "Mov64MI32", "Mov64MI32",  "Mov32MR",  "MovqRX",   "Mov64RR",    "Mov64RR",
+            "Mov64RR",  "Lea64RM",   "Mov64MR",    "Mov64MR",  "Mov64RM",  "Call64M",    "Test64RR",
+            "Jcc",      "Mov64RM",   "Mov32RM",    "Jmp",      "Cmp64RI8", "Jcc",        "Mov32RM",
+            "Xor32RR",  "Rdsspq",    "Test64RR",   "Jcc",      "Test64RR", "Jcc",        "Mov32RI",
+            "Cmp64RR",  "Jcc",       "Incsspq",    "Sub64RR",  "Jmp",      "Incsspq",    "Mov64RM",
+            "Mov64RM",  "Mov64RM",   "RexWJmp64R", "Mov32MI",  "Jmp",      "Jmp",        "Add64MI8",
+            "Sub64RI",  "MovapsMR",  "MovapsMR",   "MovapsMR", "MovapsMR", "MovapsMR",   "MovapsMR",
+            "MovapsMR", "MovapsMR",  "Mov64MR",    "Mov64MR",  "Mov64MR",  "Mov64MR",    "Mov64MR",
+            "Mov64MR",  "Mov64RR",   "Mov64RR",    "Mov64RI",  "Mov64RM",  "Call64M",    "Test64RR",
+            "Jcc",      "MovapsRM",  "MovapsRM",   "MovapsRM", "MovapsRM", "MovapsRM",   "MovapsRM",
+            "MovapsRM", "MovapsRM",  "Mov64RM",    "Mov64RM",  "Mov64RM",  "Mov64RM",    "Mov64RM",
+            "Mov64RM",  "Add64RI",   "Jmp",        "Mov32MI",  "Jmp",      "Jmp" } },
+        { "call_indirect",
+          SpectreGuard::Disabled,
+          { "Endbr64",   "Push64R",    "Mov64RR",  "Mov64RM",  "Cmp8MI",   "Jcc",      "Sub64MI8",
+            "Jcc",       "Sub32MI8",   "Jcc",      "Sub64MI8", "Jcc",      "Mov64RM",  "Add64RI8",
+            "Cmp64RR",   "Jcc",        "Push64R",  "Sub64RI",  "Mov64RM",  "Mov32RR",  "Mov64RM",
+            "Mov64RR",   "Shl64RI8",   "Lea64RM",  "Cmp64RM",  "Jcc",      "Mov32RR",  "Mov64RM",
+            "Test64RR",  "Jcc",        "Mov32RM",  "Mov64RM",  "Mov32RM",  "Cmp32RR",  "Jcc",
+            "Mov64RR",   "Mov64RM",    "Test64RR", "Jcc",      "Mov64RM",  "Call64R",  "Mov64RR",
+            "Add32MI8",  "Add64MI8",   "Add64RI",  "Pop64R",   "Pop64R",   "Ret",      "Mov32MI",
+            "Mov64MR",   "Jmp",        "Mov32MI",  "Mov64MR",  "Jmp",      "Mov64RM",  "MovdXM",
+            "Mov64MI32", "Mov64MI32",  "Mov32MR",  "MovqRX",   "Mov64RR",  "Mov64RR",  "Mov64RR",
+            "Lea64RM",   "Mov64MR",    "Mov64MR",  "Mov64RM",  "Call64M",  "Test64RR", "Jcc",
+            "Mov64RM",   "Mov32RM",    "Jmp",      "Cmp64RI8", "Jcc",      "Mov32RM",  "Xor32RR",
+            "Rdsspq",    "Test64RR",   "Jcc",      "Test64RR", "Jcc",      "Mov32RI",  "Cmp64RR",
+            "Jcc",       "Incsspq",    "Sub64RR",  "Jmp",      "Incsspq",  "Mov64RM",  "Mov64RM",
+            "Mov64RM",   "RexWJmp64R", "Mov32MI",  "Jmp",      "Jmp",      "Add64MI8", "Sub64RI",
+            "MovapsMR",  "MovapsMR",   "MovapsMR", "MovapsMR", "MovapsMR", "MovapsMR", "MovapsMR",
+            "MovapsMR",  "Mov64MR",    "Mov64MR",  "Mov64MR",  "Mov64MR",  "Mov64MR",  "Mov64MR",
+            "Mov64RR",   "Mov64RR",    "Mov64RI",  "Mov64RM",  "Call64M",  "Test64RR", "Jcc",
+            "MovapsRM",  "MovapsRM",   "MovapsRM", "MovapsRM", "MovapsRM", "MovapsRM", "MovapsRM",
+            "MovapsRM",  "Mov64RM",    "Mov64RM",  "Mov64RM",  "Mov64RM",  "Mov64RM",  "Mov64RM",
+            "Add64RI",   "Jmp",        "Mov32MI",  "Jmp",      "Jmp" } },
+        { "return_call_indirect",
+          SpectreGuard::Enabled,
+          { "Endbr64",  "Push64R",    "Mov64RR",    "Mov64RM",  "Cmp8MI",    "Jcc",        "Sub64MI8",
+            "Jcc",      "Sub32MI8",   "Jcc",        "Sub64MI8", "Jcc",       "Mov64RM",    "Add64RI8",
+            "Cmp64RR",  "Jcc",        "Push64R",    "Sub64RI",  "Mov64RM",   "Mov32RR",    "Mov64RM",
+            "Mov64RR",  "Shl64RI8",   "Lea64RM",    "Cmp64RM",  "Jcc",       "Cmovcc64RM", "Mov32RR",
+            "Mov64RM",  "Test64RR",   "Jcc",        "Mov32RM",  "Mov64RM",   "Mov32RM",    "Cmp32RR",
+            "Jcc",      "Add32MI8",   "Add64MI8",   "Mov64RM",  "Test64RR",  "Jcc",        "Mov64RM",
+            "Lea64RM",  "Pop64R",     "RexWJmp64R", "Mov32MI",  "Mov64MR",   "Jmp",        "Mov32MI",
+            "Mov64MR",  "Jmp",        "Mov64RM",    "MovdXM",   "Mov64MI32", "Mov64MI32",  "Mov32MR",
+            "MovqRX",   "Mov64RR",    "Mov64RR",    "Mov64RR",  "Lea64RM",   "Mov64MR",    "Mov64MR",
+            "Mov64RM",  "Call64M",    "Test64RR",   "Jcc",      "Mov64RM",   "Mov32RM",    "Add64RI",
+            "Pop64R",   "Pop64R",     "Ret",        "Cmp64RI8", "Jcc",       "Mov32RM",    "Xor32RR",
+            "Rdsspq",   "Test64RR",   "Jcc",        "Test64RR", "Jcc",       "Mov32RI",    "Cmp64RR",
+            "Jcc",      "Incsspq",    "Sub64RR",    "Jmp",      "Incsspq",   "Mov64RM",    "Mov64RM",
+            "Mov64RM",  "RexWJmp64R", "Mov32MI",    "Jmp",      "Jmp",       "Add64MI8",   "Sub64RI",
+            "MovapsMR", "MovapsMR",   "MovapsMR",   "MovapsMR", "MovapsMR",  "MovapsMR",   "MovapsMR",
+            "MovapsMR", "Mov64MR",    "Mov64MR",    "Mov64MR",  "Mov64MR",   "Mov64MR",    "Mov64MR",
+            "Mov64RR",  "Mov64RR",    "Mov64RI",    "Mov64RM",  "Call64M",   "Test64RR",   "Jcc",
+            "MovapsRM", "MovapsRM",   "MovapsRM",   "MovapsRM", "MovapsRM",  "MovapsRM",   "MovapsRM",
+            "MovapsRM", "Mov64RM",    "Mov64RM",    "Mov64RM",  "Mov64RM",   "Mov64RM",    "Mov64RM",
+            "Add64RI",  "Jmp",        "Mov32MI",    "Jmp",      "Jmp" } },
+        { "return_call_indirect",
+          SpectreGuard::Disabled,
+          { "Endbr64",    "Push64R",    "Mov64RR",  "Mov64RM",   "Cmp8MI",    "Jcc",      "Sub64MI8",
+            "Jcc",        "Sub32MI8",   "Jcc",      "Sub64MI8",  "Jcc",       "Mov64RM",  "Add64RI8",
+            "Cmp64RR",    "Jcc",        "Push64R",  "Sub64RI",   "Mov64RM",   "Mov32RR",  "Mov64RM",
+            "Mov64RR",    "Shl64RI8",   "Lea64RM",  "Cmp64RM",   "Jcc",       "Mov32RR",  "Mov64RM",
+            "Test64RR",   "Jcc",        "Mov32RM",  "Mov64RM",   "Mov32RM",   "Cmp32RR",  "Jcc",
+            "Add32MI8",   "Add64MI8",   "Mov64RM",  "Test64RR",  "Jcc",       "Mov64RM",  "Lea64RM",
+            "Pop64R",     "RexWJmp64R", "Mov32MI",  "Mov64MR",   "Jmp",       "Mov32MI",  "Mov64MR",
+            "Jmp",        "Mov64RM",    "MovdXM",   "Mov64MI32", "Mov64MI32", "Mov32MR",  "MovqRX",
+            "Mov64RR",    "Mov64RR",    "Mov64RR",  "Lea64RM",   "Mov64MR",   "Mov64MR",  "Mov64RM",
+            "Call64M",    "Test64RR",   "Jcc",      "Mov64RM",   "Mov32RM",   "Add64RI",  "Pop64R",
+            "Pop64R",     "Ret",        "Cmp64RI8", "Jcc",       "Mov32RM",   "Xor32RR",  "Rdsspq",
+            "Test64RR",   "Jcc",        "Test64RR", "Jcc",       "Mov32RI",   "Cmp64RR",  "Jcc",
+            "Incsspq",    "Sub64RR",    "Jmp",      "Incsspq",   "Mov64RM",   "Mov64RM",  "Mov64RM",
+            "RexWJmp64R", "Mov32MI",    "Jmp",      "Jmp",       "Add64MI8",  "Sub64RI",  "MovapsMR",
+            "MovapsMR",   "MovapsMR",   "MovapsMR", "MovapsMR",  "MovapsMR",  "MovapsMR", "MovapsMR",
+            "Mov64MR",    "Mov64MR",    "Mov64MR",  "Mov64MR",   "Mov64MR",   "Mov64MR",  "Mov64RR",
+            "Mov64RR",    "Mov64RI",    "Mov64RM",  "Call64M",   "Test64RR",  "Jcc",      "MovapsRM",
+            "MovapsRM",   "MovapsRM",   "MovapsRM", "MovapsRM",  "MovapsRM",  "MovapsRM", "MovapsRM",
+            "Mov64RM",    "Mov64RM",    "Mov64RM",  "Mov64RM",   "Mov64RM",   "Mov64RM",  "Add64RI",
+            "Jmp",        "Mov32MI",    "Jmp",      "Jmp" } },
+        { "call_ref",
+          SpectreGuard::Enabled,
+          { "Endbr64",  "Push64R",   "Mov64RR",    "Mov64RM",  "Cmp8MI",   "Jcc",      "Sub64MI8",
+            "Jcc",      "Sub32MI8",  "Jcc",        "Sub64MI8", "Jcc",      "Mov64RM",  "Add64RI8",
+            "Cmp64RR",  "Jcc",       "Push64R",    "Sub64RI",  "Mov64RR",  "Mov64RR",  "Mov64RM",
+            "Test8RR",  "Jcc",       "Shr64RI8",   "Lea64RM",  "Lea64RM",  "Cmp32RM",  "Cmovcc64RM",
+            "Mov64RR",  "Mov64RM",   "Test64RR",   "Jcc",      "Mov64RM",  "Call64R",  "Mov64RR",
+            "Add32MI8", "Add64MI8",  "Add64RI",    "Pop64R",   "Pop64R",   "Ret",      "Mov64RM",
+            "MovdXM",   "Mov64MI32", "Mov64MI32",  "Mov32MR",  "MovqRX",   "Mov64RR",  "Mov64RR",
+            "Mov64RR",  "Lea64RM",   "Mov64MR",    "Mov64MR",  "Mov64RM",  "Call64M",  "Test64RR",
+            "Jcc",      "Mov64RM",   "Mov32RM",    "Jmp",      "Cmp64RI8", "Jcc",      "Mov32RM",
+            "Xor32RR",  "Rdsspq",    "Test64RR",   "Jcc",      "Test64RR", "Jcc",      "Mov32RI",
+            "Cmp64RR",  "Jcc",       "Incsspq",    "Sub64RR",  "Jmp",      "Incsspq",  "Mov64RM",
+            "Mov64RM",  "Mov64RM",   "RexWJmp64R", "Mov32MI",  "Jmp",      "Jmp",      "Add64MI8",
+            "Sub64RI",  "MovapsMR",  "MovapsMR",   "MovapsMR", "MovapsMR", "MovapsMR", "MovapsMR",
+            "MovapsMR", "MovapsMR",  "Mov64MR",    "Mov64MR",  "Mov64MR",  "Mov64MR",  "Mov64MR",
+            "Mov64MR",  "Mov64RR",   "Mov64RR",    "Mov64RI",  "Mov64RM",  "Call64M",  "Test64RR",
+            "Jcc",      "MovapsRM",  "MovapsRM",   "MovapsRM", "MovapsRM", "MovapsRM", "MovapsRM",
+            "MovapsRM", "MovapsRM",  "Mov64RM",    "Mov64RM",  "Mov64RM",  "Mov64RM",  "Mov64RM",
+            "Mov64RM",  "Add64RI",   "Jmp",        "Mov32MI",  "Jmp",      "Jmp" } },
+        { "call_ref",
+          SpectreGuard::Disabled,
+          { "Endbr64",    "Push64R",  "Mov64RR",  "Mov64RM",  "Cmp8MI",   "Jcc",      "Sub64MI8",
+            "Jcc",        "Sub32MI8", "Jcc",      "Sub64MI8", "Jcc",      "Mov64RM",  "Add64RI8",
+            "Cmp64RR",    "Jcc",      "Push64R",  "Sub64RI",  "Mov64RR",  "Mov64RR",  "Mov64RM",
+            "Test8RR",    "Jcc",      "Shr64RI8", "Lea64RM",  "Lea64RM",  "Mov64RR",  "Mov64RM",
+            "Test64RR",   "Jcc",      "Mov64RM",  "Call64R",  "Mov64RR",  "Add32MI8", "Add64MI8",
+            "Add64RI",    "Pop64R",   "Pop64R",   "Ret",      "Mov64RM",  "MovdXM",   "Mov64MI32",
+            "Mov64MI32",  "Mov32MR",  "MovqRX",   "Mov64RR",  "Mov64RR",  "Mov64RR",  "Lea64RM",
+            "Mov64MR",    "Mov64MR",  "Mov64RM",  "Call64M",  "Test64RR", "Jcc",      "Mov64RM",
+            "Mov32RM",    "Jmp",      "Cmp64RI8", "Jcc",      "Mov32RM",  "Xor32RR",  "Rdsspq",
+            "Test64RR",   "Jcc",      "Test64RR", "Jcc",      "Mov32RI",  "Cmp64RR",  "Jcc",
+            "Incsspq",    "Sub64RR",  "Jmp",      "Incsspq",  "Mov64RM",  "Mov64RM",  "Mov64RM",
+            "RexWJmp64R", "Mov32MI",  "Jmp",      "Jmp",      "Add64MI8", "Sub64RI",  "MovapsMR",
+            "MovapsMR",   "MovapsMR", "MovapsMR", "MovapsMR", "MovapsMR", "MovapsMR", "MovapsMR",
+            "Mov64MR",    "Mov64MR",  "Mov64MR",  "Mov64MR",  "Mov64MR",  "Mov64MR",  "Mov64RR",
+            "Mov64RR",    "Mov64RI",  "Mov64RM",  "Call64M",  "Test64RR", "Jcc",      "MovapsRM",
+            "MovapsRM",   "MovapsRM", "MovapsRM", "MovapsRM", "MovapsRM", "MovapsRM", "MovapsRM",
+            "Mov64RM",    "Mov64RM",  "Mov64RM",  "Mov64RM",  "Mov64RM",  "Mov64RM",  "Add64RI",
+            "Jmp",        "Mov32MI",  "Jmp",      "Jmp" } },
+    });
+    for (auto const& golden: goldens)
+    {
+        using isoline::compiler::testing::DispatchSamples;
+        auto const sample = std::ranges::find(
+            DispatchSamples, golden.sample, &isoline::compiler::testing::DispatchSample::name);
+        REQUIRE(sample != DispatchSamples.end());
+        auto const decoded = decodedFunctionOf(sample->wat, golden.spectre);
+        INFO(golden.sample << (golden.spectre == SpectreGuard::Enabled ? " (Spectre on)" : " (Spectre off)")
+                           << "\n"
+                           << decoded.text);
+        CHECK(decoded.names == golden.names);
+    }
 }

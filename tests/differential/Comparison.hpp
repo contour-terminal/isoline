@@ -242,6 +242,10 @@ inline constexpr auto ObservationFields = std::to_array<ObservationField>({
               return expected.chargedStackValues == actual.chargedStackValues;
           },
       .show = [](Observation const& observation) { return std::to_string(observation.chargedStackValues); } },
+    { .name = "staleSlots",
+      .agree = [](Observation const& expected,
+                  Observation const& actual) { return expected.staleSlots == actual.staleSlots; },
+      .show = [](Observation const& observation) { return std::to_string(observation.staleSlots); } },
     { .name = "hostTrace",
       .agree = [](Observation const& expected,
                   Observation const& actual) { return expected.hostTrace == actual.hostTrace; },

@@ -1193,126 +1193,111 @@ namespace
 
 VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
 {
-    static_assert(std::has_single_bit(RefBytes), "a table element is addressed by a shift");
+    static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
+    static_assert(layoutOf(TableViewField::Size).size == 8, "the cmp reads the size as a word");
     auto const index = guardedIndex(writer, check.indexType, check.index);
+    auto const data = writer.general();
+    writer.emit(Mnemonic::Mov64RM,
+                { writer.def(data), writer.at(check.view, offsetOf(TableViewField::Data)) });
     auto const scaled = copyInteger(writer, IntegerWidth::Bits64, index);
-    writer.emit(Mnemonic::Shl64RI8, { writer.useDef(scaled), immediate(std::countr_zero(RefBytes)) });
+    writer.emit(Mnemonic::Shl64RI8, { writer.useDef(scaled), immediate(std::countr_zero(RefSlotBytes)) });
     auto const pointer = writer.general();
-    writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(check.data, scaled, 1) });
-    writer.emit(Mnemonic::Cmp64RR, { writer.use(index), writer.use(check.size) });
+    writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(data, scaled, 1) });
+    writer.emit(Mnemonic::Cmp64RM,
+                { writer.use(index), writer.at(check.view, offsetOf(TableViewField::Size)) });
     trapNaming(writer, ConditionCode::AboveOrEqual, check.code, index);
     if (check.spectre == SpectreGuard::Enabled)
         clampToZero(writer, ConditionCode::AboveOrEqual, pointer);
     return pointer;
 }
 
-VirtualRegister dispatchRowOf(Writer const& writer, VirtualRegister view, VirtualRegister address)
+VirtualRegister dispatchRowOf(Writer const& writer, VirtualRegister rows, VirtualRegister address)
 {
-    static_assert(std::has_single_bit(runtime::DispatchChunkRows));
-    auto const chunk = copyInteger(writer, IntegerWidth::Bits64, address);
-    writer.emit(Mnemonic::Shr64RI8,
-                { writer.useDef(chunk), immediate(std::countr_zero(runtime::DispatchChunkRows)) });
-    auto const chunks = writer.general();
-    writer.emit(Mnemonic::Mov64RM,
-                { writer.def(chunks), writer.at(view, offsetOf(DispatchViewField::Chunks)) });
-    auto const rows = writer.general();
-    writer.emit(Mnemonic::Mov64RM, { writer.def(rows), writer.indexed(chunks, chunk, 8) });
-    auto const row = copyInteger(writer, IntegerWidth::Bits64, address);
-    writer.emit(Mnemonic::And64RI, { writer.useDef(row), immediate(runtime::DispatchChunkRows - 1) });
-    auto const offset = writer.general();
-    writer.emit(Mnemonic::Imul64RRI,
-                { writer.def(offset), writer.use(row), immediate(sizeof(runtime::FunctionDispatch)) });
+    static_assert(sizeof(runtime::FunctionDispatch) == std::size_t { 3 } * 8,
+                  "a row is three words: address * 3 * 8");
+    auto const triple = writer.general();
+    writer.emit(Mnemonic::Lea64RM, { writer.def(triple), writer.indexed(address, address, 2) });
     auto const pointer = writer.general();
-    writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(rows, offset, 1) });
+    writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(rows, triple, 8) });
     return pointer;
 }
 
 namespace
 {
-    /// The dispatch row of @p address under SpectreGuard::Enabled: the flags hold the compare of @p address
-    /// with @p rows, and an address at or past the rows selects row 0 of chunk 0 and returns 0 for its
-    /// pointer (checkDispatch's and checkFunctionReference's selects).
+    /// The dispatch row of the address @p reference holds (word >> 32) in @p rows: under
+    /// SpectreGuard::Enabled replaced by 0 where the address is at or past the rows' capacity, which only a
+    /// misspeculated path forms (checkFunctionReference's select, and slotRowOf()'s). The compare comes
+    /// right before its select: the leas between the address and it set no flags, but nothing need be trusted
+    /// across them.
     /// @param writer Where the instructions go.
-    /// @param view The dispatch view.
-    /// @param address The reference's address.
-    /// @param rows The view's row count.
+    /// @param reference The Ref's word.
+    /// @param rows The store's dispatch rows.
+    /// @param spectre Whether the row is clamped.
     /// @return The row's pointer, or 0.
-    [[nodiscard]] VirtualRegister clampedDispatchRowOf(Writer const& writer,
-                                                       VirtualRegister view,
-                                                       VirtualRegister address,
-                                                       VirtualRegister rows)
+    [[nodiscard]] VirtualRegister guardedDispatchRowOf(Writer const& writer,
+                                                       VirtualRegister reference,
+                                                       VirtualRegister rows,
+                                                       SpectreGuard spectre)
     {
-        auto const clamped = copyInteger(writer, IntegerWidth::Bits64, address);
-        clampToZero(writer, ConditionCode::AboveOrEqual, clamped);
-        auto const pointer = dispatchRowOf(writer, view, clamped);
-        // The chunk walk sets the flags again: the compare is repeated for the second select.
-        writer.emit(Mnemonic::Cmp64RR, { writer.use(address), writer.use(rows) });
+        auto const address = copyInteger(writer, IntegerWidth::Bits64, reference);
+        writer.emit(Mnemonic::Shr64RI8,
+                    { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
+        auto const pointer = dispatchRowOf(writer, rows, address);
+        if (spectre != SpectreGuard::Enabled)
+            return pointer;
+        writer.emit(Mnemonic::Cmp32RM,
+                    { writer.use(address), at(Gpr::R15, offsetOf(ExecutionStateField::DispatchCapacity)) });
         clampToZero(writer, ConditionCode::AboveOrEqual, pointer);
         return pointer;
     }
 } // namespace
 
-VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check)
+VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load)
 {
-    auto const rows = writer.general();
-    writer.emit(Mnemonic::Mov32RM,
-                { writer.def(rows), writer.at(check.view, offsetOf(DispatchViewField::Rows)) });
-    auto const address = copyInteger(writer, IntegerWidth::Bits64, check.reference);
-    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
-    auto const subject = guardedIndex(writer, check.indexType, check.index);
-    writer.emit(Mnemonic::Cmp64RR, { writer.use(address), writer.use(rows) });
-    trapNaming(writer, ConditionCode::AboveOrEqual, check.code, subject);
-    if (check.spectre != SpectreGuard::Enabled)
-        return dispatchRowOf(writer, check.view, address);
-    // Misspeculated past the trap, the chunk is loaded for address 0, and the row's address is 0.
-    return clampedDispatchRowOf(writer, check.view, address, rows);
+    auto const row = writer.general();
+    writer.emit(Mnemonic::Mov64RM, { writer.def(row), writer.at(load.slot, load.rowOffset) });
+    writer.emit(Mnemonic::Test64RR, { writer.use(row), writer.use(row) });
+    trapNaming(writer, ConditionCode::Equal, load.code, load.index);
+    return row;
 }
 
 VirtualRegister checkFunctionReference(Writer const& writer, FunctionReferenceCheck const& check)
 {
     static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
-    auto const kind = writer.general();
-    writer.emit(Mnemonic::Movzx32R8, { writer.def(kind), writer.use(check.reference) });
-    writer.emit(Mnemonic::Test32RR, { writer.use(kind), writer.use(kind) });
-    trapIf(writer, ConditionCode::Equal, check.code);
-    auto const address = copyInteger(writer, IntegerWidth::Bits64, check.reference);
-    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
-    if (check.spectre != SpectreGuard::Enabled)
-        return dispatchRowOf(writer, check.view, address);
-    // checkDispatch's selects without its trap: an address past the rows loads the chunk of address 0, and
-    // its row's address is 0.
-    auto const rows = writer.general();
-    writer.emit(Mnemonic::Mov32RM,
-                { writer.def(rows), writer.at(check.view, offsetOf(DispatchViewField::Rows)) });
-    writer.emit(Mnemonic::Cmp64RR, { writer.use(address), writer.use(rows) });
-    return clampedDispatchRowOf(writer, check.view, address, rows);
+    if (check.nullness == intermediate::Nullness::MaybeNull)
+    {
+        writer.emit(Mnemonic::Test8RR, { writer.use(check.reference), writer.use(check.reference) });
+        trapIf(writer, ConditionCode::Equal, check.code);
+    }
+    return guardedDispatchRowOf(writer, check.reference, check.rows, check.spectre);
 }
 
-VirtualRegister loadRef(Writer const& writer, VirtualRegister pointer, RefOffsets const& offsets)
+VirtualRegister loadRef(Writer const& writer, VirtualRegister pointer, RefSlotOffsets const& offsets)
 {
     auto const word = writer.general();
-    writer.emit(Mnemonic::Movzx32M8, { writer.def(word), writer.at(pointer, offsets.kind) });
-    auto const heap = writer.general();
-    writer.emit(Mnemonic::Movzx32M8, { writer.def(heap), writer.at(pointer, offsets.heapKind) });
-    writer.emit(Mnemonic::Shl32RI8, { writer.useDef(heap), immediate(intermediate::RefWordHeapKindShift) });
-    writer.emit(Mnemonic::Or32RR, { writer.useDef(word), writer.use(heap) });
-    auto const address = writer.general();
-    writer.emit(Mnemonic::Mov32RM, { writer.def(address), writer.at(pointer, offsets.address) });
-    writer.emit(Mnemonic::Shl64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
-    writer.emit(Mnemonic::Or64RR, { writer.useDef(word), writer.use(address) });
+    writer.emit(Mnemonic::Mov64RM, { writer.def(word), writer.at(pointer, offsets.word) });
     return word;
 }
 
-void storeRef(Writer const& writer, VirtualRegister pointer, VirtualRegister word, RefOffsets const& offsets)
+VirtualRegister slotRowOf(Writer const& writer,
+                          VirtualRegister word,
+                          VirtualRegister rows,
+                          SpectreGuard spectre)
 {
-    writer.emit(Mnemonic::Mov8MR, { writer.at(pointer, offsets.kind), writer.use(word) });
-    auto const heap = copyInteger(writer, IntegerWidth::Bits64, word);
-    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(heap), immediate(intermediate::RefWordHeapKindShift) });
-    writer.emit(Mnemonic::Mov8MR, { writer.at(pointer, offsets.heapKind), writer.use(heap) });
-    writer.emit(Mnemonic::Mov32MI, { writer.at(pointer, offsets.heapTypeIndex), immediate(0) });
-    auto const address = copyInteger(writer, IntegerWidth::Bits64, word);
-    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
-    writer.emit(Mnemonic::Mov32MR, { writer.at(pointer, offsets.address), writer.use(address) });
+    auto const row = guardedDispatchRowOf(writer, word, rows, spectre);
+    auto const kind = writer.general();
+    writer.emit(Mnemonic::Movzx32R8, { writer.def(kind), writer.use(word) });
+    writer.emit(Mnemonic::Cmp32RI8,
+                { writer.use(kind), immediate(std::to_underlying(runtime::RefKind::Func)) });
+    clampToZero(writer, ConditionCode::NotEqual, row);
+    return row;
+}
+
+void storeRef(Writer const& writer, RefStore const& store)
+{
+    writer.emit(Mnemonic::Mov64MR, { writer.at(store.pointer, store.offsets.word), writer.use(store.word) });
+    auto const row = slotRowOf(writer, store.word, store.rows, store.spectre);
+    writer.emit(Mnemonic::Mov64MR, { writer.at(store.pointer, store.offsets.row), writer.use(row) });
 }
 
 namespace
@@ -1588,11 +1573,10 @@ std::pmr::vector<VirtualRegister> callDirect(Writer const& writer,
 
 namespace
 {
-    /// A dispatched call of the row @p row, of function address @p address, then r14 restored.
+    /// A dispatched call of the row @p row, then r14 restored.
     std::pmr::vector<VirtualRegister> callThroughRow(Writer const& writer,
                                                      CallConventions const& conventions,
                                                      VirtualRegister row,
-                                                     VirtualRegister address,
                                                      std::span<CallValue const> arguments,
                                                      std::span<Type const> results)
     {
@@ -1602,18 +1586,19 @@ namespace
         auto const saved = writer.general();
         if (!reloads)
             writer.emit(Mnemonic::Mov64RR, { writer.def(saved), physicalOperand(Gpr::R14) });
-        auto const lead = std::array { writer.use(row), writer.use(address) };
+        auto const lead = std::array { writer.use(row) };
+        static_assert(lead.size() == DispatchedLead);
         auto values = emitCall(
             writer,
-            CallShape { .pseudo = Pseudo::CallDispatched,
-                        .layout = callLayoutOf(2, conventions.internal, ArgumentFiles::GeneralAndFloat),
-                        .convention = conventions.internal,
-                        .lead = lead,
-                        .arguments = arguments,
-                        .results = results,
-                        .types = TrailingTypes::Yes,
-                        .minimumOutgoing =
-                            stubOutgoingBytes(conventions.host, 1, writer.function().memory()) });
+            CallShape {
+                .pseudo = Pseudo::CallDispatched,
+                .layout = callLayoutOf(DispatchedLead, conventions.internal, ArgumentFiles::GeneralAndFloat),
+                .convention = conventions.internal,
+                .lead = lead,
+                .arguments = arguments,
+                .results = results,
+                .types = TrailingTypes::Yes,
+                .minimumOutgoing = stubOutgoingBytes(conventions.host, 1, writer.function().memory()) });
         if (!reloads)
             writer.emit(Pseudo::RestoreInstanceContext, { writer.use(saved) });
         return values;
@@ -1623,21 +1608,17 @@ namespace
 std::pmr::vector<VirtualRegister> callIndirect(Writer const& writer,
                                                CallConventions const& conventions,
                                                VirtualRegister row,
-                                               VirtualRegister reference,
                                                std::span<CallValue const> arguments,
                                                std::span<Type const> results)
 {
-    auto const address = copyInteger(writer, IntegerWidth::Bits64, reference);
-    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
-    return callThroughRow(writer, conventions, row, address, arguments, results);
+    return callThroughRow(writer, conventions, row, arguments, results);
 }
 
 namespace
 {
-    /// Imported function @p function's dispatch row and its address: through the instance's function table
-    /// and the store's dispatch view.
-    [[nodiscard]] std::pair<VirtualRegister, VirtualRegister> importRowOf(Writer const& writer,
-                                                                          uint32_t function)
+    /// Imported function @p function's dispatch row: through its address in the instance's function table
+    /// and the store's dispatch rows.
+    [[nodiscard]] VirtualRegister importRowOf(Writer const& writer, uint32_t function)
     {
         auto const functions = writer.general();
         writer.emit(Mnemonic::Mov64RM,
@@ -1647,10 +1628,10 @@ namespace
                     { writer.def(address),
                       writer.at(functions,
                                 static_cast<int64_t>(uint64_t { function } * sizeof(runtime::FuncAddr))) });
-        auto const view = writer.general();
+        auto const rows = writer.general();
         writer.emit(Mnemonic::Mov64RM,
-                    { writer.def(view), at(Gpr::R15, offsetOf(ExecutionStateField::Dispatch)) });
-        return { dispatchRowOf(writer, view, address), address };
+                    { writer.def(rows), at(Gpr::R15, offsetOf(ExecutionStateField::DispatchRows)) });
+        return dispatchRowOf(writer, rows, address);
     }
 } // namespace
 
@@ -1660,8 +1641,7 @@ std::pmr::vector<VirtualRegister> callImport(Writer const& writer,
                                              std::span<CallValue const> arguments,
                                              std::span<Type const> results)
 {
-    auto const [row, address] = importRowOf(writer, function);
-    return callThroughRow(writer, conventions, row, address, arguments, results);
+    return callThroughRow(writer, conventions, importRowOf(writer, function), arguments, results);
 }
 
 namespace
@@ -1673,12 +1653,12 @@ namespace
         return stubOutgoingBytes(host, 1, memory);
     }
 
-    /// A tail call's shape: the pseudo-instruction and its first two leading operands (the code index and
-    /// the TailJump, or the row and the function address).
+    /// A tail call's shape: the pseudo-instruction and the leading operands that name its callee
+    /// (tailCalleeOperands(): the code index and the TailJump, or the row).
     struct TailShape
     {
         Pseudo pseudo = Pseudo::TailCallDirect;
-        std::array<MachineOperand, 2> lead;
+        std::span<MachineOperand const> callee;
         TrailingTypes types = TrailingTypes::No;
         uint32_t minimumOutgoing = 0; ///< The outgoing bytes it needs beyond twice the callee's area.
     };
@@ -1699,16 +1679,15 @@ namespace
         auto const& internal = conventions.internal;
         auto const assignment = machine::assignCall(internal, typesOf(arguments, memory), results, memory);
         auto const layout =
-            CallLayout { .lead = TailDirectLead,
+            CallLayout { .lead = shape.callee.size() + 2,
                          .arguments = internal.integerArguments.size() + internal.floatArguments.size(),
                          .results = 0 };
+        Require(layout.lead
+                == (shape.pseudo == Pseudo::TailCallDirect ? TailDirectLead : TailDispatchedLead));
         auto operands = std::pmr::vector<MachineOperand>(layout.size(), immediate(0), &memory);
-        auto const lead = std::to_array<MachineOperand>({ shape.lead[0],
-                                                          shape.lead[1],
-                                                          immediate(frame.incomingBytes),
-                                                          immediate(assignment.arguments.memoryBytes) });
-        static_assert(lead.size() == TailDirectLead && lead.size() == TailDispatchedLead);
-        std::ranges::copy(lead, operands.begin());
+        auto const bytes = std::ranges::copy(shape.callee, operands.begin()).out;
+        bytes[0] = immediate(frame.incomingBytes);
+        bytes[1] = immediate(assignment.arguments.memoryBytes);
         auto const place = [&](machine::ValueLocation const& location, VirtualRegister reg) {
             if (auto const* physicalRegister = std::get_if<PhysicalRegister>(&location))
                 operands[layout.argument(argumentIndexOf(internal, *physicalRegister))] = writer.use(reg);
@@ -1738,20 +1717,20 @@ namespace
         function.addCallSite(call, std::max(shape.minimumOutgoing, 2 * assignment.arguments.memoryBytes));
     }
 
-    /// A tail call through the dispatch row @p row of function address @p address.
+    /// A tail call through the dispatch row @p row.
     void tailCallThroughRow(Writer const& writer,
                             CallConventions const& conventions,
                             VirtualRegister row,
-                            VirtualRegister address,
                             TailFrame const& frame,
                             std::span<CallValue const> arguments,
                             std::span<Type const> results)
     {
         auto& memory = writer.function().memory();
+        auto const callee = std::array { writer.use(row) };
         emitTailCall(writer,
                      conventions,
                      TailShape { .pseudo = Pseudo::TailCallDispatched,
-                                 .lead = { writer.use(row), writer.use(address) },
+                                 .callee = callee,
                                  .types = TrailingTypes::Yes,
                                  .minimumOutgoing = tailPointerSlotOf(conventions.host, memory) + 8 },
                      frame,
@@ -1768,10 +1747,10 @@ void tailCallDirect(Writer const& writer,
                     std::span<CallValue const> arguments,
                     std::span<Type const> results)
 {
+    auto const callee = std::array { immediate(codeIndex), immediate(std::to_underlying(jump)) };
     emitTailCall(writer,
                  conventions,
-                 TailShape { .pseudo = Pseudo::TailCallDirect,
-                             .lead = { immediate(codeIndex), immediate(std::to_underlying(jump)) } },
+                 TailShape { .pseudo = Pseudo::TailCallDirect, .callee = callee },
                  frame,
                  arguments,
                  results);
@@ -1780,14 +1759,11 @@ void tailCallDirect(Writer const& writer,
 void tailCallIndirect(Writer const& writer,
                       CallConventions const& conventions,
                       VirtualRegister row,
-                      VirtualRegister reference,
                       TailFrame const& frame,
                       std::span<CallValue const> arguments,
                       std::span<Type const> results)
 {
-    auto const address = copyInteger(writer, IntegerWidth::Bits64, reference);
-    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
-    tailCallThroughRow(writer, conventions, row, address, frame, arguments, results);
+    tailCallThroughRow(writer, conventions, row, frame, arguments, results);
 }
 
 void tailCallImport(Writer const& writer,
@@ -1797,8 +1773,7 @@ void tailCallImport(Writer const& writer,
                     std::span<CallValue const> arguments,
                     std::span<Type const> results)
 {
-    auto const [row, address] = importRowOf(writer, function);
-    tailCallThroughRow(writer, conventions, row, address, frame, arguments, results);
+    tailCallThroughRow(writer, conventions, importRowOf(writer, function), frame, arguments, results);
 }
 
 namespace
@@ -2652,9 +2627,12 @@ namespace
         auto const operands = emitter.function().operands(instruction);
         auto const pseudo = pseudoOf(emitter.function().instruction(instruction).opcode);
         Require(pseudo == Pseudo::TailCallDirect || pseudo == Pseudo::TailCallDispatched);
+        // The two areas' bytes follow the operands that name the callee.
+        auto const bytes =
+            tailCalleeOperands(*pseudo == Pseudo::TailCallDirect ? TailDirectLead : TailDispatchedLead);
         auto tail = TailOperands { .pseudo = *pseudo,
-                                   .incoming = static_cast<uint32_t>(immediateOf(operands[2])),
-                                   .outgoing = static_cast<uint32_t>(immediateOf(operands[3])) };
+                                   .incoming = static_cast<uint32_t>(immediateOf(operands[bytes])),
+                                   .outgoing = static_cast<uint32_t>(immediateOf(operands[bytes + 1])) };
         if (*pseudo == Pseudo::TailCallDirect)
         {
             tail.codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
@@ -2705,8 +2683,8 @@ void tailCall(FunctionEmitter& emitter, uint32_t instruction)
     auto const tail = tailOperandsOf(emitter, instruction);
     if (tail.pseudo == Pseudo::TailCallDispatched)
     {
-        // r10 holds the row and rax the function address (callDispatched()'s); a host row's path calls it
-        // with the frame as it is, so it comes before the restores.
+        // r10 holds the row (callDispatched()'s); a host row's path calls it with the frame as it is, so it
+        // comes before the restores.
         auto const host = assembler.label();
         assembler.emit(Mnemonic::Mov64RM,
                        { gpr(Gpr::R11), at(Gpr::R10, offsetOf(FunctionDispatchField::Code)) });
@@ -3434,8 +3412,8 @@ void recordReturnAddress(FunctionEmitter& emitter, uint32_t instruction)
 
 void callDispatched(FunctionEmitter& emitter, uint32_t instruction)
 {
-    // r10 holds the row and rax the function address (the instruction's fixed operands); r11 carries no
-    // argument of the internal convention.
+    // r10 holds the row (the instruction's fixed operand); r11 carries no argument of the internal
+    // convention.
     auto& assembler = emitter.assembler();
     auto const host = assembler.label();
     auto const resume = assembler.label();
@@ -3476,7 +3454,7 @@ namespace
                 ? CallLayout { .lead = TailDispatchedLead,
                                .arguments = internal.integerArguments.size() + internal.floatArguments.size(),
                                .results = 0 }
-                : callLayoutOf(2, internal, ArgumentFiles::GeneralAndFloat);
+                : callLayoutOf(DispatchedLead, internal, ArgumentFiles::GeneralAndFloat);
         auto const trailing = operands.subspan(layout.size());
         Require(!trailing.empty());
         auto const parameterCount = static_cast<std::size_t>(immediateOf(trailing[0]));
@@ -3517,9 +3495,9 @@ namespace
     void hostCall(FunctionEmitter& emitter, OutOfLinePath const& path, HostCallEnding ending)
     {
         // Every register but r14, r15 and those the internal convention preserves is free here: the call
-        // declared them clobbered. r11 holds the scratch; r10 and xmm15 carry a value read from the stack,
-        // rax a stack Ref's word (the function address waits in xmm14 meanwhile), r9 a temporary once the
-        // call returned.
+        // declared them clobbered. r11 holds the scratch; r10 holds the row until the function address is
+        // read from it into xmm14, where it waits for the stub call, and then, with xmm15, a value read from
+        // the stack; rax a stack Ref's word; r9 a temporary once the call returned.
         auto& assembler = emitter.assembler();
         auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
             assembler.emit(mnemonic, operands);
@@ -3540,7 +3518,9 @@ namespace
         assembler.bind(path.label);
         assembler.emit(Mnemonic::Mov64RM,
                        { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::HostScratch)) });
-        assembler.emit(Mnemonic::MovqXR, { physicalOperand(Xmm::Xmm14), gpr(Gpr::Rax) });
+        assembler.emit(
+            Mnemonic::MovdXM,
+            { physicalOperand(Xmm::Xmm14), at(Gpr::R10, offsetOf(FunctionDispatchField::Address)) });
         for (auto const [index, type]: core::views::enumerate(signature.parameters))
         {
             auto const cell = static_cast<int64_t>(index) * Cell;

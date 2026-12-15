@@ -56,7 +56,8 @@ TEST_CASE("Limits.limitValueReadsEveryField")
                                       .maxExceptionValues = 10,
                                       .maxTypes = 11,
                                       .maxTags = 12,
-                                      .maxSteps = 13 };
+                                      .maxSteps = 13,
+                                      .maxFunctionInstances = 14 };
     for (auto const& row: LimitTable)
         CHECK(limitValue(limits, row.limit) == static_cast<uint64_t>(row.limit) + 1);
 }
@@ -78,6 +79,8 @@ TEST_CASE("Limits.defaults")
     CHECK(limits.maxTags == 1'000'000);
     // No step limit: the budget is the whole range, and the docs say "unlimited".
     CHECK(limits.maxSteps == std::numeric_limits<uint64_t>::max());
+    // 96 MiB of rows reserved per compiled store (runtime::DispatchRowTable), committed as functions come.
+    CHECK(limits.maxFunctionInstances == 4'194'304);
 }
 
 TEST_CASE("Limits.eachRowNamesTheFieldItReads")
@@ -95,13 +98,23 @@ TEST_CASE("Limits.eachRowNamesTheFieldItReads")
                                         .maxExceptionValues = 10,
                                         .maxTypes = 11,
                                         .maxTags = 12,
-                                        .maxSteps = 13 };
+                                        .maxSteps = 13,
+                                        .maxFunctionInstances = 14 };
     auto const fields = std::map<std::string_view, uint64_t> {
-        { "maxCallDepth", 1 },        { "maxStackValues", 2 },   { "maxNestedInvocations", 3 },
-        { "maxMemoryBytes", 4 },      { "maxTableElements", 5 }, { "maxMemories", 6 },
-        { "maxTables", 7 },           { "maxInstances", 8 },     { "maxExceptions", 9 },
-        { "maxExceptionValues", 10 }, { "maxTypes", 11 },        { "maxTags", 12 },
+        { "maxCallDepth", 1 },
+        { "maxStackValues", 2 },
+        { "maxNestedInvocations", 3 },
+        { "maxMemoryBytes", 4 },
+        { "maxTableElements", 5 },
+        { "maxMemories", 6 },
+        { "maxTables", 7 },
+        { "maxInstances", 8 },
+        { "maxExceptions", 9 },
+        { "maxExceptionValues", 10 },
+        { "maxTypes", 11 },
+        { "maxTags", 12 },
         { "maxSteps", 13 },
+        { "maxFunctionInstances", 14 },
     };
     CHECK(fields.size() == LimitTable.size());
     for (auto const& row: LimitTable)

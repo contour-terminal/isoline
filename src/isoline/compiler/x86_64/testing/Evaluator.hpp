@@ -6,8 +6,9 @@
 // as code running ahead of a mispredicted branch passes it. So a lowering is executed on concrete inputs and
 // both its trap and the pointer its select leaves are observed, independently of the selector that emitted
 // it. A row the evaluator does not know, or a flag read that an instruction since its compare left undefined
-// (a shift's, a multiply's), fails the evaluation rather than guess. Test support, linked into no shipped
-// binary.
+// (a shift's, a multiply's), fails the evaluation rather than guess. A memory operand on a pinned register
+// (r14, r15) adds nothing for it: the reader sees the field's offset alone. Test support, linked into no
+// shipped binary.
 
 #include <core/Assert.hpp>
 
@@ -162,12 +163,35 @@ inline Evaluation evaluate(machine::MachineFunction const& function,
                 sign = (result >> 63U) != 0;
                 break;
             }
-            case Mnemonic::Cmp64RR: {
+            case Mnemonic::Cmp64RR:
+            case Mnemonic::Cmp64RM: {
                 auto const a = valueOf(operands[0]);
-                auto const b = valueOf(operands[1]);
+                auto const b = [&] {
+                    if (mnemonic == Mnemonic::Cmp64RR)
+                        return valueOf(operands[1]);
+                    Require(static_cast<bool>(read));
+                    return read(addressOf(operands[1]), 8);
+                }();
                 carry = a < b;
                 zero = a == b;
                 sign = ((a - b) >> 63U) != 0;
+                break;
+            }
+            case Mnemonic::Cmp32RM: {
+                Require(static_cast<bool>(read));
+                auto const a = valueOf(operands[0]) & 0xFFFF'FFFFU;
+                auto const b = read(addressOf(operands[1]), 4) & 0xFFFF'FFFFU;
+                carry = a < b;
+                zero = a == b;
+                sign = (((a - b) >> 31U) & 1U) != 0;
+                break;
+            }
+            case Mnemonic::Cmp32RI8: {
+                auto const a = valueOf(operands[0]) & 0xFFFF'FFFFU;
+                auto const b = valueOf(operands[1]) & 0xFFFF'FFFFU;
+                carry = a < b;
+                zero = a == b;
+                sign = (((a - b) >> 31U) & 1U) != 0;
                 break;
             }
             case Mnemonic::Movzx32R8: registers[nameOf(operands[0])] = valueOf(operands[1]) & 0xFFU; break;
@@ -175,6 +199,13 @@ inline Evaluation evaluate(machine::MachineFunction const& function,
                 setLogical(valueOf(operands[0]) & valueOf(operands[1]) & 0xFFFF'FFFFU);
                 break;
             case Mnemonic::Test64RR: setLogical(valueOf(operands[0]) & valueOf(operands[1])); break;
+            case Mnemonic::Test8RR: {
+                auto const result = valueOf(operands[0]) & valueOf(operands[1]) & 0xFFU;
+                carry = false;
+                zero = result == 0;
+                sign = (result >> 7U) != 0;
+                break;
+            }
             case Mnemonic::And64RI: {
                 auto const result = valueOf(operands[0]) & valueOf(operands[1]);
                 registers[nameOf(operands[0])] = result;

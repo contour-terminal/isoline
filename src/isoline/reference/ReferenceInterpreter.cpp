@@ -443,9 +443,9 @@ namespace
         {
             auto const& table = _store.table(instance().tables.at(instruction.b));
             auto const index = popAddress(table.type.limits.addressType);
-            if (index >= table.elements().size())
+            if (index >= table.size())
                 return trapNaming(TrapCode::UndefinedElement, index);
-            auto const reference = table.elements()[index];
+            auto const reference = table.element(index);
             if (reference.kind == RefKind::Null)
                 return trapNaming(TrapCode::UninitializedElement, index);
             if (_store.function(reference.address).typeId != instance().types.at(instruction.a))
@@ -1022,9 +1022,9 @@ namespace
         {
             auto const& target = table(instruction.a);
             auto const index = popAddress(target.type.limits.addressType);
-            if (index >= target.elements().size())
+            if (index >= target.size())
                 return trap(TrapCode::OutOfBoundsTableAccess);
-            push(target.elements()[index]);
+            push(target.element(index));
             return {};
         }
 
@@ -1033,16 +1033,16 @@ namespace
             auto& target = table(instruction.a);
             auto const reference = popRef();
             auto const index = popAddress(target.type.limits.addressType);
-            if (index >= target.elements().size())
+            if (index >= target.size())
                 return trap(TrapCode::OutOfBoundsTableAccess);
-            target.elements()[index] = reference;
+            target.slots()[index] = _store.slotOf(reference);
             return {};
         }
 
         void tableSize(Instruction const& instruction)
         {
             auto const& target = table(instruction.a);
-            pushAddress(target.type.limits.addressType, target.elements().size());
+            pushAddress(target.type.limits.addressType, target.size());
         }
 
         void tableGrow(Instruction const& instruction)
@@ -1062,8 +1062,12 @@ namespace
             auto const value = popRef();
             auto const destination = popAddress(type);
             auto poll = granulePoll();
-            return runtime::fillItems(
-                target.elements(), destination, count, value, TrapCode::OutOfBoundsTableAccess, poll);
+            return runtime::fillItems(target.slots(),
+                                      destination,
+                                      count,
+                                      _store.slotOf(value),
+                                      TrapCode::OutOfBoundsTableAccess,
+                                      poll);
         }
 
         [[nodiscard]] Step tableCopy(Instruction const& instruction)
@@ -1077,9 +1081,9 @@ namespace
             auto const source = popAddress(sourceType);
             auto const destination = popAddress(destinationType);
             auto poll = granulePoll();
-            return runtime::copyItems(std::span<Ref const> { sourceTable.elements() },
+            return runtime::copyItems(sourceTable.slots(),
                                       source,
-                                      destinationTable.elements(),
+                                      destinationTable.slots(),
                                       destination,
                                       count,
                                       TrapCode::OutOfBoundsTableAccess,
@@ -1097,10 +1101,11 @@ namespace
             return runtime::copySegment(items,
                                         source,
                                         count,
-                                        target.elements(),
+                                        target.slots(),
                                         destination,
                                         TrapCode::OutOfBoundsTableAccess,
-                                        granulePoll());
+                                        granulePoll(),
+                                        [this](Ref const& reference) { return _store.slotOf(reference); });
         }
 
         // --- Dispatch ---

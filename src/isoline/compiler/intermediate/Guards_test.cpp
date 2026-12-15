@@ -36,7 +36,7 @@ constexpr auto All = std::numeric_limits<uint64_t>::max();
 template <typename Edge>
 std::optional<uint64_t> expected(Edge const& row)
 {
-    if (row.outcome == EdgeOutcome::Traps)
+    if (row.outcome != EdgeOutcome::Fits)
         return std::nullopt;
     return row.fits;
 }
@@ -68,11 +68,13 @@ TEST_CASE("Guards.tableIndexAtTheEdges")
 
 TEST_CASE("Guards.functionAddressAtTheEdges")
 {
-    // checkDispatch: a Ref's word holds its address in bits 32 to 63.
+    // checkFunctionReference's row of a non-null reference, and the row table.set writes: a Ref's word holds
+    // its address in bits 32 to 63; at or past the capacity, the select leaves 0 and nothing traps.
     for (auto const& row: DispatchGuardEdges)
     {
-        INFO("reference " << row.reference << ", rows " << row.rows);
-        CHECK(guardFunctionAddress(row.reference, row.rows) == expected(row));
+        INFO("reference " << row.reference << ", capacity " << row.capacity);
+        CHECK(row.outcome != EdgeOutcome::Traps);
+        CHECK(guardFunctionAddress(row.reference, row.capacity) == expected(row));
     }
 }
 
@@ -95,8 +97,14 @@ TEST_CASE("Guards.everyGuardHasItsRow")
     using isoline::compiler::intermediate::Operation;
     REQUIRE(guardRowOf(Operation::CheckMemory).has_value());
     CHECK(guardRowOf(Operation::CheckMemory)->bound == GuardBound::MemoryBytes);
-    REQUIRE(guardRowOf(Operation::CheckDispatch).has_value());
-    CHECK(guardRowOf(Operation::CheckDispatch)->bound == GuardBound::DispatchRows);
+    REQUIRE(guardRowOf(Operation::CheckFunctionReference).has_value());
+    CHECK(guardRowOf(Operation::CheckFunctionReference)->bound == GuardBound::DispatchCapacity);
+    CHECK(guardRowOf(Operation::CheckFunctionReference)->serves == Operation::CheckFunctionReference);
+    // call_indirect's row, read from the slot: it compares nothing but null, which traps naming the index.
+    REQUIRE(guardRowOf(Operation::LoadTableRow).has_value());
+    CHECK(guardRowOf(Operation::LoadTableRow)->bound == GuardBound::StoredRow);
+    CHECK(guardRowOf(Operation::LoadTableRow)->serves == Operation::CheckFunctionReference);
+    CHECK(guardRowOf(Operation::LoadTableRow)->indexOperand == 1);
     CHECK_FALSE(guardRowOf(Operation::Load).has_value());
     CHECK_FALSE(guardRowOf(Operation::I32Add).has_value());
 }

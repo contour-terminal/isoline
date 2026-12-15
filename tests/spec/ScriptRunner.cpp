@@ -78,6 +78,7 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/Waiting.hpp>
+#include <isoline/runtime/testing/DispatchRows.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/text/TextError.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -588,7 +589,8 @@ namespace
                          .allocator = *_allocator,
                          .guardPageLayout = isoline::api::engines::guardPageLayoutOf(_config),
                          .pollObserver = scheduler,
-                         .dispatchRows = context.options.engine.row->dispatchRows,
+                         .dispatchRows = runtime::testing::dispatchRowsOf(
+                             context.options.engine.row->dispatchRows, _limits.maxFunctionInstances),
                          .waitEnvironment =
                              scheduler == nullptr ? &runtime::systemWaitEnvironment() : scheduler } },
             _engine { componentEngineConfig(_config) },

@@ -6,11 +6,11 @@
 // Two kinds, by when they run:
 //  - Selection-time sequences append machine instructions over virtual registers to a block (a Writer): the
 //    exact float lowerings (min, max, the truncations and unsigned conversions, canonicalization), the bit
-//    counts' baselines, division, and every guard (checkMemory32/64, guardAddress, checkTable,
-//    checkDispatch). A trap is a TrapIf pseudo-instruction: a branch to a trap site the encoder places out of
-//    line, so no sequence adds a block. Where a sequence's flags must reach a later instruction (a compare
-//    and its cmov), only moves may come between, and every move the register allocator inserts (mov, movsd,
-//    push and pop) leaves the flags as they are.
+//    counts' baselines, division, and every guard (checkMemory32/64, guardAddress, checkTable, loadTableRow,
+//    checkFunctionReference). A trap is a TrapIf pseudo-instruction: a branch to a trap site the encoder
+//    places out of line, so no sequence adds a block. Where a sequence's flags must reach a later instruction
+//    (a compare and its cmov), only moves may come between, and every move the register allocator inserts
+//    (mov, movsd, push and pop) leaves the flags as they are.
 //  - Encode-time sequences expand a pseudo-instruction once its registers and the frame are known (an
 //    Assembler): the prologue (enterFrame) and epilogue (leaveFrame), the poll fast path and its slow path,
 //    trap sites, calls with their host-call path, and the jump table.
@@ -893,78 +893,102 @@ struct GuardedAddress
                                                        machine::VirtualRegister base,
                                                        uint64_t offset);
 
-/// One checkTable's operands: the index and the table's view, loaded.
+/// One checkTable's operands: the index and the table's view.
 struct TableCheck
 {
     machine::VirtualRegister index {};                      ///< The index.
     intermediate::Type indexType = intermediate::Type::I32; ///< I32 for a 32-bit table, I64 for a 64-bit one.
-    machine::VirtualRegister data {};                       ///< TableView::data.
-    machine::VirtualRegister size {};                       ///< TableView::size.
+    machine::VirtualRegister view {};                       ///< The table's runtime::TableView.
     runtime::TrapCode code =
         runtime::TrapCode::Unreachable; ///< The trap: UndefinedElement names the index as its subject.
     SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the pointer is clamped.
 };
 
-/// checkTable: `cmp index, size; jae trap`, the element's address data + index × sizeof(Ref), and under
-/// SpectreGuard::Enabled `cmovae` replacing it by 0.
+/// checkTable: `cmp index, [view.size]; jae trap`, the element's address view.data + index × sizeof(Ref),
+/// and under SpectreGuard::Enabled `cmovae` replacing it by 0. The size is read by the cmp itself: nothing
+/// else reads it.
 [[nodiscard]] machine::VirtualRegister checkTable(Writer const& writer, TableCheck const& check);
 
-/// One checkDispatch's operands.
-struct DispatchCheck
+/// One loadTableRow's operands.
+struct TableRowLoad
 {
-    machine::VirtualRegister reference {}; ///< The non-null Ref's word.
-    machine::VirtualRegister index {};     ///< The element index it came from: the trap's subject.
-    intermediate::Type indexType = intermediate::Type::I32;  ///< The index's type.
-    machine::VirtualRegister view {};                        ///< The store's DispatchView.
-    runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap.
-    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the address and the pointer are clamped.
+    machine::VirtualRegister slot {};  ///< The slot: checkTable's guarded address.
+    machine::VirtualRegister index {}; ///< The slot's index, which the trap names.
+    int64_t rowOffset = 0;             ///< Where the slot's row lies (runtime::RefSlotLayout::rowOffset).
+    runtime::TrapCode code =
+        runtime::TrapCode::Unreachable; ///< The trap of a null row: UninitializedElement.
 };
 
-/// checkDispatch: the reference's address against the view's rows (`jae trap`, naming the element index),
-/// then its row's address through its chunk. Under SpectreGuard::Enabled the address is clamped to 0 before
-/// the chunk is loaded, and the row's address replaced by 0 where it traps.
-[[nodiscard]] machine::VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check);
+/// loadTableRow: the dispatch row a table slot holds, in one load, then `test row, row` and a trap naming the
+/// index where it is null. Nothing selects the row: the store formed it within its rows where it made the
+/// slot (runtime::Store::slotOf(), storeRef's clamp), and the slot's pointer is checkTable's, 0 under
+/// SpectreGuard::Enabled ahead of a mispredicted check. A misspeculated null row reaches only the first page.
+[[nodiscard]] machine::VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load);
 
 /// One checkFunctionReference's operands.
 struct FunctionReferenceCheck
 {
     machine::VirtualRegister reference {};                   ///< The Ref's word, null or not.
-    machine::VirtualRegister view {};                        ///< The store's DispatchView.
+    machine::VirtualRegister rows {};                        ///< The store's dispatch rows.
     runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap of a null reference.
-    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the address and the pointer are clamped.
+    SpectreGuard spectre = SpectreGuard::Enabled;            ///< Whether the row is clamped.
+    /// What translation proved of the reference: NonNull omits the test, whose trap could never fire.
+    intermediate::Nullness nullness = intermediate::Nullness::MaybeNull;
 };
 
-/// checkFunctionReference: a null reference's kind byte traps (`test; je trap`), then its row's address
-/// through its chunk. The address is never compared to trap, as the store issued it (P5b Decision D8); under
-/// SpectreGuard::Enabled checkDispatch's selects clamp it all the same: where it is not below the view's
-/// rows, the chunk is loaded for address 0, and the row's address is 0.
+/// checkFunctionReference: a null reference's kind byte traps (`test; je trap`) unless the
+/// reference is proved not null (Nullness::NonNull), then the row of the
+/// reference's address (word >> 32), rows + address × 24 (P5b Decision D8). The address is never compared to
+/// trap, as the store issued it; under SpectreGuard::Enabled it is compared against the rows' capacity
+/// (ExecutionState::dispatchCapacity), and at or past it `cmovae` replaces the row's address by 0.
 [[nodiscard]] machine::VirtualRegister checkFunctionReference(Writer const& writer,
                                                               FunctionReferenceCheck const& check);
 
-/// The dispatch row of function address @p address (a valid one) in @p view: its chunk, then the row in it.
+/// The dispatch row of function address @p address (a valid one, zero-extended) in @p rows: rows + address ×
+/// sizeof(FunctionDispatch), as `lea t, [a + a*2]; lea row, [rows + t*8]`.
 [[nodiscard]] machine::VirtualRegister dispatchRowOf(Writer const& writer,
-                                                     machine::VirtualRegister view,
+                                                     machine::VirtualRegister rows,
                                                      machine::VirtualRegister address);
 
-/// Where a table element's fields lie: the immediates of loadTableElement and storeTableElement.
-struct RefOffsets
+/// Where a table slot's fields lie (runtime::RefSlot): the immediates of loadTableElement and
+/// storeTableElement.
+struct RefSlotOffsets
 {
-    int64_t kind = 0;          ///< Ref::kind.
-    int64_t heapKind = 0;      ///< Ref::heap's kind.
-    int64_t heapTypeIndex = 0; ///< Ref::heap's type index.
-    int64_t address = 0;       ///< Ref::address.
+    int64_t word = 0; ///< The reference's word.
+    int64_t row = 0;  ///< Its function's dispatch row.
 };
 
-/// A table element read field by field into a Ref's word: kind | heap.kind << 8 | address << 32.
+/// loadTableElement: a table slot's word, in one load: the Ref's word as it is.
 [[nodiscard]] machine::VirtualRegister loadRef(Writer const& writer,
                                                machine::VirtualRegister pointer,
-                                               RefOffsets const& offsets);
+                                               RefSlotOffsets const& offsets);
 
-/// A Ref's word written into a table element field by field, its heap type index 0.
-void storeRef(Writer const& writer,
-              machine::VirtualRegister pointer,
-              machine::VirtualRegister word,
-              RefOffsets const& offsets);
+/// One storeTableElement's operands.
+struct RefStore
+{
+    machine::VirtualRegister pointer {}; ///< The slot, checkTable's guarded address.
+    machine::VirtualRegister word {};    ///< The Ref's word.
+    machine::VirtualRegister rows {};    ///< The store's dispatch rows (ExecutionState::dispatchRows).
+    RefSlotOffsets offsets {};           ///< Where the slot's fields lie.
+    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the row is clamped.
+};
+
+/// The row a table slot holding @p word has, as the store makes it (runtime::Store::slotOf()):
+/// checkFunctionReference's row of the word's address, clamped as it clamps it, replaced by 0 (`movzx k, w;
+/// cmp k, Func; cmovne`) unless the word's kind is a function's. The address comes from a register a guest
+/// chose, so the row, which a later call_indirect jumps through, is formed only within the rows.
+/// @param writer Where the instructions go.
+/// @param word The Ref's word.
+/// @param rows The store's dispatch rows.
+/// @param spectre Whether the address is clamped against the rows' capacity.
+/// @return The row, or 0.
+[[nodiscard]] machine::VirtualRegister slotRowOf(Writer const& writer,
+                                                 machine::VirtualRegister word,
+                                                 machine::VirtualRegister rows,
+                                                 SpectreGuard spectre);
+
+/// storeTableElement: the word written in one store, then the slot's row (slotRowOf()).
+void storeRef(Writer const& writer, RefStore const& store);
 
 /// Which way an execution-state counter moves.
 enum class CounterAdjustment : uint8_t
@@ -1052,13 +1076,11 @@ std::pmr::vector<machine::VirtualRegister> callDirect(Writer const& writer,
                                                       std::span<CallValue const> arguments,
                                                       std::span<intermediate::Type const> results);
 
-/// callIndirect: a call through the dispatch row @p row (checkDispatch's or checkFunctionReference's), of
-/// function address
-/// @p reference >> 32; then r14 restored.
+/// callIndirect: a call through the dispatch row @p row (loadTableRow's or checkFunctionReference's), whose
+/// host-call path reads the function address from the row; then r14 restored.
 std::pmr::vector<machine::VirtualRegister> callIndirect(Writer const& writer,
                                                         CallConventions const& conventions,
                                                         machine::VirtualRegister row,
-                                                        machine::VirtualRegister reference,
                                                         std::span<CallValue const> arguments,
                                                         std::span<intermediate::Type const> results);
 
@@ -1090,12 +1112,11 @@ void tailCallDirect(Writer const& writer,
                     std::span<CallValue const> arguments,
                     std::span<intermediate::Type const> results);
 
-/// A tail call through the dispatch row @p row (checkDispatch's or checkFunctionReference's), of function
-/// address @p reference >> 32 (TailCallDispatched).
+/// A tail call through the dispatch row @p row (loadTableRow's or checkFunctionReference's)
+/// (TailCallDispatched), whose host-call path reads the function address from the row.
 void tailCallIndirect(Writer const& writer,
                       CallConventions const& conventions,
                       machine::VirtualRegister row,
-                      machine::VirtualRegister reference,
                       TailFrame const& frame,
                       std::span<CallValue const> arguments,
                       std::span<intermediate::Type const> results);

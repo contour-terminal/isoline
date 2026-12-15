@@ -116,6 +116,8 @@ ISOLINE_ENCODING(Test32RR, ModRmRegister,  None, W0, (0x85), Register, None,  (u
 ISOLINE_ENCODING(Test64RI, ModRmImmediate, None, W1, (0xf7), Digit0,   Bits32, (use(G64), use(S32)), "test {0}, {1}")
 ISOLINE_ENCODING(Test32RI, ModRmImmediate, None, W0, (0xf7), Digit0,   Bits32, (use(G32), use(U32)), "test {0}, {1}")
 ISOLINE_ENCODING(Test64MR, ModRmRegister,  None, W1, (0x85), Register, None,  (use(M64), use(G64)), "test {0}, {1}")
+// The kind byte of a Ref's word (ref.is_null, br_on_null, ref.as_non_null, call_ref's null check).
+ISOLINE_ENCODING(Test8RR,  ModRmRegister,  None, W0, (0x84), Register, None,  (use(G8), use(G8)),   "test {0}, {1}")
 
 // Multiplication (one-operand mul and imul a full 128-bit product, in rdx:rax), division and their sign
 // extension of rax into rdx.

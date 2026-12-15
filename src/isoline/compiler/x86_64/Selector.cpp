@@ -272,15 +272,23 @@ namespace
     }
 
     /// Whether @p operation's baseline row in @p table emits a comparison whose result is one condition,
-    /// which CompareIntoBranch and CompareIntoSelect fold: an integer compare or zero test, or a float
-    /// ordering (not eq or ne, whose results combine two flags).
+    /// which CompareIntoBranch, CompareIntoSelect and CompareIntoTrap fold: an integer compare or zero test,
+    /// a float ordering (not eq or ne, whose results combine two flags), or ref.is_null's test of the kind
+    /// byte.
     [[nodiscard]] constexpr bool isFoldableComparison(std::span<SelectionRow const> table,
                                                       Operation operation) noexcept
     {
         auto const& range = RowsByOperation[static_cast<std::size_t>(operation)];
         auto const kind = table[range.end - 1].emitter.kind;
         return kind == EmitterKind::Compare || kind == EmitterKind::TestZero
-               || kind == EmitterKind::FloatCompare;
+               || kind == EmitterKind::FloatCompare || kind == EmitterKind::RefIsNull;
+    }
+
+    /// Whether @p operation's baseline row in @p table is a zero test (i32.eqz, i64.eqz).
+    [[nodiscard]] constexpr bool isZeroTest(std::span<SelectionRow const> table, Operation operation) noexcept
+    {
+        auto const& range = RowsByOperation[static_cast<std::size_t>(operation)];
+        return table[range.end - 1].emitter.kind == EmitterKind::TestZero;
     }
 
     /// Per row of machine::FoldRuleTable, a barrier column of @p instructions entries, each -1 (none yet).
@@ -637,6 +645,31 @@ namespace
             if (!isFoldableComparison(_table, compare.operation) || _blockOf[*definition] != _blockOf[user])
                 return std::nullopt;
             return definition;
+        }
+
+        /// An and a comparison's user reads as `test x, imm` (testedAndOf()).
+        struct TestedAnd
+        {
+            uint32_t conjunction; ///< The and.
+            ValueId mask;         ///< Its constant operand, read as the test's immediate.
+        };
+
+        /// The and defining @p value, when its user @p user may read it as `test x, imm` instead: an i32.and
+        /// or i64.and of one use, earlier in the block, whose second operand is a constant that fits its
+        /// immediate. An and is Pure: it moves to its user.
+        [[nodiscard]] std::optional<TestedAnd> testedAndOf(uint32_t user, ValueId value) const noexcept
+        {
+            auto const definition = definitionOf(value);
+            if (!definition || _uses[std::to_underlying(value)] != 1
+                || _blockOf[*definition] != _blockOf[user])
+                return std::nullopt;
+            auto const& conjunction = _function.instruction(*definition);
+            if (conjunction.operation != Operation::I32And && conjunction.operation != Operation::I64And)
+                return std::nullopt;
+            auto const operands = operandsOf(*definition);
+            if (operands.size() != 2 || !fitsImmediate(operands[1], conjunction.type))
+                return std::nullopt; // uncovered(binary-operation-of-two-operands)
+            return TestedAnd { .conjunction = *definition, .mask = operands[1] };
         }
 
         /// A shl an add folds as its lea's scaled index (ScaledIndexAdd).
@@ -1011,13 +1044,32 @@ namespace
                         return Match { .folded = load };
                     return std::nullopt;
                 case Pattern::CompareIntoBranch:
-                case Pattern::CompareIntoSelect: {
-                    auto const condition = pattern == Pattern::CompareIntoBranch ? operands[0] : operands[2];
+                case Pattern::CompareIntoSelect:
+                case Pattern::CompareIntoTrap: {
+                    // A branch's and a trap's condition is their first operand, a select's its third.
+                    auto const condition = pattern == Pattern::CompareIntoSelect ? operands[2] : operands[0];
                     auto const compare = foldableCompare(index, condition);
                     if (!compare)
+                    {
+                        // A condition an and with a constant defines is its test against the constant
+                        // (foldedComparisonOf()).
+                        if (auto const tested = testedAndOf(index, condition))
+                            return Match { .folded = tested->conjunction, .immediate = tested->mask };
                         return std::nullopt;
+                    }
                     auto match = Match { .folded = compare };
-                    auto const compareOperands = _function.operands(_function.instruction(*compare).operands);
+                    auto const& compared = _function.instruction(*compare);
+                    auto const compareOperands = _function.operands(compared.operands);
+                    if (isZeroTest(_table, compared.operation))
+                    {
+                        // A zero test of an and with a constant is the test against the constant.
+                        if (auto const tested = testedAndOf(*compare, compareOperands[0]))
+                        {
+                            match.fused[0] = tested->conjunction;
+                            match.immediate = tested->mask;
+                        }
+                        return match;
+                    }
                     if (compareOperands.size() == 2
                         && fitsImmediate(compareOperands[1], _function.typeOf(compareOperands[0])))
                         match.immediate = compareOperands[1];
@@ -1675,12 +1727,30 @@ namespace
         };
 
         /// The comparison at @p compare, as its user emits it (isFoldableComparison()): a zero test of its
-        /// register, a float ordering in its row's operand order, or an integer compare with an immediate
-        /// where the right one fits.
+        /// register, a test of a Ref's kind byte, a float ordering in its row's operand order, or an integer
+        /// compare with an immediate where the right one fits.
         [[nodiscard]] FoldedComparison foldedComparisonOf(uint32_t compare)
         {
             auto const& instruction = _function.instruction(compare);
             auto const operands = operandsOf(compare);
+            // An and with a constant (testedAndOf()) folded into its user: its test against the constant,
+            // true where any bit tested is set; or, under a zero test, where none is.
+            auto const testedOf = [&](uint32_t conjunction, ConditionCode condition) {
+                auto const masked = operandsOf(conjunction);
+                auto const type = _function.instruction(conjunction).type;
+                return FoldedComparison { .form = type == Type::I32 ? Mnemonic::Test32RI : Mnemonic::Test64RI,
+                                          .condition = condition,
+                                          .left = _writer.use(registerOf(masked[0])),
+                                          .right = immediate(immediateOperand(masked[1], type)),
+                                          .operands = RegisterClass::General };
+            };
+            if (instruction.operation == Operation::I32And || instruction.operation == Operation::I64And)
+                return testedOf(compare, ConditionCode::NotEqual);
+            if (auto const conjunction = definitionOf(operands[0]);
+                conjunction && _coverage[*conjunction] == Coverage::Folded
+                && (_function.instruction(*conjunction).operation == Operation::I32And
+                    || _function.instruction(*conjunction).operation == Operation::I64And))
+                return testedOf(*conjunction, ConditionCode::Equal);
             auto const& range = RowsByOperation[static_cast<std::size_t>(instruction.operation)];
             auto const& baseline = _table[range.end - 1].emitter;
             auto const type = _function.typeOf(operands[0]);
@@ -1699,6 +1769,12 @@ namespace
             switch (baseline.kind)
             {
                 case EmitterKind::TestZero: folded.right = folded.left; return folded;
+                case EmitterKind::RefIsNull:
+                    // A null Ref's kind byte is 0 (RefIsNull's row): test of the low byte, true on Equal.
+                    folded.form = Mnemonic::Test8RR;
+                    folded.condition = ConditionCode::Equal;
+                    folded.right = folded.left;
+                    return folded;
                 case EmitterKind::FloatCompare:
                     folded.left = operandOf(operands[swapped ? 1 : 0]);
                     folded.right = operandOf(operands[swapped ? 0 : 1]);
@@ -1843,6 +1919,16 @@ namespace
                 Mnemonic::Mov64RM,
                 { _writer.def(view), _writer.at(memories, static_cast<int64_t>(memory * sizeof(void*))) });
             return view;
+        }
+
+        /// The store's dispatch rows, through the execution state: fixed for the store's life.
+        [[nodiscard]] VirtualRegister dispatchRows()
+        {
+            auto const rows = _writer.general();
+            _writer.emit(
+                Mnemonic::Mov64RM,
+                { _writer.def(rows), at(Gpr::R15, layoutOf(ExecutionStateField::DispatchRows).offset) });
+            return rows;
         }
 
         /// The field @p field of a record @p record points at, at 64 or 32 bits.
@@ -2818,28 +2904,27 @@ namespace
             }
                 return;
             case EmitterKind::CheckTable: {
-                auto const view = tableViewOf(immediates[0]);
-                auto const check = TableCheck {
-                    .index = registerOf(operands[0]),
-                    .indexType = _function.typeOf(operands[0]),
-                    .data = fieldOf(view, layoutOf(TableViewField::Data).offset, IntegerWidth::Bits64),
-                    .size = fieldOf(view, layoutOf(TableViewField::Size).offset, IntegerWidth::Bits64),
-                    .code = static_cast<runtime::TrapCode>(immediates[1]),
-                    .spectre = spectre
-                };
+                auto const check = TableCheck { .index = registerOf(operands[0]),
+                                                .indexType = _function.typeOf(operands[0]),
+                                                .view = tableViewOf(immediates[0]),
+                                                .code = static_cast<runtime::TrapCode>(immediates[1]),
+                                                .spectre = spectre };
                 define(index, checkTable(_writer, check));
             }
                 return;
             case EmitterKind::LoadTableElement:
             case EmitterKind::StoreTableElement: {
-                auto const offsets = RefOffsets { .kind = static_cast<int64_t>(immediates[1]),
-                                                  .heapKind = static_cast<int64_t>(immediates[2]),
-                                                  .heapTypeIndex = static_cast<int64_t>(immediates[3]),
-                                                  .address = static_cast<int64_t>(immediates[4]) };
+                auto const offsets = RefSlotOffsets { .word = static_cast<int64_t>(immediates[1]),
+                                                      .row = static_cast<int64_t>(immediates[2]) };
                 if (emitter.kind == EmitterKind::LoadTableElement)
                     define(index, loadRef(_writer, registerOf(operands[0]), offsets));
                 else
-                    storeRef(_writer, registerOf(operands[0]), registerOf(operands[1]), offsets);
+                    storeRef(_writer,
+                             RefStore { .pointer = registerOf(operands[0]),
+                                        .word = registerOf(operands[1]),
+                                        .rows = dispatchRows(),
+                                        .offsets = offsets,
+                                        .spectre = _context.config.spectre });
             }
                 return;
             case EmitterKind::TableSize:
@@ -2859,32 +2944,27 @@ namespace
         auto const spectre = _context.config.spectre;
         switch (row.emitter.kind)
         {
-            case EmitterKind::CheckDispatch: {
-                auto const view = _writer.general();
-                _writer.emit(
-                    Mnemonic::Mov64RM,
-                    { _writer.def(view), at(Gpr::R15, layoutOf(ExecutionStateField::Dispatch).offset) });
-                auto const check = DispatchCheck { .reference = registerOf(operands[0]),
-                                                   .index = registerOf(operands[1]),
-                                                   .indexType = _function.typeOf(operands[1]),
-                                                   .view = view,
-                                                   .code = static_cast<runtime::TrapCode>(immediates[0]),
-                                                   .spectre = spectre };
-                define(index, checkDispatch(_writer, check));
-            }
+            case EmitterKind::LoadTableRow:
+                // The subject zero-extended: an I32's register may hold anything above bit 31.
+                define(index,
+                       loadTableRow(_writer,
+                                    TableRowLoad { .slot = registerOf(operands[0]),
+                                                   .index = _function.typeOf(operands[1]) == Type::I32
+                                                                ? copyOf(operands[1], Type::I32)
+                                                                : registerOf(operands[1]),
+                                                   .rowOffset = static_cast<int64_t>(immediates[1]),
+                                                   .code = static_cast<runtime::TrapCode>(immediates[2]) }));
                 return;
-            case EmitterKind::CheckFunctionReference: {
-                auto const view = _writer.general();
-                _writer.emit(
-                    Mnemonic::Mov64RM,
-                    { _writer.def(view), at(Gpr::R15, layoutOf(ExecutionStateField::Dispatch).offset) });
-                auto const check =
-                    FunctionReferenceCheck { .reference = registerOf(operands[0]),
-                                             .view = view,
-                                             .code = static_cast<runtime::TrapCode>(immediates[0]),
-                                             .spectre = spectre };
-                define(index, checkFunctionReference(_writer, check));
-            }
+            case EmitterKind::CheckFunctionReference:
+                define(index,
+                       checkFunctionReference(
+                           _writer,
+                           FunctionReferenceCheck {
+                               .reference = registerOf(operands[0]),
+                               .rows = dispatchRows(),
+                               .code = static_cast<runtime::TrapCode>(immediates[0]),
+                               .spectre = spectre,
+                               .nullness = static_cast<intermediate::Nullness>(immediates[1]) }));
                 return;
             case EmitterKind::LoadDispatchType:
                 define(index,
@@ -2926,11 +3006,9 @@ namespace
             }
                 return;
             case EmitterKind::RefIsNull: {
-                auto const kind = _writer.general();
-                _writer.emit(Mnemonic::Movzx32R8,
-                             { _writer.def(kind), _writer.use(registerOf(operands[0])) });
+                auto const reference = registerOf(operands[0]);
                 static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
-                _writer.emit(Mnemonic::Test32RR, { _writer.use(kind), _writer.use(kind) });
+                _writer.emit(Mnemonic::Test8RR, { _writer.use(reference), _writer.use(reference) });
                 define(index, flagOf(ConditionCode::Equal));
             }
                 return;
@@ -3065,19 +3143,15 @@ namespace
                         _writer, _conventions, codeIndex, callArguments(index, 0), resultTypesOf(index)));
             }
                 return;
-            case EmitterKind::CallIndirect: {
-                auto const check = definitionOf(operands[0]);
-                Require(
-                    check.has_value()); // checkDispatch's or checkFunctionReference's row (GuardedUseTable)
-                auto const reference = registerOf(operandsOf(*check)[0]);
+            case EmitterKind::CallIndirect:
+                // loadTableRow's or checkFunctionReference's row (GuardedUseTable).
+                Require(definitionOf(operands[0]).has_value());
                 defineAll(index,
                           callIndirect(_writer,
                                        _conventions,
                                        registerOf(operands[0]),
-                                       reference,
                                        callArguments(index, 1),
                                        resultTypesOf(index)));
-            }
                 return;
             case EmitterKind::CallImport:
                 defineAll(index,
@@ -3110,19 +3184,16 @@ namespace
                                _resultTypes);
             }
                 return;
-            case EmitterKind::TailCallIndirect: {
-                auto const check = definitionOf(operands[0]);
-                Require(
-                    check.has_value()); // checkDispatch's or checkFunctionReference's row (GuardedUseTable)
+            case EmitterKind::TailCallIndirect:
+                // loadTableRow's or checkFunctionReference's row (GuardedUseTable).
+                Require(definitionOf(operands[0]).has_value());
                 tailCallIndirect(_writer,
                                  _conventions,
                                  registerOf(operands[0]),
-                                 registerOf(operandsOf(*check)[0]),
                                  TailFrame { .incomingBytes = _incomingBytes, .resultPointer = _resultArea },
                                  callArguments(index, 1),
                                  _resultTypes);
                 recordDiscardedSite();
-            }
                 return;
             case EmitterKind::CopyMemory: copyMemory(operands, Pseudo::CopyMemory); return;
             case EmitterKind::SharedCopyMemory: copyMemory(operands, Pseudo::SharedCopyMemory); return;
@@ -3144,23 +3215,23 @@ namespace
             }
                 return;
             case EmitterKind::TrapIf:
-            case EmitterKind::TrapIfSubject: {
-                auto const condition = registerOf(operands[0]);
-                _writer.emit(Mnemonic::Test32RR, { _writer.use(condition), _writer.use(condition) });
-                auto const code = immediate(static_cast<int64_t>(immediates[0]));
-                if (emitter.kind == EmitterKind::TrapIf)
-                    _writer.emitTrap(Pseudo::TrapIf, { conditionOperand(ConditionCode::NotEqual), code });
-                else
-                {
-                    auto const subjectValue = operands[1];
-                    auto const subject = _function.typeOf(subjectValue) == Type::I32
-                                             ? copyOf(subjectValue, Type::I32)
-                                             : registerOf(subjectValue);
-                    // The zero-extension's mov keeps the flags: test's condition reaches the branch.
-                    _writer.emitTrap(
-                        Pseudo::TrapIfSubject,
-                        { conditionOperand(ConditionCode::NotEqual), code, _writer.use(subject) });
-                }
+            case EmitterKind::CompareTrapIf: {
+                // A folded comparison sets the flags its condition is; any other condition is tested for
+                // non-zero.
+                auto const trapsOn = [&] {
+                    if (emitter.kind == EmitterKind::CompareTrapIf)
+                    {
+                        auto const compare = definitionOf(operands[0]);
+                        Require(compare.has_value());
+                        return compareFolded(*compare);
+                    }
+                    auto const condition = registerOf(operands[0]);
+                    _writer.emit(Mnemonic::Test32RR, { _writer.use(condition), _writer.use(condition) });
+                    return ConditionCode::NotEqual;
+                }();
+                _writer.emitTrap(
+                    Pseudo::TrapIf,
+                    { conditionOperand(trapsOn), immediate(static_cast<int64_t>(immediates[0])) });
             }
                 return;
             case EmitterKind::Jump: {

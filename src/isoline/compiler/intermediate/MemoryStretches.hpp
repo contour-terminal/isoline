@@ -2,11 +2,11 @@
 #pragma once
 
 // The stretches of a function that no memory motion interrupts: what a guard's proof is good for. A guard
-// (checkMemory, inBoundsAddress, checkTable, checkDispatch) returns a pointer into the store's current
-// storage; an operation that may grow or move a memory or table (MemoryMotionTable, Guards.hpp) may leave
-// that pointer dangling. So a pointer is used only in the stretch its guard ran in: the verifier refuses any
-// other use (VerifierErrorCode::AddressAcrossMemoryMotion), and EliminateBoundsChecks takes a dominating
-// check's proof only within its stretch. Both read this one numbering.
+// (checkMemory, inBoundsAddress, checkTable, loadTableRow, checkFunctionReference) returns a pointer into the
+// store's current storage; an operation that may grow or move a memory or table (MemoryMotionTable,
+// Guards.hpp) may leave that pointer dangling. So a pointer is used only in the stretch its guard ran in: the
+// verifier refuses any other use (VerifierErrorCode::AddressAcrossMemoryMotion), and EliminateBoundsChecks
+// takes a dominating check's proof only within its stretch. Both read this one numbering.
 //
 // Every program point is in one stretch: the entry's, one that starts right after each operation that may
 // move memory, or one that starts at a block whose incoming edges arrive in different stretches. Two points

@@ -29,6 +29,8 @@ namespace
             case api::StoreError::StackBoundsUnavailable:
                 return "the system does not report where this thread's stack ends";
             case api::StoreError::NoBackendForHost: return "the compiled engine has no backend for this host";
+            case api::StoreError::HostMemory:
+                return "the host refused the address space of the store's dispatch rows";
         }
         return "the store was refused"; // uncovered(exhaustive-switch)
     }

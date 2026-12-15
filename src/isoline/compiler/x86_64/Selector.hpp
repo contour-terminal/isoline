@@ -58,8 +58,12 @@ enum class Pattern : uint8_t
     AddressAddConst,   ///< An add of a 32-bit constant, as lea: the result in a register of its own.
     ScaledIndexAdd,    ///< An add of a shl by 1, 2 or 3 of one use, in the block: lea with the index scaled.
     AndOfNot,          ///< An and of a not (a xor with all ones) of one use, in the block: andn.
-    CompareIntoBranch, ///< A branch on an integer comparison of one use, in the block: cmp and jcc.
-    CompareIntoSelect, ///< A select on an integer comparison of one use, in the block: cmp and cmovcc.
+    /// A branch on a comparison of one use, in the block: an integer or float ordering compare, a zero test
+    /// or a ref.is_null (isFoldableComparison()), as cmp, test or ucomis, and jcc.
+    CompareIntoBranch,
+    CompareIntoSelect, ///< A select on a comparison CompareIntoBranch folds: its cmp or test, and cmovcc.
+    /// A trapIf on a comparison CompareIntoBranch folds: its cmp or test, and a jcc to the trap site.
+    CompareIntoTrap,
     /// A MemoryCopy stub call whose operands lie below 2^32: its memories constants, its offsets and count
     /// I32s translation zero-extended (a 32-bit memory's), or I64 constants below 2^32 (a 64-bit memory's
     /// too), the extensions of one use folded.
@@ -214,9 +218,9 @@ enum class EmitterKind : uint8_t
     LoadTableElement,       ///< loadRef().
     StoreTableElement,      ///< storeRef().
     TableSize,              ///< A table's size through its view.
-    CheckDispatch,          ///< checkDispatch() on the store's dispatch view.
+    LoadTableRow,           ///< loadTableRow(): a table slot's dispatch row.
     LoadDispatchType,       ///< A dispatch row's TypeId.
-    CheckFunctionReference, ///< checkFunctionReference() on the store's dispatch view.
+    CheckFunctionReference, ///< checkFunctionReference() on the store's dispatch rows.
     TypeId,                 ///< A module type's TypeId.
     RefNull,                ///< A null Ref's word.
     RefFunc,                ///< A function's Ref word, from its address.
@@ -243,7 +247,7 @@ enum class EmitterKind : uint8_t
     FillMemory, ///< Pseudo::FillMemory: memory.fill's checks and fill call inline, its stub out of line.
     SharedFillMemory, ///< Pseudo::SharedFillMemory: a shared memory.fill's, through the fill kernel.
     TrapIf,           ///< test, a trap on non-zero.
-    TrapIfSubject,    ///< test, a trap on non-zero naming the element index.
+    CompareTrapIf,    ///< The folded comparison, a trap on its condition.
     Jump,             ///< jmp, its arguments the edge's.
     Branch,           ///< The Branch pseudo-instruction.
     CompareBranch,    ///< The CompareBranch pseudo-instruction on the folded comparison.

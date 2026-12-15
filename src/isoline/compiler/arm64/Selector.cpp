@@ -1859,7 +1859,6 @@ namespace
                 case EmitterKind::CallImport:
                 case EmitterKind::CallStub:
                 case EmitterKind::TrapIf:
-                case EmitterKind::TrapIfSubject:
                 case EmitterKind::CheckMemory:
                 case EmitterKind::GuardAddress:
                 case EmitterKind::InBoundsAddress:
@@ -1872,7 +1871,7 @@ namespace
                 case EmitterKind::LoadTableElement:
                 case EmitterKind::StoreTableElement:
                 case EmitterKind::TableSize:
-                case EmitterKind::CheckDispatch:
+                case EmitterKind::LoadTableRow:
                 case EmitterKind::LoadDispatchType:
                 case EmitterKind::CheckFunctionReference:
                 case EmitterKind::TypeId:
@@ -2103,7 +2102,7 @@ namespace
 
         /// The trap-if pseudo of the IR's trap at @p index, on the flags of its condition: the comparison it
         /// folds (a TrapIfCompare row's), or the condition compared with #0.
-        void emitTrapIf(uint32_t index, Pseudo pseudo)
+        void emitTrapIf(uint32_t index)
         {
             auto const operands = operandsOf(index);
             auto condition = ConditionCode::NotEqual;
@@ -2112,13 +2111,7 @@ namespace
             else
                 emitCompareWithZero(Mnemonic::SubsImmediateW, operands[0]);
             auto const code = immediate(static_cast<int64_t>(immediatesOf(index)[0]));
-            if (pseudo == Pseudo::TrapIf)
-                _writer.emitTrap(Pseudo::TrapIf, { conditionOperand(condition), code });
-            else
-                // Every I32 is zero-extended in its X register (each W write clears bits 32–63), so the
-                // subject's 64 bits are its value.
-                _writer.emitTrap(Pseudo::TrapIfSubject,
-                                 { conditionOperand(condition), code, use(operands[1]) });
+            _writer.emitTrap(Pseudo::TrapIf, { conditionOperand(condition), code });
         }
 
         /// The poll at @p index, of @p kind (Poll, PollCountdown or PollStored): a register countdown's own
@@ -2403,7 +2396,6 @@ namespace
         /// A dispatched call of the row @p row, of function address @p address, then x27 restored (the
         /// callee may have set its own instance's).
         std::pmr::vector<VirtualRegister> callThroughRow(VirtualRegister row,
-                                                         VirtualRegister address,
                                                          std::span<CallValue const> arguments,
                                                          std::span<Type const> results)
         {
@@ -2412,7 +2404,7 @@ namespace
                          { _writer.def(saved),
                            zeroRegister(machine::OperandRole::Use),
                            physicalOperand(physical(InstanceContextRegister), machine::OperandRole::Use) });
-            auto const lead = std::array { _writer.use(row), _writer.use(address) };
+            auto const lead = std::array { _writer.use(row) };
             auto values = emitCall(CallShape { .pseudo = Pseudo::CallDispatched,
                                                .layout = pseudoRows::DispatchedLayout,
                                                .convention = _internal,
@@ -2425,9 +2417,9 @@ namespace
             return values;
         }
 
-        /// The dispatch row of import @p function and its function address: the address from the instance's
-        /// functions, the row from the store's.
-        [[nodiscard]] std::pair<VirtualRegister, VirtualRegister> importRow(uint64_t function)
+        /// The dispatch row of import @p function: its address from the instance's functions, the row from
+        /// the store's.
+        [[nodiscard]] VirtualRegister importRow(uint64_t function)
         {
             auto const functions = _writer.create(RegisterClass::General);
             _writer.emit(Mnemonic::LdrX,
@@ -2437,16 +2429,14 @@ namespace
                 Mnemonic::LdrW,
                 { _writer.def(address),
                   _writer.at(functions, static_cast<int64_t>(function * sizeof(runtime::FuncAddr))) });
-            return { arm64::dispatchRowOf(_writer, dispatchView(), address), address };
+            return arm64::dispatchRowOf(_writer, dispatchRows(), address);
         }
 
-        /// A tail call through the row @p row, of function address @p address: Pseudo::TailCallDispatched,
-        /// its signature's types following for the host path, which calls CallHost from this frame.
-        void emitTailThroughRow(VirtualRegister row,
-                                VirtualRegister address,
-                                std::span<CallValue const> arguments)
+        /// A tail call through the row @p row: Pseudo::TailCallDispatched, its signature's types following
+        /// for the host path, which calls CallHost from this frame by the address the row holds.
+        void emitTailThroughRow(VirtualRegister row, std::span<CallValue const> arguments)
         {
-            auto const lead = std::array { _writer.use(row), _writer.use(address) };
+            auto const lead = std::array { _writer.use(row) };
             emitTailCall(CallShape { .pseudo = Pseudo::TailCallDispatched,
                                      .layout = pseudoRows::TailDispatchedLayout,
                                      .convention = _internal,
@@ -2464,12 +2454,24 @@ namespace
                     {});
         }
 
-        /// The store's dispatch view, through the execution state.
-        [[nodiscard]] VirtualRegister dispatchView()
+        /// The store's dispatch rows, through the execution state: fixed for the store's life.
+        [[nodiscard]] VirtualRegister dispatchRows()
         {
-            auto const view = _writer.create(RegisterClass::General);
-            _writer.emit(Mnemonic::LdrX, { _writer.def(view), stateAt(ExecutionStateField::Dispatch) });
-            return view;
+            auto const rows = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::LdrX, { _writer.def(rows), stateAt(ExecutionStateField::DispatchRows) });
+            return rows;
+        }
+
+        /// The capacity of the store's dispatch rows, through the execution state, where
+        /// SpectreGuard::Enabled compares against it; no register (and no load) under SpectreGuard::Disabled.
+        [[nodiscard]] VirtualRegister dispatchCapacity()
+        {
+            if (_context.config.spectre == SpectreGuard::Disabled)
+                return VirtualRegister {};
+            auto const capacity = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::LdrW,
+                         { _writer.def(capacity), stateAt(ExecutionStateField::DispatchCapacity) });
+            return capacity;
         }
 
         // --- Memories, tables, references and globals (P6 Task 11)
@@ -3726,10 +3728,10 @@ namespace
             }
                 return;
             case EmitterKind::CallImport: {
-                auto const [rowPointer, address] = importRow(immediatesOf(index)[0]);
+                auto const row = importRow(immediatesOf(index)[0]);
                 auto const arguments = callArguments(index, 0);
                 auto const results = resultTypesOf(index);
-                defineAll(index, callThroughRow(rowPointer, address, arguments, results));
+                defineAll(index, callThroughRow(row, arguments, results));
             }
                 return;
             case EmitterKind::TailCall: {
@@ -3739,8 +3741,7 @@ namespace
                 {
                     // An import's row is gone through as return_call_indirect's: a Wasm import's code is
                     // jumped to, a host import's called, then this function returns (D7).
-                    auto const [rowPointer, address] = importRow(function);
-                    emitTailThroughRow(rowPointer, address, arguments);
+                    emitTailThroughRow(importRow(function), arguments);
                     return;
                 }
                 auto const callee = static_cast<uint32_t>(function - _context.importedFunctions);
@@ -3760,18 +3761,12 @@ namespace
             }
                 return;
             case EmitterKind::TailCallIndirect: {
-                // As CallIndirect: the row checkDispatch or checkFunctionReference returned, and the address
-                // its reference holds, clamped with it.
+                // As CallIndirect: the row loadTableRow or checkFunctionReference returned.
                 auto const check = definitionOf(operands[0]);
                 Require(check.has_value()
                         && intermediate::rootGuardOf(_function.instruction(*check).operation)
-                               == Operation::CheckDispatch);
-                auto const address = dispatchAddressOf(_writer,
-                                                       registerOf(operands[0]),
-                                                       registerOf(operandsOf(*check)[0]),
-                                                       _context.config.spectre,
-                                                       _context.config.speculationBarrier);
-                emitTailThroughRow(registerOf(operands[0]), address, callArguments(index, 1));
+                               == Operation::CheckFunctionReference);
+                emitTailThroughRow(registerOf(operands[0]), callArguments(index, 1));
             }
                 return;
             case EmitterKind::CallStub: {
@@ -3806,8 +3801,7 @@ namespace
             case EmitterKind::CaughtValue: emitCaughtValue(index); return;
             case EmitterKind::Throw:
             case EmitterKind::ThrowReference: emitThrow(emitter.kind, index); return;
-            case EmitterKind::TrapIf: emitTrapIf(index, Pseudo::TrapIf); return;
-            case EmitterKind::TrapIfSubject: emitTrapIf(index, Pseudo::TrapIfSubject); return;
+            case EmitterKind::TrapIf: emitTrapIf(index); return;
             case EmitterKind::CheckMemory: {
                 auto const immediates = immediatesOf(index);
                 auto const check = MemoryCheck {
@@ -3920,14 +3914,22 @@ namespace
             case EmitterKind::LoadTableElement:
             case EmitterKind::StoreTableElement: {
                 auto const immediates = immediatesOf(index);
-                auto const offsets = RefOffsets { .kind = static_cast<int64_t>(immediates[1]),
-                                                  .heapKind = static_cast<int64_t>(immediates[2]),
-                                                  .heapTypeIndex = static_cast<int64_t>(immediates[3]),
-                                                  .address = static_cast<int64_t>(immediates[4]) };
+                auto const offsets = RefSlotOffsets { .word = static_cast<int64_t>(immediates[1]),
+                                                      .row = static_cast<int64_t>(immediates[2]) };
                 if (emitter.kind == EmitterKind::LoadTableElement)
                     define(index, loadRef(_writer, registerOf(operands[0]), offsets));
                 else
-                    storeRef(_writer, registerOf(operands[0]), registerOf(operands[1]), offsets);
+                {
+                    auto const rows = dispatchRows();
+                    storeRef(_writer,
+                             RefStore { .pointer = registerOf(operands[0]),
+                                        .word = registerOf(operands[1]),
+                                        .rows = rows,
+                                        .capacity = dispatchCapacity(),
+                                        .offsets = offsets,
+                                        .spectre = _context.config.spectre,
+                                        .barrier = _context.config.speculationBarrier });
+                }
             }
                 return;
             case EmitterKind::TableSize:
@@ -3937,18 +3939,15 @@ namespace
                                  layoutOf(TableViewField::Size).offset,
                                  layoutOf(TableViewField::Size).size));
                 return;
-            case EmitterKind::CheckDispatch:
+            case EmitterKind::LoadTableRow: {
+                auto const immediates = immediatesOf(index);
                 define(index,
-                       checkDispatch(
-                           _writer,
-                           DispatchCheck { .reference = registerOf(operands[0]),
-                                           .index = registerOf(operands[1]),
-                                           .indexType = _function.typeOf(operands[1]),
-                                           .indexHighHalf = indexHighHalfOf(operands[1]),
-                                           .view = dispatchView(),
-                                           .code = static_cast<runtime::TrapCode>(immediatesOf(index)[0]),
-                                           .spectre = _context.config.spectre,
-                                           .barrier = _context.config.speculationBarrier }));
+                       loadTableRow(_writer,
+                                    TableRowLoad { .slot = registerOf(operands[0]),
+                                                   .index = registerOf(operands[1]),
+                                                   .rowOffset = static_cast<int64_t>(immediates[1]),
+                                                   .code = static_cast<runtime::TrapCode>(immediates[2]) }));
+            }
                 return;
             case EmitterKind::CheckFunctionReference:
                 define(
@@ -3956,7 +3955,8 @@ namespace
                     checkFunctionReference(_writer,
                                            FunctionReferenceCheck {
                                                .reference = registerOf(operands[0]),
-                                               .view = dispatchView(),
+                                               .rows = dispatchRows(),
+                                               .capacity = dispatchCapacity(),
                                                .code = static_cast<runtime::TrapCode>(immediatesOf(index)[0]),
                                                .spectre = _context.config.spectre,
                                                .barrier = _context.config.speculationBarrier }));
@@ -4017,20 +4017,15 @@ namespace
             case EmitterKind::LoadGlobal:
             case EmitterKind::StoreGlobal: emitGlobal(emitter.kind, index); return;
             case EmitterKind::CallIndirect: {
-                // Its first operand is checkDispatch's or checkFunctionReference's row (GuardedUseTable), and
-                // the function address is the reference's that the check checked, clamped with the row.
+                // Its first operand is loadTableRow's or checkFunctionReference's row (GuardedUseTable),
+                // whose host-call path reads the function address from the row.
                 auto const check = definitionOf(operands[0]);
                 Require(check.has_value()
                         && intermediate::rootGuardOf(_function.instruction(*check).operation)
-                               == Operation::CheckDispatch);
-                auto const address = dispatchAddressOf(_writer,
-                                                       registerOf(operands[0]),
-                                                       registerOf(operandsOf(*check)[0]),
-                                                       _context.config.spectre,
-                                                       _context.config.speculationBarrier);
+                               == Operation::CheckFunctionReference);
                 auto const arguments = callArguments(index, 1);
                 auto const results = resultTypesOf(index);
-                defineAll(index, callThroughRow(registerOf(operands[0]), address, arguments, results));
+                defineAll(index, callThroughRow(registerOf(operands[0]), arguments, results));
             }
                 return;
             case EmitterKind::Jump: {

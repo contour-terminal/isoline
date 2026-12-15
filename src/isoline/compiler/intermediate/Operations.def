@@ -237,29 +237,35 @@ ISOLINE_OPERATION(SharedMemorySize, "shared_memory_size", None, I64, Atomic, Mem
 
 // Tables. checkTable(index) traps with its `trap` code unless index < the table's size, and returns the
 // guarded address of the element (GuardTable's row, guardTableIndex()); an UndefinedElement trap names
-// the index as its subject. A table's element is read and written field by field at its immediates'
-// offsets (runtime::RefLayout), never as one 16-byte copy: loadTableElement packs kind, heap.kind and
-// address into the Ref's word, storeTableElement unpacks them and writes a heap type index of 0, which
-// every compiled Ref has (D3: a non-null head depends only on its kind, a null's on its hierarchy).
+// the index as its subject. A table's element is a slot (runtime::RefSlot), its fields at its immediates'
+// offsets: loadTableElement reads the slot's word, the Ref's word as it is; storeTableElement writes the
+// word, then the slot's dispatch row, which it computes from the word as the store does (Store::slotOf()):
+// a function's row in the store's rows, its address clamped against their capacity, and null for any other
+// reference.
 // tableSize is the table's size as an I64; a 32-bit table's is narrowed by i32.wrap_i64.
 ISOLINE_OPERATION(CheckTable, "check_table", Integer, Pointer, MayTrap, TableCheck)
 ISOLINE_OPERATION(LoadTableElement, "load_table_element", Pointer, Ref, ReadsMemory, TableElement)
 ISOLINE_OPERATION(StoreTableElement, "store_table_element", StoreReference, None, WritesMemory, TableElement)
 ISOLINE_OPERATION(TableSize, "table_size", None, I64, ReadsContext, Table)
 
-// Indirect calls. checkDispatch(reference, index) traps with its `trap` code (UndefinedElement, naming
-// the element index as its subject) unless the function address of the non-null reference is below the
-// store's dispatch rows, and returns the guarded address of its row (guardFunctionAddress());
-// loadDispatchType reads the row's TypeId, typeId the TypeId of a type of the module.
-ISOLINE_OPERATION(CheckDispatch, "check_dispatch", RefIndex, Pointer, MayTrap, Trap)
+// Indirect calls. loadTableRow(slot, index) reads the dispatch row a table slot holds (runtime::RefSlot), what
+// call_indirect calls through, and traps with its `trap` code (UninitializedElement), naming the index as its
+// subject, where the row is null: a null reference's. The slot is checkTable's guarded address; the row was
+// formed within the store's rows where the slot was made (Store::slotOf(), storeTableElement's clamp), so
+// nothing selects it here. loadDispatchType reads the row's TypeId, typeId the TypeId of a type of the module.
+ISOLINE_OPERATION(LoadTableRow, "load_table_row", PointerIndex, Pointer, MayTrap, TableRow)
 ISOLINE_OPERATION(LoadDispatchType, "load_dispatch_type", Pointer, I32, ReadsMemory, None)
 ISOLINE_OPERATION(TypeId, "type_id", None, I32, ReadsContext, TypeIndex)
 // call_ref's callee. checkFunctionReference(reference) traps with its `trap` code (NullFunctionReference)
-// when the reference is null, and returns the guarded address of its function's dispatch row. A non-null
-// function reference's address is one the store issued, always below its dispatch rows, so the address is
-// clamped (SpectreGuard::Enabled) but never compared to trap; the validator typed the reference, so no
-// TypeId is compared either (P5b Decision D8).
-ISOLINE_OPERATION(CheckFunctionReference, "check_function_reference", Ref, Pointer, MayTrap, Trap)
+// when the reference is null, and returns the guarded address of its function's dispatch row
+// (guardFunctionAddress()): rows + address × 24. A non-null function reference's address is one the store
+// issued, always below its dispatch rows, so the address is never compared to trap; under
+// SpectreGuard::Enabled an address at or past the rows' capacity, which only a misspeculated path forms,
+// selects 0. The validator typed the reference, so no TypeId is compared either (P5b Decision D8). It is
+// the root guard of every use of a dispatch row (GuardedUseTable), loadTableRow's included. Its `nullness`
+// NonNull says translation proved the reference not null where it is read (a br_on_null's fall-through, a
+// ref.as_non_null), so a backend may omit the test.
+ISOLINE_OPERATION(CheckFunctionReference, "check_function_reference", Ref, Pointer, MayTrap, FunctionReferenceCheck)
 
 // References: a Ref is one 64-bit word, kind | heap.kind << 8 | address << 32.
 ISOLINE_OPERATION(RefNull, "ref.null", None, Ref, Pure, Heap)
@@ -294,7 +300,7 @@ ISOLINE_OPERATION(EnterFrame, "enter_frame", None, None, Poll, FrameCost)
 ISOLINE_OPERATION(LeaveFrame, "leave_frame", None, None, Poll, FrameCost)
 
 // Calls: their operands are the arguments (call_indirect's first is the callee's dispatch row, which
-// checkDispatch returned; call_reference's is checkFunctionReference's), their results the callee's. A
+// loadTableRow returned; call_reference's is checkFunctionReference's), their results the callee's. A
 // stub's operands are its RuntimeStub row's. Where its module uses exception handling, a call of the function
 // index space (call, callIndirect, callReference, callImport) is a safepoint (P5b Decision D16): it appends
 // SafepointSite's immediates to its own, and its exception roots, then its exception edges' arguments, to its
@@ -305,10 +311,9 @@ ISOLINE_OPERATION(CallReference, "call_reference", PointerVariadic, Multiple, Ca
 ISOLINE_OPERATION(CallImport, "call_import", Variadic, Multiple, Call, Function)
 ISOLINE_OPERATION(CallStub, "call_stub", Variadic, Multiple, Call, Stub)
 
-// Traps with its `trap` code when its I32 condition is non-zero; trapIfSubject also names its second
-// operand, an element index, zero-extended, as the trap's subject (runtime::TrapDetail::Index).
+// Traps with its `trap` code when its I32 condition is non-zero. A trap that names an element index as its
+// subject (runtime::TrapDetail::Index) is its guard's own: checkTable's, loadTableRow's.
 ISOLINE_OPERATION(TrapIf, "trap_if", I32, None, MayTrap, Trap)
-ISOLINE_OPERATION(TrapIfSubject, "trap_if_subject", ConditionIndex, None, MayTrap, Trap)
 
 // Exception handling (P5b Decision D15). caughtValue [cell, type] is a value a landing pad receives: the
 // caught exception's payload, one ExecutionState::hostScratch cell per value, then, for a clause that hands

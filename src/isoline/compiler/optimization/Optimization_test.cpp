@@ -995,20 +995,6 @@ TEST_CASE("Optimization.foldsConstantBranches")
         auto const& trap = function.instruction(listed(function, Operation::Trap)[0]);
         CHECK(function.immediates(trap.immediates)[0] == std::to_underlying(TrapCode::Unreachable));
     }
-    SECTION("a trapIfSubject on a non-zero constant stays: a trap terminator names no subject")
-    {
-        auto fixture = Fixture {};
-        auto const condition = fixture.constant(Type::I32, 1);
-        auto const subject = fixture.constant(Type::I32, 9);
-        std::ignore = fixture.builder.emit(
-            Operation::TrapIfSubject,
-            {},
-            std::array { condition, subject },
-            std::array { uint64_t { std::to_underlying(TrapCode::UninitializedElement) } });
-        fixture.builder.ret({});
-        passes.run(fixture.function, rowOf(Pass::FoldConstants));
-        CHECK(countOf(fixture.function, Operation::TrapIfSubject) == 1);
-    }
     SECTION("translated: br_if, if and br_table on constants leave no conditional branch")
     {
         // block (br_if 0 (i32.const 1)) end; if (i32.const 0) unreachable end; block block (br_table 0 1
@@ -1735,12 +1721,13 @@ void eliminateExpectedChecks(GuardSignature& signature,
 TEST_CASE("Optimization.passesKeepEveryGuard")
 {
     // The guards' lowering contract (intermediate/Guards.hpp) on every edge row: each pass, then the whole
-    // table, keeps every checkMemory, checkTable and checkDispatch with its immediates, and its access, and
-    // the function verifies (the guard still covers the access). A constant index is foldable around them; a
-    // call between two equal checks must keep both. EliminateBoundsChecks alone may change a checkMemory,
-    // and exactly as Guards.hpp's rules allow, each counted: the narrower check a wider one dominates with
-    // no call between shares its address, and, given the memory's minimum, a check whose constant index ends
-    // within it becomes inBoundsAddress. Every other pass keeps them all, and counts nothing.
+    // table, keeps every checkMemory, checkTable, loadTableRow and checkFunctionReference with its
+    // immediates, and its access, and the function verifies (the guard still covers the access). A constant
+    // index is foldable around them; a call between two equal checks must keep both. EliminateBoundsChecks
+    // alone may change a checkMemory, and exactly as Guards.hpp's rules allow, each counted: the narrower
+    // check a wider one dominates with no call between shares its address, and, given the memory's minimum, a
+    // check whose constant index ends within it becomes inBoundsAddress. Every other pass keeps them all, and
+    // counts nothing.
     using isoline::compiler::intermediate::testing::DispatchGuardEdges;
     using isoline::compiler::intermediate::testing::MemoryGuardEdges;
     using isoline::compiler::intermediate::testing::TableGuardEdges;
@@ -1748,7 +1735,8 @@ TEST_CASE("Optimization.passesKeepEveryGuard")
                                         Operation::GuardAddress,
                                         Operation::InBoundsAddress,
                                         Operation::CheckTable,
-                                        Operation::CheckDispatch });
+                                        Operation::LoadTableRow,
+                                        Operation::CheckFunctionReference });
     auto const accesses = std::to_array(
         { Operation::Load, Operation::Store, Operation::LoadTableElement, Operation::LoadDispatchType });
     /// The guards and accesses of @p function with their immediates, the guards with the origins of their
@@ -1929,26 +1917,37 @@ TEST_CASE("Optimization.passesKeepEveryGuard")
             std::ignore = fixture.builder.emit(Operation::LoadTableElement,
                                                std::array { Type::Ref },
                                                std::array { element },
-                                               std::array<uint64_t, 5> { 0, 0, 1, 4, 8 });
-            fixture.builder.ret({});
-        });
-    }
-    for (auto const& edge: DispatchGuardEdges)
-    {
-        INFO("dispatch edge reference " << edge.reference << " rows " << edge.rows);
-        checkEveryPass([&](Fixture& fixture) {
-            auto const reference = fixture.builder.addParameter(fixture.entry, Type::Ref);
-            auto const index = constantIndex(fixture, Type::I32, edge.reference >> 32U);
+                                               std::array<uint64_t, 3> { 0, 0, 8 });
+            // call_indirect's row of the same slot, and its type.
             auto const row = fixture.builder.emit(
-                Operation::CheckDispatch,
+                Operation::LoadTableRow,
                 std::array { Type::Pointer },
-                std::array { reference, index },
-                std::array { uint64_t { std::to_underlying(TrapCode::UndefinedElement) } })[0];
+                std::array { element, index },
+                std::array<uint64_t, 3> { 0, 8, std::to_underlying(TrapCode::UninitializedElement) })[0];
             std::ignore = fixture.builder.emit(
                 Operation::LoadDispatchType, std::array { Type::I32 }, std::array { row });
             fixture.builder.ret({});
         });
     }
+    for (auto const& edge: DispatchGuardEdges)
+        for (auto const nullness: { isoline::compiler::intermediate::Nullness::MaybeNull,
+                                    isoline::compiler::intermediate::Nullness::NonNull })
+        {
+            INFO("dispatch edge reference " << edge.reference << " capacity " << edge.capacity << " nullness "
+                                            << static_cast<int>(nullness));
+            checkEveryPass([&](Fixture& fixture) {
+                auto const reference = fixture.builder.addParameter(fixture.entry, Type::Ref);
+                auto const row = fixture.builder.emit(
+                    Operation::CheckFunctionReference,
+                    std::array { Type::Pointer },
+                    std::array { reference },
+                    std::array { uint64_t { std::to_underlying(TrapCode::NullFunctionReference) },
+                                 uint64_t { std::to_underlying(nullness) } })[0];
+                std::ignore = fixture.builder.emit(
+                    Operation::LoadDispatchType, std::array { Type::I32 }, std::array { row });
+                fixture.builder.ret({});
+            });
+        }
 }
 
 TEST_CASE("Optimization.everyCompiledOpcodeSurvivesThePasses")

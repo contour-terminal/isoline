@@ -525,6 +525,7 @@ target_sources(isoline_core
         runtime/FloatEnvironment.cpp
         runtime/Forwarders.cpp
         runtime/HostCall.cpp
+        runtime/DispatchRows.cpp
         runtime/ExecutionContext.cpp
         runtime/HostFunction.cpp
         runtime/Instantiate.cpp
@@ -602,11 +603,13 @@ target_sources(isoline_core
             runtime/HostFunction.hpp
             runtime/Instantiate.hpp
             runtime/Interrupt.hpp
+            runtime/DispatchRows.hpp
             runtime/InterruptWake.hpp
             runtime/Limits.hpp
             runtime/LinearMemory.hpp
             runtime/MemoryLayout.hpp
             runtime/MemoryView.hpp
+            runtime/RefSlot.hpp
             runtime/ModuleCode.hpp
             runtime/PollGate.hpp
             runtime/RawValue.hpp

@@ -95,15 +95,20 @@ struct ExecutionState
     /// The native stack limit with the stub reserve folded in: limit + machine::StubReserveBytes, the lowest
     /// address a frame may reach, so that a prologue's check adds its frame's bytes alone and compares sp.
     std::uintptr_t nativeStackFloor = 0;
-    std::uintptr_t entryStackPointer = 0;            ///< The stack pointer the trap exit restores.
-    void const* const* stubs = nullptr;              ///< The runtime stubs' entries, by their table's row.
-    runtime::DispatchView const* dispatch = nullptr; ///< The store's dispatch rows.
-    PendingAbrupt pending {};                        ///< What a trap exit leaves pending.
+    std::uintptr_t entryStackPointer = 0; ///< The stack pointer the trap exit restores.
+    void const* const* stubs = nullptr;   ///< The runtime stubs' entries, by their table's row.
+    /// The store's dispatch rows (runtime::Store::dispatchRows()), fixed as long as the store: function
+    /// address a's row is dispatchRows + a.
+    runtime::FunctionDispatch const* dispatchRows = nullptr;
+    PendingAbrupt pending {}; ///< What a trap exit leaves pending.
     /// The host-call scratch: max(params, results) of the widest host function of the store, and the params
     /// of its widest tag plus one (execution::coverHostScratch()), which the CallHost and Throw stubs require
     /// and the unwinder writes a landing pad's caught values to.
     runtime::RawValue* hostScratch = nullptr;
     uint32_t hostScratchCapacity = 0; ///< How many values hostScratch holds.
+    /// How many rows dispatchRows has room for (runtime::Store::dispatchCapacity()), fixed as long as the
+    /// store: under SpectreGuard::Enabled a function address at or past it selects a row pointer of 0.
+    uint32_t dispatchCapacity = 0;
     /// The executor's per-store record: the store, the executor, the poll gate, a stub's full Abrupt,
     /// the lease and the per-invocation saves. Stubs reach the store only through it.
     void* executorState = nullptr;
@@ -368,10 +373,11 @@ enum class ExecutionStateField : uint8_t
     NativeStackFloor,
     EntryStackPointer,
     Stubs,
-    Dispatch,
+    DispatchRows,
     Pending,
     HostScratch,
     HostScratchCapacity,
+    DispatchCapacity,
     ExecutorState,
     CopyBytes,
     CopyStored,
@@ -434,33 +440,22 @@ enum class FunctionDispatchField : uint8_t
     Code,
     Context,
     TypeId,
-};
-
-/// The last FunctionDispatchField enumerator.
-inline constexpr auto LastFunctionDispatchField = FunctionDispatchField::TypeId;
-
-/// A field of runtime::DispatchView, in declaration order.
-enum class DispatchViewField : uint8_t
-{
-    Chunks,
-    Rows,
-};
-
-/// The last DispatchViewField enumerator.
-inline constexpr auto LastDispatchViewField = DispatchViewField::Rows;
-
-/// A field of runtime::Ref as generated code reads and writes a table element in place (RefLayout), in the
-/// order of its offsets.
-enum class RefField : uint8_t
-{
-    Kind,
-    HeapKind,
-    HeapTypeIndex,
     Address,
 };
 
-/// The last RefField enumerator.
-inline constexpr auto LastRefField = RefField::Address;
+/// The last FunctionDispatchField enumerator.
+inline constexpr auto LastFunctionDispatchField = FunctionDispatchField::Address;
+
+/// A field of a table slot (runtime::RefSlot) as generated code reads and writes it in place
+/// (runtime::RefSlotLayout), in the order of its offsets.
+enum class RefSlotField : uint8_t
+{
+    Word, ///< The reference's word.
+    Row,  ///< Its function's dispatch row, or null.
+};
+
+/// The last RefSlotField enumerator.
+inline constexpr auto LastRefSlotField = RefSlotField::Row;
 
 /// Where a field of a record lies.
 template <typename Field>
@@ -569,11 +564,11 @@ inline constexpr auto ExecutionStateLayout = std::to_array<ContextLayoutRow<Exec
       .offset = offsetof(ExecutionState, stubs),
       .size = sizeof(decltype(ExecutionState::stubs)),
       .alignment = alignof(decltype(ExecutionState::stubs)) },
-    { .field = ExecutionStateField::Dispatch,
-      .name = "dispatch",
-      .offset = offsetof(ExecutionState, dispatch),
-      .size = sizeof(decltype(ExecutionState::dispatch)),
-      .alignment = alignof(decltype(ExecutionState::dispatch)) },
+    { .field = ExecutionStateField::DispatchRows,
+      .name = "dispatchRows",
+      .offset = offsetof(ExecutionState, dispatchRows),
+      .size = sizeof(decltype(ExecutionState::dispatchRows)),
+      .alignment = alignof(decltype(ExecutionState::dispatchRows)) },
     { .field = ExecutionStateField::Pending,
       .name = "pending",
       .offset = offsetof(ExecutionState, pending),
@@ -589,6 +584,11 @@ inline constexpr auto ExecutionStateLayout = std::to_array<ContextLayoutRow<Exec
       .offset = offsetof(ExecutionState, hostScratchCapacity),
       .size = sizeof(decltype(ExecutionState::hostScratchCapacity)),
       .alignment = alignof(decltype(ExecutionState::hostScratchCapacity)) },
+    { .field = ExecutionStateField::DispatchCapacity,
+      .name = "dispatchCapacity",
+      .offset = offsetof(ExecutionState, dispatchCapacity),
+      .size = sizeof(decltype(ExecutionState::dispatchCapacity)),
+      .alignment = alignof(decltype(ExecutionState::dispatchCapacity)) },
     { .field = ExecutionStateField::ExecutorState,
       .name = "executorState",
       .offset = offsetof(ExecutionState, executorState),
@@ -738,7 +738,8 @@ inline constexpr auto TableViewLayout = std::to_array<ContextLayoutRow<TableView
       .alignment = alignof(decltype(runtime::TableView::size)) },
 });
 
-/// runtime::FunctionDispatch's fields: what a call through a dispatch row and loadDispatchType load.
+/// runtime::FunctionDispatch's fields: what a call through a dispatch row, its host-call path and
+/// loadDispatchType load.
 inline constexpr auto FunctionDispatchLayout = std::to_array<ContextLayoutRow<FunctionDispatchField>>({
     { .field = FunctionDispatchField::Code,
       .name = "code",
@@ -755,50 +756,31 @@ inline constexpr auto FunctionDispatchLayout = std::to_array<ContextLayoutRow<Fu
       .offset = offsetof(runtime::FunctionDispatch, typeId),
       .size = sizeof(decltype(runtime::FunctionDispatch::typeId)),
       .alignment = alignof(decltype(runtime::FunctionDispatch::typeId)) },
-});
-
-/// runtime::DispatchView's fields: what checkDispatch and every call through the dispatch rows load.
-inline constexpr auto DispatchViewLayout = std::to_array<ContextLayoutRow<DispatchViewField>>({
-    { .field = DispatchViewField::Chunks,
-      .name = "chunks",
-      .offset = offsetof(runtime::DispatchView, chunks),
-      .size = sizeof(decltype(runtime::DispatchView::chunks)),
-      .alignment = alignof(decltype(runtime::DispatchView::chunks)) },
-    { .field = DispatchViewField::Rows,
-      .name = "rows",
-      .offset = offsetof(runtime::DispatchView, rows),
-      .size = sizeof(decltype(runtime::DispatchView::rows)),
-      .alignment = alignof(decltype(runtime::DispatchView::rows)) },
-});
-
-/// runtime::Ref's fields as runtime::RefLayoutOfRef places them: what a table element is read and written by,
-/// field by field. Ref's heap is a record of its own, so these rows name the fields generated code touches
-/// rather than Ref's members (rowsCoverEveryMember() does not apply); the golden pins them all the same.
-inline constexpr auto RefFieldLayout = std::to_array<ContextLayoutRow<RefField>>({
-    { .field = RefField::Kind,
-      .name = "kind",
-      .offset = runtime::RefLayoutOfRef.kindOffset,
-      .size = sizeof(runtime::RefKind),
-      .alignment = alignof(runtime::RefKind) },
-    { .field = RefField::HeapKind,
-      .name = "heap.kind",
-      .offset = runtime::RefLayoutOfRef.heapKindOffset,
-      .size = sizeof(binary::AbstractHeapType),
-      .alignment = alignof(binary::AbstractHeapType) },
-    { .field = RefField::HeapTypeIndex,
-      .name = "heap.typeIndex",
-      .offset = runtime::RefLayoutOfRef.heapTypeIndexOffset,
-      .size = sizeof(decltype(binary::HeapType::typeIndex)),
-      .alignment = alignof(decltype(binary::HeapType::typeIndex)) },
-    { .field = RefField::Address,
+    { .field = FunctionDispatchField::Address,
       .name = "address",
-      .offset = runtime::RefLayoutOfRef.addressOffset,
-      .size = sizeof(decltype(runtime::Ref::address)),
-      .alignment = alignof(decltype(runtime::Ref::address)) },
+      .offset = offsetof(runtime::FunctionDispatch, address),
+      .size = sizeof(decltype(runtime::FunctionDispatch::address)),
+      .alignment = alignof(decltype(runtime::FunctionDispatch::address)) },
 });
 
-/// The size of a runtime::Ref: a table's stride, which generated code scales an index by.
-inline constexpr auto RefBytes = runtime::RefLayoutOfRef.size;
+/// runtime::RefSlot's fields as runtime::RefSlot::layout() places them: what a table element is read and
+/// written by. The fields are private, so their rows come from the slot's own layout rather than from
+/// offsetof here (rowsCoverEveryMember() does not apply); the golden pins them all the same.
+inline constexpr auto RefSlotFieldLayout = std::to_array<ContextLayoutRow<RefSlotField>>({
+    { .field = RefSlotField::Word,
+      .name = "word",
+      .offset = runtime::RefSlot::layout().wordOffset,
+      .size = sizeof(uint64_t),
+      .alignment = alignof(uint64_t) },
+    { .field = RefSlotField::Row,
+      .name = "row",
+      .offset = runtime::RefSlot::layout().rowOffset,
+      .size = sizeof(runtime::FunctionDispatch const*),
+      .alignment = alignof(runtime::FunctionDispatch const*) },
+});
+
+/// The size of a runtime::RefSlot: a table's stride, which generated code scales an index by.
+inline constexpr auto RefSlotBytes = runtime::RefSlot::layout().size;
 
 /// Where a function of a module that reloads its context (machine::ContextReload::AfterEveryCall, P5b
 /// Decision D7) keeps its InstanceContext*: a fixed offset from its frame pointer, on one architecture. The
@@ -923,20 +905,20 @@ static_assert(rowsCoverEveryMember<InstanceContext>(InstanceContextLayout));
 static_assert(rowsCoverEveryMember<runtime::MemoryView>(MemoryViewLayout));
 static_assert(rowsCoverEveryMember<runtime::TableView>(TableViewLayout));
 static_assert(rowsCoverEveryMember<runtime::FunctionDispatch>(FunctionDispatchLayout));
-static_assert(rowsCoverEveryMember<runtime::DispatchView>(DispatchViewLayout));
 static_assert(
     [] {
         auto index = std::size_t { 0 };
         auto end = std::size_t { 0 };
-        for (auto const& row: RefFieldLayout)
+        for (auto const& row: RefSlotFieldLayout)
         {
             if (static_cast<std::size_t>(row.field) != index++ || row.offset < end)
                 return false;
             end = row.offset + row.size;
         }
-        return end <= RefBytes;
+        return end == RefSlotBytes;
     }(),
-    "RefFieldLayout must hold one row per RefField, in order of disjoint offsets within a Ref");
+    "RefSlotFieldLayout must hold one row per RefSlotField, in order of the disjoint offsets that fill a "
+    "slot");
 
 /// The row of @p field in its record's layout table.
 /// @param field The field.
@@ -987,15 +969,9 @@ static_assert(
 }
 
 /// @copydoc layoutOf(PendingAbruptField)
-[[nodiscard]] constexpr ContextLayoutRow<DispatchViewField> const& layoutOf(DispatchViewField field) noexcept
+[[nodiscard]] constexpr ContextLayoutRow<RefSlotField> const& layoutOf(RefSlotField field) noexcept
 {
-    return DispatchViewLayout[static_cast<std::size_t>(field)];
-}
-
-/// @copydoc layoutOf(PendingAbruptField)
-[[nodiscard]] constexpr ContextLayoutRow<RefField> const& layoutOf(RefField field) noexcept
-{
-    return RefFieldLayout[static_cast<std::size_t>(field)];
+    return RefSlotFieldLayout[static_cast<std::size_t>(field)];
 }
 
 } // namespace isoline::compiler
