@@ -13,9 +13,9 @@ namespace isoline::compiler
 ///
 /// arm64 alone reads it: its clamp's `csel` is followed by `csdb` under AfterClamp, and a call through a
 /// dispatch row loads x27 from the row unconditionally under it instead of keeping a same-instance caller's
-/// (arm64::RowContextEntryTable; ruling docs/design/rulings/p5b/2026-12-13-same-instance-calls-keep-the-context.md).
-/// x86-64 ignores it: its clamp is a `cmov`, which x86-64 does not predict, and it never emitted a barrier
-/// after one.
+/// (arm64::RowContextEntryTable; ruling
+/// docs/design/rulings/p5b/2026-12-13-same-instance-calls-keep-the-context.md). x86-64 ignores it: its clamp
+/// is a `cmov`, which x86-64 does not predict, and it never emitted a barrier after one.
 enum class SpeculationBarrier : uint8_t
 {
     /// The select alone, as Cranelift emits it (its `use_csdb` is off by default): the default. Apple's

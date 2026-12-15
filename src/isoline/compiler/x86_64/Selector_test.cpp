@@ -126,6 +126,21 @@ ModuleBuilder moduleOf(ValueType first, ValueType second, Bytes const& body)
     return moduleOf(first, second, isoline::binary::I32, body);
 }
 
+/// The bytes of wide arithmetic's instruction @p code: 19 i64.add128, 20 i64.sub128, 22 i64.mul_wide_u.
+Bytes wideOpcode(uint8_t code)
+{
+    return { 0xFC, code };
+}
+
+/// A module of one function (param i64 i64 i64) applying the 128-bit @p operation (add128, sub128) to its
+/// parameters and @p high as the right high half, both results dropped.
+ModuleBuilder wideOfConstantHigh(Bytes const& operation, Bytes const& high)
+{
+    auto const i64 = isoline::binary::I64;
+    return moduleOf(
+        i64, i64, i64, code({ localGet(0), localGet(1), localGet(2), high, operation, { 0x1A }, { 0x1A } }));
+}
+
 /// One example of selection: a module and how it is selected.
 struct Example
 {
@@ -332,9 +347,12 @@ std::vector<Example> examples()
         auto const op = opcodeBytes(info.opcode);
         if (isoline::binary::signatureInfo(info.signature).resultCount != 1)
         {
-            // Wide arithmetic: of its parameters, each of its results dropped.
-            result.push_back(
-                Example { .name = name + " of locals", .module = ofParameters(info), .options = {} });
+            // Wide arithmetic: of its parameters, each of its results dropped, without and with every feature
+            // (mul_wide_u's mulx is BMI2's).
+            for (auto const features: { MachineCpuFeatures {}, AllFeatures })
+                result.push_back(Example { .name = name + " of locals",
+                                           .module = ofParameters(info),
+                                           .options = SelectionOptions { .features = features } });
             continue;
         }
         if (operands.size() == 1)
@@ -386,6 +404,11 @@ std::vector<Example> examples()
             }
         }
     }
+    // A 128-bit add and sub of a right high half that is a small constant: adc and sbb of an imm8.
+    for (auto const& wide: { wideOpcode(19), wideOpcode(20) })
+        result.push_back(Example { .name = "a 128-bit operation of a constant high half",
+                                   .module = wideOfConstantHigh(wide, i64Const(0)),
+                                   .options = {} });
     for (auto const& eqz: { Bytes { 0x45 }, Bytes { 0x50 } })
     {
         auto const type = eqz[0] == 0x45 ? isoline::binary::I32 : isoline::binary::I64;
@@ -1144,6 +1167,75 @@ TEST_CASE("Selector.rotatesByAConstantTakeThreeAddressesWithBmi2")
         CHECK_FALSE(std::ranges::contains(rorx, row.baseline));
         CHECK(std::ranges::count(rorx, std::string_view { "Mov64RR" })
               == std::ranges::count(baseline, std::string_view { "Mov64RR" }) - 1);
+    }
+}
+
+TEST_CASE("Selector.unsignedWideProductsTakeMulxWithBmi2")
+{
+    // i64.mul_wide_u with BMI2 is one mulx: the multiplicand read in rdx, the product's halves into
+    // registers of their own, rax untouched (wide-bignum-mul's mov; mov rax; mul; mov; mov). Without BMI2 it
+    // is mul of a copy of the multiplicand, the product in rdx:rax: one register copy more. mul_wide_s keeps
+    // imul either way, mulx having no signed form. WideArithmetic.loweringsMatchNumerics runs all three.
+    auto const i64 = isoline::binary::I64;
+    auto const namesWith = [&](uint8_t operation, MachineCpuFeatures features) {
+        auto const body = code({ localGet(0), localGet(1), wideOpcode(operation), { 0x1A }, { 0x1A } });
+        return namesOf(
+            *selectOf(moduleOf(i64, i64, body), SelectionOptions { .features = features })->function);
+    };
+    auto const baseline = namesWith(22, MachineCpuFeatures {});
+    auto const mulx = namesWith(22, AllFeatures);
+    auto const mulxOnly =
+        namesWith(22, MachineCpuFeatures {}.with(isoline::compiler::machine::CpuFeature::Bmi2));
+    auto const signedProduct = namesWith(21, AllFeatures);
+    INFO(joined(baseline) << " / " << joined(mulx) << " / " << joined(signedProduct));
+    CHECK(std::ranges::count(baseline, std::string_view { "Mul64R" }) == 1);
+    CHECK_FALSE(std::ranges::contains(baseline, std::string_view { "Mulx64RRR" }));
+    CHECK(std::ranges::count(mulx, std::string_view { "Mulx64RRR" }) == 1);
+    CHECK_FALSE(std::ranges::contains(mulx, std::string_view { "Mul64R" }));
+    CHECK(std::ranges::count(mulx, std::string_view { "Mov64RR" })
+          == std::ranges::count(baseline, std::string_view { "Mov64RR" }) - 1);
+    CHECK(std::ranges::count(mulxOnly, std::string_view { "Mulx64RRR" }) == 1);
+    CHECK(std::ranges::count(signedProduct, std::string_view { "Imul64R" }) == 1);
+    CHECK_FALSE(std::ranges::contains(signedProduct, std::string_view { "Mulx64RRR" }));
+}
+
+TEST_CASE("Selector.carryChainsReadASmallConstantHighHalfAsAnImmediate")
+{
+    // An i64.add128 or i64.sub128 whose right high half is a constant that fits an imm8 is adc or sbb of
+    // the immediate: the constant in no register (wide-bignum-mul's mov r11d, 0 before each adc of a word
+    // added to a 128-bit value). A wider constant stays in a register. WideArithmetic.loweringsMatchNumerics
+    // runs them.
+    struct Row
+    {
+        std::string_view name;
+        Bytes operation;            ///< add128 or sub128.
+        Bytes high;                 ///< The right high half.
+        std::string_view immediate; ///< The high halves' form of an imm8.
+        std::string_view registers; ///< Their form of a register.
+        std::ptrdiff_t immediates; ///< How many of the immediate form it takes: 1, or 0 for a wider constant.
+    };
+    auto const rows = std::to_array<Row>({
+        { "add128 of 0", wideOpcode(19), i64Const(0), "Adc64RI8", "Adc64RR", 1 },
+        { "add128 of 127", wideOpcode(19), i64Const(127), "Adc64RI8", "Adc64RR", 1 },
+        { "add128 of -128", wideOpcode(19), i64Const(-128), "Adc64RI8", "Adc64RR", 1 },
+        { "add128 of 128", wideOpcode(19), i64Const(128), "Adc64RI8", "Adc64RR", 0 },
+        { "sub128 of 0", wideOpcode(20), i64Const(0), "Sbb64RI8", "Sbb64RR", 1 },
+        { "sub128 of -1", wideOpcode(20), i64Const(-1), "Sbb64RI8", "Sbb64RR", 1 },
+        { "sub128 of 2^32", wideOpcode(20), i64Const(int64_t { 1 } << 32), "Sbb64RI8", "Sbb64RR", 0 },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const namesOfHigh = [&](Bytes const& high) {
+            return namesOf(*selectOf(wideOfConstantHigh(row.operation, high), SelectionOptions {})->function);
+        };
+        auto const names = namesOfHigh(row.high);
+        // The same of a register high half: as many instructions, but for a wider constant's materialization.
+        auto const ofRegister = namesOfHigh(localGet(2));
+        INFO(joined(names) << " / " << joined(ofRegister));
+        CHECK(std::ranges::count(names, row.immediate) == row.immediates);
+        CHECK(std::ranges::count(names, row.registers) == 1 - row.immediates);
+        CHECK(std::ssize(names) == std::ssize(ofRegister) + 1 - row.immediates);
     }
 }
 

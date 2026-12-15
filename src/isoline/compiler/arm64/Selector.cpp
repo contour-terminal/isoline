@@ -537,6 +537,13 @@ namespace
         { .operation = Operation::I64Ne, .test = ZeroTest::IsNonZero, .operandCount = 2 },
     });
 
+    /// What is known of an I32 register's bits 63:32 (isZeroExtendedI32()).
+    enum class UpperHalf : uint8_t
+    {
+        Unknown, ///< Anything: a merge, a load, a call's result, a parameter, or an X form's write.
+        Zero,    ///< Zero: W forms alone wrote it.
+    };
+
     /// The ands a bit test folds: a single-bit mask of the value.
     constexpr auto BitTestAnds = std::to_array<Operation>({ Operation::I32And, Operation::I64And });
 
@@ -605,6 +612,7 @@ namespace
             _blockOf(function.instructionCount(), 0, &_memory),
             _blocks(function.blockCount(), intermediate::Unnumbered, &_memory),
             _predecessors(function.blockCount(), 0, &_memory),
+            _onlyPredecessor(function.blockCount(), intermediate::Unnumbered, &_memory),
             _resultTypes { &_memory },
             _leaderStamp(function.blockCount(), intermediate::Unnumbered, &_memory),
             _leader(function.blockCount(), 0, &_memory),
@@ -612,6 +620,7 @@ namespace
             _checkedIndexUses(function.valueCount(), 0, &_memory),
             _widened(function.valueCount(), std::nullopt, &_memory),
             _boundLess(function.valueCount(), std::nullopt, &_memory),
+            _upperHalves(function.valueCount(), UpperHalf::Unknown, &_memory),
             _frameAccounting { intermediate::frameAccountingOf(function) }
         {
         }
@@ -695,7 +704,11 @@ namespace
                         auto const leaders = edgeLeadersOf(index, targets);
                         for (auto const [slot, target]: core::views::enumerate(targets))
                             if (leaders[static_cast<std::size_t>(slot)] == static_cast<std::size_t>(slot))
-                                ++_predecessors[std::to_underlying(target.block)];
+                            {
+                                auto const into = std::to_underlying(target.block);
+                                _onlyPredecessor[into] =
+                                    ++_predecessors[into] == 1 ? block : intermediate::Unnumbered;
+                            }
                     }
                 }
             }
@@ -710,16 +723,77 @@ namespace
             return index;
         }
 
-        /// Whether a load or an atomic load of an I32 defines @p value: a W register's write, which zeroed
-        /// the register's upper half.
-        [[nodiscard]] bool isLoadedI32(ValueId value) const noexcept
+        /// Whether one of AlwaysWWrittenI32Operations defines @p value, an I32: a W register's write, which
+        /// zeroed the register's upper half, whatever row selected it.
+        [[nodiscard]] bool isAlwaysWWrittenI32(ValueId value) const noexcept
         {
             auto const definition = definitionOf(value);
             if (!definition)
                 return false;
             auto const& defined = _function.instruction(*definition);
-            return (defined.operation == Operation::Load || defined.operation == Operation::AtomicLoad)
+            return std::ranges::contains(AlwaysWWrittenI32Operations, defined.operation)
                    && defined.type == intermediate::Type::I32;
+        }
+
+        /// Whether @p value, an I32, is zero-extended in its register: noteUpperHalves() saw the row that
+        /// selected its definition, an operation of ZeroExtendingI32Operations or
+        /// AlwaysWWrittenI32Operations, write its register as a W register alone (Arm's rule: a write to a W
+        /// register clears bits 63:32 of its X register). Nothing else is taken for one: not a block's
+        /// parameter (a merge of what its edges pass), a call's result or a function's parameter (AAPCS64
+        /// leaves an argument's upper half unspecified); the guards' contract lets any I32 register hold bits
+        /// there (intermediate/Guards.hpp). The register allocator's moves and spills keep all 64 bits of a
+        /// General register (a MovX, a StrX and LdrX), so a definition moved or spilled stays one.
+        [[nodiscard]] bool isZeroExtendedI32(ValueId value) const noexcept
+        {
+            return _upperHalves[std::to_underlying(value)] == UpperHalf::Zero;
+        }
+
+        /// Notes the results of the row just emitted for the instruction at @p index whose upper half is
+        /// zero: an I32 of an operation ZeroExtendingI32Operations lists, or of AlwaysWWrittenI32Operations
+        /// (isAlwaysWWrittenI32()), whose register every instruction the row appended since the @p before-th
+        /// that writes it writes as a W register. What the row emits decides, not the operation: a result the
+        /// row binds to another value's register, or defines by a pseudo or an X register's write, stays
+        /// unknown.
+        void noteUpperHalves(uint32_t index, uint32_t before)
+        {
+            auto const& instruction = _function.instruction(index);
+            auto const listed = std::ranges::contains(ZeroExtendingI32Operations, instruction.operation);
+            for (auto const result: _function.operands(instruction.results))
+                if (_function.typeOf(result) == intermediate::Type::I32
+                    && (listed || isAlwaysWWrittenI32(result))
+                    && writesOnlyW(_machine.name(registerOf(result)), before))
+                    _upperHalves[std::to_underlying(result)] = UpperHalf::Zero;
+        }
+
+        /// Whether an instruction appended since the @p before-th writes @p reg, and every one that does
+        /// writes it as a W register: an instruction form whose operand slot for it is spelled as one
+        /// (RegisterView::Word), a W arithmetic form or a W load alike.
+        [[nodiscard]] bool writesOnlyW(machine::RegisterName reg, uint32_t before) const noexcept
+        {
+            auto writes = 0U;
+            for (auto const position: std::views::iota(before, _machine.instructionCount()))
+                for (auto const [slot, operand]: core::views::enumerate(_machine.operands(position)))
+                {
+                    auto const* const written = std::get_if<machine::RegisterOperand>(&operand);
+                    if (written == nullptr || written->name != reg
+                        || written->role == machine::OperandRole::Use)
+                        continue;
+                    auto const mnemonic = mnemonicOf(_machine.instruction(position).opcode);
+                    if (!mnemonic)
+                        return false;
+                    auto const slots = encodingRow(*mnemonic).slots;
+                    if (static_cast<std::size_t>(slot) >= slots.size()
+                        || slots[static_cast<std::size_t>(slot)].view != RegisterView::Word)
+                        return false;
+                    ++writes;
+                }
+            return writes != 0;
+        }
+
+        /// What a guard of the I32 index @p value knows of its register's upper half (IndexHighHalf).
+        [[nodiscard]] IndexHighHalf indexHighHalfOf(ValueId value) const noexcept
+        {
+            return isZeroExtendedI32(value) ? IndexHighHalf::Zero : IndexHighHalf::Unknown;
         }
 
         /// The constant @p value is, if an integer constant defines it: its bits, zero above an I32's.
@@ -1043,8 +1117,8 @@ namespace
                         return std::nullopt;
                     return Match {};
                 }
-                case Pattern::LoadedI32Operand:
-                    if (!isLoadedI32(operands[0]))
+                case Pattern::ZeroExtendedI32Operand:
+                    if (!isAlwaysWWrittenI32(operands[0]))
                         return std::nullopt;
                     return Match {};
                 case Pattern::SplatOperand:
@@ -1070,6 +1144,28 @@ namespace
                     return Match { .immediates = { operands[3] } };
             }
             return std::nullopt; // uncovered(pattern-without-case)
+        }
+
+        /// The step countdown the direct tail call at @p index, leaving @p pending of its frame's release to
+        /// the callee's tail entry, hands that entry (TailCountdown): none (an Immediate) where it leaves
+        /// none (NoPendingRelease); else the live one's register (liveCountdownAt()), or the stored one
+        /// loaded, which a tail call finds stored (the translation stores it before the call's checks).
+        [[nodiscard]] MachineOperand tailCountdown(uint32_t index, int64_t pending)
+        {
+            if (pending == NoPendingRelease)
+                return immediate(0);
+            auto const live = liveCountdownAt(index);
+            switch (live.source)
+            {
+                case LiveCountdown::Source::Value: return _writer.use(registerOf(live.value));
+                case LiveCountdown::Source::Entry:
+                    Require(_entryCountdown.has_value()); // tailCallsHandTheEntryCountdown() saw this call
+                    return _writer.use(*_entryCountdown);
+                case LiveCountdown::Source::Stored: break;
+            }
+            auto const stored = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::LdrX, { _writer.def(stored), stateAt(ExecutionStateField::StepsLeft) });
+            return _writer.use(stored);
         }
 
         /// Whether the instruction at @p index, an entry poll or a frame charge (Require: in the entry
@@ -1323,6 +1419,7 @@ namespace
                     _callClobbers = machine::ClobberScope::Unpreserved;
                     if (safepoint)
                         recordSafepoint(index, *safepoint, before);
+                    noteUpperHalves(index, before);
                 }
             }
             return {};
@@ -1406,6 +1503,89 @@ namespace
             }
         }
 
+        /// The live step countdown at the instruction at @p index, where a tail call there finds it in a
+        /// register (liveCountdownAt()).
+        struct LiveCountdown
+        {
+            /// Where it is.
+            enum class Source : uint8_t
+            {
+                Stored, ///< Only in the execution state, which holds it where a tail call is.
+                Value,  ///< In value's register.
+                Entry,  ///< Where the FunctionEntry poll left it (EntryCountdown), as no load of it took it.
+            };
+            Source source = Source::Stored; ///< Where it is.
+            ValueId value {};               ///< Source::Value's value.
+        };
+
+        /// The live step countdown at the instruction at @p index: what the latest instruction before it that
+        /// changes, stores or reloads it (endsTrapCountdown()) made live, searched back through its block
+        /// and, while a block has only one incoming edge, through the block it comes from (which dominates
+        /// it, so that its values are this one's; one the edge passes as a parameter is the same countdown);
+        /// or the FunctionEntry poll's, reached at the prologue's. Only the stored one past a call, which
+        /// leaves the state holding the callee's countdown until a reload, past any other pollStored, which
+        /// charges the stored countdown, or at a merge.
+        [[nodiscard]] LiveCountdown liveCountdownAt(uint32_t index) const noexcept
+        {
+            using Source = LiveCountdown::Source;
+            auto block = _blockOf[index];
+            auto end = std::size_t { _position[index] };
+            for ([[maybe_unused]] auto const step: std::views::iota(uint32_t { 0 }, _function.blockCount()))
+            {
+                auto const instructions =
+                    std::span { _function.block(BlockId { block }).instructions }.first(end);
+                for (auto const at: instructions | std::views::reverse)
+                {
+                    auto const& instruction = _function.instruction(at);
+                    auto const isCountdown = [&] {
+                        return _function.immediates(instruction.immediates)[0]
+                               == std::to_underlying(intermediate::ContextValue::StepCountdown);
+                    };
+                    switch (intermediate::countdownRuleOf(instruction.operation))
+                    {
+                        case intermediate::CountdownRule::Changes:
+                            return { .source = Source::Value,
+                                     .value = _function.operands(instruction.results)[0] };
+                        case intermediate::CountdownRule::Stores:
+                            if (isCountdown())
+                                return { .source = Source::Value,
+                                         .value = _function.operands(instruction.operands)[0] };
+                            break;
+                        case intermediate::CountdownRule::Reloads:
+                            if (isCountdown())
+                                return { .source = Source::Value,
+                                         .value = _function.operands(instruction.results)[0] };
+                            break;
+                        case intermediate::CountdownRule::ReadsStored:
+                            if (block == 0 && _position[at] == 0 && isAtFunctionEntry(at))
+                                return { .source = Source::Entry };
+                            return {};
+                        case intermediate::CountdownRule::Call: return {};
+                        case intermediate::CountdownRule::Neutral:
+                        case intermediate::CountdownRule::TrapSite:
+                        case intermediate::CountdownRule::TrapsStore: break;
+                    }
+                }
+                block = _onlyPredecessor[block];
+                if (block == intermediate::Unnumbered)
+                    return {};
+                end = _function.block(BlockId { block }).instructions.size();
+            }
+            return {}; // a cycle of single edges, which no reachable block is on
+        }
+
+        /// Whether a direct tail call of the function hands its callee the countdown the FunctionEntry poll
+        /// left (LiveCountdown::Source::Entry), which the entry then copies out of EntryCountdown.
+        [[nodiscard]] bool tailCallsHandTheEntryCountdown() const noexcept
+        {
+            for (auto const index: std::views::iota(uint32_t { 0 }, _function.instructionCount()))
+                if (_function.instruction(index).operation == Operation::ReturnCall
+                    && immediatesOf(index)[0] >= _context.importedFunctions
+                    && liveCountdownAt(index).source == LiveCountdown::Source::Entry)
+                    return true;
+            return false;
+        }
+
         /// Whether instruction @p index ends what a TrapCountdown named to the trap sites after it: a poll
         /// changes the countdown, and a call, or a store or reload of it, leaves the state holding the live
         /// one.
@@ -1475,6 +1655,8 @@ namespace
             _entryCountdownLoad = entryCountdownLoad();
             if (_entryCountdownLoad)
                 define(*_entryCountdownLoad, copyIn(physical(EntryCountdown), RegisterClass::General));
+            else if (tailCallsHandTheEntryCountdown())
+                _entryCountdown = copyIn(physical(EntryCountdown), RegisterClass::General);
             auto const hidden = assignment.arguments.locations.size() - parameterTypes.size();
             auto arguments = std::pmr::vector<VirtualRegister> { &_memory };
             for (auto const [index, type]: core::views::enumerate(parameterTypes))
@@ -2353,8 +2535,8 @@ namespace
                                                             : _context.config.spectre;
         }
 
-        /// The guard at the root of @p pointer's guardAddress chain.
-        [[nodiscard]] Operation rootGuardOfPointer(ValueId pointer) const noexcept
+        /// The guard at the root of @p pointer's guardAddress chain: its instruction.
+        [[nodiscard]] uint32_t rootGuardIndexOfPointer(ValueId pointer) const noexcept
         {
             auto value = pointer;
             while (true)
@@ -2362,11 +2544,28 @@ namespace
                 auto const definition = definitionOf(value);
                 // GuardedUseTable: a guardAddress's pointer comes from its guard, through guardAddress only.
                 ISOLINE_INVARIANT(definition.has_value());
-                auto const operation = _function.instruction(*definition).operation;
-                if (operation != Operation::GuardAddress)
-                    return operation;
+                if (_function.instruction(*definition).operation != Operation::GuardAddress)
+                    return *definition;
                 value = operandsOf(*definition)[0];
             }
+        }
+
+        /// The guard at the root of @p pointer's guardAddress chain.
+        [[nodiscard]] Operation rootGuardOfPointer(ValueId pointer) const noexcept
+        {
+            return _function.instruction(rootGuardIndexOfPointer(pointer)).operation;
+        }
+
+        /// Whether a guardAddress of @p pointer keeps its root's 0: not where the root is an index-clamped
+        /// checkMemory (MemoryClamp::Index), whose select leaves the base, never 0, and whose bytes, which
+        /// every access its chain moves to lies within (BoundsChecks' rule (b): it covers them), the memory's
+        /// declared minimum holds; base + offset is then a byte of that minimum under misspeculation too.
+        [[nodiscard]] SpectreGuard guardAddressSpectreOf(ValueId pointer) const noexcept
+        {
+            auto const root = rootGuardIndexOfPointer(pointer);
+            if (_function.instruction(root).operation == Operation::CheckMemory && isIndexClamped(root))
+                return SpectreGuard::Disabled;
+            return spectreOf(_function.instruction(root).operation);
         }
 
         /// The start of the access memory pointer @p pointer was checked for, in a register: the pointer less
@@ -3001,10 +3200,6 @@ namespace
             }
         }
 
-        /// @p check of the 32-bit memory check at @p index, given its index's widening where checks share it:
-        /// where its end would be an add of it (takesAWidenedIndex()) and its index is that of another check,
-        /// the index zero-extended once in its block (a W move), each check of it there then an X add of its
-        /// span to that.
         /// The return_call of a function of the module right after the instruction at @p index in its block,
         /// if one is: what a leaveFrame there leaves its release to (Pattern::IntoDirectTailCall).
         [[nodiscard]] std::optional<uint32_t> directTailCallAfter(uint32_t index) const noexcept
@@ -3088,18 +3283,27 @@ namespace
             return check;
         }
 
-        /// @p check as checkMemory32() takes it: index-clamped with its limit (clampedFor()), or else with
-        /// its index widened where its checks share it (widenedFor()).
-        [[nodiscard]] MemoryCheck clampedOrWidenedFor(uint32_t index, MemoryCheck const& check)
+        /// @p check as checkMemory32() takes it: index-clamped with its limit (clampedFor()), and its index
+        /// the register a W write defined, or else widened where its checks share it (widenedFor()).
+        [[nodiscard]] MemoryCheck clampedOrWidenedFor(uint32_t index, MemoryCheck check)
         {
+            // An index a W instruction of its own wrote is zero-extended already: its register is its
+            // widening, and no W move is made of it.
+            if (isZeroExtendedI32(operandsOf(index)[0]))
+                check.widenedIndex = registerOf(operandsOf(index)[0]);
             auto const clamped = clampedFor(index, check);
-            return clamped.limit ? clamped : widenedFor(index, clamped);
+            return clamped.widenedIndex ? clamped : widenedFor(index, clamped);
         }
 
+        /// @p check of the 32-bit memory check at @p index, given its index's widening where checks share it:
+        /// where its index is that of another check and the check reads it widened (index-clamped, or an end
+        /// that is an add of it: takesAWidenedIndex()), the index zero-extended once in its block (a W move),
+        /// each check of it there reading that.
         [[nodiscard]] MemoryCheck widenedFor(uint32_t index, MemoryCheck check)
         {
             auto const value = operandsOf(index)[0];
-            if (!takesAWidenedIndex(check) || _checkedIndexUses[std::to_underlying(value)] < 2)
+            if ((!check.limit && !takesAWidenedIndex(check))
+                || _checkedIndexUses[std::to_underlying(value)] < 2)
                 return check;
             auto& widened = _widened[std::to_underlying(value)];
             if (!widened || widened->first != _blockOf[index])
@@ -3220,7 +3424,10 @@ namespace
         std::pmr::vector<uint32_t> _blockOf;      ///< Per instruction, its block.
         std::pmr::vector<uint32_t> _blocks;       ///< Per IR block, its machine block, or Unnumbered.
         std::pmr::vector<uint32_t> _predecessors; ///< Per IR block, its incoming edges.
-        std::pmr::vector<Type> _resultTypes;      ///< The function's results.
+        /// Per IR block, the block of its one incoming edge; Unnumbered where it has another (the entry
+        /// block's from the machine function's entry) or none.
+        std::pmr::vector<uint32_t> _onlyPredecessor;
+        std::pmr::vector<Type> _resultTypes;           ///< The function's results.
         std::optional<VirtualRegister> _resultArea {}; ///< The caller's result area, when it passes one.
         std::pmr::vector<uint32_t>
             _leaderStamp;                      ///< Per IR block, the terminator that last led an edge to it.
@@ -3241,12 +3448,17 @@ namespace
         };
         /// Per bound value, its latest bound − size register; none before one is made.
         std::pmr::vector<std::optional<BoundLess>> _boundLess;
+        /// Per value, whether its register's upper half is known zero (noteUpperHalves()).
+        std::pmr::vector<UpperHalf> _upperHalves;
         uint32_t _entryInstruction = 0; ///< Pseudo::Entry, in the entry block.
         /// Whether the frame's counts are charged or only checked (intermediate::frameAccountingOf()).
         intermediate::FrameAccounting _frameAccounting;
         std::optional<uint32_t> _entryCountdownLoad {}; ///< entryCountdownLoad(), which emitEntry() binds.
-        uint64_t _handled = 0;                          ///< The work done, every phase's (poll()).
-        uint64_t _nextPoll = CancellationInterval;      ///< The work at which poll() next asks.
+        /// The countdown the FunctionEntry poll left, copied where no load of it takes it but a direct tail
+        /// call hands it over (tailCallsHandTheEntryCountdown()).
+        std::optional<VirtualRegister> _entryCountdown {};
+        uint64_t _handled = 0;                     ///< The work done, every phase's (poll()).
+        uint64_t _nextPoll = CancellationInterval; ///< The work at which poll() next asks.
         /// The clobbers of the call the row being emitted makes: every register where it is a safepoint with
         /// exception edges (P5b Decision D15).
         machine::ClobberScope _callClobbers = machine::ClobberScope::Unpreserved;
@@ -3532,9 +3744,13 @@ namespace
                     emitTailThroughRow(importRow(function), arguments);
                     return;
                 }
+                auto const callee = static_cast<uint32_t>(function - _context.importedFunctions);
+                auto const pending = pendingReleaseOf(index);
                 auto const lead =
-                    std::array { immediate(static_cast<int64_t>(function - _context.importedFunctions)),
-                                 immediate(pendingReleaseOf(index)) };
+                    std::array { immediate(static_cast<int64_t>(callee)),
+                                 immediate(pending),
+                                 immediate(static_cast<int64_t>(_context.module.frameCost(callee))),
+                                 tailCountdown(index, pending) };
                 emitTailCall(CallShape { .pseudo = Pseudo::TailCallDirect,
                                          .layout = pseudoRows::TailDirectLayout,
                                          .convention = _internal,
@@ -3610,12 +3826,13 @@ namespace
             case EmitterKind::GuardAddress:
                 // Always of a checkMemory's register: the verifier refuses a guardAddress of a guard-page
                 // address (FaultingRoot), so none moves an address of _indexed on.
-                // Its root's select is the clamp, and 0 stays 0; a root that needs none has none to keep.
+                // Its root's select is the clamp, and 0 stays 0; a root that needs none has none to keep, nor
+                // does an index-clamped one, whose select leaves the base (guardAddressSpectreOf()).
                 define(index,
                        guardAddress(_writer,
                                     registerOf(operands[0]),
                                     immediatesOf(index)[0],
-                                    spectreOf(rootGuardOfPointer(operands[0])),
+                                    guardAddressSpectreOf(operands[0]),
                                     _context.config.speculationBarrier));
                 return;
             case EmitterKind::InBoundsAddress:
@@ -3686,6 +3903,7 @@ namespace
                        checkTable(_writer,
                                   TableCheck { .index = registerOf(operands[0]),
                                                .indexType = _function.typeOf(operands[0]),
+                                               .indexHighHalf = indexHighHalfOf(operands[0]),
                                                .data = fieldOf(TableViewField::Data),
                                                .size = fieldOf(TableViewField::Size),
                                                .code = static_cast<runtime::TrapCode>(immediates[1]),

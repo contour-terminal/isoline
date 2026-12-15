@@ -80,6 +80,10 @@ ISOLINE_ENCODING(Sub32RI8, ModRmImmediate, None, W0, (0x83), Digit5,   Bits8,  (
 // the low halves' add or sub left (P5b Decision D9).
 ISOLINE_ENCODING(Adc64RR,  ModRmRegister,  None, W1, (0x11), Register, None,  (useDef(G64), use(G64)), "adc {0}, {1}")
 ISOLINE_ENCODING(Sbb64RR,  ModRmRegister,  None, W1, (0x19), Register, None,  (useDef(G64), use(G64)), "sbb {0}, {1}")
+// Their imm8 forms: a high half that is a small constant (most often zero, a carry's propagation alone) read
+// as an immediate rather than materialized into a register.
+ISOLINE_ENCODING(Adc64RI8, ModRmImmediate, None, W1, (0x83), Digit2,   Bits8,  (useDef(G64), use(S8)),  "adc {0}, {1}")
+ISOLINE_ENCODING(Sbb64RI8, ModRmImmediate, None, W1, (0x83), Digit3,   Bits8,  (useDef(G64), use(S8)),  "sbb {0}, {1}")
 // The counters' sub in memory (as add above).
 ISOLINE_ENCODING(Sub64MR,  ModRmRegister,  None, W1, (0x29), Register, None,  (use(M64), use(G64)), "sub {0}, {1}")
 ISOLINE_ENCODING(Sub32MR,  ModRmRegister,  None, W0, (0x29), Register, None,  (use(M32), use(G32)), "sub {0}, {1}")
@@ -165,6 +169,10 @@ ISOLINE_ENCODING(Rorx32RRI, RegisterModRmImmediate, VexF20F3A, W0, (0xf0), Regis
 // complemented operand in its vvvv, the opcode in the 0F 38 map.
 ISOLINE_ENCODING(Andn64RRR, RegisterVexModRm, Vex0F38, W1, (0xf2), Register, None, (def(G64), use(G64), use(G64)), "andn {0}, {1}, {2}")
 ISOLINE_ENCODING(Andn32RRR, RegisterVexModRm, Vex0F38, W0, (0xf2), Register, None, (def(G32), use(G32), use(G32)), "andn {0}, {1}, {2}")
+// mulx (BMI2): rdx times a register, the full product into two registers of its own, high half (ModRM.reg)
+// and low (vvvv), with no flags written: i64.mul_wide_u without mul's rax and rdx both, where only the
+// multiplicand is fixed (rdx); a VEX prefix, the opcode in the 0F 38 map.
+ISOLINE_ENCODING(Mulx64RRR, RegisterVexModRm, VexF20F38, W1, (0xf6), Register, None, (def(G64), def(G64), use(G64), implicitUse(Gpr::Rdx)), "mulx {0}, {1}, {2}")
 
 // Bit counts: lzcnt (LZCNT), tzcnt (BMI1) and popcnt (POPCNT), and the baseline bsr and bsf their fallback
 // rows use.

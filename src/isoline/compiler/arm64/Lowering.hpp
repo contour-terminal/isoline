@@ -491,7 +491,11 @@ class FunctionLowering final: public IPseudoExpander
     void pollSlowPath(IAssembler& assembler, OutOfLinePath const& path);
     void entrySlowPath(IAssembler& assembler, OutOfLinePath const& path);
     void tailEntry(IAssembler& assembler);
-    void releasePendingFrame(IAssembler& assembler, std::optional<uint64_t> cost);
+    void tailEntryOf(IAssembler& assembler, machine::TailEntryKind kind, machine::CodeLabel entry);
+    void moveTailEnteredCounts(IAssembler& assembler, machine::TailEntryKind kind, LocalLabel slow) const;
+    void releasePendingFrame(IAssembler& assembler,
+                             std::optional<uint64_t> cost,
+                             machine::TailEntryKind kind);
     void trapSite(IAssembler& assembler,
                   runtime::TrapCode code,
                   std::optional<machine::PhysicalRegister> subject,
@@ -915,8 +919,10 @@ struct MemoryCheck
     /// stays below 2^32, checkMemory32() forms the end with one W add.
     uint64_t indexMaximum = std::numeric_limits<uint32_t>::max();
     /// A 32-bit memory's index zero-extended into a register of its own (a W move), which the selector
-    /// shares among the checks of one index in a block: where no W add forms the end, an X add of it and the
-    /// encodable offset + size does, so that the reach needs no register of its own.
+    /// shares among the checks of one index in a block, or the index itself where a W write defined it
+    /// (the selector's isZeroExtendedI32()): where no W add forms the end, an X add of it and the encodable
+    /// offset + size does, so that the reach needs no register of its own; an index-clamped check adds it to
+    /// the base.
     std::optional<machine::VirtualRegister> widenedIndex {};
     /// What the clamp replaces (intermediate::memoryClampOf()): Index only for a 32-bit memory's check of
     /// offset 0 whose size the memory's declared minimum holds, which the caller vouches for
@@ -1208,11 +1214,21 @@ inline constexpr auto StoreFormTable = std::to_array<StoreForm>({
                                                  uint64_t offset,
                                                  std::size_t bytes);
 
+/// What a guard knows of an I32 index's upper half: nothing, so that it zero-extends the index by a W move
+/// first, or that it is 0, its definition having written a W register (the selector's isZeroExtendedI32()),
+/// so that it reads the register as it is.
+enum class IndexHighHalf : uint8_t
+{
+    Unknown, ///< An argument's, say: AAPCS64 leaves it unspecified.
+    Zero,    ///< A W register's write zeroed it.
+};
+
 /// One checkTable's operands: the index and the table's view, loaded.
 struct TableCheck
 {
     machine::VirtualRegister index {};                      ///< The index.
     intermediate::Type indexType = intermediate::Type::I32; ///< I32 for a 32-bit table, I64 for a 64-bit one.
+    IndexHighHalf indexHighHalf = IndexHighHalf::Unknown;   ///< An I32 index's upper half.
     machine::VirtualRegister data {};                       ///< TableView::data.
     machine::VirtualRegister size {};                       ///< TableView::size.
     runtime::TrapCode code =
@@ -1221,9 +1237,10 @@ struct TableCheck
     SpeculationBarrier barrier = SpeculationBarrier::None; ///< Whether its clamp is followed by csdb.
 };
 
-/// checkTable: an I32 index zero-extended by a W move, `cmp index, size; b.hs trap`, the element's address
-/// data + index << log2(sizeof(RefSlot)), and under SpectreGuard::Enabled `csel …, xzr, lo; csdb`. Its fields
-/// are then read at their RefSlot offsets, within the slot or the first bytes past 0.
+/// checkTable: an I32 index zero-extended by a W move unless its upper half is 0, `cmp index, size; b.hs
+/// trap`, the element's address data + index << log2(sizeof(RefSlot)), and under SpectreGuard::Enabled `csel
+/// …, xzr, lo; csdb`. Its fields are then read at their RefSlot offsets, within the slot or the first bytes
+/// past 0.
 [[nodiscard]] machine::VirtualRegister checkTable(Writer const& writer, TableCheck const& check);
 
 /// One loadTableRow's operands.

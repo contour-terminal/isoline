@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -16,6 +17,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
@@ -31,6 +33,7 @@
 #include <isoline/compiler/machine/testing/FakeTarget.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
+#include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
@@ -554,6 +557,105 @@ TEST_CASE("StackMaps.rootLiveIntoACallBlockIsStoredAtItsDefinitionAlone")
                 isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module);
             INFO((compiled ? std::string { "compiled" } : isoline::compiler::describe(compiled.error())));
             CHECK(compiled.has_value());
+        }
+    }
+}
+
+TEST_CASE("StackMaps.landingPadsToALoopStayWithinTheirCap")
+{
+    // Forty calls inside a try_table whose four clauses catch to the loop around it: 160 landing pads, each a
+    // back edge. They share one poll of the loop (Translator.landingPadsToALoopShareOneBackEdgePoll); with a
+    // poll and its slow path each, the code outgrew its cap on every target and x86-64 tier, the AVX-512 ones
+    // furthest, as the slow path keeps xmm16 to xmm31 there too: the live fuzzer's AVX-512 finding, refused
+    // ArtifactTooLarge where the reference lowered it. On x86-64 at every SIMD tier, and on arm64.
+    auto file = std::ifstream { std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "differential"
+                                / "exceptions" / "landing-pads-to-a-loop.wat" };
+    REQUIRE(file.good());
+    auto const wat =
+        std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+    auto const module = isoline::execution::testing::moduleOf(wat);
+    // arm64's baseline, then every x86-64 tier.
+    auto targets = std::vector<isoline::compiler::x86_64::SimdTierRow> { { "arm64", {} } };
+    targets.insert(targets.end(),
+                   isoline::compiler::x86_64::SimdTierTable.begin(),
+                   isoline::compiler::x86_64::SimdTierTable.end());
+    for (auto const& [name, features]: targets)
+    {
+        auto const architecture = name == "arm64" ? isoline::compiler::machine::Architecture::Arm64
+                                                  : isoline::compiler::machine::Architecture::X64;
+        if (isoline::compiler::refusesModules(isoline::Feature::ExceptionHandling, architecture))
+            continue;
+        INFO(name);
+        for (auto const mode:
+             { isoline::runtime::ExecutionMode::Production, isoline::runtime::ExecutionMode::Deterministic })
+        {
+            auto const config = isoline::execution::testing::configFor(architecture, mode, features);
+            auto const target = isoline::compiler::machine::createTarget(config.target);
+            REQUIRE(target.has_value());
+            auto arena =
+                isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
+            auto const cancellation = isoline::compiler::CompileCancellation {};
+            auto const compiled =
+                isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module);
+            INFO((compiled ? std::string { "compiled" } : isoline::compiler::describe(compiled.error())));
+            CHECK(compiled.has_value());
+        }
+    }
+}
+
+TEST_CASE("StackMaps.landingPadsToALoopGrowAsForwardEdges")
+{
+    // N calls inside a try_table of K catch_all clauses: N·K landing pads. Catching to the loop around it,
+    // each pad is a back edge, which shares the loop's one poll; catching to a block, a forward edge. Both
+    // grow by N·K pads: the loop's code stays within the block's by its one poll and slow path, and a few
+    // bytes per pad (its jump passes the context values on, some 4 on x86-64), whatever N and K. A poll per
+    // pad made each pad cost the slow path's size too (some 480 bytes on x86-64, 740 on its AVX-512
+    // tiers). On arm64 and every x86-64 SIMD tier.
+    constexpr auto OnePoll = std::ptrdiff_t { 1'024 };
+    constexpr auto PerPad = std::ptrdiff_t { 8 };
+    auto const moduleText = [](int calls, int clauses, std::string_view label) {
+        auto text = std::string { "(module (tag) (func $f) (func (loop $l (block $b (try_table" };
+        for ([[maybe_unused]] auto const clause: std::views::iota(0, clauses))
+            text += std::format(" (catch_all ${})", label);
+        for ([[maybe_unused]] auto const call: std::views::iota(0, calls))
+            text += " (call $f)";
+        return text + ")))))";
+    };
+    auto targets = std::vector<isoline::compiler::x86_64::SimdTierRow> { { "arm64", {} } };
+    targets.insert(targets.end(),
+                   isoline::compiler::x86_64::SimdTierTable.begin(),
+                   isoline::compiler::x86_64::SimdTierTable.end());
+    for (auto const& [name, features]: targets)
+    {
+        auto const architecture = name == "arm64" ? isoline::compiler::machine::Architecture::Arm64
+                                                  : isoline::compiler::machine::Architecture::X64;
+        if (isoline::compiler::refusesModules(isoline::Feature::ExceptionHandling, architecture))
+            continue;
+        INFO(name);
+        auto const config = isoline::execution::testing::configFor(
+            architecture, isoline::runtime::ExecutionMode::Production, features);
+        auto const target = isoline::compiler::machine::createTarget(config.target);
+        REQUIRE(target.has_value());
+        // The code bytes of the second function of @p wat, its entry adapter excluded.
+        auto const bytesOf = [&](std::string const& wat) {
+            auto const module = isoline::execution::testing::moduleOf(wat);
+            auto arena =
+                isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
+            auto const cancellation = isoline::compiler::CompileCancellation {};
+            auto const compiled =
+                isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(*module);
+            INFO((compiled ? std::string { "compiled" } : isoline::compiler::describe(compiled.error())));
+            REQUIRE(compiled.has_value());
+            return static_cast<std::ptrdiff_t>(compiled->adapterOffsets[1])
+                   - static_cast<std::ptrdiff_t>(compiled->functionOffsets[1]);
+        };
+        for (auto const& [calls, clauses]: { std::pair { 10, 2 }, std::pair { 40, 4 }, std::pair { 80, 8 } })
+        {
+            INFO(calls << " calls, " << clauses << " clauses");
+            auto const toLoop = bytesOf(moduleText(calls, clauses, "l"));
+            auto const toBlock = bytesOf(moduleText(calls, clauses, "b"));
+            INFO(toLoop << " bytes to the loop, " << toBlock << " to the block");
+            CHECK(toLoop - toBlock <= OnePoll + (PerPad * calls * clauses));
         }
     }
 }

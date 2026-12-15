@@ -444,9 +444,9 @@ TEST_CASE("Arm64Executed.resultAreaPastTheImmediateReach")
 
 TEST_CASE("Arm64Executed.extendOfALoadedI32")
 {
-    // i64.extend_i32_u of a loaded I32 reuses the load's register (I64ExtendLoadedI32U): its W write zeroed
-    // the upper half, a sign-extending byte load's too, and an atomic load's. Of an argument it keeps its
-    // mov.
+    // i64.extend_i32_u of a loaded I32 reuses the load's register (I64ExtendZeroExtendedI32U): its W write
+    // zeroed the upper half, a sign-extending byte load's too, and an atomic load's. Of an argument it keeps
+    // its mov.
     auto const wat = std::string_view { R"((module (memory 1) (data (i32.const 0) "\ff\ff\ff\ff")
   (func (param i32) (result i64) (i64.extend_i32_u (i32.load (local.get 0))))
   (func (param i32) (result i64) (i64.extend_i32_u (i32.load8_s (local.get 0))))
@@ -464,6 +464,40 @@ TEST_CASE("Arm64Executed.extendOfALoadedI32")
         REQUIRE(called.has_value());
         CHECK(called->front() == Value { I64 { 0xFFFF'FFFFU } });
     }
+}
+
+TEST_CASE("Arm64Executed.zeroExtendedI32Indices")
+{
+    // An I32 index an i32.wrap_i64 or a load defined reaches the table, dispatch and memory guards without a
+    // W move of their own (IndexHighHalf::Zero): the wrap's move dropped the i64's upper half, which must
+    // not reach the bound or the address. Each as the reference runs it, its traps included.
+    auto const wat =
+        std::string_view { R"((module (memory 1) (data (i32.const 0) "\08\00\00\00\00\00\00\00\2a")
+  (type $unary (func (result i32)))
+  (table 8 funcref) (elem (i32.const 3) $three)
+  (func $three (result i32) (i32.const 3))
+  (func (param i64) (result i32) (ref.is_null (table.get 0 (i32.wrap_i64 (local.get 0)))))
+  (func (param i64) (result i32) (call_indirect (type $unary) (i32.wrap_i64 (local.get 0))))
+  (func (param i64) (result i32) (i32.load8_u (i32.wrap_i64 (local.get 0))))
+  (func (param i64) (result i32) (i32.load8_u offset=4096 (i32.wrap_i64 (local.get 0))))
+  (func (param i64) (result i32) (i32.load8_u (i32.load (i32.wrap_i64 (local.get 0)))))
+  (func (param i64) (result i64) (i64.extend_i32_u (i32.wrap_i64 (local.get 0))))
+))" };
+    auto const module = moduleOf(wat);
+    auto instance = compiled(wat);
+    for (auto const function: std::views::iota(1U, 7U))
+        for (auto const argument: std::to_array<uint64_t>({
+                 3,
+                 0xFFFF'FFFF'0000'0003ULL,
+                 0x0000'0001'0000'0000ULL,
+                 0x0000'0005'0000'0009ULL,
+                 0xFFFF'FFFF'FFFF'FFFFULL,
+             }))
+        {
+            CAPTURE(function, argument);
+            auto const arguments = std::vector<Value> { I64 { argument } };
+            CHECK(instance->call(function, arguments) == runReference(module, function, arguments).outcome);
+        }
 }
 
 TEST_CASE("Arm64Executed.cellsPastTheImmediateReach")

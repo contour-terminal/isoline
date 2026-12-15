@@ -226,34 +226,31 @@ endfunction()
 #    implicit declarations are taken for redeclarations of <new>'s, which the BMI's global module fragment
 #    holds too. A bare `import isoline;` declares neither, and reports nothing.
 #  - include-then-import: an Isoline header and `import isoline;` in one TU (D7): 362
-#    readability-redundant-declaration and 51 performance-trivially-destructible. All but four (the global
-#    operator new and delete, as for import-only) are in src/isoline headers, on their declarations, which
-#    the BMI's global module fragment holds as well: each is taken for a redeclaration, and a class with an
-#    implicit destructor for one whose destructor is defaulted on a later declaration.
+#    readability-redundant-declaration. All but four (the global operator new and delete, as for
+#    import-only) are in src/isoline headers, on their declarations, which the BMI's global module fragment
+#    holds as well: each is taken for a redeclaration. (clang-tidy 22.1.8 no longer reports
+#    performance-trivially-destructible here, which earlier 22.x did.)
 #  - import-then-include: the other order (D7), which compiles on Clang only (module-import-then-include's
 #    probe): 129 readability-redundant-declaration, for the same reason, and no
 #    performance-trivially-destructible, so only the one check is lifted there.
 #  - import-reexporting: an importer of a module that re-exports another (`import isoline.recipe_fixture;`,
-#    whose unit does `export import isoline;`), and of nothing else: 366 readability-redundant-declaration
-#    and 51 performance-trivially-destructible, as for include-then-import. Two imported BMIs hold the same
+#    whose unit does `export import isoline;`), and of nothing else: 366 readability-redundant-declaration,
+#    as for include-then-import. Two imported BMIs hold the same
 #    Isoline declarations in their global module fragments, isoline's and the re-exporting module's, whose
 #    headers include Isoline's: each is taken for a redeclaration of the other. isoline_add_module_consumer()
 #    lifts it on every importer of a row with IMPORTS.
 #  - importing-interface-unit: the interface unit of a row with IMPORTS, whose global module fragment
 #    includes its library's headers, which include Isoline's, before `export import isoline;`: an
 #    include-then-import TU as well as an interface unit. On isoline.recipe_fixture's: 1
-#    misc-unused-using-decls, 366 readability-redundant-declaration, 51 performance-trivially-destructible.
+#    misc-unused-using-decls, 366 readability-redundant-declaration.
 set(ISOLINE_MODULE_TIDY_FALSE_POSITIVES
     "interface-unit" "misc-unused-using-decls"
     "import-only" "readability-redundant-declaration"
     "include-then-import" "readability-redundant-declaration"
-    "include-then-import" "performance-trivially-destructible"
     "import-then-include" "readability-redundant-declaration"
     "import-reexporting" "readability-redundant-declaration"
-    "import-reexporting" "performance-trivially-destructible"
     "importing-interface-unit" "misc-unused-using-decls"
-    "importing-interface-unit" "readability-redundant-declaration"
-    "importing-interface-unit" "performance-trivially-destructible")
+    "importing-interface-unit" "readability-redundant-declaration")
 
 # Whether E1 (D13) applies: CMake drives Clang's GNU front end, whose synthetic BMI command carries `-c`,
 # and the Clang is of a version that warns about it. The lowest version measured to warn is the row:
@@ -400,8 +397,7 @@ function(_isoline_add_module_target)
         isoline_apply_build_options(${target} COMPILE -Wno-error=unused-command-line-argument)
     endif()
     # E2 (D13), rows interface-unit of ISOLINE_MODULE_TIDY_FALSE_POSITIVES (misc-unused-using-decls), or for a
-    # unit that imports, importing-interface-unit (that, readability-redundant-declaration and
-    # performance-trivially-destructible).
+    # unit that imports, importing-interface-unit (that and readability-redundant-declaration).
     set(tidyKind interface-unit)
     if(arg_IMPORTS)
         set(tidyKind importing-interface-unit)
