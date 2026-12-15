@@ -1261,10 +1261,18 @@ struct TableRowLoad
 [[nodiscard]] machine::VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load);
 
 /// One checkFunctionReference's operands.
+/// Whether a function reference's check tests it for null.
+enum class ReferenceNullness : uint8_t
+{
+    Unknown,      ///< It may be null: tested, a null one trapping.
+    KnownNonNull, ///< A test or a trap that dominates the check ruled null out: not tested again.
+};
+
 struct FunctionReferenceCheck
 {
-    machine::VirtualRegister reference {}; ///< The Ref's word, null or not.
-    machine::VirtualRegister rows {};      ///< The store's dispatch rows.
+    machine::VirtualRegister reference {};                   ///< The Ref's word, null or not.
+    ReferenceNullness nullness = ReferenceNullness::Unknown; ///< Whether it may be null.
+    machine::VirtualRegister rows {};                        ///< The store's dispatch rows.
     /// Their capacity (ExecutionState::dispatchCapacity), which SpectreGuard::Enabled compares against;
     /// unread under SpectreGuard::Disabled.
     machine::VirtualRegister capacity {};
@@ -1273,7 +1281,8 @@ struct FunctionReferenceCheck
     SpeculationBarrier barrier = SpeculationBarrier::None;   ///< Whether its clamp is followed by csdb.
 };
 
-/// checkFunctionReference: a null reference's kind byte traps (`tst …, #0xff; b.eq trap`), then the row of
+/// checkFunctionReference: a null reference's kind byte traps (`tst …, #0xff; b.eq trap`) unless it is
+/// ReferenceNullness::KnownNonNull, then the row of
 /// the reference's address (word >> 32), rows + address × 24 (P5b Decision D8). The address is never compared
 /// to trap, as the store issued it; under SpectreGuard::Enabled it is compared against the rows' capacity,
 /// and at or past it `csel …, xzr, lo` (then csdb under SpeculationBarrier::AfterClamp) replaces the row's
