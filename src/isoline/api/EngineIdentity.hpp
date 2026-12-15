@@ -10,6 +10,7 @@
 #include <isoline/Features.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/ObserverPolls.hpp>
+#include <isoline/compiler/RowContextEntry.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -76,6 +77,9 @@ struct EngineIdentity
     /// Whether the compiled engine's Spectre clamps are followed by a speculation barrier
     /// (EngineConfig::speculationBarrier), which changes arm64's code; None for the interpreters.
     compiler::SpeculationBarrier speculationBarrier = compiler::SpeculationBarrier::None;
+    /// How the compiled engine's calls through a dispatch row enter the row's context
+    /// (EngineConfig::rowContextEntry), which changes arm64's code; AlwaysLoaded for the interpreters.
+    compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::AlwaysLoaded;
 
     /// Two identities are equal when every field is.
     bool operator==(EngineIdentity const&) const = default;

@@ -100,6 +100,7 @@ ISOLINE_KEYED_TABLE(platform::PlatformTable, "one row per (operating system, arc
 ISOLINE_LAST_ENUMERATOR(runtime::LastExecutionMode, "no table is indexed by it: the identity encoding (cache/IdentityEncoding.cpp) range-checks it")
 ISOLINE_LAST_ENUMERATOR(compiler::LastObserverPolls, "no table is indexed by it: the identity encoding (cache/IdentityEncoding.cpp) range-checks it")
 ISOLINE_LAST_ENUMERATOR(compiler::LastSpectreGuard, "no table is indexed by it: the identity encoding (cache/IdentityEncoding.cpp) range-checks it")
+ISOLINE_LAST_ENUMERATOR(compiler::LastRowContextEntry, "no table is indexed by it: the identity encoding (cache/IdentityEncoding.cpp) range-checks it")
 ISOLINE_LAST_ENUMERATOR(compiler::machine::LastOperatingSystemAbi, "no table is indexed by it: the identity encoding (cache/IdentityEncoding.cpp) range-checks it")
 ISOLINE_LAST_ENUMERATOR(platform::LastOperatingSystem, "with LastArchitecture, sizes PlatformTable's (system, architecture) pairs")
 ISOLINE_LAST_ENUMERATOR(platform::LastArchitecture, "with LastOperatingSystem, sizes PlatformTable's (system, architecture) pairs")
