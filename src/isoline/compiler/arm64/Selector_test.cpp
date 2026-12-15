@@ -3331,3 +3331,44 @@ TEST_CASE("Arm64Selector.aLoopsBoundLimitIsMadeOnceWhereTheBoundIs")
     REQUIRE(check != names.end());
     CHECK(view.begin() < check);
 }
+
+TEST_CASE("Arm64Selector.aCallRefTestsNoReferenceANullTestRuledOut")
+{
+    // call_ref tests its reference's kind byte for null (ands, then TrapIf) unless a test that dominates it
+    // ruled null out: br_on_null's branch, whose non-null edge leads to it, or ref.as_non_null's trap before
+    // it. A reference nothing tested, and one tested on another path only, are tested.
+    struct Row
+    {
+        std::string_view name;
+        std::string_view body;
+        std::size_t tests;
+    };
+    for (auto const& row: std::to_array<Row>({
+             { "untested", "(call_ref $f (local.get 0) (local.get 1))", 1 },
+             { "past br_on_null",
+               "(block $null (result i32) (call_ref $f (local.get 0) (br_on_null $null (local.get 1))) "
+               "(return))",
+               1 },
+             { "past ref.as_non_null", "(call_ref $f (local.get 0) (ref.as_non_null (local.get 1)))", 1 },
+             { "tested on another path",
+               "(if (result i32) (ref.is_null (local.get 1)) (then (i32.const 0))"
+               " (else (i32.const 1))) (drop) (call_ref $f (local.get 0) (local.get 1))",
+               2 },
+         }))
+    {
+        INFO(row.name);
+        auto const wat =
+            std::format("(module (type $f (func (param i32) (result i32))) (func (param i32) (param "
+                        "(ref null $f)) (result i32) {}))",
+                        row.body);
+        auto const selected = selectOf(
+            isoline::compiler::arm64::testing::bytesOf(wat),
+            SelectionOptions { .frame = isoline::compiler::arm64::testing::FrameRewrite::None,
+                               .optimization = isoline::compiler::arm64::testing::Optimization::Passes });
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::cmp_equal(std::ranges::count(names, std::string_view { "AndsImmediateX" })
+                                 + std::ranges::count(names, std::string_view { "TstImmediateX" }),
+                             row.tests));
+    }
+}

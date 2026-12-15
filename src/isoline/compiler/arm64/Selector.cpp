@@ -1537,6 +1537,45 @@ namespace
             }
         }
 
+        /// Whether @p reference is non-null at the instruction at @p index: a trapIf on its ref.is_null (as
+        /// ref.as_non_null makes) comes before it, in its block or, while a block has only one incoming edge,
+        /// in the block it comes from; or such a block ends in a branch on its ref.is_null (as br_on_null
+        /// makes) whose zero edge is that one edge. A Ref is a value: what one test ruled out stays ruled
+        /// out.
+        [[nodiscard]] bool isKnownNonNull(ValueId reference, uint32_t index) const noexcept
+        {
+            auto const testsIt = [&](ValueId condition) {
+                auto const definition = definitionOf(condition);
+                return definition && _function.instruction(*definition).operation == Operation::RefIsNull
+                       && operandsOf(*definition)[0] == reference;
+            };
+            auto block = _blockOf[index];
+            auto end = std::size_t { _position[index] };
+            for ([[maybe_unused]] auto const step: std::views::iota(uint32_t { 0 }, _function.blockCount()))
+            {
+                for (auto const at: std::span { _function.block(BlockId { block }).instructions }.first(end))
+                    if (_function.instruction(at).operation == Operation::TrapIf
+                        && testsIt(operandsOf(at)[0]))
+                        return true;
+                auto const from = _onlyPredecessor[block];
+                if (from == intermediate::Unnumbered)
+                    return false;
+                auto const& instructions = _function.block(BlockId { from }).instructions;
+                auto const& terminator = _function.instruction(instructions.back());
+                if (terminator.operation == Operation::Branch
+                    && testsIt(_function.operands(terminator.operands)[0]))
+                {
+                    auto const targets = _function.targets(terminator);
+                    if (std::to_underlying(targets[1].block) == block
+                        && std::to_underlying(targets[0].block) != block)
+                        return true;
+                }
+                block = from;
+                end = instructions.size();
+            }
+            return false; // a cycle of single edges, which no reachable block is on
+        }
+
         /// The load of a word of memory 0's view right after the one at @p index, of the word beside its own,
         /// which one ldp then reads with it: the translation loads the view's context values one after
         /// another (Translation::loadContext()), base and bound alike.
@@ -4102,6 +4141,9 @@ namespace
                     checkFunctionReference(_writer,
                                            FunctionReferenceCheck {
                                                .reference = registerOf(operands[0]),
+                                               .nullness = isKnownNonNull(operands[0], index)
+                                                               ? ReferenceNullness::KnownNonNull
+                                                               : ReferenceNullness::Unknown,
                                                .rows = dispatchRows(),
                                                .capacity = dispatchCapacity(),
                                                .code = static_cast<runtime::TrapCode>(immediatesOf(index)[0]),
