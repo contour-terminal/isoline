@@ -2184,3 +2184,35 @@ TEST_CASE("Translator.callRefOmitsTheNullTestOfAProvedReference")
         CHECK(found == nullness);
     }
 }
+
+TEST_CASE("Translator.contextOnReturnFollowsTheTailCalls")
+{
+    // Which functions return with the InstanceContext they were entered with (P5b Decision D7): a tail call
+    // that may cross instances (return_call_indirect, return_call_ref, a return_call of an import) makes its
+    // function MayDiffer, and so does a direct return_call of a MayDiffer function, through any chain or
+    // cycle; a returning call never does, whatever it calls.
+    constexpr auto Wat = std::string_view { R"((module
+  (type $t (func (result i32)))
+  (import "m" "f" (func $import (result i32)))
+  (table 1 funcref)
+  (func $leaf (result i32) (i32.const 1))
+  (func $crosses (result i32) (return_call_indirect (type $t) (i32.const 0)))
+  (func $tailsImport (result i32) (return_call $import))
+  (func $chain (result i32) (return_call $crosses))
+  (func $chainOfChain (result i32) (return_call $chain))
+  (func $callsCrossing (result i32) (call $crosses))
+  (func $callsImport (result i32) (call $import))
+  (func $ping (param i32) (result i32)
+    (if (result i32) (local.get 0) (then (return_call $pong (i32.sub (local.get 0) (i32.const 1))))
+      (else (i32.const 0))))
+  (func $pong (param i32) (result i32) (return_call $ping (local.get 0)))
+  (func $tailsLeaf (result i32) (return_call $leaf))
+  (func $dead (result i32) (return (i32.const 0)) (return_call_indirect (type $t) (i32.const 0))))
+)" };
+    using isoline::compiler::machine::ContextOnReturn;
+    using enum ContextOnReturn;
+    auto const translated = translatedText(Wat);
+    CHECK(isoline::compiler::translation::contextOnReturnOf(*translated->module)
+          == std::vector<ContextOnReturn> {
+              Kept, MayDiffer, MayDiffer, MayDiffer, MayDiffer, Kept, Kept, Kept, Kept, Kept, MayDiffer });
+}

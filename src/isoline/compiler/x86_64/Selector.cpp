@@ -672,6 +672,43 @@ namespace
             return TestedAnd { .conjunction = *definition, .mask = operands[1] };
         }
 
+        /// The loadDispatchType an equality comparison at @p compare reads, when the cmp of its user at @p
+        /// user may read the TypeId in memory instead: an operand of i32.eq or i32.ne (whose operands may
+        /// swap) that a loadDispatchType of one use defines, earlier in the block, with nothing between it
+        /// and @p user but what writes nothing (readsOnlyBetween()). The row it reads is one the store
+        /// formed, so the read cannot fault, and moving it past the TypeId's read of the instance context
+        /// changes neither read.
+        [[nodiscard]] std::optional<uint32_t> dispatchTypeReadOf(uint32_t user,
+                                                                 uint32_t compare) const noexcept
+        {
+            auto const operation = _function.instruction(compare).operation;
+            if (operation != Operation::I32Eq && operation != Operation::I32Ne)
+                return std::nullopt;
+            for (auto const operand: operandsOf(compare))
+            {
+                auto const definition = definitionOf(operand);
+                if (definition && _uses[std::to_underlying(operand)] == 1
+                    && _function.instruction(*definition).operation == Operation::LoadDispatchType
+                    && _blockOf[*definition] == _blockOf[user] && _position[*definition] < _position[user]
+                    && readsOnlyBetween(*definition, user))
+                    return definition;
+            }
+            return std::nullopt;
+        }
+
+        /// Whether every instruction strictly between @p first and @p last, of one block, is Pure, MayTrap or
+        /// ReadsContext: none writes memory or the context, calls, polls or branches.
+        [[nodiscard]] bool readsOnlyBetween(uint32_t first, uint32_t last) const noexcept
+        {
+            auto const block = std::span { _function.block(BlockId { _blockOf[last] }).instructions };
+            auto const between = block.subspan(_position[first] + 1, _position[last] - _position[first] - 1);
+            return std::ranges::all_of(between, [this](uint32_t index) {
+                auto const effect = intermediate::effectOf(_function.instruction(index).operation);
+                return effect == intermediate::Effect::Pure || effect == intermediate::Effect::MayTrap
+                       || effect == intermediate::Effect::ReadsContext;
+            });
+        }
+
         /// A shl an add folds as its lea's scaled index (ScaledIndexAdd).
         struct ScaledIndex
         {
@@ -966,6 +1003,50 @@ namespace
             std::array<std::optional<ValueId>, 2> fusedCounts {}; ///< @copydoc fused
         };
 
+        /// What a CompareIntoBranch, CompareIntoSelect or CompareIntoTrap pattern folds into the instruction
+        /// at
+        /// @p index of @p operands: its condition's comparison (foldableCompare()), or the and with a
+        /// constant a test reads (testedAndOf()), its constant read as an immediate where it fits; for a
+        /// trap, the dispatch row's TypeId its cmp reads in memory (dispatchTypeReadOf()). None where the
+        /// condition folds nothing.
+        [[nodiscard]] std::optional<Match> compareMatch(Pattern pattern,
+                                                        uint32_t index,
+                                                        std::span<ValueId const> operands) const noexcept
+        {
+            // A branch's and a trap's condition is their first operand, a select's its third.
+            auto const condition = pattern == Pattern::CompareIntoSelect ? operands[2] : operands[0];
+            auto const compare = foldableCompare(index, condition);
+            if (!compare)
+            {
+                // A condition an and with a constant defines is its test against the constant
+                // (foldedComparisonOf()).
+                if (auto const tested = testedAndOf(index, condition))
+                    return Match { .folded = tested->conjunction, .immediate = tested->mask };
+                return std::nullopt;
+            }
+            auto match = Match { .folded = compare };
+            auto const& compared = _function.instruction(*compare);
+            auto const compareOperands = _function.operands(compared.operands);
+            if (isZeroTest(_table, compared.operation))
+            {
+                // A zero test of an and with a constant is the test against the constant.
+                if (auto const tested = testedAndOf(*compare, compareOperands[0]))
+                {
+                    match.fused[0] = tested->conjunction;
+                    match.immediate = tested->mask;
+                }
+                return match;
+            }
+            if (compareOperands.size() == 2
+                && fitsImmediate(compareOperands[1], _function.typeOf(compareOperands[0])))
+                match.immediate = compareOperands[1];
+            // A trap's comparison of a dispatch row's TypeId reads it in memory (call_indirect's type check).
+            if (pattern == Pattern::CompareIntoTrap && !match.immediate)
+                if (auto const read = dispatchTypeReadOf(index, *compare))
+                    match.fused[0] = read;
+            return match;
+        }
+
         /// What a Narrow…Copy or Narrow…Fill pattern folds into the call of stub @p stub with @p operands:
         /// its first @p memories operands constants (the memories), every other narrow (narrowOf()), the
         /// widenings of one use folded; none for another stub's call or a wider operand.
@@ -1045,36 +1126,7 @@ namespace
                     return std::nullopt;
                 case Pattern::CompareIntoBranch:
                 case Pattern::CompareIntoSelect:
-                case Pattern::CompareIntoTrap: {
-                    // A branch's and a trap's condition is their first operand, a select's its third.
-                    auto const condition = pattern == Pattern::CompareIntoSelect ? operands[2] : operands[0];
-                    auto const compare = foldableCompare(index, condition);
-                    if (!compare)
-                    {
-                        // A condition an and with a constant defines is its test against the constant
-                        // (foldedComparisonOf()).
-                        if (auto const tested = testedAndOf(index, condition))
-                            return Match { .folded = tested->conjunction, .immediate = tested->mask };
-                        return std::nullopt;
-                    }
-                    auto match = Match { .folded = compare };
-                    auto const& compared = _function.instruction(*compare);
-                    auto const compareOperands = _function.operands(compared.operands);
-                    if (isZeroTest(_table, compared.operation))
-                    {
-                        // A zero test of an and with a constant is the test against the constant.
-                        if (auto const tested = testedAndOf(*compare, compareOperands[0]))
-                        {
-                            match.fused[0] = tested->conjunction;
-                            match.immediate = tested->mask;
-                        }
-                        return match;
-                    }
-                    if (compareOperands.size() == 2
-                        && fitsImmediate(compareOperands[1], _function.typeOf(compareOperands[0])))
-                        match.immediate = compareOperands[1];
-                    return match;
-                }
+                case Pattern::CompareIntoTrap: return compareMatch(pattern, index, operands);
                 case Pattern::NarrowMemoryCopy:
                     return narrowBulkMatch(instruction, operands, RuntimeStub::MemoryCopy, 2);
                 case Pattern::NarrowSharedMemoryCopy:
@@ -1782,6 +1834,21 @@ namespace
                 default: break;
             }
             Require(baseline.kind == EmitterKind::Compare);
+            // A dispatch row's TypeId its trap reads in memory (dispatchTypeReadOf()): the other operand
+            // against it, an equality's operands swapped where it is the first.
+            for (auto const [position, operand]: core::views::enumerate(operands))
+            {
+                auto const read = definitionOf(operand);
+                if (!read || _coverage[*read] != Coverage::Folded
+                    || _function.instruction(*read).operation != Operation::LoadDispatchType)
+                    continue;
+                folded.form = Mnemonic::Cmp32RM;
+                folded.left = operandOf(operands[1 - position]);
+                folded.right =
+                    _writer.at(registerOf(operandsOf(*read)[0]),
+                               static_cast<int64_t>(layoutOf(FunctionDispatchField::TypeId).offset));
+                return folded;
+            }
             if (!fitsImmediate(operands[1], type))
             {
                 folded.right = operandOf(operands[1]);
@@ -3137,10 +3204,16 @@ namespace
             case EmitterKind::Call: {
                 Require(immediates[0] >= _context.importedFunctions);
                 auto const codeIndex = static_cast<uint32_t>(immediates[0] - _context.importedFunctions);
-                defineAll(
-                    index,
-                    callDirect(
-                        _writer, _conventions, codeIndex, callArguments(index, 0), resultTypesOf(index)));
+                // Unknown (no per-function table) is MayDiffer: the call reloads.
+                auto const onReturn = codeIndex < _context.contextOnReturn.size()
+                                          ? _context.contextOnReturn[codeIndex]
+                                          : machine::ContextOnReturn::MayDiffer;
+                defineAll(index,
+                          callDirect(_writer,
+                                     _conventions,
+                                     DirectCallee { .codeIndex = codeIndex, .onReturn = onReturn },
+                                     callArguments(index, 0),
+                                     resultTypesOf(index)));
             }
                 return;
             case EmitterKind::CallIndirect:

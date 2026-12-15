@@ -62,8 +62,9 @@ enum class Pseudo : uint8_t
     /// (translation/BackEdgePolls.hpp).
     PollCountdown,
     PollStored,     ///< The poll fast path on the stored countdown, the slow path out of line.
-    CallDirect,     ///< A call of a function of the module, by its code index and the bytes of stack
-                    ///< arguments it pops (Immediates), which the caller subtracts again.
+    CallDirect,     ///< A call of a function of the module, by its code index, the bytes of stack
+                    ///< arguments it pops, which the caller subtracts again, and its ContextOnReturn,
+                    ///< which decides the context reload after it (Immediates).
     CallDispatched, ///< A call through a dispatch row (r10): compiled code, or the host-call path, which
                     ///< reads the function address from the row.
     CallStub,       ///< A call of a runtime stub, by its row (an Immediate), under the host
@@ -524,8 +525,9 @@ struct PseudoConstraints
                             .results = detail::resultCount(WasmInternalConvention) };
     }
 
-    /// CallDirect's layout: the code index and the bytes it pops, then a Wasm call's.
-    static constexpr auto DirectLayout = wasmCall(2);
+    /// CallDirect's layout: the code index, the bytes it pops and the callee's ContextOnReturn, then a Wasm
+    /// call's.
+    static constexpr auto DirectLayout = wasmCall(3);
     /// A Wasm tail call's layout: its leading operands, the internal convention's arguments and clobbers, no
     /// result (the callee returns to the caller's caller).
     static constexpr auto tailCall(std::size_t lead) noexcept
@@ -613,11 +615,11 @@ struct PseudoConstraints
         detail::Positions::None);
     static constexpr auto PollStored = detail::callRows<PollStoredLayout.size()>(
         std::array { detail::NotRead }, Host, detail::Positions::None, detail::Positions::None);
-    static constexpr auto CallDirect =
-        detail::callRows<DirectLayout.size()>(std::array { detail::NotRead, detail::NotRead },
-                                              WasmInternalConvention,
-                                              detail::Positions::Each,
-                                              detail::Positions::Each);
+    static constexpr auto CallDirect = detail::callRows<DirectLayout.size()>(
+        std::array { detail::NotRead, detail::NotRead, detail::NotRead },
+        WasmInternalConvention,
+        detail::Positions::Each,
+        detail::Positions::Each);
     static constexpr auto CallDispatched = detail::callRows<DispatchedLayout.size()>(
         std::array { detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R10)) },
         WasmInternalConvention,
