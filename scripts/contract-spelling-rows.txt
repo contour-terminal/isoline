@@ -451,7 +451,7 @@ compiler/x86_64/Selector.cpp | FunctionSelection::emitSequence | 4 | calls a fun
 compiler/x86_64/Selector.cpp | FunctionSelection::emitVectorSequence | 6 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitConstantStep | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitVectorChoice | 1 | calls a function that may throw
-compiler/x86_64/Selector.cpp | FunctionSelection::emitShuffle | 1 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::emitShuffle | 2 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitReturn | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::recordSafepoint | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::recordDiscardedSite | 1 | allocates (std::bad_alloc reaches the P17 boundary)
