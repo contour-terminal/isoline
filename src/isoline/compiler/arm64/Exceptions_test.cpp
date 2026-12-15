@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -358,12 +359,17 @@ TEST_CASE("Arm64Exceptions.landingPadsAreBtiJ")
             }
             CHECK(wordAt(code, at) == contextReloadWord());
         }
-        // The prologue keeps the context where the pads read it.
+        // The prologue of every function with pads keeps the context where they read it (a function without
+        // handlers whose calls leave the context be keeps none).
         auto const bytes = code.code.size();
         auto stores = std::size_t { 0 };
         for (auto offset = std::size_t { 0 }; offset + 4 <= bytes; offset += 4)
             stores += wordAt(code, offset) == contextStoreWord() ? 1U : 0U;
-        CHECK(stores >= code.functionOffsets.size());
+        auto withPads = std::set<std::ptrdiff_t> {};
+        for (auto const pad: code.landingPads)
+            withPads.insert(std::ranges::upper_bound(code.functionOffsets, pad)
+                            - code.functionOffsets.begin());
+        CHECK(stores >= withPads.size());
     }
 }
 
