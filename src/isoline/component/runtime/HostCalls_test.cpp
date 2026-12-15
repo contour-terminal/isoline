@@ -40,6 +40,7 @@
 #include <isoline/fiber/testing/SystemFiberStacks.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/testing/ReportedContractChecks.hpp>
+#include <isoline/testing/JoiningThread.hpp>
 
 using isoline::component::canonical::TrapCode;
 using isoline::component::canonical::ValueBuilder;
@@ -69,6 +70,7 @@ using isoline::component::runtime::testing::trapCodeOf;
 using isoline::component::runtime::testing::u32Result;
 using isoline::component::runtime::testing::Watchdog;
 using isoline::runtime::testing::ReportedContractChecks;
+using isoline::testing::JoiningThread;
 
 namespace
 {
@@ -401,7 +403,7 @@ struct HostView
 }
 
 /// The host's threads, joined at its end: the store they post to may be gone by then.
-using Threads = std::vector<std::jthread>;
+using Threads = std::vector<JoiningThread>;
 
 } // namespace
 
@@ -648,7 +650,7 @@ TEST_CASE("HostCalls.cancellationRacesTheHostsAnswer", "[threading]")
     auto const first = GENERATE(First::Resolved, First::Cancelled);
     auto const how = GENERATE(as<std::string_view> {}, "cancel", "cancel-async");
     auto const elsewhere = [](Completion const& completion, auto settle) {
-        std::jthread { [completion, settle] { settle(*completion); } }.join();
+        JoiningThread { [completion, settle] { settle(*completion); } }.join();
     };
     auto const resolving = [](HostCompletion& completion) {
         completion.resolve(returning(9));
@@ -775,7 +777,7 @@ TEST_CASE("HostCalls.settlingRacesTheStoresEnd", "[threading]")
             REQUIRE(call(rig.store(), rig.instance, "leave").result.has_value());
         auto start = std::latch { 2 };
         {
-            auto host = std::jthread { [&] {
+            auto host = JoiningThread { [&] {
                 start.arrive_and_wait();
                 completions[0]->resolve([&ran, watched](ValueBuilder&) -> HostResult {
                     ++ran;
@@ -800,10 +802,10 @@ TEST_CASE("HostCalls.interruptEndsTheWait", "[threading]")
     isoline::fiber::testing::requireFiberBackends();
     auto const name = GENERATE(as<std::string_view> {}, "sync", "typed", "async");
     auto kept = std::vector<Completion> {};
-    auto interrupting = std::jthread {};
+    auto interrupting = JoiningThread {};
     auto rig = HostRig { [&](ComponentStore& store, Values, Completion completion) -> HostResult {
         kept.push_back(std::move(completion));
-        interrupting = std::jthread { [interrupter = store.coreStore().interrupter()] {
+        interrupting = JoiningThread { [interrupter = store.coreStore().interrupter()] {
             std::this_thread::sleep_for(std::chrono::milliseconds { 5 });
             interrupter->interrupt();
         } };

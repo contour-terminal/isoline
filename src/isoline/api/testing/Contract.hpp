@@ -44,6 +44,7 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/testing/ProvidedMemory.hpp>
+#include <isoline/testing/JoiningThread.hpp>
 
 namespace isoline::api::testing::contract
 {
@@ -398,33 +399,8 @@ class Runtime
     return word;
 }
 
-/// A std::thread joined on destruction: not a std::jthread, which Apple's libc++ lacks. Whatever it
-/// runs must end on its own (bounded waits only), so the join is bounded too.
-class JoiningThread
-{
-  public:
-    /// Starts @p body on a thread of its own.
-    /// @param body What the thread runs; it may be move-only.
-    template <typename Body>
-    explicit JoiningThread(Body body): _thread { std::move(body) }
-    {
-    }
-    JoiningThread(JoiningThread const&) = delete;
-    JoiningThread(JoiningThread&&) = delete;
-    JoiningThread& operator=(JoiningThread const&) = delete;
-    JoiningThread& operator=(JoiningThread&&) = delete;
-    ~JoiningThread() { join(); }
-
-    /// Waits for the thread to end; again, does nothing.
-    void join()
-    {
-        if (_thread.joinable())
-            _thread.join();
-    }
-
-  private:
-    std::thread _thread;
-};
+/// A std::thread joined on destruction (isoline::testing::JoiningThread).
+using JoiningThread = ::isoline::testing::JoiningThread;
 
 /// What @p future holds, waiting at most ThreadDeadline for it. A thread past the deadline means the
 /// engine deadlocked: the process exits with a message, as the test cannot fail without joining the

@@ -35,6 +35,7 @@
 #include <isoline/component/text/Forms.hpp>
 #include <isoline/fiber/testing/SystemFiberStacks.hpp>
 #include <isoline/runtime/testing/ReportedContractChecks.hpp>
+#include <isoline/testing/JoiningThread.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -68,6 +69,7 @@ using isoline::component::canonical::Values;
 using isoline::component::runtime::testing::asyncOptions;
 using isoline::component::runtime::testing::Watchdog;
 using isoline::runtime::testing::ReportedContractChecks;
+using isoline::testing::JoiningThread;
 
 namespace
 {
@@ -434,9 +436,9 @@ TEST_CASE("AsyncHost.syncLowerBlocksUntilResolve", "[threading]")
     isoline::fiber::testing::requireFiberBackends();
     auto rig = Rig {};
     auto const watchdog = Watchdog { rig.store->interrupter(), Deadline };
-    auto resolver = std::jthread {};
+    auto resolver = JoiningThread {};
     rig.host = [&](HostComponentContext&, Values, Completion completion) -> HostResult {
-        resolver = std::jthread { [completion = std::move(completion)] {
+        resolver = JoiningThread { [completion = std::move(completion)] {
             std::this_thread::sleep_for(std::chrono::milliseconds { 5 });
             completion->resolve(returning(42));
         } };
@@ -450,10 +452,10 @@ TEST_CASE("AsyncHost.resultsBuiltOnStoreThread", "[threading]")
     isoline::fiber::testing::requireFiberBackends();
     auto rig = Rig {};
     auto const watchdog = Watchdog { rig.store->interrupter(), Deadline };
-    auto resolver = std::jthread {};
+    auto resolver = JoiningThread {};
     auto builtOn = std::optional<std::thread::id> {};
     rig.host = [&](HostComponentContext&, Values, Completion completion) -> HostResult {
-        resolver = std::jthread { [&builtOn, completion = std::move(completion)] {
+        resolver = JoiningThread { [&builtOn, completion = std::move(completion)] {
             completion->resolve([&builtOn](ValueBuilder& results) -> HostResult {
                 builtOn = std::this_thread::get_id();
                 results.scalar(uint32_t { 1 });
@@ -555,7 +557,7 @@ TEST_CASE("AsyncHost.runUntilIsInterruptible", "[threading]")
     };
     auto pending = rig.callAsync("sync");
     auto const interrupter = rig.store->interrupter();
-    auto const interrupting = std::jthread { [interrupter] {
+    auto const interrupting = JoiningThread { [interrupter] {
         std::this_thread::sleep_for(std::chrono::milliseconds { 20 });
         interrupter->interrupt();
     } };
