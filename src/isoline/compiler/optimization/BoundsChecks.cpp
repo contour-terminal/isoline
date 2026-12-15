@@ -11,7 +11,8 @@
 // No range analysis: an index is proved only by a constant or by the very SSA value an earlier check took.
 //
 // Before both rules, the checks of one index and memory within a window of a block (instructions that only
-// compute, load or check: no store, call, poll or other trap between) are widened into the first: it checks
+// compute, load or check, or name the window's one step countdown to its trap sites (trapCountdown): no
+// store, call, poll or other trap between) are widened into the first: it checks
 // the bytes from the lowest offset of the window's checks to their furthest end, up to MaximumCheckSpan of
 // them, and its own access moves on from there by guardAddress. A window's later checks then fall to rule
 // (b). Where any check of the window would trap, the widened one traps instead, at the same trap code, with
@@ -602,7 +603,9 @@ namespace
                     if (auto stepped = _cancellation.step(1 + _groups.size()); !stepped)
                         return stepped;
                     auto const operation = _function.instruction(index).operation;
-                    if (!keepsWindowOpen(operation))
+                    if (operation == Operation::TrapCountdown)
+                        nameCountdown(BlockId { block }, index);
+                    else if (!keepsWindowOpen(operation))
                         close(BlockId { block });
                     else if (operation == Operation::CheckMemory)
                         add(index);
@@ -641,6 +644,17 @@ namespace
             });
         }
 
+        /// The trapCountdown at @p index, which names the step countdown to the trap sites after it: one of
+        /// the countdown the window's sites already name keeps it open, since a widened check that traps for
+        /// a later one stores the same countdown on its trap path; another closes it.
+        void nameCountdown(BlockId block, uint32_t index)
+        {
+            auto const countdown = _function.operands(_function.instruction(index).operands)[0];
+            if (_countdown && *_countdown != countdown)
+                close(block);
+            _countdown = countdown;
+        }
+
         /// Widens the first check of each group of the window that ends, then empties it.
         void close(BlockId block)
         {
@@ -648,6 +662,7 @@ namespace
                 if (group.end && *group.end - group.lowest <= intermediate::MaximumCheckSpan)
                     widen(block, group);
             _groups.clear();
+            _countdown.reset();
         }
 
         /// Widens @p group's first check to [lowest, end): in place when it starts at the lowest offset, else
@@ -700,7 +715,8 @@ namespace
         intermediate::Function& _function;
         PassContext& _context;
         intermediate::Builder _builder;
-        std::pmr::vector<Group> _groups; ///< The current window's groups.
+        std::pmr::vector<Group> _groups;      ///< The current window's groups.
+        std::optional<ValueId> _countdown {}; ///< The step countdown the current window's trap sites name.
         /// The checks added in the current block: (the check widened, the one added before it), in order.
         std::pmr::vector<std::pair<uint32_t, uint32_t>> _inserted;
         CancellationPoll _cancellation;

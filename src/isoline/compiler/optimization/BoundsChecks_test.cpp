@@ -1254,6 +1254,69 @@ TEST_CASE("BoundsChecks.widensABlockAtExactCapacity")
     CHECK(context.statistics.count(PassStatistic::ChecksWidened) == 1);
 }
 
+TEST_CASE("BoundsChecks.widensAcrossTheWindowsTrapCountdown")
+{
+    // A loop's trap sites each name the step countdown first (trapCountdown): one naming the countdown the
+    // window's sites already name keeps the window open, since the widened check stores that same countdown
+    // where it traps for a later one; another countdown closes it.
+    struct Row
+    {
+        std::string_view name;
+        bool isSameCountdown; ///< Whether both checks' sites name one countdown.
+        uint64_t widened;     ///< PassStatistic::ChecksWidened.
+        std::size_t checks;   ///< The checkMemory left.
+    };
+    for (auto const& row: std::to_array<Row>({
+             { "one countdown", true, 1, 1 },
+             { "two countdowns", false, 0, 2 },
+         }))
+    {
+        INFO(row.name);
+        auto& memory = *std::pmr::new_delete_resource();
+        auto function = Function { memory };
+        auto builder = Builder { function };
+        auto const entry = builder.createBlock();
+        builder.switchTo(entry);
+        auto const index = builder.addParameter(entry, Type::I32);
+        auto const bound = builder.addParameter(entry, Type::I64);
+        auto const first = builder.addParameter(entry, Type::I64);
+        auto const second = builder.addParameter(entry, Type::I64);
+        auto const base = builder.emit(
+            Operation::MemoryBase, std::array { Type::Pointer }, {}, std::array<uint64_t, 1> { 0 })[0];
+        for (auto const& [offset, countdown]:
+             { std::pair { uint64_t { 0 }, first },
+               std::pair { uint64_t { 256 }, row.isSameCountdown ? first : second } })
+        {
+            std::ignore = builder.emit(Operation::TrapCountdown, {}, std::array { countdown }, {});
+            auto const checked = builder.emit(Operation::CheckMemory,
+                                              std::array { Type::Pointer },
+                                              std::array { index, base, bound },
+                                              std::array<uint64_t, 3> { 0, offset, 16 })[0];
+            std::ignore = builder.emit(Operation::Load,
+                                       std::array { Type::I64 },
+                                       std::array { checked },
+                                       std::array<uint64_t, 4> { 0, 8, 0, std::to_underlying(Type::I64) });
+        }
+        builder.ret({});
+        auto const anyModule = translateOf(Program { .memories = { memoryOf(1) }, .steps = {} }.module());
+        auto const config = CompileConfig { TargetDescription {}, ExecutionMode::Production };
+        auto const cancellation = CompileCancellation {};
+        auto const interruption = CancellationInterruption { cancellation };
+        auto context = PassContext { .module = *anyModule->module,
+                                     .config = config,
+                                     .interruption = interruption,
+                                     .memory = memory,
+                                     .verification = Verification::AfterEachPass };
+        REQUIRE(runPasses(function, context, rowOf(Pass::EliminateBoundsChecks)).has_value());
+        CHECK(context.statistics.count(PassStatistic::ChecksWidened) == row.widened);
+        auto checks = std::size_t { 0 };
+        for (auto const instruction: function.block(entry).instructions)
+            if (function.instruction(instruction).operation == Operation::CheckMemory)
+                ++checks;
+        CHECK(checks == row.checks);
+    }
+}
+
 TEST_CASE("BoundsChecks.neverAcrossSiblingsMemoriesOrIndices")
 {
     // Rule (b) needs the same memory, the same SSA index, a dominating check, and nothing on any path
