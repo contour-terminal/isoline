@@ -60,15 +60,27 @@ inline constexpr auto EveryLane = std::to_array<Lane>({ Lane::Deterministic, Lan
 [[nodiscard]] std::expected<std::vector<std::byte>, std::string> readModule(
     std::filesystem::path const& path);
 
-/// A corpus module: its file, its seed, and what its floats may carry, which picks lane 2's rule (LaneRules).
+/// A corpus module: its file, its seed, what its floats may carry, which picks lane 2's rule (LaneRules), and
+/// the canonical twin lane 2 replays in its place, where it has one.
 struct CorpusModule
 {
     std::filesystem::path path; ///< Its `<seed>.wasm`.
     uint64_t seed;              ///< Its argument seed.
     ModuleNans nans;            ///< What its floats may carry.
+    /// Its canonical twin, `<seed>.canonical.wasm`: the module with each NaN result canonicalized as it
+    /// is made (ModuleNans::Canonical), which lane 2 replays instead, exactly. A NaN the CPU makes is any
+    /// arithmetic NaN by the text, so where its bits reach an integer (a reinterpret, an extract_lane, a
+    /// bitmask) lane 2 cannot tell a right difference from a wrong one on the module itself.
+    std::optional<std::filesystem::path> canonicalTwin = std::nullopt;
 };
 
-/// The corpus modules of @p directory: every `<seed>.wasm`, by ascending seed, each of @p nans.
+/// The canonical twin's file of corpus module @p module: `<seed>.canonical.wasm` beside its `<seed>.wasm`.
+/// @param module The module's path.
+/// @return The twin's path.
+[[nodiscard]] std::filesystem::path canonicalTwinPathOf(std::filesystem::path const& module);
+
+/// The corpus modules of @p directory: every `<seed>.wasm`, by ascending seed, each of @p nans, with its
+/// canonical twin where `<seed>.canonical.wasm` is beside it.
 /// @param directory The corpus directory.
 /// @param nans What every module's floats may carry: the generated corpus's carry any NaN.
 /// @return Each module.
@@ -202,9 +214,10 @@ inline constexpr auto OracleVerdictCount = std::size_t { std::to_underlying(Orac
 /// divergence with its reproducer.
 struct ReplayTally
 {
-    std::array<uint64_t, ApplicabilityCount> modules {};          ///< The modules, by Applicability.
-    uint64_t calls = 0;                                           ///< Lane 1's export calls, unobserved.
-    uint64_t sampled = 0;                                         ///< The compared modules in the sample.
+    std::array<uint64_t, ApplicabilityCount> modules {}; ///< The modules, by Applicability.
+    uint64_t calls = 0;                                  ///< Lane 1's export calls, unobserved.
+    uint64_t sampled = 0;                                ///< The compared modules in the sample.
+    uint64_t twins = 0; ///< The sampled modules lane 2 replayed as their canonical twins.
     std::array<uint64_t, OracleVerdictCount> verdicts {};         ///< The oracle's calls, by verdict.
     std::array<uint64_t, OracleErrorRows.size()> oracleErrors {}; ///< Its unanswered calls, by kind.
     /// The calls Wasmtime refused for a limit of its own (OracleErrorKind::Refused) while Isoline returned
@@ -217,8 +230,9 @@ struct ReplayTally
     [[nodiscard]] uint64_t harnessFaults() const noexcept;
 };
 
-/// Replays @p modules on every engine: lane 1 every module, lane 2 the sample (the reference observed once,
-/// in lane 1, and reused), and, given an oracle, the sample's oracle-eligible exports with Wasmtime.
+/// Replays @p modules on every engine: lane 1 every module, lane 2 the sample (a module's canonical twin
+/// where it has one, else the module with the reference observed once, in lane 1, and reused), and, given an
+/// oracle, the sample's oracle-eligible exports with Wasmtime.
 /// @param modules The modules.
 /// @param scope How much of them lane 2 and the oracle take.
 /// @param oracle Wasmtime, or null to leave it out.

@@ -46,8 +46,14 @@ validate is a finding against the generator (participant `generator`, field `val
 active. Lane 1, `deterministic`, generates with `NanPolicy::Raw`, in the harness's mode or the compiled one (the
 seed's high half picks), and compares every observable exactly. Lane 2, `production`, where the compiled engine
 leaves a NaN as the CPU made it, generates in the compiled mode with `NanPolicy::Canonicalize`, and so compares
-exactly too. On any other module, the corpus's, lane 2 tolerates a difference solely in NaN-valued float
-results, globals and memory words (`Comparison.hpp`'s `LaneRules`); a vector result or global only in lanes that
+exactly too. The generated corpus keeps the same contract: lane 2 replays each seed's canonical twin
+(`<seed>.canonical.wasm`: the module with each NaN result canonicalized, nothing else changed), never the raw
+module, which lane 1 replays with its signalling NaNs, because a CPU-made NaN is any
+arithmetic NaN by the text, and once its bits reach an integer (a reinterpret, an `extract_lane`, a `bitmask`)
+the [2026-12-09 ruling](design/rulings/p5b/2026-12-09-lane-2-vector-nan-lanes-need-a-canonical-reference.md)
+compares that integer exactly, so a right difference would read as a finding (`tests/differential/README.md`).
+On any other module, a spec binary or a regression recorded `arbitrary`, lane 2 tolerates a difference solely
+in NaN-valued float results, globals and memory words (`Comparison.hpp`'s `LaneRules`); a vector result or global only in lanes that
 are NaNs on both sides, and a canonical NaN (of either sign) in the reference's, under the f32x4 or the f64x2 view:
 an integer lane that only reads as a NaN is compared exactly. `NanPolicy::Canonicalize` covers vectors too: a
 vector operation that may make a NaN is canonicalized at once, in its own lanes' view. A relaxed SIMD operator
