@@ -172,7 +172,7 @@ TEST_CASE("X86_64Simd.selectOfVectorsByAComparison")
     atTiers(moduleOf(Text), BothModes, [](TierRun const& run) {
         auto const first = V128 { .lanes = { 0x0123'4567'89AB'CDEFU, 0xFEDC'BA98'7654'3210U } };
         auto const second = V128 { .lanes = { 0x1111'2222'3333'4444U, 0x5555'6666'7777'8888U } };
-        for (auto const [value, chosen]: std::to_array<std::pair<int32_t, V128>>(
+        for (auto const& [value, chosen]: std::to_array<std::pair<int32_t, V128>>(
                  { { 6, first }, { 7, second }, { -9, first }, { 70, second } }))
         {
             INFO("i32 " << value);
