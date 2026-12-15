@@ -1191,7 +1191,7 @@ class Store
     void requireFrameAdmitted() const noexcept
     {
         if (std::bit_cast<uint16_t>(_frameAdmission) != 0) [[unlikely]]
-            refuseFrame();
+            refuseFrame(); // uncovered(frame-refused)
     }
 
     /// requireFrameAdmitted() on a word that is not zero: checks the states one by one, the observer first,

@@ -123,22 +123,16 @@ namespace
         return {};
     }
 
-    /// Whether every register the allocator's moves name lies in the target's file (inFile()).
-    [[nodiscard]] Checked movesStayInTheFile(MachineFunction const& function,
-                                             ITarget const& target,
-                                             CancellationPoll& poll)
+    /// Whether every register the allocator's moves name lies in the target's file (inFile()). Unpolled: only
+    /// verifyAllocatedMachineFunction() runs it, which no compile cancels.
+    [[nodiscard]] Checked movesStayInTheFile(MachineFunction const& function, ITarget const& target)
     {
         for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
-        {
-            auto const moves = function.movesBefore(index);
-            if (auto polled = poll.step(1 + moves.size()); !polled)
-                return polled;
-            for (auto const& move: moves)
+            for (auto const& move: function.movesBefore(index))
                 for (auto const& location: { move.from, move.to })
                     if (location.kind == LocationKind::Register
                         && !inFile(location.physicalRegister(), target))
                         return broken();
-        }
         return {};
     }
 
@@ -258,7 +252,7 @@ std::expected<void, CompileError> verifyAllocatedMachineFunction(MachineFunction
 {
     auto poll = CancellationPoll { neverInterrupted };
     return operandsKeepTheirRows(function, target, poll)
-        .and_then([&] { return movesStayInTheFile(function, target, poll); })
+        .and_then([&] { return movesStayInTheFile(function, target); })
         .and_then([&] { return edgesMatchTheirTargets(function, poll); });
 }
 

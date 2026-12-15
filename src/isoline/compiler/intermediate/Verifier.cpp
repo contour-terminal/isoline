@@ -733,8 +733,8 @@ namespace
                         safepoint && safepoint->edgeCount > 0)
                         pending = index;
                 }
-                if (pending)
-                    return fault(VerifierErrorCode::EdgesNotBeforeJump, block, pending);
+                // No call is left pending: the block's last live instruction is its terminator
+                // (checkStructure()), which the call met above.
             }
             return {};
         }

@@ -6,6 +6,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -569,6 +570,75 @@ TEST_CASE("Translator.refusesPastTheEdgeCap")
     }
     CHECK(peak.peak() < std::size_t { 32 } << 20U);
     CHECK(exceptionSitesOf(isoline::binary::Module {}) == ExceptionSites::None);
+}
+
+TEST_CASE("Translator.refusesAtEveryCapAroundExceptions")
+{
+    // As refusesAtEveryCapItReaches, over the exception sites: a call in a try_table that catches to its
+    // loop, which sets a local the back edge passes, a throw and a throw_ref each in a try_table, with exnref
+    // locals that are roots at each. Every cap
+    // swept from 0 refuses with its own code, at each site the sweep reaches first, until the function
+    // translates.
+    constexpr auto Wat = std::string_view { R"((module
+  (import "m" "f" (func $f))
+  (tag $e (param i32))
+  (func (param $x exnref) (local $i i32) (local $r exnref)
+    (local.set $r (local.get $x))
+    (loop $l
+      (local.set $i (i32.const 1))
+      (try_table (catch_all $l)
+        (call $f)))
+    (local.set $r
+      (block $b (result exnref)
+        (try_table (catch_all_ref $b)
+          (throw $e (i32.const 1)))
+        (unreachable)))
+    (drop
+      (block $c (result exnref)
+        (try_table (catch_all_ref $c)
+          (throw_ref (local.get $r)))
+        (unreachable)))))
+)" };
+    auto const bytes = bytesOf(Wat);
+    REQUIRE(translateOf(bytes)->function.has_value());
+    struct Sweep
+    {
+        CompileErrorCode code;
+        void (*set)(CompileLimits&, uint64_t);
+    };
+    for (auto const &sweep: std::to_array<Sweep>({
+             { CompileErrorCode::PoolTooLarge,
+               [](CompileLimits& limits, uint64_t value) { limits.maxPoolEntries = value; } },
+             { CompileErrorCode::TooManyBranchArguments,
+               [](CompileLimits& limits, uint64_t value) { limits.maxBranchArguments = value; } },
+             { CompileErrorCode::TooManyBlockParameters,
+               [](CompileLimits& limits, uint64_t value) {
+                   limits.maxBlockParameters = static_cast<uint32_t>(value);
+               } },
+             { CompileErrorCode::TooManyInstructions,
+               [](CompileLimits& limits, uint64_t value) { limits.maxFunctionInstructions = value; } },
+             { CompileErrorCode::TooManyStackMapSlots,
+               [](CompileLimits& limits, uint64_t value) { limits.maxStackMapSlots = value; } },
+             { CompileErrorCode::TooManyExceptionEdges,
+               [](CompileLimits& limits, uint64_t value) { limits.maxExceptionEdges = value; } },
+         }))
+    {
+        INFO(isoline::compiler::compileErrorRow(sweep.code).text);
+        auto refused = 0;
+        for (auto const value: std::views::iota(uint64_t { 0 }))
+        {
+            REQUIRE(value < 10'000);
+            auto limits = CompileLimits {};
+            sweep.set(limits, value);
+            auto const result = translateOf(bytes, Options { .limits = limits });
+            if (result->function)
+                break;
+            INFO("cap " << value);
+            CHECK(result->error->code == sweep.code);
+            ++refused;
+        }
+        CHECK(refused > 0);
+    }
 }
 
 TEST_CASE("Translator.selectedExnrefIsARoot")

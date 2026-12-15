@@ -59,7 +59,7 @@ inline constexpr auto ControlTransfersOut = std::to_array<Operation>({
         case Effect::WritesMemory:
         case Effect::ReadsContext: return false;
     }
-    return true;
+    return true; // uncovered(exhaustive-switch)
 }
 
 /// How @p function's frame is accounted for: CheckedOnly when none of its instructions runs other code

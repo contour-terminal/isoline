@@ -340,10 +340,13 @@ namespace
                                                 .poolCheck = poolCheck } };
     }
 
-    /// The IR type of a WebAssembly value type, which the compiler must compile (checkValueType()).
-    [[nodiscard]] std::expected<Type, CompileError> irTypeOf(binary::ValueType const& type, uint32_t function)
+    /// The IR type of a WebAssembly value type, which translation must lower (checkValueTypeWithin() of
+    /// @p lowered, the translation's TranslationInput::features).
+    [[nodiscard]] std::expected<Type, CompileError> irTypeOf(binary::ValueType const& type,
+                                                             uint32_t function,
+                                                             FeatureSet lowered)
     {
-        if (auto checked = checkValueType(type, function); !checked)
+        if (auto checked = checkValueTypeWithin(type, function, lowered); !checked)
             return std::unexpected { checked.error() };
         switch (type.kind)
         {
@@ -780,7 +783,7 @@ namespace
         switchTo(entry);
         for (auto const& parameter: _type.params)
         {
-            auto const type = irTypeOf(parameter, _input.codeIndex);
+            auto const type = irTypeOf(parameter, _input.codeIndex, _input.features);
             if (!type)
                 return std::unexpected { type.error() };
             _locals.push_back(_builder.addParameter(entry, *type));
@@ -795,7 +798,7 @@ namespace
         loadContext();
         for (auto const& run: _code.locals)
         {
-            auto const type = irTypeOf(run.type, _input.codeIndex);
+            auto const type = irTypeOf(run.type, _input.codeIndex, _input.features);
             if (!type)
                 return std::unexpected { type.error() };
             auto const zero = zeroOf(*type, run.type.heap);
@@ -870,7 +873,8 @@ namespace
             case Opcode::GlobalGet: {
                 if (auto const* constant = _input.index.constantInitializer(instruction.a))
                     return numeric(*constant, *numericOperationOf(constant->opcode));
-                auto const type = irTypeOf(_input.index.globalType(instruction.a).type, _input.codeIndex);
+                auto const type =
+                    irTypeOf(_input.index.globalType(instruction.a).type, _input.codeIndex, _input.features);
                 if (!type)
                     return std::unexpected { type.error() };
                 _stack.push_back(emitValue(Operation::LoadGlobal,
@@ -883,16 +887,17 @@ namespace
             case Opcode::GlobalSet: {
                 // The cell's type, as global.get checks it: a Ref the compiler cannot represent never
                 // reaches a cell either way.
-                if (auto type = irTypeOf(_input.index.globalType(instruction.a).type, _input.codeIndex);
+                if (auto type = irTypeOf(
+                        _input.index.globalType(instruction.a).type, _input.codeIndex, _input.features);
                     !type)
-                    return std::unexpected { type.error() }; // uncovered(unrepresentable-value-unproduced)
+                    return std::unexpected { type.error() };
                 auto const value = pop();
                 emitEffect(
                     Operation::StoreGlobal, std::array { value }, std::array { uint64_t { instruction.a } });
                 return {};
             }
             case Opcode::RefNull: {
-                if (auto type = irTypeOf(instruction.type, _input.codeIndex); !type)
+                if (auto type = irTypeOf(instruction.type, _input.codeIndex, _input.features); !type)
                     return std::unexpected { type.error() };
                 // Every engine holds a null as its hierarchy's bottom (runtime::nullReference()).
                 _stack.push_back(
@@ -991,27 +996,28 @@ namespace
                 auto const resultType = intermediate::fixedTypeOf(row.result);
                 Require(resultType.has_value());
                 result = emitValue(vector.operation, *resultType, top(count));
-                break;
             }
+            break;
             case VectorForm::Constant: {
                 // Its sixteen bytes, lowest lane byte first: the low 64 bits, then the high ones.
                 auto const constant = runtime::v128FromBytes(binary::v128LiteralOf(_module, instruction));
                 result = emitValue(Operation::V128Const, Type::V128, {}, constant.lanes);
-                break;
             }
+            break;
             case VectorForm::Shuffle: {
                 auto lanes = std::array<uint64_t, intermediate::VectorBytes> {};
                 std::ranges::transform(binary::v128LiteralOf(_module, instruction),
                                        lanes.begin(),
                                        [](std::byte lane) { return std::to_integer<uint64_t>(lane); });
                 result = emitValue(Operation::Shuffle, Type::V128, top(count), lanes);
-                break;
             }
+            break;
             case VectorForm::ExtractLane: {
                 auto const kind = binary::signatureInfo(binary::opcodeInfo(instruction.opcode).signature)
                                       .resultKinds()
                                       .front();
-                auto const type = irTypeOf(binary::ValueType { .kind = kind }, _input.codeIndex);
+                auto const type =
+                    irTypeOf(binary::ValueType { .kind = kind }, _input.codeIndex, _input.features);
                 Require(type.has_value()); // a lane is a number
                 result = emitValue(Operation::ExtractLane,
                                    *type,
@@ -1020,8 +1026,8 @@ namespace
                                                 uint64_t { vector.size },
                                                 immediateOf(vector.extension),
                                                 immediateOf(*type) });
-                break;
             }
+            break;
             case VectorForm::ReplaceLane:
                 result = emitValue(Operation::ReplaceLane,
                                    Type::V128,
@@ -1089,14 +1095,14 @@ namespace
                            std::array { address, value },
                            std::array { uint64_t { memory }, uint64_t { vector.size }, lane });
                 return;
-            case VectorForm::Operation:
-            case VectorForm::Constant:
-            case VectorForm::Shuffle:
-            case VectorForm::ExtractLane:
-            case VectorForm::ReplaceLane: break;
+            case VectorForm::Operation:          // uncovered(vector-access-of-another-form)
+            case VectorForm::Constant:           // uncovered(vector-access-of-another-form)
+            case VectorForm::Shuffle:            // uncovered(vector-access-of-another-form)
+            case VectorForm::ExtractLane:        // uncovered(vector-access-of-another-form)
+            case VectorForm::ReplaceLane: break; // uncovered(vector-access-of-another-form)
         }
         core::unreachable(); // uncovered(vector-access-of-another-form)
-    }
+    } // uncovered(vector-access-of-another-form)
 
     Translation::Outcome Translation::wideNumeric(binary::Instruction const& instruction,
                                                   Operation operation,
@@ -1108,7 +1114,7 @@ namespace
         for (auto const kind:
              binary::signatureInfo(binary::opcodeInfo(instruction.opcode).signature).resultKinds())
         {
-            auto const type = irTypeOf(binary::ValueType { .kind = kind }, _input.codeIndex);
+            auto const type = irTypeOf(binary::ValueType { .kind = kind }, _input.codeIndex, _input.features);
             Require(type.has_value()); // a numeric result is a number
             _resultScratch.push_back(*type);
         }
@@ -1434,7 +1440,7 @@ namespace
                                  ? std::span { _input.index.tagType(landing.clause.tag).params }
                                  : std::span<binary::ValueType const> {};
         auto const caught = [&](uint32_t cell, binary::ValueType const& type) {
-            auto const irType = irTypeOf(type, _input.codeIndex);
+            auto const irType = irTypeOf(type, _input.codeIndex, _input.features);
             Require(irType.has_value()); // the tag's type was checked where the tag is
             _stack.push_back(emitValue(
                 Operation::CaughtValue, *irType, {}, std::array { uint64_t { cell }, immediateOf(*irType) }));
@@ -1475,14 +1481,14 @@ namespace
         _resultScratch.clear();
         for (auto const& result: type.results)
         {
-            auto const resultType = irTypeOf(result, _input.codeIndex);
+            auto const resultType = irTypeOf(result, _input.codeIndex, _input.features);
             if (!resultType)
                 return std::unexpected { resultType.error() };
             _resultScratch.push_back(*resultType);
         }
         for (auto const& parameter: type.params)
-            if (auto checked = irTypeOf(parameter, _input.codeIndex); !checked)
-                return std::unexpected { checked.error() }; // uncovered(unrepresentable-value-unproduced)
+            if (auto checked = irTypeOf(parameter, _input.codeIndex, _input.features); !checked)
+                return std::unexpected { checked.error() };
         return {};
     }
 
@@ -1714,7 +1720,7 @@ namespace
         if (auto typed = calleeTypes(type); !typed)
             return typed;
         if (auto checked = checkTables(instruction); !checked)
-            return checked; // uncovered(call-indirect-table-compiled)
+            return checked;
         if (auto reserved = reserve(type.params.size() + type.results.size() + 1, 0); !reserved)
             return reserved;
         auto const index = pop();
@@ -2083,9 +2089,10 @@ namespace
     Translation::Outcome Translation::checkTables(binary::Instruction const& instruction) const
     {
         // A table's elements travel as one-word Refs: its element type must be one the compiler compiles
-        // (checkValueType()), as a global's is where global.get meets it.
+        // (checkValueTypeWithin()), as a global's is where global.get meets it.
         auto const check = [this](uint32_t table) {
-            return checkValueType(_input.index.tableType(table).element, _input.codeIndex);
+            return checkValueTypeWithin(
+                _input.index.tableType(table).element, _input.codeIndex, _input.features);
         };
         switch (instruction.opcode)
         {
@@ -2138,7 +2145,7 @@ namespace
                              .resultCount = static_cast<uint32_t>(results.size()),
                              .modifiedBegin = static_cast<uint32_t>(_modified.size()) };
         if (auto pushed = pushTypes(params); !pushed)
-            return pushed; // uncovered(unrepresentable-value-unproduced)
+            return pushed;
         if (auto pushed = pushTypes(results); !pushed)
             return pushed;
         _frames.push_back(frame);
@@ -2910,7 +2917,7 @@ namespace
     {
         for (auto const& type: types)
         {
-            auto const irType = irTypeOf(type, _input.codeIndex);
+            auto const irType = irTypeOf(type, _input.codeIndex, _input.features);
             if (!irType)
                 return std::unexpected { irType.error() };
             _frameTypes.push_back(*irType);

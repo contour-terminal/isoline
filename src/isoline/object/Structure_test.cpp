@@ -1821,6 +1821,33 @@ TEST_CASE("Structure.tailCallFramesAreBounded")
     }
 }
 
+TEST_CASE("Structure.onlyTailEntriesFollowATailEntry")
+{
+    // P5b Decision D19: on arm64 a function's tail entries, which sign, come last among the frames it opens
+    // past its own; an unsigned frame after one, though within the function's bound, is refused.
+    auto sample = sampleFor(DefectModule, Architecture::Arm64, OperatingSystemAbi::SystemV);
+    auto& code = sample.code;
+    auto const& target = sample.code.config.target;
+    REQUIRE(checkStructure(code, *sample.module, target).has_value());
+    auto const startsEntry = [&](FrameDescription const& frame) {
+        return frame.functionOffset == code.trampolineOffset
+               || std::ranges::contains(code.functionOffsets, frame.functionOffset)
+               || std::ranges::contains(code.adapterOffsets, frame.functionOffset);
+    };
+    auto const tailEntry = std::ranges::find_if(code.frames, [&](FrameDescription const& frame) {
+        return frame.signing != ReturnAddressSigning::None && !startsEntry(frame);
+    });
+    REQUIRE(tailEntry != code.frames.end());
+    splitFrameAfter(code,
+                    static_cast<std::size_t>(tailEntry - code.frames.begin()),
+                    tailEntry->functionBytes - 1,
+                    ReturnAddressSigning::None);
+    auto const result = checkStructure(code, *sample.module, target);
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error() == PayloadError::FrameMismatch);
+    CHECK(firstRefusingRule(code, *sample.module, target) == "frames");
+}
+
 TEST_CASE("Structure.aFrameSlotSiteInAModuleWithoutFunctions")
 {
     // No function, so the trampoline's frame is the first: a forged frame-slot site there is below every
@@ -1979,6 +2006,14 @@ TEST_CASE("StackMapValidation.everySafepointInARange")
         site.returnOffset = entry;
         atEntry.code.stackMaps[site.stackMap].codeOffset = entry;
         CHECK(refusalOf(atEntry) == PayloadError::SafepointOutsideFrame);
+
+        // A map in the leading pad, before every frame.
+        auto inLeadingPad = sample;
+        REQUIRE(inLeadingPad.code.frames.front().functionOffset > 0);
+        inLeadingPad.code.stackMaps.front().codeOffset = 0;
+        CHECK(refusalOf(inLeadingPad) == PayloadError::SafepointOutsideFrame);
+        CHECK(firstRefusingRule(inLeadingPad.code, *inLeadingPad.module, inLeadingPad.code.config.target)
+              == "stack-maps");
     }
 }
 

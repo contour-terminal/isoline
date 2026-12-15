@@ -41,6 +41,7 @@
 #include <isoline/compiler/translation/NumericRules.hpp>
 #include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
+#include <isoline/compiler/translation/VectorTranslation.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/runtime/CountingArena.hpp>
@@ -942,6 +943,62 @@ ModuleBuilder switchOf(uint32_t cases)
 }
 
 } // namespace
+
+TEST_CASE("Translator.refusesValuesOfFeaturesItDoesNotLower")
+{
+    // Translation lowers the values of its own features only (TranslationInput::features), wherever it meets
+    // one: a parameter, a local, a result, a global, ref.null's heap, a callee's type, a block's type and a
+    // table's elements are refused UnsupportedFeature naming the feature, as an instruction of it is.
+    struct Row
+    {
+        std::string_view wat;     ///< The module; its function 0 is translated.
+        isoline::Feature feature; ///< The feature left out of the translation's, which it is refused.
+    };
+    using isoline::Feature;
+    for (auto const& [wat, feature]: std::to_array<Row>({
+             { "(module (func (param v128)))", Feature::Simd },
+             { "(module (func (local v128)))", Feature::Simd },
+             { "(module (func (result v128) unreachable))", Feature::Simd },
+             { R"((module (import "m" "g" (global v128)) (func (drop (global.get 0)))))", Feature::Simd },
+             { R"((module (import "m" "f" (func (result v128))) (func (drop (call 0)))))", Feature::Simd },
+             { "(module (type $t (func (result v128))) (table 1 funcref) "
+               "(func (drop (call_indirect (type $t) (i32.const 0)))))",
+               Feature::Simd },
+             { "(module (type $t (func (result v128))) "
+               "(func (param (ref null $t)) (drop (call_ref $t (local.get 0)))))",
+               Feature::Simd },
+             { "(module (func (block (result v128) unreachable) drop))", Feature::Simd },
+             { "(module (func (drop (ref.null exn))))", Feature::ExceptionHandling },
+             { "(module (table 1 exnref) (func (drop (table.size 0))))", Feature::ExceptionHandling },
+             { "(module (type $t (func)) (table 1 (ref null $t)) "
+               "(func (call_indirect 0 (type $t) (i32.const 0))))",
+               Feature::TypedFunctionReferences },
+             // ref.func gives a reference to a concrete type, which needs no more than reference types to
+             // translate: what takes it is refused, a global, a callee's parameter, a block's parameter.
+             { "(module (type $t (func)) (global (mut (ref null $t)) (ref.null $t)) (elem declare func 1) "
+               "(func (global.set 0 (ref.func 1))) (func))",
+               Feature::TypedFunctionReferences },
+             { "(module (type $t (func)) (elem declare func 2) "
+               "(func (call 1 (ref.func 2))) (func (param (ref null $t))) (func))",
+               Feature::TypedFunctionReferences },
+             { "(module (type $t (func)) (elem declare func 1) "
+               "(func (ref.func 1) (block (param (ref $t)) drop)) (func))",
+               Feature::TypedFunctionReferences },
+         }))
+    {
+        INFO(wat);
+        auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+        INFO((bytes ? std::string {} : isoline::text::specMessage(bytes.error())));
+        REQUIRE(bytes.has_value());
+        CHECK(translateOf(*bytes)->function.has_value());
+        auto const refused = translateOf(
+            *bytes, Options { .features = isoline::compiler::translatedFeatures().without(feature) });
+        auto const error = refusalOf(*refused);
+        CHECK(error.code == CompileErrorCode::UnsupportedFeature);
+        CHECK(error.feature == feature);
+        CHECK(error.function == 0);
+    }
+}
 
 TEST_CASE("Translator.cancellationIsPolledEveryIntervalOfIR")
 {
@@ -1950,6 +2007,50 @@ TEST_CASE("Translator.vectorLoadsGoThroughCheckMemory")
         CHECK(lines[at].contains(std::format("size={}", width)));
         if (!lane.empty())
             CHECK(lines[at].contains(lane));
+    }
+}
+
+TEST_CASE("Translator.vectorLoadOfNamesWholeVectorLoadsAlone")
+{
+    // vectorLoadOf() gives the form of a v128 load that is not a lane's, and none for a scalar load, a lane's
+    // load, a store, or a load of a shape and width no row has.
+    using isoline::binary::memoryAccessOf;
+    using isoline::binary::Opcode;
+    using isoline::compiler::intermediate::VectorLoad;
+    using isoline::compiler::translation::vectorLoadOf;
+    CHECK(vectorLoadOf(*memoryAccessOf(Opcode::V128Load)) == VectorLoad::Plain);
+    CHECK(vectorLoadOf(*memoryAccessOf(Opcode::V128Load8x8S)) == VectorLoad::Extend8x8S);
+    for (auto const opcode: { Opcode::I32Load, Opcode::I64Load32U, Opcode::V128Load8Lane, Opcode::V128Store })
+    {
+        INFO(isoline::binary::opcodeInfo(opcode).text);
+        CHECK_FALSE(vectorLoadOf(*memoryAccessOf(opcode)).has_value());
+    }
+    auto unlisted = *memoryAccessOf(Opcode::V128Load32Splat);
+    unlisted.width = 16;
+    CHECK_FALSE(vectorLoadOf(unlisted).has_value());
+}
+
+TEST_CASE("Translator.vectorAccessPastTwoToThe64Traps")
+{
+    // A memory64 vector access whose offset and width pass 2^64 - 1 fits no index: it traps
+    // OutOfBoundsMemoryAccess with its operands evaluated, and checks nothing, as a scalar one does.
+    for (auto const* const instruction:
+         { "(drop (v128.load offset=18446744073709551615 (local.get 0)))",
+           "(v128.store offset=18446744073709551600 (local.get 0) (local.get 1))",
+           "(drop (v128.load32_lane offset=18446744073709551613 1 (local.get 0) "
+           "(local.get 1)))" })
+    {
+        INFO(instruction);
+        auto const translated =
+            vectorText(std::format("(module (memory i64 1) (func (param i64 v128) {}))", instruction),
+                       ExecutionMode::Production);
+        auto const text = translated->text();
+        INFO(text);
+        CHECK(countOf(text, "check_memory") == 0);
+        CHECK(countOf(text,
+                      std::format("[trap={}]",
+                                  std::to_underlying(isoline::runtime::TrapCode::OutOfBoundsMemoryAccess)))
+              == 1);
     }
 }
 

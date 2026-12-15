@@ -445,10 +445,15 @@ static_assert(
 /// @return Them, without every LoweringUse::Unread feature.
 [[nodiscard]] constexpr CpuFeatures readByLowering(CpuFeatures features) noexcept
 {
-    for (auto const& row: CpuFeatureTable)
-        if (row.use == LoweringUse::Unread)
-            features = features.without(CpuFeatures {}.with(row.feature));
-    return features;
+    // Every LoweringUse::Unread feature of CpuFeatureTable, gathered as the program is compiled.
+    constexpr auto Unread = []() consteval {
+        auto unread = CpuFeatures {};
+        for (auto const& row: CpuFeatureTable)
+            if (row.use == LoweringUse::Unread)
+                unread = unread.with(row.feature);
+        return unread;
+    }();
+    return features.without(Unread);
 }
 
 /// What code is generated for: the instruction set, the operating-system ABI, and the CPU features it

@@ -1043,6 +1043,7 @@ std::expected<uint64_t, Refusal> Store::growTable(TableAddr address, uint64_t de
     return grown;
 }
 
+// uncovered-begin(frame-refused)
 void Store::refuseFrame() const noexcept
 {
     requireUnobserved();
@@ -1050,6 +1051,7 @@ void Store::refuseFrame() const noexcept
     // Not reached: FrameAdmission's word is zero exactly when both states are.
     std::abort();
 }
+// uncovered-end(frame-refused)
 
 // The current context is loaded once. The floating-point scope pins on every context: on a fiber's, the host
 // code running there may have changed the environment since the switch onto it pinned it. The pin comes last,

@@ -848,7 +848,7 @@ namespace
         // The function whose code the frame starts in: the last function offset at or before its start.
         auto const owner = std::ranges::upper_bound(code.functionOffsets, frame.functionOffset);
         if (owner == code.functionOffsets.begin())
-            return std::nullopt;
+            return std::nullopt; // uncovered(frames-checked-before)
         return FunctionFrame { .frame = &frame,
                                .function = static_cast<std::size_t>(std::prev(owner)
                                                                     - code.functionOffsets.begin()) };

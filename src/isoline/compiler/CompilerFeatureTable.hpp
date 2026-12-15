@@ -192,6 +192,19 @@ static_assert(std::ranges::all_of(CompilerFeatureTable, lowersAsSupported),
     return compiled;
 }
 
+/// @p chosen without the features @p rows do not compile: every feature of a row short of Compiled.
+/// @param rows The rows of a feature table.
+/// @param chosen The features asked for.
+/// @return Those of @p chosen within compiledFeaturesOf(@p rows), or not in @p rows at all.
+[[nodiscard]] constexpr FeatureSet compiledPartOf(std::span<CompilerFeatureRow const> rows,
+                                                  FeatureSet chosen) noexcept
+{
+    for (auto const& row: rows)
+        if (row.support != CompilerSupport::Compiled)
+            chosen = chosen.without(row.feature);
+    return chosen;
+}
+
 /// The features the compiler compiles: CompilerFeatureTable's Compiled rows, one constexpr set on every host
 /// (D2), which no Staged row joins on any target. What an embedder's compiled engine may enable, and what
 /// Contour's enabled features must lie within.

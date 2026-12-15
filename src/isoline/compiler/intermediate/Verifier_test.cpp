@@ -1758,6 +1758,22 @@ TEST_CASE("Verifier.remainingRowAndCountdownBranches")
             CHECK(refusal(fixture.function).code == VerifierErrorCode::RangeOutOfBounds);
         }
     }
+    SECTION("a safepoint naming a handler the function does not have")
+    {
+        // Its innermost try_table is one of the function's handler records, or none: a call naming handler 0
+        // of a function with no handler record is refused.
+        auto fixture = Fixture {};
+        std::ignore = fixture.builder.emitSafepoint(Operation::Call,
+                                                    {},
+                                                    {},
+                                                    std::array { uint64_t { 0 } },
+                                                    SafepointSite { .labelDepth = 0, .handler = 0 },
+                                                    {},
+                                                    {});
+        fixture.builder.ret({});
+        REQUIRE(fixture.function.handlers().empty());
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::ImmediateValue);
+    }
     SECTION("an access size that is a power of two past its field's maximum")
     {
         auto fixture = Fixture {};

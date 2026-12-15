@@ -16,8 +16,10 @@ std::optional<CpuFeatureCap> cpuFeatureCapOrAbort(std::optional<std::string_view
     auto const cap = cpuFeatureCapNamed(value);
     if (cap)
         return *cap;
+    // uncovered-begin(unknown-cap-aborts)
     std::println(stderr, "{}", cpuFeatureCapRefusal(value.value_or(std::string_view {})));
     std::abort();
+    // uncovered-end(unknown-cap-aborts)
 }
 
 } // namespace isoline::execution
