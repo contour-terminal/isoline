@@ -324,6 +324,31 @@ std::vector<Example> vectorExamples()
     return result;
 }
 
+/// A dispatch row's TypeId read into a register: a type check whose cmp cannot read it in memory, the TypeId
+/// used twice. No translation emits that; the rewrite builds it.
+Example typeIdInARegister()
+{
+    auto checked = ModuleBuilder {};
+    checked.type(FuncType {});
+    checked.table(isoline::compiler::translation::testing::tableOf(isoline::binary::AddressType::I32));
+    checked.function(0, {}, code({ i32Const(0), { 0x11, 0x00, 0x00 } }));
+    return Example { .name = "a dispatch row's TypeId in a register",
+                     .module = std::move(checked),
+                     .options = SelectionOptions {
+                         .rewrite = [](isoline::compiler::intermediate::Function& function) {
+                             auto read = std::optional<isoline::compiler::intermediate::ValueId> {};
+                             for (auto const index: std::views::iota(0U, function.instructionCount()))
+                             {
+                                 auto const& instruction = function.instruction(index);
+                                 if (instruction.operation == Operation::LoadDispatchType)
+                                     read = function.operands(instruction.results)[0];
+                                 else if (instruction.operation == Operation::I32Ne && read)
+                                     std::ranges::fill(function.operands(instruction.operands), *read);
+                             }
+                             REQUIRE(read.has_value());
+                         } } };
+}
+
 /// Every opcode sample of the translation suite at @p features, and every numeric operation of two operands
 /// with its right operand a local, a constant and a load, with its comparisons into a branch and a select.
 std::vector<Example> examples()
@@ -609,6 +634,7 @@ std::vector<Example> examples()
                                        .module = std::move(dispatched),
                                        .options = SelectionOptions { .spectre = spectre, .abi = abi } });
         }
+    result.push_back(typeIdInARegister());
     // The entry poll and charge where the prologue cannot run them: after another poll, after another
     // instruction, in another block. No translation emits that; the rewrite builds it.
     auto late = ModuleBuilder {};
@@ -2220,7 +2246,7 @@ TEST_CASE("Selector.comparisonsFoldIntoTrapsAndNullTests")
         { "call_indirect: the type check",
           "(call_indirect $t (type $unary) (local.get 1) (local.get 0))",
           { TrapIfCompare },
-          { TrapIf, I32Ne },
+          { TrapIf, I32Ne, LoadDispatchType },
           0 },
         { "ref.as_non_null, then call_ref: one test, the trap's",
           "(call_ref $unary (local.get 1) (ref.as_non_null (table.get $typed (local.get 0))))",
@@ -2266,5 +2292,8 @@ TEST_CASE("Selector.comparisonsFoldIntoTrapsAndNullTests")
         CHECK_FALSE(std::ranges::contains(names, std::string_view { "Setcc8R" }));
         CHECK_FALSE(std::ranges::contains(names, std::string_view { "Movzx32R8" }));
         CHECK(std::ranges::count(names, std::string_view { "Test8RR" }) == byteTests);
+        // call_indirect's type check reads the row's TypeId in memory.
+        if (name.starts_with("call_indirect"))
+            CHECK(std::ranges::contains(names, std::string_view { "Cmp32RM" }));
     }
 }
