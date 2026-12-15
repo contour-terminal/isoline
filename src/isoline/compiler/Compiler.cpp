@@ -232,6 +232,7 @@ namespace
             auto const labels = machine::ModuleLabels { .functions = state.labels,
                                                         .tailEntries = state.tailEntries,
                                                         .trapExit = buffer.createLabel(),
+                                                        .contextOnReturn = _contextOnReturn,
                                                         .vectorConstants = &constants };
             // Never executed: zeros, which no target needs to decode.
             buffer.emit(std::array<uint8_t, LeadingPadBytes> {});
