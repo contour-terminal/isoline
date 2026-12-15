@@ -489,7 +489,10 @@ namespace pseudoRows
     /// then the step countdown it hands that tail entry (TailCountdown; an Immediate where it leaves no
     /// release).
     inline constexpr auto TailDirectLayout = wasmTailCall(4);
-    inline constexpr auto TailDispatchedLayout = wasmTailCall(1); ///< TailCallDispatched's: the row.
+    /// TailCallDispatched's: the row, then the caller's frame cost whose release it leaves to the callee's
+    /// Dispatched tail entry (NoPendingRelease where the frame was released before it), then the step
+    /// countdown it hands that entry (TailCountdown; an Immediate where it leaves no release).
+    inline constexpr auto TailDispatchedLayout = wasmTailCall(3);
     /// CallStub's: the stub, the host's General argument registers, its clobbers, its General results
     /// (StubResult in x0:x1).
     inline constexpr auto StubLayout = CallLayout { .lead = 1,
@@ -568,7 +571,9 @@ namespace pseudoRows
         Internal);
     inline constexpr auto TailCallDispatched = detail::callRows<TailDispatchedLayout.size() + 1>(
         TailDispatchedLayout,
-        std::array { detail::fixedTo(OperandRole::Use, DispatchRowRegister) },
+        std::array { detail::fixedTo(OperandRole::Use, DispatchRowRegister),
+                     detail::NotRead,
+                     detail::fixedTo(OperandRole::Use, TailCountdown) },
         Internal);
     inline constexpr auto ThrowExit =
         std::to_array({ detail::fixedTo(OperandRole::Use, Host.integerResults[0]) });

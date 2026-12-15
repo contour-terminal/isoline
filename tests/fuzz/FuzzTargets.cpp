@@ -437,6 +437,7 @@ std::expected<void, std::string> runDisassembly(std::span<std::byte const> bytes
         .trampolineOffset = 0,
         .trapExitOffset = 0,
         .frameCosts = {},
+        .tailCodeOffsets = {},
         .hostScratchValues = {},
         .adapterAreaBytes = {},
         .dataRanges = {},

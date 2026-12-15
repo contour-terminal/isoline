@@ -625,6 +625,56 @@ TEST_CASE("Arm64TailCall.equalCostTailCallsEnterAtTheEqualEntry")
     }
 }
 
+TEST_CASE("Arm64TailCall.dispatchedTailCallsEnterAtTheDispatchedEntry")
+{
+    // A return_call_indirect leaves its frame's release to the callee's Dispatched tail entry
+    // (machine::TailEntryKind::Dispatched) that the row's tailCode names: it loads tailCode (ldr x11, [x9,
+    // #24]), its null taking the untailed path, and puts its frame's cost in x15 (movz x15) before the br.
+    // Every function has the entry, at tailCodeOffsets, a call target's landing pad first: paciasp under the
+    // System V row, which signs, nothing under Windows'.
+    constexpr auto Wat = std::string_view { R"((module
+  (type $t (func (param i32) (result i32)))
+  (table 2 funcref)
+  (elem (i32.const 0) func $a $b)
+  (func $a (param i32) (result i32) (local i64)
+    (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 1))
+      (else (return_call_indirect (type $t) (i32.sub (local.get 0) (i32.const 1)) (i32.const 1)))))
+  (func $b (param i32) (result i32) (local i64 i64 i64)
+    (return_call_indirect (type $t) (local.get 0) (i32.const 0))))
+)" };
+    constexpr auto Paciasp = uint32_t { 0xD503'233FU };
+    auto const tailCode =
+        isoline::compiler::layoutOf(isoline::compiler::FunctionDispatchField::TailCode).offset;
+    // ldr x11, [x9, #tailCode].
+    auto const loadTailCode =
+        uint32_t { 0xF940'0000U } | static_cast<uint32_t>(tailCode / 8) << 10 | 9U << 5 | 11U;
+    for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
+    {
+        CAPTURE(std::to_underlying(abi));
+        auto const code = codeFor(Wat, abi);
+        auto const words = wordsOf(code);
+        REQUIRE(code.tailCodeOffsets.size() == 2);
+        for (auto const [index, offset]: core::views::enumerate(code.tailCodeOffsets))
+        {
+            CAPTURE(index);
+            CHECK(offset > code.functionOffsets[static_cast<std::size_t>(index)]);
+            CHECK((words[offset / 4] == Paciasp) == (abi == OperatingSystemAbi::SystemV));
+        }
+        auto const loads = std::ranges::count(words, loadTailCode);
+        CHECK(loads == 2); // each function's return_call_indirect
+        for (auto const [at, word]: core::views::enumerate(words))
+        {
+            if (word != loadTailCode)
+                continue;
+            // The cost into x15 within the few words after it.
+            auto const after = std::views::iota(static_cast<std::size_t>(at) + 1,
+                                                std::min(static_cast<std::size_t>(at) + 8, words.size()));
+            CHECK(std::ranges::any_of(
+                after, [&](std::size_t next) { return (words[next] & 0xFF80'001FU) == 0xD280'000FU; }));
+        }
+    }
+}
+
 TEST_CASE("MachineVerifier.noScratchWriteBeforeTheTailBranch")
 {
     // P5b Decision D7: x16 and x17 are the expansions' scratch, so a tail call's target is moved into x16

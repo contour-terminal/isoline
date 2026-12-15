@@ -298,15 +298,27 @@ namespace
                 buffer.emitData(std::to_integer<uint64_t>(byte), 1);
             // The table belongs to no function: only the module's bound applies to it.
             return checkModuleCap(buffer).and_then([&] { return buffer.resolve(); }).transform([&] {
-                return codeOf(buffer,
-                              functions,
-                              trampoline,
-                              labels.trapExit,
-                              adapters,
-                              std::move(adapterAreas),
-                              unwindTableOffset,
-                              unwindTable.bytes.size(),
-                              pool);
+                auto code = codeOf(buffer,
+                                   functions,
+                                   trampoline,
+                                   labels.trapExit,
+                                   adapters,
+                                   std::move(adapterAreas),
+                                   unwindTableOffset,
+                                   unwindTable.bytes.size(),
+                                   pool);
+                // Each function's Dispatched tail entry, where the target gives its functions tail entries:
+                // what a row's tailCode points at (runtime::FunctionDispatch).
+                if (!state.tailEntries.empty())
+                    for (auto const codeIndex: std::views::iota(uint32_t { 0 }, functionCount))
+                    {
+                        auto const offset = buffer.labelOffset(
+                            state.tailEntries[(std::size_t { codeIndex } * machine::TailEntryKinds)
+                                              + std::to_underlying(machine::TailEntryKind::Dispatched)]);
+                        Require(offset.has_value()); // every function's lowering binds its tail entries
+                        code.tailCodeOffsets.push_back(narrowedOffset(*offset));
+                    }
+                return code;
             });
         }
 
@@ -367,6 +379,7 @@ namespace
                 .trampolineOffset = trampolineOffset,
                 .trapExitOffset = narrowedOffset(*trapExitOffset),
                 .frameCosts = std::move(frameCosts),
+                .tailCodeOffsets = {},
                 .hostScratchValues = hostScratchValuesOf(module),
                 .adapterAreaBytes = std::move(adapterAreas),
                 .dataRanges = dataRangesOf(buffer),

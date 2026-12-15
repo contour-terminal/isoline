@@ -1583,6 +1583,63 @@ void FunctionLowering::authenticateAwayFromEntry(IAssembler& assembler)
     moveGeneral(assembler, GeneralRegister::LinkRegister, SecondValue);
 }
 
+void FunctionLowering::dispatchedTailTarget(IAssembler& assembler, uint32_t instruction)
+{
+    // Where a dispatched tail call enters, into x11 (TailTarget). With its frame's release left pending
+    // (TailCallDispatched's second operand) and tail entries in the module: the row's tailCode, its callee's
+    // Dispatched tail entry, which releases this frame with its own charge as one, x15 this frame's cost and
+    // x14 the live countdown (its third operand, placed by the allocation); a row without one (tailCode null:
+    // a host function's, another target's code) takes the untailed path, which releases the frame here and
+    // goes on as below. Otherwise the frame released here first if it is pending, then the row's code; a host
+    // row's (code null) to the host path, which calls it and returns.
+    auto const operands = _function->operands(instruction);
+    auto const row = generalOf(DispatchRowRegister);
+    auto pending = std::optional<uint64_t> {};
+    if (auto const release = immediateOf(operands[1]); release != NoPendingRelease)
+        pending = static_cast<uint64_t>(release);
+    auto const host = assembler.label();
+    _deferred.push_back(OutOfLinePath {
+        .kind = OutOfLinePath::Kind::HostTailCall, .label = host, .instruction = instruction });
+    if (pending && !_labels->tailEntries.empty())
+    {
+        auto const untailed = assembler.label();
+        auto const resume = assembler.label();
+        emit(assembler,
+             Mnemonic::LdrX,
+             { reg(TailTarget), at(row, layoutOf(FunctionDispatchField::TailCode).offset) });
+        branch(assembler, Mnemonic::CbzX, { reg(TailTarget), label() }, untailed);
+        expandConstant(assembler, EntryCountdown, *pending, OperandWidth::X64, *_memory);
+        _deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::UntailedRow,
+                                            .label = untailed,
+                                            .resume = resume,
+                                            .host = host,
+                                            .instruction = instruction });
+        assembler.bind(resume);
+        return;
+    }
+    if (pending)
+        releasePendingFrame(assembler, pending, machine::TailEntryKind::Releasing);
+    emit(assembler,
+         Mnemonic::LdrX,
+         { reg(TailTarget), at(row, layoutOf(FunctionDispatchField::Code).offset) });
+    branch(assembler, Mnemonic::CbzX, { reg(TailTarget), label() }, host);
+}
+
+void FunctionLowering::untailedRowPath(IAssembler& assembler, OutOfLinePath const& path)
+{
+    // A dispatched tail call that left its release pending, through a row without a tail entry: the frame
+    // released here, as D7's leaveFrame would have, then the row's code; a host row's to the host path.
+    assembler.bind(path.label);
+    auto const cost = static_cast<uint64_t>(immediateOf(_function->operands(path.instruction)[1]));
+    releasePendingFrame(assembler, cost, machine::TailEntryKind::Releasing);
+    emit(assembler,
+         Mnemonic::LdrX,
+         { reg(TailTarget),
+           at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Code).offset) });
+    branch(assembler, Mnemonic::CbzX, { reg(TailTarget), label() }, path.host);
+    branch(assembler, Mnemonic::B, { label() }, path.resume);
+}
+
 void FunctionLowering::tailCall(IAssembler& assembler, uint32_t instruction, Pseudo pseudo)
 {
     // P5b Decision D7's shuffle on arm64. A dispatched callee's code into x11 first, a host row's (code null)
@@ -1602,14 +1659,7 @@ void FunctionLowering::tailCall(IAssembler& assembler, uint32_t instruction, Pse
         outgoing =
             machine::assignCall(pseudoRows::Internal, signature.parameters, signature.results, *_memory)
                 .arguments.memoryBytes;
-        auto const host = assembler.label();
-        auto const row = generalOf(DispatchRowRegister);
-        emit(assembler,
-             Mnemonic::LdrX,
-             { reg(TailTarget), at(row, layoutOf(FunctionDispatchField::Code).offset) });
-        branch(assembler, Mnemonic::CbzX, { reg(TailTarget), label() }, host);
-        _deferred.push_back(OutOfLinePath {
-            .kind = OutOfLinePath::Kind::HostTailCall, .label = host, .instruction = instruction });
+        dispatchedTailTarget(assembler, instruction);
     }
     else if (operands.size() > pseudoRows::TailDirectLayout.size())
         outgoing = static_cast<uint64_t>(immediateOf(operands[pseudoRows::TailDirectLayout.size()]));
@@ -1886,6 +1936,7 @@ void FunctionLowering::finish(IAssembler& assembler)
             case OutOfLinePath::Kind::EntryPoll: break; // last, in a range of its own
             case OutOfLinePath::Kind::HostCall:
             case OutOfLinePath::Kind::HostTailCall: hostCallPath(assembler, path); break;
+            case OutOfLinePath::Kind::UntailedRow: untailedRowPath(assembler, path); break;
         }
     }
     for (auto const index: std::views::iota(std::size_t { 0 }, _trapSites.size()))
@@ -1932,13 +1983,16 @@ void FunctionLowering::releasePendingFrame(IAssembler& assembler,
     constexpr auto Depth = GeneralRegister::X13;
     constexpr auto Cost = GeneralRegister::X14;
     auto const pair = stateAt(FrameCountPair[0]);
-    expandConstant(assembler, Cost, cost.value_or(_entry.cost), OperandWidth::X64, *_memory);
-    if (!cost && kind != machine::TailEntryKind::Equal)
+    // At a Dispatched entry, x15 is the caller's cost itself.
+    auto const released = !cost && kind == machine::TailEntryKind::Dispatched ? EntryCountdown : Cost;
+    if (released == Cost)
+        expandConstant(assembler, Cost, cost.value_or(_entry.cost), OperandWidth::X64, *_memory);
+    if (!cost && kind != machine::TailEntryKind::Equal && kind != machine::TailEntryKind::Dispatched)
         emit(assembler,
              kind == machine::TailEntryKind::Releasing ? Mnemonic::AddX : Mnemonic::SubX,
              { reg(Cost), reg(Cost), reg(EntryCountdown) });
     emit(assembler, Mnemonic::LdpX, { reg(Values), reg(Depth), pair });
-    emit(assembler, Mnemonic::AddX, { reg(Values), reg(Values), reg(Cost) });
+    emit(assembler, Mnemonic::AddX, { reg(Values), reg(Values), reg(released) });
     emit(assembler, Mnemonic::AddImmediateW, { reg(Depth), reg(Depth), immediate(1), immediate(0) });
     emit(assembler, Mnemonic::StpX, { reg(Values), reg(Depth), pair });
 }
@@ -1970,16 +2024,26 @@ void FunctionLowering::tailEntryOf(IAssembler& assembler,
                                    machine::CodeLabel entry)
 {
     assembler.bind(localOf(entry));
-    // Its first word is a load, never a landing pad (bti c, nor paciasp, which BTI takes for one): only the
-    // direct b of a tail call reaches it, and under BTI an indirect branch here faults rather than entering
-    // with x15 not a caller's difference nor x14 its countdown. The return address is signed right after it,
-    // against the same sp.
-    assembler.recordFrame(_hardening.signing);
-    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
-    if (auto const sign = returnAddressSigningOf(_hardening))
+    if (kind == machine::TailEntryKind::Dispatched)
     {
-        emit(assembler, *sign, {});
-        assembler.recordUnwind(UnwindOperation::SignReturnAddress, 0, 0);
+        // The br through a row's tailCode reaches it: a call target's landing pad first (paciasp signs
+        // there), as at the function's entry.
+        enterCallTarget(assembler, _hardening);
+        emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
+    }
+    else
+    {
+        // Its first word is a load, never a landing pad (bti c, nor paciasp, which BTI takes for one): only
+        // the direct b of a tail call reaches it, and under BTI an indirect branch here faults rather than
+        // entering with x15 not a caller's difference nor x14 its countdown. The return address is signed
+        // right after it, against the same sp.
+        assembler.recordFrame(_hardening.signing);
+        emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
+        if (auto const sign = returnAddressSigningOf(_hardening))
+        {
+            emit(assembler, *sign, {});
+            assembler.recordUnwind(UnwindOperation::SignReturnAddress, 0, 0);
+        }
     }
     auto const slow = assembler.label();
     constexpr auto Countdown = GeneralRegister::X14;
@@ -2017,7 +2081,27 @@ void FunctionLowering::moveTailEnteredCounts(IAssembler& assembler,
     auto const pair = stateAt(FrameCountPair[0]);
     emit(assembler, Mnemonic::LdpX, { reg(Values), reg(Depth), pair });
     auto const releasing = kind == machine::TailEntryKind::Releasing;
-    if (_entry.frame == EntryFrame::Charge)
+    auto const dispatched = kind == machine::TailEntryKind::Dispatched;
+    // This frame's cost, by one or two subs immediates (a cost within 24 bits), each borrow to @p slow.
+    auto const chargeOwnCost = [&](GeneralRegister counted) {
+        for (auto const& [shift, part]:
+             { std::pair { 1, _entry.cost >> 12 }, std::pair { 0, _entry.cost & 0xFFF } })
+        {
+            if (part == 0)
+                continue;
+            emit(assembler,
+                 Mnemonic::SubsImmediateX,
+                 { reg(counted), reg(counted), immediate(static_cast<int64_t>(part)), immediate(shift) });
+            branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, slow);
+        }
+    };
+    if (_entry.frame == EntryFrame::Charge && dispatched)
+    {
+        // The caller's cost (x15) given back, then this one's charged.
+        emit(assembler, Mnemonic::AddX, { reg(Values), reg(Values), reg(EntryCountdown) });
+        chargeOwnCost(Values);
+    }
+    else if (_entry.frame == EntryFrame::Charge)
     {
         // The difference alone moves the values: one add, or one subs whose borrow is the charge's.
         if (releasing)
@@ -2031,30 +2115,21 @@ void FunctionLowering::moveTailEnteredCounts(IAssembler& assembler,
     else
     {
         // A checked frame: the caller's whole cost back (this one's and the difference, this one's less it,
-        // or this one's alone where they are equal), the call back to the depth, and this one's cost tested
-        // against the result, as its entry's check does.
+        // this one's alone where they are equal, or x15 itself where dispatched), the call back to the depth,
+        // and this one's cost tested against the result, as its entry's check does.
         if (kind != machine::TailEntryKind::Equal)
             emit(assembler,
-                 releasing ? Mnemonic::AddX : Mnemonic::SubX,
+                 releasing || dispatched ? Mnemonic::AddX : Mnemonic::SubX,
                  { reg(Values), reg(Values), reg(EntryCountdown) });
         for (auto const& [shift, part]:
              { std::pair { 1, _entry.cost >> 12 }, std::pair { 0, _entry.cost & 0xFFF } })
-            if (part != 0)
+            if (part != 0 && !dispatched)
                 emit(assembler,
                      Mnemonic::AddImmediateX,
                      { reg(Values), reg(Values), immediate(static_cast<int64_t>(part)), immediate(shift) });
         emit(assembler, Mnemonic::AddImmediateW, { reg(Depth), reg(Depth), immediate(1), immediate(0) });
         moveGeneral(assembler, Scratch, Values);
-        for (auto const& [shift, part]:
-             { std::pair { 1, _entry.cost >> 12 }, std::pair { 0, _entry.cost & 0xFFF } })
-        {
-            if (part == 0)
-                continue;
-            emit(assembler,
-                 Mnemonic::SubsImmediateX,
-                 { reg(Scratch), reg(Scratch), immediate(static_cast<int64_t>(part)), immediate(shift) });
-            branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, slow);
-        }
+        chargeOwnCost(Scratch);
     }
     emit(assembler, Mnemonic::StpX, { reg(Values), reg(Depth), pair });
 }
