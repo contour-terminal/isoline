@@ -186,6 +186,9 @@ TEST_CASE("Disassembler.refusesWhatTheTableDoesNotHold")
     CHECK(decoded("62 b1 7d 08 6e c0") == std::unexpected { DecodeFailure::UnencodableOperand });
     CHECK(decoded("62 e1 74 08 58 40 7f") == "vaddps xmm16, xmm1, xmmword ptr [rax + 2032]");
     CHECK(decoded("62 e0 74 08 58 40 7f") == std::unexpected { DecodeFailure::NoRow });
+    // An index without a base (SIB base 101 under mod 00): a lea's product, its disp32 0 unwritten.
+    CHECK(decoded("48 8d 04 8d 00 00 00 00") == "lea rax, [4*rcx]");
+    CHECK(decoded("48 8d 04 8d 00 00") == std::unexpected { DecodeFailure::Truncated }); // its disp32 short
 }
 
 TEST_CASE("Disassembler.namesItsFailures")

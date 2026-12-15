@@ -57,6 +57,7 @@ FunctionDispatch code 0 8
 FunctionDispatch context 8 8
 FunctionDispatch typeId 16 4
 FunctionDispatch address 20 4
+FunctionDispatch tailCode 24 8
 RefSlot word 0 8
 RefSlot row 8 8
 ContextSlot x64 -8 8

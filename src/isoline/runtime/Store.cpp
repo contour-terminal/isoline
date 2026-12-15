@@ -417,7 +417,8 @@ FuncAddr Store::addFunction(FunctionInstance function)
     // The row's page is committed and zeroed, its object begun here.
     std::construct_at(
         _dispatchRows->rows() + address,
-        FunctionDispatch { .code = nullptr, .context = nullptr, .typeId = typeId, .address = address });
+        FunctionDispatch {
+            .code = nullptr, .context = nullptr, .typeId = typeId, .address = address, .tailCode = nullptr });
     return address;
 }
 
