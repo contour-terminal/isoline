@@ -627,9 +627,12 @@ template <std::unsigned_integral From, std::unsigned_integral Into, isoline::bin
         std::memcpy(&from, bytes.data() + (lane * sizeof(From)), sizeof(From));
         auto into = static_cast<Into>(from);
         // Sign-extended: the bits above From's own set where its top bit is.
-        auto const top = static_cast<uint64_t>(from) >> (Bits - 1U);
-        if (Extension == isoline::binary::Extension::Sign && (top & 1U) != 0)
-            into = static_cast<Into>(static_cast<uint64_t>(into) | (~uint64_t { 0 } << Bits));
+        if constexpr (Extension == isoline::binary::Extension::Sign)
+        {
+            auto const top = static_cast<uint64_t>(from) >> (Bits - 1U);
+            if ((top & 1U) != 0)
+                into = static_cast<Into>(static_cast<uint64_t>(into) | (~uint64_t { 0 } << Bits));
+        }
         std::memcpy(result.data() + (lane * sizeof(Into)), &into, sizeof(Into));
     }
     return vectorOfBytes(result);
