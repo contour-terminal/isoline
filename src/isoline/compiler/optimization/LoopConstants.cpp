@@ -31,9 +31,11 @@
 // loop spills what it hoisted, and shootout-ed25519's frame outgrew its limit. The pressure is the most
 // general-register values live at once at any point of the loop (nested loops included), from an SSA
 // liveness by path exploration: each value is walked back from its uses to its definition, so the work is
-// the sum of the live ranges. A constant hoisted out of an outer loop is live across its inner loops too, so
-// loops are decided outermost first, each starting from what its parents already hoisted; an outer loop's
-// pressure bounds its inner loops', so an outer loop's hoists never push an inner loop past the budget.
+// the sum of the live ranges. Loops are decided innermost first, where a constant runs most often (a back
+// edge's flag address in an inner loop runs once per inner iteration, its outer loop's once per outer one). A
+// constant an inner loop hoists is live in its parent's body, and one hoisted out of an outer loop is live
+// across its inner loops too, so a loop takes no more than its budget less its own pressure and the most any
+// of its inner loops hoisted into its body, nor more than the room every inner loop has left.
 //
 // A loop that makes a call (Effect::Call, its nested loops' included) takes none: a constant live across a
 // call is in a callee-saved register, saved and restored around the function, or spilled and reloaded after
@@ -532,10 +534,13 @@ PassOutcome hoistLoopConstants(Function& function, PassContext& context)
         return std::unexpected { measured.error() };
     if (*measured == Measurement::TooLarge)
         return {};
-    // Per header, how many constants its loop may still take: outermost first, each loop's budget less its
-    // own pressure and what its parents hoisted across it.
+    // Per header, how many constants its loop may take: innermost first, where they run most often. A loop
+    // takes no more than its budget less its own pressure and what its inner loops hoisted into its body, nor
+    // more than any inner loop has left, since what it hoists is live across them all.
     auto allowance = std::pmr::vector<uint32_t>(blockCount, 0, &context.memory);
-    auto hoistedAcross = std::pmr::vector<uint32_t>(blockCount, 0, &context.memory);
+    auto const unlimited = context.loopRegisterBudget;
+    auto innerTaken = std::pmr::vector<uint32_t>(blockCount, 0, &context.memory);
+    auto innerSlack = std::pmr::vector<uint32_t>(blockCount, unlimited, &context.memory);
     auto constantsOf = std::pmr::vector<uint32_t>(blockCount, 0, &context.memory);
     auto const isConstant = [&](uint32_t instruction) {
         return loopConstantRowOf(function.instruction(instruction).operation) != nullptr;
@@ -545,20 +550,27 @@ PassOutcome hoistLoopConstants(Function& function, PassContext& context)
             header && tree->isReachable(BlockId { index }))
             constantsOf[std::to_underlying(*header)] += static_cast<uint32_t>(
                 std::ranges::count_if(function.block(BlockId { index }).instructions, isConstant));
-    for (auto const header: tree->reversePostorder())
+    auto const order = tree->reversePostorder();
+    for (auto const header: order | std::views::reverse)
     {
         if (!loops->isHeader(header))
             continue;
-        auto const parent = loops->parentLoop(header);
-        auto const across = parent ? hoistedAcross[std::to_underlying(*parent)] : 0;
         // Saturating: a calling loop's pressure is CallingLoopPressure.
         auto const own = pressure.of(header);
-        auto const room = own < context.loopRegisterBudget && across < context.loopRegisterBudget - own
-                              ? context.loopRegisterBudget - own - across
-                              : 0;
+        auto const inner = innerTaken[std::to_underlying(header)];
+        auto const ownRoom = own < context.loopRegisterBudget && inner < context.loopRegisterBudget - own
+                                 ? context.loopRegisterBudget - own - inner
+                                 : 0;
+        auto const room = std::min(ownRoom, innerSlack[std::to_underlying(header)]);
         auto const taken = std::min(room, constantsOf[std::to_underlying(header)]);
         allowance[std::to_underlying(header)] = taken;
-        hoistedAcross[std::to_underlying(header)] = across + taken;
+        if (auto const parent = loops->parentLoop(header))
+        {
+            auto& parentTaken = innerTaken[std::to_underlying(*parent)];
+            parentTaken = std::max(parentTaken, taken);
+            auto& parentSlack = innerSlack[std::to_underlying(*parent)];
+            parentSlack = std::min(parentSlack, room - taken);
+        }
     }
     auto taking = Taking { function, context.memory };
     // Every loop block's constants taken out first, round by round (LoopConstantTable), then placed: a target
