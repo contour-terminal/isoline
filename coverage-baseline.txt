@@ -1544,7 +1544,7 @@ src/isoline/compiler/translation/MemoryTranslation.cpp    100.00 100.00
 src/isoline/compiler/translation/MemoryTranslation.hpp    88.88 87.50
 src/isoline/compiler/translation/NumericRules.hpp         100.00 100.00
 src/isoline/compiler/translation/RelaxedTranslation.hpp   100.00 100.00
-src/isoline/compiler/translation/TailCalls.cpp            100.00 92.85
+src/isoline/compiler/translation/TailCalls.cpp            100.00 97.22
 src/isoline/compiler/translation/TailCalls.hpp            100.00 100.00
 src/isoline/compiler/translation/Translator.cpp           99.35 94.05
 src/isoline/compiler/translation/Translator.hpp           100.00 100.00
