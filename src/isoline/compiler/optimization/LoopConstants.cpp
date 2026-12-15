@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <algorithm>
 #include <array>
+#include <compare>
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <map>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -22,7 +24,9 @@
 // xadd's, a loop's step; and the interrupt flag's address, which its back edge's poll would otherwise load
 // before it loads the flag. A constant is pure and depends on nothing, so it moves to the end of the block
 // that immediately dominates its innermost loop's header, ahead of that block's terminator: outside the loop,
-// and dominating every block of it, so every use stays dominated. One level per run: a constant of a nested
+// and dominating every block of it, so every use stays dominated. Copies of one value moving to one block
+// share the first, which takes one register for all of them; a constant that only edges pass on stays, as the
+// edge copies it into its parameter's register anyway. One level per run: a constant of a nested
 // loop leaves only the innermost loop around it, whose header then runs it once per iteration of its parent.
 //
 // A hoisted constant is live across the whole loop, so hoisting is limited by register pressure: a loop
@@ -65,8 +69,19 @@ namespace
     /// What becomes of a second copy of a moved operation that moves to the same block.
     enum class Copies : uint8_t
     {
-        Distinct, ///< Each is moved: copies differ (an integer constant's value).
-        Shared,   ///< The first is kept and the others' uses use it: every copy is the same value.
+        /// The first of each value is moved and the others of that value use it: an integer constant, whose
+        /// copies of one value need one register, however many the loop materializes.
+        ByValue,
+        Shared, ///< The first is kept and the others' uses use it: every copy is the same value.
+    };
+
+    /// What reads a value, the strongest of its readers: none, terminators alone (an edge passing it on, a
+    /// branch's condition), or an instruction that computes with it.
+    enum class Readers : uint8_t
+    {
+        None,
+        EdgesOnly,
+        Computing,
     };
 
     /// One operation the pass moves, the round it is taken in (a loop's allowance goes to the earlier rounds
@@ -83,8 +98,8 @@ namespace
     /// integer constant often encodes as its user's immediate anyway. A loop polls once per back edge, and an
     /// observer adds an atomic's polls: one address per block they move to serves them all, in one register.
     constexpr auto LoopConstantTable = std::to_array<LoopConstantRow>({
-        { .operation = Operation::I32Const, .round = 1, .copies = Copies::Distinct },
-        { .operation = Operation::I64Const, .round = 1, .copies = Copies::Distinct },
+        { .operation = Operation::I32Const, .round = 1, .copies = Copies::ByValue },
+        { .operation = Operation::I64Const, .round = 1, .copies = Copies::ByValue },
         { .operation = Operation::InterruptFlagAddress, .round = 0, .copies = Copies::Shared },
     });
 
@@ -413,6 +428,7 @@ namespace
         Taking(Function const& function, std::pmr::memory_resource& memory):
             _function { &function },
             _hoists { &memory },
+            _keptByValue { &memory },
             _sharedAt(function.blockCount(), ValueId { Unnumbered }, &memory),
             _paidShared(function.blockCount(), Payment::Unpaid, &memory),
             _substitution { function.valueCount(), memory }
@@ -435,18 +451,15 @@ namespace
             auto const* const row = loopConstantRowOf(taken.operation);
             if (row == nullptr || row->round != round)
                 return false;
+            if (row->copies == Copies::ByValue)
+                return takeByValue(instruction, target, left);
             // A loop pays one register for a shared value live across it, however many copies it had.
             auto& paid = _paidShared[std::to_underlying(header)];
-            if (row->copies == Copies::Distinct || paid == Payment::Unpaid)
+            if (paid == Payment::Unpaid)
             {
                 if (left == 0)
                     return false;
                 --left;
-            }
-            if (row->copies == Copies::Distinct)
-            {
-                _hoists.push_back(Hoist { .to = target, .instruction = instruction });
-                return true;
             }
             paid = Payment::Paid;
             auto const value = _function->operands(taken.results).front();
@@ -457,6 +470,30 @@ namespace
                 shared = value;
                 _hoists.push_back(Hoist { .to = target, .instruction = instruction });
             }
+            return true;
+        }
+
+        /// Takes the constant @p instruction to @p target: a copy of a value already moved there uses that
+        /// one, at no cost to the allowance @p left; the first of its value is moved if the allowance has
+        /// room.
+        /// @return Whether it was taken.
+        [[nodiscard]] bool takeByValue(uint32_t instruction, BlockId target, uint32_t& left)
+        {
+            auto const& taken = _function->instruction(instruction);
+            auto const value = _function->operands(taken.results).front();
+            auto const key = ConstantKey { .target = std::to_underlying(target),
+                                           .operation = taken.operation,
+                                           .bits = _function->immediates(taken.immediates).front() };
+            if (auto const kept = _keptByValue.find(key); kept != _keptByValue.end())
+            {
+                _substitution.replace(value, kept->second);
+                return true;
+            }
+            if (left == 0)
+                return false;
+            --left;
+            _keptByValue.emplace(key, value);
+            _hoists.push_back(Hoist { .to = target, .instruction = instruction });
             return true;
         }
 
@@ -482,12 +519,43 @@ namespace
             Paid,
         };
 
+        /// A moved constant's value at its target: what its copies there share (Copies::ByValue).
+        struct ConstantKey
+        {
+            uint32_t target = 0;                       ///< The block it moves to.
+            Operation operation = Operation::I32Const; ///< Its operation.
+            uint64_t bits = 0;                         ///< Its value.
+
+            /// The order of the map: by target, operation, then value.
+            [[nodiscard]] constexpr auto operator<=>(ConstantKey const&) const noexcept = default;
+        };
+
         Function const* _function;
         std::pmr::vector<Hoist> _hoists;
-        std::pmr::vector<ValueId> _sharedAt;   ///< Per target, the value of its kept shared copy.
+        std::pmr::map<ConstantKey, ValueId> _keptByValue; ///< The first copy of each value at each target.
+        std::pmr::vector<ValueId> _sharedAt;              ///< Per target, the value of its kept shared copy.
         std::pmr::vector<Payment> _paidShared; ///< Per header, whether its loop paid for the shared value.
         Substitution _substitution;            ///< The copies replaced by the one kept.
     };
+    /// What reads each value of @p function (Readers): a constant that only edges pass on stays, since an
+    /// edge copies it into its parameter's register whether it is hoisted or not, and a hoisted copy costs a
+    /// move where the constant cost one materialization.
+    [[nodiscard]] std::pmr::vector<Readers> readersOf(Function const& function,
+                                                      std::pmr::memory_resource& memory)
+    {
+        auto readers = std::pmr::vector<Readers>(function.valueCount(), Readers::None, &memory);
+        for (auto const index: std::views::iota(uint32_t { 0 }, function.blockCount()))
+            for (auto const instruction: function.block(BlockId { index }).instructions)
+            {
+                auto const& read = function.instruction(instruction);
+                auto const reader =
+                    intermediate::isTerminator(read.operation) ? Readers::EdgesOnly : Readers::Computing;
+                for (auto const operand: function.operands(read.operands))
+                    readers[std::to_underlying(operand)] =
+                        std::max(readers[std::to_underlying(operand)], reader);
+            }
+        return readers;
+    }
 } // namespace
 
 PassOutcome hoistLoopConstants(Function& function, PassContext& context)
@@ -537,8 +605,13 @@ PassOutcome hoistLoopConstants(Function& function, PassContext& context)
     auto allowance = std::pmr::vector<uint32_t>(blockCount, 0, &context.memory);
     auto hoistedAcross = std::pmr::vector<uint32_t>(blockCount, 0, &context.memory);
     auto constantsOf = std::pmr::vector<uint32_t>(blockCount, 0, &context.memory);
+    auto const readers = readersOf(function, context.memory);
     auto const isConstant = [&](uint32_t instruction) {
-        return loopConstantRowOf(function.instruction(instruction).operation) != nullptr;
+        auto const& constant = function.instruction(instruction);
+        return loopConstantRowOf(constant.operation) != nullptr
+               && std::ranges::none_of(function.operands(constant.results), [&](ValueId value) {
+                      return readers[std::to_underlying(value)] == Readers::EdgesOnly;
+                  });
     };
     for (auto const index: std::views::iota(uint32_t { 0 }, blockCount))
         if (auto const header = loops->innermostLoop(BlockId { index });
@@ -581,7 +654,7 @@ PassOutcome hoistLoopConstants(Function& function, PassContext& context)
             if (auto stepped = poll.step(instructions.size()); !stepped)
                 return stepped;
             std::erase_if(instructions, [&](uint32_t instruction) {
-                return taking.take(instruction, round, *header, *target, left);
+                return isConstant(instruction) && taking.take(instruction, round, *header, *target, left);
             });
         }
     context.statistics.add(PassStatistic::LoopConstantsHoisted, taking.place(function));
