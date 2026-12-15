@@ -8,8 +8,10 @@ import contextlib
 import importlib.util
 import io
 import json
+import ntpath
 import os
 import pathlib
+import posixpath
 import re
 import shutil
 import subprocess
@@ -796,11 +798,37 @@ class DocsOnlyTest(unittest.TestCase):
 REPOSITORY = "contour-terminal/isoline"
 
 
+def isWslLauncher(program, platform=os.name, paths=os.path, systemRoot=None):
+    """Whether @p program is Windows' own bash.exe, the WSL launcher, and not a shell: it lives in the system
+    directory or among the app execution aliases (WindowsApps), and on a machine without a distribution it only
+    prints that none is installed. @p platform, @p paths and @p systemRoot are the host's (os.name, os.path and
+    %SYSTEMROOT%) unless a test names Windows' on another host."""
+    if platform != "nt":
+        return False
+    directory = paths.normcase(paths.dirname(paths.abspath(program)))
+    root = paths.normcase(systemRoot or os.environ.get("SYSTEMROOT", r"C:\Windows"))
+    return paths.basename(directory) == "windowsapps" or directory.startswith(paths.join(root, ""))
+
+
+def findBash():
+    """The full path of the first bash on PATH that is a shell (Git for Windows' on Windows), or None. Named by its
+    full path when run: a bare "bash" would be found by CreateProcess in the system directory before PATH, which is
+    the WSL launcher."""
+    for directory in os.get_exec_path():
+        program = shutil.which("bash", path=directory)
+        if program and not isWslLauncher(program):
+            return program
+    return None
+
+
+BASH = findBash()
+
+
 def runHook(environment):
     """Runs the image's job-started hook's rule under @p environment, its `stop` replaced: sourced, never run, since
     the installed hook's stop ends every process of its user."""
     script = 'source "$1"; stop() { echo STOPPED; exit 1; }; main'
-    return subprocess.run(["bash", "-c", script, "hook", str(RUNNER_IMAGE / "job-started.sh")], env=environment,
+    return subprocess.run([BASH, "-c", script, "hook", str(RUNNER_IMAGE / "job-started.sh")], env=environment,
                           capture_output=True, text=True)
 RUNNER_IMAGE = SCRIPTS.parent / ".github" / "runner" / "image"
 
@@ -1125,7 +1153,23 @@ class SelfHostedTest(unittest.TestCase):
         hook = script[script.index("<<'HOOK'\n") + len("<<'HOOK'\n"):script.index("\nHOOK\n")]
         self.assertEqual(rule(hook), rule(image))
 
-    @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "the hook needs bash and jq")
+    def test_theHooksBashIsNotTheWslLauncher(self):
+        # On Windows a bare "bash" is System32's WSL launcher (CreateProcess searches the system directory before
+        # PATH), which without a distribution only says so: the hook runs under Git for Windows' bash, by full path.
+        def launcher(program):
+            return isWslLauncher(program, "nt", ntpath, r"C:\Windows")
+        self.assertTrue(launcher(r"C:\Windows\System32\bash.exe"))
+        self.assertTrue(launcher(r"c:\windows\system32\BASH.EXE"))
+        self.assertTrue(launcher(r"C:\Users\runner\AppData\Local\Microsoft\WindowsApps\bash.exe"))
+        self.assertFalse(launcher(r"C:\Program Files\Git\bin\bash.exe"))
+        self.assertFalse(launcher(r"C:\Program Files\Git\usr\bin\bash.exe"))
+        self.assertFalse(launcher(r"C:\WindowsTools\bash.exe"))
+        self.assertFalse(isWslLauncher("/usr/bin/bash", "posix", posixpath))
+        if BASH is not None:
+            self.assertFalse(isWslLauncher(BASH))
+            self.assertTrue(os.path.isabs(BASH))
+
+    @unittest.skipUnless(BASH and shutil.which("jq"), "the hook needs bash (not the WSL launcher) and jq")
     def test_theImagesHookRefusesWhatThePlanRefuses(self):
         cases = [("push", MASTER, {}), ("push", "refs/heads/train/b", {}), ("push", "refs/heads/feature/x", {}),
                  ("schedule", MASTER, {}), ("workflow_dispatch", "refs/heads/x", {}), ("merge_group", MASTER, {}),
