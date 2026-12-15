@@ -1253,7 +1253,7 @@ struct TableRowLoad
         runtime::TrapCode::Unreachable; ///< The trap of a null row: UninitializedElement.
 };
 
-/// loadTableRow: the dispatch row a table slot holds, in one load (ldur x), then `cmp row, #0` and a trap
+/// loadTableRow: the dispatch row a table slot holds, in one load (ldur x), then `cbz row` to a trap
 /// naming the index where it is null. Nothing selects the row, under either SpeculationBarrier: the store
 /// formed it within its rows where it made the slot (runtime::Store::slotOf(), storeRef's clamp and its
 /// csdb), and the slot's pointer is checkTable's, 0 under SpectreGuard::Enabled ahead of a mispredicted

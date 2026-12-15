@@ -573,7 +573,7 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         // The word, then the row: the address's row, kept for a function's kind only.
         case EmitterKind::StoreTableElement: return { { "SturX" }, { "AddShiftedX" }, { "SubsImmediateX" } };
         // The slot's row, then its null test naming the index.
-        case EmitterKind::LoadTableRow: return { { "LdurX" }, { "SubsImmediateX" }, { "TrapIfSubject" } };
+        case EmitterKind::LoadTableRow: return { { "LdurX" }, { "TrapIfZeroSubject" } };
         case EmitterKind::CheckFunctionReference:
             return {
                 { "AndsImmediateX" }, { "TrapIf", "TrapIfSubject" }, { "UbfmX" }, { "AddShiftedX" }

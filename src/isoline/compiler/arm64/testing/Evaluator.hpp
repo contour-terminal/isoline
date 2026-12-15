@@ -199,6 +199,13 @@ class Evaluator
                         _evaluation.subject = valueOf(operands[2]);
                 }
                 return;
+            case Pseudo::TrapIfZeroSubject:
+                if (valueOf(operands[0]) == 0 && !_evaluation.trap)
+                {
+                    _evaluation.trap = static_cast<runtime::TrapCode>(valueOf(operands[1]));
+                    _evaluation.subject = valueOf(operands[2]);
+                }
+                return;
             default: ++_evaluation.misunderstood; return;
         }
     }

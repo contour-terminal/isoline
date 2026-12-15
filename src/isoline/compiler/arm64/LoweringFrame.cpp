@@ -1789,6 +1789,17 @@ void FunctionLowering::expand(IAssembler& assembler,
             branch(assembler, Mnemonic::BCond, { operands[0], label() }, site);
         }
             return;
+        case Pseudo::TrapIfZeroSubject: {
+            auto const site = assembler.label();
+            _deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::TrapSubject,
+                                                .label = site,
+                                                .instruction = instruction,
+                                                .code = static_cast<TrapCode>(immediateOf(operands[1])),
+                                                .reg = physicalOf(operands[2]),
+                                                .countdown = trapCountdownOf(operands, 3) });
+            branch(assembler, Mnemonic::CbzX, { operands[0], label() }, site);
+        }
+            return;
         case Pseudo::TrapIfPending:
             // The status is a uint32_t: its whole W register, never a narrower view.
             branch(assembler, Mnemonic::CbnzW, { operands[0], label() }, pendingExit(assembler));
