@@ -2935,9 +2935,10 @@ TEST_CASE("Optimization.hoistsLoopConstants")
     // An integer constant a loop block lists moves out of its innermost loop, to the end of the block that
     // immediately dominates the loop's header, ahead of its terminator: the inner loop's to the outer loop's
     // header, the outer loop's to the entry. A constant in no loop, and a float constant, stay. Each loop
-    // takes only what keeps its register pressure within the budget, outermost first: both loops' pressure
-    // is 2 (the inner loop's step and constant, live together into its add), so 4 takes both constants, 3
-    // only the outer loop's (which is then live across the inner loop too), and 2 or 0 none.
+    // takes only what keeps its register pressure within the budget, innermost first, where a constant runs
+    // most often: both loops' pressure is 2 (the inner loop's step and constant, live together into its add),
+    // so 4 takes both constants, 3 only the inner loop's (then live in the outer loop's body, which leaves
+    // no room for the outer loop's), and 2 or 0 none.
     struct Row
     {
         uint32_t budget;
@@ -2953,11 +2954,11 @@ TEST_CASE("Optimization.hoistsLoopConstants")
         std::vector { Operation::I32Const, Operation::I32Add, Operation::I64Const, Operation::Jump };
     auto const outerKept = std::vector { Operation::I64Const, Operation::Jump };
     auto const outerTook = std::vector { Operation::I32Const, Operation::Jump };
-    auto const outerEmpty = std::vector { Operation::Jump };
+    auto const outerKeptAndTook = std::vector { Operation::I64Const, Operation::I32Const, Operation::Jump };
     auto const rows = std::to_array<Row>({
         { .budget = 8, .hoisted = 2, .entry = entryTook, .outer = outerTook, .inner = add },
         { .budget = 4, .hoisted = 2, .entry = entryTook, .outer = outerTook, .inner = add },
-        { .budget = 3, .hoisted = 1, .entry = entryTook, .outer = outerEmpty, .inner = keptAdd },
+        { .budget = 3, .hoisted = 1, .entry = entryKept, .outer = outerKeptAndTook, .inner = add },
         { .budget = 2, .hoisted = 0, .entry = entryKept, .outer = outerKept, .inner = keptAdd },
         { .budget = 0, .hoisted = 0, .entry = entryKept, .outer = outerKept, .inner = keptAdd },
     });
