@@ -4033,16 +4033,26 @@ namespace
             case EmitterKind::CheckTable: {
                 auto const immediates = immediatesOf(index);
                 auto const view = tableViewOf(immediates[0]);
-                auto const fieldOf = [&](TableViewField field) {
-                    return loadField(_writer, view, layoutOf(field).offset, layoutOf(field).size);
-                };
+                // The view's data and size, adjacent words, by one ldp.
+                static_assert(layoutOf(TableViewField::Size).offset
+                                      == layoutOf(TableViewField::Data).offset + 8
+                                  && layoutOf(TableViewField::Data).size == 8
+                                  && layoutOf(TableViewField::Size).size == 8,
+                              "a table view's data and size are one pair of words");
+                auto const data = _writer.create(RegisterClass::General);
+                auto const size = _writer.create(RegisterClass::General);
+                _writer.emit(
+                    Mnemonic::LdpX,
+                    { _writer.def(data),
+                      _writer.def(size),
+                      _writer.at(view, static_cast<int64_t>(layoutOf(TableViewField::Data).offset)) });
                 define(index,
                        checkTable(_writer,
                                   TableCheck { .index = registerOf(operands[0]),
                                                .indexType = _function.typeOf(operands[0]),
                                                .indexHighHalf = indexHighHalfOf(operands[0]),
-                                               .data = fieldOf(TableViewField::Data),
-                                               .size = fieldOf(TableViewField::Size),
+                                               .data = data,
+                                               .size = size,
                                                .code = static_cast<runtime::TrapCode>(immediates[1]),
                                                .spectre = _context.config.spectre,
                                                .barrier = _context.config.speculationBarrier }));
