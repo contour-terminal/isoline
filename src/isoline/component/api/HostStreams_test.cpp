@@ -39,6 +39,7 @@
 #include <isoline/component/text/Forms.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/runtime/testing/ReportedContractChecks.hpp>
+#include <isoline/testing/JoiningThread.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -76,6 +77,7 @@ using isoline::component::types::TypeArena;
 using isoline::component::types::ValueKind;
 using HostFailure = isoline::runtime::HostFailure;
 using isoline::component::runtime::testing::Watchdog;
+using isoline::testing::JoiningThread;
 
 namespace
 {
@@ -764,14 +766,14 @@ TEST_CASE("HostStreams.pendingThenWakeFromThread", "[threading]")
 {
     auto buffered = std::make_shared<std::atomic<bool>>(false);
     auto waker = std::optional<Waker> {};
-    auto thread = std::jthread {};
+    auto thread = JoiningThread {};
     auto rig = Rig { [&](Destination<uint8_t>& destination,
                          Finish,
                          Waker const& given) -> std::expected<Progress, HostFailure> {
         if (!buffered->load())
         {
             waker = given;
-            thread = std::jthread { [buffered, given] {
+            thread = JoiningThread { [buffered, given] {
                 std::this_thread::sleep_for(std::chrono::milliseconds { 10 });
                 buffered->store(true);
                 given.wake();
@@ -2228,11 +2230,11 @@ TEST_CASE("HostFutures.pendingThenWakeFromThread", "[threading]")
         return Progress::Completed;
     } };
     auto ready = std::make_shared<std::atomic<bool>>(false);
-    auto thread = std::jthread {};
+    auto thread = JoiningThread {};
     rig.futureProducer->body = [&](Finish, Waker const& waker) -> Rig::UnitProducer::Answer {
         if (!ready->load())
         {
-            thread = std::jthread { [ready, waker] {
+            thread = JoiningThread { [ready, waker] {
                 std::this_thread::sleep_for(std::chrono::milliseconds { 10 });
                 ready->store(true);
                 waker.wake();

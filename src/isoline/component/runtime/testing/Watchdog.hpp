@@ -4,10 +4,10 @@
 #include <chrono>
 #include <memory>
 #include <semaphore>
-#include <thread>
 #include <utility>
 
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/testing/JoiningThread.hpp>
 
 namespace isoline::component::runtime::testing
 {
@@ -38,7 +38,7 @@ class Watchdog
     std::shared_ptr<::isoline::runtime::Interrupter> _interrupter;
     std::chrono::milliseconds _deadline;
     std::binary_semaphore _done { 0 };
-    std::jthread _thread { [this] {
+    ::isoline::testing::JoiningThread _thread { [this] {
         if (!_done.try_acquire_for(_deadline))
             _interrupter->interrupt();
     } };

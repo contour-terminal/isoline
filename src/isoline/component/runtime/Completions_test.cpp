@@ -28,6 +28,7 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Waiting.hpp>
 #include <isoline/runtime/testing/ReportedContractChecks.hpp>
+#include <isoline/testing/JoiningThread.hpp>
 
 using isoline::component::canonical::LiveBytesBudget;
 using isoline::component::canonical::Trap;
@@ -47,6 +48,7 @@ using isoline::runtime::steadyClock;
 using isoline::runtime::WaitRecord;
 using isoline::runtime::WaitState;
 using isoline::runtime::testing::ReportedContractChecks;
+using isoline::testing::JoiningThread;
 
 namespace
 {
@@ -180,7 +182,7 @@ TEST_CASE("Completions.postFromAnotherThreadWakesWaiter", "[threading]")
     auto const parkedAt = std::chrono::steady_clock::now();
     {
         auto const attached = queue.attach(record);
-        auto poster = std::jthread { [handle] {
+        auto poster = JoiningThread { [handle] {
             std::this_thread::sleep_for(std::chrono::milliseconds { 10 });
             handle.post();
         } };
@@ -483,7 +485,7 @@ TEST_CASE("Completions.resolveRacingStoreDestruction", "[threading]")
         auto const handle = openRecord(store->completions(), work);
         auto start = std::latch { 2 };
         {
-            auto poster = std::jthread { [&start, handle] {
+            auto poster = JoiningThread { [&start, handle] {
                 start.arrive_and_wait();
                 handle.post();
                 handle.post();
@@ -555,7 +557,7 @@ TEST_CASE("Completions.releaseRacingStoreDestruction", "[threading]")
         handles.back().post();
         auto began = std::latch { 1 };
         {
-            auto host = std::jthread { [&began, &handles] {
+            auto host = JoiningThread { [&began, &handles] {
                 for (auto const& handle: handles)
                 {
                     handle.release();
@@ -1017,7 +1019,7 @@ TEST_CASE("Completions.postersRaceTheDrain", "[threading]")
     }
     auto done = std::atomic<uint32_t> { 0 };
     {
-        auto posters = std::vector<std::jthread> {};
+        auto posters = std::vector<JoiningThread> {};
         for (auto const poster: std::views::iota(0U, Posters))
         {
             posters.emplace_back([&work = *works[poster], handle = handles[poster], &done] {
@@ -1060,7 +1062,7 @@ TEST_CASE("Completions.postRacesReleaseAndReopen", "[threading]")
     auto stop = std::atomic<uint32_t> { 0 };
     auto missed = 0U;
     {
-        auto poster = std::jthread { [&] {
+        auto poster = JoiningThread { [&] {
             auto const deadline = std::chrono::steady_clock::now() + WakeDeadline;
             auto round = 0U;
             while (stop.load(std::memory_order_acquire) == 0 && std::chrono::steady_clock::now() < deadline)
@@ -1138,7 +1140,7 @@ TEST_CASE("Completions.postRacesAttachAndDetach", "[threading]")
     auto zeroDeadlineRounds = 0U;
     auto gatedRounds = 0U;
     {
-        auto poster = std::jthread { [&posting, &go, &idle, handle] {
+        auto poster = JoiningThread { [&posting, &go, &idle, handle] {
             auto const deadline = std::chrono::steady_clock::now() + WakeDeadline;
             while (std::chrono::steady_clock::now() < deadline)
             {
@@ -1241,7 +1243,7 @@ TEST_CASE("Completions.postWhileItsWorkRuns", "[threading]")
     auto unexpected = 0U;
     auto rounds = 0U;
     {
-        auto poster = std::jthread { [&] {
+        auto poster = JoiningThread { [&] {
             auto const deadline = std::chrono::steady_clock::now() + WakeDeadline;
             while (stop.load(std::memory_order_acquire) == 0 && std::chrono::steady_clock::now() < deadline)
             {
@@ -1292,7 +1294,7 @@ TEST_CASE("Completions.slabGrowsUnderPosters", "[threading]")
     auto grownHandles = std::vector<CompletionHandle> {};
     grownHandles.reserve(Grown);
     {
-        auto posters = std::vector<std::jthread> {};
+        auto posters = std::vector<JoiningThread> {};
         for ([[maybe_unused]] auto const poster: std::views::iota(0, 2))
         {
             posters.emplace_back([&stop, &keptHandles] {
@@ -1346,7 +1348,7 @@ TEST_CASE("Completions.storeEndsUnderPostersThatKeepPosting", "[threading]")
         auto posts = std::atomic<uint32_t> { 0 };
         auto stop = std::atomic<uint32_t> { 0 };
         {
-            auto posters = std::vector<std::jthread> {};
+            auto posters = std::vector<JoiningThread> {};
             for ([[maybe_unused]] auto const poster: std::views::iota(0, 2))
             {
                 posters.emplace_back([&stop, &posts, &handles] {
@@ -1391,7 +1393,7 @@ TEST_CASE("Completions.releaseFromAnotherThreadRacesOpen", "[threading]")
     auto kept = std::vector<CompletionHandle> {};
     auto handedOver = 0U;
     {
-        auto releaser = std::jthread { [&] {
+        auto releaser = JoiningThread { [&] {
             auto const deadline = std::chrono::steady_clock::now() + WakeDeadline;
             while (std::chrono::steady_clock::now() < deadline)
             {
@@ -1473,7 +1475,7 @@ TEST_CASE("Completions.releaseFromAnotherThreadWakesWaiter", "[threading]")
     auto unwoken = 0U;
     auto leftOver = 0U;
     {
-        auto host = std::jthread { [&] {
+        auto host = JoiningThread { [&] {
             auto const deadline = std::chrono::steady_clock::now() + WakeDeadline;
             while (stop.load(std::memory_order_acquire) == 0 && std::chrono::steady_clock::now() < deadline)
             {
@@ -1534,7 +1536,7 @@ TEST_CASE("Completions.twoReleasersRaceForOneRecord", "[threading]")
     auto missed = 0U;
     auto miscounted = 0U;
     {
-        auto host = std::jthread { [&] {
+        auto host = JoiningThread { [&] {
             auto const deadline = std::chrono::steady_clock::now() + WakeDeadline;
             auto seen = 0U;
             while (stop.load(std::memory_order_acquire) == 0 && std::chrono::steady_clock::now() < deadline)
@@ -1596,7 +1598,7 @@ TEST_CASE("Completions.staleReleaseRacesTheReopenedSlot", "[threading]")
     auto missed = 0U;
     auto lost = 0U;
     {
-        auto host = std::jthread { [&] {
+        auto host = JoiningThread { [&] {
             auto const deadline = std::chrono::steady_clock::now() + WakeDeadline;
             auto seen = 0U;
             while (stop.load(std::memory_order_acquire) == 0 && std::chrono::steady_clock::now() < deadline)
@@ -1711,7 +1713,7 @@ TEST_CASE("Completions.releaseFromAnotherThreadRacesDrain", "[threading]")
     auto leftPosted = 0U;
     auto miscounted = 0U;
     {
-        auto host = std::jthread { [&] {
+        auto host = JoiningThread { [&] {
             auto const deadline = std::chrono::steady_clock::now() + WakeDeadline;
             auto seen = 0U;
             while (stop.load(std::memory_order_acquire) == 0 && std::chrono::steady_clock::now() < deadline)
@@ -1809,7 +1811,7 @@ TEST_CASE("Completions.releaseDoesNotWaitOutItsRunningWork", "[threading]")
     handle.post();
     auto neverRan = std::atomic<uint32_t> { 0 };
     {
-        auto host = std::jthread { [&] {
+        auto host = JoiningThread { [&] {
             if (!noted.running.try_acquire_for(WakeDeadline))
                 neverRan.store(1, std::memory_order_relaxed);
             handle.release();
@@ -1869,7 +1871,7 @@ TEST_CASE("Completions.workMayEndOnAHostThreadAfterItsStore", "[threading]")
     fixture.store.reset();
     CHECK(budget->live() == before + ResultBytes);
     {
-        auto host = std::jthread { [last = std::move(work)]() mutable { last.reset(); } };
+        auto host = JoiningThread { [last = std::move(work)]() mutable { last.reset(); } };
     }
     CHECK(budget->live() == before);
 }
