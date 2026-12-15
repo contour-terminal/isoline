@@ -893,20 +893,20 @@ struct GuardedAddress
                                                        machine::VirtualRegister base,
                                                        uint64_t offset);
 
-/// One checkTable's operands: the index and the table's view, loaded.
+/// One checkTable's operands: the index and the table's view.
 struct TableCheck
 {
     machine::VirtualRegister index {};                      ///< The index.
     intermediate::Type indexType = intermediate::Type::I32; ///< I32 for a 32-bit table, I64 for a 64-bit one.
-    machine::VirtualRegister data {};                       ///< TableView::data.
-    machine::VirtualRegister size {};                       ///< TableView::size.
+    machine::VirtualRegister view {};                       ///< The table's runtime::TableView.
     runtime::TrapCode code =
         runtime::TrapCode::Unreachable; ///< The trap: UndefinedElement names the index as its subject.
     SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the pointer is clamped.
 };
 
-/// checkTable: `cmp index, size; jae trap`, the element's address data + index × sizeof(Ref), and under
-/// SpectreGuard::Enabled `cmovae` replacing it by 0.
+/// checkTable: `cmp index, [view.size]; jae trap`, the element's address view.data + index × sizeof(Ref),
+/// and under SpectreGuard::Enabled `cmovae` replacing it by 0. The size is read by the cmp itself: nothing
+/// else reads it.
 [[nodiscard]] machine::VirtualRegister checkTable(Writer const& writer, TableCheck const& check);
 
 /// One loadTableRow's operands.
@@ -932,9 +932,12 @@ struct FunctionReferenceCheck
     machine::VirtualRegister rows {};                        ///< The store's dispatch rows.
     runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap of a null reference.
     SpectreGuard spectre = SpectreGuard::Enabled;            ///< Whether the row is clamped.
+    /// What translation proved of the reference: NonNull omits the test, whose trap could never fire.
+    intermediate::Nullness nullness = intermediate::Nullness::MaybeNull;
 };
 
-/// checkFunctionReference: a null reference's kind byte traps (`test; je trap`), then the row of the
+/// checkFunctionReference: a null reference's kind byte traps (`test; je trap`) unless the
+/// reference is proved not null (Nullness::NonNull), then the row of the
 /// reference's address (word >> 32), rows + address × 24 (P5b Decision D8). The address is never compared to
 /// trap, as the store issued it; under SpectreGuard::Enabled it is compared against the rows' capacity
 /// (ExecutionState::dispatchCapacity), and at or past it `cmovae` replaces the row's address by 0.

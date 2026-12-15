@@ -2201,3 +2201,70 @@ TEST_CASE("Selector.spectreRowsFollowStrategy")
                   == (!elided && spectre == SpectreGuard::Enabled));
         }
 }
+
+TEST_CASE("Selector.comparisonsFoldIntoTrapsAndNullTests")
+{
+    // A trap's or a branch's condition defined by a comparison of one use in the block is that comparison's
+    // flags (CompareIntoTrap, CompareIntoBranch): no setcc, no movzx, no second test. ref.is_null is such a
+    // comparison, a test of the Ref's kind byte; and call_ref tests no reference translation proved not null.
+    struct Case
+    {
+        std::string_view name;              ///< What it is.
+        std::string_view body;              ///< Function 0's body, of (param i32 i32) (result i32).
+        std::vector<SelectionRowId> rows;   ///< The fusing rows it selects, once each.
+        std::vector<SelectionRowId> unused; ///< The rows it no longer selects.
+        uint32_t byteTests; ///< How many Test8RR it holds outside a compare-branch, which names its form.
+    };
+    using enum SelectionRowId;
+    auto const cases = std::to_array<Case>({
+        { "call_indirect: the type check",
+          "(call_indirect $t (type $unary) (local.get 1) (local.get 0))",
+          { TrapIfCompare },
+          { TrapIf, I32Ne },
+          0 },
+        { "ref.as_non_null, then call_ref: one test, the trap's",
+          "(call_ref $unary (local.get 1) (ref.as_non_null (table.get $typed (local.get 0))))",
+          { TrapIfCompare },
+          { TrapIf, RefIsNull },
+          1 },
+        { "br_on_null, then call_ref: one test, the branch's",
+          "(block $null (return (call_ref $unary (local.get 1)"
+          " (br_on_null $null (table.get $typed (local.get 0)))))) (i32.const -1)",
+          { BranchCompare },
+          { Branch, RefIsNull },
+          0 },
+        { "call_ref of a reference not proved: its own test",
+          "(call_ref $unary (local.get 1) (table.get $typed (local.get 0)))",
+          {},
+          { RefIsNull },
+          1 },
+        { "a division's zero divisor",
+          "(i32.div_u (local.get 0) (local.get 1))",
+          { TrapIfCompare },
+          { TrapIf, I32Eqz },
+          0 },
+    });
+    for (auto const& [name, body, rows, unused, byteTests]: cases)
+    {
+        INFO(name);
+        auto const wat = std::format(R"((module
+  (type $unary (func (param i32) (result i32)))
+  (table $t 2 funcref)
+  (table $typed 2 (ref null $unary))
+  (func (param i32 i32) (result i32) {}))
+)",
+                                     body);
+        auto bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+        REQUIRE(bytes.has_value());
+        auto const selected = selectOf(*bytes);
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        for (auto const row: rows)
+            CHECK(selected->statistics.hitsOf(row) == 1);
+        for (auto const row: unused)
+            CHECK(selected->statistics.hitsOf(row) == 0);
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "Setcc8R" }));
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "Movzx32R8" }));
+        CHECK(std::ranges::count(names, std::string_view { "Test8RR" }) == byteTests);
+    }
+}

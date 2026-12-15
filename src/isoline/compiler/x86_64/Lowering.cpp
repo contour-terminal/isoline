@@ -1194,12 +1194,17 @@ namespace
 VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
 {
     static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
+    static_assert(layoutOf(TableViewField::Size).size == 8, "the cmp reads the size as a word");
     auto const index = guardedIndex(writer, check.indexType, check.index);
+    auto const data = writer.general();
+    writer.emit(Mnemonic::Mov64RM,
+                { writer.def(data), writer.at(check.view, offsetOf(TableViewField::Data)) });
     auto const scaled = copyInteger(writer, IntegerWidth::Bits64, index);
     writer.emit(Mnemonic::Shl64RI8, { writer.useDef(scaled), immediate(std::countr_zero(RefSlotBytes)) });
     auto const pointer = writer.general();
-    writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(check.data, scaled, 1) });
-    writer.emit(Mnemonic::Cmp64RR, { writer.use(index), writer.use(check.size) });
+    writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(data, scaled, 1) });
+    writer.emit(Mnemonic::Cmp64RM,
+                { writer.use(index), writer.at(check.view, offsetOf(TableViewField::Size)) });
     trapNaming(writer, ConditionCode::AboveOrEqual, check.code, index);
     if (check.spectre == SpectreGuard::Enabled)
         clampToZero(writer, ConditionCode::AboveOrEqual, pointer);
@@ -1259,10 +1264,11 @@ VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load)
 VirtualRegister checkFunctionReference(Writer const& writer, FunctionReferenceCheck const& check)
 {
     static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
-    auto const kind = writer.general();
-    writer.emit(Mnemonic::Movzx32R8, { writer.def(kind), writer.use(check.reference) });
-    writer.emit(Mnemonic::Test32RR, { writer.use(kind), writer.use(kind) });
-    trapIf(writer, ConditionCode::Equal, check.code);
+    if (check.nullness == intermediate::Nullness::MaybeNull)
+    {
+        writer.emit(Mnemonic::Test8RR, { writer.use(check.reference), writer.use(check.reference) });
+        trapIf(writer, ConditionCode::Equal, check.code);
+    }
     return guardedDispatchRowOf(writer, check.reference, check.rows, check.spectre);
 }
 

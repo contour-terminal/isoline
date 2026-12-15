@@ -9,8 +9,9 @@
 // - Name: the SelectionRowId enumerator.
 // - RootOperation: the intermediate::Operation it selects.
 // - Pattern: what it asks of the operands (Pattern): Any, RhsConst32, RhsNonZeroConst, HighRhsConst8, StoredConst,
-//   RhsSingleUseLoad, AddressAddConst, ScaledIndexAdd, CompareIntoBranch, CompareIntoSelect, NarrowMemoryCopy,
-//   NarrowSharedMemoryCopy, UnusedResultConst, UnusedResult, StoredReadModifyWriteConst, StoredReadModifyWrite;
+//   RhsSingleUseLoad, AddressAddConst, ScaledIndexAdd, CompareIntoBranch, CompareIntoSelect, CompareIntoTrap,
+//   NarrowMemoryCopy, NarrowSharedMemoryCopy, UnusedResultConst, UnusedResult, StoredReadModifyWriteConst,
+//   StoredReadModifyWrite;
 //   and D23's fusions (Task 23c), each ahead of the rows it replaces: BitwiseTree3, RotateWordsByConstant,
 //   RotateQuadwordsByConstant, DotAccumulate.
 // - Requires: the CPU features the row needs, a set (requirements::Ssse3, Sse41, Sse41Tier, Sse42, Avx, AvxSsse3,
@@ -319,6 +320,7 @@ ISOLINE_SELECTION(SharedCopyMemory,  CallStub,          NarrowSharedMemoryCopy, 
 ISOLINE_SELECTION(FillMemory,        CallStub,          NarrowMemoryFill,  Baseline, 24, special(FillMemory))
 ISOLINE_SELECTION(SharedFillMemory,  CallStub,          NarrowSharedMemoryFill, Baseline, 24, special(SharedFillMemory))
 ISOLINE_SELECTION(CallStub,          CallStub,          Any,               Baseline, 8,  special(CallStub))
+ISOLINE_SELECTION(TrapIfCompare,     TrapIf,            CompareIntoTrap,   Baseline, 2,  special(CompareTrapIf))
 ISOLINE_SELECTION(TrapIf,            TrapIf,            Any,               Baseline, 2,  special(TrapIf))
 ISOLINE_SELECTION(CaughtValue,        CaughtValue,       Any,                    Baseline, 2,  special(EmitterKind::CaughtValue))
 ISOLINE_SELECTION(Jump,              Jump,              Any,               Baseline, 2,  special(Jump))
