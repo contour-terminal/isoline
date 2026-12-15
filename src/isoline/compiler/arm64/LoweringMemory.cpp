@@ -510,9 +510,13 @@ VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load)
 VirtualRegister checkFunctionReference(Writer const& writer, FunctionReferenceCheck const& check)
 {
     static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
-    writer.emit(Mnemonic::AndsImmediateX,
-                { zeroRegister(machine::OperandRole::Def), writer.use(check.reference), immediate(0xFF) });
-    trapIf(writer, ConditionCode::Equal, check.code);
+    if (check.nullness == ReferenceNullness::Unknown)
+    {
+        writer.emit(
+            Mnemonic::AndsImmediateX,
+            { zeroRegister(machine::OperandRole::Def), writer.use(check.reference), immediate(0xFF) });
+        trapIf(writer, ConditionCode::Equal, check.code);
+    }
     return guardedDispatchRowOf(
         writer, check.reference, check.rows, check.capacity, check.spectre, check.barrier);
 }
