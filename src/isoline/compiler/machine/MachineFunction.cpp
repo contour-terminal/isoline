@@ -276,7 +276,10 @@ ConstantOperand MachineFunction::addConstant(uint64_t bits)
 
 ConstantOperand MachineFunction::addVectorConstant(VectorConstant constant)
 {
-    auto const found = std::ranges::find(_vectorConstants, constant);
+    // By a predicate, not std::ranges::find: MSVC's STL hands a trivially comparable element to its
+    // vectorized find, which knows no 16-byte element and fails a static assertion under clang-cl.
+    auto const found = std::ranges::find_if(_vectorConstants,
+                                            [&](VectorConstant const& entry) { return entry == constant; });
     auto const slot = narrow(static_cast<std::size_t>(found - _vectorConstants.begin()));
     if (found == _vectorConstants.end())
         _vectorConstants.push_back(constant);
