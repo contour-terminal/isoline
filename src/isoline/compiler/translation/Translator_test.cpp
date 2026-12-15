@@ -1816,6 +1816,38 @@ TEST_CASE("Translator.returnCallOfAWasmImportJumpsThroughTheRow")
     CHECK(contextReloadOf(*translatedText(SameModule, 1)->module) == ContextReload::None);
 }
 
+TEST_CASE("Translator.contextOnReturnFollowsAChainOfTailCalls")
+{
+    // A function returns with its caller's context unless a tail call through a row (return_call_indirect,
+    // return_call_ref) or of an import, its own or one of a function of the module it tail-calls, directly
+    // or through others, returned from another instance (contextOnReturnOf()). Its own calls do not count: a
+    // dispatched one restores the context, a direct one reloads it where needed. A chain back to such a
+    // function is found whatever the order of the functions.
+    using isoline::compiler::machine::ContextOnReturn;
+    constexpr auto Wat = std::string_view { R"((module
+  (import "m" "f" (func $f (param i32) (result i32)))
+  (type $unary (func (param i32) (result i32)))
+  (table 1 funcref)
+  (func $first (param i32) (result i32) (return_call $second (local.get 0)))
+  (func $second (param i32) (result i32) (return_call $third (local.get 0)))
+  (func $third (param i32) (result i32) (return_call_indirect (type $unary) (local.get 0) (i32.const 0)))
+  (func $import (param i32) (result i32) (return_call $f (local.get 0)))
+  (func $calls (param i32) (result i32) (call_indirect (type $unary) (call $third (local.get 0)) (i32.const 0)))
+  (func $own (param i32) (result i32) (return_call $calls (local.get 0)))
+  (func $leaf (param i32) (result i32) (local.get 0)))
+)" };
+    auto const translated = translatedText(Wat);
+    auto const contexts = isoline::compiler::translation::contextOnReturnOf(*translated->module);
+    CHECK(contexts
+          == std::vector { ContextOnReturn::MayDiffer,
+                           ContextOnReturn::MayDiffer,
+                           ContextOnReturn::MayDiffer,
+                           ContextOnReturn::MayDiffer,
+                           ContextOnReturn::Kept,
+                           ContextOnReturn::Kept,
+                           ContextOnReturn::Kept });
+}
+
 // --- Vectors (P5b Task 18) -------------------------------------------------------------------------------
 
 namespace

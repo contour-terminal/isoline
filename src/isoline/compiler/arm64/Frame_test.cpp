@@ -1369,6 +1369,35 @@ TEST_CASE("Arm64Frame.aLeafKeepsNoContextSlot")
     CHECK(storesContext(caller));
 }
 
+TEST_CASE("Arm64Frame.aCallReloadsTheContextOnlyWhereItsCalleeMayLeaveAnother")
+{
+    // In a module that reloads its context after every call (a cross-instance tail call keeps it in the frame
+    // slot), a direct call of a function that returns with its caller's context (ContextOnReturn::Kept: a
+    // leaf here) is followed by no reload of x27 from the slot, and one of a function that tail-calls through
+    // the table (MayBeForeign) by one.
+    constexpr auto Wat = std::string_view { R"((module
+  (type $t (func (param i32) (result i32)))
+  (table 1 funcref)
+  (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+  (func $foreign (param i32) (result i32) (return_call_indirect (type $t) (local.get 0) (i32.const 0)))
+  (func $caller (param i32) (result i32) (call $foreign (call $leaf (local.get 0)))))
+)" };
+    auto const slot = static_cast<uint32_t>(
+        isoline::compiler::contextSlot(isoline::compiler::machine::Architecture::Arm64).frameOffset);
+    auto const reloadsContext = [&](uint32_t word) {
+        return word == (uint32_t { 0xF940'0000U } | (slot / 8) << 10 | 29U << 5 | 27U);
+    };
+    auto const code = compiled(Wat);
+    auto const caller = functionOf(code, 2);
+    INFO(caller.text());
+    CHECK(std::ranges::count_if(caller.words, reloadsContext) == 1);
+    // The reload follows the second bl, the call of $foreign; none follows the first.
+    auto const calls = caller.positionsOf(Mnemonic::Bl);
+    REQUIRE(calls.size() == 2);
+    CHECK_FALSE(reloadsContext(caller.words[calls[0] + 1]));
+    CHECK(reloadsContext(caller.words[calls[1] + 1]));
+}
+
 TEST_CASE("Arm64Lowering.nativeCheckAddsTheFrameByItsParts")
 {
     // The native check loads the floor (the limit with StubReserveBytes folded in) and adds the frame's bytes
