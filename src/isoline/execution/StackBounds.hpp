@@ -38,11 +38,30 @@ class IStackBounds
     [[nodiscard]] virtual std::expected<std::uintptr_t, StackBoundsError> lowestUsableAddress()
         const noexcept = 0;
 
+    /// The calling thread, told from every other of the process, those that ended included: its stack may lie
+    /// where a finished thread's did, and end elsewhere. Asked at every outermost entry: it makes no system
+    /// call once a thread has its key.
+    /// @return The key; or none, the default: no answer may be kept, each is asked for again.
+    [[nodiscard]] virtual std::optional<uint64_t> threadKey() const noexcept { return std::nullopt; }
+
     /// What an answer of lowestUsableAddress() holds under, for a caller that keeps it (KnownStackBounds):
-    /// while the key is unchanged, an answer stays right for every address of the stack range it was asked
-    /// from. None, the default, when no answer may be kept: each is asked for again.
+    /// while threadKey() and this key are unchanged, an answer stays right for every address of the stack
+    /// range it was asked from. None, the default, when no answer may be kept: each is asked for again.
     /// @return The key; or none.
     [[nodiscard]] virtual std::optional<uint64_t> answerKey() const noexcept { return std::nullopt; }
+
+    /// Makes the calling thread's stack usable down to @p address for as long as the thread runs, whatever
+    /// its answerKey() becomes, so that an entry which takes no more needs no key.
+    /// @param address How far down.
+    /// @param lowest The thread's lowest usable address now (lowestUsableAddress()).
+    /// @return How far down an answer now holds without its key: @p address, or lower (0 where the stack is
+    /// the
+    ///         thread's for good); or none, the default, when it cannot be had.
+    [[nodiscard]] virtual std::optional<std::uintptr_t> settle(std::uintptr_t /*address*/,
+                                                               std::uintptr_t /*lowest*/) const noexcept
+    {
+        return std::nullopt;
+    }
 
   protected:
     IStackBounds() = default;
@@ -55,23 +74,35 @@ class IStackBounds
 /// The calling thread's own stack, as the system reports it: pthread_getattr_np on Linux, pthread_attr_get_np
 /// on FreeBSD, pthread_get_stackaddr_np and pthread_get_stacksize_np on macOS, GetCurrentThreadStackLimits on
 /// Windows. Each keeps the guard below the stack out of it. It asks for the thread that calls it, every time:
-/// a caller keeps answers (KnownStackBounds) under answerKey(), which is RLIMIT_STACK's soft limit on POSIX
-/// systems, as the main thread's stack follows it, and constant on Windows, whose thread stacks are reserved
-/// once (StackBoundsKeyPosix.cpp, StackBoundsWindows.cpp).
+/// a caller keeps answers (KnownStackBounds).
+/// - A thread's stack is its own until it ends, on every system, so its answer holds for the thread; but the
+///   main thread's, on POSIX systems, follows RLIMIT_STACK's soft limit, their answerKey().
+/// - On Linux the main thread's stack is settled by using it: what it has grown to stays usable under a limit
+///   lowered later (StackBoundsPosix.cpp). macOS and FreeBSD settle no main thread's, so each entry asks.
+/// - On Windows a thread's reservation is made once, and its low end is the thread's key
+///   (StackBoundsWindows.cpp).
 class ThreadStackBounds final: public IStackBounds
 {
   public:
     [[nodiscard]] std::expected<std::uintptr_t, StackBoundsError> lowestUsableAddress()
         const noexcept override;
+    [[nodiscard]] std::optional<uint64_t> threadKey() const noexcept override;
     [[nodiscard]] std::optional<uint64_t> answerKey() const noexcept override;
+    [[nodiscard]] std::optional<std::uintptr_t> settle(std::uintptr_t address,
+                                                       std::uintptr_t lowest) const noexcept override;
 };
 
 /// The answers of an IStackBounds kept across outermost entries into compiled code, by whoever enters on one
 /// thread at a time (CompiledExecutor's store binding): the main thread's query on Linux reads and parses
-/// /proc/self/maps, some 100'000 instructions, where an entry itself takes about a thousand. An answer is
-/// kept with its answerKey() and the stack range it was asked from, from the lowest usable address up to the
-/// highest address an entry asked from; an entry from outside that range (another thread's stack, or a
-/// shallower frame), or under another key, asks again. A refusal, or an answer without a key, is never kept.
+/// /proc/self/maps, some 100'000 instructions, and its answerKey() is a system call, as long as the rest of
+/// an entry. An answer is kept with its threadKey(), its answerKey() and the stack range it was asked from,
+/// from the lowest usable address up to the highest address an entry asked from. An entry from that range on
+/// that thread takes it:
+/// - without another question when the entry's whole grant lies in the stretch the thread's stack is settled
+///   for (IStackBounds::settle()), which every entry extends to its own grant's end;
+/// - else once the answerKey() is found unchanged.
+/// Any other entry (another thread's, one from a shallower frame, or under another key) asks again. A
+/// refusal, or an answer without either key, is never kept.
 class KnownStackBounds
 {
   public:
@@ -80,17 +111,23 @@ class KnownStackBounds
 
     /// The lowest usable address of the stack @p stackAddress lies on: the kept answer, or a new one.
     /// @param stackAddress Where the caller's stack is now (currentStackAddress()).
+    /// @param grant The native stack the entry is granted below it
+    /// (CompiledExecutorConfig::nativeStackBytes).
     /// @return The address; or the bounds' refusal.
     [[nodiscard]] std::expected<std::uintptr_t, StackBoundsError> lowestUsableAddress(
-        std::uintptr_t stackAddress) noexcept;
+        std::uintptr_t stackAddress, uint64_t grant) noexcept;
 
   private:
     /// A kept answer.
     struct Known
     {
+        uint64_t thread = 0;        ///< The threadKey() it was given under.
         uint64_t key = 0;           ///< The answerKey() it was given under.
         std::uintptr_t lowest = 0;  ///< The answer: the range's low end.
         std::uintptr_t highest = 0; ///< The highest address it was asked from: the range's high end.
+        /// How far down the stack is settled, so that a grant ending at or above it needs no answerKey();
+        /// none where it is not.
+        std::optional<std::uintptr_t> settled;
     };
 
     IStackBounds const* _bounds;

@@ -334,7 +334,7 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
         auto const range = context.stackRange();
         Require(!range || range->contains(stackAddress));
         auto const lowest = range ? std::expected<std::uintptr_t, StackBoundsError> { range->lowest }
-                                  : binding.stack.lowestUsableAddress(stackAddress);
+                                  : binding.stack.lowestUsableAddress(stackAddress, _config.nativeStackBytes);
         if (!lowest)
         {
             state.callDepthLeft = savedDepth;
