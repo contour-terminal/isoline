@@ -298,8 +298,11 @@ TEST_CASE("WaiterTable.notifyRacingTimeoutWakesExactlyOnce", "[threading]")
              opened = gate.load(std::memory_order_acquire))
             gate.wait(opened, std::memory_order_acquire);
     };
+    // Sequentially consistent, not a release: libstdc++ 16's notify_all() reads its count of waiters with no
+    // fence before it, so on x86-64 it can read 0 while a release store still sits in the store buffer. The
+    // waiter then sleeps on the old round, and all three threads wait for good (#228).
     auto const openRound = [](std::atomic<int>& gate, int round) {
-        gate.store(round, std::memory_order_release);
+        gate.store(round, std::memory_order_seq_cst);
         gate.notify_all();
     };
     auto waiter = std::async(std::launch::async, [&] {
