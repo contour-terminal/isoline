@@ -562,8 +562,7 @@ namespace
             if (instruction.operation != Operation::Call)
                 continue;
             auto const callee = function.immediates(instruction.immediates)[0];
-            if (callee < importedFunctions)
-                continue; // an import's row: a dispatched call
+            ISOLINE_INVARIANT(callee >= importedFunctions); // an import's call is a CallImport
             if (callee - importedFunctions >= contextOnReturn.size()
                 || contextOnReturn[callee - importedFunctions] != machine::ContextOnReturn::Kept)
                 return false;
@@ -1590,14 +1589,10 @@ namespace
             auto const offset = static_cast<int64_t>(layoutOf(context.view).offset);
             if (auto const next = viewLoadPairedWith(index))
             {
-                // Both words of the view by one ldp, the lower first: the next load's is the other.
-                auto const nextOffset =
-                    static_cast<int64_t>(layoutOf(ContextValueTable[immediatesOf(*next)[0]].view).offset);
-                auto words = std::array { _writer.def(resultOf(index)), _writer.def(resultOf(*next)) };
-                if (nextOffset < offset)
-                    std::swap(words[0], words[1]);
-                _writer.emit(Mnemonic::LdpX,
-                             { words[0], words[1], _writer.at(view, std::min(offset, nextOffset)) });
+                // Both words of the view by one ldp: this load's, then the next one's, right above it.
+                _writer.emit(
+                    Mnemonic::LdpX,
+                    { _writer.def(resultOf(index)), _writer.def(resultOf(*next)), _writer.at(view, offset) });
                 _pairedViewLoad = next;
                 return;
             }
@@ -1669,28 +1664,25 @@ namespace
                 block = from;
                 end = instructions.size();
             }
-            return false; // a cycle of single edges, which no reachable block is on
+            // A cycle of single edges, which no reachable block is on.
+            return false; // uncovered(single-edge-cycle)
         }
 
-        /// The load of a word of memory 0's view right after the one at @p index, of the word beside its own,
-        /// which one ldp then reads with it: the translation loads the view's context values one after
-        /// another (Translation::loadContext()), base and bound alike.
+        /// The load of a word of memory 0's view right after the one at @p index, itself one, of the word
+        /// right above its own, which one ldp then reads with it: the translation loads the view's context
+        /// values one after another, in the view's order (Translation::loadContext()).
         [[nodiscard]] std::optional<uint32_t> viewLoadPairedWith(uint32_t index) const noexcept
         {
             auto const instructions = std::span { _function.block(BlockId { _blockOf[index] }).instructions };
             auto const position = std::size_t { _position[index] } + 1;
             if (position >= instructions.size())
-                return std::nullopt;
+                return std::nullopt; // uncovered(view-load-ends-no-block)
             auto const next = instructions[position];
             if (_function.instruction(next).operation != Operation::LoadContext)
                 return std::nullopt;
             auto const& own = ContextValueTable[immediatesOf(index)[0]];
             auto const& other = ContextValueTable[immediatesOf(next)[0]];
-            if (own.state || other.state)
-                return std::nullopt;
-            auto const distance = static_cast<int64_t>(layoutOf(other.view).offset)
-                                  - static_cast<int64_t>(layoutOf(own.view).offset);
-            if (distance != int64_t { 8 } && distance != int64_t { -8 })
+            if (other.state || layoutOf(other.view).offset != layoutOf(own.view).offset + 8)
                 return std::nullopt;
             return next;
         }
@@ -3499,7 +3491,7 @@ namespace
                 _boundsLess[(std::size_t { std::to_underlying(operandsOf(index)[2]) } * BoundLessSizes)
                             + static_cast<std::size_t>(std::countr_zero(size))];
             if (made == intermediate::Unnumbered)
-                return std::nullopt;
+                return std::nullopt; // uncovered(every-noted-limit-is-made)
             return VirtualRegister { made };
         }
 

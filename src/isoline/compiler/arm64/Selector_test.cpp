@@ -3314,6 +3314,61 @@ TEST_CASE("Arm64Selector.vectorSequencesAreWellFormedAtRunTime")
     }
 }
 
+TEST_CASE("Arm64Selector.aViewsWordsAreOneLdpOnlyInTheirOrderAndSideBySide")
+{
+    // Memory 0's base and bound are read by one ldp where the bound's load comes right after the base's, as
+    // translation emits them (Translation::loadContext()). In the other order, or with the load of an
+    // execution-state field between them, each is an ldr of its own; the rewrites build both.
+    using isoline::compiler::intermediate::BlockId;
+    using isoline::compiler::intermediate::ContextValue;
+    using isoline::compiler::intermediate::Function;
+    // Where block 0 of the function loads context value @p value.
+    static constexpr auto LoadOf = [](Function& function, ContextValue value) {
+        auto& instructions = function.block(BlockId { 0 }).instructions;
+        auto const load = std::ranges::find_if(instructions, [&](uint32_t index) {
+            auto const& instruction = function.instruction(index);
+            return instruction.operation == Operation::LoadContext
+                   && function.immediates(instruction.immediates)[0] == std::to_underlying(value);
+        });
+        REQUIRE(load != instructions.end());
+        return load;
+    };
+    struct Row
+    {
+        std::string_view name;      ///< What the rewrite does.
+        void (*rewrite)(Function&); ///< Reorders block 0's loads.
+        std::ptrdiff_t pairs;       ///< The ldp of the view's words selected.
+    };
+    for (auto const& row: std::to_array<Row>({
+             { "as translated", [](Function&) {}, 1 },
+             { "the bound first",
+               [](Function& function) {
+                   std::iter_swap(LoadOf(function, ContextValue::Memory0Base),
+                                  LoadOf(function, ContextValue::Memory0Bound));
+               },
+               0 },
+             { "the step countdown's load between them",
+               [](Function& function) {
+                   auto const countdown = LoadOf(function, ContextValue::StepCountdown);
+                   auto const base = LoadOf(function, ContextValue::Memory0Base);
+                   REQUIRE(countdown < base);
+                   std::rotate(countdown, countdown + 1, base + 1);
+               },
+               0 },
+         }))
+    {
+        INFO(row.name);
+        auto const selected =
+            selectOf(isoline::compiler::arm64::testing::bytesOf(
+                         "(module (memory 1) (func (param i32) (result i32) (i32.load (local.get 0))))"),
+                     SelectionOptions { .frame = isoline::compiler::arm64::testing::FrameRewrite::None,
+                                        .rewrite = row.rewrite });
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "LdpX" }) == row.pairs);
+    }
+}
+
 TEST_CASE("Arm64Selector.aLoopsBoundLimitIsMadeOnceWhereTheBoundIs")
 {
     // Memory 0's base and bound, loaded one after the other, are one ldp of its view (after the view's own

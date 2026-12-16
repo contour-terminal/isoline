@@ -830,10 +830,12 @@ namespace
                            && (slot.addressForm == AddressForm::PreIndex
                                || slot.addressForm == AddressForm::PostIndex);
                 }))
+            // uncovered-begin(no-write-back-in-a-body)
             {
                 forget();
                 return;
             }
+            // uncovered-end(no-write-back-in-a-body)
             if (auto const copy = copyOf(mnemonic, operands))
             {
                 copied(copy->first, copy->second);
@@ -856,7 +858,7 @@ namespace
             auto const nameAt = [&](std::size_t position) -> std::optional<machine::RegisterName> {
                 if (auto const* const reg = std::get_if<machine::RegisterOperand>(&operands[position]))
                     return reg->name;
-                return std::nullopt;
+                return std::nullopt; // uncovered(a-move-names-registers)
             };
             auto const to = nameAt(0);
             auto const zero = nameAt(1);
@@ -866,7 +868,7 @@ namespace
             auto const toNumber = generalNumberOf(*to);
             auto const fromNumber = generalNumberOf(*from);
             if (!toNumber || !fromNumber)
-                return std::nullopt;
+                return std::nullopt; // uncovered(a-move-names-registers)
             return std::pair { *toNumber, *fromNumber };
         }
 
