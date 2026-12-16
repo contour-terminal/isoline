@@ -451,14 +451,15 @@ VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
 
 VirtualRegister dispatchRowOf(Writer const& writer, VirtualRegister rows, VirtualRegister address)
 {
-    static_assert(sizeof(runtime::FunctionDispatch) == std::size_t { 3 } * 8,
-                  "a row is three words: address * 3 * 8");
-    auto const triple = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::AddShiftedX,
-                { writer.def(triple), writer.use(address), writer.use(address), immediate(0), immediate(1) });
+    static_assert(sizeof(runtime::FunctionDispatch) == std::size_t { 4 } * 8,
+                  "a row is four words: address << 5, one shifted add");
     auto const pointer = writer.create(RegisterClass::General);
     writer.emit(Mnemonic::AddShiftedX,
-                { writer.def(pointer), writer.use(rows), writer.use(triple), immediate(0), immediate(3) });
+                { writer.def(pointer),
+                  writer.use(rows),
+                  writer.use(address),
+                  immediate(0),
+                  immediate(std::countr_zero(sizeof(runtime::FunctionDispatch))) });
     return pointer;
 }
 

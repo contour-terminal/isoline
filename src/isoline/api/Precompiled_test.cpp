@@ -826,6 +826,34 @@ TEST_CASE("Precompiled.refusesMalformedPayloads")
             CHECK(refused.payload == error);
         }
     }
+    SECTION("tail code offsets the structure check refuses (P5b D19)")
+    {
+        // A dispatch row's tailCode is entered by an indirect branch: an offset at its function's own entry,
+        // outside every function, or inside a frame rather than at one's start is refused, never bound.
+        auto const decodedCode = decoded(payload, engine.identity());
+        if (decodedCode.code.tailCodeOffsets.empty())
+            SKIP("the host's backend gives its functions no tail entries");
+        auto atEntry = decodedCode;
+        atEntry.code.tailCodeOffsets.front() = atEntry.code.functionOffsets.front();
+        auto pastCode = decodedCode;
+        pastCode.code.tailCodeOffsets.front() = pastCode.code.trampolineOffset;
+        auto insideFrame = decodedCode;
+        insideFrame.code.tailCodeOffsets.front() += 4;
+        auto const rows =
+            std::to_array<std::pair<isoline::object::DecodedPayload const*, isoline::object::PayloadError>>({
+                { &atEntry, isoline::object::PayloadError::OffsetOutOfCode },
+                { &pastCode, isoline::object::PayloadError::OffsetOutOfCode },
+                { &insideFrame, isoline::object::PayloadError::FrameMismatch },
+            });
+        for (auto const& [code, error]: rows)
+        {
+            auto const defective = isoline::object::encodePayload(code->code, code->moduleHash);
+            auto const refused =
+                refusalOf(engine.loadPrecompiled(sealCore(engine.identity(), module, defective), {}));
+            CHECK(refused.reason == PrecompiledRefusal::StructureInvalid);
+            CHECK(refused.payload == error);
+        }
+    }
     SECTION("a payload compiled from another module than the envelope's")
     {
         auto code = decoded(payload, engine.identity());

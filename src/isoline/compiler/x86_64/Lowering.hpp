@@ -460,6 +460,9 @@ class Writer
     /// A memory operand [@p base + @p displacement] on a virtual register.
     [[nodiscard]] machine::MachineOperand at(machine::VirtualRegister base, int64_t displacement = 0) const;
 
+    /// A memory operand [@p index × @p scale] on a virtual register, without a base (a lea's product).
+    [[nodiscard]] machine::MachineOperand scaled(machine::VirtualRegister index, uint8_t scale) const;
+
     /// A memory operand [@p base + @p index × @p scale + @p displacement] on virtual registers.
     [[nodiscard]] machine::MachineOperand indexed(machine::VirtualRegister base,
                                                   machine::VirtualRegister index,
@@ -942,7 +945,7 @@ struct FunctionReferenceCheck
                                                               FunctionReferenceCheck const& check);
 
 /// The dispatch row of function address @p address (a valid one, zero-extended) in @p rows: rows + address ×
-/// sizeof(FunctionDispatch), as `lea t, [a + a*2]; lea row, [rows + t*8]`.
+/// sizeof(FunctionDispatch), as `lea t, [a*4]; lea row, [rows + t*8]`.
 [[nodiscard]] machine::VirtualRegister dispatchRowOf(Writer const& writer,
                                                      machine::VirtualRegister rows,
                                                      machine::VirtualRegister address);

@@ -410,11 +410,16 @@ class FunctionLowering final: public IPseudoExpander
             /// A dispatched tail call's host-call path: the host function called from this frame, then this
             /// function returns its results (P5b Decision D7: only a host row takes call-then-return).
             HostTailCall,
+            /// A dispatched tail call that left its frame's release to the callee's Dispatched tail entry,
+            /// through a row without one (runtime::FunctionDispatch::tailCode null): the frame released
+            /// here, then the row's code entered as an untailed callee's, or its host-call path taken.
+            UntailedRow,
         };
 
         Kind kind = Kind::TrapSubject; ///< Which.
         LocalLabel label {};           ///< Where it starts.
         LocalLabel resume {};          ///< Where it returns to.
+        LocalLabel host {};            ///< UntailedRow: the tail call's host-call path.
         /// HostCall, where the function records exception sites: the offset of the return address of the
         /// dispatched call's in-line call, its site, which the host path's CallHost records as its exit (P5b
         /// Decision D15), in the assembler that emitted it.
@@ -483,6 +488,8 @@ class FunctionLowering final: public IPseudoExpander
     void poll(IAssembler& assembler, uint32_t instruction, std::optional<PollRegisters> registers);
     void pollSlowPath(IAssembler& assembler, OutOfLinePath const& path);
     void entrySlowPath(IAssembler& assembler, OutOfLinePath const& path);
+    void dispatchedTailTarget(IAssembler& assembler, uint32_t instruction);
+    void untailedRowPath(IAssembler& assembler, OutOfLinePath const& path);
     void tailEntry(IAssembler& assembler);
     void tailEntryOf(IAssembler& assembler, machine::TailEntryKind kind, machine::CodeLabel entry);
     void moveTailEnteredCounts(IAssembler& assembler, machine::TailEntryKind kind, LocalLabel slow) const;
@@ -1284,7 +1291,7 @@ struct FunctionReferenceCheck
                                                               FunctionReferenceCheck const& check);
 
 /// The dispatch row of function address @p address (a valid one, zero-extended) in @p rows: rows + address ×
-/// sizeof(FunctionDispatch), as `add t, a, a, lsl #1; add row, rows, t, lsl #3`. What checkFunctionReference
+/// sizeof(FunctionDispatch), as `add row, rows, a, lsl #5`. What checkFunctionReference
 /// and an import's call reach.
 [[nodiscard]] machine::VirtualRegister dispatchRowOf(Writer const& writer,
                                                      machine::VirtualRegister rows,

@@ -1195,8 +1195,8 @@ namespace
                     if (_frameAccounting != intermediate::FrameAccounting::CheckedOnly)
                         return std::nullopt;
                     return Match {};
-                case Pattern::IntoDirectTailCall:
-                    if (!directTailCallAfter(index))
+                case Pattern::IntoTailCall:
+                    if (!tailCallTakingTheReleaseAfter(index))
                         return std::nullopt;
                     return Match {};
                 case Pattern::ZeroSecondHigh:
@@ -1761,13 +1761,12 @@ namespace
             return {}; // uncovered(single-edge-cycle)
         }
 
-        /// Whether a direct tail call of the function hands its callee the countdown the FunctionEntry poll
+        /// Whether a tail call of the function hands its callee the countdown the FunctionEntry poll
         /// left (LiveCountdown::Source::Entry), which the entry then copies out of EntryCountdown.
         [[nodiscard]] bool tailCallsHandTheEntryCountdown() const noexcept
         {
             for (auto const index: std::views::iota(uint32_t { 0 }, _function.instructionCount()))
-                if (_function.instruction(index).operation == Operation::ReturnCall
-                    && immediatesOf(index)[0] >= _context.importedFunctions
+                if (intermediate::releasesFrameFirst(_function.instruction(index).operation)
                     && liveCountdownAt(index).source == LiveCountdown::Source::Entry)
                     return true;
             return false;
@@ -2621,9 +2620,11 @@ namespace
 
         /// A tail call through the row @p row: Pseudo::TailCallDispatched, its signature's types following
         /// for the host path, which calls CallHost from this frame by the address the row holds.
-        void emitTailThroughRow(VirtualRegister row, std::span<CallValue const> arguments)
+        void emitTailThroughRow(uint32_t index, VirtualRegister row, std::span<CallValue const> arguments)
         {
-            auto const lead = std::array { _writer.use(row) };
+            auto const pending = pendingReleaseOf(index);
+            auto const lead =
+                std::array { _writer.use(row), immediate(pending), tailCountdown(index, pending) };
             emitTailCall(CallShape { .pseudo = Pseudo::TailCallDispatched,
                                      .layout = pseudoRows::TailDispatchedLayout,
                                      .convention = _internal,
@@ -3381,17 +3382,19 @@ namespace
             }
         }
 
-        /// The return_call of a function of the module right after the instruction at @p index in its block,
-        /// if one is: what a leaveFrame there leaves its release to (Pattern::IntoDirectTailCall).
-        [[nodiscard]] std::optional<uint32_t> directTailCallAfter(uint32_t index) const noexcept
+        /// The tail call right after the instruction at @p index in its block, if one is: what a leaveFrame
+        /// there leaves its release to (Pattern::IntoTailCall). A return_call of a function of the module
+        /// leaves it to the callee's tail entry of its kind; one of an import, a return_call_indirect and a
+        /// return_call_ref, through a dispatch row, to the callee's Dispatched tail entry where the row has
+        /// one (runtime::FunctionDispatch::tailCode), else to the tail call itself.
+        [[nodiscard]] std::optional<uint32_t> tailCallTakingTheReleaseAfter(uint32_t index) const noexcept
         {
             auto const instructions = std::span { _function.block(BlockId { _blockOf[index] }).instructions };
             auto const position = _position[index];
             if (position + 1 >= instructions.size())
                 return std::nullopt; // uncovered(leave-frame-ends-no-block)
             auto const next = instructions[position + 1];
-            if (_function.instruction(next).operation != Operation::ReturnCall
-                || immediatesOf(next)[0] < _context.importedFunctions)
+            if (!intermediate::releasesFrameFirst(_function.instruction(next).operation))
                 return std::nullopt;
             return next;
         }
@@ -3405,7 +3408,7 @@ namespace
                 return NoPendingRelease;
             auto const previous = _function.block(BlockId { _blockOf[index] }).instructions[position - 1];
             if (_function.instruction(previous).operation != Operation::LeaveFrame
-                || _table[_rows[previous]].pattern != Pattern::IntoDirectTailCall)
+                || _table[_rows[previous]].pattern != Pattern::IntoTailCall)
                 return NoPendingRelease;
             return static_cast<int64_t>(immediatesOf(previous)[0]);
         }
@@ -3976,7 +3979,7 @@ namespace
                 {
                     // An import's row is gone through as return_call_indirect's: a Wasm import's code is
                     // jumped to, a host import's called, then this function returns (D7).
-                    emitTailThroughRow(importRow(function), arguments);
+                    emitTailThroughRow(index, importRow(function), arguments);
                     return;
                 }
                 auto const callee = static_cast<uint32_t>(function - _context.importedFunctions);
@@ -4001,7 +4004,7 @@ namespace
                 Require(check.has_value()
                         && intermediate::rootGuardOf(_function.instruction(*check).operation)
                                == Operation::CheckFunctionReference);
-                emitTailThroughRow(registerOf(operands[0]), callArguments(index, 1));
+                emitTailThroughRow(index, registerOf(operands[0]), callArguments(index, 1));
             }
                 return;
             case EmitterKind::CallStub: {

@@ -303,6 +303,11 @@ MachineOperand Writer::indexed(VirtualRegister base,
                                     .displacement = displacement };
 }
 
+MachineOperand Writer::scaled(VirtualRegister index, uint8_t scale) const
+{
+    return machine::MemoryOperand { .index = _function->name(index), .scale = scale };
+}
+
 void RecentZeroExtensions::wrote(VirtualRegister reg, HighHalf high) noexcept
 {
     for (auto& entry: _copies)
@@ -1208,12 +1213,13 @@ VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
 
 VirtualRegister dispatchRowOf(Writer const& writer, VirtualRegister rows, VirtualRegister address)
 {
-    static_assert(sizeof(runtime::FunctionDispatch) == std::size_t { 3 } * 8,
-                  "a row is three words: address * 3 * 8");
-    auto const triple = writer.general();
-    writer.emit(Mnemonic::Lea64RM, { writer.def(triple), writer.indexed(address, address, 2) });
+    static_assert(sizeof(runtime::FunctionDispatch) == std::size_t { 4 } * 8,
+                  "a row is four words: address * 4 * 8");
+    // lea q, [address * 4] (an index without a base: SIB's base 101, disp32 0), then lea row, [rows + q * 8].
+    auto const quadruple = writer.general();
+    writer.emit(Mnemonic::Lea64RM, { writer.def(quadruple), writer.scaled(address, 4) });
     auto const pointer = writer.general();
-    writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(rows, triple, 8) });
+    writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(rows, quadruple, 8) });
     return pointer;
 }
 

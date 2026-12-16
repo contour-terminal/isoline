@@ -812,12 +812,8 @@ class Store
     /// instance's executor binds its own functions only, never those it imports with its own context.
     /// @param address The function's address.
     /// @param moduleInstance The instance being prepared, which must define the function.
-    /// @param code Its entry, as its executor defines it.
-    /// @param context What its code runs against, as its executor defines it.
-    void bindDispatch(FuncAddr address,
-                      uint32_t moduleInstance,
-                      void const* code,
-                      void const* context) noexcept;
+    /// @param targets Its entry, its tail entry and its context, as its executor defines them.
+    void bindDispatch(FuncAddr address, uint32_t moduleInstance, DispatchTargets const& targets) noexcept;
 
     /// How many invocations are in progress on the current stack (InvocationScope, executionContext()): the
     /// outermost and those nested in it. Those of a suspended fiber are its own context's.

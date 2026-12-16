@@ -56,6 +56,7 @@ using isoline::runtime::AllocationError;
 using isoline::runtime::AllocationFailure;
 using isoline::runtime::BudgetState;
 using isoline::runtime::DispatchRows;
+using isoline::runtime::DispatchTargets;
 using isoline::runtime::FuncAddr;
 using isoline::runtime::FunctionDispatch;
 using isoline::runtime::GrowthRecord;
@@ -1856,8 +1857,10 @@ TEST_CASE("Store.bindDispatchWritesTheModuleFunctionsRow")
     auto const second = store.addModuleFunction(typeId, 0, 1);
     auto const code = std::array<std::byte, 2> {};
     auto const context = 7;
-    store.bindDispatch(second, 0, &code, &context);
+    store.bindDispatch(
+        second, 0, DispatchTargets { .code = &code, .tailCode = &code[1], .context = &context });
     CHECK(dispatchRowOf(store, second).code == &code);
+    CHECK(dispatchRowOf(store, second).tailCode == &code[1]);
     CHECK(dispatchRowOf(store, second).context == &context);
     CHECK(dispatchRowOf(store, second).typeId == typeId);
     CHECK(dispatchRowOf(store, second).address == second);
@@ -2065,7 +2068,7 @@ TEST_CASE("Contract.Store.bindOnlyModuleFunctions", "[.contract]")
     auto const host = store.addHostFunction(FuncType {}, isoline::runtime::makeHostFunction(NoHost));
     REQUIRE(host.has_value());
     auto const code = 1;
-    store.bindDispatch(*host, 0, &code, nullptr);
+    store.bindDispatch(*host, 0, DispatchTargets { .code = &code, .context = nullptr });
     FAIL("SURVIVED: a host function's dispatch row bound to code");
 }
 
@@ -2076,7 +2079,7 @@ TEST_CASE("Contract.Store.bindOnlyExistingFunctions", "[.contract]")
     auto store = Store { StoreLimits {},
                          StoreServices { .allocator = allocator, .dispatchRows = keptDispatchRows() } };
     auto const code = 1;
-    store.bindDispatch(0, 0, &code, nullptr);
+    store.bindDispatch(0, 0, DispatchTargets { .code = &code, .context = nullptr });
     FAIL("SURVIVED: a dispatch row bound past the last function");
 }
 
@@ -2091,7 +2094,7 @@ TEST_CASE("Contract.Store.bindOnlyTheInstancesOwnFunctions", "[.contract]")
     REQUIRE(store.reserveFunctions(1).has_value());
     auto const imported = store.addModuleFunction(store.internType(FuncType {}), 0, 0);
     auto const code = 1;
-    store.bindDispatch(imported, 1, &code, nullptr);
+    store.bindDispatch(imported, 1, DispatchTargets { .code = &code, .context = nullptr });
     FAIL("SURVIVED: an instance bound a function another instance defines");
 }
 
@@ -2103,6 +2106,6 @@ TEST_CASE("Contract.Store.bindOnlyWhereRowsAreKept", "[.contract]")
     auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
     auto const function = store.addModuleFunction(store.internType(FuncType {}), 0, 0);
     auto const code = 1;
-    store.bindDispatch(function, 0, &code, nullptr);
+    store.bindDispatch(function, 0, DispatchTargets { .code = &code, .context = nullptr });
     FAIL("SURVIVED: a dispatch row bound on a store that omits them");
 }
