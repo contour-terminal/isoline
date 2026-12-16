@@ -222,6 +222,11 @@ it, and the shard checks it.
 `pace-kv` on an empty store, without restoring one: the tree compiles through `pace-cc`, so the few targets a test
 builds do too.
 
+The MSVC build and its shards also install one exact Python (`WINDOWS_PYTHON_VERSION` in `build.yml`). The tree names
+its interpreter by a path that holds the whole version (`…/Python/3.15.3/x64/python3.exe`), and while GitHub rolls out
+a runner image, two jobs of one run can get images with different ones: every test run by Python then ends as
+*Not Run* in the shard.
+
 **A failed build.** The shard jobs run whenever the plan did (`!cancelled()`), never skipped by a failed build. Each
 finds no tree to download and fails. The verdict job, which needs the build job and the shards, fails with them, under
 the check name the ruleset requires. A shard needs its job's whole build matrix, so in the full lane the x86-64 shards
