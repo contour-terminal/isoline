@@ -44,13 +44,37 @@ std::expected<uint32_t, api::CallError> TypedCallPrototype::slow(api::Store& sto
     if (store.id().serial() == _serial && _binding->invocations == 0)
     {
         // Readies the lane for this thread: its stack known from the caller's frame on, its instructions coherent.
-        std::ignore = _binding->stack.lowestUsableAddress(stack, _grant);
-        _module->synchronizeThisThread();
-        _binding->synchronizedThread = ThreadStackBounds {}.threadKey().value_or(0);
+        prepare(stack);
     }
     if (!called)
         return std::unexpected { called.error() };
     return std::get<api::I32>(results[0]).bits;
+}
+
+void TypedCallPrototype::prepare(std::uintptr_t stack) noexcept
+{
+    _thread = 0;
+    if (_runtime->_pollObserver != nullptr || _runtime->_threadContext._nestingLimit == 0)
+        return;
+    std::ignore = _binding->stack.lowestUsableAddress(stack, _grant);
+    auto const& known = _binding->stack._known;
+    if (!known || !known->settled)
+        return;
+    // The generation before the synchronization: code added in between leaves the count behind.
+    _generation = _runtime->_callableGeneration;
+    if (storeOutgrewHostScratch(_binding->record))
+        return;
+    _module->synchronizeThisThread();
+    _lowest = known->lowest;
+    // From the window's low end up, the grant's end is settled, and the entry's overhead fits above the floor, or
+    // the whole grant where the mode is Deterministic.
+    auto const overhead = _deterministic ? _grant : StubReserve + EntryOverheadBytes;
+    _window = std::max(static_cast<std::uintptr_t>(*known->settled + _grant),
+                       static_cast<std::uintptr_t>(_lowest + StubReserve + overhead));
+    if (known->highest < _window)
+        return;
+    _windowBytes = known->highest - _window;
+    _thread = known->thread;
 }
 
 std::expected<uint32_t, api::CallError> TypedCallPrototype::trapped(api::Store& /*store*/,
@@ -69,6 +93,7 @@ std::expected<uint32_t, api::CallError> TypedCallPrototype::trapped(api::Store& 
     runtime._steps = runtime._limits.maxSteps - state.stepsLeft;
     runtime._chargedStackValues = maxValues - state.stackValuesLeft;
     runtime._frameAdmission.budget = runtime::BudgetState::Settled;
+    _binding->state.callDepthLeft = runtime._limits.maxCallDepth;
     auto const grown = std::exchange(context._growthRecord, outer);
     if (pending.kind == compiler::PendingKind::None)
         return result;

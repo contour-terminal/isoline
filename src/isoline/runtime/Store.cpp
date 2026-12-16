@@ -409,6 +409,7 @@ FuncAddr Store::addFunction(FunctionInstance function)
 {
     requireUnobserved();
     Require(_functions.size() < _limits.maxFunctionInstances);
+    ++_callableGeneration;
     if (!_dispatchRows)
         return append(_functions, std::move(function));
     Require(_functions.size() < _dispatchRows->committed());
@@ -572,6 +573,7 @@ std::expected<TagAddr, LimitExceeded> Store::addTag(TypeId typeId)
     Require(typeId < _types.size());
     if (_tags.size() >= _limits.maxTags)
         return std::unexpected { LimitExceeded { .limit = Limit::Tags } };
+    ++_callableGeneration;
     return append(_tags, TagInstance { .typeId = typeId });
 }
 

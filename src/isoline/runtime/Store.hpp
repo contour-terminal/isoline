@@ -1273,6 +1273,7 @@ class Store
     uint64_t _steps = 0;            ///< The steps the latest outermost invocation took.
     StepsHeld _stepsHeld = StepsHeld::No; ///< Whether the step budget is held across outermost calls.
     uint64_t _chargedStackValues = 0;     ///< The static costs of the frames in progress.
+    uint64_t _callableGeneration = 1; ///< SPIKE (#385): counts every function and tag added.
     /// Who holds the steps and stack values left, and whether the poll observer is running, which no entry
     /// point that changes the store tolerates.
     FrameAdmission _frameAdmission;

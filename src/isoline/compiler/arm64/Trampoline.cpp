@@ -454,8 +454,16 @@ void Arm64Target::emitTypedEntryPrototype(machine::CodeBuffer& buffer, machine::
          { reg(GeneralRegister::X0), reg(GeneralRegister::Zero), reg(GeneralRegister::X3) });
     for (auto const step: After)
         emitStep(assembler, step, localOf(trapExit), frame, saves, hardening, memory);
+    // A function that returned preserved the registers its convention says; the pinned two, this entry set. The trap
+    // exit, which leaves frames that did not, restores every one, through the trampoline's own return.
+    auto pinned = std::pmr::vector<SavedRegister> { &memory };
+    for (auto const& saved: saves)
+        if (saved.reg == physical(ExecutionStateRegister) || saved.reg == physical(InstanceContextRegister))
+            pinned.push_back(saved);
+        else
+            Require(pseudoRows::Internal.calleeSaved.contains(saved.reg));
     for (auto const step: TrampolineReturnRows)
-        emitStep(assembler, step, localOf(trapExit), frame, saves, hardening, memory);
+        emitStep(assembler, step, localOf(trapExit), frame, pinned, hardening, memory);
     buffer.closeFrame();
     verifyFixedHardening(
         buffer, start, IndirectTarget::Trampoline, assembler.boundOffsets(), _hardening, memory);

@@ -41,7 +41,13 @@ class TypedCallPrototype
     [[nodiscard, gnu::always_inline]] std::expected<uint32_t, api::CallError> call(api::Store& store,
                                                                                   uint32_t argument) noexcept
     {
-        auto const stack = std::bit_cast<std::uintptr_t>(__builtin_frame_address(0));
+        // The stack pointer, not the frame's address: what the caller's frame took below that (an alloca) is gone.
+        auto stack = std::uintptr_t {};
+#if defined(__aarch64__)
+        asm volatile("mov %0, sp" : "=r"(stack));
+#else
+        asm volatile("movq %%rsp, %0" : "=r"(stack));
+#endif
         if (store.id().serial() != _serial || !admits(stack)) [[unlikely]]
             return slow(store, argument, stack);
         auto& runtime = *_runtime;
@@ -52,7 +58,7 @@ class TypedCallPrototype
         auto const maxSteps = runtime._limits.maxSteps;
         auto const maxValues = runtime._limits.maxStackValues;
         auto const values = maxValues - runtime._chargedStackValues;
-        state.nativeStackFloor = nativeStackFloorOf(stack, _grant, binding.stack._known->lowest);
+        state.nativeStackFloor = nativeStackFloorOf(stack, _grant, _lowest);
         state.callDepthLeft = runtime._limits.maxCallDepth;
         state.stepsLeft = maxSteps;
         state.stackValuesLeft = values;
@@ -60,8 +66,9 @@ class TypedCallPrototype
         context._invocationDepth = 1;
         native.entries = 1;
         binding.invocations = 1;
-        auto const foreignDepth = native.foreignCallDepth;
-        auto const foreignValues = native.foreignStackValues;
+        // Deltas alone count, from here on: nothing waits on this stack, its entries being 0.
+        native.foreignCallDepth = 0;
+        native.foreignStackValues = 0;
         auto const outer = std::exchange(context._growthRecord, runtime::GrowthRecord {});
         runtime._frameAdmission.budget = runtime::BudgetState::Lent;
         auto result = uint32_t {};
@@ -75,11 +82,11 @@ class TypedCallPrototype
         native.entries = 0;
         context._invocationDepth = 0;
         Require(runtime._context == &context);
+        // Another stack's gains show in the depth, as it has frames in progress: the cold path nets them.
         if (state.pending.kind != compiler::PendingKind::None
-            || native.foreignCallDepth != foreignDepth || native.foreignStackValues != foreignValues) [[unlikely]]
-            return trapped(store, values, native.foreignStackValues - foreignValues, outer, result);
-        Require(state.callDepthLeft == runtime._limits.maxCallDepth && state.stepsLeft <= maxSteps
-                && state.stackValuesLeft <= maxValues);
+            || state.callDepthLeft != runtime._limits.maxCallDepth) [[unlikely]]
+            return trapped(store, values, native.foreignStackValues, outer, result);
+        Require(state.stepsLeft <= maxSteps && state.stackValuesLeft <= maxValues);
         runtime._steps = maxSteps - state.stepsLeft;
         runtime._chargedStackValues = maxValues - state.stackValuesLeft;
         runtime._frameAdmission.budget = runtime::BudgetState::Settled;
@@ -91,35 +98,35 @@ class TypedCallPrototype
     [[nodiscard]] uint64_t slowCalls() const noexcept { return _slowCalls; }
 
   private:
-    /// Whether every condition of the fast lane holds (the design's table).
+    /// Whether every condition of the fast lane holds (the design's table). What cannot change is checked when the
+    /// handle is made: that the store has no observer, and admits an invocation. What holds for a thread for good,
+    /// once its stack is settled, is prepared by its first call: the window of addresses a call may come from. And
+    /// that this thread has synchronized with, and the scratch covers, all the store holds is one count compared.
     [[nodiscard, gnu::always_inline]] bool admits(std::uintptr_t stack) const noexcept
     {
         auto const& runtime = *_runtime;
-        auto const& binding = *_binding;
         auto const& context = runtime._threadContext;
-        auto const& known = binding.stack._known;
         auto const key = std::bit_cast<std::uintptr_t>(::pthread_getspecific(_slot));
-        if (std::bit_cast<uint16_t>(runtime._frameAdmission) != 0 || runtime._pollObserver != nullptr
-            || runtime._context != &context || context._invocationDepth != 0
-            || context._heldDepth.has_value() || context._nestingLimit == 0 || runtime.isStepBudgetHeld()
-            || binding.invocations != 0 || storeOutgrewHostScratch(binding.record))
+        if (key != _thread || stack - _window > _windowBytes || runtime._callableGeneration != _generation)
             return false;
-        if (key == 0 || binding.synchronizedThread != key || !known || known->thread != key
-            || stack <= known->lowest || stack > known->highest || !known->settled
-            || stack < _grant || stack - _grant < *known->settled)
-            return false;
-        auto const floor = nativeStackFloorOf(stack, _grant, known->lowest);
-        auto const least = _deterministic ? known->lowest + StubReserve + _grant : floor + EntryOverheadBytes;
-        if (stack < least)
+        if (std::bit_cast<uint16_t>(runtime._frameAdmission) != 0 || runtime._context != &context
+            || context._invocationDepth != 0 || context._heldDepth.has_value() || runtime.isStepBudgetHeld()
+            || _binding->invocations != 0)
             return false;
 #if defined(__aarch64__)
         auto control = uint64_t {};
         asm volatile("mrs %0, fpcr" : "=r"(control));
 #else
-        auto const control = uint64_t { runtime::readFloatControl() };
+        auto word = uint32_t {};
+        asm volatile("stmxcsr %0" : "=m"(word));
+        auto const control = uint64_t { word };
 #endif
         return (control & _controlMask) == _controlDefaults;
     }
+
+    /// Prepares the window for the calling thread, whose frames reach up to @p stack: none where its stack is not
+    /// settled (the window stays shut).
+    void prepare(std::uintptr_t stack) noexcept;
 
     [[nodiscard, gnu::noinline]] std::expected<uint32_t, api::CallError> slow(api::Store& store,
                                                                              uint32_t argument,
@@ -142,6 +149,11 @@ class TypedCallPrototype
     uint64_t _controlDefaults = 0;
     pthread_key_t _slot {};
     bool _deterministic = false;
+    uint64_t _thread = 0;             ///< The thread the window is for (threadKey()); 0 for none, which none has.
+    std::uintptr_t _window = 0;       ///< The lowest frame address a call may come from.
+    std::uintptr_t _windowBytes = 0;  ///< How far up from it the window reaches.
+    std::uintptr_t _lowest = 0;       ///< The thread's lowest usable address.
+    uint64_t _generation = 0;         ///< The store's callable generation at the last checked call.
     std::optional<CompiledRoots> _roots;
     api::Function _function;
     CompiledModuleCode const* _module = nullptr;

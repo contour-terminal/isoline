@@ -180,7 +180,7 @@ TEST_CASE("TypedCallPrototype.aTrapLeavesTheStoreUsable")
         std::ignore = typed.call(guest.store, 0);
         CHECK(trapOf(deep.call(guest.store, 0)) == runtime::TrapCode::CallStackExhausted);
         CHECK(trapOf(deep.call(guest.store, 0)) == runtime::TrapCode::CallStackExhausted);
-        CHECK(deep.slowCalls() == 0);
+        CHECK(deep.slowCalls() == 1); // each handle readies its own lane
         CHECK(typed.call(guest.store, 3) == 3U);
     });
 }
@@ -362,6 +362,8 @@ TEST_CASE("TypedCallPrototype.aNestedCallTakesTheCheckedPathAndSharesTheBudget")
         auto const outer = guest.store.instantiate(
             *outerModule, api::Imports {}.define("h", "f", type, runtime::makeHostFunction(callBack)));
         auto typed = TypedCallPrototype { guest.store, *outer->function("run") };
+        std::ignore = inner.call(guest.store, 0); // ready again, after the host function and the module
+        CHECK(inner.call(guest.store, 1) == 1U);
         CHECK(typed.call(guest.store, 10) == 110U);
         auto const checkedSteps = guest.store.used(runtime::Limit::Steps);
         auto const before = inner.slowCalls();
@@ -370,5 +372,32 @@ TEST_CASE("TypedCallPrototype.aNestedCallTakesTheCheckedPathAndSharesTheBudget")
         CHECK(inner.slowCalls() == before + 2);
         CHECK(guest.store.used(runtime::Limit::Steps) == checkedSteps);
         CHECK(checkedSteps > 20);
+    });
+}
+
+TEST_CASE("TypedCallPrototype.aCallAtTheStacksEndIsCheckedAndTrapsAsTheCheckedOne")
+{
+    // Where the entry itself would not fit above the native floor, the lane is shut, and the checked path refuses.
+    onThread([] {
+        auto guest = Guest {};
+        auto typed = guest.typed("id");
+        std::ignore = typed.call(guest.store, 0);
+        CHECK(typed.call(guest.store, 1) == 1U);
+        CHECK(typed.slowCalls() == 1);
+        auto const lowest = *execution::ThreadStackBounds {}.lowestUsableAddress();
+        auto const here = execution::currentStackAddress();
+        auto const left = std::size_t { (2 * execution::StubReserve) + 256 }; // below floor + EntryOverheadBytes
+        auto result = std::expected<uint32_t, api::CallError> { 0U };
+        auto reference = result;
+        [&]() __attribute__((noinline)) {
+            auto volatile* const room = static_cast<std::byte*>(__builtin_alloca(here - lowest - left));
+            *room = std::byte { 1 };
+            result = typed.call(guest.store, 2);
+            reference = guest.checked("id", 2);
+        }();
+        CHECK(trapOf(reference) == runtime::TrapCode::CallStackExhausted);
+        CHECK(trapOf(result) == runtime::TrapCode::CallStackExhausted);
+        CHECK(typed.slowCalls() == 2);
+        CHECK(typed.call(guest.store, 3) == 3U);
     });
 }

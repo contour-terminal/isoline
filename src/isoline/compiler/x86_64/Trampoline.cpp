@@ -425,9 +425,16 @@ void X64Target::emitTypedEntryPrototype(machine::CodeBuffer& buffer, machine::Co
     for (auto const [index, reg]: core::views::enumerate(saves.floats))
         assembler.emit(Mnemonic::MovapsRM,
                        { xmm(reg), at(Gpr::Rsp, saves.floatSaveOffset(static_cast<std::size_t>(index))) });
-    releaseStack(assembler, static_cast<uint64_t>(floatArea), pushed);
-    for (auto const reg: saves.general | std::views::reverse)
-        assembler.emit(Mnemonic::Pop64R, { gpr(reg) });
+    // A function that returned preserved what its convention says: only the pinned two, which this entry set, are
+    // reloaded. The trap exit restores every one through the trampoline's own return.
+    for (auto const [index, reg]: core::views::enumerate(saves.general))
+        if (reg == Gpr::R14 || reg == Gpr::R15)
+            assembler.emit(Mnemonic::Mov64RM,
+                           { gpr(reg), at(Gpr::Rsp, pushed + floatArea - (WordBytes * (static_cast<int64_t>(index) + 1))) });
+        else
+            Require(WasmInternalConvention.calleeSaved.contains(physical(reg))
+                    || !host.calleeSaved.contains(physical(reg)));
+    releaseStack(assembler, static_cast<uint64_t>(pushed + floatArea), 0);
     assembler.emit(Mnemonic::Pop64R, { gpr(Gpr::Rbp) });
     assembler.emit(Mnemonic::Ret, {});
     buffer.closeFrame();
