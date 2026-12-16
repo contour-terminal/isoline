@@ -33,6 +33,35 @@ namespace isoline::runtime
     return offset <= size && count <= size - offset;
 }
 
+/// The Spectre mask spread from @p signs, whose sign is set exactly where a check fails: all ones where it
+/// passes, zero where it fails. Every mask of this file and of the interpreter's checks is spread here.
+///
+/// Outside constant evaluation, where the compiler has an optimization barrier, it passes twice:
+/// - the value before its sign is spread, so that the mask is computed from the data on the path the check
+/// lets
+///   through, never folded into the check's outcome, which the compiler knows there;
+/// - the mask itself: one the compiler knows to be 0 or all ones it may turn into a select on the sign, and
+/// the
+///   select into a branch, as Clang 20 does in the threaded dispatch's narrow loads (#388).
+/// @param signs The value whose sign decides.
+/// @return The mask.
+[[nodiscard]] constexpr uint64_t maskOfSign(int64_t signs) noexcept
+{
+    constexpr auto SignShift = std::numeric_limits<int64_t>::digits;
+    if !consteval
+    {
+        if constexpr (HasOptimizationBarrier)
+            signs = barrierValue(signs);
+    }
+    auto mask = ~(signs >> SignShift);
+    if !consteval
+    {
+        if constexpr (HasOptimizationBarrier)
+            mask = barrierValue(mask);
+    }
+    return static_cast<uint64_t>(mask);
+}
+
 /// The Spectre mask of @p count items from @p offset in something of @p size items: all ones where they fit
 /// (fits()), zero where they do not, computed without a branch from the same bound, so that code running
 /// ahead of a mispredicted check sees an empty range at the start, never one the guest chose.
@@ -52,11 +81,10 @@ template <std::unsigned_integral U>
 [[nodiscard]] constexpr U rangeMask(U offset, U count, U size) noexcept
 {
     using Signed = std::make_signed_t<U>;
-    constexpr auto SignShift = std::numeric_limits<U>::digits - 1;
     auto const room = static_cast<Signed>(static_cast<U>(size - offset));
     auto const left = static_cast<Signed>(static_cast<U>(size - offset - count));
     auto const signs = left | room | static_cast<Signed>(offset) | static_cast<Signed>(count);
-    return static_cast<U>(~static_cast<U>(signs >> SignShift));
+    return static_cast<U>(maskOfSign(signs)); // A narrower sign extends to the 64 bits it is spread over.
 }
 
 /// How large a bulk operation's offsets and counts may be, which decides how its ranges are checked.
@@ -86,18 +114,16 @@ struct CheckedRanges
 /// rangeMask()). Where the compiler has an optimization barrier, the check is the sign of `left`, the items
 /// left after each range or'ed with, for a wide range, rangeMask()'s other terms: the items left after its
 /// first item, and the offset and the count themselves. With every size below 2^63 (memories and tables are
-/// allocated), that sign is set exactly where a range does not fit, and the mask spreads it after the
-/// barrier, so that it is computed from the data on the path the check lets through, never folded into the
-/// branch. A narrow range's end is below 2^33, so the items left after it decide alone. Without a barrier
-/// (MSVC), wide ranges take fits() and rangeMask(), every term of them. Two words, not an optional: GCC
-/// keeps an optional's flag in memory.
+/// allocated), that sign is set exactly where a range does not fit, and the mask is spread from it
+/// (maskOfSign()). A narrow range's end is below 2^33, so the items left after it decide alone. Without a
+/// barrier (MSVC), wide ranges take fits() and rangeMask(), every term of them. Two words, not an optional:
+/// GCC keeps an optional's flag in memory.
 /// @param ranges The ranges.
 /// @return The check and the mask.
 template <RangeWidth Width, std::size_t Count>
 [[nodiscard]] ISOLINE_RUNTIME_BULK CheckedRanges
 checkedRanges(std::array<ItemRange, Count> const& ranges) noexcept
 {
-    constexpr auto SignShift = std::numeric_limits<int64_t>::digits;
     if constexpr (HasOptimizationBarrier)
     {
         auto left = int64_t { 0 };
@@ -108,8 +134,7 @@ checkedRanges(std::array<ItemRange, Count> const& ranges) noexcept
                 left |= static_cast<int64_t>(range.size - range.offset) | static_cast<int64_t>(range.offset)
                         | static_cast<int64_t>(range.count);
         }
-        return CheckedRanges { .left = left,
-                               .mask = ~static_cast<uint64_t>(barrierValue(left) >> SignShift) };
+        return CheckedRanges { .left = left, .mask = maskOfSign(left) };
     }
     else
     {
@@ -119,8 +144,7 @@ checkedRanges(std::array<ItemRange, Count> const& ranges) noexcept
             if (!fits(range.offset, range.count, range.size))
                 checked.left = -1;
             if constexpr (Width == RangeWidth::Narrow)
-                checked.mask &= ~static_cast<uint64_t>(
-                    static_cast<int64_t>(range.size - range.offset - range.count) >> SignShift);
+                checked.mask &= maskOfSign(static_cast<int64_t>(range.size - range.offset - range.count));
             else
                 checked.mask &= rangeMask<uint64_t>(range.offset, range.count, range.size);
         }

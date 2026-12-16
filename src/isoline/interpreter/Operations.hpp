@@ -678,11 +678,7 @@ template <binary::AddressType Addressing, uint32_t Width>
 [[nodiscard]] constexpr uint64_t maskedOffset(uint64_t effective, uint64_t size) noexcept
 {
     if constexpr (Addressing == binary::AddressType::I32)
-    {
-        constexpr auto SignShift = std::numeric_limits<int64_t>::digits;
-        auto const left = static_cast<int64_t>(size - Width - effective);
-        return effective & ~static_cast<uint64_t>(left >> SignShift);
-    }
+        return effective & runtime::maskOfSign(bytesLeftAfter<Width>(effective, size));
     else
         return effective & accessMask(effective, size, Width);
 }
@@ -842,7 +838,7 @@ template <OperationId Id, typename Bytes = PlainBytes>
         auto const left = bytesLeftAfter<Width>(effective, size);
         if (left < 0) [[unlikely]]
             return trapFlow(runtime::TrapCode::OutOfBoundsMemoryAccess);
-        bytes += effective & maskOfBytesLeft(left);
+        bytes += effective & runtime::maskOfSign(left);
     }
     else
     {
@@ -1685,10 +1681,10 @@ template <OperationId Id>
                 .extent = left < 0 ? runtime::AtomicExtent::Beyond : runtime::AtomicExtent::Within }))
         [[unlikely]]
         return trapFlow(*failed);
-    // The mask is the sign of the bytes left, spread from the value (maskOfBytesLeft(), maskedOffset()),
+    // The mask is the sign of the bytes left, spread from the value (runtime::maskOfSign(), maskedOffset()),
     // never from the checks' outcome.
     if constexpr (runtime::HasOptimizationBarrier)
-        bytes += effective & maskOfBytesLeft(left);
+        bytes += effective & runtime::maskOfSign(left);
     else
         bytes += maskedOffset<binary::AddressType::I32, Width>(effective, size);
     // A load has no operand: the slot above its address may lie past the frame; only a compare-exchange has

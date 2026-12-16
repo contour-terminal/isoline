@@ -387,8 +387,10 @@ sign alone: its effective offsets stay below 2^33, so the others are never set, 
 spread replace the three (`maskedOffset()`, `Memory.i32AccessMaskIsTheGeneralOnes`). Where the compiler has
 an optimization barrier (GCC and Clang), that subtraction is the check too: the access traps where the bytes left
 are negative, and the mask spreads their sign after an empty assembly statement has taken them in a register
-(`bytesLeftAfter()`, `maskOfBytesLeft()`, `barrierValue()`), so the compiler cannot fold it into the branch it
-follows; `scripts/check-spectre-select.py` checks that it survives and feeds the access, in every dispatch (what it
+(`bytesLeftAfter()`, `maskOfSign()`, `barrierValue()`), so the compiler cannot fold it into the branch it
+follows. `runtime::maskOfSign()` spreads every mask of this section, and passes the finished mask through the
+barrier as well: a mask the compiler knows to be 0 or all ones it may turn into a select on the sign, and that into
+a branch, as Clang 20 did in the threaded dispatch (#388); `scripts/check-spectre-select.py` checks that it survives and feeds the access, in every dispatch (what it
 proves, and where, is under *The check proves the mask feeds the access*). What remains is the
 masked access itself, which reads the access's width of bytes at the memory's base: for a memory smaller than
 the access, code ahead of the check reads past its end: `runtime::MaxAccessWidth` bytes past a memory of none,
@@ -507,7 +509,8 @@ the three dispatches (every i32 access and both twins); the twins' mask dropped 
 which a check of the select's presence passed, by the `std::min()` select of the granule size; the bulk counts'
 masks and the element mask dropped leave 78 findings on 33 rows (every bulk row but `table.fill`, `table.get`,
 `table.set` and both indirect calls, under all three); and one more load through the base, unmasked, in `accessMemory()` leaves
-208: its 104 instantiations and the 104 memory rows of the tail-call handlers, the loops none.
+208: its 104 instantiations and the 104 memory rows of the tail-call handlers, the loops none. Against Clang 20.1.8's
+release build, the finished mask left out of the barrier leaves 53 findings, all in the threaded dispatch.
 
 **Table indices are masked like addresses.** `table.get`, `table.set` and `call_indirect` read their element at
 the index `elementChecked()` returns: where the compiler has an optimization barrier, the elements left after the
