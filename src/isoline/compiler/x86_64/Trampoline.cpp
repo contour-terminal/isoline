@@ -357,6 +357,83 @@ void X64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLa
     Require(!assembler.failure().has_value());
 }
 
+void X64Target::emitTypedEntryPrototype(machine::CodeBuffer& buffer, machine::CodeLabel trapExit) const
+{
+    // SPIKE (#385): the trampoline's frame, and the function called from it. The host passes (state, context,
+    // function, argument) in its first four integer registers, on either convention.
+    auto memory = std::pmr::unsynchronized_pool_resource {};
+    auto assembler = Assembler { buffer, {}, nullptr };
+    auto const& host = x86_64::conventionRow(_host);
+    auto const saves = hostSavesOf(host, memory);
+    auto const floatArea = saves.floatAreaBytes();
+    auto const pushed = WordBytes * static_cast<int64_t>(saves.general.size());
+    buffer.recordFrame(ReturnAddressSigning::None);
+    assembler.emit(Mnemonic::Endbr64, {});
+    assembler.emit(Mnemonic::Push64R, { gpr(Gpr::Rbp) });
+    buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(Gpr::Rbp), 0);
+    for (auto const reg: saves.general)
+    {
+        assembler.emit(Mnemonic::Push64R, { gpr(reg) });
+        buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(reg), 0);
+    }
+    assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(floatArea) });
+    buffer.recordUnwind(
+        x86AllocationOf(static_cast<uint64_t>(floatArea)), 0, static_cast<uint32_t>(floatArea));
+    assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rbp), at(Gpr::Rsp, pushed + floatArea) });
+    buffer.recordUnwind(UnwindOperation::SetFramePointer,
+                        std::to_underlying(Gpr::Rbp),
+                        static_cast<uint32_t>(pushed + floatArea));
+    for (auto const [index, reg]: core::views::enumerate(saves.floats))
+    {
+        auto const offset = saves.floatSaveOffset(static_cast<std::size_t>(index));
+        assembler.emit(Mnemonic::MovapsMR, { at(Gpr::Rsp, offset), xmm(reg) });
+        buffer.recordUnwind(
+            UnwindOperation::SaveXmm128, std::to_underlying(reg), static_cast<uint32_t>(offset));
+    }
+    assembler.emit(Mnemonic::Xor32RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
+    assembler.emit(Mnemonic::Rdsspq, { gpr(Gpr::Rax) });
+    assembler.emit(
+        Mnemonic::Mov64MR,
+        { at(Gpr::Rsp, static_cast<int64_t>(machine::SavedShadowStackPointerOffset)), gpr(Gpr::Rax) });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::R15), operandOf(host.integerArguments[0]) });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::R14), operandOf(host.integerArguments[1]) });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::R11), operandOf(host.integerArguments[2]) });
+    assembler.emit(
+        Mnemonic::Mov32RR,
+        { operandOf(WasmInternalConvention.integerArguments[0]), operandOf(host.integerArguments[3]) });
+    auto const resume = assembler.label();
+    auto const resumeLabels = std::array { resume };
+    auto const resumeAddress =
+        std::array { gpr(Gpr::R10), MachineOperand { machine::ConstantOperand { .slot = 0 } } };
+    assembler.emit(Mnemonic::Lea64RM, resumeAddress, resumeLabels);
+    assembler.emit(Mnemonic::Mov64MR,
+                   { at(Gpr::R15, static_cast<int64_t>(layoutOf(ExecutionStateField::FaultResume).offset)),
+                     gpr(Gpr::R10) });
+    assembler.emit(
+        Mnemonic::Mov64MR,
+        { at(Gpr::R15, static_cast<int64_t>(layoutOf(ExecutionStateField::EntryStackPointer).offset)),
+          gpr(Gpr::Rsp) });
+    assembler.emit(Mnemonic::Call64R, { gpr(Gpr::R11) });
+    assembler.bind(resume);
+    assembler.emit(Mnemonic::Cmp8MI,
+                   { at(Gpr::R15,
+                        static_cast<int64_t>(layoutOf(ExecutionStateField::Pending).offset
+                                             + layoutOf(PendingAbruptField::Kind).offset)),
+                     immediate(std::to_underlying(PendingKind::None)) });
+    assembler.jumpTo(trapExit, ConditionCode::NotEqual);
+    Require(WasmInternalConvention.integerResults[0] == host.integerResults[0]);
+    for (auto const [index, reg]: core::views::enumerate(saves.floats))
+        assembler.emit(Mnemonic::MovapsRM,
+                       { xmm(reg), at(Gpr::Rsp, saves.floatSaveOffset(static_cast<std::size_t>(index))) });
+    releaseStack(assembler, static_cast<uint64_t>(floatArea), pushed);
+    for (auto const reg: saves.general | std::views::reverse)
+        assembler.emit(Mnemonic::Pop64R, { gpr(reg) });
+    assembler.emit(Mnemonic::Pop64R, { gpr(Gpr::Rbp) });
+    assembler.emit(Mnemonic::Ret, {});
+    buffer.closeFrame();
+    Require(!assembler.failure().has_value());
+}
+
 std::expected<void, CompileError> X64Target::emitEntryAdapter(binary::FuncType const& type,
                                                               machine::CodeBuffer& buffer) const
 {

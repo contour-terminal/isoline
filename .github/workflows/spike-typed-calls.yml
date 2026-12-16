@@ -1,0 +1,56 @@
+# SPIKE (#385), never merged: the typed call prototype on Linux, both architectures.
+name: Spike typed calls
+on:
+  push:
+    branches: [spike/typed-calls]
+concurrency:
+  group: spike-typed-calls
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  LLVM_VERSION: "22"
+jobs:
+  measure:
+    name: Typed calls (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/install-llvm
+        timeout-minutes: 8
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build valgrind clang-tidy-${{ env.LLVM_VERSION }}
+      - name: Build the runners
+        run: |
+          python3 -I scripts/fetch-tools.py --tool wasmtime-c-api
+          cmake --preset clang-release -B out/calls -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
+            -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON -DISOLINE_WERROR=OFF \
+            -DISOLINE_CLANG_TIDY=OFF -DISOLINE_BENCHMARKS=ON
+          cmake --build out/calls --target isoline-calls-runner wasmtime-calls-runner
+      - name: Time them
+        run: |
+          lscpu | grep -E 'Model name|^CPU\(s\)'
+          python3 -I scripts/benchmark.py host-calls --tree out/calls --core 2
+          python3 -I scripts/benchmark.py host-calls --tree out/calls --core 2
+      - name: Count them
+        if: ${{ !cancelled() }}
+        run: |
+          count() {
+            valgrind --tool=callgrind --callgrind-out-file=/dev/null "$@" 2>&1 | sed -n 's/.*Collected : //p'
+          }
+          for row in "benchmarks/isoline-calls-runner checked" "benchmarks/isoline-calls-runner typed" \
+                     "wasmtime-calls-runner checked" "wasmtime-calls-runner unchecked"; do
+            few=$(count out/calls/$row 10000); many=$(count out/calls/$row 110000)
+            echo "$row: $(( (many - few) / 100000 )) instructions a call"
+          done
+      - name: Test it
+        if: ${{ !cancelled() }}
+        run: |
+          cmake --build out/calls --target isoline_test
+          find out/calls -name isoline_test -type f -exec {} 'TypedCallPrototype.*' \;

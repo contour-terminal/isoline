@@ -93,6 +93,8 @@ class X64Target final: public machine::ITarget
     /// layout through the canonical epilogue.
     void emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLabel trapExit) const override;
 
+    void emitTypedEntryPrototype(machine::CodeBuffer& buffer, machine::CodeLabel trapExit) const override;
+
     /// The conventions its calls are selected under: the internal one, and the description's host one.
     [[nodiscard]] CallConventions conventions() const noexcept;
 
