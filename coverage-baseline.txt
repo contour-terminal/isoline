@@ -1668,7 +1668,8 @@ src/isoline/execution/CompiledCodeIndex.hpp               100.00 -
 # failing sides of the Requires and the invariant that a run's stack address lies within its range, the context is the
 # store's, the call depth balances, and the countdown stays within its limit, which end the process before its profile
 # is written.
-src/isoline/execution/CompiledExecutor.cpp                99.65 78.80
+# execution/CompiledExecutor.cpp's branches lowered from 78.80 (P5b-a): a dispatch row's tailCode, taken where a module has tail entries, which only arm64's code does: an x86-64 host runs none.
+src/isoline/execution/CompiledExecutor.cpp                99.65 78.43
 src/isoline/execution/CompiledExecutor.hpp                100.00 -
 # execution/CompiledModuleCode.cpp's branches lowered from 70.23 (P5b-c, guest constants kept out of the bytes before
 # the trampoline): the Require that the sealed code keeps its zero entry prefix, whose failing side ends the process.
@@ -1859,7 +1860,8 @@ src/isoline/runtime/StableVector.hpp                      100.00 100.00
 src/isoline/runtime/Store.cpp                             99.25 81.13
 # runtime/Store.hpp's lines lowered from 100.00 (P5 coverage): requireFrameAdmitted()'s call of refuseFrame() is the
 # frame-refused exclusion.
-src/isoline/runtime/Store.hpp                             99.50 79.31
+# runtime/Store.hpp's lines lowered from 99.50 (#383): TableInstance::elements(), covered, left the class, and the marked lines are a larger share of fewer.
+src/isoline/runtime/Store.hpp                             99.49 79.31
 src/isoline/runtime/Trap.hpp                              100.00 75.00
 src/isoline/runtime/Unwinding.cpp                         100.00 100.00
 src/isoline/runtime/Unwinding.hpp                         100.00 -
