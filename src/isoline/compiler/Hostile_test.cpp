@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <expected>
 #include <filesystem>
 #include <format>
@@ -2251,6 +2252,39 @@ TEST_CASE("Hostile.manyTinyFunctionsStayWithinTheArtifactCap", "[.hostile]")
         CHECK(compiled.has_value());
         CHECK(arena.charged() == 0);
     }
+}
+
+TEST_CASE("Arm64Hostile.compileTimeIsLinearInTheFunctions")
+{
+    // arm64's encode() cross-checks each function's tail branches against the module's entries by the b's
+    // label (directTailBranchesOf()), so that a module of four times the functions compiles in about four to
+    // six times the processor time. Its earlier check gathered and sorted every entry's offset for each
+    // function, quadratic in the functions: 16 to 28 times. Processor time, not wall time, so that a loaded
+    // machine's preemption does not count; each size's least of three compiles.
+    constexpr auto Smaller = uint32_t { 1'500 };
+    constexpr auto Larger = Smaller * 4;
+    constexpr auto Runs = 3;
+    constexpr auto MostRatio = 10.0;
+    auto const config = hostileConfigFor(Architecture::Arm64, ExecutionMode::Production, {});
+    auto const least = [&](uint32_t functions) {
+        auto const module = manyTinyFunctions(functions, {});
+        auto best = std::numeric_limits<std::clock_t>::max();
+        for ([[maybe_unused]] auto const run: std::views::iota(0, Runs))
+        {
+            auto arena = MeasuringArena { LargeBudget };
+            auto const began = std::clock();
+            auto const compiled = compileOn(*module, config, arena, CompileCancellation {});
+            auto const took = std::clock() - began;
+            REQUIRE(compiled.has_value());
+            best = std::min(best, took);
+        }
+        return static_cast<double>(best) / CLOCKS_PER_SEC;
+    };
+    auto const smaller = least(Smaller);
+    auto const larger = least(Larger);
+    INFO(Smaller << " functions: " << smaller << " s, " << Larger << " functions: " << larger << " s");
+    REQUIRE(smaller > 0);
+    CHECK(larger < MostRatio * smaller);
 }
 
 TEST_CASE("Hostile.refusesPastTheMemoryBudget", "[.hostile]")

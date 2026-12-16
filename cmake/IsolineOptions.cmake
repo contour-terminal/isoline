@@ -272,16 +272,46 @@ set(ISOLINE_THREADED_PROBE_FRONTENDS "GNU")
 set(ISOLINE_TAILCALL_PROBE_ROWS "gnu::musttail" "clang::musttail")
 set(ISOLINE_TAILCALL_PROBE_FAMILIES "GNU" "Clang AppleClang")
 
-# How many times longer than its own TIMEOUT a unit-test area (src/isoline/CMakeLists.txt) may run: 1 where the
-# tests run natively, 4 where CMAKE_CROSSCOMPILING_EMULATOR runs them (qemu, wine), whose slowest area runs about
-# 8 times slower than natively and still ends well within it.
-if(CMAKE_CROSSCOMPILING_EMULATOR)
-    set(isolineDefaultTimeoutFactor 4)
+# How many times longer than its own TIMEOUT a test may run: every TIMEOUT a test row sets (the unit-test areas of
+# src/isoline/CMakeLists.txt, the fuzz, spec, differential, threads and benchmark rows) is multiplied by it. Its
+# default is the product of the rows below that apply to the build, each how many times slower than a native
+# uninstrumented build its tests run, with a margin: CMAKE_CROSSCOMPILING_EMULATOR's (qemu, wine), whose slowest
+# area runs about 8 times slower and still ends well within 4; AddressSanitizer's and ThreadSanitizer's, about 2
+# to 3 times slower on x86-64 and arm64 alike, which took Translator past 300 s and Disassembler past 120 s on a
+# loaded arm64 runner; coverage instrumentation's; MSVC's Debug build, unoptimized and with its run-time checks,
+# whose ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2 parts took 757 s of their 900 and past it on
+# Windows ARM64 (full lane 49527124654). A row is <variable>|<the value it must have, or * for any true
+# one>|<factor>; a new slow mode is a row.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(isolineMsvcDebug ON)
 else()
-    set(isolineDefaultTimeoutFactor 1)
+    set(isolineMsvcDebug OFF)
 endif()
+set(isolineTimeoutFactorRows
+    "CMAKE_CROSSCOMPILING_EMULATOR|*|4"
+    "ISOLINE_SANITIZE|address|3"
+    "ISOLINE_SANITIZE|thread|3"
+    "ISOLINE_COVERAGE|*|2"
+    "isolineMsvcDebug|*|2")
+set(isolineDefaultTimeoutFactor 1)
+foreach(row IN LISTS isolineTimeoutFactorRows)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 variable)
+    list(GET fields 1 value)
+    list(GET fields 2 factor)
+    if(value STREQUAL "*")
+        set(applies "${${variable}}")
+    elseif("${${variable}}" STREQUAL value)
+        set(applies ON)
+    else()
+        set(applies OFF)
+    endif()
+    if(applies)
+        math(EXPR isolineDefaultTimeoutFactor "${isolineDefaultTimeoutFactor} * ${factor}")
+    endif()
+endforeach()
 set(ISOLINE_TEST_TIMEOUT_FACTOR ${isolineDefaultTimeoutFactor} CACHE STRING
-    "The whole number every unit-test area's TIMEOUT is multiplied by: 4 under an emulator, else 1")
+    "The whole number every test row's TIMEOUT is multiplied by: by default the product of isolineTimeoutFactorRows' rows that apply (an emulator 4, ASan or TSan 3, coverage 2, MSVC Debug 2)")
 if(NOT ISOLINE_TEST_TIMEOUT_FACTOR MATCHES "^[1-9][0-9]*$")
     message(FATAL_ERROR "ISOLINE_TEST_TIMEOUT_FACTOR must be a positive whole number, not '${ISOLINE_TEST_TIMEOUT_FACTOR}'.")
 endif()

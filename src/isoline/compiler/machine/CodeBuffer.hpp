@@ -342,6 +342,11 @@ class CodeBuffer
     /// @return The offset of the label it names; none where no fixup starts there or its label is not bound.
     [[nodiscard]] std::optional<uint64_t> fixupTarget(uint64_t site) const noexcept;
 
+    /// The label the fixup whose field starts at @p site names, bound or not: what a check of which labels a
+    /// branch may reach tests by label, without the offsets of every candidate label.
+    /// @return The label; none where no fixup starts there.
+    [[nodiscard]] std::optional<CodeLabel> fixupLabel(uint64_t site) const noexcept;
+
     /// Appends @p bytes.
     void emit(std::span<uint8_t const> bytes);
 

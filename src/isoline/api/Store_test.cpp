@@ -2128,6 +2128,10 @@ TEST_CASE("Store.fittedNestingsTrapOnASmallStack", "[api]")
     // that only the fit bounds it; the compiled engine, which needs none of the thread for its nestings and
     // traps at its native stack limit, keeps its cap: the nestings the small thread holds beside the reserve
     // at execution::NestedInvocationBytes each, the most one takes, less one for the frames below the first.
+    // Its grant is what its limits require (execution::requiredNativeStack()), so that the thread's end, not
+    // the default 1 MiB grant, is its native stack limit: under the default a Production store traps where
+    // its grant runs out, after 77 of 78 nestings under ASan on arm64, whose nestings take more than 1 MiB
+    // over 78; Store.compiledNestingStackCostIsPublished holds each within NestedInvocationBytes.
     // The small thread is sized for the interpreters' nestings, not the compiled engine's: 88 MSVC Debug
     // nestings fill its 3 MiB.
     auto const row = GENERATE(from_range(engineRows()));
@@ -2140,6 +2144,9 @@ TEST_CASE("Store.fittedNestingsTrapOnASmallStack", "[api]")
         - 1);
     config.store.maxNestedInvocations =
         isInterpreter ? std::numeric_limits<uint32_t>::max() : CompiledNestings;
+    if (auto const rule = isoline::api::hostFrameRule(); !isInterpreter && rule)
+        config.nativeStackBytes = isoline::api::requiredNativeStack(
+            *rule, config.store, isoline::compiler::machine::WideValues::No);
     auto const engine = Engine { config };
     auto builder = ModuleBuilder {};
     builder.type(FuncType {})
