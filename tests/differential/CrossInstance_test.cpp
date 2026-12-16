@@ -41,8 +41,7 @@ constexpr auto PairArguments = std::to_array<uint32_t>({ 0, 1, 2, 7, 41, 0x7FFF'
 /// The row ISOLINE_CROSS_INSTANCE_SEEDS names, the unit run's when it names none.
 [[nodiscard]] SeedCountRow const& seedCountRow()
 {
-    auto const named = core::LiveEnvironment {}.get("ISOLINE_CROSS_INSTANCE_SEEDS");
-    auto const name = std::string_view { named.value_or(std::string { "unit" }) };
+    auto const name = core::LiveEnvironment {}.get("ISOLINE_CROSS_INSTANCE_SEEDS").value_or("unit");
     auto const row = std::ranges::find(SeedCountTable, name, &SeedCountRow::name);
     REQUIRE(row != SeedCountTable.end());
     return *row;
