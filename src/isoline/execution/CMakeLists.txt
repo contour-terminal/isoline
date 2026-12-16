@@ -103,4 +103,5 @@ target_sources(isoline_core
             PlatformCodeMemory.hpp
             RuntimeStubs.hpp
             StackBounds.hpp
+            StackBoundsThread.hpp
             Unwinder.hpp)

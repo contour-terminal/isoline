@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // ThreadStackBounds on Linux: the calling thread's stack as pthread_getattr_np reports it, its guard kept
-// out.
+// out; and the main thread's stack settled by using it, so that a lowered limit takes none of it away.
+
+#include <sys/syscall.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
+#include <ranges>
 
 #include <pthread.h>
+#include <unistd.h>
 
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/execution/StackBoundsThread.hpp>
 
 namespace isoline::execution
 {
@@ -30,6 +36,49 @@ std::expected<std::uintptr_t, StackBoundsError> ThreadStackBounds::lowestUsableA
     // The reported stack excludes the guard already on glibc; keeping one more guard's bytes out costs a page
     // and holds wherever a C library counts it in.
     return reinterpret_cast<std::uintptr_t>(lowest) + guard;
+}
+
+bool detail::onMainThread() noexcept
+{
+    return static_cast<pid_t>(::syscall(SYS_gettid)) == ::getpid();
+}
+
+namespace
+{
+    /// How much of the stack useStackDownTo() takes at a time, one byte of it written: little enough that a
+    /// memory checker does not take the step for a switch of stacks.
+    constexpr auto SettleStepBytes = std::size_t { 64 } * 1024;
+
+    /// What settle() keeps free above the stack's lowest usable address: the step that passes the address,
+    /// and the frames of the calls.
+    constexpr auto SettleMarginBytes = std::uintptr_t { 2 } * SettleStepBytes;
+
+    /// Moves the stack pointer down past @p address and writes there, a step at a time, so that the kernel
+    /// grows the main thread's stack to it. The stack pointer itself moves, as kernels before Linux 4.20 grow
+    /// the stack for no access far below it. Out of line: what it takes is given back when it returns.
+    [[gnu::noinline]] void useStackDownTo(std::uintptr_t address) noexcept
+    {
+        auto const here = currentStackAddress();
+        auto const steps = here > address ? ((here - address) / SettleStepBytes) + 1 : 0;
+        for ([[maybe_unused]] auto const step: std::views::iota(std::uintptr_t { 0 }, steps))
+        {
+            auto volatile* const lowest = static_cast<std::byte*>(__builtin_alloca(SettleStepBytes));
+            *lowest = std::byte { 0 };
+        }
+    }
+} // namespace
+
+std::optional<std::uintptr_t> ThreadStackBounds::settle(std::uintptr_t address,
+                                                        std::uintptr_t lowest) const noexcept
+{
+    // Every other thread's stack is a mapping of its own that no limit changes: settled, all of it.
+    if (threadKey() != detail::MainThreadKey)
+        return std::uintptr_t { 0 };
+    if (address < lowest + SettleMarginBytes)
+        return std::nullopt;
+    // The kernel checks RLIMIT_STACK when it grows the stack, and never takes back what it has grown.
+    useStackDownTo(address);
+    return address;
 }
 
 } // namespace isoline::execution

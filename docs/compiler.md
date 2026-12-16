@@ -107,8 +107,12 @@ results never sit in a frame: `CallHost` marshals them through `ExecutionState`'
 
 Only the outermost entry sets the native limit, `max(entry − nativeStackBytes, lowest + StubReserve)`, the
 thread's lowest usable address from the injected `IStackBounds`, kept across entries by the store's binding
-while its answer key (RLIMIT_STACK's soft limit on POSIX systems) holds and the entry stays within the stack
-range it was asked from. It is stored with `StubReserve` folded in (`ExecutionState::nativeStackFloor`), so that
+(`KnownStackBounds`) for the thread and the stack range it was asked from, while its answer key holds
+(RLIMIT_STACK's soft limit on POSIX systems, which the main thread's stack follows). Reading that key is a system
+call, as long as the rest of an entry, so an entry needs none where its whole grant is *settled*
+(`IStackBounds::settle()`): a thread's own stack always is; the main thread's is on Linux, where the first entry
+uses its stack down to its grant's end once, since the kernel never takes back what a stack has grown to. On macOS
+and FreeBSD that is not established, so an entry on the main thread asks there. The limit is stored with `StubReserve` folded in (`ExecutionState::nativeStackFloor`), so that
 every prologue checks `rsp − frameBytes` against that floor (on arm64, `ldr`, `add` of the frame's bytes,
 `cmp sp, x16`, `b.lo`) before it allocates the frame and traps `CallStackExhausted`. Frames past a page are allocated a page at a time, each page touched,
 and when the frame's rest and what the code touches below it first (a poll's slow path, a call's return
