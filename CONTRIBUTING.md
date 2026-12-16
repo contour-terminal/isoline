@@ -56,10 +56,11 @@ Everything needed to take a task lives on GitHub and in this repository; nothing
    Copy the issue's *area* labels onto the pull request (`engine: compiler`, `backend: arm64`,
    `performance`, …), and `ci:full` where the task asks for it. Do not copy the *triage* labels
    (`help wanted`, `good first issue`, `question`, `needs repro`): they describe the issue, not the change.
-5. **Pass what CI enforces.** The ruleset requires *clang-format*, *Linux Clang (ASan + UBSan, clang-tidy)*,
-   *Linux GCC (gcc-debug)* and *macOS Apple Clang*, and one approving review. The quick lane
+5. **Pass what CI enforces.** A change needs *clang-format*, *Linux Clang (ASan + UBSan, clang-tidy)* and
+   *macOS Apple Clang*, and one approving review. The quick lane
    runs these on every push; [docs/ci.md](docs/ci.md) says what the `ci:full` label adds and when a change
-   needs it. *Windows MSVC* is no required check (the owner's decision, 2026-12-10): it runs as the `windows`
+   needs it. GCC's jobs run at night (the owner's decision, 2026-12-16), on `ci:gcc` and on `ci:full`: before a merge,
+   the local GCC gate compiles the change instead ([Merge flow](#merge-flow), rule 5). *Windows MSVC* is no required check (the owner's decision, 2026-12-10): it runs as the `windows`
    group, on `ci:windows`, `ci:full`, the nightly run, and a change to a Windows or MSVC file
    ([Job groups](docs/ci.md#job-groups)). A change that affects Windows passes the local Windows gate instead
    before it merges ([Merge flow](#merge-flow), rule 5). Locally, the default preset under [Building and testing](#building-and-testing) runs the tests
@@ -146,6 +147,13 @@ for reviews and hardware, and hand work over.
 
    The gate covers Windows x64 under wine. Windows ARM64, and what differs on native Windows alone, are the
    `windows` group's: label `ci:windows` (or `ci:full`) for a change aimed at them.
+
+   **The local GCC gate.** GCC's jobs run at night, so a change to C++ or CMake code also passes
+   `scripts/gcc-gate.sh` on its head, or its train's, before it merges: it compiles the tree with CI's GCC 14, debug
+   and release, and runs no test. Quote its two lines in the pull request. A change aimed at GCC's behaviour takes
+   the label `ci:gcc`, which runs the tests too.
+
+   **The morning after.** What the nightly run found on `master` is fixed before new work starts.
 6. **Merge trains.** Ready pull requests land together, as a train:
    - CI runs once, on the combination, in merge order.
    - The train takes the quick lane, unless a member carries `ci:full`: then it takes the full lane.
@@ -173,7 +181,7 @@ for reviews and hardware, and hand work over.
       or cancelled because CI ran on the train instead: then `gh pr merge` is refused. The train's green run, on
       the tree `master` is about to hold, is what licenses `gh pr merge N --merge --admin` then, and nothing
       else does: never `--admin` a member before its train is green, nor one that `scripts/windows-affected.py`
-      flags before the local Windows gate passed on it (rule 5).
+      flags before the local Windows gate passed on it, nor before the local GCC gate did (rule 5).
    4. Check that `master`'s final tree is the train's. This is mandatory, and the more so after `--admin`, which
       no check stands behind but the train's:
       `git fetch origin && test "$(git rev-parse 'origin/master^{tree}')" = "$(git rev-parse 'origin/train/<name>^{tree}')"`.

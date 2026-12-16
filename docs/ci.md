@@ -9,9 +9,9 @@ event, and holds the groups and the sharded jobs' matrices as data.
 <!-- groups-table:begin -->
 | Lane | Runs on | What it runs | Groups |
 | --- | --- | --- | --- |
-| **quick** | every pull request push, every merge group, every master push | the four checks the ruleset requires: ASan, GCC and macOS, on fewer shards, each running the quick share of its suite, and clang-format; the vendor and guest checks | none, unless labelled or matched |
-| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
-| **nightly** | the schedule (Build 01:23 UTC, Benchmark arm64 03:07 UTC), a dispatch choosing it | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
+| **quick** | every pull request push, every merge group, every master push | the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, and clang-format; the vendor and guest checks | none, unless labelled or matched |
+| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
+| **nightly** | the schedule (Build 01:23 UTC, Benchmark arm64 03:07 UTC), a dispatch choosing it | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
 
 | Group | Jobs | Measured | Tier | Label | Path rules |
 | --- | --- | --- | --- | --- | --- |
@@ -21,6 +21,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `coverage` | Linux Clang coverage, x86-64 and arm64, four shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
 | `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml`, `scripts/fuzz-tables.py`, `scripts/build-kinds.txt` |
 | `tsan` | Linux Clang TSan, eight shards | 70–96 min | full | `ci:tsan` | none |
+| `gcc` | Linux GCC 14: debug (quick lane: three shards of the quick share), and release in the full lane | 15–48 min | full | `ci:gcc` | none |
 | `modules` | C++ modules: Clang (four rows), GCC (two shards), MSVC | 39–95 min | full | `ci:modules` | none |
 | `cxx26` | GCC 16 C++26 reflection and contracts, six shards | 56–92 min | full | `ci:cxx26` | none |
 | `qemu` | arm64 cross under qemu (cortex-a53), s390x big-endian under qemu | 46–82 min | full | `ci:qemu` | none |
@@ -54,7 +55,8 @@ and the runners stay free for the other pull requests' runs.
   unit.
 - **Jobs.** The quick lane skips these jobs entirely:
   - Windows MSVC, x64 and ARM64 (the `windows` group, below), unless a label or a path rule enables it
-  - arm64 ASan, TSan, GCC release
+  - GCC 14, debug and release (the `gcc` group, below), unless its label enables it
+  - arm64 ASan, TSan
   - the C++26 and C++ modules lanes, coverage
   - CET shadow stacks, hardened libc++, the macOS hardened runtime and x86-64 builds
   - Linux arm64, the arm64 qemu smoke test, s390x
@@ -105,8 +107,22 @@ FreeBSD moves `freebsd-x86` back to the full tier with its path rules (`*FreeBSD
 runners' 360; the fix, cross-compiling on the host and emulating only the tests, is tracked in #153.
 
 The plan job lists the enabled groups in its `groups` output, and each group's jobs run when their group is in
-it: `if: contains(fromJSON(needs.plan.outputs.groups), '<group>')`. The four required checks are in no group, so
+it: `if: contains(fromJSON(needs.plan.outputs.groups), '<group>')`. The required checks are in no group, so
 they run in every lane. A group's job is never a required check: a skipped one reports "skipped".
+
+**GCC runs at night.** The owner took GCC's jobs out of the quick lane on 2026-12-16: their build and tests kept a
+merge waiting for two hours and more on hosted runners, through the hours in which the developers' machines may work.
+They are the `gcc` group (`linux-gcc-build`, the `linux-gcc` shards and the `Linux GCC (gcc-debug)`
+verdict), which runs in the nightly run and the full lane, and on a pull request labelled `ci:gcc`, in the quick
+lane's shape. Two things stand in for it:
+- **Before a merge,** `scripts/gcc-gate.sh` compiles the change with GCC 14, debug and release, on the developer's
+  machine, and runs no test (CONTRIBUTING.md's [Merge flow](../CONTRIBUTING.md#merge-flow), rule 5). Most of what
+  broke under GCC alone were warnings of its own.
+- **Every morning,** what the nightly run found is fixed before new work starts. A failure of GCC's alone may so be
+  on master for a day. A release asks for a green full lane.
+
+The ruleset still names the check `Linux GCC (gcc-debug)`. A run without the group reports it as skipped, which
+GitHub counts as passed; a labelled pull request's failure still blocks its merge.
 
 **Windows MSVC is a group, not a required check.** The owner took it off the ruleset's required checks on
 2026-12-10: a required Windows check held every other change up behind Windows runners and MSVC's own breaks. Its

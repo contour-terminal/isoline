@@ -516,7 +516,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: plan
-    if: needs.plan.outputs.docs_only != 'true'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'gcc')
     # The store's save deletes its earlier entries (.github/actions/pace).
     permissions:
       contents: read
@@ -588,7 +588,7 @@ jobs:
   # The GCC shards: each downloads its preset's tree and runs its share of the entries; a failed build fails them.
   linux-gcc:
     name: Linux GCC (${{ matrix.preset }}${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'gcc') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'gcc') && contains(fromJSON(needs.plan.outputs.groups), 'gcc') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: [plan, linux-gcc-build]
@@ -634,11 +634,12 @@ jobs:
           shards: ${{ matrix.shards }}
           parallel: ${{ matrix.parallel }}
 
-  # The GCC rows' verdict under the one name the ruleset requires (the debug build's, from before it was
-  # sharded): both builds and every shard of each passed.
+  # The GCC rows' verdict under the one name the ruleset knows (the debug build's, from before it was
+  # sharded): both builds and every shard of each passed. Skipped, which counts as passed, in a run without the
+  # gcc group.
   linux-gcc-result:
     name: Linux GCC (gcc-debug)
-    if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.groups), 'gcc') }}
     needs: [plan, linux-gcc-build, linux-gcc]
     runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['linux-gcc-result'] || 'ubuntu-24.04' }}
     timeout-minutes: 5
