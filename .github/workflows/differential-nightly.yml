@@ -10,6 +10,25 @@ permissions:
   contents: read
 
 jobs:
+  # A late scheduled run cancels itself when a timer of ours made the night's run (docs/ci.md, "The nightly runs").
+  # Beside the other jobs, never before them: a job whose need was skipped is skipped with everything behind it.
+  yield-to-the-night:
+    name: Yield to the night's run
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+      - name: Cancel this run if the night has one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/nightly-run.py yield differential-nightly.yml "$GITHUB_RUN_ID"
+
   # On x86-64 and on arm64, each with its own compiled participant.
   differential:
     strategy:
