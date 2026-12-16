@@ -127,13 +127,16 @@ static_assert(
             return intermediate::isTerminator(row.operation) == isTail
                    && intermediate::isTerminator(row.onImport) == isTail
                    && (isTail || row.reload == ReloadCause::Never)
+                   && (!isTail || row.reload == ReloadCause::Always
+                       || (row.callee == CalleeKind::Function && row.reload == ReloadCause::ImportedCallee))
                    && (row.callee == CalleeKind::Function || row.operation == row.onImport)
                    && (row.entryPoll == CalleeEntryPoll::Unknown
                        || (row.callee == CalleeKind::Function && !isTail));
         });
     }(),
     "CallFormTable must hold one row per call instruction, in Opcode order, a tail call's operation a "
-    "terminator, and only a returning call of a named function guaranteeing its callee's entry poll");
+    "terminator, one that always keeps the context naming one of the module's functions, and only a "
+    "returning call of a named function guaranteeing its callee's entry poll");
 
 /// The row of @p opcode in CallFormTable; none when it is no call.
 /// @param opcode The instruction.

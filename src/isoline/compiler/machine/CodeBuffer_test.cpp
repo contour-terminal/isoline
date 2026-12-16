@@ -15,6 +15,7 @@
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
+#include <isoline/compiler/machine/Target.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
@@ -146,6 +147,44 @@ TEST_CASE("CodeBuffer.fixupTargetIsKnownBeforeResolution")
     CHECK(buffer.fixupTarget(1) == std::nullopt);
     CHECK(buffer.fixupTarget(3) == std::nullopt);
     CHECK(buffer.fixupTarget(11) == std::nullopt);
+}
+
+TEST_CASE("CodeBuffer.fixupLabelIsKnownBoundOrNot")
+{
+    // A fixup names its label from its emission on, bound or not, where its field starts and nowhere else.
+    auto arena = Arena {};
+    auto buffer = CodeBuffer { arena.memory };
+    auto const back = buffer.createLabel();
+    auto const forward = buffer.createLabel();
+    buffer.bind(back);
+    buffer.emitLittleEndian(0x90, 1);
+    jumpTo(buffer, back);    // its field at 2
+    jumpTo(buffer, forward); // its field at 7
+    CHECK(buffer.fixupLabel(2) == back);
+    CHECK(buffer.fixupLabel(7) == forward);
+    CHECK(buffer.fixupLabel(1) == std::nullopt);
+    CHECK(buffer.fixupLabel(3) == std::nullopt);
+    CHECK(buffer.fixupLabel(11) == std::nullopt);
+}
+
+TEST_CASE("CodeBuffer.isEntryLabelSearchesBothSpans")
+{
+    // A module's entries and tail entries, each ascending by label as the Compiler creates them: an entry of
+    // either span is one, any other label of the buffer is not.
+    auto arena = Arena {};
+    auto buffer = CodeBuffer { arena.memory };
+    auto const entries = std::array { buffer.createLabel(), buffer.createLabel(), buffer.createLabel() };
+    auto const tailEntries = std::array { buffer.createLabel(), buffer.createLabel() };
+    auto const block = buffer.createLabel();
+    auto const labels =
+        isoline::compiler::machine::ModuleLabels { .functions = entries, .tailEntries = tailEntries };
+    for (auto const label: entries)
+        CHECK(isoline::compiler::machine::isEntryLabel(labels, label));
+    for (auto const label: tailEntries)
+        CHECK(isoline::compiler::machine::isEntryLabel(labels, label));
+    CHECK_FALSE(isoline::compiler::machine::isEntryLabel(labels, block));
+    CHECK_FALSE(
+        isoline::compiler::machine::isEntryLabel(isoline::compiler::machine::ModuleLabels {}, entries[0]));
 }
 
 TEST_CASE("CodeBuffer.outOfRangeFixupIsRefused")

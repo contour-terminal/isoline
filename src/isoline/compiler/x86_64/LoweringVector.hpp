@@ -122,9 +122,9 @@ static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, BitwiseOpe
         case BitwiseOperation::And: return a & b;
         case BitwiseOperation::AndNot: return a & ~b;
         case BitwiseOperation::Or: return a | b;
-        case BitwiseOperation::Xor: return a ^ b;
+        case BitwiseOperation::Xor: break;
     }
-    return 0;
+    return a ^ b;
 }
 
 /// The most nodes a bitwise tree D23 fuses has: the root and its interior nodes, each single-use.

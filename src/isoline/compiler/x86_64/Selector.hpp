@@ -53,11 +53,11 @@ enum class Pattern : uint8_t
     /// 8-bit immediate: adc or sbb of the immediate, the constant in no register (most often zero, a word
     /// added to a 128-bit value).
     HighRhsConst8,
-    StoredConst,       ///< A store's value a constant its immediate form holds (StoreFormTable).
-    RhsSingleUseLoad,  ///< The second operand a full-width load of one use, in the block, foldable here.
-    AddressAddConst,   ///< An add of a 32-bit constant, as lea: the result in a register of its own.
-    ScaledIndexAdd,    ///< An add of a shl by 1, 2 or 3 of one use, in the block: lea with the index scaled.
-    AndOfNot,          ///< An and of a not (a xor with all ones) of one use, in the block: andn.
+    StoredConst,      ///< A store's value a constant its immediate form holds (StoreFormTable).
+    RhsSingleUseLoad, ///< The second operand a full-width load of one use, in the block, foldable here.
+    AddressAddConst,  ///< An add of a 32-bit constant, as lea: the result in a register of its own.
+    ScaledIndexAdd,   ///< An add of a shl by 1, 2 or 3 of one use, in the block: lea with the index scaled.
+    AndOfNot,         ///< An and of a not (a xor with all ones) of one use, in the block: andn.
     /// A branch on a comparison of one use, in the block: an integer or float ordering compare, a zero test
     /// or a ref.is_null (isFoldableComparison()), as cmp, test or ucomis, and jcc.
     CompareIntoBranch,
@@ -642,9 +642,9 @@ static_assert(
         {
             case VectorEncoding::Legacy: return true;
             case VectorEncoding::Vex: return row.requirement.containsAll(requirements::Avx);
-            case VectorEncoding::Evex: return row.requirement.containsAll(requirements::Avx512);
+            case VectorEncoding::Evex: break;
         }
-        return false;
+        return row.requirement.containsAll(requirements::Avx512);
     });
 }
 

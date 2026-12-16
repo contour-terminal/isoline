@@ -216,6 +216,15 @@ TEST_CASE("Arm64Encoder.tableIsComplete")
     }
 }
 
+TEST_CASE("Arm64Encoder.poolLoadIsNoGuestLoad")
+{
+    // A load of the constant pool by a label (ldr q of a page offset) reads no guest memory: it takes no
+    // memory operand, so it is no load, where the ldr q of a memory operand is one.
+    using isoline::compiler::arm64::isLoad;
+    CHECK(isLoad(EncodingTable[std::to_underlying(Mnemonic::LdrQ)]));
+    CHECK_FALSE(isLoad(EncodingTable[std::to_underlying(Mnemonic::LdrQPageOffset)]));
+}
+
 TEST_CASE("Arm64Encoder.knownWords")
 {
     // Hand-checked against the ARM ARM (little-endian bytes).

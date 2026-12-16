@@ -60,6 +60,17 @@ namespace isoline::compiler
 [[nodiscard]] std::expected<void, CompileError> checkValueType(binary::ValueType const& type,
                                                                std::optional<uint32_t> function) noexcept;
 
+/// Whether translation lowers values of @p type: whether the feature it needs is in @p lowered.
+/// checkValueType() is this with translatedFeatures(); translation asks it of its own features
+/// (TranslationInput::features), as it asks checkOpcodeWithin() of an instruction.
+/// @param type The value type, at any position checkValueType() names.
+/// @param function The code index of the function it is in, for the error; none outside a body.
+/// @param lowered The features whose values translation lowers.
+/// @return Nothing; or UnsupportedFeature naming the feature it needs.
+[[nodiscard]] std::expected<void, CompileError> checkValueTypeWithin(binary::ValueType const& type,
+                                                                     std::optional<uint32_t> function,
+                                                                     FeatureSet lowered) noexcept;
+
 /// Whether the compiler compiles @p module for @p target: refuses by use, not by the FeatureSet it was
 /// validated with, every feature @p target does not lower (refusesModules(): Deferred and Intermediate, and a
 /// Staged row its lowered column leaves @p target out of). checkModuleWithin() of moduleFeatures(@p target).

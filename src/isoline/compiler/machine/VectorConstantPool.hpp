@@ -44,9 +44,6 @@ class VectorConstantPool
         return found->second;
     }
 
-    /// How many constants it holds.
-    [[nodiscard]] std::size_t size() const noexcept { return _entries.size(); }
-
     /// Emits every constant into the buffer as data, 16-byte aligned, each at its label: the low half's eight
     /// bytes first, little-endian, as ldr q loads them. Nothing for an empty pool.
     /// @return Where the constants lie in the buffer, past the alignment pad: what an artifact records of the

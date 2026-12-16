@@ -179,3 +179,39 @@ TEST_CASE("Store.dispatchRowTableReleasesItsReservationOnce")
     CHECK(releases[0].region == reserves[1].region);
     CHECK(releases[1].region == reserves[0].region);
 }
+
+TEST_CASE("Store.dispatchRowTableAssignedToItselfKeepsItsReservation")
+{
+    // Moved onto itself, a table keeps its rows and its reservation, which it then releases once.
+    auto recorded = Recorded {};
+    {
+        auto table = DispatchRowTable::reserve(recorded.memory, 16);
+        REQUIRE(table.has_value());
+        auto* const rows = table->rows();
+        auto& same = *table;
+        *table = std::move(same);
+        CHECK(table->rows() == rows);
+        CHECK(table->capacity() == 16);
+        CHECK(recorded.callsOf(VirtualMemoryCall::Release).empty());
+    }
+    CHECK(recorded.callsOf(VirtualMemoryCall::Release).size() == 1);
+}
+
+TEST_CASE("Store.dispatchRowTableMovedFromTakesAnotherReservation")
+{
+    // A table moved from holds no reservation: assigned another, it releases nothing, and the one it takes
+    // is released once, with it.
+    auto recorded = Recorded {};
+    {
+        auto table = DispatchRowTable::reserve(recorded.memory, 16);
+        REQUIRE(table.has_value());
+        auto const kept = std::move(*table);
+        auto other = DispatchRowTable::reserve(recorded.memory, 16);
+        REQUIRE(other.has_value());
+        auto* const rows = other->rows();
+        *table = std::move(*other);
+        CHECK(table->rows() == rows);
+        CHECK(recorded.callsOf(VirtualMemoryCall::Release).empty());
+    }
+    CHECK(recorded.callsOf(VirtualMemoryCall::Release).size() == 2);
+}

@@ -267,11 +267,6 @@ VirtualRegister Writer::create(Type type) const
     return _function->createVirtualRegister(machine::registerClassOf(type), machine::valueWidthOf(type));
 }
 
-VirtualRegister Writer::create(RegisterClass registerClass) const
-{
-    return _function->createVirtualRegister(registerClass);
-}
-
 MachineOperand Writer::use(VirtualRegister reg) const
 {
     return RegisterOperand { .name = _function->name(reg), .role = OperandRole::Use };
@@ -3555,12 +3550,10 @@ namespace
                     assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::R11, cell + Word), immediate(0) });
                     assembler.emit(valueFormOf(type).store, { at(Gpr::R11, cell), operandOf(source) });
                     break;
-                // uncovered-begin(vector-host-cell-before-simd-selection)
                 case machine::HostCellForm::TwoWords:
                     // Both words at once, the low 64 bits first (P5b Decision D4).
                     assembler.emit(valueFormOf(type).store, { at(Gpr::R11, cell), operandOf(source) });
                     break;
-                    // uncovered-end(vector-host-cell-before-simd-selection)
             }
         }
         assembler.emit(Mnemonic::MovqRX, { gpr(Gpr::Rax), physicalOperand(Xmm::Xmm14) });
@@ -3796,8 +3789,8 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
             auto const constant = MachineOperand { machine::ConstantOperand { .slot = 0 } };
             assembler.emit(
                 Mnemonic::MovdquRM, std::to_array({ operands[0], constant }), std::span { &entry, 1 });
-        }
             return;
+        }
     }
 }
 

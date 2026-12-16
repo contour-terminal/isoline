@@ -697,10 +697,8 @@ namespace
         auto const resumed = unwind(call.store(), *record.gate, state, *record.codeIndex, exception);
         if (!resumed)
             return call.pending(resumed.error());
-        // uncovered-begin(resume-before-exception-handling)
         state.resume = *resumed;
         return StubResult { .status = std::to_underlying(StubStatus::Resume), .value = 0 };
-        // uncovered-end(resume-before-exception-handling)
     }
 
     /// The exit frame of one call of a stub that may unwind (P5b D17), spent once it returns: valid while the

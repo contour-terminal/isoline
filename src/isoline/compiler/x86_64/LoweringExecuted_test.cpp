@@ -983,7 +983,7 @@ TEST_CASE("Lowering.foldedTrapsAndNullChecksMatchTheReference")
     for (auto const element: { 0U, 1U })
         calls.push_back(Call { .function = 8, .first = 3, .second = element });
     for (auto const function: { 11U, 12U })
-        for (auto const [a, b]: std::to_array<std::pair<uint32_t, uint32_t>>(
+        for (auto const& [a, b]: std::to_array<std::pair<uint32_t, uint32_t>>(
                  { { 7, 2 }, { 7, 0 }, { 0x8000'0000U, 0xFFFF'FFFFU }, { 0xFFFF'FFF9U, 2 } }))
             calls.push_back(Call { .function = function, .first = a, .second = b });
     for (auto const features: featureSetsOfThisCpu())

@@ -169,6 +169,32 @@ namespace
     }
 } // namespace
 
+std::pmr::vector<uint32_t> directTailBranchesOf(machine::CodeBuffer const& buffer,
+                                                uint64_t start,
+                                                machine::ModuleLabels const& labels,
+                                                std::span<uint32_t const> named,
+                                                std::pmr::memory_resource& memory)
+{
+    // A b whose fixup names a function's entry or tail entry bound by now (this function's own, an earlier
+    // one's) is a tail call whether or not the lowering named it. Tested by the fixup's label: gathering and
+    // sorting the offsets of every entry of the module for each function made a module's compile quadratic
+    // in its functions.
+    auto branches = std::pmr::vector<uint32_t> { named.begin(), named.end(), &memory };
+    auto const code = std::as_bytes(buffer.bytes()).subspan(start);
+    auto const branchPattern = patternOf(encodingRow(Mnemonic::B));
+    for (auto const word: std::views::iota(std::size_t { 0 }, code.size() / 4))
+    {
+        auto const site = static_cast<uint32_t>(word * 4);
+        if ((codeWordAt(code, site) & branchPattern.mask) != branchPattern.value)
+            continue;
+        if (auto const label = buffer.fixupLabel(start + site); label && buffer.labelOffset(*label)
+                                                                && machine::isEntryLabel(labels, *label)
+                                                                && !std::ranges::contains(named, site))
+            branches.push_back(site);
+    }
+    return branches;
+}
+
 std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction const& function,
                                                       machine::FrameLayout const& frame,
                                                       machine::ModuleLabels const& labels,
@@ -240,39 +266,19 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
     auto const relative = [start](uint64_t offset) {
         return static_cast<uint32_t>(offset - start);
     };
-    auto directBranches = std::pmr::vector<uint32_t> { &memory };
+    auto named = std::pmr::vector<uint32_t> { &memory };
     for (auto const offset: bodyLowering.directTailBranches())
-        directBranches.push_back(relative(offset));
-    // Cross-checked against the code: a b whose fixup lands on a function's entry or its tail entry bound by
-    // now (this function's own, an earlier one's) is a tail call whether or not the lowering named it.
-    auto entries = std::pmr::vector<uint64_t> { &memory };
-    for (auto const entry: labels.functions)
-        if (auto const offset = buffer.labelOffset(entry))
-            entries.push_back(*offset);
-    for (auto const entry: labels.tailEntries)
-        if (auto const offset = buffer.labelOffset(entry))
-            entries.push_back(*offset);
-    std::ranges::sort(entries);
+        named.push_back(relative(offset));
+    // Cross-checked against the code (directTailBranchesOf()).
+    auto const directBranches = directTailBranchesOf(buffer, start, labels, named, memory);
     auto const functionCode = std::as_bytes(buffer.bytes()).subspan(start);
-    auto const branchPattern = patternOf(encodingRow(Mnemonic::B));
-    for (auto const word: std::views::iota(std::size_t { 0 }, functionCode.size() / 4))
-    {
-        auto const site = static_cast<uint32_t>(word * 4);
-        if ((codeWordAt(functionCode, site) & branchPattern.mask) != branchPattern.value)
-            continue;
-        if (auto const target = buffer.fixupTarget(start + site);
-            target && std::ranges::binary_search(entries, *target)
-            && !std::ranges::contains(directBranches, site))
-            directBranches.push_back(site);
-    }
     auto boundLabels = std::pmr::vector<uint32_t> { &memory };
     for (auto const offset: assembler.boundOffsets())
         boundLabels.push_back(relative(offset));
-    if (auto const verified = verifyTailBranches(functionCode, directBranches, boundLabels, _hardening);
-        !verified)
-        return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
-                                                .pass = "tail-branches",
-                                                .codeOffset = verified.error().offset } };
+    // The lowering emits each direct tail call's b right after the authentication its row asks for
+    // (verifyTailBranches()'s refusals are tested on words: Arm64Hardening.tailBranchesAuthenticate).
+    auto const tailBranches = verifyTailBranches(functionCode, directBranches, boundLabels, _hardening);
+    Require(tailBranches.has_value());
     // Every LL/SC loop's exclusive pair holds its own instructions alone (Lowering.hpp's atomics section).
     // Its branches are not resolved yet: a b's target is its fixup's label.
     auto const targetOf = [&buffer, start](std::size_t at) {

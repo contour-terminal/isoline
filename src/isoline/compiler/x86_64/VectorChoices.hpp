@@ -105,19 +105,22 @@ inline constexpr auto VectorChoiceTable = std::to_array<VectorChoiceRow>({
 #undef ISOLINE_X86_64_VECTOR_CHOICE
 });
 
-/// The row of @p operation's instruction of @p shape at lane @p lane, @p tier's: the first whose lane is
-/// @p lane or any, at @p tier or below.
+/// The row of @p operation's instruction of @p shape at lane @p lane, @p tier's: the first of @p table whose
+/// lane is @p lane or any, at @p tier or below.
+/// @param table The choices: VectorChoiceTable, or a test's.
 /// @return Its row; none where the table has none.
-[[nodiscard]] constexpr VectorChoiceRow const* vectorChoiceOf(intermediate::Operation operation,
-                                                              VectorShape shape,
-                                                              uint8_t lane,
-                                                              VectorTier tier) noexcept
+[[nodiscard]] constexpr VectorChoiceRow const* vectorChoiceOf(
+    intermediate::Operation operation,
+    VectorShape shape,
+    uint8_t lane,
+    VectorTier tier,
+    std::span<VectorChoiceRow const> table = VectorChoiceTable) noexcept
 {
-    auto const found = std::ranges::find_if(VectorChoiceTable, [&](VectorChoiceRow const& row) {
+    auto const found = std::ranges::find_if(table, [&](VectorChoiceRow const& row) {
         return row.operation == operation && row.shape == shape && (row.lane == AnyLane || row.lane == lane)
                && std::to_underlying(row.tier) <= std::to_underlying(tier);
     });
-    return found == VectorChoiceTable.end() ? nullptr : &*found;
+    return found == table.end() ? nullptr : &*found;
 }
 
 /// The shapes of @p operation, each operation's own range of VectorShape; none for an operation of no
@@ -165,12 +168,14 @@ inline constexpr auto VectorShapeRanges = std::to_array<VectorShapeRange>({
     }
 }
 
-/// Whether VectorChoiceTable is complete and in order: each row's shape one of its operation's, its lane
-/// below the shape's lanes or any; and every shape of every operation, at every lane, has an SSE2 row, so
-/// that every tier finds one.
-[[nodiscard]] constexpr bool isVectorChoiceTableComplete() noexcept
+/// Whether @p table is complete and in order: each row's shape one of its operation's, its lane below the
+/// shape's lanes or any; and every shape of every operation, at every lane, has an SSE2 row, so that every
+/// tier finds one.
+/// @param table The choices: VectorChoiceTable, or a test's.
+[[nodiscard]] constexpr bool isVectorChoiceTableComplete(
+    std::span<VectorChoiceRow const> table = VectorChoiceTable) noexcept
 {
-    for (auto const& row: VectorChoiceTable)
+    for (auto const& row: table)
     {
         auto const range = std::ranges::find(VectorShapeRanges, row.operation, &VectorShapeRange::operation);
         if (range == VectorShapeRanges.end() || row.shape < range->first || row.shape > range->last
@@ -184,7 +189,8 @@ inline constexpr auto VectorShapeRanges = std::to_array<VectorShapeRange>({
                 if (vectorChoiceOf(range.operation,
                                    static_cast<VectorShape>(shape),
                                    static_cast<uint8_t>(lane),
-                                   VectorTier::Sse2)
+                                   VectorTier::Sse2,
+                                   table)
                     == nullptr)
                     return false;
     return true;

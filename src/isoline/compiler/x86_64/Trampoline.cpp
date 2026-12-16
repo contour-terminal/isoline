@@ -419,13 +419,11 @@ std::expected<void, CompileError> X64Target::emitEntryAdapter(binary::FuncType c
             emit(valueFormOf(parameter).load, { operandOf(*reg), at(AdapterValues, cell) });
         else if (machine::hostCellFormOf(parameter) == machine::HostCellForm::TwoWords)
         {
-            // uncovered-begin(vector-entry-argument-before-simd-selection)
             // A vector's cell is its 16 bytes: copied whole, through xmm15.
             emit(valueFormOf(parameter).load, { xmm(Xmm::Xmm15), at(AdapterValues, cell) });
             emit(valueFormOf(parameter).store,
                  { at(Gpr::Rsp, static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes)),
                    xmm(Xmm::Xmm15) });
-            // uncovered-end(vector-entry-argument-before-simd-selection)
         }
         else
         {

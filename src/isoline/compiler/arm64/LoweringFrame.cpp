@@ -58,7 +58,7 @@ namespace
     [[nodiscard]] constexpr std::size_t pollSiteOperand(std::optional<Registers> const& registers) noexcept
     {
         if (!registers)
-            return 0;
+            return 0; // uncovered(stored-poll-only-at-entry)
         return registers->flag ? 2 : 1;
     }
 
@@ -227,8 +227,9 @@ namespace
                  { reg(destination), reg(source), immediate(static_cast<int64_t>(part)), immediate(shift) });
             source = destination;
         }
+        // No bytes: a copy (add #0), which names sp too.
         if (source != destination)
-            moveStack(assembler, destination, base); // no bytes: a copy (add #0), which names sp too
+            moveStack(assembler, destination, base); // uncovered(offset-of-no-bytes)
     }
 
     /// sp moved by @p bytes in @p direction (offsetRegister()): nothing for none.
@@ -749,10 +750,10 @@ FunctionLowering::FunctionLowering(machine::MachineFunction const& function,
             if (edge.kind == machine::EdgeKind::Exceptional)
                 _blockEntries[std::to_underlying(edge.target)] = BlockEntry::LandingPad;
     if (function.blockCount() == 0)
-        return;
+        return; // uncovered(entry-opens-every-function)
     auto const instructions = function.instructions(machine::BlockId { 0 });
     if (instructions.empty() || function.instruction(instructions[0]).opcode != opcodeOf(Pseudo::Entry))
-        return;
+        return; // uncovered(entry-opens-every-function)
     if (auto const entry = function.operands(instructions[0]); entry.size() > 3)
         _incomingStackBytes = static_cast<uint64_t>(immediateOf(entry[3]));
 }
@@ -929,7 +930,6 @@ void FunctionLowering::callUnwindingStub(IAssembler& assembler,
     auto const displacement = exit ? static_cast<int64_t>(*exit) - static_cast<int64_t>(adrAt) : ToTheReturn;
     if (displacement > -AdrReach && displacement < AdrReach)
         emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(displacement) });
-    // uncovered-begin(exit-site-past-adr-reach)
     else
     {
         // A function past 1 MiB of code: the distance from this adr's own address, through x16.
@@ -937,7 +937,6 @@ void FunctionLowering::callUnwindingStub(IAssembler& assembler,
         expandConstant(assembler, Scratch, static_cast<uint64_t>(-displacement), OperandWidth::X64, *_memory);
         emit(assembler, Mnemonic::SubX, { reg(SecondValue), reg(SecondValue), reg(Scratch) });
     }
-    // uncovered-end(exit-site-past-adr-reach)
     emit(assembler,
          Mnemonic::StpX,
          { reg(GeneralRegister::FramePointer), reg(SecondValue), at(ExecutionStateRegister, ExitAt) });
@@ -1445,12 +1444,10 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
                      { reg(GeneralRegister::Zero), reg(GeneralRegister::Zero), at(Cells, cell) });
                 emit(assembler, valueFormOf(type).store, { operandOf(source), at(Cells, cell) });
                 break;
-            // uncovered-begin(vector-host-cell-before-simd-selection)
             case machine::HostCellForm::TwoWords:
                 // Both words at once, the low 64 bits first (P5b Decision D4).
                 emit(assembler, valueFormOf(type).store, { operandOf(source), at(Cells, cell) });
                 break;
-                // uncovered-end(vector-host-cell-before-simd-selection)
         }
     }
     auto const resultPointer = *pseudoRows::Internal.resultAreaPointer;

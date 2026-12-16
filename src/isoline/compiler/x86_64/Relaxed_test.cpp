@@ -269,6 +269,31 @@ TEST_CASE("X86_64Relaxed.productionRowsMatchTheirChoice")
     CHECK(checked > 0);
 }
 
+TEST_CASE("X86_64Relaxed.choiceTableHoldsEveryProductionRow")
+{
+    // RelaxedChoices.hpp's static_assert at run time: X64RelaxedChoiceTable holds exactly the rows of a
+    // relaxed operator's production operation (relaxedOpcodeOf()), in Selection.def's order; a row of any
+    // other operation is of no relaxed operator.
+    using isoline::compiler::x86_64::relaxedOpcodeOf;
+    using isoline::compiler::x86_64::X64RelaxedChoiceTable;
+    auto next = std::size_t { 0 };
+    for (auto const& row: isoline::compiler::x86_64::SelectionTable)
+    {
+        if (!relaxedOpcodeOf(row))
+            continue;
+        REQUIRE(next < X64RelaxedChoiceTable.size());
+        CHECK(X64RelaxedChoiceTable[next].row == row.row);
+        ++next;
+    }
+    CHECK(next == X64RelaxedChoiceTable.size());
+    auto const& add = isoline::compiler::x86_64::SelectionTable[static_cast<std::size_t>(
+        isoline::compiler::x86_64::SelectionRowId::I32AddImmediate)];
+    CHECK_FALSE(relaxedOpcodeOf(add).has_value());
+    CHECK(relaxedOpcodeOf(
+              isoline::compiler::x86_64::productionRowOf(isoline::binary::Opcode::I8x16RelaxedSwizzle, {}))
+          == isoline::binary::Opcode::I8x16RelaxedSwizzle);
+}
+
 TEST_CASE("X86_64Relaxed.deterministicRowsMatchTheProfile")
 {
     // D14: Deterministic mode computes the text's deterministic profile at every tier, the FMA tiers (AVX2

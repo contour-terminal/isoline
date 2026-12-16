@@ -174,6 +174,18 @@ TEST_CASE("Disassembler.refusesWhatTheTableDoesNotHold")
     CHECK(decoded("c4 e3 69 4c cb c1") == std::unexpected { DecodeFailure::UnencodableOperand });
     CHECK(decoded("48 8b 04 25 00 00 00 00")
           == std::unexpected { DecodeFailure::UnencodableOperand }); // absolute
+    // kmovb k0, eax; its k8 (VEX.R set) names no opmask register.
+    CHECK(decoded("c5 f9 92 c0") == "kmovb k0, eax");
+    CHECK(decoded("c5 79 92 c0") == std::unexpected { DecodeFailure::UnencodableOperand });
+    // EVEX: vcvttss2si eax, xmm16, whose eax has no fifth bit (R'), and which takes no write mask; vmovd
+    // xmm0, eax, whose eax in ModRM.rm has none either (X); a map no EVEX prefix row has (map 0).
+    CHECK(decoded("62 b1 7e 08 2c c0") == "vcvttss2si eax, xmm16");
+    CHECK(decoded("62 a1 7e 08 2c c0") == std::unexpected { DecodeFailure::UnencodableOperand });
+    CHECK(decoded("62 b1 7e 09 2c c0") == std::unexpected { DecodeFailure::UnencodableOperand });
+    CHECK(decoded("62 f1 7d 08 6e c0") == "vmovd xmm0, eax");
+    CHECK(decoded("62 b1 7d 08 6e c0") == std::unexpected { DecodeFailure::UnencodableOperand });
+    CHECK(decoded("62 e1 74 08 58 40 7f") == "vaddps xmm16, xmm1, xmmword ptr [rax + 2032]");
+    CHECK(decoded("62 e0 74 08 58 40 7f") == std::unexpected { DecodeFailure::NoRow });
 }
 
 TEST_CASE("Disassembler.namesItsFailures")

@@ -972,6 +972,11 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         CHECK(std::ranges::equal(std::span { names }.last(2), Names { "Mov64RI", "Sub64RR" }));
         // No FunctionEntry poll was asked for.
         CHECK_FALSE(std::ranges::contains(names, std::string_view { "Cmp8MI" }));
+        // The epilogue gives it back through rbp, as no add's immediate holds it: lea rsp, [rbp - pushed].
+        x64::leaveFrame(harness.emitter, 0);
+        auto const epilogue = harness.names();
+        INFO(joined(epilogue));
+        CHECK(std::ranges::equal(std::span { epilogue }.last(3), Names { "Lea64RM", "Pop64R", "Ret" }));
     }
     SECTION("everything before the frame fits the reserve every caller keeps below its own")
     {
@@ -2489,9 +2494,9 @@ TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectre")
     using isoline::compiler::intermediate::Nullness;
     for (auto const& edge: isoline::compiler::intermediate::testing::DispatchGuardEdges)
         for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
-            for (auto const [isNull, nullness]: { std::pair { false, Nullness::MaybeNull },
-                                                  std::pair { true, Nullness::MaybeNull },
-                                                  std::pair { false, Nullness::NonNull } })
+            for (auto const& [isNull, nullness]: { std::pair { false, Nullness::MaybeNull },
+                                                   std::pair { true, Nullness::MaybeNull },
+                                                   std::pair { false, Nullness::NonNull } })
             {
                 auto const address = edge.reference >> isoline::compiler::intermediate::RefWordAddressShift;
                 auto const word =
@@ -2665,6 +2670,8 @@ namespace
 
 /// Function 0 of @p wat compiled for x86-64 in Production mode under @p spectre, decoded: each instruction's
 /// row name, and its text for a failure's message. The pad past the function (zero bytes) is not decoded.
+/// For System V on every host: Windows' host convention returns a stub's result through a pointer, which adds
+/// instructions around each stub's call.
 struct DecodedFunction
 {
     Names names;      ///< Each instruction's row name, in order.
@@ -2677,6 +2684,7 @@ DecodedFunction decodedFunctionOf(std::string_view wat, SpectreGuard spectre)
     auto config = isoline::execution::testing::configFor(
         isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
     config.spectre = spectre;
+    config.target.abi = isoline::compiler::machine::OperatingSystemAbi::SystemV;
     auto const target = x64::X64Target::create(config.target);
     REQUIRE(target.has_value());
     auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32U, *std::pmr::new_delete_resource() };

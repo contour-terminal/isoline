@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
@@ -102,6 +103,9 @@ struct SelectionOptions
     SpeculationBarrier speculationBarrier = SpeculationBarrier::None;
     Optimization optimization = Optimization::None;    ///< Whether the passes run first.
     MemoryMinimums minimums = MemoryMinimums::Unknown; ///< Whether selection knows the memories' minimums.
+    /// The features selection lowers (machine::SelectionContext::lowered); none for arm64's own,
+    /// moduleFeatures() of it.
+    std::optional<FeatureSet> lowered {};
 };
 
 /// @p function without its frame's operations: its FunctionEntry poll, its step countdown's load and store
@@ -212,7 +216,8 @@ inline std::expected<std::unique_ptr<Selected>, CompileError> trySelect(std::vec
                                     .memory = selected->translated->memory,
                                     .memoryMinimumBytes = options.minimums == MemoryMinimums::Declared
                                                               ? std::span<uint64_t const> { declared }
-                                                              : std::span<uint64_t const> {} };
+                                                              : std::span<uint64_t const> {},
+                                    .lowered = options.lowered };
     auto selector =
         Selector { options.features, arm64::conventionRow(machine::Convention::WasmInternal), options.table };
     auto machineFunction = selector.select(function, context);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <memory_resource>
@@ -144,6 +145,36 @@ TEST_CASE("MachineVerifier.refusesOperandsAgainstTheirRows")
     }));
 }
 
+TEST_CASE("MachineVerifier.allocatedMovesStayInTheFile")
+{
+    // An allocated function's moves name registers of the target's file only: a Float register FakeTarget
+    // does not allocate, as either end of a move, is refused; one it allocates is kept.
+    using isoline::compiler::machine::Location;
+    using isoline::compiler::machine::Move;
+    using isoline::compiler::machine::verifyAllocatedMachineFunction;
+    auto const verified = [](PhysicalRegister from, PhysicalRegister to) {
+        std::pmr::monotonic_buffer_resource memory;
+        auto function = MachineFunction { memory };
+        auto const block = function.createBlock(Hotness::Normal);
+        auto const ret = function.append(block, opcodeOf(FakeOpcode::Return), {});
+        function.setEdges(block, {});
+        function.setMovesBefore(ret,
+                                std::array { Move { .from = Location::of(from), .to = Location::of(to) } });
+        return verifyAllocatedMachineFunction(function, FakeTarget {});
+    };
+    auto const kept = isoline::compiler::machine::testing::FakeFloatRegisters[0];
+    auto const outside = PhysicalRegister { .registerClass = RegisterClass::Float, .number = 31 };
+    REQUIRE_FALSE(std::ranges::contains(FakeTarget {}.allocatable(RegisterClass::Float), outside));
+    CHECK(verified(kept, kept).has_value());
+    for (auto const& [from, to]: { std::pair { outside, kept }, std::pair { kept, outside } })
+    {
+        auto const refused = verified(from, to);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().code == CompileErrorCode::InternalVerificationFailed);
+        CHECK(refused.error().pass == "machine-verifier");
+    }
+}
+
 TEST_CASE("MachineVerifier.aClobberSetDefinesItsRegisters")
 {
     // A call's clobber set writes every register its convention does not preserve, so g0 read after it in
@@ -278,6 +309,7 @@ TEST_CASE("MachineVerifier.localStoredAtLocalSet")
     {
         AtDefinition, ///< In the gap after x's definition.
         AtSafepoint,  ///< In the gap before the call.
+        Twice,        ///< In both: after x's definition, and again before the call.
         Missing,      ///< Nowhere.
     };
     enum class Cell : uint8_t
@@ -308,14 +340,15 @@ TEST_CASE("MachineVerifier.localStoredAtLocalSet")
         auto const g0 = PhysicalRegister { .registerClass = RegisterClass::General, .number = 0 };
         auto const moves = std::array { Move { .from = Location::of(g0),
                                                .to = Location::slot(RegisterClass::General, Offset) } };
-        if (store == Store::AtDefinition)
+        if (store == Store::AtDefinition || store == Store::Twice)
             function.setMovesBefore(afterX, moves);
-        if (store == Store::AtSafepoint)
+        if (store == Store::AtSafepoint || store == Store::Twice)
             function.setMovesBefore(call, moves);
         return verifyRootCells(function);
     };
     CHECK(verified(Store::AtDefinition, Cell::Given).has_value());
     for (auto const& [store, cell]: { std::pair { Store::AtSafepoint, Cell::Given },
+                                      std::pair { Store::Twice, Cell::Given },
                                       std::pair { Store::Missing, Cell::Given },
                                       std::pair { Store::AtDefinition, Cell::Missing } })
     {
@@ -427,4 +460,77 @@ TEST_CASE("MachineVerifier.parameterRootPassedToItselfKeepsItsCell")
     auto const refused = verified(BackEdge::PassesAnother);
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code == CompileErrorCode::InternalVerificationFailed);
+}
+
+TEST_CASE("MachineVerifier.rootCellRefusesWhatNoStoreReaches")
+{
+    // Each shape leaves a root's cell unwritten, or its definition ambiguous, and is refused: a parameter of
+    // a block without instructions or edges into it, a parameter no edge passes an argument for, a root
+    // defined twice, and one defined by its block's last instruction, with no gap after it for the store.
+    using isoline::compiler::machine::BlockId;
+    using isoline::compiler::machine::MachineSafepoint;
+    using isoline::compiler::machine::verifyRootCells;
+    using isoline::compiler::machine::VirtualRegister;
+    enum class Shape : uint8_t
+    {
+        ParameterOfAnEmptyBlock,  ///< The root is the parameter of a block that holds nothing.
+        ParameterWithoutArgument, ///< The edge into the root's block passes no argument for it.
+        DefinedTwice,             ///< Two instructions define the root.
+        DefinedLast,              ///< The root's definition ends its block.
+    };
+    auto const verified = [](Shape shape) {
+        std::pmr::monotonic_buffer_resource memory;
+        auto function = MachineFunction { memory };
+        auto const entry = function.createBlock(Hotness::Normal);
+        auto const root = function.createVirtualRegister(RegisterClass::General);
+        auto const constant = [&](BlockId block, VirtualRegister reg) {
+            return function.append(block,
+                                   opcodeOf(FakeOpcode::Constant),
+                                   std::to_array<MachineOperand>({ def(function, reg), Immediate { 1 } }));
+        };
+        auto const call = [&](BlockId block) {
+            auto const instruction = function.append(
+                block, opcodeOf(FakeOpcode::Call), std::to_array<MachineOperand>({ ClobberOperand {} }));
+            function.addSafepoint(MachineSafepoint { .instruction = instruction }, std::array { root });
+        };
+        switch (shape)
+        {
+            case Shape::ParameterOfAnEmptyBlock: {
+                call(entry);
+                terminate(function, entry, {});
+                function.setParameters(function.createBlock(Hotness::Normal), std::array { root });
+                break;
+            }
+            case Shape::ParameterWithoutArgument: {
+                auto const next = function.createBlock(Hotness::Normal);
+                terminate(function, entry, std::array { EdgeTo { .target = next } });
+                function.setParameters(next, std::array { root });
+                call(next);
+                terminate(function, next, {});
+                break;
+            }
+            case Shape::DefinedTwice:
+                std::ignore = constant(entry, root);
+                std::ignore = constant(entry, root);
+                call(entry);
+                terminate(function, entry, {});
+                break;
+            case Shape::DefinedLast:
+                call(entry);
+                std::ignore = constant(entry, root);
+                break;
+        }
+        function.setRootCell(root, uint32_t { 16 });
+        return verifyRootCells(function);
+    };
+    for (auto const shape: { Shape::ParameterOfAnEmptyBlock,
+                             Shape::ParameterWithoutArgument,
+                             Shape::DefinedTwice,
+                             Shape::DefinedLast })
+    {
+        INFO("shape " << static_cast<int>(shape));
+        auto const refused = verified(shape);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().code == CompileErrorCode::InternalVerificationFailed);
+    }
 }

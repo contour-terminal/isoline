@@ -31,6 +31,7 @@
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Selector.hpp>
+#include <isoline/compiler/arm64/VectorSequences.hpp>
 #include <isoline/compiler/arm64/testing/Selection.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/SimdOperations.hpp>
@@ -2440,6 +2441,18 @@ TEST_CASE("Arm64Instructions.callRowsAtRunTime")
     CHECK(arm64::detail::ofClass(OperandRole::Def, RegisterClass::Float).registerClass
           == RegisterClass::Float);
     CHECK(arm64::detail::fixedTo(OperandRole::Use, arm64::physical(arm64::GeneralRegister::X8)).fixed == 8);
+    // A tail call's layout is a Wasm call's without its results, which are the caller's.
+    auto const tail = rows::wasmTailCall(4);
+    CHECK(tail.lead == rows::TailDirectLayout.lead);
+    CHECK(tail.arguments == layout.arguments);
+    CHECK(tail.resultPointer == layout.resultPointer);
+    CHECK(tail.results == 0);
+    CHECK(tail.size() == rows::TailDirectLayout.size());
+    CHECK(rows::wasmTailCall(rows::TailDispatchedLayout.lead).size() == rows::TailDispatchedLayout.size());
+    // Selection.def's Unlowered spelling: the refusal's kind, naming its feature in its parameter.
+    auto const refusal = isoline::compiler::arm64::emitters::unlowered(isoline::Feature::Simd);
+    CHECK(refusal.kind == EmitterKind::Unlowered);
+    CHECK(refusal.parameter == std::to_underlying(isoline::Feature::Simd));
 }
 
 TEST_CASE("Arm64Instructions.constraintsFollowTheRows")
@@ -2977,4 +2990,316 @@ TEST_CASE("Arm64Selector.aDirectTailCallCarriesTheCostsTheEntriesCharge")
     CHECK(std::ranges::contains(fromB, std::pair { b, c }));
     CHECK(std::ranges::contains(fromB, std::pair { b, a }));
     CHECK(fromC == std::vector { std::pair { c, a } });
+}
+
+TEST_CASE("Arm64Selector.aFrameOnlyCheckedStoresNoCounts")
+{
+    // A frame only checked (FrameAccounting::CheckedOnly) charged away from the entry (EnterFrame's Any row):
+    // the counts are loaded, each subtracted and trapped on a borrow, and stored nowhere; a charged frame's
+    // charge stores them back (stp). Without the entry poll, nothing in the function runs other code.
+    auto const withoutEntryPoll = [](isoline::compiler::intermediate::Function& function) {
+        for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+            if (function.instruction(index).operation == Operation::PollStored)
+                function.remove(index);
+    };
+    auto const checked =
+        selectOf(moduleOf(I32, I32, code({})), { .frame = FrameRewrite::None, .rewrite = withoutEntryPoll });
+    auto const names = namesOf(*checked->function);
+    INFO(joined(names));
+    CHECK(contains(names, "LdpX"));
+    CHECK(contains(names, "TrapIf"));
+    CHECK_FALSE(contains(names, "StpX"));
+    // With a call, the frame is charged and its counts stored.
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = {}, .results = {} })
+        .function(0, {}, code({ { 0x10, 0x01 } }))
+        .function(0, {}, code({}));
+    auto const charged = selectOf(builder, { .frame = FrameRewrite::None, .rewrite = withoutEntryPoll });
+    CHECK(contains(namesOf(*charged->function), "StpX"));
+}
+
+TEST_CASE("Arm64Selector.refusesAVectorItsLoweredFeaturesLeaveOut")
+{
+    // Selection lowers the values of the features its context names (machine::SelectionContext::lowered,
+    // the target's loweredFeatures() in a compile): a function of a v128 value, where SIMD is not among
+    // them, is refused UnsupportedFeature naming SIMD and the function, before anything reads its type.
+    auto const wat = "(module (func (param v128) (result v128) (local.get 0)))";
+    auto options = SelectionOptions {};
+    options.lowered = isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::Arm64)
+                          .without(isoline::Feature::Simd);
+    auto const refused = trySelect(isoline::compiler::arm64::testing::bytesOf(wat), options);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == CompileErrorCode::UnsupportedFeature);
+    CHECK(refused.error().feature == isoline::Feature::Simd);
+    CHECK(refused.error().function == uint32_t { 0 });
+    // Arm64's own features lower it.
+    CHECK(trySelect(isoline::compiler::arm64::testing::bytesOf(wat)).has_value());
+}
+
+TEST_CASE("Arm64Selector.aRowsOwnWritesDecideAnUpperHalf")
+{
+    // An i32 of ZeroExtendingI32Operations or AlwaysWWrittenI32Operations is taken for zero-extended only
+    // where the row that selected it wrote its register as a W register alone (noteUpperHalves()): a check
+    // of it as an index then needs no W move of its own. A table whose row writes it otherwise, an X form
+    // (i32.add's add of X registers) or a pseudo-instruction (i32.atomic.load's MoveConstant), leaves it
+    // unknown, and the check zero-extends it first: one W move more.
+    struct Row
+    {
+        std::string_view name;
+        std::string_view wat;
+        Operation operation;
+        isoline::compiler::arm64::Emission emission;
+    };
+    for (auto const& row: std::to_array<Row>({
+             { "an i32.add of an X form",
+               "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.add (local.get 0) "
+               "(local.get 1)))))",
+               Operation::I32Add,
+               isoline::compiler::arm64::emitters::of(EmitterKind::Binary, Mnemonic::AddX) },
+             { "an i32.atomic.load of a pseudo-instruction",
+               "(module (memory 1 1 shared) (func (param i32) (result i64) (i64.load (i32.atomic.load "
+               "(local.get 0)))))",
+               Operation::AtomicLoad,
+               isoline::compiler::arm64::emitters::special(EmitterKind::Constant) },
+         }))
+    {
+        INFO(row.name);
+        // The operation's baseline row alone, emitting as the row says.
+        auto table = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
+        auto const& range = RowsByOperation[static_cast<std::size_t>(row.operation)];
+        REQUIRE(range.end > range.begin);
+        table[range.end - 1].emitter = row.emission;
+        table.erase(table.begin() + range.begin, table.begin() + range.end - 1);
+        for (auto const index: std::views::iota(std::size_t { 0 }, table.size()))
+            table[index].row = static_cast<isoline::compiler::arm64::SelectionRowId>(index);
+        auto const movesOf = [&](std::span<SelectionRow const> rows) {
+            auto const selected = selectOf(
+                isoline::compiler::arm64::testing::bytesOf(row.wat),
+                { .table = rows, .minimums = isoline::compiler::arm64::testing::MemoryMinimums::Declared });
+            auto const names = namesOf(*selected->function);
+            INFO(joined(names));
+            return std::ranges::count(names, std::string_view { "OrrW" });
+        };
+        CHECK(movesOf(table) == movesOf(SelectionTable) + 1);
+    }
+}
+
+TEST_CASE("Arm64Selector.aDirectTailCallHandsTheCountdownWhereItLives")
+{
+    // TailCallDirect's fourth operand, the countdown it hands the callee's tail entry (tailCountdown()): an
+    // Immediate 0 where no leaveFrame right before the call left its release pending (a function without its
+    // frame's operations, the call one of its block's first once the removed ones are compacted away); else
+    // the register the live countdown is in, found back through the call's block and each single edge into
+    // it: the FunctionEntry poll's copy (OrrX out of EntryCountdown), past other context values' reloads; a
+    // call's reload; a loop's poll's, stored before the call. Past a merge only the stored one is known,
+    // which is loaded there (LdrX of the execution state).
+    using isoline::compiler::machine::MemoryOperand;
+    using isoline::compiler::machine::OperandRole;
+    using isoline::compiler::machine::RegisterOperand;
+    enum class Frame : uint8_t
+    {
+        Kept,     ///< As translated.
+        Removed,  ///< withoutFrame(): its leaveFrame Removed.
+        Compacted ///< And the removed instructions gone (intermediate::Function::compact()).
+    };
+    enum class Handed : uint8_t
+    {
+        Nothing,   ///< Immediate 0, the release not pending.
+        EntryCopy, ///< The FunctionEntry poll's countdown.
+        Loaded,    ///< A load of the stored one.
+        Polled,    ///< A poll's, stored before the call.
+    };
+    struct Row
+    {
+        std::string_view name;
+        std::string_view wat;
+        Frame frame;
+        Handed handed;
+    };
+    auto const stepsLeft = static_cast<int64_t>(
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::StepsLeft).offset);
+    for (
+        auto const& row: std::to_array<Row>({
+            { "the first of its block",
+              R"((module (func (return_call 1)) (func)))",
+              Frame::Compacted,
+              Handed::Nothing },
+            { "after a call, no leaveFrame before it",
+              R"((module (func (call 1) (return_call 1)) (func)))",
+              Frame::Removed,
+              Handed::Nothing },
+            { "at the entry", R"((module (func (return_call 1)) (func)))", Frame::Kept, Handed::EntryCopy },
+            { "after a store, past the memory base's reload",
+              R"((module (memory 1) (func (param i32) (i32.store (local.get 0) (i32.const 1)) (return_call 1))
+                  (func)))",
+              Frame::Kept,
+              Handed::EntryCopy },
+            { "after a call",
+              R"((module (func (call 1) (return_call 1)) (func)))",
+              Frame::Kept,
+              Handed::Loaded },
+            { "after a loop",
+              R"((module (func (param i32) (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+                  (return_call 1)) (func)))",
+              Frame::Kept,
+              Handed::Polled },
+            { "after a merge",
+              R"((module (func (param i32) (if (local.get 0) (then (call 1))) (return_call 1)) (func)))",
+              Frame::Kept,
+              Handed::Loaded },
+        }))
+    {
+        INFO(row.name);
+        auto options = SelectionOptions { .frame = row.frame == Frame::Kept ? FrameRewrite::None
+                                                                            : FrameRewrite::WithoutFrame };
+        if (row.frame == Frame::Compacted)
+            options.rewrite = [](isoline::compiler::intermediate::Function& function) {
+                function.compact();
+            };
+        auto const selected = selectOf(isoline::compiler::arm64::testing::bytesOf(row.wat), options);
+        auto const instructions = instructionsOf(*selected->function);
+        INFO(joined(namesOf(*selected->function)));
+        auto const calls = named(instructions, "TailCallDirect");
+        REQUIRE(calls.size() == 1);
+        auto const& call = calls[0];
+        if (row.handed == Handed::Nothing)
+        {
+            CHECK(immediateAt(call, 1) == isoline::compiler::arm64::NoPendingRelease);
+            CHECK(immediateAt(call, 3) == 0);
+            continue;
+        }
+        CHECK(immediateAt(call, 1) != isoline::compiler::arm64::NoPendingRelease);
+        auto const* const handed = std::get_if<RegisterOperand>(&call.operands[3]);
+        REQUIRE(handed != nullptr);
+        // The instructions that write its register, and those that read it.
+        auto const definition =
+            std::ranges::find_if(instructions, [&](SelectedInstruction const& instruction) {
+                auto const* const first = instruction.operands.empty()
+                                              ? nullptr
+                                              : std::get_if<RegisterOperand>(instruction.operands.data());
+                return first != nullptr && first->name == handed->name && first->role == OperandRole::Def;
+            });
+        switch (row.handed)
+        {
+            case Handed::EntryCopy:
+                REQUIRE(definition != instructions.end());
+                CHECK(definition->name == "OrrX");
+                break;
+            case Handed::Loaded: {
+                REQUIRE(definition != instructions.end());
+                CHECK(definition->name == "LdrX");
+                REQUIRE(definition->operands.size() == 2);
+                auto const* const address = std::get_if<MemoryOperand>(&definition->operands[1]);
+                REQUIRE(address != nullptr);
+                CHECK(address->displacement == stepsLeft);
+            }
+            break;
+            case Handed::Polled:
+                // The countdown the loop's poll left, which the translation stored before the call (StrX to
+                // the execution state).
+                CHECK(std::ranges::any_of(named(instructions, "StrX"), [&](SelectedInstruction const& store) {
+                    auto const* const stored = std::get_if<RegisterOperand>(store.operands.data());
+                    auto const* const address = std::get_if<MemoryOperand>(&store.operands.back());
+                    return stored != nullptr && stored->name == handed->name && address != nullptr
+                           && address->displacement == stepsLeft;
+                }));
+                break;
+            case Handed::Nothing: break;
+        }
+    }
+}
+
+TEST_CASE("Arm64Selector.vectorSequencesAreWellFormedAtRunTime")
+{
+    // VectorSequenceTable's static_assert, run at run time: each row at its enumerator's index and well
+    // formed; the spelling VectorSequences.def is written in rebuilds a row as the table holds it; and rows
+    // broken one rule at a time are refused.
+    namespace arm64 = isoline::compiler::arm64;
+    namespace sq = arm64::sequences;
+    using arm64::isWellFormed;
+    using arm64::SequenceStep;
+    using arm64::VectorSequenceRow;
+    using arm64::VectorSequenceTable;
+    for (auto const index: std::views::iota(std::size_t { 0 }, VectorSequenceTable.size()))
+    {
+        INFO(index);
+        CHECK(static_cast<std::size_t>(VectorSequenceTable[index].sequence) == index);
+        CHECK(isWellFormed(VectorSequenceTable[index]));
+    }
+    auto const sameSteps = [](VectorSequenceRow const& left, VectorSequenceRow const& right) {
+        return left.sequence == right.sequence && left.count == right.count
+               && std::ranges::equal(std::span { left.steps }.first(left.count),
+                                     std::span { right.steps }.first(right.count),
+                                     [](SequenceStep const& one, SequenceStep const& other) {
+                                         return one.kind == other.kind && one.form == other.form
+                                                && one.count == other.count && one.constant == other.constant
+                                                && one.operands == other.operands;
+                                     });
+    };
+    // Values read at run time, so that the spelling's functions run there too rather than fold to constants.
+    auto const values = std::vector<int64_t> { 0, 1 };
+    auto const conditions = std::vector { ConditionCode::Equal };
+    auto const anyTrue = arm64::sequenceOf(
+        VectorSequence::AnyTrue,
+        { sq::step(Mnemonic::UmaxvFourWords, { sq::V0, sq::Op0 }),
+          sq::step(Mnemonic::FmovWS, { sq::G0, sq::V0 }),
+          sq::step(Mnemonic::SubsImmediateW, { sq::Z, sq::G0, sq::imm(values[0]), sq::imm(values[0]) }),
+          sq::step(Mnemonic::CsincW, { sq::Res, sq::Z, sq::Z, sq::cond(conditions[0]) }) });
+    CHECK(isWellFormed(anyTrue));
+    CHECK(sameSteps(anyTrue, VectorSequenceTable[std::to_underlying(VectorSequence::AnyTrue)]));
+    // A constant into a General temporary, then read.
+    auto const splatOfAConstant =
+        arm64::sequenceOf(VectorSequence::AnyTrue,
+                          { sq::constant(sq::G0, static_cast<uint64_t>(values[1])),
+                            sq::step(Mnemonic::DupGeneralTwoDoublewords, { sq::Res, sq::G0 }) });
+    CHECK(isWellFormed(splatOfAConstant));
+    CHECK(splatOfAConstant.steps[0].constant == uint64_t { 1 });
+    struct Broken
+    {
+        std::string_view name;
+        VectorSequenceRow row;
+    };
+    auto const negate = [](arm64::SequenceOperand destination, arm64::SequenceOperand source) {
+        return sq::step(Mnemonic::NotSixteenBytes, { destination, source });
+    };
+    auto tooManySteps = anyTrue;
+    tooManySteps.count = static_cast<uint8_t>(arm64::MaximumSequenceSteps + 1);
+    auto stepOfNoOperands = anyTrue;
+    stepOfNoOperands.steps[0].count = 0;
+    for (auto const& broken: std::to_array<Broken>({
+             { "no steps", VectorSequenceRow { .sequence = VectorSequence::AnyTrue } },
+             { "more steps than a row holds", tooManySteps },
+             { "a step of no operands", stepOfNoOperands },
+             { "a constant into a vector",
+               arm64::sequenceOf(VectorSequence::AnyTrue, { sq::constant(sq::V0, 1) }) },
+             { "a step short of its form's operands",
+               arm64::sequenceOf(VectorSequence::AnyTrue,
+                                 { sq::step(Mnemonic::NotSixteenBytes, { sq::Res }) }) },
+             { "a memory operand",
+               arm64::sequenceOf(VectorSequence::AnyTrue,
+                                 { sq::step(Mnemonic::LdrX, { sq::G0, sq::Op0 }) }) },
+             { "a register where an immediate goes",
+               arm64::sequenceOf(
+                   VectorSequence::AnyTrue,
+                   { sq::constant(sq::G0, 0),
+                     sq::step(Mnemonic::SubsImmediateW, { sq::Z, sq::G0, sq::Op0, sq::imm(0) }) }) },
+             { "an immediate where a register goes",
+               arm64::sequenceOf(VectorSequence::AnyTrue, { negate(sq::Res, sq::imm(1)) }) },
+             { "a General temporary where a vector goes",
+               arm64::sequenceOf(VectorSequence::AnyTrue,
+                                 { sq::constant(sq::G0, 0), negate(sq::Res, sq::G0) }) },
+             { "an operand written",
+               arm64::sequenceOf(VectorSequence::AnyTrue, { negate(sq::Op0, sq::Op1) }) },
+             { "a temporary read before it is written",
+               arm64::sequenceOf(VectorSequence::AnyTrue, { negate(sq::Res, sq::V0) }) },
+             { "a temporary written twice",
+               arm64::sequenceOf(
+                   VectorSequence::AnyTrue,
+                   { negate(sq::V0, sq::Op0), negate(sq::V0, sq::Op0), negate(sq::Res, sq::V0) }) },
+             { "no result", arm64::sequenceOf(VectorSequence::AnyTrue, { negate(sq::V0, sq::Op0) }) },
+         }))
+    {
+        INFO(broken.name);
+        CHECK_FALSE(isWellFormed(broken.row));
+    }
 }

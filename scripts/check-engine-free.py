@@ -91,6 +91,7 @@ AllowedOwners = (
     ("isoline::compiler::machine::readByLowering", "isoline_identity's CPU feature table, a constexpr lookup"),
     ("isoline::compiler::CompilerFeatureTable", "isoline_identity's compiler feature table, which compiledPart reads"),
     ("isoline::compiler::compiledFeatures", "isoline_identity's compiler feature table, a constexpr lookup"),
+    ("isoline::compiler::compiledPartOf", "isoline_identity's compiler feature table, a constexpr narrowing"),
 )
 
 # What a symbol's line may say before its name: the kinds of symbol a compiler emits for a name.

@@ -629,3 +629,50 @@ TEST_CASE("Arm64Target.adapterReachesAResultAreaPast16MiB")
     CHECK(*area > 0xFF'FFFF);
     CHECK(*area < target->entryAdapterAreaBytes(type));
 }
+
+TEST_CASE("Arm64Target.tailBranchesCrossCheckFindsAnUnnamedOne")
+{
+    // encode()'s cross-check of the lowering's tail branches: a b whose fixup names a function's entry or
+    // tail entry, bound by then, is a tail call though the lowering did not name it, and verifyTailBranches()
+    // then refuses it under a signing row, as it has no authentication before it. A b to a block label bound
+    // at an entry's offset, or to an entry not bound yet, is none; the lowering's own are kept first.
+    using isoline::compiler::arm64::Mnemonic;
+    using isoline::compiler::machine::BlockId;
+    using isoline::compiler::machine::LabelOperand;
+    using isoline::compiler::machine::MachineOperand;
+    auto arena = std::pmr::monotonic_buffer_resource {};
+    auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+    auto const functions = std::array { buffer.createLabel(), buffer.createLabel() };
+    auto const tailEntries = std::array { buffer.createLabel() };
+    auto const block = buffer.createLabel();
+    auto const labels =
+        isoline::compiler::machine::ModuleLabels { .functions = functions, .tailEntries = tailEntries };
+    // An earlier function: its entry and the block label at 0, its tail entry at 4.
+    auto const targets = std::array { functions[0], tailEntries[0], block, functions[1] };
+    auto const emit = [&](Mnemonic mnemonic, std::span<MachineOperand const> operands) {
+        REQUIRE(isoline::compiler::arm64::encode(
+                    mnemonic, operands, isoline::compiler::arm64::EncodeLabels { .blocks = targets }, buffer)
+                    .has_value());
+    };
+    constexpr auto NopWord = uint64_t { 0xD503'201F };
+    buffer.bind(functions[0]);
+    buffer.bind(block);
+    buffer.emitLittleEndian(NopWord, 4);
+    buffer.bind(tailEntries[0]);
+    buffer.emitLittleEndian(NopWord, 4);
+    // The function under check, from 8: a b to each target (functions[1] is not bound), then the lowering's.
+    constexpr auto Start = uint64_t { 8 };
+    for (auto const index: std::views::iota(uint32_t { 0 }, uint32_t { targets.size() }))
+    {
+        auto const operand = std::array { MachineOperand { LabelOperand { .block = BlockId { index } } } };
+        emit(Mnemonic::B, operand);
+    }
+    auto const named = std::array { uint32_t { 8 } }; // the b to the block label, named by the lowering
+    auto const branches = isoline::compiler::arm64::directTailBranchesOf(buffer, Start, labels, named, arena);
+    CHECK(std::ranges::equal(branches, std::array { uint32_t { 8 }, uint32_t { 0 }, uint32_t { 4 } }));
+    auto const code = std::as_bytes(buffer.bytes()).subspan(Start);
+    auto const verified = isoline::compiler::arm64::verifyTailBranches(
+        code, branches, {}, isoline::compiler::arm64::hardeningFor(OperatingSystemAbi::SystemV));
+    REQUIRE_FALSE(verified.has_value());
+    CHECK(verified.error().error == isoline::compiler::arm64::HardeningError::UnauthenticatedTailBranch);
+}

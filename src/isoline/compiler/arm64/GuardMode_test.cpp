@@ -294,6 +294,39 @@ TEST_CASE("Arm64GuardMode.countdownLocationIsTheAccessRegisterOrTheState")
           == std::to_underlying(isoline::compiler::arm64::GeneralRegister::FramePointer));
 }
 
+TEST_CASE("Arm64GuardMode.vectorAccessesFaultAtABaseAlone")
+{
+    // ld1r, ld1 and st1 of a lane take a base register alone, and ldur of a zero-extended single or double
+    // takes it too (vectorAccessBaseOf()); a byte's st1, which cannot straddle, may fault as the loads (a
+    // wider store keeps its explicit check, Arm64GuardMode.wideStoresKeepTheExplicitCheck). A guard-page
+    // address of a register index (the checked index's [base, index, uxtw] summed into one register first) or
+    // of an offset (added to the base first) faults at that base, its operand still one that may fault, so
+    // that each access records its site. Under both strategies: the index checked (IndexOnly) and nothing
+    // checked (Elided).
+    auto const layout = GENERATE(CappedLayout, WholeLayout);
+    CAPTURE(layout.reservationBytes);
+    for (auto const access: std::to_array<std::string_view>({
+             "(drop (v128.load8_splat (local.get 0)))",
+             "(drop (v128.load32_splat offset=32 (local.get 0)))",
+             "(drop (v128.load16_lane 3 (local.get 0) (v128.const i64x2 0 0)))",
+             "(v128.store8_lane offset=48 1 (local.get 0) (v128.const i64x2 0 0))",
+             "(drop (v128.load32_zero (local.get 0)))",
+             "(drop (v128.load64_zero offset=64 (local.get 0)))",
+         }))
+    {
+        CAPTURE(access);
+        auto const encoded =
+            encodedOf(std::format("(module (memory 1) (func (param i32) {}))", access), guardPages(layout));
+        auto const faulting = faultingOperandsOf(*encoded.selected->function);
+        REQUIRE(faulting.size() == 1);
+        CHECK(faulting[0].index.kind == RegisterKind::None);
+        CHECK(faulting[0].displacement == 0);
+        REQUIRE(encoded.sites.size() == 1);
+        CHECK(isLoadOrStore(wordAt(encoded.code, encoded.sites[0].codeOffset)));
+        CHECK(encoded.sites[0].trap == TrapCode::OutOfBoundsMemoryAccess);
+    }
+}
+
 TEST_CASE("Arm64GuardMode.faultingLoadsFoldOnlyIntoTheirAccess")
 {
     // arm64 folds no load into another instruction: a faulting load is a load of its own, its site at it, and

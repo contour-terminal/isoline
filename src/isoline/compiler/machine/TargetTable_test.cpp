@@ -65,6 +65,7 @@ TEST_CASE("TargetTable.oneRowPerArchitecture")
     for (auto const& row: rows)
     {
         CHECK(targetRowOf(row.architecture) == &row);
+        CHECK(&isoline::compiler::machine::targetRowFor(row.architecture) == &row);
         auto const target = createTarget(
             TargetDescription { .architecture = row.architecture, .abi = OperatingSystemAbi::SystemV });
         REQUIRE(target.has_value());

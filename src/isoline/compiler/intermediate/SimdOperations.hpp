@@ -35,7 +35,7 @@ namespace detail
     /// The hand-written row of the form of vector instruction @p info, which takes an immediate:
     /// v128.const, i8x16.shuffle, a lane's extract or replace (by whether it gives a V128), and a memory
     /// access, by binary::MemoryAccessTable's direction and shape.
-    [[nodiscard]] constexpr Operation vectorFormOf(binary::OpcodeInfo const& info) noexcept
+    [[nodiscard]] consteval Operation vectorFormOf(binary::OpcodeInfo const& info) noexcept
     {
         switch (info.immediate)
         {
@@ -56,7 +56,7 @@ namespace detail
 
     /// Per Opcode, its vector operation; Removed for an instruction that is no vector one. The generated
     /// rows are taken in order, one per vector instruction without an immediate.
-    inline constexpr auto VectorOperations = [] {
+    inline constexpr auto VectorOperations = []() consteval {
         auto operations = std::array<Operation, binary::OpcodeCount> {};
         auto next = std::to_underlying(FirstGeneratedVectorOperation);
         for (auto const& info: binary::OpcodeTable)

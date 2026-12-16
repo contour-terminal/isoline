@@ -1089,6 +1089,14 @@ TEST_CASE("Verifier.refusesTheRemainingShapes")
         }
         CHECK(refusal(fixture.function).code == VerifierErrorCode::ArgumentCount);
     }
+    SECTION("a handler whose clauses run past the catches")
+    {
+        auto fixture = Fixture {};
+        std::ignore = fixture.function.addHandler(
+            isoline::compiler::HandlerRecord { .labelDepth = 1, .clausesBegin = 0, .clausesCount = 1 });
+        fixture.builder.ret({});
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::HandlerOutOfOrder);
+    }
 }
 
 TEST_CASE("Verifier.countdownIsStoredAtEveryTrapSite")
@@ -1758,6 +1766,22 @@ TEST_CASE("Verifier.remainingRowAndCountdownBranches")
             CHECK(refusal(fixture.function).code == VerifierErrorCode::RangeOutOfBounds);
         }
     }
+    SECTION("a safepoint naming a handler the function does not have")
+    {
+        // Its innermost try_table is one of the function's handler records, or none: a call naming handler 0
+        // of a function with no handler record is refused.
+        auto fixture = Fixture {};
+        std::ignore = fixture.builder.emitSafepoint(Operation::Call,
+                                                    {},
+                                                    {},
+                                                    std::array { uint64_t { 0 } },
+                                                    SafepointSite { .labelDepth = 0, .handler = 0 },
+                                                    {},
+                                                    {});
+        fixture.builder.ret({});
+        REQUIRE(fixture.function.handlers().empty());
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::ImmediateValue);
+    }
     SECTION("an access size that is a power of two past its field's maximum")
     {
         auto fixture = Fixture {};
@@ -2095,6 +2119,11 @@ TEST_CASE("Verifier.holdsVectorImmediatesToTheirLanes")
         { "i16 lane 8", Operation::ExtractLane, { Type::I32 }, { 8, 2, 0, lanes(Type::I32) }, false },
         { "f64 lane 1", Operation::ExtractLane, { Type::F64 }, { 1, 8, 0, lanes(Type::F64) }, true },
         { "f64 lane 2", Operation::ExtractLane, { Type::F64 }, { 2, 8, 0, lanes(Type::F64) }, false },
+        { "a lane wider than a word",
+          Operation::ExtractLane,
+          { Type::I32 },
+          { 0, 16, 0, lanes(Type::I32) },
+          false },
         { "plain load of 16",
           Operation::LoadVector,
           { Type::V128 },

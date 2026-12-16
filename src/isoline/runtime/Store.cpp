@@ -225,6 +225,13 @@ namespace
         return std::min(limits.maxNestedInvocations,
                         context.nestingCap().value_or(limits.maxNestedInvocations));
     }
+
+    /// @p memory, which must be one (Require): a shared memory instance's, read before it is moved in.
+    [[nodiscard]] SharedLinearMemory const& requireShared(std::shared_ptr<SharedLinearMemory> const& memory)
+    {
+        Require(memory != nullptr);
+        return *memory;
+    }
 } // namespace
 
 MemoryInstance::MemoryInstance(binary::MemoryType type, std::unique_ptr<ILinearMemory> memory):
@@ -282,11 +289,8 @@ void TableInstance::refreshView() noexcept
 }
 
 MemoryInstance::MemoryInstance(std::shared_ptr<SharedLinearMemory> memory, uint64_t chargedBytes):
-    type { memory != nullptr ? memory->type() : binary::MemoryType {} },
-    _shared { std::move(memory) },
-    _sharedCharge { chargedBytes }
+    type { requireShared(memory).type() }, _shared { std::move(memory) }, _sharedCharge { chargedBytes }
 {
-    Require(_shared != nullptr);
 }
 
 Store::Store(StoreLimits limits, StoreServices services):
@@ -1075,6 +1079,7 @@ std::expected<uint64_t, Refusal> Store::growTable(TableAddr address, uint64_t de
     return grown;
 }
 
+// uncovered-begin(frame-refused)
 void Store::refuseFrame() const noexcept
 {
     requireUnobserved();
@@ -1082,6 +1087,7 @@ void Store::refuseFrame() const noexcept
     // Not reached: FrameAdmission's word is zero exactly when both states are.
     std::abort();
 }
+// uncovered-end(frame-refused)
 
 // The current context is loaded once. The floating-point scope pins on every context: on a fiber's, the host
 // code running there may have changed the environment since the switch onto it pinned it. The pin comes last,

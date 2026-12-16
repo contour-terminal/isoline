@@ -442,9 +442,6 @@ class Writer
     /// A new Float virtual register of a V128's width: its 16 bytes kept whole wherever it moves (P5b D4).
     [[nodiscard]] machine::VirtualRegister wide() const;
 
-    /// A new virtual register of @p registerClass.
-    [[nodiscard]] machine::VirtualRegister create(machine::RegisterClass registerClass) const;
-
     /// A new virtual register for a value of @p type: its class and its width (a V128's 16 bytes).
     [[nodiscard]] machine::VirtualRegister create(intermediate::Type type) const;
 

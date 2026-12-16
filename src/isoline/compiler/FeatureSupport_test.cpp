@@ -28,6 +28,7 @@
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/compiler/translation/testing/Translation.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/Validator.hpp>
 
@@ -50,6 +51,7 @@ using isoline::compiler::checkOpcode;
 using isoline::compiler::checkValueType;
 using isoline::compiler::compiledFeatures;
 using isoline::compiler::compiledFeaturesOf;
+using isoline::compiler::compiledPartOf;
 using isoline::compiler::CompileError;
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::CompilerFeatureRow;
@@ -592,6 +594,23 @@ TEST_CASE("FeatureSupport.compiledFeaturesIgnoreStaging")
     }
 }
 
+TEST_CASE("FeatureSupport.compiledPartLeavesOutWhatIsNotCompiled")
+{
+    // compiledPartOf() narrows a choice to the table's Compiled rows: every row as it is keeps the choice,
+    // and a row staged, for one target or for both, takes its feature, and it alone, out of it.
+    auto const chosen = FeatureSet::all();
+    CHECK(compiledPartOf(CompilerFeatureTable, chosen) == chosen);
+    CHECK(compiledPartOf(CompilerFeatureTable, FeatureSet::none()) == FeatureSet::none());
+    for (auto const& row: CompilerFeatureTable)
+        for (auto const& lowered: { ArchitectureSet {}.with(Architecture::X64),
+                                    ArchitectureSet {}.with(Architecture::Arm64),
+                                    EveryTarget })
+        {
+            INFO(isoline::featureRow(row.feature).name);
+            CHECK(compiledPartOf(stagedOn(row.feature, lowered), chosen) == chosen.without(row.feature));
+        }
+}
+
 TEST_CASE("FeatureSupport.loweredColumnAgreesWithSupport")
 {
     // lowersAsSupported(), the table's static_assert, at run time: every row as it is, and each support with
@@ -677,6 +696,41 @@ TEST_CASE("FeatureSupport.refusesModulesBeforeStaged")
     }
 }
 
+TEST_CASE("FeatureSupport.translatedAndModuleFeaturesFollowTheirTable")
+{
+    // translatedFeatures() and moduleFeatures() are their *Of() of the table. Every row is Compiled since
+    // P5b, so a copied row is moved back: a Deferred one leaves both sets, an Intermediate one only the
+    // module set (translation lowers it, no target compiles its modules), a Staged one neither.
+    using isoline::compiler::NoTarget;
+    using isoline::compiler::translatedFeaturesOf;
+    static_assert(isoline::compiler::translatedFeatures() == translatedFeaturesOf(CompilerFeatureTable));
+    static_assert(moduleFeatures() == moduleFeaturesOf(std::span(CompilerFeatureTable)));
+    auto const translated = translatedFeaturesOf(CompilerFeatureTable);
+    auto const modules = moduleFeaturesOf(std::span(CompilerFeatureTable));
+    struct Case
+    {
+        CompilerSupport support;
+        ArchitectureSet lowered;
+        bool translates;
+        bool compilesModules;
+    };
+    for (auto const& [support, lowered, translates, compilesModules]: std::to_array<Case>({
+             { CompilerSupport::Deferred, NoTarget, false, false },
+             { CompilerSupport::Intermediate, NoTarget, true, false },
+             { CompilerSupport::Staged, ArchitectureSet {}.with(Architecture::X64), true, true },
+         }))
+    {
+        INFO("support " << static_cast<int>(support));
+        auto table = CompilerFeatureTable;
+        auto& row = table[static_cast<std::size_t>(Feature::Simd)];
+        row.support = support;
+        row.lowered = lowered;
+        CHECK(translatedFeaturesOf(table) == (translates ? translated : translated.without(Feature::Simd)));
+        CHECK(moduleFeaturesOf(std::span<CompilerFeatureRow const>(table))
+              == (compilesModules ? modules : modules.without(Feature::Simd)));
+    }
+}
+
 TEST_CASE("FeatureSupport.checkValueType")
 {
     CHECK(checkValueType(isoline::binary::I64, std::nullopt).has_value());
@@ -688,6 +742,38 @@ TEST_CASE("FeatureSupport.checkValueType")
     // An exnref is translated (exception handling is Intermediate, P5b Task 11); checkModule() refuses it.
     CHECK(checkValueType(isoline::binary::ExnRef, std::nullopt).has_value());
     CHECK(checkValueType(isoline::binary::NullExnRef, 0).has_value());
+
+    // Within a narrower set, a type of a feature left out is refused naming it, and one of no feature is not.
+    auto const withoutSimd = isoline::compiler::translatedFeatures().without(isoline::Feature::Simd);
+    auto const refused = isoline::compiler::checkValueTypeWithin(isoline::binary::V128, 3, withoutSimd);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().feature == isoline::Feature::Simd);
+    CHECK(refused.error().function == 3);
+    CHECK(isoline::compiler::checkValueTypeWithin(isoline::binary::I64, 3, withoutSimd).has_value());
+}
+
+TEST_CASE("FeatureSupport.checkValuesLowered")
+{
+    // A target that lowers no SIMD refuses a function holding a v128 value, and lowers one without; a target
+    // that lowers SIMD lowers both.
+    using isoline::binary::FuncType;
+    using isoline::compiler::translation::testing::oneFunction;
+    using isoline::compiler::translation::testing::translateOf;
+    auto const vector =
+        translateOf(oneFunction(FuncType { .params = { isoline::binary::V128 }, .results = {} }, {}, {}));
+    auto const scalar =
+        translateOf(oneFunction(FuncType { .params = { isoline::binary::I64 }, .results = {} }, {}, {}));
+    REQUIRE(vector->function.has_value());
+    REQUIRE(scalar->function.has_value());
+    auto const withoutSimd = isoline::compiler::translatedFeatures().without(isoline::Feature::Simd);
+    auto const refused = isoline::compiler::checkValuesLowered(*vector->function, withoutSimd, 7);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
+    CHECK(refused.error().feature == isoline::Feature::Simd);
+    CHECK(refused.error().function == 7);
+    CHECK(isoline::compiler::checkValuesLowered(*scalar->function, withoutSimd, 7).has_value());
+    CHECK(isoline::compiler::checkValuesLowered(*vector->function, isoline::compiler::translatedFeatures(), 7)
+              .has_value());
 }
 
 TEST_CASE("FeatureSupport.acceptsASharedMemory")

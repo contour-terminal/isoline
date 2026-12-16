@@ -40,6 +40,7 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Unwinding.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/ComponentOrigin.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 
 // The interpreter's exceptions against the reference interpreter's: what a throw allocates and where
@@ -924,6 +925,31 @@ TEST_CASE("Exceptions.uncaughtReachesTheEmbedder")
     CHECK(reference.outcomes[4] == Outcome { std::vector { i32(5) } });
     CHECK(reference.outcomes[6] == Outcome { std::vector { i32(9) } });
     CHECK(reference.outcomes[7] == Outcome { std::vector { i32(5) } });
+}
+
+TEST_CASE("Exceptions.sweepUnderATailCalledHostFindsNoFrame")
+{
+    // A host function the guest tail-called runs while the guest's invocation holds no frame. One of the
+    // component runtime's own holds no sweep off (P12 item 21): the exceptions it allocates in a store of one
+    // sweep that invocation too, which has no roots left to give, as the reference's has none.
+    auto const engine = interpreterOfEachDispatch();
+    auto module = withTypesAndTags();
+    module.importFunction("env", "throw", Nullary);
+    module.function(Nullary, {}, code({ op(0x12, 0) }));
+    auto const imports = Harness::Imports { [](Store& store) {
+        auto const address =
+            store.addHostFunction(FuncType {},
+                                  makeHostFunction(throwingHost(0, { i32(3) }),
+                                                   isoline::runtime::testing::ComponentOriginAccess::key()));
+        REQUIRE(address.has_value());
+        return std::vector { ExternValue { .kind = ExternKind::Func, .address = *address } };
+    } };
+    auto const calls = std::vector<Call> { { .function = 1, .args = {} },
+                                           { .function = 1, .args = {} },
+                                           { .function = 1, .args = {} } };
+    auto const reference =
+        checkAgainstReference(module, engine, calls, StoreLimits { .maxExceptions = 1 }, imports);
+    CHECK(pollsAt(reference, PollSite::Sweep) > 0);
 }
 
 TEST_CASE("Exceptions.catchInAnotherInstanceRestoresMemory0")

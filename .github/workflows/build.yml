@@ -455,12 +455,14 @@ jobs:
   # 258 minutes of tests serially in run 47235346180 (2026-12-04), where five shards ran 46 to 61 minutes of
   # them after a build of 22 to 42 and the slowest took 103 minutes in all. Sized as the ASan shards are (half
   # again a shard's tests within 45 % of the cap): eight shards, about 33 minutes of tests each.
+  # The cap is three hours: in run 49559944301 (2026-12-15) the build alone took 76 to 81 minutes, and the cap of two
+  # hours cancelled four shards 38 to 44 minutes into their tests. More shards would each pay that build again.
   linux-clang-tsan:
     name: Linux Clang (TSan, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'tsan')
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -656,12 +658,14 @@ jobs:
   # after a build of 22 to 31, and gcc-cxx26-modules 97, its two shards 41 and 60 after 22 and 37, 100 minutes
   # in all. Sized as the ASan shards are (half again a shard's tests within 45 % of the cap): three shards
   # each, about 33 minutes of tests apiece.
+  # The cap is three hours: in run 49559944301 (2026-12-15) the build took 64 to 68 minutes, and the cap of two
+  # hours cancelled four shards within their last 60 entries.
   linux-gcc-cxx26:
     name: Linux GCC ${{ matrix.compilerVersion }} (${{ matrix.preset }}, C++26 reflection and contracts, shard ${{ matrix.shard }}/${{ matrix.shards }})
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'cxx26')
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     # The tag's index digest, Debian trixie; GCC 16.2 is the first release with -freflection and -fcontracts.
     # Updating a pin: docs/language-features.md, "Updating an image pin".
     container: gcc:16.2.0@sha256:b560ecf8f694944afa8137ba7462a73f75bb799880535fcd7e0dfc890ba8b27a
@@ -833,12 +837,14 @@ jobs:
   # A shard must end well within the cap; when one nears it, regenerate the table, then add a shard.
   # The ratchet is x86-64's (coverage-baseline.txt); the arm64 rows' report covers the files only arm64
   # builds (its CPU feature probes), which coverage-baseline-arm64.txt ratchets, and is uploaded for merging.
+  # The cap is three hours: on arm64 the build took 46 minutes in run 49559944301 (2026-12-15), and the cap of two
+  # hours cancelled a shard after 73 minutes of tests.
   linux-clang-coverage-shard:
     name: Linux Clang (coverage, shard ${{ matrix.shard }}/4)${{ matrix.platform.suffix }}
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'coverage')
     runs-on: ${{ matrix.platform.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:

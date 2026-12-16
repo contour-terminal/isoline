@@ -321,6 +321,12 @@ std::vector<Example> vectorExamples()
         .name = "a select of two vectors",
         .module = moduleOf(v128, v128, code({ localGet(0), localGet(1), localGet(2), { 0x1B, 0x1A } })),
         .options = isoline::compiler::x86_64::testing::simdSelection({}) });
+    // Its condition a comparison the select folds (CompareIntoSelect): the vectors' select reads its flags.
+    result.push_back(Example {
+        .name = "a select of two vectors by a comparison",
+        .module = moduleOf(
+            v128, v128, code({ localGet(0), localGet(1), localGet(2), i32Const(7), { 0x48, 0x1B, 0x1A } })),
+        .options = isoline::compiler::x86_64::testing::simdSelection({}) });
     return result;
 }
 
@@ -2296,4 +2302,142 @@ TEST_CASE("Selector.comparisonsFoldIntoTrapsAndNullTests")
         if (name.starts_with("call_indirect"))
             CHECK(std::ranges::contains(names, std::string_view { "Cmp32RM" }));
     }
+}
+
+TEST_CASE("Selector.typeCheckReadsTheRowInMemoryOnlyWhereItMayMove")
+{
+    // call_indirect's type check reads the dispatch row's TypeId as its cmp's memory operand (Cmp32RM), which
+    // moves the read from its loadDispatchType down to the trap: for i32.eq and i32.ne, whichever operand it
+    // is, and only within the block and past nothing that writes. Each case rewrites the check translation
+    // emits into one no translation emits.
+    using isoline::compiler::intermediate::BlockId;
+    using isoline::compiler::intermediate::Function;
+    struct Check
+    {
+        uint32_t read;    ///< The loadDispatchType.
+        uint32_t compare; ///< The comparison of the TypeId it reads.
+    };
+    struct Case
+    {
+        std::string_view name;             ///< What the rewrite makes of the check.
+        void (*rewrite)(Function&, Check); ///< Rewrites function 0's check.
+        bool readsInMemory;                ///< Whether the cmp reads the TypeId in memory.
+    };
+    auto const cases = std::to_array<Case>({
+        { "as translated", [](Function&, Check) {}, true },
+        { "an i32.eq",
+          [](Function& function, Check check) {
+              function.instruction(check.compare).operation = Operation::I32Eq;
+          },
+          true },
+        { "the TypeId read is the second operand",
+          [](Function& function, Check check) {
+              std::ranges::reverse(function.operands(function.instruction(check.compare).operands));
+          },
+          true },
+        { "an ordered comparison",
+          [](Function& function, Check check) {
+              function.instruction(check.compare).operation = Operation::I32LtU;
+          },
+          false },
+        { "a comparison with a parameter, which no instruction defines",
+          [](Function& function, Check check) {
+              auto const parameter = function.operands(function.block(BlockId { 0 }).parameters)[0];
+              function.operands(function.instruction(check.compare).operands)[0] = parameter;
+          },
+          false },
+        { "a store between the read and the trap",
+          [](Function& function, Check check) {
+              auto& instructions = function.block(BlockId { 0 }).instructions;
+              auto const store = std::ranges::find_if(instructions, [&](uint32_t index) {
+                  return function.instruction(index).operation == Operation::StoreGlobal;
+              });
+              REQUIRE(store != instructions.end());
+              auto const read = std::ranges::find(instructions, check.read);
+              REQUIRE(store < read);
+              std::rotate(store, store + 1, read + 1);
+          },
+          false },
+        { "the read in the block before the trap's",
+          [](Function& function, Check check) {
+              auto builder = isoline::compiler::intermediate::Builder { function };
+              auto const after = builder.createBlock();
+              auto& instructions = function.block(BlockId { 0 }).instructions;
+              auto const compare = std::ranges::find(instructions, check.compare);
+              REQUIRE(compare != instructions.end());
+              function.block(after).instructions.assign(compare, instructions.end());
+              instructions.erase(compare, instructions.end());
+              builder.switchTo(BlockId { 0 });
+              builder.jump(after, {});
+          },
+          false },
+    });
+    auto const bytes = isoline::text::compileText(R"((module
+  (type $unary (func (param i32) (result i32)))
+  (table $t 2 funcref)
+  (global $g (mut i32) (i32.const 0))
+  (func (param i32 i32) (result i32)
+    (global.set $g (local.get 1))
+    (call_indirect $t (type $unary) (local.get 1) (local.get 0))))
+)",
+                                                  isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    for (auto const& [name, rewrite, readsInMemory]: cases)
+    {
+        INFO(name);
+        auto options = SelectionOptions {};
+        options.rewrite = [rewrite](Function& function) {
+            auto read = std::optional<uint32_t> {};
+            auto compare = std::optional<uint32_t> {};
+            for (auto const index: std::views::iota(0U, function.instructionCount()))
+            {
+                auto const operation = function.instruction(index).operation;
+                if (operation == Operation::LoadDispatchType)
+                    read = index;
+                else if (operation == Operation::I32Ne && read)
+                    compare = index;
+            }
+            REQUIRE(read.has_value());
+            REQUIRE(compare.has_value());
+            rewrite(function, Check { .read = *read, .compare = *compare });
+        };
+        auto const selected = selectOf(*bytes, options);
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(selected->statistics.hitsOf(SelectionRowId::TrapIfCompare) == 1);
+        CHECK(std::ranges::contains(names, std::string_view { "Cmp32RM" }) == readsInMemory);
+    }
+}
+
+TEST_CASE("X86_64Selector.refusesWhatNoRowLowers")
+{
+    // A function whose operation's row is Unlowered is refused, the row's feature named; and one of a V128
+    // value, where the features selection lowers lack SIMD, is refused naming SIMD before any row is read.
+    auto const add =
+        moduleOf(isoline::binary::I32,
+                 isoline::binary::I32,
+                 code({ localGet(0), localGet(1), opcodeBytes(isoline::binary::Opcode::I32Add), { 0x1A } }));
+    auto unlowered = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
+    for (auto& row: unlowered)
+        if (row.root == Operation::I32Add)
+            row.emitter = isoline::compiler::x86_64::emitters::unlowered(isoline::Feature::WideArithmetic);
+    auto options = SelectionOptions {};
+    options.table = unlowered;
+    auto const refused = isoline::compiler::x86_64::testing::trySelectOf(add.build(), options);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
+    CHECK(refused.error().feature == isoline::Feature::WideArithmetic);
+    CHECK(refused.error().function == 0);
+
+    auto const vectors = moduleOf(isoline::binary::V128,
+                                  isoline::binary::V128,
+                                  code({ localGet(0), localGet(1), localGet(2), { 0x1B, 0x1A } }));
+    auto withoutSimd = SelectionOptions {};
+    withoutSimd.lowered = isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64)
+                              .without(isoline::Feature::Simd)
+                              .without(isoline::Feature::RelaxedSimd);
+    auto const noSimd = isoline::compiler::x86_64::testing::trySelectOf(vectors.build(), withoutSimd);
+    REQUIRE_FALSE(noSimd.has_value());
+    CHECK(noSimd.error().code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
+    CHECK(noSimd.error().feature == isoline::Feature::Simd);
 }

@@ -10,12 +10,15 @@
 
 #include <cstdint>
 #include <expected>
+#include <memory_resource>
 #include <span>
+#include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 
@@ -25,6 +28,22 @@ namespace isoline::compiler::arm64
 /// The most bytes of code one arm64 module spans: what b and bl reach (±128 MiB), from its first byte to its
 /// last (P6 Decision "Branch ranges").
 inline constexpr auto Arm64CodeLimit = uint64_t { 128 } << 20;
+
+/// The offsets of the direct tail calls' b in one function's code, from its @p start in @p buffer: @p named,
+/// the lowering's, and every b whose fixup names a function's entry or tail entry of @p labels bound by now,
+/// whether or not the lowering named it (machine::isEntryLabel()), which verifyTailBranches() then holds to
+/// its row's authentication. A test of each b's label: no work over the module's entries per function.
+/// @param buffer The module's code, the function's fixups not resolved yet.
+/// @param start Where the function's code starts in @p buffer.
+/// @param labels The module's labels.
+/// @param named The offsets, from @p start, of the b the lowering emitted as direct tail calls.
+/// @param memory Where the result is allocated.
+/// @return @p named, then each other such b's offset from @p start, ascending.
+[[nodiscard]] std::pmr::vector<uint32_t> directTailBranchesOf(machine::CodeBuffer const& buffer,
+                                                              uint64_t start,
+                                                              machine::ModuleLabels const& labels,
+                                                              std::span<uint32_t const> named,
+                                                              std::pmr::memory_resource& memory);
 
 /// The arm64 code generator for one target description.
 class Arm64Target final: public machine::ITarget

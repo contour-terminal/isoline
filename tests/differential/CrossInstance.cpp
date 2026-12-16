@@ -47,6 +47,13 @@ namespace
             return static_cast<uint32_t>(next() % bound);
         }
 
+        /// One of @p options, at the index below() gives.
+        template <std::size_t Count>
+        [[nodiscard]] std::string_view oneOf(std::array<std::string_view, Count> const& options) noexcept
+        {
+            return options[below(static_cast<uint32_t>(Count))];
+        }
+
         /// The next 32 bits.
         [[nodiscard]] uint32_t word() noexcept { return static_cast<uint32_t>(next() >> 32U); }
 
@@ -179,7 +186,7 @@ InstancePair generateInstancePair(uint64_t seed)
     for (auto const index: std::views::iota(uint32_t { 0 }, providers))
     {
         // The last one has no later function to tail-call: it reads its global instead.
-        auto body = ProviderBodies[choices.below(ProviderBodies.size())];
+        auto body = choices.oneOf(ProviderBodies);
         if (body.starts_with("(return_call") && index + 1 == providers)
             body = ProviderBodies[0];
         auto const values = std::to_array<std::pair<std::string_view, std::string>>({
@@ -222,7 +229,7 @@ InstancePair generateInstancePair(uint64_t seed)
     consumer += ")\n";
     for (auto const index: std::views::iota(uint32_t { 0 }, helpers))
     {
-        auto body = ConsumerBodies[choices.below(ConsumerBodies.size())];
+        auto body = choices.oneOf(ConsumerBodies);
         if (body.contains("{later}") && index + 1 == helpers)
             body = ConsumerBodies[0];
         auto const later = index + 1 < helpers ? index + 1 + choices.below(helpers - index - 1) : index;
@@ -241,7 +248,7 @@ InstancePair generateInstancePair(uint64_t seed)
             { "helper", helperName(index) },
             { "helperSlot", std::to_string(index) },
         });
-        auto const call = filled(ConsumerCalls[choices.below(ConsumerCalls.size())], values);
+        auto const call = filled(choices.oneOf(ConsumerCalls), values);
         consumer += std::format("  (func (export \"e{}\") (type $u)\n"
                                 "    (global.set $h (i32.add (global.get $h) (i32.const 1)))\n"
                                 "    (i32.store (i32.const 64) (local.get 0))\n"

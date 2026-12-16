@@ -335,7 +335,7 @@ compiler/arm64/Selector.cpp | FunctionSelection::run | 1 | allocates (std::bad_a
 compiler/arm64/Selector.cpp | FunctionSelection::clampedFor | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::tailCountdown | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Target.cpp | Arm64Target::constraints | 1 | a throwing interface
-compiler/arm64/Target.cpp | Arm64Target::encode | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Target.cpp | Arm64Target::encode | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Target.cpp | Arm64Target::select | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Target.cpp | verifyFunctionHardening | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Trampoline.cpp | Arm64Target::emitEntryAdapter | 2 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -380,6 +380,7 @@ compiler/optimization/ConstantFolding.cpp | Folding::foldBranch | 1 | a throwing
 compiler/optimization/ConstantFolding.cpp | Folding::foldCheckAlignment | 1 | calls a function that may throw
 compiler/optimization/ConstantFolding.cpp | Folding::foldWide | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/optimization/ControlFlow.cpp | Threading::redirect | 2 | a throwing interface
+compiler/optimization/LoopConstants.cpp | Taking::take | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/optimization/Rewrite.cpp | Substitution::replace | 2 | a throwing interface
 compiler/optimization/Rewrite.cpp | dropParameters | 4 | a throwing interface
 compiler/registerallocation/LinearScan.cpp | rowOf | 1 | a throwing interface
@@ -439,6 +440,7 @@ compiler/x86_64/LoweringAtomics.cpp | readModifyWriteInMemoryImmediate | 1 | cal
 compiler/x86_64/Selector.cpp | FunctionSelection::readSignature | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::decide | 1 | a throwing interface
 compiler/x86_64/Selector.cpp | FunctionSelection::bind | 1 | a throwing interface
+compiler/x86_64/Selector.cpp | FunctionSelection::appendExceptionEdges | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::emitEntry | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::foldedLoadAt | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::compareFolded | 2 | a throwing interface
@@ -448,7 +450,7 @@ compiler/x86_64/Selector.cpp | FunctionSelection::emitMemory | 9 | calls a funct
 compiler/x86_64/Selector.cpp | FunctionSelection::emitState | 2 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitControl | 6 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::emitSequence | 4 | calls a function that may throw
-compiler/x86_64/Selector.cpp | FunctionSelection::emitVectorSequence | 6 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::emitVectorSequence | 5 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitConstantStep | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitVectorChoice | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitShuffle | 2 | calls a function that may throw
