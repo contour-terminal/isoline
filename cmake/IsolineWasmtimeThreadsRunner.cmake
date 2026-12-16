@@ -66,13 +66,22 @@ endif()
 
 find_library(isolineWasmtimeCApiArchive NAMES libwasmtime.a wasmtime.lib PATHS "${isolineWasmtimeCApi}/lib"
              NO_DEFAULT_PATH REQUIRED)
-add_executable(wasmtime-threads-runner "${PROJECT_SOURCE_DIR}/benchmarks/WasmtimeThreadsRunner.cpp")
-target_include_directories(wasmtime-threads-runner SYSTEM PRIVATE "${isolineWasmtimeCApi}/include")
-target_link_libraries(wasmtime-threads-runner PRIVATE core::platform "${isolineWasmtimeCApiArchive}"
-                                                      ${isolineWasmtimeCApi${CMAKE_SYSTEM_NAME}Libraries})
-if(WIN32)
-    # The archive is static: its declarations carry no dllimport.
-    target_compile_definitions(wasmtime-threads-runner PRIVATE WASM_API_EXTERN= WASI_API_EXTERN=)
-endif()
-isoline_apply_target_policy(wasmtime-threads-runner)
-message(STATUS "wasmtime-threads-runner links ${isolineWasmtimeCApiArchive}")
+
+## @brief Adds the runner @p target of @p source, which links the Wasmtime C API.
+function(isoline_add_wasmtime_runner target source)
+    add_executable(${target} "${PROJECT_SOURCE_DIR}/benchmarks/${source}")
+    target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/benchmarks")
+    target_include_directories(${target} SYSTEM PRIVATE "${isolineWasmtimeCApi}/include")
+    target_link_libraries(${target} PRIVATE core::platform "${isolineWasmtimeCApiArchive}"
+                                            ${isolineWasmtimeCApi${CMAKE_SYSTEM_NAME}Libraries})
+    if(WIN32)
+        # The archive is static: its declarations carry no dllimport.
+        target_compile_definitions(${target} PRIVATE WASM_API_EXTERN= WASI_API_EXTERN=)
+    endif()
+    isoline_apply_target_policy(${target})
+    message(STATUS "${target} links ${isolineWasmtimeCApiArchive}")
+endfunction()
+
+isoline_add_wasmtime_runner(wasmtime-threads-runner WasmtimeThreadsRunner.cpp)
+# Wasmtime's side of the host call benchmark (docs/design/typed-host-calls.md).
+isoline_add_wasmtime_runner(wasmtime-calls-runner WasmtimeCallsRunner.cpp)

@@ -2621,6 +2621,65 @@ def commandThreads(arguments):
     return 0
 
 
+class HostCallRow(typing.NamedTuple):
+    """A row of the host call benchmark (docs/design/typed-host-calls.md): a kind of call one of its runners times."""
+
+    name: str     # The row's name.
+    runner: str   # The runner's path in the Release tree.
+    kind: str     # The runner's first argument.
+    blocking: bool = False  # Whether the row has to beat HOST_CALLS_AGAINST; the others are published.
+
+
+HOST_CALL_ROWS = (
+    HostCallRow("isoline-checked", "benchmarks/isoline-calls-runner", "checked"),
+    HostCallRow("isoline-thread-key", "benchmarks/isoline-calls-runner", "thread-key"),
+    HostCallRow("isoline-float-control", "benchmarks/isoline-calls-runner", "float-control"),
+    HostCallRow("wasmtime-checked", "wasmtime-calls-runner", "checked"),
+    HostCallRow("wasmtime-unchecked", "wasmtime-calls-runner", "unchecked"),
+)
+# What a typed call has to beat: what Wasmtime's own typed call makes.
+HOST_CALLS_AGAINST = "wasmtime-unchecked"
+
+
+def measureHostCalls(rows, tree, calls, rounds, executor, pin=()):
+    """The nanoseconds per call of every row, by its runner's clock: two series of @p rounds rounds, each running
+    every row once in turn, as measureCalls() does. {row: {"samples", "per_call" (the median), "aa_spread", "ratio"
+    (over HOST_CALLS_AGAINST), "met" (a blocking row's: ratio + the larger spread of the two < BAR)}}."""
+    series = {row.name: ([], []) for row in rows}
+    for index in range(2 * rounds):
+        for row in rows:
+            output = executor.run([*pin, str(pathlib.Path(tree) / row.runner), row.kind, str(calls)])
+            kind, nanoseconds, checksum = output.split()
+            # Each call returns its argument, the last result plus one: any other sum ran something else.
+            if kind != row.kind or int(checksum) != calls:
+                raise Refused(f"{row.name} printed {output.strip()!r}, not {calls} calls of {row.kind}")
+            series[row.name][index // rounds].append(float(nanoseconds))
+    table = {name: {"samples": first + repeat, "per_call": statistics.median(first + repeat),
+                    "aa_spread": aaSpread(statistics.median(first), statistics.median(repeat))}
+             for name, (first, repeat) in series.items()}
+    against = table[HOST_CALLS_AGAINST]
+    for row in rows:
+        cell = table[row.name]
+        cell["ratio"] = cell["per_call"] / against["per_call"]
+        if row.blocking:
+            cell["met"] = cell["ratio"] + max(cell["aa_spread"], against["aa_spread"]) < BAR
+    return table
+
+
+def commandHostCalls(arguments):
+    """The host call benchmark's table, printed and written to --json."""
+    pin = [part.format(core=arguments.core) for part in PIN_COMMAND] if arguments.core is not None else []
+    table = measureHostCalls(HOST_CALL_ROWS, arguments.tree, arguments.calls, arguments.rounds, ProcessExecutor(), pin)
+    for name, cell in table.items():
+        verdict = "" if "met" not in cell else f": {'met' if cell['met'] else 'MISSED'}"
+        print(f"{name}: {cell['per_call']:.2f} ns, {cell['ratio']:.3f} of {HOST_CALLS_AGAINST}"
+              f" (A/A {cell['aa_spread']:.1%}){verdict}")
+    path = pathlib.Path(arguments.json)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"host_calls": table, "calls": arguments.calls}, indent=2) + "\n")
+    return 0
+
+
 def cellsOption(command, what):
     """Adds --cells, a cell gate by name (CELL_GATES), to @p command, saying @p what it does there."""
     command.add_argument("--cells", default="", choices=["", *(gate.name for gate in CELL_GATES)], help=what)
@@ -2723,10 +2782,18 @@ def main(argv=None):
     threads.add_argument("--dry-run", action="store_true", help="print every cell's command or skip, run nothing")
     threads.add_argument("--json", default=str(ROOT / "out" / "benchmark-threads.json"))
 
+    hostCalls = commands.add_parser("host-calls", help="one host→guest call, Isoline's and Wasmtime's C API's")
+    hostCalls.add_argument("--rounds", type=int, default=15, help="the rounds of each of the two series")
+    hostCalls.add_argument("--calls", type=int, default=3_000_000, help="the calls a process times")
+    hostCalls.add_argument("--core", type=int, default=None, help="the core each process is pinned to (default: none)")
+    hostCalls.add_argument("--tree", default=str(THREADS_DEFAULT_TREE),
+                           help="the Release tree with both calls runners (ISOLINE_BENCHMARKS=ON)")
+    hostCalls.add_argument("--json", default=str(ROOT / "out" / "benchmark-host-calls.json"))
+
     arguments = parser.parse_args(argv)
     handlers = {"gate": commandGate, "build": commandBuild, "run": commandRun, "calls": commandCalls,
                 "faults": commandFaults, "instructions": commandInstructions, "merge": commandMerge, "report": commandReport,
-                "combine": commandCombine, "threads": commandThreads}
+                "combine": commandCombine, "threads": commandThreads, "host-calls": commandHostCalls}
     try:
         return handlers[arguments.command](arguments)
     except Refused as refusal:
