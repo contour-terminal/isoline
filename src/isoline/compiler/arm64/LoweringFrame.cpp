@@ -439,11 +439,9 @@ namespace
     }
 
     /// x27 the context of the dispatch row in x9, for a call or tail call through it, as @p entry says
-    /// (RowContextEntryTable): SameInstanceKept loads it into x17 and moves it into x27 only where it
-    /// differs. A call into the caller's own instance, the common case, then leaves x27 as it was, and
-    /// nothing the callee derives from it (its memory's base, its tables) waits on the row's load: a chain of
-    /// tail calls through rows (a threaded interpreter) would otherwise carry every step's context loads on
-    /// the one before. AlwaysLoaded, the strict policy's, loads it into x27.
+    /// (rowContextEntryOf()): AlwaysLoaded, the default and the strict policy's, loads it into x27, one
+    /// instruction; SameInstanceKept, the opt-in, loads it into x17 and moves it into x27 only where it
+    /// differs, so that a same-instance callee's loads from x27 wait on no row load.
     void enterRowContext(IAssembler& assembler, RowContextEntry entry)
     {
         if (entry == RowContextEntry::AlwaysLoaded)
@@ -898,7 +896,9 @@ void FunctionLowering::prologue(IAssembler& assembler)
             entryCharge(assembler, static_cast<uint64_t>(immediateOf(operands[2])), frame);
     }
     assembler.bind(_entry.nativeCheck);
-    nativeStackCheck(assembler);
+    // A frame only checked, and small, needs no check of its own (machine::UncheckedLeafFrameBytes).
+    if (_entry.frame != EntryFrame::Check || _frame->totalBytes > machine::UncheckedLeafFrameBytes)
+        nativeStackCheck(assembler);
     buildFrame(assembler);
     _prologueTrapSites = _trapSites.size();
     _prologueDeferred = _deferred.size();
@@ -1367,7 +1367,8 @@ void FunctionLowering::callDispatched(IAssembler& assembler, uint32_t instructio
     auto const row = generalOf(DispatchRowRegister);
     emit(assembler, Mnemonic::LdrX, { reg(Scratch), at(row, layoutOf(FunctionDispatchField::Code).offset) });
     branch(assembler, Mnemonic::CbzX, { reg(Scratch), label() }, host);
-    enterRowContext(assembler, rowContextEntryOf(_function->speculationBarrier()));
+    enterRowContext(assembler,
+                    rowContextEntryOf(_function->speculationBarrier(), _function->rowContextEntry()));
     emit(assembler, Mnemonic::Blr, { reg(Scratch) });
     // The compiled callee's return address is the safepoint's; the host path's inner CallHost has none, and
     // records this one as its exit instead (P5b Decision D15).
@@ -1642,7 +1643,8 @@ void FunctionLowering::tailCall(IAssembler& assembler, uint32_t instruction, Pse
                   SaveTransfer::Restore,
                   UnwindRecording::Omitted);
     if (dispatched)
-        enterRowContext(assembler, rowContextEntryOf(_function->speculationBarrier()));
+        enterRowContext(assembler,
+                        rowContextEntryOf(_function->speculationBarrier(), _function->rowContextEntry()));
     if (outgoing == 0)
     {
         // The canonical epilogue's: nothing moves into the frame. sp is the entry's after the ldp, where
@@ -1787,6 +1789,17 @@ void FunctionLowering::expand(IAssembler& assembler,
             branch(assembler, Mnemonic::BCond, { operands[0], label() }, site);
         }
             return;
+        case Pseudo::TrapIfZeroSubject: {
+            auto const site = assembler.label();
+            _deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::TrapSubject,
+                                                .label = site,
+                                                .instruction = instruction,
+                                                .code = static_cast<TrapCode>(immediateOf(operands[1])),
+                                                .reg = physicalOf(operands[2]),
+                                                .countdown = trapCountdownOf(operands, 3) });
+            branch(assembler, Mnemonic::CbzX, { operands[0], label() }, site);
+        }
+            return;
         case Pseudo::TrapIfPending:
             // The status is a uint32_t: its whole W register, never a narrower view.
             branch(assembler, Mnemonic::CbnzW, { operands[0], label() }, pendingExit(assembler));
@@ -1824,7 +1837,10 @@ void FunctionLowering::expand(IAssembler& assembler,
                     assembler,
                     static_cast<uint64_t>(immediateOf(operands[pseudoRows::DirectLayout.size()])),
                     StackDirection::Down);
-            reloadContext(assembler);
+            // A callee that returns with its caller's context (ContextOnReturn::Kept) leaves x27 as it was.
+            if (codeIndex >= _labels->contextOnReturn.size()
+                || _labels->contextOnReturn[codeIndex] != machine::ContextOnReturn::Kept)
+                reloadContext(assembler);
         }
             return;
         case Pseudo::CallDispatched: callDispatched(assembler, instruction); return;

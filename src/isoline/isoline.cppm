@@ -246,6 +246,7 @@ using isoline::api::RefKind;
 using isoline::api::Refusal;
 using isoline::api::requiredFeature;
 using isoline::api::requiredNativeStack;
+using isoline::api::RowContextEntry;
 using isoline::api::SealRequest;
 using isoline::api::SharedAtomicValue;
 using isoline::api::SharedMemory;

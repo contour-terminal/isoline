@@ -60,7 +60,8 @@ static_assert(
                                      guardLayout,
                                      dispatch,
                                      observerPolls,
-                                     speculationBarrier] = IdentityInputs {};
+                                     speculationBarrier,
+                                     rowContextEntry] = IdentityInputs {};
         return true;
     }(),
     "IdentityInputs has exactly the fields EngineConfig::identity() sets");
@@ -77,6 +78,8 @@ static_assert(std::is_same_v<decltype(IdentityInputs::dispatch), decltype(Engine
 static_assert(std::is_same_v<decltype(IdentityInputs::observerPolls), decltype(EngineConfig::observerPolls)>);
 static_assert(
     std::is_same_v<decltype(IdentityInputs::speculationBarrier), decltype(EngineConfig::speculationBarrier)>);
+static_assert(
+    std::is_same_v<decltype(IdentityInputs::rowContextEntry), decltype(EngineConfig::rowContextEntry)>);
 
 IdentityInputs EngineConfig::identityInputs() const noexcept
 {
@@ -93,6 +96,7 @@ IdentityInputs EngineConfig::identityInputs() const noexcept
         .dispatch = dispatch,
         .observerPolls = observerPolls,
         .speculationBarrier = speculationBarrier,
+        .rowContextEntry = rowContextEntry,
     };
 }
 

@@ -145,6 +145,7 @@ using interpreter::Dispatch;
 using interpreter::isAvailable;
 
 // --- The compiled engine (EngineConfig::cpuFeatures, ::compile, ::spectre, ::speculationBarrier,
+// ::rowContextEntry,
 // ::codeMemory,
 // ::codeMemoryFactory, ::cpuProbe, ::stackBounds, ::nativeStackBytes) ---
 using compiler::compiledFeatures;
@@ -154,6 +155,7 @@ using LoadCancellation = compiler::CompileCancellation;
 using compiler::CompileError;
 using compiler::CompileErrorCode;
 using compiler::CompileLimits;
+using compiler::RowContextEntry;
 using compiler::SpectreGuard;
 using compiler::SpeculationBarrier;
 using compiler::machine::CpuFeature;

@@ -101,10 +101,13 @@ enum class Pattern : uint8_t
     /// A conversion of the low half whose operand is a single-use shuffle, in the block, that moves an
     /// operand's high doubleword down: the high half converted (HighHalf).
     HighHalfOperand,
+    /// An i32.wrap_i64's operand known below 2^32 (intermediate::knownBitsOf(): a shift right by 32 or
+    /// more, a mask, a zero extension): its register already holds the I32, its upper half zero.
+    NarrowI64Operand,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::HighHalfOperand;
+inline constexpr auto LastPattern = Pattern::NarrowI64Operand;
 
 /// The I32 operations every row of which writes a W register (Selection.def), so that their result's
 /// upper half is zero: Arm's rule that a write to a W register zeroes bits 63:32 of its X register. A memory
@@ -561,8 +564,9 @@ static_assert(
     isSelectionTableComplete(),
     "SelectionTable must hold its rows in Operation order, every operation with its baseline row last");
 
-/// The operations whose I32 result is a W register's write however they are selected, which zeroes the
-/// register's upper half: a load's, an atomic load's, and i32.wrap_i64's W move. Rows are decided before any
+/// The operations whose I32 result's register holds it with its upper half zero however they are selected:
+/// a load's and an atomic load's (a W register's write), and i32.wrap_i64's (a W move, or its operand's own
+/// register where that is known below 2^32). Rows are decided before any
 /// is emitted, so an extend reads such an I32 as it is (Pattern::ZeroExtendedI32Operand) by its operation;
 /// the guards of an index read it as it is only where its row did write it so (isZeroExtendedI32()). Not
 /// every I32: AAPCS64 leaves an I32 argument's upper half unspecified.
@@ -576,9 +580,12 @@ static_assert(std::ranges::all_of(SelectionTable,
                                   [](SelectionRow const& row) {
                                       return row.root != intermediate::Operation::I32WrapI64
                                              || (row.emitter.kind == EmitterKind::Move
-                                                 && row.emitter.form == Mnemonic::OrrW);
+                                                 && row.emitter.form == Mnemonic::OrrW)
+                                             || (row.pattern == Pattern::NarrowI64Operand
+                                                 && row.emitter.kind == EmitterKind::SameRegister);
                                   }),
-              "AlwaysWWrittenI32Operations: every i32.wrap_i64 row must be a W move");
+              "AlwaysWWrittenI32Operations: every i32.wrap_i64 row must be a W move, or keep an operand "
+              "known below 2^32 in its register");
 
 /// How often each row was selected, by one selector.
 struct SelectionStatistics

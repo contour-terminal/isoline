@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <isoline/compiler/BoundsMode.hpp>
+#include <isoline/compiler/RowContextEntry.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
@@ -472,10 +473,14 @@ class MachineFunction
     /// @param contextReload Whether it reloads its InstanceContext after every call.
     /// @param contextSlot Whether its frame keeps the context slot.
     /// @param speculationBarrier The compile's speculation policy (as the constructor above takes it).
+    /// @param rowContextEntry How the compile asks a call through a dispatch row to enter the row's context
+    ///                        (CompileConfig::rowContextEntry), which arm64's lowering resolves with the
+    ///                        speculation policy.
     MachineFunction(std::pmr::memory_resource& memory,
                     ContextReload contextReload,
                     ContextSlot contextSlot,
-                    SpeculationBarrier speculationBarrier = SpeculationBarrier::None);
+                    SpeculationBarrier speculationBarrier = SpeculationBarrier::None,
+                    RowContextEntry rowContextEntry = RowContextEntry::AlwaysLoaded);
 
     MachineFunction(MachineFunction&&) noexcept = default;
     MachineFunction(MachineFunction const&) = delete;
@@ -626,6 +631,9 @@ class MachineFunction
     /// The compile's speculation policy, None under SpectreGuard::Disabled (fixed at construction).
     [[nodiscard]] SpeculationBarrier speculationBarrier() const noexcept { return _speculationBarrier; }
 
+    /// How the compile asks a call through a dispatch row to enter the row's context (fixed at construction).
+    [[nodiscard]] RowContextEntry rowContextEntry() const noexcept { return _rowContextEntry; }
+
     /// The bytes of the function's frame's context slot (FrameLayout::contextSlotBytes): ContextSlotBytes
     /// where it keeps the slot, whether or not it reloads the context (fixed at construction).
     [[nodiscard]] uint64_t contextSlotBytes() const noexcept { return contextSlotBytesOf(_contextSlot); }
@@ -657,6 +665,7 @@ class MachineFunction
     ContextReload _contextReload;
     ContextSlot _contextSlot;
     SpeculationBarrier _speculationBarrier;
+    RowContextEntry _rowContextEntry; ///< rowContextEntry().
     std::pmr::vector<MachineSafepoint> _safepoints;
     std::pmr::vector<uint32_t> _rootCells; ///< Per virtual register, its root cell; empty before allocation.
     std::pmr::vector<RegisterClass> _registerClasses;

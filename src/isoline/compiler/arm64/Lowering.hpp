@@ -66,6 +66,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/RowContextEntry.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/arm64/AtomicInstructions.hpp>
@@ -276,32 +277,22 @@ static_assert(layoutOf(FrameCountPair[1]).offset == layoutOf(FrameCountPair[0]).
                          == layoutOf(FrameCountPair[1]).offset + 4,
               "the stack values and the call depth must be adjacent words, padding after the depth");
 
-/// How a call or tail call through a dispatch row enters the row's context (x27).
-enum class RowContextEntry : uint8_t
-{
-    /// Loaded into x17 and moved into x27 only where it differs (ruling
-    /// docs/design/rulings/p5b/2026-12-13-same-instance-calls-keep-the-context.md): a same-instance call
-    /// leaves x27 as it was, so nothing the callee derives from it waits on the row's load. A mispredicted
-    /// b.eq runs a cross-instance callee speculatively with the caller's context, within the caller's own
-    /// memories and tables.
-    SameInstanceKept,
-    /// Loaded into x27 unconditionally: no speculation window across instances, the row's load on the
-    /// callee's chain.
-    AlwaysLoaded,
-};
-
-/// One speculation policy's entry into a dispatch row's context.
+/// One speculation policy's rule for a dispatch row's context entry (compiler::RowContextEntry): the entry it
+/// forces whatever the compile asks, or none to take the compile's.
 struct RowContextEntryRow
 {
-    SpeculationBarrier barrier; ///< The policy (MachineFunction::speculationBarrier()).
-    RowContextEntry entry;      ///< How a call through a row enters its context under it.
+    SpeculationBarrier barrier;               ///< The policy (MachineFunction::speculationBarrier()).
+    std::optional<RowContextEntry> forced {}; ///< The entry it forces; none: the compile's choice.
 };
 
-/// Every speculation policy's entry into a row's context, in SpeculationBarrier order: the strict policy
-/// (AfterClamp) keeps no speculation window open, the default keeps a same-instance call's x27.
+/// Every speculation policy's rule, in SpeculationBarrier order (ruling
+/// docs/design/rulings/p5b/2026-12-15-row-context-always-loaded.md): the default (None) takes the compile's
+/// CompileConfig::rowContextEntry, AlwaysLoaded unless an embedder opts into SameInstanceKept; the strict
+/// policy (AfterClamp) keeps no speculation window open across instances, and so loads unconditionally
+/// whatever the compile asks.
 inline constexpr auto RowContextEntryTable = std::to_array<RowContextEntryRow>({
-    { .barrier = SpeculationBarrier::None, .entry = RowContextEntry::SameInstanceKept },
-    { .barrier = SpeculationBarrier::AfterClamp, .entry = RowContextEntry::AlwaysLoaded },
+    { .barrier = SpeculationBarrier::None, .forced = std::nullopt },
+    { .barrier = SpeculationBarrier::AfterClamp, .forced = RowContextEntry::AlwaysLoaded },
 });
 
 static_assert(RowContextEntryTable.size() == std::size_t { std::to_underlying(LastSpeculationBarrier) } + 1
@@ -312,10 +303,12 @@ static_assert(RowContextEntryTable.size() == std::size_t { std::to_underlying(La
                                          }),
               "RowContextEntryTable must have one row per SpeculationBarrier, in its order");
 
-/// How a call through a dispatch row enters its context under @p barrier.
-[[nodiscard]] constexpr RowContextEntry rowContextEntryOf(SpeculationBarrier barrier) noexcept
+/// How a call through a dispatch row enters its context under @p barrier when the compile asks for
+/// @p requested: the policy's forced entry, else the one asked for.
+[[nodiscard]] constexpr RowContextEntry rowContextEntryOf(SpeculationBarrier barrier,
+                                                          RowContextEntry requested) noexcept
 {
-    return RowContextEntryTable[std::to_underlying(barrier)].entry;
+    return RowContextEntryTable[std::to_underlying(barrier)].forced.value_or(requested);
 }
 
 /// What Pseudo::Entry's prologue does with the frame counts (its second operand): nothing, the charge, or
@@ -1253,7 +1246,7 @@ struct TableRowLoad
         runtime::TrapCode::Unreachable; ///< The trap of a null row: UninitializedElement.
 };
 
-/// loadTableRow: the dispatch row a table slot holds, in one load (ldur x), then `cmp row, #0` and a trap
+/// loadTableRow: the dispatch row a table slot holds, in one load (ldur x), then `cbz row` to a trap
 /// naming the index where it is null. Nothing selects the row, under either SpeculationBarrier: the store
 /// formed it within its rows where it made the slot (runtime::Store::slotOf(), storeRef's clamp and its
 /// csdb), and the slot's pointer is checkTable's, 0 under SpectreGuard::Enabled ahead of a mispredicted
@@ -1261,10 +1254,18 @@ struct TableRowLoad
 [[nodiscard]] machine::VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load);
 
 /// One checkFunctionReference's operands.
+/// Whether a function reference's check tests it for null.
+enum class ReferenceNullness : uint8_t
+{
+    Unknown,      ///< It may be null: tested, a null one trapping.
+    KnownNonNull, ///< A test or a trap that dominates the check ruled null out: not tested again.
+};
+
 struct FunctionReferenceCheck
 {
-    machine::VirtualRegister reference {}; ///< The Ref's word, null or not.
-    machine::VirtualRegister rows {};      ///< The store's dispatch rows.
+    machine::VirtualRegister reference {};                   ///< The Ref's word, null or not.
+    ReferenceNullness nullness = ReferenceNullness::Unknown; ///< Whether it may be null.
+    machine::VirtualRegister rows {};                        ///< The store's dispatch rows.
     /// Their capacity (ExecutionState::dispatchCapacity), which SpectreGuard::Enabled compares against;
     /// unread under SpectreGuard::Disabled.
     machine::VirtualRegister capacity {};
@@ -1273,7 +1274,8 @@ struct FunctionReferenceCheck
     SpeculationBarrier barrier = SpeculationBarrier::None;   ///< Whether its clamp is followed by csdb.
 };
 
-/// checkFunctionReference: a null reference's kind byte traps (`tst …, #0xff; b.eq trap`), then the row of
+/// checkFunctionReference: a null reference's kind byte traps (`tst …, #0xff; b.eq trap`) unless it is
+/// ReferenceNullness::KnownNonNull, then the row of
 /// the reference's address (word >> 32), rows + address × 24 (P5b Decision D8). The address is never compared
 /// to trap, as the store issued it; under SpectreGuard::Enabled it is compared against the rows' capacity,
 /// and at or past it `csel …, xzr, lo` (then csdb under SpeculationBarrier::AfterClamp) replaces the row's

@@ -57,7 +57,10 @@ auto const called = instance->call(*instance->function("run"), args, results);
    (`CompileRefused` past one), and seals the code once through `EngineConfig::codeMemory` (mapped pages
    by default; `CodeMemoryRefused` when the system refuses them). `spectre` clamps checked addresses
    (on by default), `speculationBarrier` follows each clamp with arm64's `csdb` (off by default:
-   [the ruling](design/rulings/p5b/2026-12-12-arm64-clamp-without-csdb.md)), and `nativeStackBytes` is the native stack an outermost invocation may take (under
+   [the ruling](design/rulings/p5b/2026-12-12-arm64-clamp-without-csdb.md)), `rowContextEntry` says
+   whether arm64's call through a dispatch row loads the callee's context always (`AlwaysLoaded`, the
+   default) or keeps it across a same-instance call (`SameInstanceKept`, which `speculationBarrier` overrides:
+   [the ruling](design/rulings/p5b/2026-12-15-row-context-always-loaded.md)), and `nativeStackBytes` is the native stack an outermost invocation may take (under
    *Deterministic mode*).
 2. **`Module`** is what `Engine::load()` makes of a module's bytes: decoded, validated, described
    (`imports()`, `exports()`) and, by the interpreter, lowered once, or by the compiled engine compiled and

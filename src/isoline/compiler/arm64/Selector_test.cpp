@@ -423,6 +423,11 @@ std::vector<Example> foldingExamples()
             Example { .name = "an f64 constant",
                       .module = moduleOf(F64, F64, code({ localGet(0), f64Const(bits), { 0x61 }, drop() })),
                       .options = {} });
+    // i32.wrap_i64 of an i64.shr_u by 61, known below 2^32: its operand's register (NarrowI64Operand).
+    result.push_back(Example {
+        .name = "a wrap of a narrow shift",
+        .module = moduleOf(I64, I64, code({ localGet(0), i64Const(61), { 0x88 }, { 0xA7 }, drop() })),
+        .options = {} });
     return result;
 }
 
@@ -573,7 +578,7 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         // The word, then the row: the address's row, kept for a function's kind only.
         case EmitterKind::StoreTableElement: return { { "SturX" }, { "AddShiftedX" }, { "SubsImmediateX" } };
         // The slot's row, then its null test naming the index.
-        case EmitterKind::LoadTableRow: return { { "LdurX" }, { "SubsImmediateX" }, { "TrapIfSubject" } };
+        case EmitterKind::LoadTableRow: return { { "LdurX" }, { "TrapIfZeroSubject" } };
         case EmitterKind::CheckFunctionReference:
             return {
                 { "AndsImmediateX" }, { "TrapIf", "TrapIfSubject" }, { "UbfmX" }, { "AddShiftedX" }
@@ -1592,11 +1597,16 @@ TEST_CASE("Arm64Selector.anIndexAWInstructionWroteIsNotZeroExtendedAgain")
                "(i32.const 7)))))",
                0,
                0 },
-             { "an i32.wrap_i64's, its own W move: the extend's and its own, none of the check's",
+             { "an i32.wrap_i64 of a shift right by 61, known below 2^32: no move",
+               "(module (memory 1) (func (param i64) (result i64) (i64.load (i32.wrap_i64 (i64.shr_u "
+               "(local.get 0) (i64.const 61))))))",
+               0,
+               0 },
+             { "an i32.wrap_i64 of a zero extension, known below 2^32: the extend's W move alone",
                "(module (memory 1) (func (param i32 i32) (result i64) (i64.load (i32.wrap_i64 "
                "(i64.extend_i32_u (local.get 0))))))",
                0,
-               2 },
+               1 },
              { "a parameter's",
                "(module (memory 1) (func (param i32) (result i64) (i64.load (local.get 0))))",
                0,
@@ -3301,5 +3311,129 @@ TEST_CASE("Arm64Selector.vectorSequencesAreWellFormedAtRunTime")
     {
         INFO(broken.name);
         CHECK_FALSE(isWellFormed(broken.row));
+    }
+}
+
+TEST_CASE("Arm64Selector.aViewsWordsAreOneLdpOnlyInTheirOrderAndSideBySide")
+{
+    // Memory 0's base and bound are read by one ldp where the bound's load comes right after the base's, as
+    // translation emits them (Translation::loadContext()). In the other order, or with the load of an
+    // execution-state field between them, each is an ldr of its own; the rewrites build both.
+    using isoline::compiler::intermediate::BlockId;
+    using isoline::compiler::intermediate::ContextValue;
+    using isoline::compiler::intermediate::Function;
+    // Where block 0 of the function loads context value @p value.
+    static constexpr auto LoadOf = [](Function& function, ContextValue value) {
+        auto& instructions = function.block(BlockId { 0 }).instructions;
+        auto const load = std::ranges::find_if(instructions, [&](uint32_t index) {
+            auto const& instruction = function.instruction(index);
+            return instruction.operation == Operation::LoadContext
+                   && function.immediates(instruction.immediates)[0] == std::to_underlying(value);
+        });
+        REQUIRE(load != instructions.end());
+        return load;
+    };
+    struct Row
+    {
+        std::string_view name;      ///< What the rewrite does.
+        void (*rewrite)(Function&); ///< Reorders block 0's loads.
+        std::ptrdiff_t pairs;       ///< The ldp of the view's words selected.
+    };
+    for (auto const& row: std::to_array<Row>({
+             { "as translated", [](Function&) {}, 1 },
+             { "the bound first",
+               [](Function& function) {
+                   std::iter_swap(LoadOf(function, ContextValue::Memory0Base),
+                                  LoadOf(function, ContextValue::Memory0Bound));
+               },
+               0 },
+             { "the step countdown's load between them",
+               [](Function& function) {
+                   auto const countdown = LoadOf(function, ContextValue::StepCountdown);
+                   auto const base = LoadOf(function, ContextValue::Memory0Base);
+                   REQUIRE(countdown < base);
+                   std::rotate(countdown, countdown + 1, base + 1);
+               },
+               0 },
+         }))
+    {
+        INFO(row.name);
+        auto const selected =
+            selectOf(isoline::compiler::arm64::testing::bytesOf(
+                         "(module (memory 1) (func (param i32) (result i32) (i32.load (local.get 0))))"),
+                     SelectionOptions { .frame = isoline::compiler::arm64::testing::FrameRewrite::None,
+                                        .rewrite = row.rewrite });
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::count(names, std::string_view { "LdpX" }) == row.pairs);
+    }
+}
+
+TEST_CASE("Arm64Selector.aLoopsBoundLimitIsMadeOnceWhereTheBoundIs")
+{
+    // Memory 0's base and bound, loaded one after the other, are one ldp of its view (after the view's own
+    // ldr); and the limit an index-clamped check compares its index with, bound − size, is made right after
+    // the bound's definition, once, before the loop whose every iteration's check reads it: no sub in the
+    // loop's body. The passes run first, as in a compile: the bound is no parameter of the loop.
+    constexpr auto Wat = std::string_view {
+        "(module (memory 1) (func (param i32) (result i64) (local i32 i64)"
+        " (loop $l (local.set 2 (i64.add (local.get 2) (i64.load (local.get 1))))"
+        " (br_if $l (i32.ne (local.tee 1 (i32.add (local.get 1) (i32.const 8))) (i32.const 64))))"
+        " (local.get 2)))"
+    };
+    auto const selected = selectOf(
+        isoline::compiler::arm64::testing::bytesOf(Wat),
+        SelectionOptions { .frame = isoline::compiler::arm64::testing::FrameRewrite::None,
+                           .optimization = isoline::compiler::arm64::testing::Optimization::Passes,
+                           .minimums = isoline::compiler::arm64::testing::MemoryMinimums::Declared });
+    auto const names = namesOf(*selected->function);
+    INFO(joined(names));
+    auto const view =
+        std::ranges::search(names, std::array<std::string_view, 3> { "LdrX", "LdpX", "SubImmediateX" });
+    REQUIRE_FALSE(view.empty());
+    CHECK(std::ranges::count(names, std::string_view { "SubImmediateX" }) == 1);
+    auto const check = std::ranges::find(names, std::string_view { "TrapIf" });
+    REQUIRE(check != names.end());
+    CHECK(view.begin() < check);
+}
+
+TEST_CASE("Arm64Selector.aCallRefTestsNoReferenceANullTestRuledOut")
+{
+    // call_ref tests its reference's kind byte for null (ands, then TrapIf) unless a test that dominates it
+    // ruled null out: br_on_null's branch, whose non-null edge leads to it, or ref.as_non_null's trap before
+    // it. A reference nothing tested, and one tested on another path only, are tested.
+    struct Row
+    {
+        std::string_view name;
+        std::string_view body;
+        std::size_t tests;
+    };
+    for (auto const& row: std::to_array<Row>({
+             { "untested", "(call_ref $f (local.get 0) (local.get 1))", 1 },
+             { "past br_on_null",
+               "(block $null (result i32) (call_ref $f (local.get 0) (br_on_null $null (local.get 1))) "
+               "(return))",
+               1 },
+             { "past ref.as_non_null", "(call_ref $f (local.get 0) (ref.as_non_null (local.get 1)))", 1 },
+             { "tested on another path",
+               "(if (result i32) (ref.is_null (local.get 1)) (then (i32.const 0))"
+               " (else (i32.const 1))) (drop) (call_ref $f (local.get 0) (local.get 1))",
+               2 },
+         }))
+    {
+        INFO(row.name);
+        auto const wat =
+            std::format("(module (type $f (func (param i32) (result i32))) (func (param i32) (param "
+                        "(ref null $f)) (result i32) {}))",
+                        row.body);
+        auto const selected = selectOf(
+            isoline::compiler::arm64::testing::bytesOf(wat),
+            SelectionOptions { .frame = isoline::compiler::arm64::testing::FrameRewrite::None,
+                               .optimization = isoline::compiler::arm64::testing::Optimization::Passes });
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::cmp_equal(std::ranges::count(names, std::string_view { "AndsImmediateX" })
+                                 + std::ranges::count(names, std::string_view { "TstImmediateX" }),
+                             row.tests));
     }
 }

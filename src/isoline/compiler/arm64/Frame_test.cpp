@@ -1342,13 +1342,133 @@ TEST_CASE("Arm64Lowering.entryWithoutAPollHasNoSlowPath")
     CHECK(bare.words.size() < polled.words.size());
 }
 
+TEST_CASE("Arm64Lowering.aSmallCheckedFrameHasNoNativeCheck")
+{
+    // A function whose frame is only checked (a leaf: no call, stub or poll but its entry's) builds a frame
+    // within machine::UncheckedLeafFrameBytes without a native stack check of its own: every way into it ran
+    // one that kept StubReserveBytes free. A function that calls still checks. Both modes.
+    auto const floor = static_cast<uint32_t>(
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::NativeStackFloor).offset);
+    auto const checks = [&](Disassembly const& function) {
+        return std::ranges::any_of(function.positionsOf(Mnemonic::LdrX), [&](std::size_t at) {
+            auto const word = function.words[at];
+            return registerAt(word, 5) == 28 && ((word >> 10) & 0xFFF) * 8 == floor;
+        });
+    };
+    constexpr auto Wat = std::string_view { R"((module
+  (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+  (func $caller (param i32) (result i32) (call $leaf (local.get 0))))
+)" };
+    for (auto const mode: { Deterministic, isoline::runtime::ExecutionMode::Production })
+    {
+        CAPTURE(static_cast<int>(mode));
+        auto const code = compiled(Wat, mode);
+        auto const leaf = functionOf(code, 0);
+        INFO(leaf.text());
+        CHECK_FALSE(checks(leaf));
+        auto const caller = functionOf(code, 1);
+        INFO(caller.text());
+        CHECK(checks(caller));
+    }
+    static_assert(isoline::compiler::machine::UncheckedLeafFrameBytes
+                  < isoline::compiler::machine::StubReserveBytes);
+}
+
+TEST_CASE("Arm64Frame.aLeafKeepsNoContextSlot")
+{
+    // A module with a cross-instance tail call keeps each function's context (x27) in its frame's slot and
+    // reloads it after every call (machine::ContextReload::AfterEveryCall), where it needs to: a function
+    // that catches nothing and whose direct calls all reach functions that return with its context
+    // (machine::ContextOnReturn::Kept) keeps no slot, and stores no x27: the leaf, and $middle, which calls
+    // it. The function that calls one that tail-calls through the table keeps its own.
+    constexpr auto Wat = std::string_view { R"((module
+  (type $t (func (param i32) (result i32)))
+  (table 1 funcref)
+  (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+  (func $middle (param i32) (result i32)
+    (return_call_indirect (type $t) (call $leaf (local.get 0)) (i32.const 0)))
+  (func $caller (param i32) (result i32) (i32.add (call $middle (local.get 0)) (i32.const 1))))
+)" };
+    auto const storesContext = [](Disassembly const& function) {
+        return std::ranges::any_of(function.positionsOf(Mnemonic::StrX), [&](std::size_t at) {
+            return registerAt(function.words[at], 0) == 27 && registerAt(function.words[at], 5) == 29;
+        });
+    };
+    auto const code = compiled(Wat);
+    for (auto const& [codeIndex, keeps]:
+         std::to_array<std::pair<uint32_t, bool>>({ { 0, false }, { 1, false }, { 2, true } }))
+    {
+        CAPTURE(codeIndex);
+        auto const function = functionOf(code, codeIndex);
+        INFO(function.text());
+        CHECK(storesContext(function) == keeps);
+    }
+}
+
+TEST_CASE("Arm64Frame.aCallReloadsTheContextOnlyWhereItsCalleeMayLeaveAnother")
+{
+    // In a module that reloads its context after every call (a cross-instance tail call keeps it in the frame
+    // slot), a direct call of a function that returns with its caller's context (ContextOnReturn::Kept: a
+    // leaf here) is followed by no reload of x27 from the slot, and one of a function that tail-calls through
+    // the table (MayBeForeign) by one.
+    constexpr auto Wat = std::string_view { R"((module
+  (type $t (func (param i32) (result i32)))
+  (table 1 funcref)
+  (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+  (func $foreign (param i32) (result i32) (return_call_indirect (type $t) (local.get 0) (i32.const 0)))
+  (func $caller (param i32) (result i32) (call $foreign (call $leaf (local.get 0)))))
+)" };
+    auto const slot = static_cast<uint32_t>(
+        isoline::compiler::contextSlot(isoline::compiler::machine::Architecture::Arm64).frameOffset);
+    auto const reloadsContext = [&](uint32_t word) {
+        return word == (uint32_t { 0xF940'0000U } | (slot / 8) << 10 | 29U << 5 | 27U);
+    };
+    auto const code = compiled(Wat);
+    auto const caller = functionOf(code, 2);
+    INFO(caller.text());
+    CHECK(std::ranges::count_if(caller.words, reloadsContext) == 1);
+    // The reload follows the second bl, the call of $foreign; none follows the first.
+    auto const calls = caller.positionsOf(Mnemonic::Bl);
+    REQUIRE(calls.size() == 2);
+    CHECK_FALSE(reloadsContext(caller.words[calls[0] + 1]));
+    CHECK(reloadsContext(caller.words[calls[1] + 1]));
+}
+
+TEST_CASE("Arm64Lowering.aMoveIntoARegisterHoldingItsValueIsLeftOut")
+{
+    // A value live across a call is copied out of its argument register into a callee-saved one at the
+    // entry; passed to the call, it is moved back into x0, which still holds it: the encoding leaves that
+    // move out, across the entry block's fall-through into the body too. A value the body changed in between
+    // is moved: the second call's argument, x0 the first call's result by then.
+    constexpr auto Wat = std::string_view { R"((module
+  (func $f (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+  (func (param i32) (result i32)
+    (i32.add (call $f (local.get 0)) (call $f (local.get 0)))))
+)" };
+    auto const code = compiled(Wat);
+    auto const function = functionOf(code, 1);
+    INFO(function.text());
+    auto const calls = function.positionsOf(Mnemonic::Bl);
+    REQUIRE(calls.size() == 2);
+    // mov x0, xN (orr x0, xzr, xN) right before each bl.
+    auto const movesIntoX0 = [&](std::size_t at) {
+        auto const word = function.words[at - 1];
+        return function.rows[at - 1] == Mnemonic::OrrX && registerAt(word, 0) == 0
+               && registerAt(word, 5) == 31;
+    };
+    CHECK_FALSE(movesIntoX0(calls[0]));
+    CHECK(movesIntoX0(calls[1]));
+}
+
 TEST_CASE("Arm64Lowering.nativeCheckAddsTheFrameByItsParts")
 {
     // The native check loads the floor (the limit with StubReserveBytes folded in) and adds the frame's bytes
     // alone by one add immediate per part: the 4 KiB multiples (lsl #12), then the rest, which a frame of a
-    // 4 KiB multiple has none of; then cmp sp, x16 directly, and b.lo.
+    // 4 KiB multiple has none of; then cmp sp, x16 directly, and b.lo. A function that calls, whose frame is
+    // charged: a small frame only checked has no native check (aSmallCheckedFrameHasNoNativeCheck).
     auto const additionsOf = [](uint64_t frameBytes) {
-        auto const function = encodedWithFrame(1, frameBytes);
+        auto const function = encodedWithFrame(
+            1, frameBytes, "(module (func (param i32) (result i32) (call 0 (local.get 0))))");
         INFO(function.text());
         auto const floor = static_cast<uint32_t>(
             isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::NativeStackFloor).offset);
@@ -1565,8 +1685,8 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
 {
     // The whole of a function that makes one dispatched call (P5b-a flat dispatch, T0), under each Spectre
     // mode arm64 has: no clamp; the clamps alone (SpeculationBarrier::None); and the clamps each followed by
-    // csdb, the dispatch row's context loaded unconditionally (SpeculationBarrier::AfterClamp). Each later
-    // change of the dispatch shows as a diff of these.
+    // csdb (SpeculationBarrier::AfterClamp). Each loads the dispatch row's context unconditionally, the
+    // default RowContextEntry. Each later change of the dispatch shows as a diff of these.
     struct Golden
     {
         std::string_view sample;             ///< DispatchSamples' row.
@@ -1604,15 +1724,13 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "StrX",
             "AddImmediateX",
             "LdrX",
-            "LdrX",
-            "LdrX",
+            "LdpX",
             "OrrW",
             "SubsX",
             "BCond",
             "AddShiftedX",
             "LdurX",
-            "SubsImmediateX",
-            "BCond",
+            "CbzX",
             "LdrW",
             "LdrX",
             "LdrW",
@@ -1622,9 +1740,6 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "LdrX",
             "CbzX",
             "LdrX",
-            "SubsX",
-            "BCond",
-            "OrrX",
             "Blr",
             "OrrX",
             "LdpX",
@@ -1738,16 +1853,14 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "StrX",
             "AddImmediateX",
             "LdrX",
-            "LdrX",
-            "LdrX",
+            "LdpX",
             "OrrW",
             "SubsX",
             "BCond",
             "AddShiftedX",
             "CselX",
             "LdurX",
-            "SubsImmediateX",
-            "BCond",
+            "CbzX",
             "LdrW",
             "LdrX",
             "LdrW",
@@ -1757,9 +1870,6 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "LdrX",
             "CbzX",
             "LdrX",
-            "SubsX",
-            "BCond",
-            "OrrX",
             "Blr",
             "OrrX",
             "LdpX",
@@ -1873,8 +1983,7 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "StrX",
             "AddImmediateX",
             "LdrX",
-            "LdrX",
-            "LdrX",
+            "LdpX",
             "OrrW",
             "SubsX",
             "BCond",
@@ -1882,8 +1991,7 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "CselX",
             "Csdb",
             "LdurX",
-            "SubsImmediateX",
-            "BCond",
+            "CbzX",
             "LdrW",
             "LdrX",
             "LdrW",
@@ -2004,17 +2112,14 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "BCond",
             "StpXPreIndex",
             "AddImmediateX",
-            "StrX",
             "LdrX",
-            "LdrX",
-            "LdrX",
+            "LdpX",
             "OrrW",
             "SubsX",
             "BCond",
             "AddShiftedX",
             "LdurX",
-            "SubsImmediateX",
-            "BCond",
+            "CbzX",
             "LdrW",
             "LdrX",
             "LdrW",
@@ -2027,9 +2132,6 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "LdrX",
             "CbzX",
             "LdrX",
-            "SubsX",
-            "BCond",
-            "OrrX",
             "LdpXPostIndex",
             "Autiasp",
             "OrrX",
@@ -2139,18 +2241,15 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "BCond",
             "StpXPreIndex",
             "AddImmediateX",
-            "StrX",
             "LdrX",
-            "LdrX",
-            "LdrX",
+            "LdpX",
             "OrrW",
             "SubsX",
             "BCond",
             "AddShiftedX",
             "CselX",
             "LdurX",
-            "SubsImmediateX",
-            "BCond",
+            "CbzX",
             "LdrW",
             "LdrX",
             "LdrW",
@@ -2163,9 +2262,6 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "LdrX",
             "CbzX",
             "LdrX",
-            "SubsX",
-            "BCond",
-            "OrrX",
             "LdpXPostIndex",
             "Autiasp",
             "OrrX",
@@ -2275,10 +2371,8 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "BCond",
             "StpXPreIndex",
             "AddImmediateX",
-            "StrX",
             "LdrX",
-            "LdrX",
-            "LdrX",
+            "LdpX",
             "OrrW",
             "SubsX",
             "BCond",
@@ -2286,8 +2380,7 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "CselX",
             "Csdb",
             "LdurX",
-            "SubsImmediateX",
-            "BCond",
+            "CbzX",
             "LdrW",
             "LdrX",
             "LdrW",
@@ -2421,9 +2514,6 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "LdrX",
             "CbzX",
             "LdrX",
-            "SubsX",
-            "BCond",
-            "OrrX",
             "Blr",
             "OrrX",
             "LdpX",
@@ -2540,9 +2630,6 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "LdrX",
             "CbzX",
             "LdrX",
-            "SubsX",
-            "BCond",
-            "OrrX",
             "Blr",
             "OrrX",
             "LdpX",

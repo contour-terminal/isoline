@@ -500,18 +500,23 @@ VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load)
 {
     auto const row = writer.create(RegisterClass::General);
     writer.emit(Mnemonic::LdurX, { writer.def(row), writer.at(load.slot, load.rowOffset) });
-    writer.emit(Mnemonic::SubsImmediateX,
-                { zeroRegister(machine::OperandRole::Def), writer.use(row), immediate(0), immediate(0) });
-    trapNaming(writer, ConditionCode::Equal, load.code, load.index);
+    // One cbz, naming the index (UninitializedElement's subject): no flags.
+    Require(std::ranges::contains(SubjectTrapCodes, load.code));
+    writer.emitTrap(Pseudo::TrapIfZeroSubject,
+                    { writer.use(row), immediate(std::to_underlying(load.code)), writer.use(load.index) });
     return row;
 }
 
 VirtualRegister checkFunctionReference(Writer const& writer, FunctionReferenceCheck const& check)
 {
     static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
-    writer.emit(Mnemonic::AndsImmediateX,
-                { zeroRegister(machine::OperandRole::Def), writer.use(check.reference), immediate(0xFF) });
-    trapIf(writer, ConditionCode::Equal, check.code);
+    if (check.nullness == ReferenceNullness::Unknown)
+    {
+        writer.emit(
+            Mnemonic::AndsImmediateX,
+            { zeroRegister(machine::OperandRole::Def), writer.use(check.reference), immediate(0xFF) });
+        trapIf(writer, ConditionCode::Equal, check.code);
+    }
     return guardedDispatchRowOf(
         writer, check.reference, check.rows, check.capacity, check.spectre, check.barrier);
 }
