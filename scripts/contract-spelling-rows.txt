@@ -450,7 +450,8 @@ compiler/x86_64/Selector.cpp | FunctionSelection::emitEntry | 1 | allocates (std
 compiler/x86_64/Selector.cpp | FunctionSelection::foldedLoadAt | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::compareFolded | 2 | a throwing interface
 compiler/x86_64/Selector.cpp | FunctionSelection::vectorSelect | 2 | calls a function that may throw
-compiler/x86_64/Selector.cpp | FunctionSelection::emitArithmetic | 4 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::floatArithmetic | 1 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::emitArithmetic | 5 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitMemory | 9 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitState | 2 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitControl | 6 | allocates (std::bad_alloc reaches the P17 boundary)

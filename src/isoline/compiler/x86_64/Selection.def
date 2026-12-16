@@ -9,7 +9,7 @@
 // - Name: the SelectionRowId enumerator.
 // - RootOperation: the intermediate::Operation it selects.
 // - Pattern: what it asks of the operands (Pattern): Any, RhsConst32, RhsNonZeroConst, HighRhsConst8, StoredConst,
-//   RhsSingleUseLoad, AddressAddConst, ScaledIndexAdd, CompareIntoBranch, CompareIntoSelect, CompareIntoTrap,
+//   RhsSingleUseLoad, RhsFloatConst, LhsFloatConst, AddressAddConst, ScaledIndexAdd, CompareIntoBranch, CompareIntoSelect, CompareIntoTrap,
 //   NarrowMemoryCopy, NarrowSharedMemoryCopy, UnusedResultConst, UnusedResult, StoredReadModifyWriteConst,
 //   StoredReadModifyWrite;
 //   and D23's fusions (Task 23c), each ahead of the rows it replaces: BitwiseTree3, RotateWordsByConstant,
@@ -29,8 +29,8 @@
 ISOLINE_SELECTION(Removed,           Removed,           Any,               Baseline, 0,  nothing())
 ISOLINE_SELECTION(I32Const,          I32Const,          Any,               Baseline, 1,  special(Constant))
 ISOLINE_SELECTION(I64Const,          I64Const,          Any,               Baseline, 1,  special(Constant))
-ISOLINE_SELECTION(F32Const,          F32Const,          Any,               Baseline, 2,  of(FloatConstant, MovdXR))
-ISOLINE_SELECTION(F64Const,          F64Const,          Any,               Baseline, 2,  of(FloatConstant, MovqXR))
+ISOLINE_SELECTION(F32Const,          F32Const,          Any,               Baseline, 1,  special(FloatConstant))
+ISOLINE_SELECTION(F64Const,          F64Const,          Any,               Baseline, 1,  special(FloatConstant))
 ISOLINE_SELECTION(I32Eqz,            I32Eqz,            Any,               Baseline, 3,  testZero(Test32RR))
 ISOLINE_SELECTION(I32EqImmediate,    I32Eq,             RhsConst32,        Baseline, 3,  compareImmediate(Cmp32RI, Cmp32RI8, Equal))
 ISOLINE_SELECTION(I32Eq,             I32Eq,             Any,               Baseline, 3,  compare(Cmp32RR, Equal))
@@ -183,12 +183,18 @@ ISOLINE_SELECTION(F32NearestSse41,   F32Nearest,        Any,               Sse41
 ISOLINE_SELECTION(F32Nearest,        F32Nearest,        Any,               Baseline, 8,  roundingStub(F32Nearest))
 ISOLINE_SELECTION(F32Sqrt,           F32Sqrt,           Any,               Baseline, 1,  of(Unary, SqrtssRR))
 ISOLINE_SELECTION(F32AddMemory,      F32Add,            RhsSingleUseLoad,  Baseline, 2,  of(FloatBinaryMemory, AddssRM))
+ISOLINE_SELECTION(F32AddConstant,    F32Add,            RhsFloatConst,     Baseline, 2,  of(FloatBinaryConstant, AddssRM))
+ISOLINE_SELECTION(F32AddConstantLeft, F32Add,            LhsFloatConst,     Baseline, 2,  of(FloatBinaryConstant, AddssRM))
 ISOLINE_SELECTION(F32Add,            F32Add,            Any,               Baseline, 2,  of(FloatBinary, AddssRR))
 ISOLINE_SELECTION(F32SubMemory,      F32Sub,            RhsSingleUseLoad,  Baseline, 2,  of(FloatBinaryMemory, SubssRM))
+ISOLINE_SELECTION(F32SubConstant,    F32Sub,            RhsFloatConst,     Baseline, 2,  of(FloatBinaryConstant, SubssRM))
 ISOLINE_SELECTION(F32Sub,            F32Sub,            Any,               Baseline, 2,  of(FloatBinary, SubssRR))
 ISOLINE_SELECTION(F32MulMemory,      F32Mul,            RhsSingleUseLoad,  Baseline, 2,  of(FloatBinaryMemory, MulssRM))
+ISOLINE_SELECTION(F32MulConstant,    F32Mul,            RhsFloatConst,     Baseline, 2,  of(FloatBinaryConstant, MulssRM))
+ISOLINE_SELECTION(F32MulConstantLeft, F32Mul,            LhsFloatConst,     Baseline, 2,  of(FloatBinaryConstant, MulssRM))
 ISOLINE_SELECTION(F32Mul,            F32Mul,            Any,               Baseline, 2,  of(FloatBinary, MulssRR))
 ISOLINE_SELECTION(F32DivMemory,      F32Div,            RhsSingleUseLoad,  Baseline, 2,  of(FloatBinaryMemory, DivssRM))
+ISOLINE_SELECTION(F32DivConstant,    F32Div,            RhsFloatConst,     Baseline, 2,  of(FloatBinaryConstant, DivssRM))
 ISOLINE_SELECTION(F32Div,            F32Div,            Any,               Baseline, 2,  of(FloatBinary, DivssRR))
 ISOLINE_SELECTION(F32Min,            F32Min,            Any,               Baseline, 10, sequence(FloatMin))
 ISOLINE_SELECTION(F32Max,            F32Max,            Any,               Baseline, 10, sequence(FloatMax))
@@ -205,12 +211,18 @@ ISOLINE_SELECTION(F64NearestSse41,   F64Nearest,        Any,               Sse41
 ISOLINE_SELECTION(F64Nearest,        F64Nearest,        Any,               Baseline, 8,  roundingStub(F64Nearest))
 ISOLINE_SELECTION(F64Sqrt,           F64Sqrt,           Any,               Baseline, 1,  of(Unary, SqrtsdRR))
 ISOLINE_SELECTION(F64AddMemory,      F64Add,            RhsSingleUseLoad,  Baseline, 2,  of(FloatBinaryMemory, AddsdRM))
+ISOLINE_SELECTION(F64AddConstant,    F64Add,            RhsFloatConst,     Baseline, 2,  of(FloatBinaryConstant, AddsdRM))
+ISOLINE_SELECTION(F64AddConstantLeft, F64Add,            LhsFloatConst,     Baseline, 2,  of(FloatBinaryConstant, AddsdRM))
 ISOLINE_SELECTION(F64Add,            F64Add,            Any,               Baseline, 2,  of(FloatBinary, AddsdRR))
 ISOLINE_SELECTION(F64SubMemory,      F64Sub,            RhsSingleUseLoad,  Baseline, 2,  of(FloatBinaryMemory, SubsdRM))
+ISOLINE_SELECTION(F64SubConstant,    F64Sub,            RhsFloatConst,     Baseline, 2,  of(FloatBinaryConstant, SubsdRM))
 ISOLINE_SELECTION(F64Sub,            F64Sub,            Any,               Baseline, 2,  of(FloatBinary, SubsdRR))
 ISOLINE_SELECTION(F64MulMemory,      F64Mul,            RhsSingleUseLoad,  Baseline, 2,  of(FloatBinaryMemory, MulsdRM))
+ISOLINE_SELECTION(F64MulConstant,    F64Mul,            RhsFloatConst,     Baseline, 2,  of(FloatBinaryConstant, MulsdRM))
+ISOLINE_SELECTION(F64MulConstantLeft, F64Mul,            LhsFloatConst,     Baseline, 2,  of(FloatBinaryConstant, MulsdRM))
 ISOLINE_SELECTION(F64Mul,            F64Mul,            Any,               Baseline, 2,  of(FloatBinary, MulsdRR))
 ISOLINE_SELECTION(F64DivMemory,      F64Div,            RhsSingleUseLoad,  Baseline, 2,  of(FloatBinaryMemory, DivsdRM))
+ISOLINE_SELECTION(F64DivConstant,    F64Div,            RhsFloatConst,     Baseline, 2,  of(FloatBinaryConstant, DivsdRM))
 ISOLINE_SELECTION(F64Div,            F64Div,            Any,               Baseline, 2,  of(FloatBinary, DivsdRR))
 ISOLINE_SELECTION(F64Min,            F64Min,            Any,               Baseline, 10, sequence(FloatMin))
 ISOLINE_SELECTION(F64Max,            F64Max,            Any,               Baseline, 10, sequence(FloatMax))

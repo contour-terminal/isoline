@@ -355,6 +355,30 @@ Example typeIdInARegister()
                          } } };
 }
 
+/// f32.const 1.5 or f64.const 1.5, by @p type.
+Bytes floatConstantOf(OperandType type)
+{
+    return type == OperandType::F32 ? Bytes { 0x43, 0x00, 0x00, 0xC0, 0x3F }
+                                    : Bytes { 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x3F };
+}
+
+/// The float operation @p name, of opcode @p op and operands of type @p operand, of a constant on either
+/// side, read from the function's pool; none for an integer operation.
+std::vector<Example> floatConstantExamples(std::string const& name, OperandType operand, Bytes const& op)
+{
+    auto result = std::vector<Example> {};
+    if (operand != OperandType::F32 && operand != OperandType::F64)
+        return result;
+    auto const type = valueTypeOf(operand);
+    auto const constant = floatConstantOf(operand);
+    for (auto const& [side, body]: { std::pair { " of a constant", code({ localGet(0), constant }) },
+                                     std::pair { " of a constant left", code({ constant, localGet(0) }) } })
+        result.push_back(Example { .name = name + side,
+                                   .module = moduleOf(type, type, code({ body, op, { 0x1A } })),
+                                   .options = {} });
+    return result;
+}
+
 /// Every opcode sample of the translation suite at @p features, and every numeric operation of two operands
 /// with its right operand a local, a constant and a load, with its comparisons into a branch and a select.
 std::vector<Example> examples()
@@ -406,6 +430,7 @@ std::vector<Example> examples()
             .name = name + " of a load",
             .module = moduleOf(type, type, code({ localGet(0), loadOf(operands[0]), op, { 0x1A } })),
             .options = {} });
+        std::ranges::move(floatConstantExamples(name, operands[0], op), std::back_inserter(result));
         if (!isInteger)
             continue;
         auto const constant = operands[0] == OperandType::I32 ? i32Const(7) : i64Const(-7);
@@ -1199,6 +1224,76 @@ TEST_CASE("Selector.rotatesByAConstantTakeThreeAddressesWithBmi2")
         CHECK_FALSE(std::ranges::contains(rorx, row.baseline));
         CHECK(std::ranges::count(rorx, std::string_view { "Mov64RR" })
               == std::ranges::count(baseline, std::string_view { "Mov64RR" }) - 1);
+    }
+}
+
+TEST_CASE("Selector.scalarFloatArithmeticReadsItsConstantsInMemory")
+{
+    // A float constant is the instruction's memory operand, an entry of the function's pool, on the right of
+    // any operation and, unless it is a NaN, on the left of a commutative one: nothing loads it into a
+    // register first (micro-float built seven in its loop, two instructions each). Under AVX the operation is
+    // its VEX form of three operands, and its other operand, which stays live here, is not copied first.
+    // NumericEdges.constantFloatOperandsMatchOnEdgeValues runs them all.
+    struct Row
+    {
+        std::string_view name;
+        ValueType type;
+        Bytes body;              ///< The operation of local 0 and the constant.
+        uint8_t add;             ///< The type's add, which reads local 0 again.
+        std::string_view legacy; ///< The form without AVX.
+        std::string_view vex;    ///< The form with it.
+        std::string_view load;   ///< The constant's load into a register, where it takes one; else empty.
+    };
+    auto const f32 = isoline::binary::F32;
+    auto const f64 = isoline::binary::F64;
+    auto const single = floatConstantOf(OperandType::F32);
+    auto const twice = floatConstantOf(OperandType::F64);
+    auto const nan = Bytes { 0x44, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x7F };
+    auto const rows = std::to_array<Row>({
+        { "x + c", f32, code({ localGet(0), single, { 0x92 } }), 0x92, "AddssRM", "VaddssRRM", "" },
+        { "c * x", f32, code({ single, localGet(0), { 0x94 } }), 0x92, "MulssRM", "VmulssRRM", "" },
+        { "x - c", f64, code({ localGet(0), twice, { 0xA1 } }), 0xA0, "SubsdRM", "VsubsdRRM", "" },
+        { "x / c", f64, code({ localGet(0), twice, { 0xA3 } }), 0xA0, "DivsdRM", "VdivsdRRM", "" },
+        { "c + x", f64, code({ twice, localGet(0), { 0xA0 } }), 0xA0, "AddsdRM", "VaddsdRRM", "" },
+        { "c - x", f64, code({ twice, localGet(0), { 0xA1 } }), 0xA0, "SubsdRR", "VsubsdRRR", "MovsdRM" },
+        { "c / x", f64, code({ twice, localGet(0), { 0xA3 } }), 0xA0, "DivsdRR", "VdivsdRRR", "MovsdRM" },
+        { "NaN * x", f64, code({ nan, localGet(0), { 0xA2 } }), 0xA0, "MulsdRR", "VmulsdRRR", "MovsdRM" },
+        { "x * NaN", f64, code({ localGet(0), nan, { 0xA2 } }), 0xA0, "MulsdRM", "VmulsdRRM", "" },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const body = code({ row.body, localGet(0), { row.add }, { 0x1A } });
+        auto const namesWith = [&](MachineCpuFeatures features) {
+            return namesOf(
+                *selectOf(moduleOf(row.type, row.type, body), SelectionOptions { .features = features })
+                     ->function);
+        };
+        auto const legacy = namesWith(MachineCpuFeatures {});
+        auto const vex = namesWith(MachineCpuFeatures {}.with(isoline::compiler::machine::CpuFeature::Avx));
+        INFO(joined(legacy) << " / " << joined(vex));
+        CHECK(std::ranges::contains(legacy, row.legacy));
+        CHECK(std::ranges::contains(vex, row.vex));
+        CHECK_FALSE(std::ranges::contains(vex, row.legacy));
+        for (auto const& names: { legacy, vex })
+        {
+            CHECK(std::ranges::count(names, std::string_view { "MovsdRM" }) == (row.load.empty() ? 0 : 1));
+            CHECK_FALSE(std::ranges::contains(names, std::string_view { "MovqXR" }));
+            CHECK_FALSE(std::ranges::contains(names, std::string_view { "MovdXR" }));
+        }
+        // Two copies of a first operand without AVX, the operation's and the add's; none with it.
+        CHECK(std::ranges::count(legacy, std::string_view { "MovapsRR" })
+              == std::ranges::count(vex, std::string_view { "MovapsRR" }) + 2);
+    }
+    SECTION("zero takes no pool entry")
+    {
+        auto const zero = Bytes { 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+        auto const selected = selectOf(moduleOf(f64, f64, code({ zero, localGet(0), { 0xA1 }, { 0x1A } })),
+                                       SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(selected->function->constants().empty());
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "MovsdRM" }));
     }
 }
 

@@ -646,6 +646,23 @@ inline constexpr auto VexFormTable = [] {
         { InsertpsRRI, VinsertpsRRRI },
         { UnpcklpdRR, VunpcklpdRRR },
         { ShufpdRRI, VshufpdRRRI },
+        // Scalar float arithmetic (#386): a register or memory second source, the destination its own.
+        { AddssRR, VaddssRRR },
+        { AddssRM, VaddssRRM },
+        { AddsdRR, VaddsdRRR },
+        { AddsdRM, VaddsdRRM },
+        { SubssRR, VsubssRRR },
+        { SubssRM, VsubssRRM },
+        { SubsdRR, VsubsdRRR },
+        { SubsdRM, VsubsdRRM },
+        { MulssRR, VmulssRRR },
+        { MulssRM, VmulssRRM },
+        { MulsdRR, VmulsdRRR },
+        { MulsdRM, VmulsdRRM },
+        { DivssRR, VdivssRRR },
+        { DivssRM, VdivssRRM },
+        { DivsdRR, VdivsdRRR },
+        { DivsdRM, VdivsdRRM },
     });
 }();
 
