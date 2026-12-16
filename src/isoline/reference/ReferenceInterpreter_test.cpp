@@ -41,6 +41,7 @@
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/FloatEnvironment.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
+#include <isoline/runtime/testing/TableElements.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/Validator.hpp>
 
@@ -2133,9 +2134,10 @@ TEST_CASE("ReferenceInterpreter.exceptionCapTraps")
     CHECK(harness.trap(0, { i32(16) }) == TrapCode::ExceptionLimitExceeded);
     // The slots hold the 16 exceptions, all distinct.
     auto const& table = harness.store().table(harness.store().moduleInstance(harness.address()).tables.at(0));
-    CHECK(table.elements()[0].kind == isoline::runtime::RefKind::Exn);
-    CHECK(table.elements()[0].address != table.elements()[15].address);
-    CHECK(table.elements()[16].kind == isoline::runtime::RefKind::Null);
+    CHECK(isoline::runtime::testing::elementsOf(table)[0].kind == isoline::runtime::RefKind::Exn);
+    CHECK(isoline::runtime::testing::elementsOf(table)[0].address
+          != isoline::runtime::testing::elementsOf(table)[15].address);
+    CHECK(isoline::runtime::testing::elementsOf(table)[16].kind == isoline::runtime::RefKind::Null);
 }
 
 TEST_CASE("ReferenceInterpreter.exceptionCrossesHost")
@@ -2831,8 +2833,8 @@ TEST_CASE("ReferenceInterpreter.tableOperationsPollPerElementGranule")
             code({ i32Const(Granule), { 0xD0, 0x70 }, i32Const((2 * Granule) + 1), { 0xFC, 0x11, 0x00 } }));
     auto counter = PollCounter {};
     auto harness = Harness { builder, {}, StoreLimits {}, &counter };
-    auto const& elements =
-        harness.store().table(harness.store().moduleInstance(harness.address()).tables.at(0)).elements();
+    auto const& elements = isoline::runtime::testing::elementsOf(
+        harness.store().table(harness.store().moduleInstance(harness.address()).tables.at(0)));
     auto const isFunction = [&](int32_t index) {
         REQUIRE(static_cast<std::size_t>(index) < elements.size());
         return elements[index].kind == isoline::runtime::RefKind::Func;
@@ -2868,8 +2870,8 @@ TEST_CASE("ReferenceInterpreter.tableCopyOntoItself")
     auto const before = counter.count(PollSite::BulkGranule);
     REQUIRE(harness.outcome(0).has_value());
     CHECK(counter.count(PollSite::BulkGranule) - before == 1);
-    auto const& elements =
-        harness.store().table(harness.store().moduleInstance(harness.address()).tables.at(0)).elements();
+    auto const& elements = isoline::runtime::testing::elementsOf(
+        harness.store().table(harness.store().moduleInstance(harness.address()).tables.at(0)));
     CHECK(elements[1].kind == isoline::runtime::RefKind::Func);
     CHECK(elements[2].kind == isoline::runtime::RefKind::Null);
 }

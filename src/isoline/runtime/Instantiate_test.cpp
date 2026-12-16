@@ -38,6 +38,7 @@
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/runtime/testing/ProvidedMemory.hpp>
+#include <isoline/runtime/testing/TableElements.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/Validator.hpp>
 
@@ -186,7 +187,7 @@ class PreparingExecutor final: public isoline::runtime::ICodeExecutor
         auto tables = std::vector<std::vector<Ref>> {};
         for (auto const table: instance.tables)
         {
-            auto const elements = store.table(table).elements();
+            auto const elements = isoline::runtime::testing::elementsOf(store.table(table));
             tables.emplace_back(elements.begin(), elements.end());
         }
         preparations.push_back(Preparation { .moduleInstance = moduleInstance,
@@ -372,10 +373,11 @@ TEST_CASE("Instantiate.preparesBeforeAnyElementIsWritten")
         // Nothing was written when it prepared; the first segment was written after.
         CHECK(prepared.tables
               == std::vector { std::vector { nullFunc, nullFunc }, std::vector { nullFunc } });
-        auto const elements = store.table(*imported).elements();
+        auto const elements = isoline::runtime::testing::elementsOf(store.table(*imported));
         CHECK(elements[1]
               == Ref { .kind = RefKind::Func, .heap = FuncRef.heap, .address = instance.functions[1] });
-        CHECK(store.table(instance.tables[1]).elements()[0].kind == RefKind::Func);
+        CHECK(isoline::runtime::testing::elementsOf(store.table(instance.tables[1]))[0].kind
+              == RefKind::Func);
     }
 
     SECTION("before the start function")
@@ -670,7 +672,7 @@ TEST_CASE("Instantiate.tableSegmentOutOfBounds")
     auto executor = StubExecutor {};
     auto const result = instantiate(store, executor, moduleOf(builder), {});
     CHECK(errorOf(result) == InstantiationError { Trap { TrapCode::OutOfBoundsTableAccess } });
-    auto const elements = store.table(0).elements();
+    auto const elements = isoline::runtime::testing::elementsOf(store.table(0));
     REQUIRE(elements.size() == 2);
     CHECK(elements[0].kind == RefKind::Null);
     CHECK(elements[1] == Ref { .kind = RefKind::Func, .heap = FuncRef.heap, .address = 0 });
@@ -705,7 +707,7 @@ TEST_CASE("Instantiate.segmentsDropped")
     REQUIRE(instance.data[1].has_value());
     CHECK(instance.data[1]->size() == 2);
     CHECK(store.memory(instance.memories[0]).bytes()[3] == std::byte { 0x11 });
-    CHECK(store.table(instance.tables[0]).elements()[0].kind == RefKind::Func);
+    CHECK(isoline::runtime::testing::elementsOf(store.table(instance.tables[0]))[0].kind == RefKind::Func);
 }
 
 TEST_CASE("Instantiate.globalsAndStart")
@@ -869,7 +871,7 @@ TEST_CASE("Instantiate.tableGrow")
     auto const init = Ref { .kind = RefKind::Func, .heap = FuncRef.heap, .address = 7 };
     CHECK(store.growTable(*table, 3, init) == std::unexpected { Refusal::TypeMaximum });
     CHECK(store.growTable(*table, 2, init) == 1U);
-    auto const elements = store.table(*table).elements();
+    auto const elements = isoline::runtime::testing::elementsOf(store.table(*table));
     REQUIRE(elements.size() == 3);
     CHECK(elements[0].kind == RefKind::Null);
     CHECK(elements[2] == init);
@@ -1419,7 +1421,7 @@ TEST_CASE("Instantiate.tableInitializer")
     auto const address = instantiate(store, interpreter, moduleOf(builder, FeatureSet::wasm3()), {});
     REQUIRE(address.has_value());
     auto const& instance = store.moduleInstance(*address);
-    auto const elements = store.table(instance.tables.at(0)).elements();
+    auto const elements = isoline::runtime::testing::elementsOf(store.table(instance.tables.at(0)));
     REQUIRE(elements.size() == 3);
     for (auto const& element: elements)
     {
