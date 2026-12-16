@@ -2059,7 +2059,9 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'modules')
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # 84 to 91 minutes on an ordinary runner, its own uncached build 53 of them; a slow one took a shard past two
+    # hours (2026-12-16).
+    timeout-minutes: 180
     # The GCC modules floor, 15.2, which no ubuntu-24.04 package provides. Pinned by the digest of the
     # tag's multi-arch index; its Python is externally managed, so the tools come as release archives.
     container: gcc:15.2.0@sha256:3ae15afe768b06d0c0fe088d822ba5f8045c26630bdacc8d8e7713cf5d8e7289
