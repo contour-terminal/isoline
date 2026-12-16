@@ -462,6 +462,20 @@ class JobGroupsTest(unittest.TestCase):
         rows = result["matrices"]["msvc"]["include"]
         self.assertEqual({(row["arch"], row["lane"], row["shards"]) for row in rows}, {("x64", "quick", 3)})
 
+    def test_gccIsNoLongerInTheQuickLane(self):
+        # The owner's decision of 2026-12-16: GCC's jobs are the gcc group, which the nightly and the full lane run,
+        # and a pull request through its label alone: no path rule, the local GCC gate compiles every change.
+        self.assertNotIn("Linux GCC (gcc-debug)", ciPlan.REQUIRED_CHECKS)
+        changed = ["src/isoline/cli/Main.cpp", "cmake/IsolinePedantic.cmake"]
+        self.assertNotIn("gcc", groupsOf(pullRequest(), changed=changed))
+        self.assertNotIn("gcc", groupsOf({}, eventName="push"))
+        self.assertIn("gcc", groupsOf({}, eventName="schedule"))
+        self.assertIn("gcc", groupsOf(pullRequest(labels=[ciPlan.FULL_LABEL])))
+        result = ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(labels=["ci:gcc"]), "")
+        self.assertEqual((result["lane"], result["groups"]), ("quick", ["gcc"]))
+        self.assertEqual({(row["preset"], row["lane"]) for row in result["matrices"]["gcc"]["include"]},
+                         {("gcc-debug", "quick")})
+
     def test_aGroupedConfigurationsGroupHoldsItsJobs(self):
         # BuildJobs.group names the group whose jobs are the configuration's build, shards and verdict; a
         # configuration of no group is a required check's.
@@ -967,8 +981,8 @@ class SelfHostedTest(unittest.TestCase):
 
     def test_ourRowsOfARequiredCheckTestTheHostedRunnersCpu(self):
         # Issue #178: our x86-64 machines have AVX-512 (the desktop's Zen 5) where the hosted runners have AVX2. Every
-        # row of ours on Linux, each a required check's, caps the engine's CPU features at the hosted runners' AVX2,
-        # so that it tests the AVX2 tiers a hosted run would, before the merge. The Mac is arm64, where the cap's x86
+        # row of ours on Linux, a required check's or the gcc group's, caps the engine's CPU features at the hosted
+        # runners' AVX2, so that it tests the AVX2 tiers a hosted run would, before the merge. The Mac is arm64, where the cap's x86
         # tiers mean nothing: its rows, like the hosted ones, stay uncapped.
         linuxCap = ciPlan.PLATFORMS["linux"].cpuFeatureCap
         self.assertEqual(linuxCap, "avx2")
@@ -981,7 +995,7 @@ class SelfHostedTest(unittest.TestCase):
                 for row in rows:
                     with self.subTest(job=job, lane=lane, build=row["build"]):
                         if row["runner"] == platform.labels and platform.cpuFeatureCap:
-                            self.assertFalse(ciPlan.BUILD_JOBS[job].group, "a row of ours is a required check's")
+                            self.assertIn(ciPlan.BUILD_JOBS[job].group, ("", "gcc"))
                             self.assertEqual(row["cpuFeatureCap"], platform.cpuFeatureCap)
                         else:
                             self.assertNotIn("cpuFeatureCap", row)

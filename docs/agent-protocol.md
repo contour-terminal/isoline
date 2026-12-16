@@ -147,7 +147,7 @@ Stopping for good, also unassign yourself, so the task returns to *Todo*.
 ## Merging
 
 A pull request is ready to merge when another session approved it, every thread is resolved, the checks it
-needs are green, and Merge flow rules 5 (the local Windows gate) and 6 (its performance, measured alone) are
+needs are green, and Merge flow rules 5 (the local Windows and GCC gates) and 6 (its performance, measured alone) are
 met. Any session may merge it; never your own without that approval, and never push `master`.
 Where sessions act as one account, GitHub never sees that approval and refuses `gh pr merge`: the train's green
 run is then what licenses `--admin`, as CONTRIBUTING.md's rule 6, step 3, says, and nothing else does.
