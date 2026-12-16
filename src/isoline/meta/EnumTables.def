@@ -292,6 +292,7 @@ ISOLINE_ENUM_TABLE(compiler::intermediate::OperandSignatureTable, compiler::inte
 ISOLINE_ENUM_TABLE(compiler::intermediate::ImmediateFieldTable, compiler::intermediate::LastImmediateField, compiler::intermediate::ImmediateFieldRow::field)
 ISOLINE_ENUM_TABLE(compiler::intermediate::ImmediateSchemaTable, compiler::intermediate::LastImmediateSchema, compiler::intermediate::ImmediateSchemaRow::schema)
 ISOLINE_ENUM_TABLE(compiler::intermediate::OperationTable, compiler::intermediate::LastOperation, compiler::intermediate::OperationRow::operation)
+ISOLINE_LAST_ENUMERATOR(compiler::intermediate::LastNullness, "no table is indexed by it: ImmediateFieldTable bounds a Nullness immediate by it")
 ISOLINE_ENUM_TABLE(compiler::intermediate::VerifierErrorTable, compiler::intermediate::LastVerifierErrorCode, compiler::intermediate::VerifierErrorRow::code)
 ISOLINE_LAST_ENUMERATOR(compiler::intermediate::LastExtension, "Extension indexes no table: it bounds the extension immediate's values (ImmediateFieldTable)")
 ISOLINE_KEYED_TABLE(compiler::intermediate::CountdownRuleTable, "the operations whose countdown rule is not their effect's, a subset of Operation")

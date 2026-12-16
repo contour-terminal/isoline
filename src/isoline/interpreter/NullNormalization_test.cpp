@@ -28,6 +28,7 @@
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/TableElements.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 // Every null is stored as its hierarchy's bottom, nofunc, noextern or noexn with type index 0, on every
@@ -449,7 +450,7 @@ inline constexpr auto FuncNull =
 void checkStoredNulls(Store const& store, isoline::runtime::ModuleInstance const& instance)
 {
     for (auto const address: instance.tables)
-        for (auto const& element: store.table(address).elements())
+        for (auto const& element: isoline::runtime::testing::elementsOf(store.table(address)))
         {
             auto const bottom = store.table(address).type.element.heap.kind == AbstractHeapType::Extern
                                     ? AbstractHeapType::NoExtern
@@ -544,7 +545,7 @@ TEST_CASE("HostBoundary.hostNullIsNormalized")
         store.addTable(TableType { .element = binary::FuncRef, .limits = { .min = 1, .max = 2 } }, HostNull);
     REQUIRE(table.has_value());
     REQUIRE(store.growTable(*table, 1, HostNull).has_value());
-    for (auto const& element: store.table(*table).elements())
+    for (auto const& element: isoline::runtime::testing::elementsOf(store.table(*table)))
         CHECK(isBottomNull(element, AbstractHeapType::NoFunc));
     auto const global =
         store.addGlobal(GlobalType { .type = binary::FuncRef, .mutability = Mutability::Var }, HostNull);

@@ -1027,8 +1027,7 @@ TEST_CASE("Arm64Hardening.tailBranchesRefuseOtherShapes")
     };
     auto const check = [](std::vector<uint32_t> const& words,
                           isoline::compiler::arm64::OsHardeningRow const& row) {
-        auto bytes = std::vector<std::byte>(4 * words.size());
-        std::memcpy(bytes.data(), words.data(), bytes.size());
+        auto const bytes = codeOf(words);
         auto direct = std::vector<uint32_t> {};
         if (words.back() == DirectB)
             direct.push_back(static_cast<uint32_t>(4 * (words.size() - 1)));
@@ -1123,8 +1122,7 @@ TEST_CASE("Arm64Hardening.returnsFollowTheirAuthentication")
     auto const ret = wordOf(Mnemonic::Ret);
     constexpr auto AddSp32 = uint32_t { 0x9100'83FF }; // add sp, sp, #32
     auto const verified = [](std::vector<uint32_t> const& words, std::vector<uint32_t> const& labels) {
-        auto bytes = std::vector<std::byte>(4 * words.size());
-        std::memcpy(bytes.data(), words.data(), bytes.size());
+        auto const bytes = codeOf(words);
         return isoline::compiler::arm64::verifyLandingPads(
             bytes, {}, labels, hardeningFor(OperatingSystemAbi::SystemV));
     };

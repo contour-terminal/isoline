@@ -11,7 +11,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <ranges>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -215,10 +214,6 @@ class TableInstance
     /// @param index A slot's index (checked: below size()).
     /// @return The reference, in its stored form.
     [[nodiscard]] Ref element(std::size_t index) const noexcept;
-
-    /// The references its slots hold, read only: a view of slots().
-    /// @return A random-access view of each slot's Ref, valid until the next growTable() of the table.
-    [[nodiscard]] auto elements() const noexcept { return slots() | std::views::transform(&RefSlot::ref); }
 
     /// Its slots, which a guest or the embedder may write, with slots a store made, but never resize.
     /// @return The slots; valid until the next growTable() of the table.

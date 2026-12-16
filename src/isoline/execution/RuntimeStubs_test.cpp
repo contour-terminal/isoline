@@ -41,6 +41,7 @@
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/WaiterTable.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
+#include <isoline/runtime/testing/TableElements.hpp>
 
 using isoline::compiler::ExecutionState;
 using isoline::compiler::FloatRoundOperation;
@@ -746,7 +747,7 @@ TEST_CASE("RuntimeStubs.doTheirWork")
         CHECK(runStub(*instance, RuntimeStub::MemoryGrow, { 0, 1 }).value == ~uint64_t { 0 });
         CHECK(store.memory(memory).bytes().size() == std::size_t { 2 } * 65'536);
         CHECK(runStub(*instance, RuntimeStub::TableGrow, { 0, 0, 2 }).value == 4);
-        CHECK(store.table(table).elements().size() == 6);
+        CHECK(isoline::runtime::testing::elementsOf(store.table(table)).size() == 6);
         CHECK(runStub(*instance, RuntimeStub::TableGrow, { 0, 0, uint64_t { 1 } << 40U }).value
               == ~uint64_t { 0 });
     }

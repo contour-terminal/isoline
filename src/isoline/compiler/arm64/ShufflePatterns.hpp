@@ -14,7 +14,6 @@
 #include <optional>
 #include <ranges>
 #include <span>
-#include <utility>
 
 #include <isoline/compiler/arm64/Encoder.hpp>
 
@@ -260,11 +259,16 @@ namespace detail
 [[nodiscard]] constexpr ShuffleMatch selectShuffle(
     ShuffleLanes const& lanes, std::span<ShufflePatternRow const> table = ShufflePatternTable) noexcept
 {
-    auto best = std::optional<std::pair<ShuffleMatch, uint8_t>> {};
+    constexpr auto Unmatched = uint32_t { 256 }; // above every row's cost
+    auto best = ShuffleMatch {};
+    auto cost = Unmatched;
     for (auto const& row: table)
-        if (auto const match = matchShuffle(row, lanes); match && (!best || row.cost < best->second))
-            best = std::pair { *match, row.cost };
-    return best ? best->first : ShuffleMatch {};
+        if (auto const match = matchShuffle(row, lanes); match && row.cost < cost)
+        {
+            best = *match;
+            cost = row.cost;
+        }
+    return best;
 }
 
 } // namespace isoline::compiler::arm64

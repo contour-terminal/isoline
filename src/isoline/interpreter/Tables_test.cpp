@@ -30,6 +30,7 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
+#include <isoline/runtime/testing/TableElements.hpp>
 
 // Tables, references and the table bulk operations on the interpreter, against the reference: the same
 // results, traps, granules and partial writes; nulls stored as their hierarchy's bottom; and the Spectre
@@ -129,7 +130,8 @@ constexpr auto LargeElements = uint32_t { (2 * BulkPollElements) + 100 };
 /// The references table 0 of @p harness holds.
 [[nodiscard]] std::vector<Ref> tableOf(Harness& harness)
 {
-    auto const elements = harness.store().table(harness.instance().tables.at(0)).elements();
+    auto const elements =
+        isoline::runtime::testing::elementsOf(harness.store().table(harness.instance().tables.at(0)));
     return { elements.begin(), elements.end() };
 }
 

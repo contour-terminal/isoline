@@ -813,12 +813,14 @@ class Invocation final: public runtime::IExceptionRoots
                 // A table of i32 addresses reads its index as 32 bits, whatever the slot's high bits hold.
                 auto const index =
                     narrowToAddressType(state.fp[site.operandSlot], table.type.limits.addressType);
-                // Spectre: the element is read at the masked index (elementChecked()), not at the guest's.
+                // Spectre: the element is read at the masked index (elementChecked()), not at the guest's,
+                // and here, not in a call of TableInstance::element(): scripts/check-spectre-select.py proves
+                // the mask reaches the read by tracing it within this code.
                 auto const checked = elementChecked(index, table.size());
                 if (!checked)
                     return std::unexpected { Trap { TrapCode::UndefinedElement,
                                                     std::bit_cast<int64_t>(index) } };
-                auto const element = table.element(*checked);
+                auto const element = table.slots()[*checked].ref();
                 if (element.kind == runtime::RefKind::Null)
                     return std::unexpected { Trap { TrapCode::UninitializedElement,
                                                     std::bit_cast<int64_t>(index) } };

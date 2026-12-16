@@ -1199,7 +1199,7 @@ template <OperationId Id>
         if (!index) [[unlikely]]
             return trapFlow(runtime::TrapCode::OutOfBoundsTableAccess);
         if constexpr (Id == OperationId::TableGet)
-            storeReference(table.element(*index), referenceSlots(fp, slotOperand<0>(pc)));
+            storeReference(table.slots()[*index].ref(), referenceSlots(fp, slotOperand<0>(pc)));
         else
             table.slots()[*index] =
                 context.store.slotOf(loadReference(referenceSlots(fp, slotOperand<1>(pc))));

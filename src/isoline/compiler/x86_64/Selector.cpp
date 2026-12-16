@@ -856,7 +856,7 @@ namespace
             // The tree's distinct leaves, in first-use order of the nodes in evaluation order (the last
             // found first: breadth-first order reversed). A node joins a tree of at most MaxBitwiseLeaves
             // leaves and takes one of them for at most two of its own: one leaf more at most.
-            auto const leavesOf = [&] {
+            auto const leavesOf = [&]() noexcept {
                 auto leaves = std::array<ValueId, MaxBitwiseLeaves + 1> {};
                 auto leafCount = std::size_t { 0 };
                 for (auto const node: members() | std::views::reverse)
