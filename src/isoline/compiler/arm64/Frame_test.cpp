@@ -1198,6 +1198,49 @@ namespace
 
 } // namespace
 
+TEST_CASE("Arm64Lowering.aDispatchedTailCallWithoutTailEntriesEntersTheRowsCode")
+{
+    // Where no tail entry can take this frame's release (a lowering outside a module's compile, whose labels
+    // name none), or none is left pending, a return_call_indirect enters through its row's code, never its
+    // tailCode: a pending release is given back here first, as D7's leaveFrame would have (one stp more of
+    // the two counts), and a frame whose leaveFrame is gone gives nothing back.
+    using isoline::compiler::FunctionDispatchField;
+    using isoline::compiler::intermediate::Function;
+    using isoline::compiler::intermediate::Operation;
+    static constexpr auto Wat = std::string_view {
+        "(module (type $t (func (param i32) (result i32))) (table 1 funcref) (func (type $t)"
+        " (return_call_indirect (type $t) (local.get 0) (i32.const 0))))"
+    };
+    auto const encodedWith = [](void (*rewrite)(Function&)) {
+        return encodedOf(
+            isoline::compiler::arm64::testing::SelectionOptions {
+                .frame = isoline::compiler::arm64::testing::FrameRewrite::None, .rewrite = rewrite },
+            1,
+            std::nullopt,
+            Wat);
+    };
+    auto const pending = encodedWith([](Function&) {});
+    auto const released = encodedWith([](Function& function) {
+        for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+            if (function.instruction(index).operation == Operation::LeaveFrame)
+                function.remove(index);
+    });
+    // ldr x11, [x9, #field]: the row's field into the tail call's target.
+    auto const loadsOf = [](Disassembly const& code, FunctionDispatchField field) {
+        auto const word = uint32_t { 0xF940'0000U }
+                          | static_cast<uint32_t>(isoline::compiler::layoutOf(field).offset / 8) << 10
+                          | 9U << 5 | 11U;
+        return std::ranges::count(code.words, word);
+    };
+    for (auto const* const code: { &pending, &released })
+    {
+        INFO(code->text());
+        CHECK(loadsOf(*code, FunctionDispatchField::Code) == 1);
+        CHECK(loadsOf(*code, FunctionDispatchField::TailCode) == 0);
+    }
+    CHECK(pending.positionsOf(Mnemonic::StpX).size() == released.positionsOf(Mnemonic::StpX).size() + 1);
+}
+
 TEST_CASE("Arm64Frame.allocatesPastTwentyFourBits")
 {
     // A frame's body past 16 MiB is past what two sub immediates reach (12 bits, shifted by 12, and 12 more):
