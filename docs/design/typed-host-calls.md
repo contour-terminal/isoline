@@ -23,8 +23,9 @@ It is the first of three projects, each with a design of its own, in this order:
   epoch interruption on, since Isoline's calls can always be interrupted.
   - **Beat:** ratio + A/A spread < 1.00. This is the target.
   - **Match:** the ratio is within the A/A spread of 1.00. This is the least that is accepted.
-- **Speed, arm64:** the same by instruction count on Linux CI, with the wall clock published beside it (the owner's
-  ruling of 2026-12-14 for the P5b cells).
+- **Speed, arm64:** the same two bars, and they decide as x86-64's do. The instruction count decides (Linux CI, the
+  owner's ruling of 2026-12-14 for the P5b cells): below 1.00 beats, up to 1.00 matches. The wall clock on Linux CI
+  must also be no worse than Wasmtime's plus the A/A spread, because the count does not show what an `isb` costs.
 - **Every guarantee of `Store::call()` holds**, with the same results, traps, step counts and limits.
 - **One handle for every engine.** An interpreter runs it through the checked call.
 
@@ -43,8 +44,9 @@ It is the first of three projects, each with a design of its own, in this order:
 
 - **It merges after P5's gates (#81, #89, #104) close.** It changes the entry code and the object format, which
   would invalidate their measurements and fuzz hours.
-- x86-64 (System V and Windows, with CET) and arm64 (Linux, macOS, Windows, with PAC and BTI). A host without a
-  generated entry takes the checked call.
+- x86-64 (System V and Windows, with CET) and arm64 (Linux, macOS and Windows, with PAC and BTI). A host without a
+  generated entry takes the checked call. An MSVC build for Windows arm64 runs no compiled code today
+  (`FloatEnvironmentUnpinned`), so its entry is emitted and checked, but not run.
 - AGENT.md: no `thread_local` in fiber-reachable code, no new dependency, no `NOLINT`.
 
 ## Approaches considered
@@ -85,12 +87,19 @@ unchanged, so every rare case keeps today's behaviour:
 | The function is the guest's and its code has a generated entry | host functions and interpreters have none |
 | No poll observer, and the budget is settled | an observed call must poll through the store |
 | The outermost call, on the thread's own stack, with no invocation scope held open | nested calls and fibers carry limits over from the call around them |
-| The stack's end is known for this thread, and settled for the grant | see the next section |
+| The stack's end is known for this thread, settled for the grant, and a Deterministic call's whole grant fits | see "What must still hold"; macOS' main thread is below |
+| The store's host scratch is large enough, and one more invocation may nest | both can change between calls |
 | The host's floating-point control register holds the IEEE defaults | otherwise it must be switched and restored |
 | No argument is a reference | a reference must be checked against the store |
 
 Nested calls (a host function calling back into the guest) stay on the checked path here. Project 2 takes them up,
 since they arise from guest-to-host calls.
+
+**The main thread on macOS and FreeBSD.** Its stack is never settled today, because it is not established that used
+stack survives a lowered `RLIMIT_STACK` there. A program calling from `main()` would then never take the fast lane.
+On macOS this is part of the work: establish whether it survives, by test and by the published kernel source, and
+settle it if so. If it does not, the main thread stays on the checked call and the documentation says so. FreeBSD
+stays on the checked call, as the platform is deferred.
 
 ### What the generated entry does
 
@@ -100,8 +109,9 @@ arguments in the registers C++ passes them in.
 
 1. Saves the host's callee-saved registers, as today's trampoline does.
 2. Sets the step budget, the stack-value budget, the call depth and the native stack floor in the execution state.
-3. Records its stack pointer, its fault-resume address and the shadow-stack pointer, so that traps, faults and
-   exceptions unwind to it as they do to today's trampoline.
+3. Records its stack pointer, its fault-resume address and the shadow-stack pointer, so that traps and faults leave
+   through it as they do through today's trampoline. Walks of the stack, for exceptions and for roots, end at it as
+   they end at today's entry adapter: the code index learns it as a part of its own.
 4. Moves the arguments to the internal convention and calls the function directly: one call where there are two
    today (trampoline, adapter).
 5. Settles the budgets, moves the result to its C++ register, restores the registers and returns.
@@ -116,14 +126,16 @@ trapped is read from the execution state's pending record; building the `CallErr
 | Step, depth and stack-value limits, `Store::used()` | set on entry and settled on every way out |
 | Interruption | unchanged: the function's own entry poll |
 | Native stack limit | the same floor as today, and a check that the entry itself fits above it |
-| A store moved to another thread (#390) | the thread's unique key is compared on every call. An address, a thread pointer or `pthread_self()` alone is not enough: a later thread can reuse each |
+| A store moved to another thread (#390) | the thread's key (`IStackBounds::threadKey()`) is compared on every call. On POSIX systems an address, a thread pointer or `pthread_self()` alone is not enough: a later thread can reuse each. On Windows the key stays the reservation's low end, which decides the answer by itself |
+| Coherent instructions on arm64 | today every entry runs an `isb`. The fast lane may skip it only where this thread has synchronized since the code it can reach was last published; otherwise it runs it |
+| Exnrefs among the results | marked escaped, as `Store::call()` does |
 | Exception roots, exit frame | a sweep during the call sees the same roots as today |
 | Floating-point environment | read on every call; anything but the defaults takes the checked call |
 | Refused grows (`CallError::refusedGrowth`) | reported per call, as today |
 | Traps, CET, PAC/BTI, unwind tables | the same rules as today's trampoline, held by the same verifier and structure checks |
 
-The thread key and the floating-point register are the two costs that cannot be prepared ahead. They are the main
-risk to the target, so they are measured first.
+The thread key, the floating-point register and, on arm64, the `isb` are the costs that cannot simply be prepared
+ahead. They are the main risk to the target, so they are measured first.
 
 ### The object format
 
@@ -153,9 +165,9 @@ goes up by one.
 ## Order of work, and when to stop
 
 1. The benchmark rows, so that the target is measured in our own harness.
-2. A throwaway prototype on x86-64 Linux for `(i32) -> i32` only, with every check in place.
-3. If the prototype matches or beats Wasmtime, the full design. If it does not, stop, and bring the owner a
-   breakdown of where the time goes before building more.
+2. A throwaway prototype for `(i32) -> i32` only, with every check in place: on x86-64 Linux, then on arm64.
+3. If both match or beat Wasmtime, the full design. If either does not, stop, and bring the owner a breakdown of
+   where the time goes before building more.
 
 ## Left to the builder
 
