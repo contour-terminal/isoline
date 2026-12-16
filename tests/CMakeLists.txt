@@ -703,6 +703,9 @@ if(Python3_Interpreter_FOUND)
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/build-kinds_test.py")
     set_tests_properties(fuzz-targets-table fuzz-build-kinds-table PROPERTIES LABELS lint)
     # The self-hosted runners' watchdog (docs/ci.md): when it turns the switch off, and that it never turns it on.
+    add_test(NAME nightly-run-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/nightly-run_test.py")
+    set_tests_properties(nightly-run-selftest PROPERTIES LABELS lint)
     add_test(NAME runner-watchdog-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/runner-watchdog_test.py")
     set_tests_properties(runner-watchdog-selftest PROPERTIES LABELS lint)

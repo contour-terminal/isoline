@@ -11,7 +11,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | --- | --- | --- | --- |
 | **quick** | every pull request push, every merge group, every master push | the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, and clang-format; the vendor and guest checks | none, unless labelled or matched |
 | **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
-| **nightly** | the schedule (Build 01:23 UTC, Benchmark arm64 03:07 UTC), a dispatch choosing it | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
+| **nightly** | a timer of ours by a dispatch, at night (the schedule, Build 01:23 UTC and Benchmark arm64 03:07 UTC, where it did not) | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
 
 | Group | Jobs | Measured | Tier | Label | Path rules |
 | --- | --- | --- | --- | --- | --- |
@@ -238,6 +238,26 @@ job that needs it; the few jobs that need no plan (clang-format, the vendor and 
 condition, `github.event.pull_request.draft != true` (`DRAFT_SKIP`). A draft's checks report as skipped: it cannot
 be merged or queued anyway. Marking it ready for review (`ready_for_review`) starts the run that counts, in the
 lane and groups its labels give.
+
+## The nightly runs
+
+Three workflows test master every night: Build's nightly lane, the whole differential corpus
+(`differential-nightly.yml`) and the arm64 benchmark bars (`benchmark-arm64.yml`). `NIGHT` in
+`scripts/nightly-run.py` holds them.
+
+- **A timer of ours starts them** at 23:00, 23:54 and 00:44, local time, by a dispatch on master: GitHub starts a
+  scheduled run when it has room, which for ours was 10 to 19 hours late on every day of December 2026 looked at. They
+  came in the afternoon then, and took the hosted runners the day's merges waited for. The timers are systemd user
+  units on one machine that is on at night: `scripts/nightly-run.py install` puts them there, `uninstall` removes them,
+  and `systemctl --user list-timers 'isoline-nightly-*'` shows them. The machine only sends the request.
+- **They leave our machines alone.** The nightly lane's jobs run on hosted runners whatever the switches say
+  (`HOSTED_LANES` in `scripts/ci-plan.py`): the machines stand beside people who sleep then. Only the plan and the
+  vendor check, seconds each, may take one.
+- **The schedules stay, as the fallback.** A scheduled run looks for the night's run first (the job
+  `yield-to-the-night`), and cancels itself when there is one. A night without one, the machine off or its login
+  expired, gets the late scheduled run in full. So does one whose check fails. A cancelled run was no run.
+- **The report covers both.** A failed nightly lane opens the issue *Nightly full CI fails on master*, or comments on
+  it, and the next green one closes it, whoever started it.
 
 ## The full lane
 

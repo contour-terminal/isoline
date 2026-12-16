@@ -1,4 +1,6 @@
 name: Build
+# A dispatched nightly run's title, which scripts/nightly-run.py knows it by; any other run keeps GitHub's.
+run-name: ${{ inputs.lane == 'nightly' && 'Nightly run' || '' }}
 
 # Three lanes and the job groups (docs/ci.md, scripts/ci-plan.py decides): a pull request, a merge group and a master
 # push run the quick lane, the five jobs the ruleset requires on fewer shards and the quick share of each suite; a
@@ -19,6 +21,8 @@ on:
   # pull_request: merge_group takes none, and a required check a filter skips would never report.
   merge_group:
   # 01:23 UTC, before differential-nightly.yml (02:17): the nightly lane on master, the compile caches' refresh.
+  # GitHub starts it hours late, so a timer of ours starts the nightly lane by a dispatch; this is its fallback
+  # (yield-to-the-night).
   schedule:
     - cron: "23 1 * * *"
   workflow_dispatch:
@@ -60,7 +64,7 @@ concurrency:
   # push does not cancel the nightly run (nor a dispatch): only a newer run of the same kind cancels one. A merge
   # group's ref is its own queue branch (gh-readonly-queue/master/pr-<number>-<sha>), so its run neither cancels
   # nor is cancelled by its pull request's run (refs/pull/<number>/merge) or another entry's.
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.differential-sample || '8' }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format('-{0}', github.event_name) || '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.differential-sample || '8' }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format('-{0}{1}', github.event_name, inputs.lane == 'nightly' && '-nightly' || '') || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -73,6 +77,25 @@ env:
   GCC_VERSION: "14"
 
 jobs:
+  # A late scheduled run cancels itself when a timer of ours made the night's run (docs/ci.md, "The nightly runs").
+  # Beside the other jobs, never before them: a job whose need was skipped is skipped with everything behind it.
+  yield-to-the-night:
+    name: Yield to the night's run
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+      - name: Cancel this run if the night has one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/nightly-run.py yield build.yml "$GITHUB_RUN_ID"
+
   # The run's lane, its job groups and the sharded jobs' matrices (scripts/ci-plan.py): every job of the full lane
   # outside a group waits on `lane == 'full'`, every group's job on its group being in `groups`, and the four
   # sharded jobs and their build jobs take their rows from here. A merge group's lane and groups follow its pull requests' labels, which
@@ -2561,7 +2584,7 @@ jobs:
   # next green night comments and closes it.
   nightly-report:
     name: Report the nightly run
-    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && github.event_name == 'schedule' }}
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && (github.event_name == 'schedule' || inputs.lane == 'nightly') }}
     needs: [plan, linux-clang-asan-result, linux-shadow-stack, linux-clang-tsan, linux-gcc-result, linux-gcc-cxx26,
             linux-gcc-s390x-qemu, linux-clang-coverage, linux-clang-libcxx-hardened, linux-clang-release-perf-arm64,
             linux-clang-differential, linux-encoding-oracle, linux-avx512-sde, x86-simd-tiers-sde,

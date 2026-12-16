@@ -257,6 +257,11 @@ RUNNER_JOBS = {
 PLANLESS_JOBS = ("plan", "vendor-check")
 PLAN_HOSTED_RUNNER = "ubuntu-24.04"
 
+# The condition of a job that only the schedule runs, whose events no pull request and no quick lane are: it needs no
+# plan, skips no draft, and stays on a hosted runner (scripts/nightly-run.py's yield-to-the-night, which looks for the
+# night's run whether or not a machine of ours is up).
+SCHEDULE_ONLY = "github.event_name == 'schedule'"
+
 # The kill switches: one repository variable per kind of runner (PLATFORMS), which the plan job reads. Only
 # SELF_HOSTED_ON gives a trusted run that kind; off, or absent, its jobs run hosted, so a dead runner never strands a
 # run. Any other value is warned of, and reads as off. The Linux one also decides for the plan, the verdicts and the
@@ -318,6 +323,10 @@ LANES = ("quick", "full", "nightly")
 # the full lane's jobs and matrices, and adds the nightly-tier groups.
 JOBS_LANE = {"quick": "quick", "full": "full", "nightly": "full"}
 
+# The lanes that leave our runners alone whatever the switches say: the machines stand beside people who sleep when the
+# nightly lane runs (the owner's decision of 2026-12-16). Only the jobs that need no plan, seconds each, may take one.
+HOSTED_LANES = ("nightly",)
+
 # The tier of a deferred platform's groups, which no lane enables whole and which have no path rules: they run only
 # through their label on a pull request, or a dispatch naming them, so their jobs stay ready for the platform's
 # revival without CI spending on them. FreeBSD's since the owner's decision of 2026-12-10 (features first, the
@@ -337,7 +346,8 @@ LANE_DOCS = {
               "clang-format; the vendor and guest checks"),
     "full": ("a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled",
              "every job, every test, every architecture"),
-    "nightly": ("the schedule (Build 01:23 UTC, Benchmark arm64 03:07 UTC), a dispatch choosing it", "the full lane"),
+    "nightly": ("a timer of ours by a dispatch, at night (the schedule, Build 01:23 UTC and Benchmark arm64 03:07 UTC, "
+                "where it did not)", "the full lane"),
 }
 
 
@@ -687,7 +697,8 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
     branch's full run that publishes its reports: the nightly one, or a dispatch of the full or nightly lane.
     storeSave is the minutes of STORE_SAVES when the run refreshes the compile cache's stores, None when it does
     not. docsOnly is whether the run changes documentation alone (DOC_PATHS), and runs no build or test job.
-    selfHosted is whether the run takes our runners (a trusted run, TRUST_RULES, of @p repository while
+    selfHosted is whether the run takes our runners (a trusted run, TRUST_RULES, of @p repository, its lane none of
+    HOSTED_LANES, while
     @p selfHostedSwitch, the Linux switch, is SELF_HOSTED_ON): then runners, RUNNER_JOBS' runs-on by job, names ours.
     @p switches holds every kind's switch by its variable's name (PLATFORMS), the Linux one defaulting to
     @p selfHostedSwitch; a sharded job takes SELF_HOSTED_MATRICES' rows where its kind's switch is on in a trusted
@@ -698,7 +709,7 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
     jobsLane = JOBS_LANE[lane]
     publish = jobsLane == "full" and eventName in ("schedule", "workflow_dispatch") and ref == DEFAULT_BRANCH_REF
     switches = {SELF_HOSTED_SWITCH: selfHostedSwitch, **(switches or {})}
-    trusted = trustedRun(eventName, ref, event, repository)
+    trusted = trustedRun(eventName, ref, event, repository) and lane not in HOSTED_LANES
     kindsOn = {kind for kind, platform in PLATFORMS.items() if trusted and switches.get(platform.switch) == SELF_HOSTED_ON}
     selfHosted = "linux" in kindsOn
     storeSave = STORE_SAVES.get(eventName) if ref == DEFAULT_BRANCH_REF else None
