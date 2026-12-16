@@ -1209,8 +1209,11 @@ namespace
         }
         // uncovered-end(numeric-shape-none)
 
-        /// Executes one instruction of the current frame, whose pc points past it already.
-        [[nodiscard]] Step execute(Instruction const& instruction)
+        /// Executes one instruction of the current frame, whose pc points past it already. Kept in run()'s
+        /// loop, its one caller: out of line, as Clang put it once the threads instructions had grown it,
+        /// every instruction paid for a call and its saved registers, a third more instructions in all
+        /// (#237).
+        [[nodiscard]] ISOLINE_RUNTIME_BULK Step execute(Instruction const& instruction)
         {
             auto const opcode = instruction.opcode;
             if (auto const shape = numericShape(opcode); shape != NumericShape::None)
@@ -1222,13 +1225,6 @@ namespace
             }
             if (auto const* row = binary::memoryAccessOf(opcode))
                 return accessMemory(*row, instruction);
-            if (auto const* row = binary::atomicAccessOf(opcode))
-                return atomicAccess(*row, instruction);
-            if (auto const constant = constantOf(*instance().module, instruction))
-            {
-                push(*constant);
-                return {};
-            }
 
             switch (opcode)
             {
@@ -1350,7 +1346,17 @@ namespace
                 // Vectors
                 case Opcode::I8x16Shuffle: shuffleBytes(instruction); return {};
 
-                default: break; // uncovered(execute-default)
+                // Constants and atomic accesses, asked for last, so that no other instruction pays for the
+                // asking.
+                default:
+                    if (auto const constant = constantOf(*instance().module, instruction))
+                    {
+                        push(*constant);
+                        return {};
+                    }
+                    if (auto const* row = binary::atomicAccessOf(opcode))
+                        return atomicAccess(*row, instruction);
+                    break; // uncovered(execute-default)
             }
             // uncovered-begin(execute-default)
             // Every instruction validation admits has a case above or a table row, which
