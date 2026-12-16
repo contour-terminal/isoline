@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/execution/TypedCallPrototype.hpp>
+
+#include <array>
+#include <span>
+#include <variant>
+
+namespace isoline::execution
+{
+
+TypedCallPrototype::TypedCallPrototype(api::Store& store, api::Function function):
+    _serial { store.id().serial() }, _slot { threadKeySlotForPrototype() }, _function { std::move(function) }
+{
+    _runtime = &api::testing::RuntimeAccess::runtimeOf(store);
+    auto& executor = static_cast<CompiledExecutor&>(api::testing::RuntimeAccess::executorOf(store));
+    _binding = &executor.bindingOf(*_runtime);
+    auto const& callee = _runtime->function(_function.address());
+    Require(!callee.isHost());
+    auto const& instance = *_binding->instances[callee.moduleInstance];
+    _module = instance.code.get();
+    _context = &instance.context;
+    _code = _module->function(callee.codeIndex);
+    _entry = std::bit_cast<Entry>(_module->at(_module->compiled().frames.back().functionOffset));
+    _grant = executor.config().nativeStackBytes;
+    _deterministic = executor.config().mode == runtime::ExecutionMode::Deterministic;
+    auto const& layout = runtime::hostFloatControlLayout();
+    _controlMask = layout.cleared | layout.set;
+    _controlDefaults = layout.set;
+    // The roots of an invocation at depth 1 on the thread's stack: the only ones the lane opens.
+    auto& native = _runtime->_threadContext._native;
+    auto const entries = std::exchange(native.entries, 1);
+    _roots.emplace(_binding->codeIndex, _binding->state, native);
+    native.entries = entries;
+}
+
+std::expected<uint32_t, api::CallError> TypedCallPrototype::slow(api::Store& store,
+                                                                 uint32_t argument,
+                                                                 std::uintptr_t stack) noexcept
+{
+    ++_slowCalls;
+    auto const arguments = std::array { api::Value { api::I32 { argument } } };
+    auto results = std::array { api::Value { api::I32 {} } };
+    auto const called = store.call(_function, arguments, results);
+    if (store.id().serial() == _serial && _binding->invocations == 0)
+    {
+        // Readies the lane for this thread: its stack known from the caller's frame on, its instructions coherent.
+        std::ignore = _binding->stack.lowestUsableAddress(stack, _grant);
+        _module->synchronizeThisThread();
+        _binding->synchronizedThread = ThreadStackBounds {}.threadKey().value_or(0);
+    }
+    if (!called)
+        return std::unexpected { called.error() };
+    return std::get<api::I32>(results[0]).bits;
+}
+
+std::expected<uint32_t, api::CallError> TypedCallPrototype::trapped(api::Store& /*store*/,
+                                                                    uint64_t values,
+                                                                    int64_t foreignValues,
+                                                                    runtime::GrowthRecord const& outer,
+                                                                    uint32_t result) noexcept
+{
+    auto& runtime = *_runtime;
+    auto& state = _binding->state;
+    auto& context = runtime._threadContext;
+    auto const maxValues = runtime._limits.maxStackValues;
+    auto const pending = std::exchange(state.pending, compiler::PendingAbrupt {});
+    if (pending.kind != compiler::PendingKind::None)
+        state.stackValuesLeft = static_cast<uint64_t>(static_cast<int64_t>(values) - foreignValues);
+    runtime._steps = runtime._limits.maxSteps - state.stepsLeft;
+    runtime._chargedStackValues = maxValues - state.stackValuesLeft;
+    runtime._frameAdmission.budget = runtime::BudgetState::Settled;
+    auto const grown = std::exchange(context._growthRecord, outer);
+    if (pending.kind == compiler::PendingKind::None)
+        return result;
+    if (pending.kind == compiler::PendingKind::Trap)
+    {
+        auto const subject = pending.subject == compiler::SubjectPresence::Present
+                                 ? std::optional { static_cast<int64_t>(pending.subjectBits) }
+                                 : std::nullopt;
+        return std::unexpected { api::CallError { .detail = runtime::Trap { pending.code, subject },
+                                                  .refusedGrowth = grown } };
+    }
+    auto const abrupt = *std::exchange(_binding->record.abrupt, std::nullopt);
+    Require(std::holds_alternative<runtime::Trap>(abrupt)); // SPIKE: a host failure or an exception is not mapped
+    return std::unexpected { api::CallError { .detail = std::get<runtime::Trap>(abrupt),
+                                              .refusedGrowth = grown } };
+}
+
+} // namespace isoline::execution

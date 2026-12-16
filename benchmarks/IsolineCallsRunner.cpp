@@ -16,6 +16,7 @@
 #include <print>
 #include <span>
 #include <string_view>
+#include <thread>
 #include <variant>
 
 #include <CallGuest.hpp>
@@ -26,6 +27,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/execution/TypedCallPrototype.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 
 namespace
@@ -71,6 +73,36 @@ CallTime timeChecked(uint32_t calls)
     });
 }
 
+/// SPIKE: the typed call, on a thread of its own, whose stack is settled on every system.
+CallTime timeTyped(uint32_t calls)
+{
+    auto measured = CallTime {};
+    auto thread = std::thread { [&] {
+        auto const engine = isoline::api::Engine { isoline::benchmarks::configuredForEngine(
+            isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled },
+            isoline::api::HostCpuFeatureProbe {}.features()) };
+        if (!engine.prepareThread())
+            fail("preparing the thread");
+        auto const allocator = engine.defaultMemoryAllocator();
+        auto const module = engine.load(std::as_bytes(std::span { isoline::benchmarks::IdentityModule }));
+        auto store = isoline::api::Store { engine, *allocator };
+        auto const instance = store.instantiate(*module, isoline::api::Imports {});
+        auto typed = isoline::execution::TypedCallPrototype {
+            store, *instance->function(isoline::benchmarks::IdentityExport)
+        };
+        measured = isoline::benchmarks::timeCalls(calls, [&](uint32_t value) {
+            auto const result = typed.call(store, value);
+            if (!result) [[unlikely]]
+                fail("a typed call");
+            return *result;
+        });
+        if (typed.slowCalls() > 2)
+            fail("staying in the fast lane");
+    } };
+    thread.join();
+    return measured;
+}
+
 /// The thread's key, which tells a call that its store came from another thread.
 CallTime timeThreadKey(uint32_t calls)
 {
@@ -97,6 +129,7 @@ struct KindRow
 
 constexpr auto KindTable = std::to_array<KindRow>({
     { .name = "checked", .time = &timeChecked },
+    { .name = "typed", .time = &timeTyped },
     { .name = "thread-key", .time = &timeThreadKey },
     { .name = "float-control", .time = &timeFloatControl },
 });

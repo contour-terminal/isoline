@@ -103,8 +103,12 @@ class ThreadStackBounds final: public IStackBounds
 /// - else once the answerKey() is found unchanged.
 /// Any other entry (another thread's, one from a shallower frame, or under another key) asks again. A
 /// refusal, or an answer without either key, is never kept.
+class TypedCallPrototype; // SPIKE (#385)
+
 class KnownStackBounds
 {
+    friend class TypedCallPrototype;
+
   public:
     /// Keeps the answers of @p bounds, which outlives it.
     explicit KnownStackBounds(IStackBounds const& bounds) noexcept: _bounds { &bounds } {}

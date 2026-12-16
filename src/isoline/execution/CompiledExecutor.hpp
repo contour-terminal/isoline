@@ -228,6 +228,7 @@ class CompiledExecutor final: public runtime::ICodeExecutor
 
   private:
     friend struct testing::ExecutorInternals;
+    friend class TypedCallPrototype; // SPIKE (#385)
 
     /// One instance as its code runs against it.
     struct InstanceBinding
@@ -257,6 +258,9 @@ class CompiledExecutor final: public runtime::ICodeExecutor
         /// The thread's stack bounds, kept across its outermost entries: a store runs on one thread at a
         /// time.
         KnownStackBounds stack;
+        /// SPIKE (#385): the thread that context-synchronized since the store's code last grew (its threadKey()); 0
+        /// for none. Set where an isb ran: prepareInstance() and the trampoline.
+        uint64_t synchronizedThread = 0;
     };
 
     CompiledExecutor(CompiledExecutorConfig config, IStackBounds const& stackBounds) noexcept;

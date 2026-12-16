@@ -249,6 +249,7 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
     // A host function that instantiates mid-call reaches the new code through a shared table without
     // re-entering the trampoline (and its isb): this thread synchronizes here instead.
     code->synchronizeThisThread();
+    binding.synchronizedThread = ThreadStackBounds {}.threadKey().value_or(0); // SPIKE (#385)
     // Its frames are walked by their return addresses (FrameWalker): the code is indexed where it is sealed.
     binding.codeIndex.add(code->compiled(), reinterpret_cast<std::uintptr_t>(code->at(0)));
     prepared->code = std::move(code);

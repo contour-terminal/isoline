@@ -293,6 +293,7 @@ namespace
                     !capped)
                     return std::unexpected { capped.error() };
             }
+            _target.emitTypedEntryPrototype(buffer, labels.trapExit); // SPIKE (#385): the last frame of the code
             // A Windows target's unwind table follows the code, DWORD-aligned, as data: its RVAs do not move
             // when the fixups are resolved, and it is sealed with the code.
             auto const unwindTable = unwindTableOf(buffer);

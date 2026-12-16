@@ -2632,6 +2632,7 @@ class HostCallRow(typing.NamedTuple):
 
 HOST_CALL_ROWS = (
     HostCallRow("isoline-checked", "benchmarks/isoline-calls-runner", "checked"),
+    HostCallRow("isoline-typed", "benchmarks/isoline-calls-runner", "typed", blocking=True),
     HostCallRow("isoline-thread-key", "benchmarks/isoline-calls-runner", "thread-key"),
     HostCallRow("isoline-float-control", "benchmarks/isoline-calls-runner", "float-control"),
     HostCallRow("wasmtime-checked", "wasmtime-calls-runner", "checked"),

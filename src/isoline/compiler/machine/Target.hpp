@@ -271,6 +271,10 @@ class ITarget
     /// @param trapExit The module's trap-exit label, not bound yet.
     virtual void emitEntryTrampoline(CodeBuffer& buffer, CodeLabel trapExit) const = 0;
 
+    /// SPIKE (#385): the typed entry of (i32) -> i32, after every adapter. Its frame is the trampoline's, so that the
+    /// trap exit leaves through it unchanged. Entry: (state, context, function, argument) -> result.
+    virtual void emitTypedEntryPrototype(CodeBuffer& /*buffer*/, CodeLabel /*trapExit*/) const {}
+
   protected:
     ITarget() = default;
     ITarget(ITarget const&) = default;

@@ -420,6 +420,47 @@ void Arm64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::Code
         buffer, start, IndirectTarget::Trampoline, assembler.boundOffsets(), _hardening, memory);
 }
 
+void Arm64Target::emitTypedEntryPrototype(machine::CodeBuffer& buffer, machine::CodeLabel trapExit) const
+{
+    // The trampoline's entry without its isb (the caller proves this thread synchronized) and without an adapter:
+    // the function is called here, its argument moved to the internal convention's first register, its result left
+    // where the host convention returns it.
+    static constexpr auto Before = std::to_array<TrampolineStep>({
+        TrampolineStep::EnterCallTarget,
+        TrampolineStep::PushFrameRecord,
+        TrampolineStep::SaveRegisters,
+        TrampolineStep::SetFramePointer,
+        TrampolineStep::AllocateShadowStackSlot,
+        TrampolineStep::SaveShadowStackPointer,
+        TrampolineStep::SetPinnedRegisters,
+    });
+    static constexpr auto After = std::to_array<TrampolineStep>({
+        TrampolineStep::RecordEntryStackPointer,
+        TrampolineStep::RecordFaultResume,
+        TrampolineStep::CallAdapter, // blr x2: the function itself
+        TrampolineStep::LeaveOnPending,
+    });
+    auto memory = std::pmr::unsynchronized_pool_resource {};
+    auto const start = buffer.offset();
+    auto assembler = BufferAssembler { buffer, {}, memory };
+    auto const hostSaves = hostSavesOf(memory);
+    auto const saves = savedAt(hostSaves, memory);
+    auto const frame = trampolineFrameBytes(hostSaves);
+    auto const& hardening = hardeningFor(_description.abi);
+    for (auto const step: Before)
+        emitStep(assembler, step, localOf(trapExit), frame, saves, hardening, memory);
+    emit(assembler,
+         Mnemonic::OrrW,
+         { reg(GeneralRegister::X0), reg(GeneralRegister::Zero), reg(GeneralRegister::X3) });
+    for (auto const step: After)
+        emitStep(assembler, step, localOf(trapExit), frame, saves, hardening, memory);
+    for (auto const step: TrampolineReturnRows)
+        emitStep(assembler, step, localOf(trapExit), frame, saves, hardening, memory);
+    buffer.closeFrame();
+    verifyFixedHardening(
+        buffer, start, IndirectTarget::Trampoline, assembler.boundOffsets(), _hardening, memory);
+}
+
 std::expected<void, CompileError> Arm64Target::emitEntryAdapter(binary::FuncType const& type,
                                                                 machine::CodeBuffer& buffer) const
 {

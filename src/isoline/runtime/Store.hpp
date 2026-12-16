@@ -1169,6 +1169,7 @@ class Store
   private:
     friend class RefusalScope;
     friend class HostCallScope;
+    friend class execution::TypedCallPrototype;
     friend class InvocationScope;
     friend class ExecutionContextSwitch;
     friend class SharedInvocationScope;

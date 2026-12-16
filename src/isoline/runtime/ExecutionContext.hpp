@@ -16,6 +16,11 @@ namespace isoline::fiber
 class FiberStack;
 } // namespace isoline::fiber
 
+namespace isoline::execution
+{
+class TypedCallPrototype; // SPIKE (#385)
+}
+
 namespace isoline::runtime
 {
 
@@ -172,6 +177,7 @@ class ExecutionContext
   private:
     friend class Store;
     friend class InvocationScope;
+    friend class execution::TypedCallPrototype;
     friend class SharedInvocationScope;
     friend class RefusalScope;
 

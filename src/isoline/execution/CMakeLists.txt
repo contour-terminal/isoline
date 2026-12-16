@@ -73,7 +73,8 @@ target_sources(isoline_core
         AlternateSignalStack.cpp
         CodeRegistry.cpp
         CompiledCodeIndex.cpp
-        CompiledExecutor.cpp
+        TypedCallPrototype.cpp
+            CompiledExecutor.cpp
         CompiledModuleCode.cpp
         CompiledRoots.cpp
         FaultClassification.cpp

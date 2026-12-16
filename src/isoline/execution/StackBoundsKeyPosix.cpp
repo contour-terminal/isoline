@@ -42,6 +42,12 @@ namespace
     }
 } // namespace
 
+pthread_key_t threadKeySlotForPrototype() noexcept; // SPIKE (#385)
+pthread_key_t threadKeySlotForPrototype() noexcept
+{
+    return *threadKeySlot();
+}
+
 std::optional<uint64_t> ThreadStackBounds::threadKey() const noexcept
 {
     auto const slot = threadKeySlot();
