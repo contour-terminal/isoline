@@ -22,10 +22,12 @@ It is the first of three projects, each with a design of its own, in this order:
   `(func (param i32) (result i32) (local.get 0))` against Wasmtime 50.0.3's `wasmtime_func_call_unchecked` with
   epoch interruption on, since Isoline's calls can always be interrupted.
   - **Beat:** ratio + A/A spread < 1.00. This is the target.
-  - **Match:** the ratio is within the A/A spread of 1.00. This is the least that is accepted.
-- **Speed, arm64:** the same two bars, and they decide as x86-64's do. The instruction count decides (Linux CI, the
-  owner's ruling of 2026-12-14 for the P5b cells): below 1.00 beats, up to 1.00 matches. The wall clock on Linux CI
-  must also be no worse than Wasmtime's plus the A/A spread, because the count does not show what an `isb` costs.
+  - **Match:** the ratio is within the A/A spread of 1.00.
+- **Speed, arm64:** the same target, with the same weight (the owner, 2026-12-16: Isoline has to beat Wasmtime on both
+  architectures). On Linux CI both the instruction count and the wall clock must beat Wasmtime's, the wall clock
+  with its A/A spread, because the count does not show what an `isb` costs.
+- **A match is accepted on neither by default.** Where the measurements show that beating is impossible with every
+  check in place, that is the owner's decision, on the evidence.
 - **Every guarantee of `Store::call()` holds**, with the same results, traps, step counts and limits.
 - **One handle for every engine.** An interpreter runs it through the checked call.
 
@@ -170,8 +172,8 @@ goes up by one.
 
 1. The benchmark rows, so that the target is measured in our own harness.
 2. A throwaway prototype for `(i32) -> i32` only, with every check in place: on x86-64 Linux, then on arm64.
-3. If both match or beat Wasmtime, the full design. If either does not, stop, and bring the owner a breakdown of
-   where the time goes before building more.
+3. If both beat Wasmtime, the full design. If either does not, stop, and bring the owner a breakdown of where the
+   time goes before building more.
 
 ## Left to the builder
 

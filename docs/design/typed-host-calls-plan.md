@@ -18,8 +18,8 @@ Phase 2, the full design, gets its plan after Task 5: what the prototypes measur
 
 ## Global constraints
 
-- Beat: ratio + A/A spread < 1.00. Match: the ratio within the A/A spread of 1.00 (wall clock, x86-64); an instruction
-  count up to 1.00, and a wall clock no worse than Wasmtime's plus the A/A spread (arm64, Linux CI).
+- The bar is to beat Wasmtime on both architectures: ratio + A/A spread < 1.00 by wall clock on x86-64; by
+  instruction count and by wall clock on arm64 (Linux CI). A match (within the spread of 1.00) goes to the owner.
 - The opponent is `wasmtime_func_call_unchecked` with epoch interruption on, both runtimes in one run.
 - No check may be dropped to reach the number. No `thread_local`, no `NOLINT`, no new dependency.
 - Today's trampoline and adapters keep their code and behaviour.
@@ -94,4 +94,4 @@ step, in the same loop.
 ## Task 5: Go or stop
 
 - [ ] Post both architectures' tables on #385: the ratio, the A/A spread, and where the time goes.
-- [ ] Both match or beat: write the phase 2 plan. Either misses: stop, and ask the owner.
+- [ ] Both beat: write the phase 2 plan. Either only matches, or misses: stop, and ask the owner.
