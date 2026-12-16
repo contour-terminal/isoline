@@ -1,6 +1,6 @@
 # Typed calls from the host into compiled code
 
-Issue [#385](https://github.com/contour-terminal/isoline/issues/385). Status: proposed, 2026-12-16.
+Issue [#385](https://github.com/contour-terminal/isoline/issues/385). Status: approved by the owner, 2026-12-16.
 
 ## Intent
 
@@ -42,8 +42,12 @@ It is the first of three projects, each with a design of its own, in this order:
 
 ## Constraints
 
-- **It merges after P5's gates (#81, #89, #104) close.** It changes the entry code and the object format, which
-  would invalidate their measurements and fuzz hours.
+- **It runs alongside P5's gates (#81, #89, #104)** and waits for none of them (the owner, 2026-12-16). So that
+  neither disturbs the other:
+  - P5's measurements, fuzz hours and full lane name the commit they ran on, and stand for it.
+  - The generated entry is added beside today's trampoline and adapters, whose code and behaviour do not change, so
+    what P5 measured still runs the same instructions.
+  - A change that would alter them lands after the gates, or P5's affected evidence is taken again.
 - x86-64 (System V and Windows, with CET) and arm64 (Linux, macOS and Windows, with PAC and BTI). A host without a
   generated entry takes the checked call. An MSVC build for Windows arm64 runs no compiled code today
   (`FloatEnvironmentUnpinned`), so its entry is emitted and checked, but not run.
