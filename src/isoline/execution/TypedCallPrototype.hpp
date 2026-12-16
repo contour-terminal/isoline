@@ -28,6 +28,17 @@ namespace isoline::execution
 /// The pthread key every thread's threadKey() is kept in (StackBoundsKeyPosix.cpp).
 [[nodiscard]] pthread_key_t threadKeySlotForPrototype() noexcept;
 
+/// What a timing-only call leaves out, to find where the time goes. Never Nothing but in the benchmark.
+enum class LeftOut : uint8_t
+{
+    Nothing,      ///< The call as designed.
+    FloatControl, ///< The floating-point control register's read.
+    ThreadKey,    ///< The thread key's read.
+    Both,         ///< Both reads.
+    Admission,    ///< Every condition.
+    WholeWord,    ///< Nothing, but the admission word is written a byte at a time, as at first.
+};
+
 class TypedCallPrototype
 {
   public:
@@ -38,6 +49,13 @@ class TypedCallPrototype
 
     TypedCallPrototype(api::Store& store, api::Function function);
 
+    /// The generated entry alone, on a state left ready: what the C++ around it adds is the rest.
+    [[nodiscard, gnu::always_inline]] uint32_t entryAlone(uint32_t argument) noexcept
+    {
+        return _entry(&_binding->state, _context, _code, argument);
+    }
+
+    template <LeftOut Without = LeftOut::Nothing>
     [[nodiscard, gnu::always_inline]] std::expected<uint32_t, api::CallError> call(api::Store& store,
                                                                                   uint32_t argument) noexcept
     {
@@ -48,7 +66,7 @@ class TypedCallPrototype
 #else
         asm volatile("movq %%rsp, %0" : "=r"(stack));
 #endif
-        if (store.id().serial() != _serial || !admits(stack)) [[unlikely]]
+        if (store.id().serial() != _serial || !admits<Without>(stack)) [[unlikely]]
             return slow(store, argument, stack);
         auto& runtime = *_runtime;
         auto& binding = *_binding;
@@ -70,7 +88,11 @@ class TypedCallPrototype
         native.foreignCallDepth = 0;
         native.foreignStackValues = 0;
         auto const outer = std::exchange(context._growthRecord, runtime::GrowthRecord {});
-        runtime._frameAdmission.budget = runtime::BudgetState::Lent;
+        // The whole word: the next call reads it whole, which a store of one of its bytes cannot forward to.
+        if constexpr (Without == LeftOut::WholeWord)
+            runtime._frameAdmission.budget = runtime::BudgetState::Lent;
+        else
+            storeAdmission(runtime, runtime::BudgetState::Lent);
         auto result = uint32_t {};
         {
             auto const registration = runtime::ExceptionRootsRegistration { runtime, *_roots };
@@ -89,7 +111,10 @@ class TypedCallPrototype
         Require(state.stepsLeft <= maxSteps && state.stackValuesLeft <= maxValues);
         runtime._steps = maxSteps - state.stepsLeft;
         runtime._chargedStackValues = maxValues - state.stackValuesLeft;
-        runtime._frameAdmission.budget = runtime::BudgetState::Settled;
+        if constexpr (Without == LeftOut::WholeWord)
+            runtime._frameAdmission.budget = runtime::BudgetState::Settled;
+        else
+            storeAdmission(runtime, runtime::BudgetState::Settled);
         context._growthRecord = outer;
         return result;
     }
@@ -98,21 +123,35 @@ class TypedCallPrototype
     [[nodiscard]] uint64_t slowCalls() const noexcept { return _slowCalls; }
 
   private:
+    static void storeAdmission(runtime::Store& store, runtime::BudgetState budget) noexcept
+    {
+        auto const word = std::bit_cast<uint16_t>(
+            runtime::FrameAdmission { .budget = budget, .observation = runtime::PollObservation::Idle });
+        __atomic_store_n(reinterpret_cast<uint16_t*>(&store._frameAdmission), word, __ATOMIC_RELAXED);
+    }
+
     /// Whether every condition of the fast lane holds (the design's table). What cannot change is checked when the
     /// handle is made: that the store has no observer, and admits an invocation. What holds for a thread for good,
     /// once its stack is settled, is prepared by its first call: the window of addresses a call may come from. And
     /// that this thread has synchronized with, and the scratch covers, all the store holds is one count compared.
+    template <LeftOut Without>
     [[nodiscard, gnu::always_inline]] bool admits(std::uintptr_t stack) const noexcept
     {
+        if constexpr (Without == LeftOut::Admission)
+            return true;
         auto const& runtime = *_runtime;
         auto const& context = runtime._threadContext;
-        auto const key = std::bit_cast<std::uintptr_t>(::pthread_getspecific(_slot));
+        auto key = _thread;
+        if constexpr (Without != LeftOut::ThreadKey && Without != LeftOut::Both)
+            key = std::bit_cast<std::uintptr_t>(::pthread_getspecific(_slot));
         if (key != _thread || stack - _window > _windowBytes || runtime._callableGeneration != _generation)
             return false;
         if (std::bit_cast<uint16_t>(runtime._frameAdmission) != 0 || runtime._context != &context
             || context._invocationDepth != 0 || context._heldDepth.has_value() || runtime.isStepBudgetHeld()
             || _binding->invocations != 0)
             return false;
+        if constexpr (Without == LeftOut::FloatControl || Without == LeftOut::Both)
+            return true;
 #if defined(__aarch64__)
         auto control = uint64_t {};
         asm volatile("mrs %0, fpcr" : "=r"(control));

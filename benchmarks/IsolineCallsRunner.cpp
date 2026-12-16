@@ -74,6 +74,7 @@ CallTime timeChecked(uint32_t calls)
 }
 
 /// SPIKE: the typed call, on a thread of its own, whose stack is settled on every system.
+template <isoline::execution::LeftOut Without, bool EntryAlone = false>
 CallTime timeTyped(uint32_t calls)
 {
     auto measured = CallTime {};
@@ -90,8 +91,17 @@ CallTime timeTyped(uint32_t calls)
         auto typed = isoline::execution::TypedCallPrototype {
             store, *instance->function(isoline::benchmarks::IdentityExport)
         };
+        if constexpr (EntryAlone)
+        {
+            std::ignore = typed.call(store, 1);
+            std::ignore = typed.call(store, 1);
+            measured = isoline::benchmarks::timeCalls(std::min(calls, uint32_t { 5'000 }),
+                                                      [&](uint32_t value) { return typed.entryAlone(value); });
+            measured.checksum = calls; // SPIKE: the state's step budget bounds how many run
+            return;
+        }
         measured = isoline::benchmarks::timeCalls(calls, [&](uint32_t value) {
-            auto const result = typed.call(store, value);
+            auto const result = typed.call<Without>(store, value);
             if (!result) [[unlikely]]
                 fail("a typed call");
             return *result;
@@ -129,7 +139,13 @@ struct KindRow
 
 constexpr auto KindTable = std::to_array<KindRow>({
     { .name = "checked", .time = &timeChecked },
-    { .name = "typed", .time = &timeTyped },
+    { .name = "typed", .time = &timeTyped<isoline::execution::LeftOut::Nothing> },
+    { .name = "typed-no-float", .time = &timeTyped<isoline::execution::LeftOut::FloatControl> },
+    { .name = "typed-no-key", .time = &timeTyped<isoline::execution::LeftOut::ThreadKey> },
+    { .name = "typed-neither", .time = &timeTyped<isoline::execution::LeftOut::Both> },
+    { .name = "typed-no-checks", .time = &timeTyped<isoline::execution::LeftOut::Admission> },
+    { .name = "typed-split-word", .time = &timeTyped<isoline::execution::LeftOut::WholeWord> },
+    { .name = "typed-entry-alone", .time = &timeTyped<isoline::execution::LeftOut::Nothing, true> },
     { .name = "thread-key", .time = &timeThreadKey },
     { .name = "float-control", .time = &timeFloatControl },
 });

@@ -12,11 +12,15 @@ env:
   LLVM_VERSION: "22"
 jobs:
   measure:
-    name: Typed calls (${{ matrix.runner }})
+    name: Typed calls (${{ matrix.runner }}, ${{ matrix.copy }})
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runner: [ubuntu-24.04]
+        copy: [1, 2, 3, 4] # the hosted x86-64 machines differ: AMD's and Intel's
+        include:
+          - runner: ubuntu-24.04-arm
+            copy: 1
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
@@ -36,15 +40,14 @@ jobs:
       - name: Time them
         run: |
           lscpu | grep -E 'Model name|^CPU\(s\)'
-          python3 -I scripts/benchmark.py host-calls --tree out/calls --core 2
-          python3 -I scripts/benchmark.py host-calls --tree out/calls --core 2
+          python3 -I scripts/benchmark.py host-calls --tree out/calls --core 2 --rounds 8 --calls 2000000
       - name: Count them
         if: ${{ !cancelled() }}
         run: |
           count() {
             valgrind --tool=callgrind --callgrind-out-file=/dev/null "$@" 2>&1 | sed -n 's/.*Collected : //p'
           }
-          for row in "benchmarks/isoline-calls-runner checked" "benchmarks/isoline-calls-runner typed" \
+          for row in "benchmarks/isoline-calls-runner typed" \
                      "wasmtime-calls-runner checked" "wasmtime-calls-runner unchecked"; do
             few=$(count out/calls/$row 10000); many=$(count out/calls/$row 110000)
             echo "$row: $(( (many - few) / 100000 )) instructions a call"
