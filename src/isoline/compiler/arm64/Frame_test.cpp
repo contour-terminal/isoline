@@ -1395,7 +1395,7 @@ TEST_CASE("Arm64Frame.aLeafKeepsNoContextSlot")
         });
     };
     auto const code = compiled(Wat);
-    for (auto const [codeIndex, keeps]:
+    for (auto const& [codeIndex, keeps]:
          std::to_array<std::pair<uint32_t, bool>>({ { 0, false }, { 1, false }, { 2, true } }))
     {
         CAPTURE(codeIndex);
