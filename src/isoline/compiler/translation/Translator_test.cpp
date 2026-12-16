@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Assert.hpp>
 #include <core/Utils.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -2013,14 +2014,19 @@ TEST_CASE("Translator.vectorLoadOfNamesWholeVectorLoadsAlone")
     using isoline::binary::Opcode;
     using isoline::compiler::intermediate::VectorLoad;
     using isoline::compiler::translation::vectorLoadOf;
-    CHECK(vectorLoadOf(*memoryAccessOf(Opcode::V128Load)) == VectorLoad::Plain);
-    CHECK(vectorLoadOf(*memoryAccessOf(Opcode::V128Load8x8S)) == VectorLoad::Extend8x8S);
+    auto const accessOf = [](Opcode opcode) {
+        auto const* const access = memoryAccessOf(opcode);
+        Require(access != nullptr); // every opcode here has its row
+        return *access;
+    };
+    CHECK(vectorLoadOf(accessOf(Opcode::V128Load)) == VectorLoad::Plain);
+    CHECK(vectorLoadOf(accessOf(Opcode::V128Load8x8S)) == VectorLoad::Extend8x8S);
     for (auto const opcode: { Opcode::I32Load, Opcode::I64Load32U, Opcode::V128Load8Lane, Opcode::V128Store })
     {
         INFO(isoline::binary::opcodeInfo(opcode).text);
-        CHECK_FALSE(vectorLoadOf(*memoryAccessOf(opcode)).has_value());
+        CHECK_FALSE(vectorLoadOf(accessOf(opcode)).has_value());
     }
-    auto unlisted = *memoryAccessOf(Opcode::V128Load32Splat);
+    auto unlisted = accessOf(Opcode::V128Load32Splat);
     unlisted.width = 16;
     CHECK_FALSE(vectorLoadOf(unlisted).has_value());
 }
