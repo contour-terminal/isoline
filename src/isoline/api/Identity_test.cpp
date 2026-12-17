@@ -453,22 +453,24 @@ TEST_CASE("Identity.speculationBarrierKeysTheCompiledEngine")
 
 TEST_CASE("Identity.rowContextEntryIsPartOfTheIdentity")
 {
-    // Ruling 2026-12-15 (arm64's row context loaded unconditionally): EngineConfig::rowContextEntry reaches
-    // the identity, so a module compiled to keep a same-instance caller's context never runs in a store of
-    // an engine that loads it, nor shares its cached artifact; the interpreters ignore it and keep the
-    // default, AlwaysLoaded.
+    // Ruling 2026-12-17 (a same-instance caller's context kept by default): EngineConfig::rowContextEntry
+    // reaches the identity, so a module compiled to keep that context never runs in a store of an engine that
+    // loads it, nor shares its cached artifact; the interpreters ignore it and keep the default,
+    // SameInstanceKept.
     using isoline::compiler::RowContextEntry;
     auto config = EngineConfig { .engine = ExecutionEngine::Compiled };
-    REQUIRE(config.rowContextEntry == RowContextEntry::AlwaysLoaded);
-    auto const loaded = config.identity();
-    config.rowContextEntry = RowContextEntry::SameInstanceKept;
+    REQUIRE(config.rowContextEntry == RowContextEntry::SameInstanceKept);
     auto const kept = config.identity();
+    config.rowContextEntry = RowContextEntry::AlwaysLoaded;
+    auto const loaded = config.identity();
     CHECK(kept != loaded);
     CHECK(kept.rowContextEntry == RowContextEntry::SameInstanceKept);
     CHECK(isoline::api::compileConfigOf(kept).rowContextEntry == RowContextEntry::SameInstanceKept);
+    CHECK(loaded.rowContextEntry == RowContextEntry::AlwaysLoaded);
+    CHECK(isoline::api::compileConfigOf(loaded).rowContextEntry == RowContextEntry::AlwaysLoaded);
     CHECK(isoline::cache::encodeIdentity(kept) != isoline::cache::encodeIdentity(loaded));
     config.engine = ExecutionEngine::Interpreter;
-    CHECK(config.identity().rowContextEntry == RowContextEntry::AlwaysLoaded);
+    CHECK(config.identity().rowContextEntry == RowContextEntry::SameInstanceKept);
 }
 
 TEST_CASE("Identity.hostTargetIsTheBuildsHost")

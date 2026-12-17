@@ -162,7 +162,7 @@ struct Field
         { 21, { limits.maxRootCells } },                 //
         { 22, { limits.maxStackMapSlots } },             //
         { 23, { 0 } },                                   // speculation barrier: None
-        { 24, { 0 } },                                   // row context entry: AlwaysLoaded
+        { 24, { 1 } },                                   // row context entry: SameInstanceKept
     };
 }
 

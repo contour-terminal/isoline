@@ -1729,8 +1729,9 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
 {
     // The whole of a function that makes one dispatched call (P5b-a flat dispatch, T0), under each Spectre
     // mode arm64 has: no clamp; the clamps alone (SpeculationBarrier::None); and the clamps each followed by
-    // csdb (SpeculationBarrier::AfterClamp). Each loads the dispatch row's context unconditionally, the
-    // default RowContextEntry. Each later change of the dispatch shows as a diff of these.
+    // csdb (SpeculationBarrier::AfterClamp). Each enters the dispatch row's context as the default
+    // RowContextEntry (SameInstanceKept) does: moved only where it differs, and loaded unconditionally under
+    // AfterClamp. Each later change of the dispatch shows as a diff of these.
     struct Golden
     {
         std::string_view sample;             ///< DispatchSamples' row.
@@ -1784,6 +1785,9 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "LdrX",
             "CbzX",
             "LdrX",
+            "SubsX",
+            "BCond",
+            "OrrX",
             "Blr",
             "OrrX",
             "LdpX",
@@ -1914,6 +1918,9 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "LdrX",
             "CbzX",
             "LdrX",
+            "SubsX",
+            "BCond",
+            "OrrX",
             "Blr",
             "OrrX",
             "LdpX",
@@ -2174,6 +2181,9 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "CbzX",
             "MovzX",
             "LdrX",
+            "SubsX",
+            "BCond",
+            "OrrX",
             "LdpXPostIndex",
             "Autiasp",
             "OrrX",
@@ -2310,6 +2320,9 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "CbzX",
             "MovzX",
             "LdrX",
+            "SubsX",
+            "BCond",
+            "OrrX",
             "LdpXPostIndex",
             "Autiasp",
             "OrrX",
@@ -2575,6 +2588,9 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "LdrX",
             "CbzX",
             "LdrX",
+            "SubsX",
+            "BCond",
+            "OrrX",
             "Blr",
             "OrrX",
             "LdpX",
@@ -2690,6 +2706,9 @@ TEST_CASE("Arm64Lowering.dispatchSequencesAreGolden")
             "LdrX",
             "CbzX",
             "LdrX",
+            "SubsX",
+            "BCond",
+            "OrrX",
             "Blr",
             "OrrX",
             "LdpX",

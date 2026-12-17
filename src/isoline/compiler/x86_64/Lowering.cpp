@@ -16,6 +16,7 @@
 #include <utility>
 
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/RowContextEntry.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
@@ -2334,6 +2335,25 @@ namespace
         assembler.jumpTo(exhausted, ConditionCode::Below);
     }
 
+    /// r14, the context of the dispatch row at r10, as the speculation policy and the compile choose
+    /// (rowContextEntryOf()): AlwaysLoaded loads it; SameInstanceKept moves it only where it differs, so that
+    /// nothing a same-instance callee derives from r14 waits on the row's load (#396).
+    void enterRowContext(FunctionEmitter& emitter)
+    {
+        auto& assembler = emitter.assembler();
+        auto const context = at(Gpr::R10, offsetOf(FunctionDispatchField::Context));
+        auto const& function = emitter.function();
+        auto const entry = rowContextEntryOf(function.speculationBarrier(), function.rowContextEntry());
+        auto const same = assembler.label();
+        if (entry == RowContextEntry::SameInstanceKept)
+        {
+            assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::R14), context });
+            assembler.jumpTo(same, ConditionCode::Equal);
+        }
+        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R14), context });
+        assembler.bind(same);
+    }
+
     /// entryCharge()'s test alone, for a frame only checked: the depth left against 0 and the stack values
     /// left against the cost, through rax, CallStackExhausted at @p exhausted exactly where the charge would
     /// borrow. No store: a leaf's charge and its release would be four updates of two words that every call
@@ -2719,8 +2739,7 @@ void tailCall(FunctionEmitter& emitter, uint32_t instruction)
                        { gpr(Gpr::R11), at(Gpr::R10, offsetOf(FunctionDispatchField::Code)) });
         assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::R11), gpr(Gpr::R11) });
         assembler.jumpTo(host, ConditionCode::Equal);
-        assembler.emit(Mnemonic::Mov64RM,
-                       { gpr(Gpr::R14), at(Gpr::R10, offsetOf(FunctionDispatchField::Context)) });
+        enterRowContext(emitter);
         emitter.defer(OutOfLinePath {
             .kind = OutOfLinePath::Kind::TailHostCall, .label = host, .instruction = instruction });
     }
@@ -3449,8 +3468,7 @@ void callDispatched(FunctionEmitter& emitter, uint32_t instruction)
     assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R11), at(Gpr::R10, offsetOf(FunctionDispatchField::Code)) });
     assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::R11), gpr(Gpr::R11) });
     assembler.jumpTo(host, ConditionCode::Equal);
-    assembler.emit(Mnemonic::Mov64RM,
-                   { gpr(Gpr::R14), at(Gpr::R10, offsetOf(FunctionDispatchField::Context)) });
+    enterRowContext(emitter);
     assembler.emit(Mnemonic::Call64R, { gpr(Gpr::R11) });
     // The compiled callee's return address is the safepoint's; the host path's inner CallHost has none, and
     // records this one as its exit instead (P5b Decision D15).

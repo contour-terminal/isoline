@@ -124,17 +124,19 @@ struct EngineConfig
     compiler::SpectreGuard spectre = compiler::SpectreGuard::Enabled;
 
     /// Whether each of those clamps is followed by a speculation barrier (arm64's csdb): None by default, the
-    /// select alone, as Cranelift emits it. Part of the engine's identity. x86-64 and the interpreters ignore
-    /// it, and so does SpectreGuard::Disabled.
+    /// select alone, as Cranelift emits it. AfterClamp, for a host that runs untrusted code, also has every
+    /// call through a dispatch row load the row's context, whatever rowContextEntry says: on x86-64 that is
+    /// all it does. Part of the engine's identity. The interpreters ignore it, and so does
+    /// SpectreGuard::Disabled.
     compiler::SpeculationBarrier speculationBarrier = compiler::SpeculationBarrier::None;
 
     /// How the compiled engine's calls and tail calls through a dispatch row (call_indirect, call_ref and
-    /// their tail forms) enter the row's context: AlwaysLoaded by default, one load; SameInstanceKept, the
-    /// opt-in, keeps a same-instance caller's (ruling
-    /// docs/design/rulings/p5b/2026-12-15-row-context-always-loaded.md). Part of the engine's identity.
-    /// arm64 alone reads it, and loads unconditionally under SpeculationBarrier::AfterClamp whatever it says;
-    /// x86-64 and the interpreters ignore it.
-    compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::AlwaysLoaded;
+    /// their tail forms) enter the row's context: SameInstanceKept by default, which keeps a
+    /// same-instance caller's; AlwaysLoaded loads it every time, and so leaves no speculation window across
+    /// instances, as SpeculationBarrier::AfterClamp does whatever this says (ruling
+    /// docs/design/rulings/p5b/2026-12-17-same-instance-context-kept-by-default.md). Part of the engine's
+    /// identity. The interpreters ignore it.
+    compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::SameInstanceKept;
 
     /// Whether the compiled engine's code has the poll sites a store polls only when it has a poll observer
     /// (P21 D10: the Atomic poll before every threads instruction but a wait). Omitted by default, which

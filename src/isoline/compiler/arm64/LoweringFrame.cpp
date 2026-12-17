@@ -439,8 +439,8 @@ namespace
     }
 
     /// x27 the context of the dispatch row in x9, for a call or tail call through it, as @p entry says
-    /// (rowContextEntryOf()): AlwaysLoaded, the default and the strict policy's, loads it into x27, one
-    /// instruction; SameInstanceKept, the opt-in, loads it into x17 and moves it into x27 only where it
+    /// (rowContextEntryOf()): AlwaysLoaded, the strict policy's, loads it into x27, one
+    /// instruction; SameInstanceKept, the default, loads it into x17 and moves it into x27 only where it
     /// differs, so that a same-instance callee's loads from x27 wait on no row load.
     void enterRowContext(IAssembler& assembler, RowContextEntry entry)
     {

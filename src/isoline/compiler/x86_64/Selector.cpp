@@ -351,7 +351,10 @@ namespace
             _machine { context.memory,
                        context.contextReload,
                        function.handlers().empty() ? machine::contextSlotOf(context.contextReload)
-                                                   : machine::ContextSlot::Kept },
+                                                   : machine::ContextSlot::Kept,
+                       context.config.spectre == SpectreGuard::Disabled ? SpeculationBarrier::None
+                                                                        : context.config.speculationBarrier,
+                       context.config.rowContextEntry },
             _writer { _machine, machine::BlockId { 0 } },
             _growth { &context.interruption },
             _definition(function.valueCount(), intermediate::Unnumbered, &_memory),

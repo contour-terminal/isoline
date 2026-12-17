@@ -277,40 +277,6 @@ static_assert(layoutOf(FrameCountPair[1]).offset == layoutOf(FrameCountPair[0]).
                          == layoutOf(FrameCountPair[1]).offset + 4,
               "the stack values and the call depth must be adjacent words, padding after the depth");
 
-/// One speculation policy's rule for a dispatch row's context entry (compiler::RowContextEntry): the entry it
-/// forces whatever the compile asks, or none to take the compile's.
-struct RowContextEntryRow
-{
-    SpeculationBarrier barrier;               ///< The policy (MachineFunction::speculationBarrier()).
-    std::optional<RowContextEntry> forced {}; ///< The entry it forces; none: the compile's choice.
-};
-
-/// Every speculation policy's rule, in SpeculationBarrier order (ruling
-/// docs/design/rulings/p5b/2026-12-15-row-context-always-loaded.md): the default (None) takes the compile's
-/// CompileConfig::rowContextEntry, AlwaysLoaded unless an embedder opts into SameInstanceKept; the strict
-/// policy (AfterClamp) keeps no speculation window open across instances, and so loads unconditionally
-/// whatever the compile asks.
-inline constexpr auto RowContextEntryTable = std::to_array<RowContextEntryRow>({
-    { .barrier = SpeculationBarrier::None, .forced = std::nullopt },
-    { .barrier = SpeculationBarrier::AfterClamp, .forced = RowContextEntry::AlwaysLoaded },
-});
-
-static_assert(RowContextEntryTable.size() == std::size_t { std::to_underlying(LastSpeculationBarrier) } + 1
-                  && std::ranges::all_of(RowContextEntryTable,
-                                         [](RowContextEntryRow const& row) {
-                                             return &row - RowContextEntryTable.data()
-                                                    == std::to_underlying(row.barrier);
-                                         }),
-              "RowContextEntryTable must have one row per SpeculationBarrier, in its order");
-
-/// How a call through a dispatch row enters its context under @p barrier when the compile asks for
-/// @p requested: the policy's forced entry, else the one asked for.
-[[nodiscard]] constexpr RowContextEntry rowContextEntryOf(SpeculationBarrier barrier,
-                                                          RowContextEntry requested) noexcept
-{
-    return RowContextEntryTable[std::to_underlying(barrier)].forced.value_or(requested);
-}
-
 /// What Pseudo::Entry's prologue does with the frame counts (its second operand): nothing, the charge, or
 /// the charge's check alone, which stores nothing (intermediate::FrameAccounting::CheckedOnly).
 enum class EntryFrame : uint8_t
