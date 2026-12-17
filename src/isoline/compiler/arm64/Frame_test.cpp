@@ -1603,12 +1603,13 @@ TEST_CASE("Arm64Lowering.entryChecksPastTwentyFourBits")
 namespace
 {
 
-/// The adapter of code index @p codeIndex of @p code: up to the next adapter, or to the code's end.
+/// The adapter of code index @p codeIndex of @p code: up to the next adapter, or to the last one's end.
 [[nodiscard]] Disassembly adapterOf(CompiledCode const& code, uint32_t codeIndex)
 {
     auto const begin = code.adapterOffsets[codeIndex];
-    auto const end = codeIndex + 1 < code.adapterOffsets.size() ? code.adapterOffsets[codeIndex + 1]
-                                                                : static_cast<uint32_t>(code.code.size());
+    auto const end = codeIndex + 1 < code.adapterOffsets.size()
+                         ? code.adapterOffsets[codeIndex + 1]
+                         : isoline::execution::testing::adaptersEndOf(code);
     return disassembled(code, begin, end);
 }
 

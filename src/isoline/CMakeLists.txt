@@ -721,7 +721,7 @@ if(ISOLINE_TESTING)
     foreach(directory IN LISTS isolineSeparateTestDirectories)
         list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/([^/]+/)*[^/]*_test\\.cpp$")
     endforeach()
-    list(FILTER isolineTestSources EXCLUDE REGEX "/(posix|linux)/[^/]*_test\\.cpp$")
+    list(FILTER isolineTestSources EXCLUDE REGEX "/(posix|linux|macos)/[^/]*_test\\.cpp$")
     # The C API's C++ tests link the C library, so they are a binary of their own (src/isoline/c/).
     list(FILTER isolineTestSources EXCLUDE REGEX "^${CMAKE_CURRENT_SOURCE_DIR}/c/")
     # The component model's tests are a binary of their own (component/CMakeLists.txt), as isoline_core
@@ -737,9 +737,14 @@ if(ISOLINE_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/*/linux/*_test.cpp")
         list(APPEND isolineTestSources ${isolineLinuxTestSources})
     endif()
+    if(ISOLINE_TARGET_APPLE)
+        file(GLOB_RECURSE isolineMacOSTestSources CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/*/macos/*_test.cpp")
+        list(APPEND isolineTestSources ${isolineMacOSTestSources})
+    endif()
     # A separate directory's posix/ tests are its own binary's too.
     foreach(directory IN LISTS isolineSeparateTestDirectories)
-        list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/(posix|linux)/[^/]*_test\\.cpp$")
+        list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/(posix|linux|macos)/[^/]*_test\\.cpp$")
     endforeach()
     # runtime/testing/SmallStackThread.hpp, a library of its own: the spec harness runs a script's threads on
     # it too (tests/spec). Its platform's half is one row per platform, and its stack size (SmallStackBytes)

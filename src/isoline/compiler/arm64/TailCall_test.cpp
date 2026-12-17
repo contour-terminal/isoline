@@ -455,6 +455,12 @@ TEST_CASE("Arm64TailCall.rowContextEntersAsConfigured")
 )" };
     using isoline::compiler::RowContextEntry;
     using isoline::compiler::SpeculationBarrier;
+    // The functions alone: a typed entry loads x27 by the same instruction, from its record.
+    auto const functionWordsOf = [](CompiledCode const& code) {
+        auto words = wordsOf(code);
+        words.resize(code.trampolineOffset / 4);
+        return words;
+    };
     auto const loadsUnconditionally = [](std::vector<uint32_t> const& words, std::size_t entries) {
         auto const loads = std::ranges::count(words, LoadIntoX27);
         CHECK(std::cmp_equal(loads, entries));
@@ -465,13 +471,13 @@ TEST_CASE("Arm64TailCall.rowContextEntersAsConfigured")
     {
         auto const entries =
             wat == Loops ? 2U : 1U; // return_call_indirect's and return_call_ref's; the call's
-        loadsUnconditionally(wordsOf(codeFor(wat, OperatingSystemAbi::SystemV)), entries);
-        loadsUnconditionally(wordsOf(codeFor(wat,
-                                             OperatingSystemAbi::SystemV,
-                                             SpeculationBarrier::AfterClamp,
-                                             RowContextEntry::SameInstanceKept)),
+        loadsUnconditionally(functionWordsOf(codeFor(wat, OperatingSystemAbi::SystemV)), entries);
+        loadsUnconditionally(functionWordsOf(codeFor(wat,
+                                                     OperatingSystemAbi::SystemV,
+                                                     SpeculationBarrier::AfterClamp,
+                                                     RowContextEntry::SameInstanceKept)),
                              entries);
-        auto const words = wordsOf(codeFor(
+        auto const words = functionWordsOf(codeFor(
             wat, OperatingSystemAbi::SystemV, SpeculationBarrier::None, RowContextEntry::SameInstanceKept));
         auto switches = std::size_t { 0 };
         for (auto const index: std::views::iota(std::size_t { 0 }, words.size()))

@@ -306,7 +306,7 @@ std::expected<std::vector<std::string>, LoweringRefusal> instancePairCalls(
             {
                 auto const args = std::vector<runtime::Value> { runtime::I32 { argument } };
                 auto results = std::vector<runtime::Value>(1);
-                auto const invoked = runtime::invokeChecked(store, *executor, value.address, args, results);
+                auto const invoked = participant.invoke(store, *executor, value.address, args, results);
                 auto const outcome = invoked.outcome ? CallOutcome { std::move(results) }
                                                      : CallOutcome { invoked.outcome.error() };
                 lines.push_back(std::format("{}({}): {}", name, argument, describe(outcome)));

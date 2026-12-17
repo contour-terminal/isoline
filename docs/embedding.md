@@ -513,6 +513,30 @@ stack budget (`maxStackValues`), one call depth (`maxCallDepth`: a Wasm frame a 
 `invoke()` reaches is one deeper than the frame that called the host) and one step budget (`maxSteps`,
 opened by the outermost).
 
+**Typed calls.** A host that calls one function many times takes a `TypedCall`, which checks the function's type once:
+
+```cpp
+auto const step = instance.typed<int32_t(int64_t, double)>("step"); // or store.typed<...>(function)
+if (!step)
+    return step.error(); // TypedCallError: no such function, or another signature
+std::expected<int32_t, CallError> const result = step->call(store, 7, 0.5);
+```
+
+The C++ types are `int32_t`/`uint32_t`, `int64_t`/`uint64_t`, `float`, `double`, `V128` and `Ref`; a function of no
+result is `void(...)`, one of several returns a `std::tuple`. `TypedCall::call()` does what `Store::call()` does, with
+the same limits, polls, traps and errors, and copies freely. On the compiled engine the outermost call of a thread
+runs straight into the function, some twenty times faster ([performance.md](performance.md)). These calls take
+`Store::call()`'s path inside, and its time:
+
+- the first on a thread, and the first after the store gained code, a host function or a tag;
+- one made from a host function, while an `InvocationScope` is open, or on a fiber;
+- one of a signature with a `Ref`, whose store is checked;
+- every one in a store with a poll observer, on an interpreter, or on the main thread of FreeBSD;
+- one made while the calling thread's floating-point control is not the default.
+
+A thread that calls compiled code by turns with another pays the first-call price at each turn: one store's lane serves
+one thread at a time.
+
 **One invocation across calls.** A component call is several core calls: `realloc`, the callee and
 `post-return`. `Store::openInvocation()` returns an `InvocationScope` (move-only) that holds one
 invocation open across them until it is destroyed: every call made through the store with no other

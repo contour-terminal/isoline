@@ -165,9 +165,9 @@ of variable length is decoded before the MAC:
    module hash.
 
 **Versioning.** There is no migration and no forward compatibility: any change to the envelope, or to the
-payload's sections, bumps the format version (now `7`: `4` for the exception records' loader checks, `5` for
+payload's sections, bumps the format version (now `8`: `4` for the exception records' loader checks, `5` for
 P5b-a's `ContextReload` section, `6` for P5b-c's `ConstantPool` section, `7` for arm64's `TailCodeOffsets`
-section; P5b Decision D19), the build identity already separates builds, and an object
+section, `8` for `TypedEntryOffsets`; P5b Decision D19), the build identity already separates builds, and an object
 of an unknown version is a miss.
 
 ## The payload
@@ -207,6 +207,7 @@ allocation), every enumerator is range-checked, and there is no recursion.
 | 23 | ContextReload |
 | 24 | ConstantPool |
 | 25 | TailCodeOffsets |
+| 26 | TypedEntryOffsets |
 <!-- /generated:payload-sections -->
 
 Each section is one member (or a pair of members) of the compiler's `CompiledCode`, named as the section is;
@@ -313,7 +314,9 @@ are checked in this order, cheapest first, and only after the last is the code s
    frames a function opens past its own are bounded by its body, one for its entry poll's slow path and two per
    tail call it holds (arm64's restored and resumed ranges, x86-64's link-only one); and arm64's
    `TailCodeOffsets` name one Dispatched tail entry per function, past its entry and inside it, at a frame's
-   start, which a dispatch row's `tailCode` is then bound to (none for a backend without tail entries);
+   start, which a dispatch row's `tailCode` is then bound to (none for a backend without tail entries); and
+   `TypedEntryOffsets` name one typed entry per type that has one, past the adapters, at a frame's start, each a
+   call target the host reaches through a pointer ([typed-host-calls.md](design/typed-host-calls.md));
 10. the artifact caps on the functions' code still hold (`CompileRefused{ArtifactTooLarge}`; they rely on the
     offsets the structure check has placed);
 11. guard-page code has a fault handler to go with it (`PrecompiledRefused{FaultHandlerMissing}`), the last

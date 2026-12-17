@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -17,6 +18,7 @@
 #include <isoline/numerics/RelaxedResults.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
@@ -77,6 +79,14 @@ struct Participant
     /// The code its executor runs @p module with, lowered for the mode.
     std::function<LoweredCode(std::shared_ptr<validate::ValidatedModule const>, runtime::ExecutionMode)>
         lowerModule;
+    /// How the harness calls an export of its instances: the checked entry, or another way that must agree
+    /// with it (invokeTyped()).
+    std::function<runtime::InvocationResult(runtime::Store&,
+                                            runtime::ICodeExecutor&,
+                                            runtime::FuncAddr,
+                                            std::span<runtime::Value const>,
+                                            std::span<runtime::Value>)>
+        invoke = &runtime::invokeChecked;
     /// Whether its stores keep dispatch rows: Kept for an executor whose code calls through them.
     runtime::DispatchRows dispatchRows = runtime::DispatchRows::Omitted;
     /// The stack of the thread its every run takes place on (runtime::testing::runOnSmallStack()), so that

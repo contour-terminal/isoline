@@ -17,6 +17,7 @@
 
 #include <core/Assert.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -33,6 +34,7 @@
 #include <isoline/Features.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -61,6 +63,32 @@ namespace isoline::execution::testing
 /// The validated module of the WebAssembly text @p wat (Require: it compiles and validates with every
 /// feature), every proposal runnable, as the compiled engine validates it.
 [[nodiscard]] std::shared_ptr<validate::ValidatedModule const> moduleOf(std::string_view wat);
+
+/// Where the last entry adapter of @p code ends: what lies past it are the typed entries, each after its pad,
+/// and the unwind table.
+/// @param code The code of a module with a function.
+/// @return The offset.
+[[nodiscard]] inline uint32_t adaptersEndOf(compiler::CompiledCode const& code)
+{
+    auto const frame = std::ranges::find(
+        code.frames, code.adapterOffsets.back(), &compiler::FrameDescription::functionOffset);
+    Require(frame != code.frames.end());
+    return frame->functionOffset + frame->functionBytes;
+}
+
+/// Whether @p frame of @p code is the pad before a typed entry: a frame of no records, all zeros, that ends
+/// where the entry begins.
+/// @param code The code.
+/// @param frame One of its frames.
+/// @return Whether it is.
+[[nodiscard]] inline bool isTypedEntryPad(compiler::CompiledCode const& code,
+                                          compiler::FrameDescription const& frame)
+{
+    return frame.recordCount == 0 && frame.prologueBytes == 0
+           && std::ranges::contains(code.typedEntryOffsets, frame.functionOffset + frame.functionBytes)
+           && std::ranges::all_of(std::span { code.code }.subspan(frame.functionOffset, frame.functionBytes),
+                                  [](std::byte value) { return value == std::byte { 0 }; });
+}
 
 /// A compile for @p architecture and this host's ABI, in @p mode, with @p features: what a backend's own
 /// suites compile for (a feature the running CPU lacks is the test's to avoid).

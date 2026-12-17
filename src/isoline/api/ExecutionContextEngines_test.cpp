@@ -21,19 +21,24 @@
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
+#include <isoline/Inline.hpp>
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Extern.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
+#include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/Contract.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
+#include <isoline/api/testing/SettledStack.hpp>
+#include <isoline/execution/TypedLane.hpp>
 #include <isoline/fiber/Fiber.hpp>
 #include <isoline/fiber/FiberBackend.hpp>
 #include <isoline/fiber/FiberBackendChoice.hpp>
@@ -67,6 +72,7 @@ using isoline::api::testing::BuildRunsGuardPages;
 using isoline::api::testing::EngineRow;
 using isoline::api::testing::engineRows;
 using isoline::api::testing::engineRowsWithGuardPages;
+using isoline::api::testing::onSettledStack;
 using isoline::api::testing::runtimeOf;
 using isoline::api::testing::contract::onPreparedThread;
 using isoline::api::testing::contract::TypeI32;
@@ -231,8 +237,8 @@ class Interleaving
             FuncType {},
             hostFunctionOf(
                 [this](HostContext&, std::span<Value const>, std::span<Value>) noexcept -> Outcome {
-                    for (auto* driver: { &_first, &_second })
-                        if (driver->runsTheStore())
+                    for (auto* driver: { &_first, &_second, third })
+                        if (driver != nullptr && driver->runsTheStore())
                         {
                             if (suspending)
                                 suspending();
@@ -300,11 +306,39 @@ class Interleaving
         return std::get<I32>(out[0]).bits;
     }
 
+    /// call() of a (i32) -> i32 export through a typed call, as TypedCall::call() is to be inlined.
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE Result callTyped(std::string_view name, uint32_t argument)
+    {
+        return _typed.at(name).call(_store, argument);
+    }
+
+    /// Whether the next typed call from here takes the fast lane: never on an engine without one.
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE bool isLaneOpen()
+    {
+        auto const* target =
+            isoline::api::testing::RuntimeAccess::typedTargetOf(_store, _exports.at("probe"));
+        return target != nullptr && target->lane->admits(isoline::execution::stackPointerNow());
+    }
+
+    /// Makes the typed calls of @p names, (i32) -> i32 exports.
+    void makeTyped(std::span<std::string_view const> names)
+    {
+        for (auto const name: names)
+        {
+            auto typed = _store.typed<uint32_t(uint32_t)>(_exports.at(name));
+            REQUIRE(typed.has_value());
+            _typed.emplace(name, *typed);
+        }
+    }
+
     [[nodiscard]] Engine const& engine() const noexcept { return _engine; }
     [[nodiscard]] Store& store() noexcept { return _store; }
     [[nodiscard]] FiberDriver& first() noexcept { return _first; }
     [[nodiscard]] FiberDriver& second() noexcept { return _second; }
     [[nodiscard]] isoline::fiber::testing::SystemFiberStacks& stacks() noexcept { return _stacks; }
+
+    /// A driver of the case's own, whose fiber a yield suspends as the other two's; null for none.
+    FiberDriver* third = nullptr;
 
     /// What a yield off every driver's fiber runs.
     std::function<void()> hook;
@@ -343,6 +377,7 @@ class Interleaving
     isoline::runtime::TagAddr _tag; ///< A tag of no params, which alloc makes its exceptions of.
     std::optional<Instance> _instance;
     std::map<std::string_view, Function> _exports; ///< Guest's exports, looked up once, on the thread.
+    std::map<std::string_view, isoline::api::TypedCall<uint32_t(uint32_t)>> _typed; ///< makeTyped()'s.
 };
 
 } // namespace
@@ -361,6 +396,87 @@ TEST_CASE("ExecutionContext.suspendedFramesCountTowardsTheCallDepth")
     CHECK(result == Result { 10U });
     CHECK(cases.call("probe", 63) == Result { 63U });
     CHECK(runtimeOf(cases.store()).chargedStackValues() == 0);
+}
+
+namespace
+{
+
+/// The exports the typed cases call.
+constexpr auto TypedExports = std::to_array<std::string_view>({ "dive", "probe", "dive-then-trap" });
+
+/// Calls a typed probe, which readies the lane, and requires it open on the compiled engine.
+ISOLINE_ALWAYS_INLINE inline void openLane(Interleaving& cases, EngineRow const& row)
+{
+    REQUIRE(cases.callTyped("probe", 1) == Result { 1U });
+    REQUIRE(cases.isLaneOpen() == (row.engine == ExecutionEngine::Compiled));
+}
+
+} // namespace
+
+TEST_CASE("ExecutionContext.aTypedCallRunsAFiberUnderIt")
+{
+    // A typed call in the lane, whose host function starts a fiber that makes a typed call of its own,
+    // suspends in the guest, and is resumed to its end while the first call is in progress. Every stack's
+    // frames count, the lane is shut on both stacks until the first call ends, however either ends, and is
+    // open after it. (A guest suspended past the end of the outermost call needs a held invocation, under
+    // which the lane is shut: the other cases'.)
+    isoline::fiber::testing::requireFiberBackends();
+    auto const row = GENERATE(from_range(engineRows()));
+    auto const outer = GENERATE(std::string_view { "dive" }, std::string_view { "dive-then-trap" });
+    auto const inner = GENERATE(std::string_view { "dive" }, std::string_view { "dive-then-trap" });
+    CAPTURE(row.name, outer, inner);
+    onSettledStack([&] {
+        auto cases = Interleaving { row };
+        cases.makeTyped(TypedExports);
+        openLane(cases, row);
+        for ([[maybe_unused]] auto const round: std::views::iota(0, 2))
+        {
+            auto fiberResult = Result {};
+            auto states = std::vector<FiberState> {};
+            auto nested = std::vector<Result> {};
+            auto isOpen = std::vector<bool> {};
+            auto charged = std::vector<uint64_t> {};
+            auto fiber =
+                std::optional<FiberDriver> { std::in_place, runtimeOf(cases.store()), cases.stacks() };
+            cases.third = &*fiber;
+            cases.hook = [&] {
+                charged.push_back(runtimeOf(cases.store()).chargedStackValues());
+                isOpen.push_back(cases.isLaneOpen());
+                states.push_back(fiber->start([&] {
+                    isOpen.push_back(cases.isLaneOpen());
+                    fiberResult = cases.callTyped(inner, 10);
+                }));
+                isOpen.push_back(cases.isLaneOpen());
+                nested.push_back(cases.callTyped("probe", 46)); // 6 + 11 + 47 = 64.
+                nested.push_back(cases.callTyped("probe", 47));
+                states.push_back(fiber->resume());
+                charged.push_back(runtimeOf(cases.store()).chargedStackValues());
+            };
+            auto const result = cases.callTyped(outer, 5);
+            cases.hook = nullptr;
+            cases.third = nullptr;
+            if (outer == "dive")
+                CHECK(result == Result { 5U });
+            else
+                CHECK(trapOf(result) == TrapCode::Unreachable);
+            if (inner == "dive")
+                CHECK(fiberResult == Result { 10U });
+            else
+                CHECK(trapOf(fiberResult) == TrapCode::Unreachable);
+            CHECK(states == std::vector { FiberState::Suspended, FiberState::Finished });
+            CHECK(isOpen == std::vector { false, false, false });
+            REQUIRE(nested.size() == 2);
+            CHECK(nested[0] == Result { 46U });
+            CHECK(trapOf(nested[1]) == TrapCode::CallStackExhausted);
+            REQUIRE(charged.size() == 2);
+            CHECK(charged[0] > 0);
+            CHECK(charged[1] == charged[0]);
+            CHECK(runtimeOf(cases.store()).chargedStackValues() == 0);
+            openLane(cases, row);
+            CHECK(cases.callTyped("probe", 63) == Result { 63U });
+            CHECK(trapOf(cases.callTyped("probe", 64)) == TrapCode::CallStackExhausted);
+        }
+    });
 }
 
 TEST_CASE("ExecutionContext.trapOnTheThreadKeepsTheSuspendedFibersFrames")

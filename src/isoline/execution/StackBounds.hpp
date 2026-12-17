@@ -83,7 +83,8 @@ class IStackBounds
 /// - A thread's stack is its own until it ends, on every system, so its answer holds for the thread; but the
 ///   main thread's, on POSIX systems, follows RLIMIT_STACK's soft limit, their answerKey().
 /// - On Linux the main thread's stack is settled by using it: what it has grown to stays usable under a limit
-///   lowered later (StackBoundsPosix.cpp). macOS and FreeBSD settle no main thread's, so each entry asks.
+///   lowered later (StackBoundsPosix.cpp). On macOS it is settled whole, as no limit changes what is mapped
+///   (StackBoundsMacOS.cpp). FreeBSD settles no main thread's, so each entry asks.
 /// - On Windows a thread's reservation is made once, and its low end is the thread's key
 ///   (StackBoundsWindows.cpp).
 class ThreadStackBounds final: public IStackBounds

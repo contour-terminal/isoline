@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <print>
+#include <random>
 #include <ranges>
 #include <span>
 #include <string>
@@ -33,6 +34,7 @@
 #include "Observation.hpp"
 #include "Reach.hpp"
 #include "RecordingHost.hpp"
+#include "TypedInvocation.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
@@ -2833,6 +2835,66 @@ TEST_CASE("Differential.guardEdgesOfAGrownMemoryAgree", "[guardpages]")
             CHECK(faults[index]->load() > 0);
         }
     }
+}
+
+TEST_CASE("Differential.typedCallsAgreeOnEverySignature")
+{
+    // Functions of random signatures, from no parameter to more than any convention passes in registers, each
+    // giving one parameter back or all of them reversed, called by their typed entries: every argument and
+    // result crosses where the checked path's do. Most go through the lane, all of them after the first.
+    if (!hasCompiledEngine())
+        SKIP("this host runs no compiled code");
+    constexpr auto Types = std::to_array<std::string_view>({ "i32", "i64", "f32", "f64", "v128" });
+    constexpr auto Functions = std::size_t { 60 };
+    constexpr auto MostParameters = std::size_t { 34 };
+    auto const typedCalls = std::make_shared<std::atomic<uint64_t>>(0);
+    for (auto const seed: std::views::iota(uint32_t { 1 }, uint32_t { 9 }))
+    {
+        CAPTURE(seed);
+        auto random = std::minstd_rand { seed };
+        auto text = std::string { "(module" };
+        for (auto const function: std::views::iota(std::size_t { 0 }, Functions))
+        {
+            auto parameters = std::vector<std::string_view> {};
+            for ([[maybe_unused]] auto const index:
+                 std::views::iota(std::size_t { 0 }, random() % MostParameters))
+                parameters.push_back(Types[random() % Types.size()]);
+            text += std::format("\n (func (export \"f{}\") (param", function);
+            for (auto const type: parameters)
+                text += std::format(" {}", type);
+            text += ") (result";
+            auto returned = std::vector<std::size_t> {};
+            if (!parameters.empty() && random() % 4 != 0)
+                returned.push_back(random() % parameters.size());
+            else
+                for (auto const index:
+                     std::views::iota(std::size_t { 0 }, parameters.size()) | std::views::reverse)
+                    returned.push_back(index);
+            for (auto const index: returned)
+                text += std::format(" {}", parameters[index]);
+            text += ")";
+            for (auto const index: returned)
+                text += std::format(" local.get {}", index);
+            text += ")";
+        }
+        text += ")";
+        for (auto const lane: EveryLane)
+        {
+            INFO(nameOf(lane));
+            auto const runner = DifferentialRunner {
+                { referenceParticipant(),
+                  typedParticipant(modeOf(lane), execution::HostCpuFeatureProbe {}.features(), typedCalls) },
+                lane,
+                FuzzLimits,
+                {}
+            };
+            requireNoFinding(runner.run(compiled(text), seedBytes(seed)), "typed signatures");
+        }
+    }
+    if (hasTypedInvocation())
+        CHECK(typedCalls->load() > uint64_t { 8 * 2 } * Functions * DifferentialRunner::CallRounds * 9 / 10);
+    else
+        CHECK(typedCalls->load() == 0);
 }
 
 TEST_CASE("Differential.hasTheCompiledEngineOnX64")

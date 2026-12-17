@@ -254,7 +254,7 @@ ran it:
 - `-isoline_participants=reference,interpreter` compares the reference interpreter with the interpreter under each
   dispatch alone; `compiled-explicit` is the compiled engine with explicit bounds checks, `compiled-guard` the
   compiled engine on guard pages (which brings its exact peer, `compiled-explicit`, that it is compared with bit for
-  bit), and `every` every engine of the target, as without the flag. The reference comes first.
+  bit), `compiled-typed` the compiled engine called by its typed entries, and `every` every engine of the target, as without the flag. The reference comes first.
 - `-isoline_lane=deterministic|production` runs that lane alone, as `ISOLINE_FUZZ_LANE` does (when both are given,
   they must agree).
 - `-isoline_features=m-contour` generates every module within the compiled engine's features

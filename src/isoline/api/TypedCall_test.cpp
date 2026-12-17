@@ -41,6 +41,7 @@
 #include <isoline/api/testing/Contract.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
+#include <isoline/api/testing/SettledStack.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/TypedLane.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
@@ -71,6 +72,8 @@ using isoline::api::testing::EngineRow;
 using isoline::api::testing::engineRows;
 using isoline::api::testing::RuntimeAccess;
 using isoline::api::testing::contract::TypeI32;
+
+using isoline::api::testing::onSettledStack;
 
 namespace
 {
@@ -208,43 +211,6 @@ class Subject
     return std::nullopt;
 }
 
-/// Runs @p body, whose assertions may throw, on a thread of its own with a stack of 16 MiB, which every POSIX
-/// system settles for good; on the calling thread on Windows, whose every stack is.
-void onSettledStack(std::function<void()> const& body)
-{
-#if defined(__unix__) || defined(__APPLE__)
-    struct Run
-    {
-        std::function<void()> const* body;
-        std::exception_ptr failed {};
-    };
-    auto run = Run { .body = &body };
-    auto attributes = pthread_attr_t {};
-    REQUIRE(::pthread_attr_init(&attributes) == 0);
-    REQUIRE(::pthread_attr_setstacksize(&attributes, std::size_t { 16 } << 20U) == 0);
-    auto thread = pthread_t {};
-    auto const main = [](void* argument) -> void* {
-        auto& told = *static_cast<Run*>(argument);
-        try
-        {
-            (*told.body)();
-        }
-        catch (...)
-        {
-            told.failed = std::current_exception();
-        }
-        return nullptr;
-    };
-    REQUIRE(::pthread_create(&thread, &attributes, main, &run) == 0);
-    REQUIRE(::pthread_join(thread, nullptr) == 0);
-    ::pthread_attr_destroy(&attributes);
-    if (run.failed)
-        std::rethrow_exception(run.failed);
-#else
-    body();
-#endif
-}
-
 /// A case of the fast lane: @p body on a settled stack, with the compiled engine's row; skipped without one.
 void inTheLane(std::function<void(EngineRow const&)> const& body)
 {
@@ -254,8 +220,8 @@ void inTheLane(std::function<void(EngineRow const&)> const& body)
     onSettledStack([&] { body(*row); });
 }
 
-/// Calls @p typed once, which readies the lane, and requires it open. Inlined, as TypedCall::call() is, so that the
-/// lane is readied for its caller's frame, not for a deeper one.
+/// Calls @p typed once, which readies the lane, and requires it open. Inlined, as TypedCall::call() is, so
+/// that the lane is readied for its caller's frame, not for a deeper one.
 ISOLINE_ALWAYS_INLINE inline void openLane(Subject& subject, TypedCall<uint32_t(uint32_t)> const& typed)
 {
     std::ignore = typed.call(subject.store(), 0);

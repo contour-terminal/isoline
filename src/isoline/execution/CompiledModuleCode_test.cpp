@@ -337,10 +337,10 @@ namespace
 
 } // namespace
 
-TEST_CASE("Contract.CompiledModuleCode.callTargetsAreTheTrampoline", "[.contract]")
+TEST_CASE("Contract.CompiledModuleCode.callTargetsAreTheHostsEntries", "[.contract]")
 {
-    // Code whose call targets are not exactly its trampoline: under Control Flow Guard the one call C++ makes
-    // into it would fail, or another address would be callable.
+    // Code whose call targets are not exactly its trampoline and its typed entries: under Control Flow Guard
+    // a call C++ makes into it would fail, or another address would be callable.
     auto code = explicitCode();
     code.callTargets.push_back(code.functionOffsets.front());
     isoline::runtime::testing::endAtContractViolation();

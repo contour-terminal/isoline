@@ -132,7 +132,9 @@ struct CodeRange
     IndirectTarget kind = IndirectTarget::FunctionEntry; ///< What enters it.
 };
 
-/// Every function, the trampoline and every adapter of @p code, in address order, each up to the next.
+/// Every function, the trampoline, every adapter and every typed entry of @p code, in address order, each up
+/// to the next, or to the pad before a typed entry. A typed entry is entered as the trampoline is, by a call
+/// of the host's.
 [[nodiscard]] std::vector<CodeRange> rangesOf(CompiledCode const& code)
 {
     auto ranges = std::vector<CodeRange> {};
@@ -141,10 +143,18 @@ struct CodeRange
     ranges.push_back(CodeRange { .begin = code.trampolineOffset, .kind = IndirectTarget::Trampoline });
     for (auto const offset: code.adapterOffsets)
         ranges.push_back(CodeRange { .begin = offset, .kind = IndirectTarget::EntryAdapter });
+    auto const typedEntries = std::span { code.callTargets }.subspan(1);
+    for (auto const offset: typedEntries)
+        ranges.push_back(CodeRange { .begin = offset, .kind = IndirectTarget::Trampoline });
     std::ranges::sort(ranges, {}, &CodeRange::begin);
     for (auto const index: std::views::iota(std::size_t { 0 }, ranges.size()))
         ranges[index].end =
             index + 1 < ranges.size() ? ranges[index + 1].begin : static_cast<uint32_t>(code.code.size());
+    for (auto& range: ranges)
+        for (auto const& frame: code.frames)
+            if (frame.functionOffset > range.begin && frame.functionOffset < range.end
+                && isoline::execution::testing::isTypedEntryPad(code, frame))
+                range.end = frame.functionOffset;
     return ranges;
 }
 

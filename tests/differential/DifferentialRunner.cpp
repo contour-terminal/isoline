@@ -29,6 +29,7 @@
 #include "Corpus.hpp"
 #include "Observation.hpp"
 #include "RecordingHost.hpp"
+#include "TypedInvocation.hpp"
 #include "WorkBudget.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
@@ -99,6 +100,10 @@ namespace
         runtime::ExecutionMode mode; ///< The mode.
         std::string_view name;       ///< The participant's name.
     };
+    constexpr auto TypedParticipantNames = std::to_array<CompiledParticipantName>({
+        { .mode = runtime::ExecutionMode::Deterministic, .name = "compiled.deterministic.typed" },
+        { .mode = runtime::ExecutionMode::Production, .name = "compiled.production.typed" },
+    });
     constexpr auto CompiledParticipantNames = std::to_array<CompiledParticipantName>({
         { .mode = runtime::ExecutionMode::Deterministic, .name = "compiled.deterministic" },
         { .mode = runtime::ExecutionMode::Production, .name = "compiled.production" },
@@ -422,7 +427,7 @@ namespace
             auto& call = result.calls.emplace_back();
             call.exportName = name;
             observer.beginCall(kind);
-            auto const invoked = runtime::invokeChecked(store, *executor, function, args, results);
+            auto const invoked = participant.invoke(store, *executor, function, args, results);
             call.hostTrace = host.takeTrace();
             call.polls = observer.polls();
             if (invoked.outcome)
@@ -759,6 +764,23 @@ Participant compiledParticipant(runtime::ExecutionMode mode,
                                 std::string_view name)
 {
     return compiledParticipantOf(mode, std::move(target), name, CompiledBounds {});
+}
+
+Participant typedParticipant(runtime::ExecutionMode mode,
+                             compiler::machine::CpuFeatures features,
+                             std::shared_ptr<std::atomic<uint64_t>> typedCalls)
+{
+    Require(typedCalls != nullptr);
+    auto participant = compiledParticipant(mode, features);
+    participant.name = std::ranges::find(TypedParticipantNames, mode, &CompiledParticipantName::mode)->name;
+    participant.invoke = [typedCalls = std::move(typedCalls)](runtime::Store& store,
+                                                              runtime::ICodeExecutor& executor,
+                                                              runtime::FuncAddr function,
+                                                              std::span<runtime::Value const> args,
+                                                              std::span<runtime::Value> results) {
+        return invokeTyped(store, executor, function, args, results, *typedCalls);
+    };
+    return participant;
 }
 
 std::shared_ptr<execution::FaultHandler> harnessFaultHandler()

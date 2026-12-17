@@ -534,7 +534,8 @@ TEST_CASE("Unwind.windowsRecordsNoHighVectorSave")
 {
     // P5b D26: no prologue saves one of xmm16 to xmm31 (Windows' UNWIND_INFO cannot name one: its register
     // field is four bits), as no convention preserves one. Code at the AVX-512 full tier under Microsoft x64
-    // that keeps vectors in them records the trampoline's saves of xmm6 to xmm15 alone.
+    // that keeps vectors in them records the saves of xmm6 to xmm15 alone: the trampoline's, and each typed
+    // entry's, whose frame is the trampoline's.
     auto const& tier = tierNamed("AVX-512 full");
     auto const& windows = x64::conventionRow(Convention::Windows64);
     for (auto const& wat: { loopModuleText(), acrossCallsModuleText() })
@@ -546,7 +547,7 @@ TEST_CASE("Unwind.windowsRecordsNoHighVectorSave")
             if (record.operation == isoline::compiler::UnwindOperation::SaveXmm128)
                 saves.push_back(record.registerNumber);
         auto const preserved = windows.calleeSaved.countIn(RegisterClass::Float);
-        CHECK(saves.size() == preserved);
+        CHECK(saves.size() == preserved * code.callTargets.size());
         for (auto const number: saves)
         {
             INFO("xmm" << number);

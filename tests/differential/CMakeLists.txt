@@ -32,7 +32,8 @@ endif()
 add_library(isoline_differential STATIC
             Arguments.cpp Comparison.cpp Corpus.cpp DifferentialRunner.cpp ProcessRunner.cpp Reach.cpp
             ${isolineProcessRunnerSource} RecordingHost.cpp ThreadsCpuClock.cpp ${isolineThreadsCpuClockSource}
-            ThreadsObservation.cpp ThreadsRunner.cpp WasmtimeOracle.cpp WasmtimeThreadsRunner.cpp WorkBudget.cpp
+            ThreadsObservation.cpp ThreadsRunner.cpp TypedInvocation.cpp WasmtimeOracle.cpp
+            WasmtimeThreadsRunner.cpp WorkBudget.cpp
             ${isolineSmallStackThreadSource})
 target_include_directories(isoline_differential PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # The build WorkBudget.hpp's BuildCosts row is looked up by: a sanitizer without a row does not compile.

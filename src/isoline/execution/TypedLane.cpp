@@ -8,6 +8,7 @@
 #include <utility>
 
 #include <isoline/execution/CompiledModuleCode.hpp>
+#include <isoline/meta/Check.hpp>
 
 namespace isoline::execution
 {
@@ -99,9 +100,9 @@ TypedLane::Ending TypedLane::abandon() noexcept
             leftAfterOthers(limits.maxCallDepth, native.foreignCallDepth, limits.maxCallDepth));
         ending.abrupt = abruptOf(std::exchange(state.pending, compiler::PendingAbrupt {}), *_record);
     }
-    Require(state.callDepthLeft
-            == leftAfterOthers(limits.maxCallDepth, native.foreignCallDepth, limits.maxCallDepth));
-    Require(state.stepsLeft <= limits.maxSteps && state.stackValuesLeft <= limits.maxStackValues);
+    ISOLINE_INVARIANT(state.callDepthLeft
+                      == leftAfterOthers(limits.maxCallDepth, native.foreignCallDepth, limits.maxCallDepth));
+    ISOLINE_INVARIANT(state.stepsLeft <= limits.maxSteps && state.stackValuesLeft <= limits.maxStackValues);
     store._steps = limits.maxSteps - state.stepsLeft;
     store._chargedStackValues = limits.maxStackValues - state.stackValuesLeft;
     admit(runtime::BudgetState::Settled);

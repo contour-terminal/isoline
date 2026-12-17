@@ -202,6 +202,11 @@ struct FrameShapes
             CHECK(frame.signing == ReturnAddressSigning::None);
             continue;
         }
+        if (isoline::execution::testing::isTypedEntryPad(code, frame))
+        {
+            CHECK(frame.signing == ReturnAddressSigning::None);
+            continue;
+        }
         REQUIRE_FALSE(own.empty());
         CHECK(frame.prologueBytes == own.back().prologueOffset);
         CHECK((frame.signing != ReturnAddressSigning::None)
@@ -238,7 +243,8 @@ struct FrameShapes
         CHECK(std::ranges::contains(starts, entry));
     for (auto const entry: code.adapterOffsets)
         CHECK(std::ranges::contains(starts, entry));
-    CHECK(std::ranges::contains(starts, code.trampolineOffset));
+    for (auto const entry: code.callTargets) // the trampoline and the typed entries
+        CHECK(std::ranges::contains(starts, entry));
     shapes.saved = sawPairs[0] && sawPairs[1] && sawSingles[0] && sawSingles[1];
     return shapes;
 }
@@ -659,7 +665,8 @@ TEST_CASE("FrameDescription.tailCallEpilogueRecorded")
             auto restored = std::size_t { 0 };
             for (auto const [index, frame]: core::views::enumerate(code.frames))
             {
-                if (frame.recordCount != 0 || isTailEntryAt(code.code, frame.functionOffset))
+                if (frame.recordCount != 0 || isTailEntryAt(code.code, frame.functionOffset)
+                    || isoline::execution::testing::isTypedEntryPad(code, frame))
                     continue;
                 ++restored;
                 CAPTURE(index, frame.functionOffset, frame.functionBytes);
