@@ -95,3 +95,49 @@ step, in the same loop.
 
 - [ ] Post both architectures' tables on #385: the ratio, the A/A spread, and where the time goes.
 - [ ] Both beat: write the phase 2 plan. Either only matches, or misses: stop, and ask the owner.
+
+**Result, 2026-12-17: go.** Both beat Wasmtime on every machine measured (#385): the reference machine 7.62 ns against
+8.47 (0.900, A/A 0.2 %), Neoverse V3 0.578, M1 Max 0.496.
+
+# Phase 2: the full version
+
+The prototype's findings that bind this phase:
+- The store's admission word is written whole: a byte written and two read back stalled AMD cores by 8 ns a call.
+- The stack pointer itself is read, not the frame's address, which misses an `alloca`.
+- A normal return reloads only the registers the entry changed; the trap exit restores all of them.
+- The window of stack addresses a thread may call from is prepared once per thread, and one counter in the store says
+  that functions or tags were added.
+
+## Task 6: typed entries in the compiler
+
+**Produces:** `ITarget::emitTypedEntry(binary::FuncType const&, machine::CodeBuffer&, machine::CodeLabel trapExit)`;
+`CompiledCode::typedEntryOffsets`, per code index, shared by functions of equal types; `CodePart::TypedEntry`.
+
+The entry's C type is `Result entry(TypedEntryRecord const*, Parameters...)`, with
+`struct TypedEntryRecord { ExecutionState* state; InstanceContext const* context; void const* function; void* results; }`.
+Numbers travel as the host's C convention passes them. A `V128` parameter is a pointer to it. One number is returned in
+its register; a `V128` or several results are written to `results`, a `RawValue` each. A `Ref` has no typed entry.
+
+- [ ] Emit one entry per distinct signature without a `Ref`, after the adapters, each a call target as the trampoline
+  is: aligned, after zeros. Both architectures, System V, AAPCS64, Apple's stack packing, and Microsoft x64.
+- [ ] Tests run each entry against the checked call: every type alone, 1 to 20 parameters of mixed types, 0 to 4
+  results, host registers kept on a return and on a trap (`TypedEntry.*`).
+- [ ] The code index ends walks at a typed entry; an exception caught and one uncaught below it.
+
+## Task 7: typed entries in the cached object
+
+- [ ] Section `TypedEntryOffsets`, `ObjectFormatVersion` 8, and a structure rule: each offset a frame's start past the
+  adapters, a call target, one per distinct signature. Refusals tested one by one; goldens regenerated.
+
+## Task 8: `api::TypedCall`
+
+- [ ] `Store::typed<Signature>(Function const&)` and `Instance::typed<Signature>(name)`, with `TypedCallError`.
+- [ ] The fast lane and its fallback as in the prototype, whose tests move here for every engine; new ones for a poll
+  observer, a held invocation, a suspended fiber, a host failure and an uncaught exception.
+- [ ] The benchmark's `isoline-typed` row, blocking.
+
+## Task 9: macOS' main thread, fuzzing, documentation
+
+- [ ] Whether a macOS main thread's used stack survives a lowered `RLIMIT_STACK`; settle it if so.
+- [ ] The differential target calls each export through both paths; 100 CPU-hours per architecture.
+- [ ] `embedding.md`, `compiler.md`, `cache.md`, `performance.md`; compile time and code size on quickjs.wasm.
