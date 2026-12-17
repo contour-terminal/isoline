@@ -134,7 +134,7 @@ struct EngineConfig
     /// docs/design/rulings/p5b/2026-12-15-row-context-always-loaded.md). Part of the engine's identity.
     /// arm64 alone reads it, and loads unconditionally under SpeculationBarrier::AfterClamp whatever it says;
     /// x86-64 and the interpreters ignore it.
-    compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::AlwaysLoaded;
+    compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::SameInstanceKept;
 
     /// Whether the compiled engine's code has the poll sites a store polls only when it has a poll observer
     /// (P21 D10: the Atomic poll before every threads instruction but a wait). Omitted by default, which

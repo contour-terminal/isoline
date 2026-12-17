@@ -79,7 +79,7 @@ struct EngineIdentity
     compiler::SpeculationBarrier speculationBarrier = compiler::SpeculationBarrier::None;
     /// How the compiled engine's calls through a dispatch row enter the row's context
     /// (EngineConfig::rowContextEntry), which changes arm64's code; AlwaysLoaded for the interpreters.
-    compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::AlwaysLoaded;
+    compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::SameInstanceKept;
 
     /// Two identities are equal when every field is.
     bool operator==(EngineIdentity const&) const = default;

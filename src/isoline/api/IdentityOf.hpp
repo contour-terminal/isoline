@@ -40,7 +40,7 @@ struct IdentityInputs
     /// Whether the compiled engine's Spectre clamps are followed by a speculation barrier.
     compiler::SpeculationBarrier speculationBarrier = compiler::SpeculationBarrier::None;
     /// How the compiled engine's calls through a dispatch row enter the row's context.
-    compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::AlwaysLoaded;
+    compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::SameInstanceKept;
 };
 
 /// The canonical target of the interpreted engines, whose code depends on no target: every interpreting
