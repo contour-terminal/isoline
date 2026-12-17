@@ -136,6 +136,7 @@ inline constexpr auto SyntheticX64PushedBytes = uint32_t { 16 };
         .adapterOffsets = {},
         .frameCosts = {},
         .tailCodeOffsets = {},
+        .typedEntryOffsets = {},
         .hostScratchValues = {},
         .adapterAreaBytes = {},
         .dataRanges = {},

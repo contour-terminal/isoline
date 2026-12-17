@@ -96,6 +96,16 @@ class ForwardingTarget: public ITarget
         _target->emitEntryTrampoline(buffer, trapExit);
     }
 
+    void emitTypedEntry(binary::FuncType const& type, CodeBuffer& buffer, CodeLabel trapExit) const override
+    {
+        _target->emitTypedEntry(type, buffer, trapExit);
+    }
+
+    [[nodiscard]] bool hasTypedEntry(binary::FuncType const& type) const override
+    {
+        return _target->hasTypedEntry(type);
+    }
+
   private:
     ITarget const* _target;
 };

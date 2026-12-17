@@ -2412,6 +2412,7 @@ TEST_CASE("Contract.executorDescribesItself")
                                               .trapExitOffset = 0,
                                               .frameCosts = {},
                                               .tailCodeOffsets = {},
+                                              .typedEntryOffsets = {},
                                               .hostScratchValues = {},
                                               .adapterAreaBytes = {},
                                               .dataRanges = {},

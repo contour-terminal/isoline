@@ -140,6 +140,12 @@ class Arm64Target final: public machine::ITarget
     /// entry signed against.
     void emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLabel trapExit) const override;
 
+    void emitTypedEntry(binary::FuncType const& type,
+                        machine::CodeBuffer& buffer,
+                        machine::CodeLabel trapExit) const override;
+
+    [[nodiscard]] bool hasTypedEntry(binary::FuncType const& type) const override;
+
   private:
     Arm64Target(machine::TargetDescription description, OsHardeningRow const& hardening) noexcept:
         _description { description }, _hardening { hardening }

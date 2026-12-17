@@ -154,6 +154,18 @@ namespace
             _inner->emitEntryTrampoline(buffer, trapExit);
         }
 
+        void emitTypedEntry(binary::FuncType const& type,
+                            compiler::machine::CodeBuffer& buffer,
+                            compiler::machine::CodeLabel trapExit) const override
+        {
+            _inner->emitTypedEntry(type, buffer, trapExit);
+        }
+
+        [[nodiscard]] bool hasTypedEntry(binary::FuncType const& type) const override
+        {
+            return _inner->hasTypedEntry(type);
+        }
+
       private:
         std::unique_ptr<compiler::machine::ITarget const> _inner;
         IrRewrite _rewrite;

@@ -1104,6 +1104,7 @@ if(ISOLINE_TESTING)
         "Trap"
         "TypeCanon"
         "TypeMatching"
+        "TypedEntry"
         "Unwind|300"
         "UnwindExecuted"
         "UnwindItems"

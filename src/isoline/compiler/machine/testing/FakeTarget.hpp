@@ -525,6 +525,15 @@ class BasicFakeTarget final: public ITarget
     /// Binds @p trapExit and emits nothing else.
     void emitEntryTrampoline(CodeBuffer& buffer, CodeLabel trapExit) const override { buffer.bind(trapExit); }
 
+    void emitTypedEntry(binary::FuncType const& /*type*/,
+                        CodeBuffer& /*buffer*/,
+                        CodeLabel /*trapExit*/) const override
+    {
+    }
+
+    /// It has none: it generates for no machine a host could call it on.
+    [[nodiscard]] bool hasTypedEntry(binary::FuncType const& /*type*/) const override { return false; }
+
   private:
     /// A placeholder (x86-64, the file's ABI): the fake target generates for no machine.
     TargetDescription _description { .abi = File.abi };
