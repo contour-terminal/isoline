@@ -1,0 +1,76 @@
+# The website (website/, mkdocs.yml): its gate, scripts/site-gate.sh, on every change that could break a page or what
+# it shows, and from master its publication at https://contour-terminal.github.io/isoline/.
+#
+# Publishing needs two things only a maintainer sets: Settings > Pages deploying from "GitHub Actions", and the
+# repository variable ISOLINE_PAGES, "on". Without the variable the site is built and checked, and not published.
+name: Website
+
+on:
+  pull_request:
+    paths: &paths
+      - ".github/workflows/pages.yml"
+      - "CMakeLists.txt"
+      - "cmake/**"
+      - "examples/**"
+      - "mkdocs.yml"
+      - "scripts/check-site-pages.py"
+      - "scripts/site-gate.sh"
+      - "scripts/site-requirements.txt"
+      - "src/isoline/api/**"
+      - "src/isoline/cli/**"
+      - "src/isoline/runtime/**"
+      - "src/isoline/text/**"
+      - "website/**"
+  push:
+    branches: [master]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A pull request's newer push replaces its run. Runs on master queue: a deployment is never cut short.
+concurrency:
+  group: website-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  site:
+    name: Website
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CC: gcc-14
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Ninja
+        run: |
+          scripts/drop-unused-apt-sources.sh
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+      - name: Run the website's gate
+        run: scripts/site-gate.sh --build-dir "$RUNNER_TEMP/site-gate"
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/site-gate/site
+
+  publish:
+    name: Publish the website
+    needs: site
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && vars.ISOLINE_PAGES == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

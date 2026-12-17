@@ -35,3 +35,4 @@ function(isoline_example_policy target)
 endfunction()
 
 add_subdirectory(hello)
+add_subdirectory(website)
