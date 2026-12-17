@@ -2621,32 +2621,41 @@ def commandThreads(arguments):
     return 0
 
 
+# What a typed call has to beat: what Wasmtime's own typed call makes.
+HOST_CALLS_AGAINST = "wasmtime-unchecked"
+
+
 class HostCallRow(typing.NamedTuple):
     """A row of the host call benchmark (docs/design/typed-host-calls.md): a kind of call one of its runners times."""
 
     name: str     # The row's name.
     runner: str   # The runner's path in the Release tree.
     kind: str     # The runner's first argument.
-    blocking: bool = False  # Whether the row has to beat HOST_CALLS_AGAINST; the others are published.
+    blocking: bool = False  # Whether the row has to beat the one it is held against; the others are published.
+    against: str = HOST_CALLS_AGAINST  # The row its ratio is over: Wasmtime's call of the same signature.
 
 
+# The signatures published beside (i32) -> i32: ShapesModule's exports (benchmarks/CallGuest.hpp).
+HOST_CALL_SHAPES = ("none", "mixed", "swap", "vector")
 HOST_CALL_ROWS = (
     HostCallRow("isoline-checked", "benchmarks/isoline-calls-runner", "checked"),
     HostCallRow("isoline-typed", "benchmarks/isoline-calls-runner", "typed", blocking=True),
     HostCallRow("isoline-typed-thread", "benchmarks/isoline-calls-runner", "typed-thread", blocking=True),
+    *(HostCallRow(f"isoline-typed-{shape}", "benchmarks/isoline-calls-runner", f"typed-{shape}",
+                  against=f"wasmtime-unchecked-{shape}") for shape in HOST_CALL_SHAPES),
     HostCallRow("isoline-thread-key", "benchmarks/isoline-calls-runner", "thread-key"),
     HostCallRow("isoline-float-control", "benchmarks/isoline-calls-runner", "float-control"),
     HostCallRow("wasmtime-checked", "wasmtime-calls-runner", "checked"),
     HostCallRow("wasmtime-unchecked", "wasmtime-calls-runner", "unchecked"),
+    *(HostCallRow(f"wasmtime-unchecked-{shape}", "wasmtime-calls-runner", f"unchecked-{shape}",
+                  against=f"wasmtime-unchecked-{shape}") for shape in HOST_CALL_SHAPES),
 )
-# What a typed call has to beat: what Wasmtime's own typed call makes.
-HOST_CALLS_AGAINST = "wasmtime-unchecked"
 
 
 def measureHostCalls(rows, tree, calls, rounds, executor, pin=()):
     """The nanoseconds per call of every row, by its runner's clock: two series of @p rounds rounds, each running
     every row once in turn, as measureCalls() does. {row: {"samples", "per_call" (the median), "aa_spread", "ratio"
-    (over HOST_CALLS_AGAINST), "met" (a blocking row's: ratio + the larger spread of the two < BAR)}}."""
+    (over the row it is held against), "met" (a blocking row's: ratio + the larger spread of the two < BAR)}}."""
     series = {row.name: ([], []) for row in rows}
     for index in range(2 * rounds):
         for row in rows:
@@ -2659,9 +2668,10 @@ def measureHostCalls(rows, tree, calls, rounds, executor, pin=()):
     table = {name: {"samples": first + repeat, "per_call": statistics.median(first + repeat),
                     "aa_spread": aaSpread(statistics.median(first), statistics.median(repeat))}
              for name, (first, repeat) in series.items()}
-    against = table[HOST_CALLS_AGAINST]
     for row in rows:
         cell = table[row.name]
+        against = table[row.against]
+        cell["against"] = row.against
         cell["ratio"] = cell["per_call"] / against["per_call"]
         if row.blocking:
             cell["met"] = cell["ratio"] + max(cell["aa_spread"], against["aa_spread"]) < BAR
@@ -2674,7 +2684,7 @@ def commandHostCalls(arguments):
     table = measureHostCalls(HOST_CALL_ROWS, arguments.tree, arguments.calls, arguments.rounds, ProcessExecutor(), pin)
     for name, cell in table.items():
         verdict = "" if "met" not in cell else f": {'met' if cell['met'] else 'MISSED'}"
-        print(f"{name}: {cell['per_call']:.2f} ns, {cell['ratio']:.3f} of {HOST_CALLS_AGAINST}"
+        print(f"{name}: {cell['per_call']:.2f} ns, {cell['ratio']:.3f} of {cell['against']}"
               f" (A/A {cell['aa_spread']:.1%}){verdict}")
     path = pathlib.Path(arguments.json)
     path.parent.mkdir(parents=True, exist_ok=True)

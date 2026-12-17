@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// wasmtime-calls-runner <checked|unchecked> <calls>
+// wasmtime-calls-runner <kind> <calls>, a kind of KindTable
 //
 // Wasmtime's side of the host call benchmark (docs/design/typed-host-calls.md): the time of one call of
 // IdentityModule through the pinned prebuilt C API, by wasmtime_func_call() (checked) or by
 // wasmtime_func_call_unchecked() (unchecked), what its typed calls make. Epoch interruption is on, with a
-// deadline no run reaches, as every call of Isoline's can be interrupted. Prints `<kind> <ns> <checksum>`.
+// deadline no run reaches, as every call of Isoline's can be interrupted. The unchecked calls of
+// ShapesModule's signatures are published beside them. Prints `<kind> <ns> <checksum>`.
 //
 // Built beside wasmtime-threads-runner, under its conditions (cmake/IsolineWasmtimeThreadsRunner.cmake).
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <print>
 #include <span>
@@ -83,17 +86,121 @@ isoline::benchmarks::CallTime timeUnchecked(wasmtime_context_t* context,
     });
 }
 
+/// timeUnchecked() of a function that takes and gives back @p Values raw values at the most: @p before writes
+/// the arguments into them, @p after reads what the call gave back.
+template <std::size_t Values, typename Before, typename After>
+isoline::benchmarks::CallTime timeRaw(wasmtime_context_t* context,
+                                      wasmtime_func_t const& function,
+                                      uint32_t calls,
+                                      Before const& before,
+                                      After const& after)
+{
+    return isoline::benchmarks::timeCalls(calls, [&](uint32_t value) {
+        auto raw = std::array<wasmtime_val_raw_t, Values> {};
+        before(raw, value);
+        wasm_trap_t* trap = nullptr;
+        requireNone(wasmtime_func_call_unchecked(context, &function, raw.data(), raw.size(), &trap),
+                    "an unchecked call");
+        requireNone(trap, "an unchecked call");
+        return after(raw, value);
+    });
+}
+
+isoline::benchmarks::CallTime timeNone(wasmtime_context_t* context,
+                                       wasmtime_func_t const& function,
+                                       uint32_t calls)
+{
+    return timeRaw<1>(
+        context, function, calls, [](auto&, uint32_t) {}, [](auto const&, uint32_t value) { return value; });
+}
+
+isoline::benchmarks::CallTime timeMixed(wasmtime_context_t* context,
+                                        wasmtime_func_t const& function,
+                                        uint32_t calls)
+{
+    return timeRaw<8>(
+        context,
+        function,
+        calls,
+        [](auto& raw, uint32_t value) {
+            raw[0].i32 = 1;
+            raw[1].i64 = 2;
+            raw[2].f32 = std::bit_cast<float32_t>(3.0F);
+            raw[3].f64 = std::bit_cast<float64_t>(4.0);
+            raw[4].i32 = static_cast<int32_t>(value);
+            raw[5].i64 = 6;
+            raw[6].f32 = std::bit_cast<float32_t>(7.0F);
+            raw[7].f64 = std::bit_cast<float64_t>(8.0);
+        },
+        [](auto const& raw, uint32_t) { return static_cast<uint32_t>(raw[0].i32); });
+}
+
+isoline::benchmarks::CallTime timeSwap(wasmtime_context_t* context,
+                                       wasmtime_func_t const& function,
+                                       uint32_t calls)
+{
+    return timeRaw<2>(
+        context,
+        function,
+        calls,
+        [](auto& raw, uint32_t value) {
+            raw[0].i32 = static_cast<int32_t>(value);
+            raw[1].i64 = 2;
+        },
+        [](auto const& raw, uint32_t) { return static_cast<uint32_t>(raw[1].i32); });
+}
+
+isoline::benchmarks::CallTime timeVector(wasmtime_context_t* context,
+                                         wasmtime_func_t const& function,
+                                         uint32_t calls)
+{
+    return timeRaw<1>(
+        context,
+        function,
+        calls,
+        [](auto& raw, uint32_t value) { std::memcpy(raw[0].v128, &value, sizeof(value)); },
+        [](auto const& raw, uint32_t) {
+            auto value = uint32_t {};
+            std::memcpy(&value, raw[0].v128, sizeof(value));
+            return value;
+        });
+}
+
 /// A kind of call this runner times.
 struct KindRow
 {
-    std::string_view name; ///< As the command line names it.
+    std::string_view name;          ///< As the command line names it.
+    std::span<uint8_t const> guest; ///< The guest's bytes.
+    std::string_view exportName;    ///< The export it calls.
     /// Times it.
     isoline::benchmarks::CallTime (*time)(wasmtime_context_t*, wasmtime_func_t const&, uint32_t);
 };
 
 constexpr auto KindTable = std::to_array<KindRow>({
-    { .name = "checked", .time = &timeChecked },
-    { .name = "unchecked", .time = &timeUnchecked },
+    { .name = "checked",
+      .guest = isoline::benchmarks::IdentityModule,
+      .exportName = isoline::benchmarks::IdentityExport,
+      .time = &timeChecked },
+    { .name = "unchecked",
+      .guest = isoline::benchmarks::IdentityModule,
+      .exportName = isoline::benchmarks::IdentityExport,
+      .time = &timeUnchecked },
+    { .name = "unchecked-none",
+      .guest = isoline::benchmarks::ShapesModule,
+      .exportName = "none",
+      .time = &timeNone },
+    { .name = "unchecked-mixed",
+      .guest = isoline::benchmarks::ShapesModule,
+      .exportName = "mixed",
+      .time = &timeMixed },
+    { .name = "unchecked-swap",
+      .guest = isoline::benchmarks::ShapesModule,
+      .exportName = "swap",
+      .time = &timeSwap },
+    { .name = "unchecked-vector",
+      .guest = isoline::benchmarks::ShapesModule,
+      .exportName = "vector",
+      .time = &timeVector },
 });
 
 } // namespace
@@ -106,17 +213,17 @@ int main(int argc, char const* argv[])
         arguments ? std::ranges::find(KindTable, arguments->kind, &KindRow::name) : KindTable.end();
     if (kind == KindTable.end())
     {
-        std::println(stderr, "usage: wasmtime-calls-runner <checked|unchecked> <calls>");
+        std::print(stderr, "usage: wasmtime-calls-runner <kind> <calls>; the kinds:");
+        for (auto const& row: KindTable)
+            std::print(stderr, " {}", row.name);
+        std::println(stderr);
         return EXIT_FAILURE;
     }
     auto* const config = wasm_config_new();
     wasmtime_config_epoch_interruption_set(config, true);
     auto const engine = Engine { wasm_engine_new_with_config(config) };
     wasmtime_module_t* rawModule = nullptr;
-    requireNone(wasmtime_module_new(engine.get(),
-                                    isoline::benchmarks::IdentityModule.data(),
-                                    isoline::benchmarks::IdentityModule.size(),
-                                    &rawModule),
+    requireNone(wasmtime_module_new(engine.get(), kind->guest.data(), kind->guest.size(), &rawModule),
                 "compiling the guest");
     auto const module = Module { rawModule };
     auto const store = Store { wasmtime_store_new(engine.get(), nullptr, nullptr) };
@@ -128,14 +235,11 @@ int main(int argc, char const* argv[])
                 "instantiating the guest");
     requireNone(trap, "instantiating the guest");
     auto item = wasmtime_extern_t {};
-    if (!wasmtime_instance_export_get(context,
-                                      &instance,
-                                      isoline::benchmarks::IdentityExport.data(),
-                                      isoline::benchmarks::IdentityExport.size(),
-                                      &item)
+    if (!wasmtime_instance_export_get(
+            context, &instance, kind->exportName.data(), kind->exportName.size(), &item)
         || item.kind != WASMTIME_EXTERN_FUNC)
     {
-        std::println(stderr, "wasmtime-calls-runner: the guest exports no function run");
+        std::println(stderr, "wasmtime-calls-runner: the guest exports no function {}", kind->exportName);
         return EXIT_FAILURE;
     }
     auto const measured = kind->time(context, item.of.func, arguments->calls);
