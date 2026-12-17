@@ -30,8 +30,8 @@ auto imports = Imports {};
 auto const i32 = ValueType { .kind = ValueKind::I32 };
 imports.define("env", "log", FuncType { .params = { i32 }, .results = {} }, makeHostFunction(log));
 auto const instance = store.instantiate(*module, imports);  // std::expected<Instance, InstantiateError>
-auto results = std::array<Value, 1> {};
-auto const called = instance->call(*instance->function("run"), args, results);
+auto const run = instance->typed<int32_t(int32_t)>("run");  // std::expected<TypedCall<...>, TypedCallError>
+auto const result = run->call(store, 42);                   // std::expected<int32_t, CallError>
 ```
 
 1. **`Engine`** holds an `EngineConfig`, and the memory its lowered code comes from: the features modules
@@ -518,8 +518,8 @@ opened by the outermost).
 ```cpp
 auto const step = instance.typed<int32_t(int64_t, double)>("step"); // or store.typed<...>(function)
 if (!step)
-    return step.error(); // TypedCallError: no such function, or another signature
-std::expected<int32_t, CallError> const result = step->call(store, 7, 0.5);
+    return report(step.error());                // TypedCallError: no such function, or another signature
+auto const result = step->call(store, 7, 0.5); // std::expected<int32_t, CallError>
 ```
 
 The C++ types are `int32_t`/`uint32_t`, `int64_t`/`uint64_t`, `float`, `double`, `V128` and `Ref`; a function of no

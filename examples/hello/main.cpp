@@ -27,6 +27,7 @@
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
+#include <isoline/api/TypedCall.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -184,6 +185,21 @@ std::string describe(api::CallError const& error)
             [](api::StoreDeleted const&) { return std::string { "the function's store is gone" }; },
         },
         error.detail);
+}
+
+/// Why an export cannot be called as the C++ function asked for, in words.
+/// @param error The typed call's error.
+/// @return Its description.
+std::string_view describe(api::TypedCallError const& error)
+{
+    switch (error.failure)
+    {
+        case api::TypedCallFailure::NotExported: return "the guest exports no function of that name";
+        case api::TypedCallFailure::ForeignHandle: return "the function belongs to another store";
+        case api::TypedCallFailure::StoreDeleted: return "the function's store is gone";
+        case api::TypedCallFailure::SignatureMismatch: return "the guest's function has another signature";
+    }
+    return "the function cannot be called";
 }
 
 /// Why a module did not instantiate, in words.
@@ -350,25 +366,22 @@ std::expected<void, std::string> run(Options const& options)
             "cannot instantiate '{}': {}", options.modulePath, describe(instance.error())) };
 
     // 5. The calls: traps come back as values, never as exceptions.
-    auto const greet = instance->function("greet");
+    //    Each is a guest function called as a C++ function, its signature checked when it is looked up.
+    auto const greet = instance->typed<void()>("greet");
     if (!greet)
-        return std::unexpected { std::string { "the guest exports no function 'greet'" } };
-    if (auto const called = instance->call(*greet, {}, {}); !called)
+        return std::unexpected { std::format("cannot call greet(): {}", describe(greet.error())) };
+    if (auto const called = greet->call(**store); !called)
         return std::unexpected { std::format("greet() failed: {}", describe(called.error())) };
 
-    auto const fib = instance->function("fib");
+    auto const fib = instance->typed<int64_t(uint32_t)>("fib");
     if (!fib)
-        return std::unexpected { std::string { "the guest exports no function 'fib'" } };
+        return std::unexpected { std::format("cannot call fib(): {}", describe(fib.error())) };
     for (auto const n: std::array { 10U, 50U })
     {
-        auto const args = std::array<api::Value, 1> { api::I32 { n } };
-        auto results = std::array<api::Value, 1> {};
-        if (auto const called = instance->call(*fib, args, results); !called)
-            return std::unexpected { std::format("fib({}) failed: {}", n, describe(called.error())) };
-        auto const* value = std::get_if<api::I64>(results.data());
-        if (value == nullptr)
-            return std::unexpected { std::format("fib({}) returned no i64", n) };
-        std::cout << std::format("fib({}) = {}\n", n, static_cast<int64_t>(value->bits));
+        auto const value = fib->call(**store, n);
+        if (!value)
+            return std::unexpected { std::format("fib({}) failed: {}", n, describe(value.error())) };
+        std::cout << std::format("fib({}) = {}\n", n, *value);
     }
     return {};
 }

@@ -96,27 +96,30 @@ runs it (`src/isoline/api/ReadmeExample_test.cpp`).
 ```cpp
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Store.hpp>
+#include <isoline/api/TypedCall.hpp>
 
-auto const engine =
-    isoline::api::Engine { isoline::api::EngineConfig { /* features, engine, limits */ } };
+using namespace isoline::api;
 
-auto const module = engine.load(wasmBytes); // std::expected<Module, LoadError>
+auto const engine = Engine { EngineConfig { /* features, engine, limits */ } };
+auto const module = engine.load(wasmBytes); // invalid, or over a limit: an error, never an exception
 if (!module)
-    return report(module.error()); // invalid module, or over a configured limit
+    return report(module.error());
 
-auto store = isoline::api::Store { engine, memoryAllocator };
-auto imports = isoline::api::Imports {};
-imports.define("env", "log", logType, logFunction); // a host function: its type and implementation
-
-auto const instance = store.instantiate(*module, imports); // std::expected<Instance, InstantiateError>
+auto store = Store { engine, memoryAllocator };
+auto const instance = store.instantiate(*module, imports); // imports: your host functions
 if (!instance)
     return report(instance.error());
 
-auto const args = std::array<isoline::api::Value, 2> { isoline::api::I32 { 2 }, isoline::api::I32 { 3 } };
-auto results = std::array<isoline::api::Value, 1> {};
-auto const called =
-    instance->call(*instance->function("add"), args, results); // traps come back as values
+// A guest function, called as a C++ function: its signature is checked once, here.
+auto const add = instance->typed<int32_t(int32_t, int32_t)>("add");
+if (!add)
+    return report(add.error());
+
+auto const sum = add->call(store, 2, 3); // std::expected<int32_t, CallError>: 5, or the trap
 ```
+
+On the compiled engine such a call runs straight into the guest's code, its arguments in registers. `Store::call()` is
+the untyped way, for a host that learns a function's signature at run time.
 
 [docs/embedding.md](docs/embedding.md) is the embedder's contract as it stands: the life cycle, the thread
 and lifetime rules, every limit with its default, every place a running guest can be interrupted, and
