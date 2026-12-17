@@ -86,6 +86,8 @@ runs:
       # than failing at once beside the runner's own apt. An attempt cut off mid-install leaves dpkg to finish
       # configuring what it unpacked before the next one starts.
       run: |
+        # llvm.sh refreshes every source the runner has, and fails with any of them.
+        "$GITHUB_ACTION_PATH/../../../scripts/drop-unused-apt-sources.sh"
         echo 'DPkg::Lock::Timeout "60";' | sudo tee /etc/apt/apt.conf.d/90isoline-lock-timeout >/dev/null
         installLlvm() {
           sudo timeout --kill-after=10 90 bash "$RUNNER_TEMP/llvm.sh" "$LLVM_VERSION" || return
