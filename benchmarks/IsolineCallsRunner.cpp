@@ -100,6 +100,7 @@ CallTime timeTyped(uint32_t calls)
             measured.checksum = calls; // SPIKE: the state's step budget bounds how many run
             return;
         }
+        std::ignore = typed.call(store, 1); // readies the lane, which a variant without its checks needs
         measured = isoline::benchmarks::timeCalls(calls, [&](uint32_t value) {
             auto const result = typed.call<Without>(store, value);
             if (!result) [[unlikely]]

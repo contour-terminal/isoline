@@ -7,6 +7,7 @@
 #include <bit>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -75,11 +76,11 @@ class TypedCallPrototype
         auto& native = context._native;
         auto const maxSteps = runtime._limits.maxSteps;
         auto const maxValues = runtime._limits.maxStackValues;
-        auto const values = maxValues - runtime._chargedStackValues;
+        // Nothing is in progress, so every stack value and the whole depth are left, as the last call left them in
+        // the state (checked below and by prepare()).
+        auto const values = maxValues;
         state.nativeStackFloor = nativeStackFloorOf(stack, _grant, _lowest);
-        state.callDepthLeft = runtime._limits.maxCallDepth;
         state.stepsLeft = maxSteps;
-        state.stackValuesLeft = values;
         binding.record.lent = runtime::Lease { .steps = maxSteps, .stackValues = values };
         context._invocationDepth = 1;
         native.entries = 1;
@@ -87,17 +88,17 @@ class TypedCallPrototype
         // Deltas alone count, from here on: nothing waits on this stack, its entries being 0.
         native.foreignCallDepth = 0;
         native.foreignStackValues = 0;
-        auto const outer = std::exchange(context._growthRecord, runtime::GrowthRecord {});
         // The whole word: the next call reads it whole, which a store of one of its bytes cannot forward to.
         if constexpr (Without == LeftOut::WholeWord)
             runtime._frameAdmission.budget = runtime::BudgetState::Lent;
         else
             storeAdmission(runtime, runtime::BudgetState::Lent);
         auto result = uint32_t {};
-        {
-            auto const registration = runtime::ExceptionRootsRegistration { runtime, *_roots };
-            result = _entry(&state, _context, _code, argument);
-        }
+        // The only registration there is (admits()): one store in, one out.
+        runtime._exceptionRoots = _registration;
+        result = _entry(&state, _context, _code, argument);
+        Require(runtime._exceptionRoots == _registration);
+        runtime._exceptionRoots = nullptr;
         state.exitFramePointer = 0;
         state.exitReturnAddress = 0;
         binding.invocations = 0;
@@ -107,15 +108,15 @@ class TypedCallPrototype
         // Another stack's gains show in the depth, as it has frames in progress: the cold path nets them.
         if (state.pending.kind != compiler::PendingKind::None
             || state.callDepthLeft != runtime._limits.maxCallDepth) [[unlikely]]
-            return trapped(store, values, native.foreignStackValues, outer, result);
-        Require(state.stepsLeft <= maxSteps && state.stackValuesLeft <= maxValues);
+            return trapped(store, values, native.foreignStackValues, result);
+        Require(state.stepsLeft <= maxSteps && state.stackValuesLeft == maxValues);
         runtime._steps = maxSteps - state.stepsLeft;
-        runtime._chargedStackValues = maxValues - state.stackValuesLeft;
         if constexpr (Without == LeftOut::WholeWord)
             runtime._frameAdmission.budget = runtime::BudgetState::Settled;
         else
             storeAdmission(runtime, runtime::BudgetState::Settled);
-        context._growthRecord = outer;
+        // No scope is open outside the call, so its record is the empty one.
+        context._growthRecord = runtime::GrowthRecord {};
         return result;
     }
 
@@ -148,7 +149,7 @@ class TypedCallPrototype
             return false;
         if (std::bit_cast<uint16_t>(runtime._frameAdmission) != 0 || runtime._context != &context
             || context._invocationDepth != 0 || context._heldDepth.has_value() || runtime.isStepBudgetHeld()
-            || _binding->invocations != 0)
+            || _binding->invocations != 0 || runtime._exceptionRoots != nullptr)
             return false;
         if constexpr (Without == LeftOut::FloatControl || Without == LeftOut::Both)
             return true;
@@ -174,7 +175,6 @@ class TypedCallPrototype
         api::Store& store,
         uint64_t values,
         int64_t foreignValues,
-        runtime::GrowthRecord const& outer,
         uint32_t result) noexcept;
 
     uint64_t _serial;
@@ -193,7 +193,11 @@ class TypedCallPrototype
     std::uintptr_t _windowBytes = 0;  ///< How far up from it the window reaches.
     std::uintptr_t _lowest = 0;       ///< The thread's lowest usable address.
     uint64_t _generation = 0;         ///< The store's callable generation at the last checked call.
-    std::optional<CompiledRoots> _roots;
+    std::unique_ptr<CompiledRoots> _roots;
+    /// The one registration of _roots, kept off the store's list between calls. Neither moves with the handle.
+    std::unique_ptr<runtime::ExceptionRootsRegistration, void (*)(runtime::ExceptionRootsRegistration*)> _node {
+        nullptr, [](runtime::ExceptionRootsRegistration*) {} };
+    runtime::ExceptionRootsRegistration* _registration = nullptr;
     api::Function _function;
     CompiledModuleCode const* _module = nullptr;
     uint64_t _slowCalls = 0;

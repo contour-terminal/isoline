@@ -1376,6 +1376,7 @@ class ExceptionRootsRegistration
 
   private:
     friend class Store;
+    friend class execution::TypedCallPrototype; // SPIKE (#385)
 
     Store* _store;                 ///< The store it is registered with.
     IExceptionRoots const* _roots; ///< The holder.

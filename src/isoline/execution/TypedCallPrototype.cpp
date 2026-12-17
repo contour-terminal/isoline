@@ -29,7 +29,13 @@ TypedCallPrototype::TypedCallPrototype(api::Store& store, api::Function function
     // The roots of an invocation at depth 1 on the thread's stack: the only ones the lane opens.
     auto& native = _runtime->_threadContext._native;
     auto const entries = std::exchange(native.entries, 1);
-    _roots.emplace(_binding->codeIndex, _binding->state, native);
+    _roots = std::make_unique<CompiledRoots>(_binding->codeIndex, _binding->state, native);
+    auto* const outer = _runtime->_exceptionRoots;
+    _registration = new runtime::ExceptionRootsRegistration { *_runtime, *_roots }; // SPIKE: never freed
+    _runtime->_exceptionRoots = outer;
+    if (outer != nullptr)
+        outer->_previous = nullptr;
+    _registration->_next = nullptr;
     native.entries = entries;
 }
 
@@ -64,6 +70,15 @@ void TypedCallPrototype::prepare(std::uintptr_t stack) noexcept
     _generation = _runtime->_callableGeneration;
     if (storeOutgrewHostScratch(_binding->record))
         return;
+    // What a call relies on the state holding: every stack value and the whole depth, nothing being in progress.
+    if (_binding->state.stackValuesLeft != _runtime->_limits.maxStackValues
+        || _binding->state.callDepthLeft != _runtime->_limits.maxCallDepth || _runtime->_chargedStackValues != 0)
+    {
+        if (_runtime->_chargedStackValues != 0)
+            return;
+        _binding->state.stackValuesLeft = _runtime->_limits.maxStackValues;
+        _binding->state.callDepthLeft = _runtime->_limits.maxCallDepth;
+    }
     _module->synchronizeThisThread();
     _lowest = known->lowest;
     // From the window's low end up, the grant's end is settled, and the entry's overhead fits above the floor, or
@@ -80,7 +95,6 @@ void TypedCallPrototype::prepare(std::uintptr_t stack) noexcept
 std::expected<uint32_t, api::CallError> TypedCallPrototype::trapped(api::Store& /*store*/,
                                                                     uint64_t values,
                                                                     int64_t foreignValues,
-                                                                    runtime::GrowthRecord const& outer,
                                                                     uint32_t result) noexcept
 {
     auto& runtime = *_runtime;
@@ -93,8 +107,9 @@ std::expected<uint32_t, api::CallError> TypedCallPrototype::trapped(api::Store& 
     runtime._steps = runtime._limits.maxSteps - state.stepsLeft;
     runtime._chargedStackValues = maxValues - state.stackValuesLeft;
     runtime._frameAdmission.budget = runtime::BudgetState::Settled;
-    _binding->state.callDepthLeft = runtime._limits.maxCallDepth;
-    auto const grown = std::exchange(context._growthRecord, outer);
+    state.callDepthLeft = runtime._limits.maxCallDepth;
+    Require(state.stackValuesLeft == maxValues); // SPIKE: no fiber gains any in the cases here
+    auto const grown = std::exchange(context._growthRecord, runtime::GrowthRecord {});
     if (pending.kind == compiler::PendingKind::None)
         return result;
     if (pending.kind == compiler::PendingKind::Trap)
