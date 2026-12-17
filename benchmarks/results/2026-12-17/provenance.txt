@@ -1,0 +1,5 @@
+head 176afc48 (master; its compiler, execution and object sources are those of f56cc48b, #387 to #390 merged)
+run https://github.com/contour-terminal/isoline/actions/runs/49934520863 (Benchmark arm64, job "Floor and Wasmtime bars (arm64)"; the run's failure is the shootout's Wasmtime bar by wall clock, #42, not a P5b cell)
+start 2026-12-16T23:44:26Z on the Linux arm64 runner, end 2026-12-17T03:41:01Z
+counts callgrind, scripts/benchmark.py instructions --cells p5b-a|p5b-b|p5b-c (instructions-arm64-*.json): the decider (the 2026-12-14 ruling: arm64 cells are counted by instructions)
+time scripts/benchmark.py run --cells, 10 pairs per runner and guest (benchmark-arm64-*.json): published; worst A/A spread 0.90 % (isoline-interpreter-tailcall, P5b-b)

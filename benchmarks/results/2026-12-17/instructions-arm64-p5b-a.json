@@ -1,0 +1,29 @@
+{
+  "date": "2026-12-16",
+  "instructions": {
+    "isoline-compiled": {
+      "callref-dispatch": 3216763,
+      "tailcall-mutual": 2634006,
+      "tailcall-threaded-interpreter": 5971776,
+      "wide-bignum-mul": 29896
+    },
+    "isoline-interpreter-tailcall": {
+      "callref-dispatch": 32674006,
+      "tailcall-mutual": 33383154,
+      "tailcall-threaded-interpreter": 49265681,
+      "wide-bignum-mul": 260285
+    },
+    "wasmtime-p5b": {
+      "callref-dispatch": 3495597,
+      "tailcall-mutual": 3233229,
+      "tailcall-threaded-interpreter": 6150823,
+      "wide-bignum-mul": 36619
+    }
+  },
+  "provenance": {
+    "machine": {
+      "machine": "aarch64"
+    }
+  },
+  "schema": 1
+}

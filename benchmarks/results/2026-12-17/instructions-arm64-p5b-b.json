@@ -1,0 +1,26 @@
+{
+  "date": "2026-12-16",
+  "instructions": {
+    "isoline-compiled": {
+      "eh-cxx-expressions": 1495148,
+      "eh-deep-throw": 2718842,
+      "eh-no-throw": 2920052
+    },
+    "isoline-interpreter-tailcall": {
+      "eh-cxx-expressions": 4977367,
+      "eh-deep-throw": 5662006,
+      "eh-no-throw": 20040693
+    },
+    "wasmtime-p5b": {
+      "eh-cxx-expressions": 2240852,
+      "eh-deep-throw": 5886701,
+      "eh-no-throw": 3438192
+    }
+  },
+  "provenance": {
+    "machine": {
+      "machine": "aarch64"
+    }
+  },
+  "schema": 1
+}
