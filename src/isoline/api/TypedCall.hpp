@@ -287,16 +287,23 @@ class TypedCall<R(Args...)>
             return {};
         }
         else
-        {
-            using OnlyResult = detail::TypedValue<std::tuple_element_t<0, Results>>;
-            lane.begin(stack);
-            auto const returned = entryAs<typename OnlyResult::Host>()(
-                &_target->record, detail::TypedValue<Args>::toHost(args)...);
-            if (!lane.end()) [[unlikely]]
-                if (auto failed = store.abandonTypedCall(lane))
-                    return std::unexpected { *std::move(failed) };
-            return R { OnlyResult::fromHost(returned) };
-        }
+            return callReturningOne<typename FirstOf<Results>::Type>(store, lane, stack, args...);
+    }
+
+    /// callThroughLane() of a function whose one result, of @p Only, comes back in a register. A function
+    /// template of its own, so that no compiler forms the type of a first result where there is none.
+    template <typename Only>
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<R, CallError> callReturningOne(
+        Store& store, execution::TypedLane& lane, std::uintptr_t stack, Args const&... args) const noexcept
+    {
+        using OnlyResult = detail::TypedValue<Only>;
+        lane.begin(stack);
+        auto const returned =
+            entryAs<typename OnlyResult::Host>()(&_target->record, detail::TypedValue<Args>::toHost(args)...);
+        if (!lane.end()) [[unlikely]]
+            if (auto failed = store.abandonTypedCall(lane))
+                return std::unexpected { *std::move(failed) };
+        return R { OnlyResult::fromHost(returned) };
     }
 
     /// The entry as the C function it is.
