@@ -93,7 +93,7 @@ using Result = std::expected<uint32_t, CallError>;
 constexpr auto Guest = std::string_view { R"((module
     (import "host" "f" (func $f (param i32) (result i32)))
     (memory 1 1)
-    (tag $t (param i32))
+    (tag $t (export "t") (param i32))
     (func (export "id") (param i32) (result i32) (local.get 0))
     (func $sum (export "sum") (param i32) (result i32)
         (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 0))
@@ -108,6 +108,11 @@ constexpr auto Guest = std::string_view { R"((module
     (func (export "throw") (param i32) (result i32) (throw $t (local.get 0)))
     (func (export "host") (param i32) (result i32) (i32.add (call $f (local.get 0)) (call $f (local.get 0))))
     (func (export "nothing"))
+    (func (export "hold") (param i32) (result i32) (local $held exnref)
+        (local.set $held (block $caught (result exnref)
+            (try_table (catch_all_ref $caught) (throw $t (local.get 0))) (unreachable)))
+        (drop (call $f (local.get 0)))
+        (block $payload (result i32) (try_table (catch $t $payload) (throw_ref (local.get $held))) (unreachable)))
     (func (export "mixed") (param i32 i64 f32 f64 v128 i32 i64 f64 i32 i64 i32) (result i64 v128 f32 i32)
         (i64.add (local.get 1) (i64.add (local.get 6) (local.get 9)))
         (local.get 4)
@@ -563,6 +568,39 @@ TEST_CASE("TypedCall.aNestedCallRunsUnderTheTypedCallsStackLimit")
             CHECK(typedSteps > checkedSteps / 100 * 99);
             CHECK(typedSteps < checkedSteps / 100 * 101);
         }
+    });
+}
+
+TEST_CASE("TypedCall.aSweepDuringATypedCallSeesItsFrames")
+{
+    // The guest holds an exception in a local across a host call that makes two more in a store of room for
+    // two. The second sweeps, and finds no room: the held one is live through the typed call's frames, which
+    // rethrow it afterwards, and the first is the host function's own.
+    inTheLane([](EngineRow const& row) {
+        auto subject = Subject { row, StoreLimits { .maxExceptions = 2 } };
+        auto& store = subject.store();
+        auto const tag = subject.instance().tag("t");
+        REQUIRE(tag.has_value());
+        auto made = std::vector<bool> {};
+        subject.host = [&](HostContext& context, uint32_t argument, std::span<Value>) -> Outcome {
+            for (auto const offset: { 1000U, 2000U })
+                made.push_back(
+                    context.addException(tag->address(), std::vector<Value> { I32 { argument + offset } })
+                        .has_value());
+            return Outcome {};
+        };
+        auto const hold = subject.typed("hold");
+        openLane(subject, subject.typed("id"));
+        for (auto const argument: { 7U, 8U, 9U })
+        {
+            REQUIRE(subject.isLaneOpen());
+            CHECK(hold.call(store, argument) == argument);
+            CHECK(subject.checked("hold", argument) == Result { argument });
+        }
+        auto expected = std::vector<bool> {};
+        for ([[maybe_unused]] auto const call: std::views::iota(0, 6))
+            expected.insert(expected.end(), { true, false });
+        CHECK(made == expected);
     });
 }
 
