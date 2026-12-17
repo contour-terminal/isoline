@@ -116,6 +116,7 @@ class TypedLane
             runtime::Lease { .steps = store._limits.maxSteps, .stackValues = store._limits.maxStackValues };
         // The whole depth and every stack value are left, as the state holds them between calls (prepare()).
         state.nativeStackFloor = nativeStackFloorOf(stack, _grant, _lowest);
+        native.stackFloor = state.nativeStackFloor; // what an entry nested in this one runs under
         state.stepsLeft = lent.steps;
         _record->lent = lent;
         context._invocationDepth = 1;

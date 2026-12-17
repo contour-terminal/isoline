@@ -525,6 +525,47 @@ TEST_CASE("TypedCall.aNestedCallIsCheckedAndSharesTheBudget")
     });
 }
 
+TEST_CASE("TypedCall.aNestedCallRunsUnderTheTypedCallsStackLimit")
+{
+    // A host function that took 256 KiB calls back into the guest, which recurses until the native stack
+    // ends: under the limit the outermost call set, whichever way that call was made, and not under one of
+    // its own, counted from the host function, nor under the last checked call's, 256 KiB further up.
+    inTheLane([](EngineRow const& row) {
+        constexpr auto Far = std::size_t { 256 } << 10U;
+        auto subject =
+            Subject { row, StoreLimits { .maxCallDepth = 1'000'000, .maxStackValues = 1'000'000'000 } };
+        auto& store = subject.store();
+        auto const deep = subject.typed("deep");
+        auto const outer = subject.typed("host");
+        subject.host = [&](HostContext&, uint32_t, std::span<Value> results) -> Outcome {
+            auto volatile* const room = static_cast<std::byte*>(ISOLINE_TEST_ALLOCA(Far));
+            *room = std::byte { 1 };
+            auto const isExhausted = trapOf(deep.call(store, 0)) == TrapCode::CallStackExhausted;
+            results[0] = I32 { isExhausted ? 1U : 0U };
+            return Outcome {};
+        };
+        for (auto const below: { std::size_t { 16 }, Far })
+        {
+            CAPTURE(below);
+            // The lane readied here, by a call from further up than the one that takes it.
+            openLane(subject, subject.typed("id"));
+            auto const [typedSteps, checkedSteps] = [&] {
+                auto volatile* const room = static_cast<std::byte*>(ISOLINE_TEST_ALLOCA(below));
+                *room = std::byte { 1 };
+                REQUIRE(subject.isLaneOpen());
+                REQUIRE(outer.call(store, 0) == 2U);
+                auto const typed = store.used(Limit::Steps);
+                REQUIRE(subject.checked("host", 0) == 2U);
+                return std::pair { typed, store.used(Limit::Steps) };
+            }();
+            CHECK(checkedSteps > 1'000);
+            // The two entries' own frames differ by less than 1 % of the grant.
+            CHECK(typedSteps > checkedSteps / 100 * 99);
+            CHECK(typedSteps < checkedSteps / 100 * 101);
+        }
+    });
+}
+
 TEST_CASE("TypedCall.aHeldInvocationSharesItsBudget")
 {
     inTheLane([](EngineRow const& row) {
