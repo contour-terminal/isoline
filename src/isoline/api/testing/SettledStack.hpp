@@ -9,48 +9,29 @@
 #include <exception>
 #include <functional>
 
-#if defined(__unix__) || defined(__APPLE__)
-    #include <pthread.h>
-#endif
+#include <isoline/runtime/testing/SmallStackThread.hpp>
 
 namespace isoline::api::testing
 {
 
-/// Runs @p body, whose assertions may throw, on a thread of its own with a stack of 16 MiB, which every POSIX
-/// system settles for good; on the calling thread on Windows, whose every stack is.
+/// Runs @p body, whose assertions may throw, on a thread of its own with a stack of 16 MiB, which every
+/// system settles for good; the calling thread waits for it.
 inline void onSettledStack(std::function<void()> const& body)
 {
-#if defined(__unix__) || defined(__APPLE__)
-    struct Run
-    {
-        std::function<void()> const* body;
-        std::exception_ptr failed {};
-    };
-    auto run = Run { .body = &body };
-    auto attributes = pthread_attr_t {};
-    REQUIRE(::pthread_attr_init(&attributes) == 0);
-    REQUIRE(::pthread_attr_setstacksize(&attributes, std::size_t { 16 } << 20U) == 0);
-    auto thread = pthread_t {};
-    auto const main = [](void* argument) -> void* {
-        auto& told = *static_cast<Run*>(argument);
+    auto failed = std::exception_ptr {};
+    auto const ran = runtime::testing::runOnSmallStack(std::size_t { 16 } << 20U, [&] {
         try
         {
-            (*told.body)();
+            body();
         }
         catch (...)
         {
-            told.failed = std::current_exception();
+            failed = std::current_exception();
         }
-        return nullptr;
-    };
-    REQUIRE(::pthread_create(&thread, &attributes, main, &run) == 0);
-    REQUIRE(::pthread_join(thread, nullptr) == 0);
-    ::pthread_attr_destroy(&attributes);
-    if (run.failed)
-        std::rethrow_exception(run.failed);
-#else
-    body();
-#endif
+    });
+    REQUIRE(ran.has_value());
+    if (failed)
+        std::rethrow_exception(failed);
 }
 
 } // namespace isoline::api::testing

@@ -31,6 +31,14 @@
     #include <pthread.h>
 #endif
 
+/// The compiler's alloca(): room on the caller's own frame, which no function can take for it.
+#ifdef _MSC_VER
+    #include <malloc.h>
+    #define ISOLINE_TEST_ALLOCA _alloca
+#else
+    #define ISOLINE_TEST_ALLOCA __builtin_alloca
+#endif
+
 #include <isoline/Inline.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Imports.hpp>
@@ -576,7 +584,7 @@ TEST_CASE("TypedCall.theGrantIsCountedFromTheCaller")
         auto const deep = subject.typed("deep");
         openLane(subject, subject.typed("id"));
         auto const stepsFrom = [&](std::size_t below) {
-            auto volatile* const room = static_cast<std::byte*>(__builtin_alloca(below));
+            auto volatile* const room = static_cast<std::byte*>(ISOLINE_TEST_ALLOCA(below));
             *room = std::byte { 1 };
             REQUIRE(subject.isLaneOpen());
             REQUIRE(trapOf(deep.call(store, 0)) == TrapCode::CallStackExhausted);
@@ -594,7 +602,7 @@ TEST_CASE("TypedCall.theGrantIsCountedFromTheCaller")
         auto const left = std::size_t { (2 * isoline::execution::StubReserve) + 256 };
         auto const atTheEnd = [&] {
             auto volatile* const room = static_cast<std::byte*>(
-                __builtin_alloca(isoline::execution::stackPointerNow() - *lowest - left));
+                ISOLINE_TEST_ALLOCA(isoline::execution::stackPointerNow() - *lowest - left));
             *room = std::byte { 1 };
             return std::tuple { subject.isLaneOpen(),
                                 trapOf(subject.typed("id").call(store, 2)),
