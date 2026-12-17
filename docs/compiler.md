@@ -120,6 +120,12 @@ and when the frame's rest and what the code touches below it first (a poll's slo
 address) pass a page, the new `rsp` is touched too, as Windows' guard pages require. `requiredNativeStack()`
 and its constants are published in [embedding.md](embedding.md#deterministic-mode).
 
+A function that runs no other code while its frame lives (a leaf: no call, stub, throw or polled back edge,
+`intermediate::FrameAccounting::CheckedOnly`) only tests the call depth and the stack values left, on both
+architectures: it traps `CallStackExhausted` exactly where the charge would, and stores and gives back nothing.
+Its frame needs no native stack check up to `machine::UncheckedLeafFrameBytes` (1 KiB), since every way into it
+ran one that kept `StubReserve` bytes free; a larger one checks like any other.
+
 ## The poll fast path
 
 A poll tests the store's interrupt flag, then charges its step. The flag's address is an IR value of its own,
