@@ -21,6 +21,7 @@
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
+#include <isoline/compiler/intermediate/FrameAccounting.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/KnownBits.hpp>
 #include <isoline/compiler/machine/FoldRules.hpp>
@@ -373,7 +374,8 @@ namespace
             _leaderStamp(function.blockCount(), intermediate::Unnumbered, &_memory),
             _leader(function.blockCount(), 0, &_memory),
             _resultTypes { &_memory },
-            _parameterTypes { &_memory }
+            _parameterTypes { &_memory },
+            _frameAccounting { intermediate::frameAccountingOf(function) }
         {
         }
 
@@ -1161,6 +1163,10 @@ namespace
                 }
                 case Pattern::StoredReadModifyWriteConst:
                 case Pattern::StoredReadModifyWrite: return storedReadModifyWriteMatch(index, pattern);
+                case Pattern::CheckedOnlyFrame:
+                    if (_frameAccounting != intermediate::FrameAccounting::CheckedOnly)
+                        return std::nullopt;
+                    return Match {};
                 case Pattern::FunctionEntry:
                     if (isAtFunctionEntry(index))
                         return Match {};
@@ -2461,9 +2467,11 @@ namespace
         std::pmr::vector<uint32_t> _predecessors; ///< Per IR block, its incoming edges.
         std::pmr::vector<uint32_t>
             _leaderStamp; ///< Per IR block, the terminator edgeLeadersOf() last saw it in.
-        std::pmr::vector<std::size_t> _leader;         ///< Per IR block, its first target's position there.
-        std::pmr::vector<Type> _resultTypes;           ///< The function's results.
-        std::pmr::vector<Type> _parameterTypes;        ///< The function's parameters.
+        std::pmr::vector<std::size_t> _leader;  ///< Per IR block, its first target's position there.
+        std::pmr::vector<Type> _resultTypes;    ///< The function's results.
+        std::pmr::vector<Type> _parameterTypes; ///< The function's parameters.
+        /// How the function's frame is accounted for: charged, or only checked.
+        intermediate::FrameAccounting _frameAccounting;
         std::optional<VirtualRegister> _resultArea {}; ///< The caller's result area, when it passes one.
         uint32_t _incomingBytes = 0; ///< The function's own stack-argument bytes, which its ret pops.
         /// Memory 0's view, loaded by the context load just emitted: the loads of one loadContext run (the
@@ -3192,7 +3200,13 @@ namespace
                     define(index, *steps);
             }
                 return;
-            case EmitterKind::EnterFrame: chargeFrame(_writer, immediates[0]); return;
+            case EmitterKind::EnterFrame:
+                chargeFrame(_writer, immediates[0]);
+                // Its leaveFrame gives nothing back (LeaveCheckedFrame): the charge's traps alone were asked
+                // for.
+                if (_frameAccounting == intermediate::FrameAccounting::CheckedOnly)
+                    releaseFrame(_writer, immediates[0]);
+                return;
             case EmitterKind::LeaveFrame: releaseFrame(_writer, immediates[0]); return;
             case EmitterKind::Call: {
                 Require(immediates[0] >= _context.importedFunctions);
@@ -3353,7 +3367,9 @@ namespace
             case EmitterKind::EntryPoll: _machine.operands(_entryInstruction)[0] = immediate(1); return;
             case EmitterKind::EntryCharge: {
                 auto entry = _machine.operands(_entryInstruction);
-                entry[1] = immediate(1);
+                entry[1] = immediate(std::to_underlying(
+                    _frameAccounting == intermediate::FrameAccounting::Charged ? EntryFrame::Charge
+                                                                               : EntryFrame::Check));
                 entry[2] = immediate(static_cast<int64_t>(immediates[0]));
             }
                 return;

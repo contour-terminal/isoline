@@ -1101,6 +1101,15 @@ std::pmr::vector<machine::VirtualRegister> callImport(Writer const& writer,
                                                       std::span<CallValue const> arguments,
                                                       std::span<intermediate::Type const> results);
 
+/// How the prologue accounts for the frame (Pseudo::Entry's second Immediate): not at all, charged and given
+/// back at every exit, or only checked, which stores nothing (intermediate::FrameAccounting::CheckedOnly).
+enum class EntryFrame : uint8_t
+{
+    None,   ///< The entry accounts for no frame.
+    Charge, ///< The depth and the stack values charged.
+    Check,  ///< Both tested as the charge would test them, neither stored.
+};
+
 /// What a tail call passes on of its own function (P5b Decision D7).
 struct TailFrame
 {
