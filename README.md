@@ -101,21 +101,24 @@ runs it (`src/isoline/api/ReadmeExample_test.cpp`).
 using namespace isoline::api;
 
 auto const engine = Engine { EngineConfig { /* features, engine, limits */ } };
-auto const module = engine.load(wasmBytes); // invalid, or over a limit: an error, never an exception
+auto const module = engine.load(wasmBytes);
 if (!module)
-    return report(module.error());
+    return report(module.error()); // an invalid module, or one over a limit
+
+auto imports = Imports {};
+imports.define("env", "log", logType, logFunction); // a host function the guest may call
 
 auto store = Store { engine, memoryAllocator };
-auto const instance = store.instantiate(*module, imports); // imports: your host functions
+auto const instance = store.instantiate(*module, imports);
 if (!instance)
     return report(instance.error());
 
-// A guest function, called as a C++ function: its signature is checked once, here.
+// A guest function, called as a C++ function: its signature is checked here, once.
 auto const add = instance->typed<int32_t(int32_t, int32_t)>("add");
 if (!add)
     return report(add.error());
 
-auto const sum = add->call(store, 2, 3); // std::expected<int32_t, CallError>: 5, or the trap
+auto const sum = add->call(store, 2, 3); // std::expected: 5, or the trap
 ```
 
 On the compiled engine such a call runs straight into the guest's code, its arguments in registers. `Store::call()` is
