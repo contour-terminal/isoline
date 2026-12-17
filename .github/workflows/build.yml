@@ -564,6 +564,7 @@ jobs:
       - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
         if: runner.environment == 'github-hosted'
         run: |
+          scripts/drop-unused-apt-sources.sh
           sudo apt-get update -q
           sudo apt-get install -qy "g++-$GCC_VERSION" ninja-build
       - name: Start the compile cache
@@ -642,6 +643,7 @@ jobs:
       - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
         if: runner.environment == 'github-hosted'
         run: |
+          scripts/drop-unused-apt-sources.sh
           sudo apt-get update -q
           sudo apt-get install -qy "g++-$GCC_VERSION" ninja-build
       # The tree compiles through pace-cc, so a target a test builds does too: an empty store, nothing restored.
@@ -831,6 +833,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the s390x cross GCC ${{ env.GCC_VERSION }}, qemu-user and Ninja
         run: |
+          scripts/drop-unused-apt-sources.sh
           sudo apt-get update -q
           sudo apt-get install -qy "g++-$GCC_VERSION-s390x-linux-gnu" qemu-user ninja-build
       - name: Configure
@@ -2006,6 +2009,7 @@ jobs:
       - name: Install the runner's Ninja
         if: ${{ matrix.ninja == 'apt' }}
         run: |
+          scripts/drop-unused-apt-sources.sh
           sudo apt-get update -q
           sudo apt-get install -qy ninja-build
           echo "NINJA_EXECUTABLE=/usr/bin/ninja" >> "$GITHUB_ENV"
