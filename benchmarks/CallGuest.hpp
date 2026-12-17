@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <string_view>
+#include <system_error>
+
+/// What the host call benchmarks share (docs/design/typed-host-calls.md): the guest, the loop that times a
+/// call of it, and the runners' command line. It links no library, so that Isoline's and Wasmtime's runners,
+/// each a program of its own, time the same thing.
+namespace isoline::benchmarks
+{
+
+/// `(module (func (export "run") (param i32) (result i32) (local.get 0)))`: a call that is all call.
+inline constexpr auto IdentityModule = std::to_array<uint8_t>({
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,       // magic, version
+    0x01, 0x06, 0x01, 0x60, 0x01, 0x7F, 0x01, 0x7F,       // type: (i32) -> i32
+    0x03, 0x02, 0x01, 0x00,                               // function 0: type 0
+    0x07, 0x07, 0x01, 0x03, 'r',  'u',  'n',  0x00, 0x00, // export "run"
+    0x0A, 0x06, 0x01, 0x04, 0x00, 0x20, 0x00, 0x0B,       // code: local.get 0
+});
+
+/// IdentityModule's export.
+inline constexpr auto IdentityExport = std::string_view { "run" };
+
+/// What timeCalls() measured.
+struct CallTime
+{
+    double nanoseconds = 0; ///< The wall clock per call.
+    uint32_t checksum = 0; ///< The last call's result: the number of calls, where each returned its argument.
+};
+
+/// Times @p calls calls of @p call, each given the last one's result plus one, so that no call can be left
+/// out or run ahead of the one before it.
+/// @param calls How many; at least 1.
+/// @param call `uint32_t(uint32_t)`.
+/// @return The time of one, and the checksum.
+template <typename Call>
+[[nodiscard]] CallTime timeCalls(uint32_t calls, Call&& call)
+{
+    auto value = uint32_t { 0 };
+    auto const start = std::chrono::steady_clock::now();
+    for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, calls))
+        value = call(value + 1);
+    auto const elapsed = std::chrono::steady_clock::now() - start;
+    return CallTime { .nanoseconds = std::chrono::duration<double, std::nano> { elapsed }.count() / calls,
+                      .checksum = value };
+}
+
+/// A runner's command line: `<kind> <calls>`.
+struct CallArguments
+{
+    std::string_view kind; ///< Which call to time.
+    uint32_t calls = 0;    ///< How often.
+};
+
+/// The command line @p arguments, the program's name first.
+/// @param arguments As main() has them.
+/// @return The arguments; nothing where they are not a kind and a positive number.
+[[nodiscard]] inline std::optional<CallArguments> callArgumentsOf(std::span<char const* const> arguments)
+{
+    if (arguments.size() != 3)
+        return std::nullopt;
+    auto const number = std::string_view { arguments[2] };
+    auto parsed = CallArguments { .kind = arguments[1], .calls = 0 };
+    auto const [end, error] = std::from_chars(number.data(), number.data() + number.size(), parsed.calls);
+    if (error != std::errc {} || end != number.data() + number.size() || parsed.calls == 0)
+        return std::nullopt;
+    return parsed;
+}
+
+} // namespace isoline::benchmarks

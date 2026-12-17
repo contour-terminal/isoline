@@ -29,6 +29,12 @@ if(ISOLINE_BENCHMARKS)
     target_link_libraries(isoline-benchmark-simd-lanes PRIVATE isoline::core)
     isoline_apply_target_policy(isoline-benchmark-simd-lanes)
 
+    # Isoline's side of the host call benchmark; Wasmtime's is wasmtime-calls-runner
+    # (cmake/IsolineWasmtimeThreadsRunner.cmake).
+    add_executable(isoline-calls-runner IsolineCallsRunner.cpp)
+    target_link_libraries(isoline-calls-runner PRIVATE isoline_benchmarks)
+    isoline_apply_target_policy(isoline-calls-runner)
+
     # The interpreter's memory paths on guests without threads (multi-memory, cross-instance calls), under
     # callgrind: MemoryPaths.cpp says how.
     add_executable(isoline-benchmark-memory-paths MemoryPaths.cpp)

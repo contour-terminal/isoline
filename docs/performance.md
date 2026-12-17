@@ -203,6 +203,11 @@ instead of calibrating, refusing a guest or runner the file has none for. When t
 pays at every extension start. Every series is timed twice (A/A); a spread of 2 % or more between a runner's two medians
 means the machine was not quiet, and the run is repeated (exit status 3).
 
+`benchmark.py host-calls` compares one host→guest call with Wasmtime's: a function that returns its argument, called
+through `Store::call()` and through Wasmtime's C API, checked and unchecked (the call its typed functions make, the
+one a typed call of Isoline's has to beat: [typed-host-calls.md](design/typed-host-calls.md)). It needs a Release tree
+with `ISOLINE_BENCHMARKS=ON` and the pinned Wasmtime C API.
+
 `benchmark.py calls` measures the host→guest call round trip: `run(0)` of `micro-loop` called 100'000 times
 in one process, by the runner's own clock.
 

@@ -1369,6 +1369,44 @@ def cellCounts(ratios, machine="aarch64", overInterpreter=0.5):
         return json.loads(path.read_text())
 
 
+class HostCallsTest(unittest.TestCase):
+    """benchmark.py host-calls: the rows interleaved, their spreads, the ratio and a blocking row's verdict."""
+
+    ROWS = (benchmark.HostCallRow("typed", "isoline", "typed", blocking=True),
+            benchmark.HostCallRow(benchmark.HOST_CALLS_AGAINST, "wasmtime", "unchecked"))
+
+    def measure(self, times, checksum=10):
+        """measureHostCalls() of ROWS over @p times ({kind: each run's nanoseconds}), and the commands it ran."""
+        commands = []
+        left = {kind: iter(values) for kind, values in times.items()}
+
+        class Executor:
+            def run(self, command):
+                commands.append(command)
+                return f"{command[-2]} {next(left[command[-2]])} {checksum}\n"
+
+        return benchmark.measureHostCalls(self.ROWS, "tree", 10, 2, Executor(), ("pin",)), commands
+
+    def test_rows_interleave_and_a_blocking_row_is_held_to_the_bar(self):
+        table, commands = self.measure({"typed": [6, 6, 6, 6], "unchecked": [8, 8, 8, 8]})
+        self.assertEqual([command[2] for command in commands], ["typed", "unchecked"] * 4)
+        self.assertEqual(commands[0], ["pin", str(pathlib.Path("tree") / "isoline"), "typed", "10"])
+        self.assertAlmostEqual(table["typed"]["ratio"], 0.75)
+        self.assertTrue(table["typed"]["met"])
+        self.assertNotIn("met", table[benchmark.HOST_CALLS_AGAINST])
+
+    def test_a_match_is_not_a_win(self):
+        table, _ = self.measure({"typed": [8, 8, 8, 8], "unchecked": [8, 8, 8, 8]})
+        self.assertFalse(table["typed"]["met"])
+        # The other row's noise counts as much as its own.
+        table, _ = self.measure({"typed": [7.8, 7.8, 7.8, 7.8], "unchecked": [7.8, 7.8, 8.2, 8.2]})
+        self.assertFalse(table["typed"]["met"])
+
+    def test_a_run_of_something_else_is_refused(self):
+        with self.assertRaises(benchmark.Refused):
+            self.measure({"typed": [6] * 4, "unchecked": [8] * 4}, checksum=9)
+
+
 class CellGateTest(unittest.TestCase):
     """The cell gates (CELL_GATES): P5b's per-cell bar (D20) over the P5b-a cells, decided by callgrind instruction
     counts on Linux arm64 with the wall clock published beside them (the owner's ruling of 2026-12-14), its
