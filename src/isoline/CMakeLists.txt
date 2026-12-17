@@ -551,6 +551,7 @@ target_sources(isoline_core
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src" "${PROJECT_BINARY_DIR}/include"
         FILES
             api/CallError.hpp
+            api/TypedCall.hpp
             api/Engine.hpp
             api/EngineChoice.hpp
             api/FaultHandlers.hpp
@@ -1104,6 +1105,7 @@ if(ISOLINE_TESTING)
         "Trap"
         "TypeCanon"
         "TypeMatching"
+        "TypedCall|300"
         "TypedEntry"
         "Unwind|300"
         "UnwindExecuted"

@@ -19,6 +19,7 @@
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/FrameWalker.hpp>
 #include <isoline/execution/InlineCells.hpp>
+#include <isoline/execution/TypedLane.hpp>
 #include <isoline/execution/Unwinder.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -40,35 +41,6 @@ namespace
         return stackAddress >= floor && stackAddress - floor >= bytes;
     }
 
-    /// What generated code left pending, as the invocation's Abrupt.
-    [[nodiscard]] runtime::Abrupt abruptOf(compiler::PendingAbrupt const& pending, ExecutorRecord& record)
-    {
-        if (pending.kind == compiler::PendingKind::Trap)
-        {
-            auto const subject = pending.subject == compiler::SubjectPresence::Present
-                                     ? std::optional { static_cast<int64_t>(pending.subjectBits) }
-                                     : std::nullopt;
-            return runtime::Abrupt { runtime::Trap { pending.code, subject } };
-        }
-        Require(pending.kind == compiler::PendingKind::StubAbrupt && record.abrupt.has_value());
-        auto const abrupt = *record.abrupt;
-        record.abrupt.reset();
-        return abrupt;
-    }
-
-    /// What is left of a store-wide count an entry started from with @p atEntry left, once other stacks
-    /// gained @p foreign of it (or gave it back, negative) while this one waited in host calls (P12 D6).
-    /// @param atEntry What was left at the entry.
-    /// @param foreign What other stacks gained since.
-    /// @param limit The count's limit: what is left never exceeds it.
-    /// @return What is left now.
-    [[nodiscard]] uint64_t netOf(uint64_t atEntry, int64_t foreign, uint64_t limit) noexcept
-    {
-        auto const left = static_cast<int64_t>(atEntry) - foreign;
-        ISOLINE_INVARIANT(left >= 0 && std::cmp_less_equal(left, limit));
-        return static_cast<uint64_t>(left);
-    }
-
     /// A refusal before anything ran, as the thread's stack bounds are unknown: no poll, no charge.
     [[nodiscard]] std::unexpected<runtime::Abrupt> unavailable() noexcept
     {
@@ -83,6 +55,35 @@ namespace
             runtime::Trap { runtime::TrapCode::CallStackExhausted } } };
     }
 } // namespace
+
+/// What generated code left pending, as the invocation's Abrupt.
+runtime::Abrupt abruptOf(compiler::PendingAbrupt const& pending, ExecutorRecord& record)
+{
+    if (pending.kind == compiler::PendingKind::Trap)
+    {
+        auto const subject = pending.subject == compiler::SubjectPresence::Present
+                                 ? std::optional { static_cast<int64_t>(pending.subjectBits) }
+                                 : std::nullopt;
+        return runtime::Abrupt { runtime::Trap { pending.code, subject } };
+    }
+    Require(pending.kind == compiler::PendingKind::StubAbrupt && record.abrupt.has_value());
+    auto const abrupt = *record.abrupt;
+    record.abrupt.reset();
+    return abrupt;
+}
+
+/// What is left of a store-wide count an entry started from with @p atEntry left, once other stacks
+/// gained @p foreign of it (or gave it back, negative) while this one waited in host calls (P12 D6).
+/// @param atEntry What was left at the entry.
+/// @param foreign What other stacks gained since.
+/// @param limit The count's limit: what is left never exceeds it.
+/// @return What is left now.
+uint64_t leftAfterOthers(uint64_t atEntry, int64_t foreign, uint64_t limit) noexcept
+{
+    auto const left = static_cast<int64_t>(atEntry) - foreign;
+    ISOLINE_INVARIANT(left >= 0 && std::cmp_less_equal(left, limit));
+    return static_cast<uint64_t>(left);
+}
 
 std::optional<compiler::machine::FrameRule> frameRuleOf(std::span<compiler::machine::TargetRow const> rows,
                                                         compiler::machine::Architecture architecture) noexcept
@@ -261,6 +262,41 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
     binding.instances[moduleInstance] = std::move(prepared);
 }
 
+TypedTarget* CompiledExecutor::typedTarget(runtime::Store& store, runtime::FuncAddr function)
+{
+    auto& binding = bindingOf(store);
+    if (auto const made = binding.typedTargets.find(function); made != binding.typedTargets.end())
+        return &made->second;
+    auto const& callee = store.function(function);
+    if (callee.isHost() || callee.moduleInstance >= binding.instances.size()
+        || binding.instances[callee.moduleInstance] == nullptr)
+        return nullptr;
+    auto const& instance = *binding.instances[callee.moduleInstance];
+    auto const offset = instance.code->compiled().typedEntryOffsets.at(callee.codeIndex);
+    if (offset == 0)
+        return nullptr;
+    if (binding.lane == nullptr)
+        binding.lane = std::make_unique<TypedLane>(store,
+                                                   binding.state,
+                                                   binding.record,
+                                                   binding.invocations,
+                                                   binding.stack,
+                                                   *_stackBounds,
+                                                   binding.codeIndex,
+                                                   _config.nativeStackBytes,
+                                                   _config.mode);
+    auto const [made, isNew] = binding.typedTargets.emplace(
+        function,
+        TypedTarget { .lane = binding.lane.get(),
+                      .record = { .state = &binding.state,
+                                  .context = &instance.context,
+                                  .function = instance.code->function(callee.codeIndex),
+                                  .results = nullptr },
+                      .entry = instance.code->at(offset),
+                      .code = instance.code.get() });
+    return &made->second;
+}
+
 std::expected<void, runtime::Abrupt> CompiledExecutor::invoke(runtime::Store& store,
                                                               runtime::FuncAddr function,
                                                               std::span<runtime::Value const> const& args,
@@ -405,9 +441,9 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
     {
         // The frames the trap exit dropped gave nothing back: the entry's values are what is charged again,
         // and the depth is the entry's, each net of what other stacks gained meanwhile.
-        state.stackValuesLeft = netOf(entryValues, foreignValues, store.limits().maxStackValues);
+        state.stackValuesLeft = leftAfterOthers(entryValues, foreignValues, store.limits().maxStackValues);
         state.callDepthLeft =
-            static_cast<uint32_t>(netOf(entryDepth, foreignDepth, store.limits().maxCallDepth));
+            static_cast<uint32_t>(leftAfterOthers(entryDepth, foreignDepth, store.limits().maxCallDepth));
         gate.settle(record.lent,
                     runtime::Lease { .steps = state.stepsLeft, .stackValues = state.stackValuesLeft });
         auto const abrupt = abruptOf(state.pending, record);
@@ -415,7 +451,7 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
         return std::unexpected { abrupt };
     }
     Require(status == std::to_underlying(compiler::EntryStatus::Returned));
-    Require(state.callDepthLeft == netOf(entryDepth, foreignDepth, store.limits().maxCallDepth));
+    Require(state.callDepthLeft == leftAfterOthers(entryDepth, foreignDepth, store.limits().maxCallDepth));
     gate.settle(record.lent,
                 runtime::Lease { .steps = state.stepsLeft, .stackValues = state.stackValuesLeft });
     restore();

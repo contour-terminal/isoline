@@ -120,6 +120,20 @@ struct ExecutorRecord
     std::size_t tagsCovered = 0;
 };
 
+/// What generated code left pending, as the invocation's Abrupt; takes the record's where a stub left it.
+/// @param pending What is pending: a trap or a stub's Abrupt (Require).
+/// @param record The executor's record.
+/// @return How the invocation ended.
+[[nodiscard]] runtime::Abrupt abruptOf(compiler::PendingAbrupt const& pending, ExecutorRecord& record);
+
+/// What is left of a store-wide count an entry started from with @p atEntry left, once other stacks gained
+/// @p foreign of it (or gave it back, negative) while this one waited in host calls (P12 D6).
+/// @param atEntry What was left at the entry.
+/// @param foreign What other stacks gained since.
+/// @param limit The count's limit: what is left never exceeds it.
+/// @return What is left now.
+[[nodiscard]] uint64_t leftAfterOthers(uint64_t atEntry, int64_t foreign, uint64_t limit) noexcept;
+
 /// Grows @p record's host-call scratch to cover every host function and every tag its store holds, looking
 /// only at those added since the last call, and points @p state at it. What an entry into generated code
 /// calls before it lends, and the CallHost stub after its host returns: the only ways a store gains a host

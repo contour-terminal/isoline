@@ -20,6 +20,11 @@
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
+namespace isoline::execution
+{
+struct TypedTarget;
+}
+
 namespace isoline::runtime
 {
 
@@ -148,6 +153,16 @@ class ICodeExecutor
                                                              FuncAddr function,
                                                              std::span<Value const> const& args,
                                                              std::span<Value> const& results) = 0;
+
+    /// How a typed call (api::TypedCall) reaches @p function without invoke(): what only an engine of
+    /// generated code has. Kept by the executor, so that it stands as long as the store.
+    /// @param store The store holding it.
+    /// @param function Its address.
+    /// @return The target; null, the default, where every call of it goes through invoke().
+    [[nodiscard]] virtual execution::TypedTarget* typedTarget(Store& /*store*/, FuncAddr /*function*/)
+    {
+        return nullptr;
+    }
 
     /// Prepares a new instance of code of its engine for running: what an executor that runs code
     /// through the store's dispatch rows does to bind its instance's functions (Store::bindDispatch()).

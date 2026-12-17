@@ -23,7 +23,7 @@ namespace
 {
     /// The slot every thread's key is kept in, made by the first that asks and kept for the process.
     /// @return The slot; or none where the process has no pthread key left.
-    [[nodiscard]] std::optional<pthread_key_t> threadKeySlot() noexcept
+    [[nodiscard]] std::optional<pthread_key_t> keySlot() noexcept
     {
         static auto const slot = []() noexcept -> std::optional<pthread_key_t> {
             auto made = pthread_key_t {};
@@ -44,7 +44,7 @@ namespace
 
 std::optional<uint64_t> ThreadStackBounds::threadKey() const noexcept
 {
-    auto const slot = threadKeySlot();
+    auto const slot = keySlot();
     if (!slot)
         return std::nullopt; // uncovered(thread-key-refused)
     if (auto const* const kept = ::pthread_getspecific(*slot); kept != nullptr)
@@ -53,6 +53,11 @@ std::optional<uint64_t> ThreadStackBounds::threadKey() const noexcept
     if (::pthread_setspecific(*slot, std::bit_cast<void const*>(key)) != 0)
         return std::nullopt; // uncovered(thread-key-refused)
     return key;
+}
+
+std::optional<uint64_t> ThreadStackBounds::threadKeySlot() const noexcept
+{
+    return keySlot().transform([](pthread_key_t slot) { return uint64_t { slot }; });
 }
 
 std::optional<uint64_t> ThreadStackBounds::answerKey() const noexcept

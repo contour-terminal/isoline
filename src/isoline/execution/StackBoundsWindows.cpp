@@ -42,6 +42,11 @@ std::optional<uint64_t> ThreadStackBounds::threadKey() const noexcept
     return reservationLowEnd();
 }
 
+std::optional<uint64_t> ThreadStackBounds::threadKeySlot() const noexcept
+{
+    return std::nullopt; // It reads the thread's own block, no slot.
+}
+
 std::optional<uint64_t> ThreadStackBounds::answerKey() const noexcept
 {
     // A thread's reservation is made once, at its creation: every answer holds for its stack.

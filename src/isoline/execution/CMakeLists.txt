@@ -73,7 +73,8 @@ target_sources(isoline_core
         AlternateSignalStack.cpp
         CodeRegistry.cpp
         CompiledCodeIndex.cpp
-        CompiledExecutor.cpp
+        TypedLane.cpp
+            CompiledExecutor.cpp
         CompiledModuleCode.cpp
         CompiledRoots.cpp
         FaultClassification.cpp
@@ -104,4 +105,5 @@ target_sources(isoline_core
             RuntimeStubs.hpp
             StackBounds.hpp
             StackBoundsThread.hpp
+            TypedLane.hpp
             Unwinder.hpp)

@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -16,6 +17,7 @@
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/execution/TypedLane.hpp>
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -223,6 +225,15 @@ class CompiledExecutor final: public runtime::ICodeExecutor
     [[nodiscard]] std::expected<void, runtime::InstantiationError> admitModule(
         runtime::Store const& store, runtime::ModuleCode const* code) const override;
 
+    /// How a typed call reaches @p function: its type's typed entry and the store's lane, made the first time
+    /// and kept as long as the executor.
+    /// @param store The store holding it.
+    /// @param function Its address.
+    /// @return The target; null for a host function, one of an instance it did not prepare, or one whose type
+    /// has no
+    ///         typed entry.
+    [[nodiscard]] TypedTarget* typedTarget(runtime::Store& store, runtime::FuncAddr function) override;
+
     /// How it runs code.
     [[nodiscard]] CompiledExecutorConfig const& config() const noexcept { return _config; }
 
@@ -257,6 +268,10 @@ class CompiledExecutor final: public runtime::ICodeExecutor
         /// The thread's stack bounds, kept across its outermost entries: a store runs on one thread at a
         /// time.
         KnownStackBounds stack;
+        /// The fast lane of the store's typed calls, made with the first typed target.
+        std::unique_ptr<TypedLane> lane {};
+        /// The typed targets handed out, by function address: a map, whose elements stay where they are.
+        std::map<runtime::FuncAddr, TypedTarget> typedTargets {};
     };
 
     CompiledExecutor(CompiledExecutorConfig config, IStackBounds const& stackBounds) noexcept;

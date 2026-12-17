@@ -30,6 +30,7 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/execution/TypedLane.hpp>
 #include <isoline/fiber/Fiber.hpp>
 #include <isoline/fiber/FiberStack.hpp>
 #include <isoline/meta/Check.hpp>
@@ -867,6 +868,18 @@ std::expected<void, CallError> Store::callThrough(Function const& function,
                                              .refusedGrowth = invoked.refusedGrowth } };
     }
     return std::unexpected { callError(invoked.outcome.error(), invoked.refusedGrowth) };
+}
+
+execution::TypedTarget const* Store::typedTarget(Function const& function)
+{
+    return _executor->typedTarget(_runtime, function.address());
+}
+
+std::optional<CallError> Store::abandonTypedCall(execution::TypedLane& lane) noexcept
+{
+    auto const ending = lane.abandon();
+    return ending.abrupt.transform(
+        [&](Abrupt const& abrupt) { return callError(abrupt, ending.refusedGrowth); });
 }
 
 std::expected<void, CallError> Store::poll(BulkGranule granule) noexcept

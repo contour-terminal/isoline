@@ -44,6 +44,11 @@ class IStackBounds
     /// @return The key; or none, the default: no answer may be kept, each is asked for again.
     [[nodiscard]] virtual std::optional<uint64_t> threadKey() const noexcept { return std::nullopt; }
 
+    /// Where threadKey() reads the key from, for a caller that reads it inline (TypedLane).
+    /// @return The thread-specific slot, as a pthread_key_t's value, that holds each thread's key once
+    ///         threadKey() was asked on it, and null before; or none, the default: threadKey() alone knows.
+    [[nodiscard]] virtual std::optional<uint64_t> threadKeySlot() const noexcept { return std::nullopt; }
+
     /// What an answer of lowestUsableAddress() holds under, for a caller that keeps it (KnownStackBounds):
     /// while threadKey() and this key are unchanged, an answer stays right for every address of the stack
     /// range it was asked from. None, the default, when no answer may be kept: each is asked for again.
@@ -87,6 +92,7 @@ class ThreadStackBounds final: public IStackBounds
     [[nodiscard]] std::expected<std::uintptr_t, StackBoundsError> lowestUsableAddress()
         const noexcept override;
     [[nodiscard]] std::optional<uint64_t> threadKey() const noexcept override;
+    [[nodiscard]] std::optional<uint64_t> threadKeySlot() const noexcept override;
     [[nodiscard]] std::optional<uint64_t> answerKey() const noexcept override;
     [[nodiscard]] std::optional<std::uintptr_t> settle(std::uintptr_t address,
                                                        std::uintptr_t lowest) const noexcept override;
@@ -116,6 +122,19 @@ class KnownStackBounds
     /// @return The address; or the bounds' refusal.
     [[nodiscard]] std::expected<std::uintptr_t, StackBoundsError> lowestUsableAddress(
         std::uintptr_t stackAddress, uint64_t grant) noexcept;
+
+    /// The settled part of the kept answer: what holds for its thread as long as the thread runs.
+    struct SettledStack
+    {
+        uint64_t thread = 0;        ///< The threadKey() it holds for.
+        std::uintptr_t lowest = 0;  ///< The stack's lowest usable address.
+        std::uintptr_t highest = 0; ///< The highest address an entry asked from.
+        std::uintptr_t settled = 0; ///< How far down the stack is settled.
+    };
+
+    /// The kept answer's settled part.
+    /// @return It; none without an answer, or where the stack is not settled.
+    [[nodiscard]] std::optional<SettledStack> settledStack() const noexcept;
 
   private:
     /// A kept answer.
