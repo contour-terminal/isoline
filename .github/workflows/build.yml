@@ -443,7 +443,9 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'hardening')
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # Its build, uncached, took 88 minutes on a slow runner, which left the tests a third done at two hours
+    # (2026-12-17).
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
