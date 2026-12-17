@@ -2,7 +2,7 @@
 
 Refreshed 2026-12-17 against master 5c42c013, from GitHub (issues, PR bodies and comments, run logs). Nothing was posted.
 
-**Counts: 28 done, 3 open, 0 unclear** (of 31 rows).
+**Counts: 29 done, 2 open, 0 unclear** (of 31 rows).
 
 Status key: done = concrete evidence cited; open = no evidence, or evidence shows it unmet; unclear = partial evidence, or evidence that depends on an unmerged record. 
 
@@ -33,7 +33,7 @@ Status key: done = concrete evidence cited; open = no evidence, or evidence show
 | 21 | Gate | Fuzz: 10 CPU-h isoline_compile_fuzzer | **done** | p5b-b.json: compile counted 30 h (CI, x86-64) + 18.2 h local arm64 | The 4 wave-1 compile crashes were #264's, fixed. |
 | 22 | Gate | Fuzz: findings committed under tests/differential/regressions with a unit test each | **done** | [#264](https://github.com/contour-terminal/isoline/pull/264) (exceptions/root-copied-into-its-cell.wat + LinearScan test); [#284](https://github.com/contour-terminal/isoline/pull/284) (regressions/4.*); [#335](https://github.com/contour-terminal/isoline/pull/335) (773094113281.* + StackMaps_test); [#322](https://github.com/contour-terminal/isoline/pull/322) (6.*); [#325](https://github.com/contour-terminal/isoline/pull/325); [#341](https://github.com/contour-terminal/isoline/pull/341) (regressions 8 and 9) | Every finding in p5b-b.json has its regression; the harness false positives (#326, #328) are harness fixes. |
 | 23 | Gate | Campaign recorded in tests/fuzz/campaigns/p5b-b.json | **done** | [#345](https://github.com/contour-terminal/isoline/pull/345); exception coverage from the #89 comment (15,000 sampled inputs from corpora of 41,501, 50,770 and 30,373 inputs) | About a fifth of generated modules contain try_table, over a quarter throw, 3-4% throw_ref and reference-catching clauses. |
-| 24 | Gate | PR has `ci:full` label and the full lane is green | **open** | [run 49897742945](https://github.com/contour-terminal/isoline/actions/runs/49897742945) on `f56cc48b` (111 pass after its rerun) and the nightly [run 50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642) on `5c42c013` (114 pass) | Every job but the two coverage verdicts is green in at least one of the two, and the two heads differ in no compiler, execution or object file. CET was cancelled at its two-hour cap on `5c42c013` (no test failed) and is green on `f56cc48b`. The coverage verdicts fail on P12 alone (#352). No single run is green, so it stays open until one is, or the owner accepts the pair. |
+| 24 | Gate | PR has `ci:full` label and the full lane is green | **done** | [run 49897742945](https://github.com/contour-terminal/isoline/actions/runs/49897742945) on `f56cc48b` (111 pass after its rerun) and the nightly [run 50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642) on `5c42c013` (114 pass) | The pair of runs, accepted by the owner on 2026-12-17, with the shadow-stack job they lacked green on master `1015243d`: [run 50150322852](https://github.com/contour-terminal/isoline/actions/runs/50150322852), 73 minutes under the cap of #402. |
 | 25 | Gate | PR body carries spec counts per mode and target, fuzz hours, benchmark tables, coverage, risk, performance impact | **open** | the closing comment below | Posting it closes the row. |
 | 26 | Accept | Each named test shown failing before and passing after (both runs in the PR description) | **done** | [#89 comment](https://github.com/contour-terminal/isoline/issues/89#issuecomment-7783298520) | Red: the interim rule restored at `638e1012`, since the tests do not compile on its parent. |
 | 27 | Accept | Mutation reported: drop `parent < index` | **done** | commit 638e1012 message | See above. |
@@ -46,8 +46,7 @@ Status key: done = concrete evidence cited; open = no evidence, or evidence show
 
 | Open | Who | What closes it |
 |---|---|---|
-| Row 17, no regression on existing cells | the owner | Accept the rows on #237 and re-record `baseline-instructions.json`; or wait for the switch interpreter's three rows first. |
-| Row 24, a green full lane | a session, or the owner | One full lane whose only red jobs are the two coverage verdicts (#352), or the owner accepting the pair of runs. The CET job needs a higher cap than 120 minutes first: 88 of them went into its build. |
+| Row 17, no regression on existing cells | the owner | Decided on 2026-12-17: the switch interpreter's three rows are won back first, then `baseline-instructions.json` is recorded again (#237, session desktop-2). |
 | Row 25, the closing record | macOS session | Post section 3. |
 
 ## 3. Draft closing comment
@@ -75,7 +74,7 @@ The x86-64 shootout bar is met, 19 of 19, geomean 0.844. A `try_table` that neve
 
 **Existing cells:** compiled code at 0.965 of the recorded baseline. One row is worse, `host-to-guest-call` (1,136 to 1,214 instructions), for the unwinder's roots (#173) and the stack check of #390, which halved the call's time. TODO: the owner's decision on #237.
 
-**Coverage:** no uncovered line in a P5 file on either architecture. **Full lane:** TODO.
+**Coverage:** no uncovered line in a P5 file on either architecture. **Full lane:** green over two runs, as the owner accepted on 2026-12-17: [49897742945](https://github.com/contour-terminal/isoline/actions/runs/49897742945) and [50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642), with the shadow-stack job in [50150322852](https://github.com/contour-terminal/isoline/actions/runs/50150322852); the two coverage verdicts are red for P12's files alone.
 
 **Risk:** the unwinder reads only site tables the loader has checked, so a corrupted artifact is refused, not walked. Object format changes refuse older artifacts. x86-64 code at the AVX-512 tier was fuzzed on one machine.
 **Performance impact:** none measurable on code that does not throw.

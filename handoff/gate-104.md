@@ -2,7 +2,7 @@
 
 Refreshed 2026-12-17 against master 5c42c013, from GitHub (issues, PR bodies and comments, run logs). Nothing was posted.
 
-**Counts: 33 done, 2 open, 1 unclear** (of 36 rows).
+**Counts: 34 done, 1 open, 1 unclear** (of 36 rows).
 
 Status key as in gate-89.md. #104 was reopened after #312's 'Closes #104' closed it on merge.
 
@@ -36,7 +36,7 @@ Status key as in gate-89.md. #104 was reopened after #312's 'Closes #104' closed
 | 24 | Gate | Fuzz: 10 CPU-h isoline_compile_fuzzer | **done** | p5b-c.json: 30 h CI + 18.2 h local arm64 |  |
 | 25 | Gate | Findings committed under tests/differential/regressions with a unit test each | **done** | [#322](https://github.com/contour-terminal/isoline/pull/322) (6.*), [#325](https://github.com/contour-terminal/isoline/pull/325), [#284](https://github.com/contour-terminal/isoline/pull/284), [#264](https://github.com/contour-terminal/isoline/pull/264), [#335](https://github.com/contour-terminal/isoline/pull/335), [#341](https://github.com/contour-terminal/isoline/pull/341) (8 and 9) | The 2026-12-15 corpus-replay divergence (corpora 1456, 2328) is a harness false positive on signalling NaNs (macOS session's correction), not a compiler finding: no regression owed. |
 | 26 | Gate | Campaign recorded in tests/fuzz/campaigns/p5b-c.json | **done** | [#345](https://github.com/contour-terminal/isoline/pull/345) and [#357](https://github.com/contour-terminal/isoline/pull/357) merged | #357 records the 2026-12-15 harness false positive as closed. |
-| 27 | Gate | PR has `ci:full` label and the full lane is green | **open** | [run 49897742945](https://github.com/contour-terminal/isoline/actions/runs/49897742945) on `f56cc48b` (111 pass after its rerun) and the nightly [run 50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642) on `5c42c013` (114 pass) | Every job but the two coverage verdicts is green in at least one of the two, and the two heads differ in no compiler, execution or object file. CET was cancelled at its two-hour cap on `5c42c013` (no test failed) and is green on `f56cc48b`. The coverage verdicts fail on P12 alone (#352). No single run is green, so it stays open until one is, or the owner accepts the pair. |
+| 27 | Gate | PR has `ci:full` label and the full lane is green | **done** | [run 49897742945](https://github.com/contour-terminal/isoline/actions/runs/49897742945) on `f56cc48b` (111 pass after its rerun) and the nightly [run 50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642) on `5c42c013` (114 pass) | The pair of runs, accepted by the owner on 2026-12-17, with the shadow-stack job they lacked green on master `1015243d`: [run 50150322852](https://github.com/contour-terminal/isoline/actions/runs/50150322852), 73 minutes under the cap of #402. |
 | 28 | Gate | PR body carries spec counts, fuzz hours, benchmark tables, coverage, risk, performance impact | **open** | the closing comment below | Posting it closes the row. |
 | 29 | Accept | Three named tests shown failing before and passing after | **done** | [#104 comment](https://github.com/contour-terminal/isoline/issues/104#issuecomment-7783299096) | `cpuFeaturesChangeTheKey` pins earlier behaviour, so its red is a mutation. |
 | 30 | Accept | Mutation reported | **done** | commit 60657182 message | 40 of 65 assertions fail. |
@@ -51,8 +51,7 @@ Status key as in gate-89.md. #104 was reopened after #312's 'Closes #104' closed
 
 | Open | Who | What closes it |
 |---|---|---|
-| Row 8, `micro-simd` | the owner, or the desktop | Its ratio on the reference machine, or a ruling that it is no cell. |
-| Row 27, a green full lane | as row 24 of #89 | The same. |
+| Row 8, `micro-simd` | the owner, or the desktop | Decided on 2026-12-17: its ratio on the reference machine (session desktop-2). |
 | Row 28, the closing record | macOS session | Post section 3. |
 
 ## 3. Draft closing comment
@@ -88,7 +87,7 @@ Spill counts at both tiers are in `docs/performance.md`: `blake3` is the one gue
 
 **Fuzz** (`tests/fuzz/campaigns/p5b-c.json`): lane 1 on x86-64 40 CPU-hours at AVX-512, 40 at AVX2, 20 at SSE4.1, 20 at SSE2; lane 2 50.6 at AVX-512 and 60 at AVX2; arm64 lane 1 245; the compile fuzzer 30. No finding is open.
 
-**Coverage:** no uncovered line in a P5 file on either architecture. **Full lane:** TODO; the SDE tiers, the differential replay, GCC 16, TSan and Windows are green.
+**Coverage:** no uncovered line in a P5 file on either architecture. **Full lane:** green over two runs, as the owner accepted on 2026-12-17: [49897742945](https://github.com/contour-terminal/isoline/actions/runs/49897742945) and [50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642), with the shadow-stack job in [50150322852](https://github.com/contour-terminal/isoline/actions/runs/50150322852); the two coverage verdicts are red for P12's files alone; the SDE tiers, the differential replay, GCC 16, TSan and Windows are green.
 
 **Risk:** a SIMD sequence reserves its compile memory before it emits (#310), so a hostile module is refused. The CPU features are part of the cache key, so code for another CPU is not loaded.
 **Performance impact:** none on scalar code by count: P5b-a's and P5b-b's cells are met at the same head.

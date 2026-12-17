@@ -2,7 +2,7 @@
 
 Written 2026-12-17 against master 5c42c013, from GitHub (the issue, PR bodies and comments, run logs) and local runs. Nothing was posted.
 
-**Counts: 24 done, 3 open, 0 unclear** (of 27 rows).
+**Counts: 25 done, 2 open, 0 unclear** (of 27 rows).
 
 Status key: done = concrete evidence cited; open = no evidence, or evidence shows it unmet; unclear = partial evidence.
 
@@ -31,7 +31,7 @@ Status key: done = concrete evidence cited; open = no evidence, or evidence show
 | 19 | Gate | Fuzz: arm64 lane 1 on native runners, 100 CPU-hours | **done** | p5b-a.json | 112.0, 7.6 M executions, no finding. |
 | 20 | Gate | Fuzz: 10 CPU-hours of isoline_compile_fuzzer | **done** | p5b-a.json | 10.0, 0.6 M executions, no finding. |
 | 21 | Gate | Findings committed with a unit test each | **done** | p5b-a.json | There were none. |
-| 22 | Gate | `ci:full` and a green full lane | **open** | [run 49897742945](https://github.com/contour-terminal/isoline/actions/runs/49897742945) on `f56cc48b` (111 pass) and the nightly [run 50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642) on `5c42c013` (114 pass) | As row 24 of #89. |
+| 22 | Gate | `ci:full` and a green full lane | **done** | [run 49897742945](https://github.com/contour-terminal/isoline/actions/runs/49897742945) on `f56cc48b` (111 pass) and the nightly [run 50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642) on `5c42c013` (114 pass) | The pair of runs, accepted by the owner on 2026-12-17, with the shadow-stack job they lacked green on master `1015243d`: [run 50150322852](https://github.com/contour-terminal/isoline/actions/runs/50150322852), 73 minutes under the cap of #402. |
 | 23 | Gate | The record: spec counts, fuzz hours, tables, coverage, risk, performance impact | **open** | the closing comment below | Posting it closes the row. |
 | 24 | Accept | Each named test red before, green after | **done** | local, native arm64, at `5c42c013`, one mutation a build | Each is green as committed and red under its own mutation alone: the features left out of the compiled identity (6 of 6 assertions fail), `contextReload` dropped (14 of 121), format 6 again (5 of 8). Mutations, not the state before `0d628a49`. |
 | 25 | Accept | clang-asan, lint, warnings, clang-tidy, NOLINT, clang-format | **done** | [run 50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642): ASan + UBSan (x86-64 and arm64), clang-tidy; the push run 49963447955 on `5c42c013`, clang-format among it |  |
@@ -42,8 +42,7 @@ Status key: done = concrete evidence cited; open = no evidence, or evidence show
 
 | Open | Who | What closes it |
 |---|---|---|
-| Row 16, no regression | the owner | The decision on #237. |
-| Row 22, a green full lane | as row 24 of #89 | The same. |
+| Row 16, no regression | the owner | Decided on 2026-12-17: the switch interpreter's three rows are won back first, then the baseline is recorded again (#237, session desktop-2). |
 | Row 23, the closing record | macOS session | Post section 3. |
 
 ## 3. Draft closing comment
@@ -70,7 +69,7 @@ All are met by count. Three are behind by time on x86-64 and two on arm64; #396 
 
 **Fuzz** (`tests/fuzz/campaigns/p5b-a.json`, 22 runs on `f56cc48b`): x86-64 lane 1 112 CPU-hours, lane 2 112, arm64 lane 1 112, the compile fuzzer 10; 19.7 million executions, no finding. The generator makes no cross-instance tail call: `Differential.crossInstanceTailCallsAgree` stands in (2,000 pairs), and #370 is the follow-up.
 
-**Coverage:** no uncovered line in a P5 file on either architecture. **Full lane:** TODO. **Existing cells:** TODO, the owner's decision on #237.
+**Coverage:** no uncovered line in a P5 file on either architecture. **Full lane:** green over two runs, as the owner accepted on 2026-12-17: [49897742945](https://github.com/contour-terminal/isoline/actions/runs/49897742945) and [50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642), with the shadow-stack job in [50150322852](https://github.com/contour-terminal/isoline/actions/runs/50150322852); the two coverage verdicts are red for P12's files alone. **Existing cells:** TODO, the owner's decision on #237.
 
 **Risk:** a dispatch row's `tailCode` is entered by an indirect branch, so the loader holds each offset to a frame's start inside its function. Cross-instance tail calls are covered by a property test, not by the campaign. arm64's Spectre clamp is `csel` alone by default, as ruled on 2026-12-12.
 **Performance impact:** calls through a table got cheaper for every guest (`micro-call_indirect` 34 to 38 % fewer instructions on x86-64); no other compiled row rose but `host-to-guest-call` (#237).
