@@ -1,0 +1,56 @@
+{
+  "date": "2026-12-16",
+  "instructions": {
+    "isoline-compiled": {
+      "sightglass-blake3-simd": 382708,
+      "sightglass-intgemm-simd": 7994291,
+      "simd-convert-unsigned": 32867,
+      "simd-fir": 705653,
+      "simd-i64-arith": 30817,
+      "simd-i8-shift": 65634,
+      "simd-mandelbrot": 491890,
+      "simd-matmul-f32": 602847,
+      "simd-memchr": 191303,
+      "simd-popcount": 61530,
+      "simd-relaxed-dot": 28722,
+      "simd-relaxed-madd": 71255,
+      "simd-transpose-shuffle": 16594
+    },
+    "isoline-interpreter-tailcall": {
+      "sightglass-blake3-simd": 30583559,
+      "sightglass-intgemm-simd": 332136610,
+      "simd-convert-unsigned": 1870735,
+      "simd-fir": 8097922,
+      "simd-i64-arith": 344068,
+      "simd-i8-shift": 2423840,
+      "simd-mandelbrot": 14255969,
+      "simd-matmul-f32": 11460434,
+      "simd-memchr": 2177806,
+      "simd-popcount": 1129625,
+      "simd-relaxed-dot": 401418,
+      "simd-relaxed-madd": 1954198,
+      "simd-transpose-shuffle": 1235020
+    },
+    "wasmtime-p5b": {
+      "sightglass-blake3-simd": 470117,
+      "sightglass-intgemm-simd": 9202132,
+      "simd-convert-unsigned": 44055,
+      "simd-fir": 1034627,
+      "simd-i64-arith": 39386,
+      "simd-i8-shift": 88502,
+      "simd-mandelbrot": 705335,
+      "simd-matmul-f32": 978596,
+      "simd-memchr": 267697,
+      "simd-popcount": 78013,
+      "simd-relaxed-dot": 33494,
+      "simd-relaxed-madd": 94102,
+      "simd-transpose-shuffle": 19950
+    }
+  },
+  "provenance": {
+    "machine": {
+      "machine": "aarch64"
+    }
+  },
+  "schema": 1
+}
