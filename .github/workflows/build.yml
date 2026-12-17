@@ -1,4 +1,6 @@
 name: Build
+# A dispatched nightly run's title, which scripts/nightly-run.py knows it by; any other run keeps GitHub's.
+run-name: ${{ inputs.lane == 'nightly' && 'Nightly run' || '' }}
 
 # Three lanes and the job groups (docs/ci.md, scripts/ci-plan.py decides): a pull request, a merge group and a master
 # push run the quick lane, the five jobs the ruleset requires on fewer shards and the quick share of each suite; a
@@ -19,6 +21,8 @@ on:
   # pull_request: merge_group takes none, and a required check a filter skips would never report.
   merge_group:
   # 01:23 UTC, before differential-nightly.yml (02:17): the nightly lane on master, the compile caches' refresh.
+  # GitHub starts it hours late, so a timer of ours starts the nightly lane by a dispatch; this is its fallback
+  # (yield-to-the-night).
   schedule:
     - cron: "23 1 * * *"
   workflow_dispatch:
@@ -60,7 +64,7 @@ concurrency:
   # push does not cancel the nightly run (nor a dispatch): only a newer run of the same kind cancels one. A merge
   # group's ref is its own queue branch (gh-readonly-queue/master/pr-<number>-<sha>), so its run neither cancels
   # nor is cancelled by its pull request's run (refs/pull/<number>/merge) or another entry's.
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.differential-sample || '8' }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format('-{0}', github.event_name) || '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.differential-sample || '8' }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format('-{0}{1}', github.event_name, inputs.lane == 'nightly' && '-nightly' || '') || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -71,8 +75,31 @@ env:
   # The LLVM toolchain every Linux Clang job, clang-tidy and clang-format use.
   LLVM_VERSION: "22"
   GCC_VERSION: "14"
+  # The MSVC build's and its shards' Python, to the patch: the build tree names the interpreter by a path that
+  # holds its whole version, and two runner images of one rollout carry different ones (docs/ci.md, "What a shard
+  # installs").
+  WINDOWS_PYTHON_VERSION: "3.15.3"
 
 jobs:
+  # A late scheduled run cancels itself when a timer of ours made the night's run (docs/ci.md, "The nightly runs").
+  # Beside the other jobs, never before them: a job whose need was skipped is skipped with everything behind it.
+  yield-to-the-night:
+    name: Yield to the night's run
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+      - name: Cancel this run if the night has one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/nightly-run.py yield build.yml "$GITHUB_RUN_ID"
+
   # The run's lane, its job groups and the sharded jobs' matrices (scripts/ci-plan.py): every job of the full lane
   # outside a group waits on `lane == 'full'`, every group's job on its group being in `groups`, and the four
   # sharded jobs and their build jobs take their rows from here. A merge group's lane and groups follow its pull requests' labels, which
@@ -516,7 +543,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: plan
-    if: needs.plan.outputs.docs_only != 'true'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'gcc')
     # The store's save deletes its earlier entries (.github/actions/pace).
     permissions:
       contents: read
@@ -537,6 +564,7 @@ jobs:
       - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
         if: runner.environment == 'github-hosted'
         run: |
+          scripts/drop-unused-apt-sources.sh
           sudo apt-get update -q
           sudo apt-get install -qy "g++-$GCC_VERSION" ninja-build
       - name: Start the compile cache
@@ -588,7 +616,7 @@ jobs:
   # The GCC shards: each downloads its preset's tree and runs its share of the entries; a failed build fails them.
   linux-gcc:
     name: Linux GCC (${{ matrix.preset }}${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'gcc') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'gcc') && contains(fromJSON(needs.plan.outputs.groups), 'gcc') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: [plan, linux-gcc-build]
@@ -615,6 +643,7 @@ jobs:
       - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
         if: runner.environment == 'github-hosted'
         run: |
+          scripts/drop-unused-apt-sources.sh
           sudo apt-get update -q
           sudo apt-get install -qy "g++-$GCC_VERSION" ninja-build
       # The tree compiles through pace-cc, so a target a test builds does too: an empty store, nothing restored.
@@ -634,11 +663,12 @@ jobs:
           shards: ${{ matrix.shards }}
           parallel: ${{ matrix.parallel }}
 
-  # The GCC rows' verdict under the one name the ruleset requires (the debug build's, from before it was
-  # sharded): both builds and every shard of each passed.
+  # The GCC rows' verdict under the one name the ruleset knows (the debug build's, from before it was
+  # sharded): both builds and every shard of each passed. Skipped, which counts as passed, in a run without the
+  # gcc group.
   linux-gcc-result:
     name: Linux GCC (gcc-debug)
-    if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.groups), 'gcc') }}
     needs: [plan, linux-gcc-build, linux-gcc]
     runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['linux-gcc-result'] || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -803,6 +833,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the s390x cross GCC ${{ env.GCC_VERSION }}, qemu-user and Ninja
         run: |
+          scripts/drop-unused-apt-sources.sh
           sudo apt-get update -q
           sudo apt-get install -qy "g++-$GCC_VERSION-s390x-linux-gnu" qemu-user ninja-build
       - name: Configure
@@ -1745,6 +1776,11 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.msvc_build_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the build tree's Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.WINDOWS_PYTHON_VERSION }}
+          architecture: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
       # First: the compile cache's start compiles through pace-cc with cl until pace-kv answers.
       - name: Enter the MSVC developer environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
@@ -1798,6 +1834,11 @@ jobs:
           step: restore
           name: build-tree-${{ matrix.build }}
           path: out/msvc-debug
+      - name: Install the build tree's Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.WINDOWS_PYTHON_VERSION }}
+          architecture: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
       # The build's environment, which the tree's tests compile and run in (the consumer and install tests, the
       # debug runtime's DLLs); first, as in the build job, for the compile cache's start.
       - name: Enter the MSVC developer environment
@@ -1968,6 +2009,7 @@ jobs:
       - name: Install the runner's Ninja
         if: ${{ matrix.ninja == 'apt' }}
         run: |
+          scripts/drop-unused-apt-sources.sh
           sudo apt-get update -q
           sudo apt-get install -qy ninja-build
           echo "NINJA_EXECUTABLE=/usr/bin/ninja" >> "$GITHUB_ENV"
@@ -2045,7 +2087,9 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'modules')
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # 84 to 91 minutes on an ordinary runner, its own uncached build 53 of them; a slow one took a shard past two
+    # hours (2026-12-16).
+    timeout-minutes: 180
     # The GCC modules floor, 15.2, which no ubuntu-24.04 package provides. Pinned by the digest of the
     # tag's multi-arch index; its Python is externally managed, so the tools come as release archives.
     container: gcc:15.2.0@sha256:3ae15afe768b06d0c0fe088d822ba5f8045c26630bdacc8d8e7713cf5d8e7289
@@ -2560,7 +2604,7 @@ jobs:
   # next green night comments and closes it.
   nightly-report:
     name: Report the nightly run
-    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && github.event_name == 'schedule' }}
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && (github.event_name == 'schedule' || inputs.lane == 'nightly') }}
     needs: [plan, linux-clang-asan-result, linux-shadow-stack, linux-clang-tsan, linux-gcc-result, linux-gcc-cxx26,
             linux-gcc-s390x-qemu, linux-clang-coverage, linux-clang-libcxx-hardened, linux-clang-release-perf-arm64,
             linux-clang-differential, linux-encoding-oracle, linux-avx512-sde, x86-simd-tiers-sde,

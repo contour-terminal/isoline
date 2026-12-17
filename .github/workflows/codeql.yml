@@ -48,6 +48,7 @@ jobs:
       - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
         if: matrix.build-mode == 'manual'
         run: |
+          scripts/drop-unused-apt-sources.sh
           sudo apt-get update -q
           sudo apt-get install -qy "g++-$GCC_VERSION" ninja-build
       - name: Initialize CodeQL

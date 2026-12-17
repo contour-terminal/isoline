@@ -36,13 +36,12 @@ namespace isoline::runtime
 /// The Spectre mask spread from @p signs, whose sign is set exactly where a check fails: all ones where it
 /// passes, zero where it fails. Every mask of this file and of the interpreter's checks is spread here.
 ///
-/// Outside constant evaluation, where the compiler has an optimization barrier, it passes twice:
-/// - the value before its sign is spread, so that the mask is computed from the data on the path the check
-/// lets
+/// Outside constant evaluation, where the compiler has an optimization barrier, two values pass through it:
+/// - the value before its sign is spread: the mask is computed from the data on the path the check lets
 ///   through, never folded into the check's outcome, which the compiler knows there;
-/// - the mask itself: one the compiler knows to be 0 or all ones it may turn into a select on the sign, and
-/// the
-///   select into a branch, as Clang 20 does in the threaded dispatch's narrow loads (#388).
+/// - the spread sign: a mask the compiler knows to be 0 or all ones it may turn into a select on the sign,
+///   and that into a branch, as Clang 20 does in the threaded dispatch's narrow loads (#388). Its complement
+///   is taken after the barrier, so that arm64 takes it with the caller's and, in one bic.
 /// @param signs The value whose sign decides.
 /// @return The mask.
 [[nodiscard]] constexpr uint64_t maskOfSign(int64_t signs) noexcept
@@ -53,13 +52,13 @@ namespace isoline::runtime
         if constexpr (HasOptimizationBarrier)
             signs = barrierValue(signs);
     }
-    auto mask = ~(signs >> SignShift);
+    auto spread = signs >> SignShift;
     if !consteval
     {
         if constexpr (HasOptimizationBarrier)
-            mask = barrierValue(mask);
+            spread = barrierValue(spread);
     }
-    return static_cast<uint64_t>(mask);
+    return static_cast<uint64_t>(~spread);
 }
 
 /// The Spectre mask of @p count items from @p offset in something of @p size items: all ones where they fit

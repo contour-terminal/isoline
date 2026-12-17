@@ -9,9 +9,9 @@ event, and holds the groups and the sharded jobs' matrices as data.
 <!-- groups-table:begin -->
 | Lane | Runs on | What it runs | Groups |
 | --- | --- | --- | --- |
-| **quick** | every pull request push, every merge group, every master push | the four checks the ruleset requires: ASan, GCC and macOS, on fewer shards, each running the quick share of its suite, and clang-format; the vendor and guest checks | none, unless labelled or matched |
-| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
-| **nightly** | the schedule (Build 01:23 UTC, Benchmark arm64 03:07 UTC), a dispatch choosing it | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
+| **quick** | every pull request push, every merge group, every master push | the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, and clang-format; the vendor and guest checks | none, unless labelled or matched |
+| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
+| **nightly** | a timer of ours by a dispatch, at night (the schedule, Build 01:23 UTC and Benchmark arm64 03:07 UTC, where it did not) | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
 
 | Group | Jobs | Measured | Tier | Label | Path rules |
 | --- | --- | --- | --- | --- | --- |
@@ -21,6 +21,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `coverage` | Linux Clang coverage, x86-64 and arm64, four shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
 | `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml`, `scripts/fuzz-tables.py`, `scripts/build-kinds.txt` |
 | `tsan` | Linux Clang TSan, eight shards | 70–96 min | full | `ci:tsan` | none |
+| `gcc` | Linux GCC 14: debug (quick lane: three shards of the quick share), and release in the full lane | 15–48 min | full | `ci:gcc` | none |
 | `modules` | C++ modules: Clang (four rows), GCC (two shards), MSVC | 39–95 min | full | `ci:modules` | none |
 | `cxx26` | GCC 16 C++26 reflection and contracts, six shards | 56–92 min | full | `ci:cxx26` | none |
 | `qemu` | arm64 cross under qemu (cortex-a53), s390x big-endian under qemu | 46–82 min | full | `ci:qemu` | none |
@@ -54,7 +55,8 @@ and the runners stay free for the other pull requests' runs.
   unit.
 - **Jobs.** The quick lane skips these jobs entirely:
   - Windows MSVC, x64 and ARM64 (the `windows` group, below), unless a label or a path rule enables it
-  - arm64 ASan, TSan, GCC release
+  - GCC 14, debug and release (the `gcc` group, below), unless its label enables it
+  - arm64 ASan, TSan
   - the C++26 and C++ modules lanes, coverage
   - CET shadow stacks, hardened libc++, the macOS hardened runtime and x86-64 builds
   - Linux arm64, the arm64 qemu smoke test, s390x
@@ -105,8 +107,22 @@ FreeBSD moves `freebsd-x86` back to the full tier with its path rules (`*FreeBSD
 runners' 360; the fix, cross-compiling on the host and emulating only the tests, is tracked in #153.
 
 The plan job lists the enabled groups in its `groups` output, and each group's jobs run when their group is in
-it: `if: contains(fromJSON(needs.plan.outputs.groups), '<group>')`. The four required checks are in no group, so
+it: `if: contains(fromJSON(needs.plan.outputs.groups), '<group>')`. The required checks are in no group, so
 they run in every lane. A group's job is never a required check: a skipped one reports "skipped".
+
+**GCC runs at night.** The owner took GCC's jobs out of the quick lane on 2026-12-16: their build and tests kept a
+merge waiting for two hours and more on hosted runners, through the hours in which the developers' machines may work.
+They are the `gcc` group (`linux-gcc-build`, the `linux-gcc` shards and the `Linux GCC (gcc-debug)`
+verdict), which runs in the nightly run and the full lane, and on a pull request labelled `ci:gcc`, in the quick
+lane's shape. Two things stand in for it:
+- **Before a merge,** `scripts/gcc-gate.sh` compiles the change with GCC 14, debug and release, on the developer's
+  machine, and runs no test (CONTRIBUTING.md's [Merge flow](../CONTRIBUTING.md#merge-flow), rule 5). Most of what
+  broke under GCC alone were warnings of its own.
+- **Every morning,** what the nightly run found is fixed before new work starts. A failure of GCC's alone may so be
+  on master for a day. A release asks for a green full lane.
+
+The ruleset still names the check `Linux GCC (gcc-debug)`. A run without the group reports it as skipped, which
+GitHub counts as passed; a labelled pull request's failure still blocks its merge.
 
 **Windows MSVC is a group, not a required check.** The owner took it off the ruleset's required checks on
 2026-12-10: a required Windows check held every other change up behind Windows runners and MSVC's own breaks. Its
@@ -206,6 +222,11 @@ it, and the shard checks it.
 `pace-kv` on an empty store, without restoring one: the tree compiles through `pace-cc`, so the few targets a test
 builds do too.
 
+The MSVC build and its shards also install one exact Python (`WINDOWS_PYTHON_VERSION` in `build.yml`). The tree names
+its interpreter by a path that holds the whole version (`…/Python/3.15.3/x64/python3.exe`), and while GitHub rolls out
+a runner image, two jobs of one run can get images with different ones: every test run by Python then ends as
+*Not Run* in the shard.
+
 **A failed build.** The shard jobs run whenever the plan did (`!cancelled()`), never skipped by a failed build. Each
 finds no tree to download and fails. The verdict job, which needs the build job and the shards, fails with them, under
 the check name the ruleset requires. A shard needs its job's whole build matrix, so in the full lane the x86-64 shards
@@ -222,6 +243,26 @@ job that needs it; the few jobs that need no plan (clang-format, the vendor and 
 condition, `github.event.pull_request.draft != true` (`DRAFT_SKIP`). A draft's checks report as skipped: it cannot
 be merged or queued anyway. Marking it ready for review (`ready_for_review`) starts the run that counts, in the
 lane and groups its labels give.
+
+## The nightly runs
+
+Three workflows test master every night: Build's nightly lane, the whole differential corpus
+(`differential-nightly.yml`) and the arm64 benchmark bars (`benchmark-arm64.yml`). `NIGHT` in
+`scripts/nightly-run.py` holds them.
+
+- **A timer of ours starts them** at 23:00, 23:54 and 00:44, local time, by a dispatch on master: GitHub starts a
+  scheduled run when it has room, which for ours was 10 to 19 hours late on every day of December 2026 looked at. They
+  came in the afternoon then, and took the hosted runners the day's merges waited for. The timers are systemd user
+  units on one machine that is on at night: `scripts/nightly-run.py install` puts them there, `uninstall` removes them,
+  and `systemctl --user list-timers 'isoline-nightly-*'` shows them. The machine only sends the request.
+- **They leave our machines alone.** The nightly lane's jobs run on hosted runners whatever the switches say
+  (`HOSTED_LANES` in `scripts/ci-plan.py`): the machines stand beside people who sleep then. Only the plan and the
+  vendor check, seconds each, may take one.
+- **The schedules stay, as the fallback.** A scheduled run looks for the night's run first (the job
+  `yield-to-the-night`), and cancels itself when there is one. A night without one, the machine off or its login
+  expired, gets the late scheduled run in full. So does one whose check fails. A cancelled run was no run.
+- **The report covers both.** A failed nightly lane opens the issue *Nightly full CI fails on master*, or comments on
+  it, and the next green one closes it, whoever started it.
 
 ## The full lane
 

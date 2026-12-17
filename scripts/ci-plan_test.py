@@ -462,6 +462,20 @@ class JobGroupsTest(unittest.TestCase):
         rows = result["matrices"]["msvc"]["include"]
         self.assertEqual({(row["arch"], row["lane"], row["shards"]) for row in rows}, {("x64", "quick", 3)})
 
+    def test_gccIsNoLongerInTheQuickLane(self):
+        # The owner's decision of 2026-12-16: GCC's jobs are the gcc group, which the nightly and the full lane run,
+        # and a pull request through its label alone: no path rule, the local GCC gate compiles every change.
+        self.assertNotIn("Linux GCC (gcc-debug)", ciPlan.REQUIRED_CHECKS)
+        changed = ["src/isoline/cli/Main.cpp", "cmake/IsolinePedantic.cmake"]
+        self.assertNotIn("gcc", groupsOf(pullRequest(), changed=changed))
+        self.assertNotIn("gcc", groupsOf({}, eventName="push"))
+        self.assertIn("gcc", groupsOf({}, eventName="schedule"))
+        self.assertIn("gcc", groupsOf(pullRequest(labels=[ciPlan.FULL_LABEL])))
+        result = ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(labels=["ci:gcc"]), "")
+        self.assertEqual((result["lane"], result["groups"]), ("quick", ["gcc"]))
+        self.assertEqual({(row["preset"], row["lane"]) for row in result["matrices"]["gcc"]["include"]},
+                         {("gcc-debug", "quick")})
+
     def test_aGroupedConfigurationsGroupHoldsItsJobs(self):
         # BuildJobs.group names the group whose jobs are the configuration's build, shards and verdict; a
         # configuration of no group is a required check's.
@@ -860,7 +874,8 @@ class SelfHostedTest(unittest.TestCase):
     """docs/ci.md, "Self-hosted runners": trusted runs alone, behind the kill switch, and fork pull requests never."""
 
     def test_aTrustedRunTakesOurRunnersWhenTheSwitchIsOn(self):
-        trusted = [("workflow_dispatch", "refs/heads/ci/x", {}), ("schedule", MASTER, {}), ("push", MASTER, {}),
+        # The schedule is trusted too, but its lane, the nightly one, leaves ours alone (HOSTED_LANES).
+        trusted = [("workflow_dispatch", "refs/heads/ci/x", {}), ("push", MASTER, {}),
                    ("push", "refs/heads/train/b", {}), ("merge_group", mergeGroup()["merge_group"]["head_ref"],
                                                          mergeGroup()),
                    ("pull_request", "refs/pull/7/merge", sameRepositoryPullRequest())]
@@ -967,8 +982,8 @@ class SelfHostedTest(unittest.TestCase):
 
     def test_ourRowsOfARequiredCheckTestTheHostedRunnersCpu(self):
         # Issue #178: our x86-64 machines have AVX-512 (the desktop's Zen 5) where the hosted runners have AVX2. Every
-        # row of ours on Linux, each a required check's, caps the engine's CPU features at the hosted runners' AVX2,
-        # so that it tests the AVX2 tiers a hosted run would, before the merge. The Mac is arm64, where the cap's x86
+        # row of ours on Linux, a required check's or the gcc group's, caps the engine's CPU features at the hosted
+        # runners' AVX2, so that it tests the AVX2 tiers a hosted run would, before the merge. The Mac is arm64, where the cap's x86
         # tiers mean nothing: its rows, like the hosted ones, stay uncapped.
         linuxCap = ciPlan.PLATFORMS["linux"].cpuFeatureCap
         self.assertEqual(linuxCap, "avx2")
@@ -981,7 +996,7 @@ class SelfHostedTest(unittest.TestCase):
                 for row in rows:
                     with self.subTest(job=job, lane=lane, build=row["build"]):
                         if row["runner"] == platform.labels and platform.cpuFeatureCap:
-                            self.assertFalse(ciPlan.BUILD_JOBS[job].group, "a row of ours is a required check's")
+                            self.assertIn(ciPlan.BUILD_JOBS[job].group, ("", "gcc"))
                             self.assertEqual(row["cpuFeatureCap"], platform.cpuFeatureCap)
                         else:
                             self.assertNotIn("cpuFeatureCap", row)
@@ -1051,8 +1066,9 @@ class SelfHostedTest(unittest.TestCase):
         for eventName in ("push", "schedule"):
             with self.subTest(event=eventName):
                 result = runnersOf(eventName, MASTER, {}, lane="quick")
-                self.assertTrue(result["selfHosted"])
-                self.assertEqual(result["runners"], {job: ciPlan.SELF_HOSTED_RUNNER for job in ciPlan.RUNNER_JOBS})
+                if eventName == "push":  # The schedule's lane takes none of ours at all (HOSTED_LANES).
+                    self.assertTrue(result["selfHosted"])
+                    self.assertEqual(result["runners"], {job: ciPlan.SELF_HOSTED_RUNNER for job in ciPlan.RUNNER_JOBS})
                 for job, lanes in ciPlan.MATRICES.items():
                     self.assertEqual(result["matrices"][job]["include"], lanes[ciPlan.JOBS_LANE[result["lane"]]])
 
@@ -1090,6 +1106,25 @@ class SelfHostedTest(unittest.TestCase):
         self.assertEqual(json.loads(values["runners"]), {job: ciPlan.SELF_HOSTED_RUNNER for job in ciPlan.RUNNER_JOBS})
         self.assertEqual(values["self_hosted"], "true")
 
+    def test_theNightlyLaneLeavesOurMachinesAlone(self):
+        # The owner's decision of 2026-12-16: whoever starts it, and with every switch on, the nightly lane's jobs run
+        # hosted, where the full lane of the same dispatch takes ours.
+        switches = {platform.switch: ciPlan.SELF_HOSTED_ON for platform in ciPlan.PLATFORMS.values()}
+
+        def planOf(eventName, lane, ref):
+            return ciPlan.plan(eventName, ref, {}, lane, repository="contour-terminal/isoline",
+                               selfHostedSwitch=ciPlan.SELF_HOSTED_ON, switches=switches)
+
+        for eventName in ("schedule", "workflow_dispatch"):
+            for ref in (ciPlan.DEFAULT_BRANCH_REF, "refs/heads/train/x"):
+                with self.subTest(event=eventName, ref=ref):
+                    result = planOf(eventName, "nightly", ref)
+                    self.assertFalse(result["selfHosted"])
+                    self.assertEqual(result["runners"], ciPlan.RUNNER_JOBS)
+                    self.assertFalse([row for matrix in result["matrices"].values() for row in matrix["include"]
+                                      if "self-hosted" in row["runner"]])
+        self.assertTrue(planOf("workflow_dispatch", "full", "refs/heads/train/x")["selfHosted"])
+
     def test_everyRoutedJobTakesItsRunnerFromThePlan(self):
         jobs = workflowJobs("build.yml")
         for job in ciPlan.RUNNER_JOBS:
@@ -1104,6 +1139,8 @@ class SelfHostedTest(unittest.TestCase):
         # In a trusted run with the switch on, a quick run's every Linux job runs on ours: GitHub's hosted runners
         # have stopped starting jobs for hours at a time (2026-12-10). Windows and macOS have no runner of ours.
         for job, fields in jobs.items():
+            if fields["if"] == ciPlan.SCHEDULE_ONLY:
+                continue
             linux = "windows" not in job and "macos" not in job
             if linux and "plan" not in fields["needs"] and job not in ciPlan.PLANLESS_JOBS:
                 with self.subTest(job=job):
@@ -1353,6 +1390,8 @@ class WorkflowsTest(unittest.TestCase):
             with self.subTest(workflow=workflow):
                 self.assertIn("ready_for_review", pullRequestTypes(workflow))
                 for job, fields in workflowJobs(workflow).items():
+                    if fields["if"] == ciPlan.SCHEDULE_ONLY:
+                        continue  # No draft is a schedule's.
                     if not fields["needs"]:
                         self.assertIn(ciPlan.DRAFT_SKIP, fields["if"], job)
                     elif "!cancelled()" in fields["if"] or "always()" in fields["if"]:

@@ -3,7 +3,7 @@
 """Decides the Build workflow's lane, the job groups it runs, and the sharded jobs' matrices (docs/ci.md).
 
 Three lanes, each running what the one before it runs:
-  quick    a pull request's, a merge group's and a master push's: the four jobs the ruleset requires, each on fewer
+  quick    a pull request's, a merge group's and a master push's: the required jobs (REQUIRED_CHECKS), each on fewer
            shards, each shard running the quick share of its suite (scripts/ctest-shards.py --lane quick); every
            other job is skipped unless a group of it is enabled. Its aim is a verdict within about 20 minutes,
            beside the other pull requests' runs.
@@ -115,7 +115,7 @@ class BuildJobs(NamedTuple):
 # of each against this table.
 BUILD_JOBS = {
     "asan": BuildJobs("linux-clang-asan-build", "linux-clang-asan", "linux-clang-asan-result"),
-    "gcc": BuildJobs("linux-gcc-build", "linux-gcc", "linux-gcc-result"),
+    "gcc": BuildJobs("linux-gcc-build", "linux-gcc", "linux-gcc-result", group="gcc"),
     "msvc": BuildJobs("windows-msvc-build", "windows-msvc", "windows-msvc-result", group="windows"),
     "macos": BuildJobs("macos-clang-build", "macos-clang", "macos-clang-result"),
 }
@@ -257,6 +257,11 @@ RUNNER_JOBS = {
 PLANLESS_JOBS = ("plan", "vendor-check")
 PLAN_HOSTED_RUNNER = "ubuntu-24.04"
 
+# The condition of a job that only the schedule runs, whose events no pull request and no quick lane are: it needs no
+# plan, skips no draft, and stays on a hosted runner (scripts/nightly-run.py's yield-to-the-night, which looks for the
+# night's run whether or not a machine of ours is up).
+SCHEDULE_ONLY = "github.event_name == 'schedule'"
+
 # The kill switches: one repository variable per kind of runner (PLATFORMS), which the plan job reads. Only
 # SELF_HOSTED_ON gives a trusted run that kind; off, or absent, its jobs run hosted, so a dead runner never strands a
 # run. Any other value is warned of, and reads as off. The Linux one also decides for the plan, the verdicts and the
@@ -318,6 +323,10 @@ LANES = ("quick", "full", "nightly")
 # the full lane's jobs and matrices, and adds the nightly-tier groups.
 JOBS_LANE = {"quick": "quick", "full": "full", "nightly": "full"}
 
+# The lanes that leave our runners alone whatever the switches say: the machines stand beside people who sleep when the
+# nightly lane runs (the owner's decision of 2026-12-16). Only the jobs that need no plan, seconds each, may take one.
+HOSTED_LANES = ("nightly",)
+
 # The tier of a deferred platform's groups, which no lane enables whole and which have no path rules: they run only
 # through their label on a pull request, or a dispatch naming them, so their jobs stay ready for the platform's
 # revival without CI spending on them. FreeBSD's since the owner's decision of 2026-12-10 (features first, the
@@ -333,11 +342,12 @@ LANE_TIERS = {"quick": (), "full": ("full",), "nightly": ("full", "nightly")}
 # What docs/ci.md's lane table says of each lane: when it runs, and what it runs besides its groups.
 LANE_DOCS = {
     "quick": ("every pull request push, every merge group, every master push",
-              "the four checks the ruleset requires: ASan, GCC and macOS, on fewer shards, each running the quick "
-              "share of its suite, and clang-format; the vendor and guest checks"),
+              "the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, and "
+              "clang-format; the vendor and guest checks"),
     "full": ("a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled",
              "every job, every test, every architecture"),
-    "nightly": ("the schedule (Build 01:23 UTC, Benchmark arm64 03:07 UTC), a dispatch choosing it", "the full lane"),
+    "nightly": ("a timer of ours by a dispatch, at night (the schedule, Build 01:23 UTC and Benchmark arm64 03:07 UTC, "
+                "where it did not)", "the full lane"),
 }
 
 
@@ -381,6 +391,13 @@ GROUPS = (
           paths=("tests/fuzz/*", ".github/workflows/fuzz.yml", "scripts/fuzz-tables.py", "scripts/build-kinds.txt")),
     Group("tsan", "full", "ci:tsan", ("linux-clang-tsan",),
           "Linux Clang TSan, eight shards", "70–96 min"),
+    # GCC 14, built once per preset and tested in shards (BUILD_JOBS["gcc"]): in the quick lane's three debug shards of
+    # the quick share when its label enables it; in the full lane the debug and the release build's whole suites. No
+    # path rule (the owner's decision of 2026-12-16): a change is compiled with GCC locally before it merges
+    # (CONTRIBUTING.md, rule 5), and the nightly run tests it.
+    Group("gcc", "full", "ci:gcc", ("linux-gcc-build", "linux-gcc", "linux-gcc-result"),
+          "Linux GCC 14: debug (quick lane: three shards of the quick share), and release in the full lane",
+          "15–48 min"),
     Group("modules", "full", "ci:modules", ("linux-clang-modules", "linux-gcc-modules", "windows-msvc-modules"),
           "C++ modules: Clang (four rows), GCC (two shards), MSVC", "39–95 min"),
     Group("cxx26", "full", "ci:cxx26", ("linux-gcc-cxx26",),
@@ -419,8 +436,10 @@ GROUPS = (
 GROUP_NAMES = tuple(group.name for group in GROUPS)
 
 # The checks the ruleset requires (CONTRIBUTING.md): their jobs are in no group, and run in every lane.
-# Windows MSVC is not one since 2026-12-10 (the owner's decision): it is the windows group.
-REQUIRED_CHECKS = ("clang-format", "Linux GCC (gcc-debug)", "Linux Clang (ASan + UBSan, clang-tidy)", "macOS Apple Clang")
+# Windows MSVC is not one since 2026-12-10 (the owner's decision): it is the windows group. Nor is GCC since
+# 2026-12-16 (the owner's decision too), the gcc group: the ruleset still names Linux GCC (gcc-debug), which a run
+# without the group reports as skipped, and GitHub counts a skipped check as passed.
+REQUIRED_CHECKS = ("clang-format", "Linux Clang (ASan + UBSan, clang-tidy)", "macOS Apple Clang")
 
 # The tiers whose groups a label may enable, by event; any other event's labels enable groups of every tier. A merge
 # group's members ran their nightly-tier groups on their own pull requests, and the queue waits for the required
@@ -678,7 +697,8 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
     branch's full run that publishes its reports: the nightly one, or a dispatch of the full or nightly lane.
     storeSave is the minutes of STORE_SAVES when the run refreshes the compile cache's stores, None when it does
     not. docsOnly is whether the run changes documentation alone (DOC_PATHS), and runs no build or test job.
-    selfHosted is whether the run takes our runners (a trusted run, TRUST_RULES, of @p repository while
+    selfHosted is whether the run takes our runners (a trusted run, TRUST_RULES, of @p repository, its lane none of
+    HOSTED_LANES, while
     @p selfHostedSwitch, the Linux switch, is SELF_HOSTED_ON): then runners, RUNNER_JOBS' runs-on by job, names ours.
     @p switches holds every kind's switch by its variable's name (PLATFORMS), the Linux one defaulting to
     @p selfHostedSwitch; a sharded job takes SELF_HOSTED_MATRICES' rows where its kind's switch is on in a trusted
@@ -689,7 +709,7 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
     jobsLane = JOBS_LANE[lane]
     publish = jobsLane == "full" and eventName in ("schedule", "workflow_dispatch") and ref == DEFAULT_BRANCH_REF
     switches = {SELF_HOSTED_SWITCH: selfHostedSwitch, **(switches or {})}
-    trusted = trustedRun(eventName, ref, event, repository)
+    trusted = trustedRun(eventName, ref, event, repository) and lane not in HOSTED_LANES
     kindsOn = {kind for kind, platform in PLATFORMS.items() if trusted and switches.get(platform.switch) == SELF_HOSTED_ON}
     selfHosted = "linux" in kindsOn
     storeSave = STORE_SAVES.get(eventName) if ref == DEFAULT_BRANCH_REF else None
