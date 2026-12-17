@@ -1,8 +1,8 @@
 # Gate #104 (P5b-c, SIMD): closing evidence
 
-Refreshed 2026-12-15 against master f31bb0fd (first draft 2026-12-14) from GitHub (issues, PR bodies and comments, run logs), origin/master f31bb0fd, and the merged campaign records (#345). Nothing was pushed or posted.
+Refreshed 2026-12-17 against master 5c42c013, from GitHub (issues, PR bodies and comments, run logs). Nothing was posted.
 
-**Counts: 26 done, 7 open, 3 unclear** (of 36 rows).
+**Counts: 33 done, 2 open, 1 unclear** (of 36 rows).
 
 Status key as in gate-89.md. #104 was reopened after #312's 'Closes #104' closed it on merge.
 
@@ -11,22 +11,22 @@ Status key as in gate-89.md. #104 was reopened after #312's 'Closes #104' closed
 | # | Section | Item | Status | Evidence | Note |
 |---|---|---|---|---|---|
 | 1 | Task | Step 1: P8 rows (constant pools inside data ranges, CpuFeatures in the key, ObjectFormatVersion +1) | **done** | commit 60657182 in [#312](https://github.com/contour-terminal/isoline/pull/312) | ObjectFormatVersion 6 (master's 5 + 1); `constant-pool` structure rule. |
-| 2 | Task | Step 1 tests: CacheRoundTrip.simdModuleRunsFromArtifact, PoolValidation.poolOutsideDataRangeRefused, CacheKey.cpuFeaturesChangeTheKey | **done** | `git grep` on origin/master 57197ce9: CacheRoundTrip_test.cpp:106, Structure_test.cpp:1904, CacheKey_test.cpp:388 | All three exist. |
+| 2 | Task | Step 1 tests: CacheRoundTrip.simdModuleRunsFromArtifact, PoolValidation.poolOutsideDataRangeRefused, CacheKey.cpuFeaturesChangeTheKey | **done** | CacheRoundTrip_test.cpp, Structure_test.cpp, CacheKey_test.cpp; [#104 comment](https://github.com/contour-terminal/isoline/issues/104#issuecomment-7783299096) | All three exist, each shown failing. |
 | 3 | Task | Step 1 mutation: drop the pool-range check; poolOutsideDataRangeRefused fails | **done** | commit 60657182 message | 'fails 40 of its 65 assertions'. Commit message only. |
 | 4 | Task | Step 2: meet the bar on every SIMD cell, x86-64 AVX-512 tier (SDE -icount) | **done** | #104 comment, master b139c613; ruling #315 | 13/13 met; worst simd-mandelbrot 0.904, simd-relaxed-madd 0.918. Master moved since (#346 etc.); a recount on the final head is cheap insurance. |
-| 5 | Task | Step 2: x86-64 AVX2 tier (callgrind) | **done** | #104 comment, master b139c613 | 13/13 met; worst sightglass-blake3-simd 0.949 (under the 0.95 narrow-win line). |
-| 6 | Task | Step 2: arm64 cells, 13 of 13 | **done** | [run 49479772793](https://github.com/contour-terminal/isoline/actions/runs/49479772793) (master 57197ce9, callgrind counts, the decider per the 2026-12-14 ruling); committed in [#366](https://github.com/contour-terminal/isoline/pull/366): benchmarks/results/2026-12-15/ | All met by count: convert-unsigned 0.783, fir 0.809, i64-arith 0.821, i8-shift 0.753, mandelbrot 0.722, matmul-f32 0.651, memchr 0.738, popcount 0.795, relaxed-dot 0.901 (worst), relaxed-madd 0.770, transpose-shuffle 0.903, blake3 0.813, intgemm 0.891. Floors all met; wall clock published beside, all below 1. intgemm's count is pre-#361 (Isoline 8.83 M to 8.20 M instructions); the record keeps a re-measure note for a head at or after 1010df5a. |
-| 7 | Task | Step 2: arm64 simd-transpose-shuffle | **done** | [run 49479772793](https://github.com/contour-terminal/isoline/actions/runs/49479772793): 0.9031 (1.099 and 1.035 before [#348](https://github.com/contour-terminal/isoline/pull/348)) | Met after #348. Floor 0.014. |
-| 8 | Task | Step 2: micro-simd, the 14th committed SIMD guest | **unclear** | benchmarks/guests has 14 SIMD guests (incl. micro-simd); CELL_GATES p5b-c lists 13 | The 2026-12-12 ruling asks for all 14. Measure it or record why it is not a cell. |
-| 9 | Task | Step 2: scalar cells re-measured beside SIMD; scalar cells within noise | **open** | arm64 run 49479772793: P5b-a tailcall-mutual 0.815 and wide-bignum 0.921 met, tailcall-threaded 1.410 and callref 1.258 missed (#81; #343/#344/#351 merged on x86 today); P5b-b 3/3 met; no x86-64 scalar re-measurement posted for #104 | Desktop: P5b-a/P5b-b guests plus `instructions --compare` on final master. #237 bears on 'no regression'. |
-| 10 | Task | Step 2: AVX-512 and AVX2 ratios side by side; spill counts at both tiers (D26) | **open** | ratios: #104 comment; spill counts: none found (no 'spill' in docs/performance.md) | Desktop: spill counts per SIMD guest per tier, beside the ratios. |
-| 11 | Task | Step 2: per-cell tables in docs/performance.md | **done** | [#366](https://github.com/contour-terminal/isoline/pull/366): P5b-c block in docs/performance.md (arm64 counts and wall clock, x86-64 AVX2 and AVX-512 ratios) | The p5b-a and p5b-b blocks still read 'Not measured on master yet' (not a #104 requirement). The x86-64 wall clock with A/A is `TODO` in the block, tracked in the scoreboard row. |
-| 12 | Task | Step 2 (2026-12-12 ruling): dated scoreboard under benchmarks/results/; wall clock beside the counts; instruction comparison and a named follow-up issue per cell that misses or is > 0.95 | **open** | scoreboard: benchmarks/results/2026-12-15/ ([#366](https://github.com/contour-terminal/isoline/pull/366)); [#359](https://github.com/contour-terminal/isoline/issues/359) (intgemm follow-up, open); arm64 wall clock published | No arm64 cell is above 0.95 any more (worst 0.901), so #359 stays a follow-up. Still owed: x86-64 wall clock with A/A, both tiers (desktop). |
+| 5 | Task | Step 2: x86-64 AVX2 tier (callgrind) | **done** | [#104 comment](https://github.com/contour-terminal/isoline/issues/104#issuecomment-7790289127) | 13 of 13 on `f56cc48b`; worst `sightglass-blake3-simd` 0.946. |
+| 6 | Task | Step 2: arm64 cells, 13 of 13 | **done** | [run 49934520863](https://github.com/contour-terminal/isoline/actions/runs/49934520863) on `176afc48`; benchmarks/results/2026-12-17/ | 13 of 13 by count and by time; worst `sightglass-intgemm-simd` 0.8687. |
+| 7 | Task | Step 2: arm64 simd-transpose-shuffle | **done** | [run 49934520863](https://github.com/contour-terminal/isoline/actions/runs/49934520863): 0.8318 | 1.099 and 1.035 before #348. |
+| 8 | Task | Step 2: micro-simd, the 14th committed SIMD guest | **unclear** | spill counts at both tiers ([#104 comment](https://github.com/contour-terminal/isoline/issues/104#issuecomment-7781445901)); arm64 count none | The 2026-12-12 ruling asks for all 14 guests. `micro-simd` is no cell of `CELL_GATES` and has no ratio. Closes with its ratio on the reference machine, or the owner ruling it out. |
+| 9 | Task | Step 2: scalar cells re-measured beside SIMD; scalar cells within noise | **done** | x86-64: [#81 comment](https://github.com/contour-terminal/isoline/issues/81#issuecomment-7790289614), [#89 comment](https://github.com/contour-terminal/isoline/issues/89#issuecomment-7790288792); arm64: [#81 comment](https://github.com/contour-terminal/isoline/issues/81#issuecomment-7794235844) | P5b-a 4 of 4 and P5b-b 3 of 3 by count on both architectures, at the same head as the SIMD cells. The baseline question is row 17 of #89. |
+| 10 | Task | Step 2: AVX-512 and AVX2 ratios side by side; spill counts at both tiers (D26) | **done** | [#104 comment](https://github.com/contour-terminal/isoline/issues/104#issuecomment-7781445901); docs/performance.md, P5b-c | Counts and spills side by side in the table. |
+| 11 | Task | Step 2: per-cell tables in docs/performance.md | **done** | docs/performance.md: P5b-a, P5b-b and P5b-c blocks of 2026-12-17 | In the PR of branch `docs/p5-gate-records`. |
+| 12 | Task | Step 2 (2026-12-12 ruling): dated scoreboard under benchmarks/results/; wall clock beside the counts; instruction comparison and a named follow-up issue per cell that misses or is > 0.95 | **done** | [#104 comment](https://github.com/contour-terminal/isoline/issues/104#issuecomment-7790289127); benchmarks/results/2026-12-17/ | x86-64 time with A/A for the AVX-512 tier, which this CPU runs; the AVX2 tier has counts only. No cell is above 0.95 (worst 0.946), and #359 is now at 0.8687. |
 | 13 | Task | Step 3: fuzzing, campaign recorded in p5b-c.json, hours per tier | **done** | [#345](https://github.com/contour-terminal/isoline/pull/345), [#357](https://github.com/contour-terminal/isoline/pull/357) (merged): tests/fuzz/campaigns/p5b-c.json on master | See the fuzz rows. |
 | 14 | Task | Step 4: docs/compiler.md (V128, VEX/EVEX, tiers, xmm16-31, k-registers, shuffles, pools, relaxed profile) | **done** | [#321](https://github.com/contour-terminal/isoline/pull/321); origin/master docs/compiler.md:601 | The section said xmm16-31 was 'allocated once Task 23d lands'; #329 landed it: re-read for staleness. |
 | 15 | Task | Step 4: conformance.md (only GC and threads still deviate) | **done** | [#312](https://github.com/contour-terminal/isoline/pull/312), [#321](https://github.com/contour-terminal/isoline/pull/321); docs/conformance.md ~397 | Master says only GC is cut (threads compiled since P21b). |
-| 16 | Task | Step 4: compiled v128 GC field accesses if P20b merged first | **unclear** | n/a | Depends on P20b's state; not checked. |
-| 17 | Task | Step 4: raise the coverage ratchet; simplification pass and self-review | **open** | [#321](https://github.com/contour-terminal/isoline/pull/321): self-review done (49de2f46); coverage baselines untouched on master since 2026-12-11 | Simplification and self-review: done. Ratchet: needs Linux clang-coverage + `isoline_coverage_check` and a raise. |
+| 16 | Task | Step 4: compiled v128 GC field accesses if P20b merged first | **done** | CompilerFeatureTable.hpp: GC is not compiled; docs/conformance.md: GC is the one feature cut | P20b has not merged, so there is no GC field access to compile. |
+| 17 | Task | Step 4: raise the coverage ratchet; simplification pass and self-review | **done** | #321 (self-review, `49de2f46`); [run 50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642): every uncovered line is in `component/` (284 x86-64, 205 arm64) or `fiber/` (40 each), none in a P5 file; baselines raised by #354, #355, #358, #368 and [#379](https://github.com/contour-terminal/isoline/pull/379) | The owner's ruling of 2026-12-15: P12's lines are not P5's. #379 raises the P5 files and lists each entry it lowers with its reason. |
 | 18 | Task | Step 5: PR opened | **done** | [#312](https://github.com/contour-terminal/isoline/pull/312) | Merged 2026-12-13 as a train; its 'Closes #104' closed the issue early, reopened. |
 | 19 | Gate | Flip: Simd and RelaxedSimd -> Compiled; skip count 0; conformance lists only GC (and threads) | **done** | [#312](https://github.com/contour-terminal/isoline/pull/312); origin/master CompilerFeatureTable.hpp:82-86; compiled-skips.txt has 0 rows | Spec results in the closing comment. |
 | 20 | Gate | Open question: AVX-512 measurement method | **done** | [#315](https://github.com/contour-terminal/isoline/pull/315); docs/design/rulings/p5b/2026-12-13-avx512-cells-counted-by-sde.md | Owner ruling 2026-12-13: SDE -icount on both sides. Arm64: the 2026-12-14 ruling, callgrind counts. |
@@ -36,80 +36,60 @@ Status key as in gate-89.md. #104 was reopened after #312's 'Closes #104' closed
 | 24 | Gate | Fuzz: 10 CPU-h isoline_compile_fuzzer | **done** | p5b-c.json: 30 h CI + 18.2 h local arm64 |  |
 | 25 | Gate | Findings committed under tests/differential/regressions with a unit test each | **done** | [#322](https://github.com/contour-terminal/isoline/pull/322) (6.*), [#325](https://github.com/contour-terminal/isoline/pull/325), [#284](https://github.com/contour-terminal/isoline/pull/284), [#264](https://github.com/contour-terminal/isoline/pull/264), [#335](https://github.com/contour-terminal/isoline/pull/335), [#341](https://github.com/contour-terminal/isoline/pull/341) (8 and 9) | The 2026-12-15 corpus-replay divergence (corpora 1456, 2328) is a harness false positive on signalling NaNs (macOS session's correction), not a compiler finding: no regression owed. |
 | 26 | Gate | Campaign recorded in tests/fuzz/campaigns/p5b-c.json | **done** | [#345](https://github.com/contour-terminal/isoline/pull/345) and [#357](https://github.com/contour-terminal/isoline/pull/357) merged | #357 records the 2026-12-15 harness false positive as closed. |
-| 27 | Gate | PR has `ci:full` label and the full lane is green | **open** | [#312](https://github.com/contour-terminal/isoline/pull/312) labels: none; latest full lane [run 49527124654](https://github.com/contour-terminal/isoline/actions/runs/49527124654) on 9f40e028: 24 failed jobs, all triaged (same row as gate-89) | Open fixes: #371, the desktop's Windows CET/ci-plan PR, winhostile. One green dispatch on master after them, or an owner waiver. |
-| 28 | Gate | PR body carries spec counts, fuzz hours, benchmark tables, coverage, risk, performance impact | **open** | [#312](https://github.com/contour-terminal/isoline/pull/312) body is a status note | Closing comment carries it; TODOs: x86-64 spec count, spill counts, x86 wall clock, coverage, green full lane. |
-| 29 | Accept | Three named tests shown failing before and passing after | **unclear** | commit 60657182 states only the mutation | Rerun on the tree before 60657182 and quote it. |
+| 27 | Gate | PR has `ci:full` label and the full lane is green | **open** | [run 49897742945](https://github.com/contour-terminal/isoline/actions/runs/49897742945) on `f56cc48b` (111 pass after its rerun) and the nightly [run 50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642) on `5c42c013` (114 pass) | Every job but the two coverage verdicts is green in at least one of the two, and the two heads differ in no compiler, execution or object file. CET was cancelled at its two-hour cap on `5c42c013` (no test failed) and is green on `f56cc48b`. The coverage verdicts fail on P12 alone (#352). No single run is green, so it stays open until one is, or the owner accepts the pair. |
+| 28 | Gate | PR body carries spec counts, fuzz hours, benchmark tables, coverage, risk, performance impact | **open** | the closing comment below | Posting it closes the row. |
+| 29 | Accept | Three named tests shown failing before and passing after | **done** | [#104 comment](https://github.com/contour-terminal/isoline/issues/104#issuecomment-7783299096) | `cpuFeaturesChangeTheKey` pins earlier behaviour, so its red is a mutation. |
 | 30 | Accept | Mutation reported | **done** | commit 60657182 message | 40 of 65 assertions fail. |
 | 31 | Accept | clang-asan suite, lint, zero warnings, clang-tidy, no NOLINT, format | **done** | Build quick lane run 49468445941 on master 57197ce9 (ASan+UBSan, clang-tidy, clang-format, gcc-debug, macOS success); local spec 2385/2385 | Quick lane only. |
 | 32 | Accept | scripts/arm64-cross.sh --cpu max green on the task's areas | **done** | #104 comment (desktop) on master 57197ce9: cortex-a53 5,765/5,771, max 5,762/5,771; full lane 49527124654 cortex-a53 job success | No failure in P5's compiler (see gate-89). |
-| 33 | Accept | Extended gate: gcc-debug, both qemu CPUs, coverage ratchet | **open** | gcc-debug green (quick lane); qemu both CPUs run (desktop comment); coverage: arm64 shards 1/4 and 4/4 failed in full run 49527124654 (#371); baselines untouched | Open: arm64 coverage and the ratchet raise. |
+| 33 | Accept | Extended gate: gcc-debug, both qemu CPUs, coverage ratchet | **done** | [run 50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642): gcc-debug and qemu cortex-a53 green; both qemu CPUs on `57197ce9` by the desktop; [run 50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642): every uncovered line is in `component/` (284 x86-64, 205 arm64) or `fiber/` (40 each), none in a P5 file; baselines raised by #354, #355, #358, #368 and [#379](https://github.com/contour-terminal/isoline/pull/379) | The owner's ruling of 2026-12-15: P12's lines are not P5's. #379 raises the P5 files and lists each entry it lowers with its reason. |
 | 34 | Extra | Windows gate on the P5b-c train | **done** | #104 comment: msvc-wine-debug on master 4489a790, 5,010/5,014 (known-under-wine set) |  |
 | 35 | Extra | GCC 16 on the train (promised in the 2026-12-13 comment) | **done** | full lane run 49527124654: GCC 16.2.0 gcc-cxx26 and gcc-cxx26-modules, shards 1-3 each, success |  |
 | 36 | Extra | Corpus-replay lane 2 NaN false positive (arm64 and x86-64, corpora 1456 and 2328) | **done** | [#357](https://github.com/contour-terminal/isoline/pull/357) (record) and [#362](https://github.com/contour-terminal/isoline/pull/362) (harness: lane 2 replays each module's canonical twin) merged; full run 49527124654: differential corpus replay, x86-64 and arm64, success |  |
 
 ## 2. What is still open
 
-| Open | Owner | What closes it |
+| Open | Who | What closes it |
 |---|---|---|
-| Spill counts at both tiers (D26); x86-64 wall clock with A/A for both tiers; micro-simd | desktop (numbers) + macOS session (docs PR) | Add spill counts per guest and tier and the x86 wall clock (the `TODO` in docs/performance.md's P5b-c block); decide micro-simd (measure it or document it as no cell). Optionally re-measure intgemm at or after 1010df5a (#361). |
-| Scalar cells beside SIMD, no regression | desktop | P5b-a and P5b-b guests plus `instructions --compare` on final master; #237. arm64 P5b-a misses are #81/#343. |
-| Coverage ratchet raise | desktop (Linux clang-coverage) | As in #89. |
-| Green full lane (ci:full) and arm64 coverage | macOS session (#371) + desktop (Windows CET/ci-plan PR, winhostile) | As in #89. |
-| Red/green evidence for the three Step 1 tests; P20b check | macOS session | Rerun on the tree before 60657182; confirm P20b has not merged. |
-| Closing comment TODOs | macOS session | x86-64 spec count, spill counts, x86 wall clock, coverage. |
+| Row 8, `micro-simd` | the owner, or the desktop | Its ratio on the reference machine, or a ruling that it is no cell. |
+| Row 27, a green full lane | as row 24 of #89 | The same. |
+| Row 28, the closing record | macOS session | Post section 3. |
 
 ## 3. Draft closing comment
 
 ````markdown
-**P5b-c gate record (#104), master TODO-SHA (57197ce9 at the time of writing)**
+**P5b-c gate record (#104): SIMD and relaxed SIMD in compiled code.** Evidence on master `f56cc48b`, whose compiler, execution and object sources are those of `5c42c013`.
 
-Code and flip: #267, #271, #279, #281, #282, #297, #302, #306, #307, #310, #312 (flip), #317, #321, with #322, #325, #326, #328, #329, #330, #331, #333, #334, #335, #336, #338, #341, #348, #350. `Simd` and `RelaxedSimd` are `Compiled` on every target; `compiled-skips.txt` holds no row; conformance deviates only in GC.
+**Code:** #267, #271, #279, #281, #282, #297, #302, #306, #307, #310, #312 (the flip), #317, #321, then #322, #325, #326, #328 to #331, #333 to #336, #338, #341, #348, #361. `Simd` and `RelaxedSimd` are `Compiled` on every target; GC is the one feature the compiler leaves out.
 
-**Step 1 (object rows):** `60657182`, object format v6. `CacheRoundTrip.simdModuleRunsFromArtifact`, `PoolValidation.poolOutsideDataRangeRefused`, `CacheKey.cpuFeaturesChangeTheKey`: red before TODO (rerun on `60657182~1`), green after. Mutation: with the pool-range test dropped, `poolOutsideDataRangeRefused` fails 40 of 65 assertions.
+**Step 1, the object rows** (`60657182`): three tests, each shown red and green. Without the pool-range rule, 40 of 65 assertions of `poolOutsideDataRangeRefused` fail.
 
-**Spec counts:**
-- arm64 native (Mac, tree of master 57197ce9): `ctest -R '^spec\.compiled'` 2385/2385 in 9 lanes (deterministic: compiled, guard parity, guard capped; production: those three plus object, object guard parity, object guard capped), SIMD and relaxed SIMD included (630 of the tests are simd/exceptions files).
-- x86-64: TODO (desktop).
-- arm64 under qemu-user (desktop, master 57197ce9): whole suite cortex-a53 5,765/5,771, max 5,762/5,771, no failure in P5's compiler.
-- Earlier: arm64 SIMD scripts 594 tests, 26'067 commands per lane, 0 failed, 0 skipped (#271).
+**Spec:** x86-64: 2,385 of 2,385 `spec.compiled*` entries in the ASan shards of [run 50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642), 265 files in each of 9 lanes; native arm64 2,385 of 2,385 (M1 Max, `macos-clang`, `5c42c013`).
 
-**Performance (D20, D28).** x86-64: Isoline compiled / Wasmtime 50.0.3, instruction counts on master b139c613 (callgrind at AVX2, SDE -icount at AVX-512, ruling 2026-12-13). arm64: callgrind counts on Linux CI (ruling 2026-12-14), run 49479772793 on master 57197ce9 (committed in benchmarks/results/2026-12-15/), wall clock published beside.
+**Performance, over Wasmtime 50.0.3.** All 26 x86-64 cells and all 13 arm64 cells are met by count, and the 13 timed on each architecture by time too.
 
-| cell | AVX2 | AVX-512 | arm64 count | arm64 wall | spills AVX2 / AVX-512 |
-|---|---:|---:|---:|---:|---|
-| simd-convert-unsigned | 0.884 | 0.597 | 0.783 | 0.854 | TODO |
-| simd-fir | 0.773 | 0.773 | 0.809 | 0.699 | TODO |
-| simd-i64-arith | 0.822 | 0.688 | 0.821 | 0.790 | TODO |
-| simd-i8-shift | 0.848 | 0.712 | 0.753 | 0.930 | TODO |
-| simd-mandelbrot | 0.905 | 0.904 | 0.722 | 0.842 | TODO |
-| simd-matmul-f32 | 0.754 | 0.754 | 0.651 | 0.626 | TODO |
-| simd-memchr | 0.724 | 0.724 | 0.738 | 0.804 | TODO |
-| simd-popcount | 0.784 | 0.742 | 0.795 | 0.822 | TODO |
-| simd-relaxed-dot | 0.773 | 0.773 | 0.901 | 0.855 | TODO |
-| simd-relaxed-madd | 0.930 | 0.918 | 0.770 | 0.803 | TODO |
-| simd-transpose-shuffle | 0.915 | 0.916 | 0.903 (1.035 before #348) | 0.788 | TODO |
-| sightglass-blake3-simd | 0.949 | 0.701 | 0.813 | 0.822 | TODO |
-| sightglass-intgemm-simd | 0.861 | 0.866 | 0.891 (pre-#361) | 0.893 | TODO |
+| cell | AVX2 count | AVX-512 count (SDE, `b139c613`) | x86-64 time (AVX-512) | arm64 count |
+|---|---:|---:|---:|---:|
+| `simd-convert-unsigned` | 0.876 | 0.597 | 0.476 | 0.746 |
+| `simd-fir` | 0.672 | 0.773 | 0.377 | 0.682 |
+| `simd-i64-arith` | 0.831 | 0.688 | 0.255 | 0.782 |
+| `simd-i8-shift` | 0.855 | 0.712 | 0.537 | 0.742 |
+| `simd-mandelbrot` | 0.905 | 0.904 | 0.597 | 0.697 |
+| `simd-matmul-f32` | 0.522 | 0.754 | 0.376 | 0.616 |
+| `simd-memchr` | 0.729 | 0.724 | 0.534 | 0.715 |
+| `simd-popcount` | 0.788 | 0.742 | 0.376 | 0.789 |
+| `simd-relaxed-dot` | 0.729 | 0.773 | 0.475 | 0.858 |
+| `simd-relaxed-madd` | 0.859 | 0.918 | 0.784 | 0.757 |
+| `simd-transpose-shuffle` | 0.825 | 0.916 | 0.575 | 0.832 |
+| `sightglass-blake3-simd` | 0.946 | 0.701 | 0.761 | 0.814 |
+| `sightglass-intgemm-simd` | 0.847 | 0.866 | 0.845 | 0.869 |
 
-All 26 x86-64 cells and all 13 arm64 cells met (worst: x86-64 AVX2 blake3 0.949, AVX-512 mandelbrot 0.904; arm64 relaxed-dot 0.901), so no cell is above 0.95 and #359 (intgemm) stays a follow-up. All arm64 floors met. micro-simd (14th guest): TODO. x86-64 wall clock with A/A: TODO (desktop). Scalar cells re-measured: arm64 P5b-b 3/3 met; P5b-a mutual 0.815 and bignum 0.921 met, threaded 1.410 and callref 1.258 missed (#81); x86-64 TODO. Scoreboard: `benchmarks/results/2026-12-15/`; tables in `docs/performance.md` (#366).
+Spill counts at both tiers are in `docs/performance.md`: `blake3` is the one guest the 32 registers help (173 vector reloads to 87). TODO: `micro-simd`, the 14th guest.
 
-**Fuzz (D21, D27; `tests/fuzz/campaigns/p5b-c.json` on master, #345; 83 run records):**
+**Fuzz** (`tests/fuzz/campaigns/p5b-c.json`): lane 1 on x86-64 40 CPU-hours at AVX-512, 40 at AVX2, 20 at SSE4.1, 20 at SSE2; lane 2 50.6 at AVX-512 and 60 at AVX2; arm64 lane 1 245; the compile fuzzer 30. No finding is open.
 
-| lane / tier | budget | counted | note |
-|---|---:|---:|---|
-| x86-64 lane 1, AVX-512 | 40 h | 40 h | local desktop, clean at avx512 and avx512-full |
-| x86-64 lane 1, AVX2 | 30 h | 40 h | |
-| x86-64 lane 1, SSE4.1 | 15 h | 20 h | |
-| x86-64 lane 1, SSE2 | 15 h | 20 h | |
-| x86-64 lane 2, AVX-512 | 50 h | 50.6 h | on the #341 fix (`3701b52d`), clean; the first campaign's 53 h found #341 |
-| x86-64 lane 2, AVX2 | 50 h | 60 h | |
-| arm64 lane 1 | 100 h | 245 h | 40 h on the fixed tree, plus 40 h local |
-| `isoline_compile_fuzzer` | 10 h | 30 h | plus 18.2 h local arm64 |
+**Coverage:** no uncovered line in a P5 file on either architecture. **Full lane:** TODO; the SDE tiers, the differential replay, GCC 16, TSan and Windows are green.
 
-Findings, each with regression and test: #322, #325, #335, #264, #284, #341 (regressions 8 and 9); #326 and #328 were harness fixes. The corpus-replay divergence of 2026-12-15 (corpora 1456 and 2328, signalling NaNs leaking into integers) is a harness false positive, recorded closed in #357, harness fixed in #362. No compiler finding is open.
-
-**Coverage:** TODO. **Extended gate:** quick lane green on master 57197ce9 (run 49468445941); Windows gate (msvc-wine-debug) on master 4489a790 5,010/5,014; qemu-user: see above; full lane TODO green run id (run 49527124654 on 9f40e028 had 24 failures, all triaged; #371, the Windows CET and winhostile PRs pending); GCC 16, both SDE jobs and the differential corpus replay were green in that run.
-
-**Risk assessment:** SIMD sequence rows reserve measured compile memory (#310), so a hostile module is refused rather than aborting; landing pads into loops no longer grow code multiplicatively (#341); the AVX-512 tier is covered by SDE (three CPU generations) and the desktop's local fuzz hours; the object format is v6 and CPU features are part of the cache key, so an artifact selected for another CPU is not loaded. TODO owner's review.
-**Performance impact:** SIMD guests run at 0.60 to 0.95 of Wasmtime's instructions on x86-64 (both tiers) and 0.65 to 0.90 on arm64 by count; scalar cells TODO.
+**Risk:** a SIMD sequence reserves its compile memory before it emits (#310), so a hostile module is refused. The CPU features are part of the cache key, so code for another CPU is not loaded.
+**Performance impact:** none on scalar code by count: P5b-a's and P5b-b's cells are met at the same head.
 ````
