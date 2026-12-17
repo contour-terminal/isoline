@@ -74,7 +74,8 @@ enum class OperationFamily : uint8_t
 /// The last OperationFamily enumerator; it must name whichever enumerator is listed last above.
 inline constexpr auto LastOperationFamily = OperationFamily::InlineAtomics;
 
-/// Where the switch dispatch runs the operations of a family.
+/// Where a dispatch that runs every operation in one function, the switch loop or the threaded one, runs the
+/// operations of a family.
 enum class SwitchPlacement : uint8_t
 {
     Inline,    ///< In its loop: the hot operations.
@@ -85,23 +86,51 @@ enum class SwitchPlacement : uint8_t
 /// What the dispatches know about one OperationFamily.
 struct OperationFamilyRow
 {
-    OperationFamily family;    ///< The family; equal to the row's index in OperationFamilyTable.
-    std::string_view name;     ///< Its name, as the tail-call handler files' names spell it.
-    SwitchPlacement placement; ///< Where the switch dispatch runs its operations.
+    OperationFamily family;     ///< The family; equal to the row's index in OperationFamilyTable.
+    std::string_view name;      ///< Its name, as the tail-call handler files' names spell it.
+    SwitchPlacement inSwitch;   ///< Where the switch dispatch runs its operations.
+    SwitchPlacement inThreaded; ///< Where the threaded dispatch runs them.
 };
 
 /// Every OperationFamily, in enumerator order.
+///
+/// The inline atomics are the one family the two dispatches place apart. Inside the switch loop their cases
+/// cost the guests without one: Clang keeps fewer of the loop's registers (shootout-heapsort 2.1 % more
+/// instructions, micro-loop 1.8 %, #237). Outside it, an atomic access pays some 26 instructions for the
+/// call. The threaded dispatch loses 4.7 % on average when they leave it.
 inline constexpr auto OperationFamilyTable = std::to_array<OperationFamilyRow>({
-    { .family = OperationFamily::Control, .name = "Control", .placement = SwitchPlacement::Inline },
-    { .family = OperationFamily::Numeric, .name = "Numeric", .placement = SwitchPlacement::Inline },
-    { .family = OperationFamily::Variable, .name = "Variable", .placement = SwitchPlacement::OutOfLine },
-    { .family = OperationFamily::Memory, .name = "Memory", .placement = SwitchPlacement::Inline },
-    { .family = OperationFamily::Simd, .name = "Simd", .placement = SwitchPlacement::OutOfLine },
-    { .family = OperationFamily::Exceptions, .name = "Exceptions", .placement = SwitchPlacement::OutOfLine },
-    { .family = OperationFamily::Atomics, .name = "Atomics", .placement = SwitchPlacement::OutOfLine },
+    { .family = OperationFamily::Control,
+      .name = "Control",
+      .inSwitch = SwitchPlacement::Inline,
+      .inThreaded = SwitchPlacement::Inline },
+    { .family = OperationFamily::Numeric,
+      .name = "Numeric",
+      .inSwitch = SwitchPlacement::Inline,
+      .inThreaded = SwitchPlacement::Inline },
+    { .family = OperationFamily::Variable,
+      .name = "Variable",
+      .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::OutOfLine },
+    { .family = OperationFamily::Memory,
+      .name = "Memory",
+      .inSwitch = SwitchPlacement::Inline,
+      .inThreaded = SwitchPlacement::Inline },
+    { .family = OperationFamily::Simd,
+      .name = "Simd",
+      .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::OutOfLine },
+    { .family = OperationFamily::Exceptions,
+      .name = "Exceptions",
+      .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::OutOfLine },
+    { .family = OperationFamily::Atomics,
+      .name = "Atomics",
+      .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::OutOfLine },
     { .family = OperationFamily::InlineAtomics,
       .name = "InlineAtomics",
-      .placement = SwitchPlacement::Inline },
+      .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::Inline },
 });
 
 /// Every operation lowered code holds, one enumerator per row of Operations.def, in its order.

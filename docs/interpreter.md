@@ -70,7 +70,9 @@ decide where it is compiled. `bestDispatch()` is the last compiled of the three,
 **One source of bodies.** Every dispatch runs the bodies `operation<Id>()` of `Operations.hpp`, one per row of
 `Operations.def`. The switch and threaded dispatches, which run every operation in one function, share each
 operation's step (`placedOperation()`): its body inline, or, for a family `OperationFamilyTable` places out of
-line, a call into `SwitchDispatchCold.cpp`, so that the cold families add nothing to the loops' frames.
+line, a call into `SwitchDispatchCold.cpp`, so that the cold families add nothing to the loops' frames. Each of
+the two has its own column there: the inline atomics stay in the threaded dispatch's function and leave the switch
+loop, where their cases cost every guest without one.
 
 **The threaded dispatch is position-independent.** Its header words hold offsets, never addresses, so lowered
 code is alike in every process. They come from the dispatch function itself: a one-time call publishes every
