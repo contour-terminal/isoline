@@ -185,7 +185,8 @@ template <typename Emit>
         assembler.emit(x64::Mnemonic::Pop64R, { x64::physicalOperand(x64::Gpr::Rbp) });
         assembler.emit(x64::Mnemonic::Ret, {});
     });
-    return std::ranges::ends_with(function, epilogue);
+    // Not std::ranges::ends_with, which libstdc++ 14 lacks.
+    return function.size() >= epilogue.size() && std::ranges::equal(function.last(epilogue.size()), epilogue);
 }
 
 /// Checks that @p code's frames are code ranges as CompiledCode::frames says: sorted, disjoint, none empty,

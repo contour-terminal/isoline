@@ -288,14 +288,14 @@ class TypedCall<R(Args...)>
         }
         else
         {
-            using Result = detail::TypedValue<std::tuple_element_t<0, Results>>;
+            using OnlyResult = detail::TypedValue<std::tuple_element_t<0, Results>>;
             lane.begin(stack);
-            auto const returned =
-                entryAs<typename Result::Host>()(&_target->record, detail::TypedValue<Args>::toHost(args)...);
+            auto const returned = entryAs<typename OnlyResult::Host>()(
+                &_target->record, detail::TypedValue<Args>::toHost(args)...);
             if (!lane.end()) [[unlikely]]
                 if (auto failed = store.abandonTypedCall(lane))
                     return std::unexpected { *std::move(failed) };
-            return R { Result::fromHost(returned) };
+            return R { OnlyResult::fromHost(returned) };
         }
     }
 
