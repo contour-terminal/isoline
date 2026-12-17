@@ -103,14 +103,14 @@ void checkTypedEntryKeepsRegisters()
     {
         CAPTURE(exit);
         auto const codeIndex = static_cast<uint32_t>(index) + 2;
-        auto thunk =
-            Thunk { std::bit_cast<isoline::compiler::EntryTrampoline>(typedEntryOf(**instance, codeIndex)) };
+        auto thunk = Thunk { reinterpret_cast<isoline::compiler::EntryTrampoline>(
+            reinterpret_cast<std::uintptr_t>(typedEntryOf(**instance, codeIndex))) };
         withTypedEntryRecord(
             **instance, codeIndex, {}, [&](TypedEntryRecord const& record, auto const& state) {
                 auto const word = [](uint64_t value) {
                     return std::bit_cast<void const*>(value);
                 };
-                auto const call = std::bit_cast<uint32_t (*)(
+                auto const call = reinterpret_cast<uint32_t (*)(
                     TypedEntryRecord const*, void const*, void const*, void const*, void const*)>(
                     thunk.entry());
                 auto const result = call(&record, word(5), word(6), word(7), word(42));

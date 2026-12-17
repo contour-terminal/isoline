@@ -206,7 +206,7 @@ class TypedCall<R(Args...)>
   private:
     friend class Store;
 
-    using Results = typename detail::TypedResults<R>::List;
+    using Results = detail::TypedResults<R>::List;
     static constexpr auto ResultCount = std::tuple_size_v<Results>;
 
     /// Whether the signature has a reference, which only the checked path takes.
@@ -305,7 +305,7 @@ class TypedCall<R(Args...)>
     {
         using Entry =
             Returned (*)(compiler::TypedEntryRecord const*, typename detail::TypedValue<Args>::Host...);
-        return std::bit_cast<Entry>(_target->entry);
+        return reinterpret_cast<Entry>(reinterpret_cast<std::uintptr_t>(_target->entry));
     }
 
     /// Store::call(), the arguments and results through values.

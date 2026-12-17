@@ -341,7 +341,9 @@ compiler/arm64/Target.cpp | Arm64Target::encode | 4 | allocates (std::bad_alloc 
 compiler/arm64/Target.cpp | Arm64Target::select | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Target.cpp | verifyFunctionHardening | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Trampoline.cpp | Arm64Target::emitEntryAdapter | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Trampoline.cpp | Arm64Target::emitTypedEntry | 5 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Trampoline.cpp | Arm64Target::emitTypedEntry | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Trampoline.cpp | moveArgumentsInRegisters | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Trampoline.cpp | passArgumentsThroughArea | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Trampoline.cpp | verifyFixedHardening | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Dominators.cpp | ControlFlowGraph::ControlFlowGraph | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Function::removeBlocks | 3 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -468,7 +470,8 @@ compiler/x86_64/Target.cpp | encodeFunction | 1 | allocates (std::bad_alloc reac
 compiler/x86_64/Target.cpp | recordLandingPads | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryTrampoline | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryAdapter | 2 | calls a function that may throw
-compiler/x86_64/Trampoline.cpp | X64Target::emitTypedEntry | 4 | calls a function that may throw
+compiler/x86_64/Trampoline.cpp | X64Target::emitTypedEntry | 3 | calls a function that may throw
+compiler/x86_64/Trampoline.cpp | passArgumentsThroughArea | 1 | calls a function that may throw
 execution/AlternateSignalStack.cpp | AlternateSignalStack::create | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CodeRegistry.cpp | CodeRegistry::CodeRegistry | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CodeRegistry.cpp | CodeRegistry::add | 1 | a throwing interface

@@ -292,8 +292,8 @@ namespace
     {
         assembler.emit(Mnemonic::Cmp8MI,
                        { at(Gpr::R15,
-                            static_cast<int64_t>(layoutOf(ExecutionStateField::Pending).offset
-                                                 + layoutOf(PendingAbruptField::Kind).offset)),
+                            static_cast<int64_t>(layoutOf(ExecutionStateField::Pending).offset)
+                                + static_cast<int64_t>(layoutOf(PendingAbruptField::Kind).offset)),
                          immediate(std::to_underlying(PendingKind::None)) });
         assembler.jumpTo(trapExit, ConditionCode::NotEqual);
     }
@@ -544,6 +544,128 @@ namespace
     {
         return at(EntryRecord, static_cast<int64_t>(offset));
     }
+
+    /// A typed entry's area, reached from the frame pointer, which the function's pop of its stack arguments
+    /// does not move.
+    struct TypedEntryArea
+    {
+        TypedEntryLayout const* layout = nullptr; ///< The entry's layout.
+        int64_t below = 0;                        ///< How far below the frame pointer the area's bottom lies.
+
+        /// The operand at @p offset from the area's bottom.
+        [[nodiscard]] MachineOperand at(int64_t offset) const noexcept
+        {
+            return x86_64::at(Gpr::Rbp, offset - below);
+        }
+
+        /// The word the host's argument @p index is kept in, the record's first.
+        [[nodiscard]] MachineOperand wordAt(std::size_t index) const noexcept
+        {
+            return at(static_cast<int64_t>(layout->wordsAt) + (WordBytes * static_cast<int64_t>(index)));
+        }
+    };
+
+    /// Moves every argument of @p layout straight to the function's register for it (movesInRegisters()).
+    void moveArgumentsInRegisters(Assembler& assembler, TypedEntryLayout const& layout)
+    {
+        for (auto const [index, parameter]: core::views::enumerate(layout.parameters))
+        {
+            auto const position = static_cast<std::size_t>(index);
+            auto const from = std::get<PhysicalRegister>(layout.host.locations[position + 1]);
+            auto const to = std::get<PhysicalRegister>(layout.internal.arguments.locations[position]);
+            if (from != to)
+                assembler.emit(machine::registerClassOf(parameter) == RegisterClass::Float
+                                   ? Mnemonic::MovapsRR
+                                   : Mnemonic::Mov64RR,
+                               { operandOf(to), operandOf(from) });
+        }
+    }
+
+    /// Passes every argument through @p area: its word first, then from there to the function's place for
+    /// it, so that there is no order of moves to find, whatever the two conventions share.
+    void passArgumentsThroughArea(Assembler& assembler, TypedEntryArea const& area)
+    {
+        auto const& layout = *area.layout;
+        auto const hidden = layout.internal.arguments.locations.size() - layout.parameters.size();
+        for (auto const [index, location]: core::views::enumerate(layout.host.locations))
+        {
+            auto const position = static_cast<std::size_t>(index);
+            if (position == 0)
+                assembler.emit(Mnemonic::Mov64MR, { area.wordAt(0), gpr(EntryRecord) });
+            else if (auto const* reg = std::get_if<PhysicalRegister>(&location))
+                assembler.emit(valueFormOf(layout.hostParameters[position]).store,
+                               { area.wordAt(position), operandOf(*reg) });
+            else
+            {
+                auto const above = static_cast<int64_t>(X64StackRule.returnAddressBytes)
+                                   + static_cast<int64_t>(X64StackRule.framePointerBytes);
+                assembler.emit(
+                    Mnemonic::Mov64RM,
+                    { gpr(Gpr::Rax),
+                      at(Gpr::Rbp,
+                         above + static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes)) });
+                assembler.emit(Mnemonic::Mov64MR, { area.wordAt(position), gpr(Gpr::Rax) });
+            }
+        }
+        for (auto const [index, parameter]: core::views::enumerate(layout.parameters))
+        {
+            auto const position = static_cast<std::size_t>(index);
+            auto const& location = layout.internal.arguments.locations[hidden + position];
+            auto const* reg = std::get_if<PhysicalRegister>(&location);
+            auto const vector = parameter == Type::V128;
+            if (vector)
+                assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), area.wordAt(position + 1) });
+            auto const source = vector ? at(Gpr::Rax) : area.wordAt(position + 1);
+            if (reg != nullptr)
+            {
+                assembler.emit(valueFormOf(parameter).load, { operandOf(*reg), source });
+                continue;
+            }
+            auto const target = area.at(static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes));
+            auto const form = valueFormOf(vector ? Type::V128 : Type::I64);
+            auto const through = vector ? xmm(Xmm::Xmm15) : gpr(Gpr::Rax);
+            assembler.emit(form.load, { through, source });
+            assembler.emit(form.store, { target, through });
+        }
+        if (hidden != 0)
+        {
+            auto const* pointer = std::get_if<PhysicalRegister>(&*layout.internal.resultPointer);
+            Require(pointer != nullptr);
+            assembler.emit(Mnemonic::Lea64RM,
+                           { operandOf(*pointer), area.at(static_cast<int64_t>(layout.resultArea)) });
+        }
+    }
+
+    /// Stores every result of the function into its cell of the record's, whose pointer @p area kept.
+    void storeResultCells(Assembler& assembler, TypedEntryArea const& area)
+    {
+        auto const& layout = *area.layout;
+        // Each result into its cell as it is read. r10 and r11 return no result of the internal convention,
+        // nor does xmm15.
+        assembler.emit(Mnemonic::Mov64RM, { gpr(EntryRecord), area.wordAt(0) });
+        assembler.emit(Mnemonic::Mov64RM,
+                       { gpr(EntryRecord), recordAt(offsetof(TypedEntryRecord, results)) });
+        for (auto const [index, location]: core::views::enumerate(layout.internal.results.locations))
+        {
+            auto const result = layout.results[static_cast<std::size_t>(index)];
+            auto const cell = CellBytes * static_cast<int64_t>(index);
+            auto const* reg = std::get_if<PhysicalRegister>(&location);
+            auto const isFloat = machine::registerClassOf(result) == RegisterClass::Float;
+            auto const scratch = isFloat ? physical(Xmm::Xmm15) : physical(Gpr::R11);
+            auto const source = reg != nullptr ? *reg : scratch;
+            if (reg == nullptr)
+                assembler.emit(
+                    valueFormOf(result).load,
+                    { operandOf(source),
+                      area.at(static_cast<int64_t>(layout.resultArea)
+                              + static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes)) });
+            assembler.emit(Mnemonic::Mov64MI32, { recordAt(static_cast<std::size_t>(cell)), immediate(0) });
+            assembler.emit(Mnemonic::Mov64MI32,
+                           { recordAt(static_cast<std::size_t>(cell + WordBytes)), immediate(0) });
+            assembler.emit(valueFormOf(result).store,
+                           { recordAt(static_cast<std::size_t>(cell)), operandOf(source) });
+        }
+    }
 } // namespace
 
 bool X64Target::hasTypedEntry(binary::FuncType const& type) const
@@ -578,84 +700,20 @@ void X64Target::emitTypedEntry(binary::FuncType const& type,
     emit(Mnemonic::Mov64RM, { gpr(Gpr::R14), recordAt(offsetof(TypedEntryRecord, context)) });
     auto const resume = assembler.label();
     recordEntry(assembler, resume, EntryFunction);
-    // The area's bottom from the frame pointer, which the function's pop of its stack arguments does not
-    // move.
-    auto const inArea = [&](int64_t offset) {
-        return at(Gpr::Rbp, offset - (pushed + floatArea + area));
-    };
-    auto const wordOf = [&](std::size_t index) {
-        return inArea(static_cast<int64_t>(layout->wordsAt) + (WordBytes * static_cast<int64_t>(index)));
-    };
-    auto const hidden = layout->internal.arguments.locations.size() - layout->parameters.size();
+    auto const frame = TypedEntryArea { .layout = &*layout, .below = pushed + floatArea + area };
     if (direct)
     {
-        for (auto const [index, parameter]: core::views::enumerate(layout->parameters))
-        {
-            auto const position = static_cast<std::size_t>(index);
-            auto const from = std::get<PhysicalRegister>(layout->host.locations[position + 1]);
-            auto const to = std::get<PhysicalRegister>(layout->internal.arguments.locations[position]);
-            if (from != to)
-                emit(machine::registerClassOf(parameter) == RegisterClass::Float ? Mnemonic::MovapsRR
-                                                                                 : Mnemonic::Mov64RR,
-                     { operandOf(to), operandOf(from) });
-        }
+        moveArgumentsInRegisters(assembler, *layout);
     }
     else
     {
-        // Every argument to its word first, then each from there to the function's place for it: no order of
-        // moves to find, whatever the two conventions share.
         allocateStack(assembler,
                       StackAllocation { .bytes = static_cast<uint64_t>(area),
                                         .below = X64StackRule.returnAddressBytes },
                       Gpr::Rax,
                       Gpr::R11);
         buffer.recordUnwind(x86AllocationOf(static_cast<uint64_t>(area)), 0, static_cast<uint32_t>(area));
-        for (auto const [index, location]: core::views::enumerate(layout->host.locations))
-        {
-            auto const position = static_cast<std::size_t>(index);
-            if (position == 0)
-                emit(Mnemonic::Mov64MR, { wordOf(0), gpr(EntryRecord) });
-            else if (auto const* reg = std::get_if<PhysicalRegister>(&location))
-                emit(valueFormOf(layout->hostParameters[position]).store,
-                     { wordOf(position), operandOf(*reg) });
-            else
-            {
-                auto const above = static_cast<int64_t>(X64StackRule.returnAddressBytes)
-                                   + static_cast<int64_t>(X64StackRule.framePointerBytes);
-                emit(Mnemonic::Mov64RM,
-                     { gpr(Gpr::Rax),
-                       at(Gpr::Rbp,
-                          above + static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes)) });
-                emit(Mnemonic::Mov64MR, { wordOf(position), gpr(Gpr::Rax) });
-            }
-        }
-        for (auto const [index, parameter]: core::views::enumerate(layout->parameters))
-        {
-            auto const position = static_cast<std::size_t>(index);
-            auto const& location = layout->internal.arguments.locations[hidden + position];
-            auto const* reg = std::get_if<PhysicalRegister>(&location);
-            auto const vector = parameter == Type::V128;
-            if (vector)
-                emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), wordOf(position + 1) });
-            auto const source = vector ? at(Gpr::Rax) : wordOf(position + 1);
-            if (reg != nullptr)
-            {
-                emit(valueFormOf(parameter).load, { operandOf(*reg), source });
-                continue;
-            }
-            auto const target = inArea(static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes));
-            auto const form = valueFormOf(vector ? Type::V128 : Type::I64);
-            auto const through = vector ? xmm(Xmm::Xmm15) : gpr(Gpr::Rax);
-            emit(form.load, { through, source });
-            emit(form.store, { target, through });
-        }
-        if (hidden != 0)
-        {
-            auto const* pointer = std::get_if<PhysicalRegister>(&*layout->internal.resultPointer);
-            Require(pointer != nullptr);
-            emit(Mnemonic::Lea64RM,
-                 { operandOf(*pointer), inArea(static_cast<int64_t>(layout->resultArea)) });
-        }
+        passArgumentsThroughArea(assembler, frame);
     }
     emit(Mnemonic::Mov64RM, { gpr(EntryFunction), recordAt(offsetof(TypedEntryRecord, function)) });
     emit(Mnemonic::Call64R, { gpr(EntryFunction) });
@@ -663,28 +721,7 @@ void X64Target::emitTypedEntry(binary::FuncType const& type,
     leaveOnPending(assembler, trapExit);
     if (layout->result == TypedEntryResult::Cells)
     {
-        // Each result into its cell as it is read. r10 and r11 return no result of the internal convention,
-        // nor does xmm15.
-        emit(Mnemonic::Mov64RM, { gpr(EntryRecord), wordOf(0) });
-        emit(Mnemonic::Mov64RM, { gpr(EntryRecord), recordAt(offsetof(TypedEntryRecord, results)) });
-        for (auto const [index, location]: core::views::enumerate(layout->internal.results.locations))
-        {
-            auto const result = layout->results[static_cast<std::size_t>(index)];
-            auto const cell = CellBytes * static_cast<int64_t>(index);
-            auto const* reg = std::get_if<PhysicalRegister>(&location);
-            auto const source = reg != nullptr ? *reg
-                                : machine::registerClassOf(result) == RegisterClass::Float
-                                    ? physical(Xmm::Xmm15)
-                                    : physical(Gpr::R11);
-            if (reg == nullptr)
-                emit(valueFormOf(result).load,
-                     { operandOf(source),
-                       inArea(static_cast<int64_t>(layout->resultArea)
-                              + static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes)) });
-            emit(Mnemonic::Mov64MI32, { recordAt(static_cast<std::size_t>(cell)), immediate(0) });
-            emit(Mnemonic::Mov64MI32, { recordAt(static_cast<std::size_t>(cell + WordBytes)), immediate(0) });
-            emit(valueFormOf(result).store, { recordAt(static_cast<std::size_t>(cell)), operandOf(source) });
-        }
+        storeResultCells(assembler, frame);
     }
     // What the function's return did not give back: the pinned registers, which this entry set, and those the
     // host's convention preserves and the internal one does not. Each from its save, by the frame pointer.

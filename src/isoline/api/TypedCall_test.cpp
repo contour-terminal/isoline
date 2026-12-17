@@ -127,7 +127,7 @@ class Subject
             return config;
         }() },
         _allocator { _engine.defaultMemoryAllocator() },
-        _store { _engine, *_allocator, StoreOptions { .observer = observer } }
+        _store { _engine, *_allocator, StoreOptions { .limits = {}, .observer = observer } }
     {
         auto imports = Imports {};
         imports.define("host",
@@ -239,11 +239,11 @@ TEST_CASE("TypedCall.agreesWithTheCheckedCallUnderEveryLimit")
         for (auto const steps: std::views::iota(uint64_t { 1 }, uint64_t { 24 }))
             for (auto const depth: std::to_array<uint32_t>({ 1, 4, 7, 10, 13 }))
             {
-                auto subject = Subject {
-                    row,
-                    StoreLimits { .maxCallDepth = depth, .maxStackValues = 4 * depth + 2, .maxSteps = steps },
-                    mode
-                };
+                auto subject = Subject { row,
+                                         StoreLimits { .maxCallDepth = depth,
+                                                       .maxStackValues = (4 * depth) + 2,
+                                                       .maxSteps = steps },
+                                         mode };
                 auto& store = subject.store();
                 for (auto const name:
                      std::to_array<std::string_view>({ "sum", "host", "throw", "trap-at-7" }))

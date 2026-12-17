@@ -91,7 +91,7 @@ namespace
                    std::index_sequence<Gs...>, std::index_sequence<Fs...>, std::index_sequence<Ss...>) {
             using Entry = Returned (*)(
                 TypedEntryRecord const*, Each<uint64_t, Gs>..., Each<double, Fs>..., Each<uint64_t, Ss>...);
-            return std::bit_cast<Entry>(entry)(
+            return reinterpret_cast<Entry>(reinterpret_cast<std::uintptr_t>(entry))(
                 &record, arguments.general[Gs]..., arguments.floats[Fs]..., arguments.stack[Ss]...);
         }(std::make_index_sequence<GeneralRegisters> {},
                std::make_index_sequence<FloatRegisters> {},
@@ -107,7 +107,10 @@ namespace
                std::span<RawValue> cells)
     {
         if (results.size() != 1 || results.front() == binary::V128)
-            return callEntry<void>(entry, record, arguments);
+        {
+            callEntry<void>(entry, record, arguments);
+            return;
+        }
         auto const& type = results.front();
         auto const word = type == binary::F32 || type == binary::F64
                               ? std::bit_cast<uint64_t>(callEntry<double>(entry, record, arguments))

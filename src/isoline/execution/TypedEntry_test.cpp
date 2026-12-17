@@ -171,7 +171,7 @@ void checkSignature(Types<Parameters...> /*parameters*/, std::index_sequence<Pic
         auto const callAs = [&]<typename Result>(std::type_identity<Result>) {
             using Entry =
                 Result (*)(TypedEntryRecord const*, typename Crossing<Parameters>::Host...) noexcept;
-            auto const entry = std::bit_cast<Entry>(address);
+            auto const entry = reinterpret_cast<Entry>(reinterpret_cast<std::uintptr_t>(address));
             return [&]<std::size_t... Indices>(std::index_sequence<Indices...>) {
                 return entry(&record, Crossing<Parameters>::toHost(std::get<Indices>(samples))...);
             }(std::index_sequence_for<Parameters...> {});
