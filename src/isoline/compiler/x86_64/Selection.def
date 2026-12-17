@@ -13,7 +13,7 @@
 //   NarrowMemoryCopy, NarrowSharedMemoryCopy, UnusedResultConst, UnusedResult, StoredReadModifyWriteConst,
 //   StoredReadModifyWrite;
 //   and D23's fusions (Task 23c), each ahead of the rows it replaces: BitwiseTree3, RotateWordsByConstant,
-//   RotateQuadwordsByConstant, DotAccumulate.
+//   RotateQuadwordsByConstant, DotAccumulate. IntoTailCall leaves a leaveFrame to the tail call after it.
 // - Requires: the CPU features the row needs, a set (requirements::Ssse3, Sse41, Sse41Tier, Sse42, Avx, AvxSsse3,
 //   AvxSse41, AvxSse42, Avx2, Fma, Popcnt, Lzcnt, Bmi1, Bmi2, Avx512, Avx512Dq, Avx512Bitalg, Avx512Bw,
 //   Avx512Vnni, AvxVnni, AvxGfni), or Baseline for none. A row applies when every feature of its set is the target's
@@ -310,6 +310,7 @@ ISOLINE_SELECTION(PollStoredAtEntry,PollStored,        FunctionEntry,     Baseli
 ISOLINE_SELECTION(PollStored,        PollStored,        Any,               Baseline, 5,  special(PollStored))
 ISOLINE_SELECTION(EnterFrameAtEntry, EnterFrame,        FunctionEntry,     Baseline, 0,  special(EntryCharge))
 ISOLINE_SELECTION(EnterFrame,        EnterFrame,        Any,               Baseline, 4,  special(EnterFrame))
+ISOLINE_SELECTION(LeaveFrameIntoTailCall, LeaveFrame,    IntoTailCall,      Baseline, 0,  nothing())
 ISOLINE_SELECTION(LeaveFrame,        LeaveFrame,        Any,               Baseline, 2,  special(LeaveFrame))
 ISOLINE_SELECTION(Call,              Call,              Any,               Baseline, 2,  special(EmitterKind::Call))
 ISOLINE_SELECTION(CallIndirect,      CallIndirect,      Any,               Baseline, 6,  special(CallIndirect))

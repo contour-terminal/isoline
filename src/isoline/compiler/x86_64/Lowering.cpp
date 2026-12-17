@@ -1682,7 +1682,7 @@ namespace
         auto const& internal = conventions.internal;
         auto const assignment = machine::assignCall(internal, typesOf(arguments, memory), results, memory);
         auto const layout =
-            CallLayout { .lead = shape.callee.size() + 2,
+            CallLayout { .lead = shape.callee.size() + 3,
                          .arguments = internal.integerArguments.size() + internal.floatArguments.size(),
                          .results = 0 };
         Require(layout.lead
@@ -1691,6 +1691,7 @@ namespace
         auto const bytes = std::ranges::copy(shape.callee, operands.begin()).out;
         bytes[0] = immediate(frame.incomingBytes);
         bytes[1] = immediate(assignment.arguments.memoryBytes);
+        bytes[2] = immediate(frame.pendingRelease);
         auto const place = [&](machine::ValueLocation const& location, VirtualRegister reg) {
             if (auto const* physicalRegister = std::get_if<PhysicalRegister>(&location))
                 operands[layout.argument(argumentIndexOf(internal, *physicalRegister))] = writer.use(reg);
@@ -2513,6 +2514,8 @@ void enterFrame(FunctionEmitter& emitter)
     // Every exit before the pushes is a pre-frame one (FramePhase::PreFrame).
     auto const exhausted =
         emitter.trapSiteOf(TrapCode::CallStackExhausted, FramePhase::PreFrame, std::nullopt);
+    emitter.entryLabels() = { .checks = assembler.label(), .nativeCheck = assembler.label() };
+    assembler.bind(emitter.entryLabels().checks);
     // The callee's entry in the reference's order: the FunctionEntry poll, the call depth, the stack values,
     // and only then the native stack (P5 Decision "Native stack limit"). Until the frame is allocated they
     // run on the StubReserveBytes every caller's native check kept free below its own frame
@@ -2524,6 +2527,7 @@ void enterFrame(FunctionEmitter& emitter)
         if (entry->charge == EntryStep::Runs)
             entryCharge(emitter, entry->frameCost, exhausted);
     }
+    assembler.bind(emitter.entryLabels().nativeCheck);
     // The native stack check, before anything is allocated: rsp must stay at or above the limit plus (reserve
     // + body). The floor is the limit with the reserve folded in (ExecutionState::nativeStackFloor), an
     // address of the thread's stack (nativeStackFloorOf()), so adding a body that fits an imm32 never wraps,
@@ -2624,6 +2628,7 @@ namespace
         TailJump jump = TailJump::Register;      ///< How it reaches the callee.
         uint32_t incoming = 0;                   ///< The function's own stack-argument bytes.
         uint32_t outgoing = 0;                   ///< The callee's.
+        std::optional<uint64_t> pending {};      ///< The frame cost left for this call to release.
     };
 
     [[nodiscard]] TailOperands tailOperandsOf(FunctionEmitter const& emitter, uint32_t instruction)
@@ -2643,6 +2648,8 @@ namespace
             tail.jump = static_cast<TailJump>(immediateOf(operands[1]));
             Require(*tail.codeIndex < emitter.labels().functions.size());
         }
+        if (auto const release = immediateOf(operands[bytes + 2]); release != NoPendingRelease)
+            tail.pending = static_cast<uint64_t>(release);
         return tail;
     }
 
@@ -2665,19 +2672,120 @@ namespace
     void leaveByJump(FunctionEmitter& emitter, TailOperands const& tail)
     {
         auto& assembler = emitter.assembler();
-        auto const& functions = emitter.labels().functions;
+        // A pending release goes to the callee's tail entry: by jmp rel32 to its Equal one, which costs the
+        // same; through r11, a row's or the function's own, to a Dispatched one, a landing pad first, with
+        // this frame's cost in rax (no argument register of the internal convention, and read by no other
+        // entry).
+        auto const toTailEntry = tail.pending && !emitter.labels().tailEntries.empty();
+        auto const relative = tail.codeIndex && tail.jump == TailJump::Relative;
+        if (toTailEntry && !relative)
+            assembler.emit(*tail.pending <= Int32Maximum ? Mnemonic::Mov32RI : Mnemonic::Mov64RI,
+                           { gpr(Gpr::Rax), immediate(static_cast<int64_t>(*tail.pending)) });
+        auto const callee = [&] {
+            if (!toTailEntry)
+                return emitter.labels().functions[*tail.codeIndex];
+            return emitter.labels()
+                .tailEntries[(*tail.codeIndex * machine::TailEntryKinds)
+                             + std::to_underlying(relative ? machine::TailEntryKind::Equal
+                                                           : machine::TailEntryKind::Dispatched)];
+        };
         if (tail.codeIndex && tail.jump == TailJump::Register)
         {
             auto const operands =
                 std::array { gpr(Gpr::R11), MachineOperand { machine::ConstantOperand { .slot = 0 } } };
-            assembler.emit(Mnemonic::Lea64RM, operands, std::span { &functions[*tail.codeIndex], 1 });
+            auto const target = callee();
+            assembler.emit(Mnemonic::Lea64RM, operands, std::span { &target, 1 });
         }
         assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rsp), at(Gpr::Rbp, 0) });
         assembler.emit(Mnemonic::Pop64R, { gpr(Gpr::Rbp) });
         if (tail.codeIndex && tail.jump == TailJump::Relative)
-            assembler.jumpTo(functions[*tail.codeIndex]);
+            assembler.jumpTo(callee());
         else
             assembler.emit(Mnemonic::RexWJmp64R, { gpr(Gpr::R11) });
+    }
+} // namespace
+
+namespace
+{
+    /// A frame of @p cost stack values given back at encode time, as releaseFrame() does: the depth, then the
+    /// values, the cost in rax past INT32_MAX.
+    void releaseFrameNow(Assembler& assembler, uint64_t cost)
+    {
+        adjustStateNow(assembler, ExecutionStateField::CallDepthLeft, CounterAdjustment::Add, 1, Gpr::Rax);
+        adjustStateNow(
+            assembler, ExecutionStateField::StackValuesLeft, CounterAdjustment::Add, cost, Gpr::Rax);
+    }
+
+    /// The path of a dispatched tail call whose row has no tail entry (a host function's, an unbound one's):
+    /// this frame released, then the row's code, or its host path.
+    void tailUntailedPath(FunctionEmitter& emitter, OutOfLinePath const& path)
+    {
+        auto& assembler = emitter.assembler();
+        assembler.bind(path.label);
+        releaseFrameNow(assembler, tailOperandsOf(emitter, path.instruction).pending.value_or(0));
+        assembler.emit(Mnemonic::Mov64RM,
+                       { gpr(Gpr::R11), at(Gpr::R10, offsetOf(FunctionDispatchField::Code)) });
+        assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::R11), gpr(Gpr::R11) });
+        assembler.jumpTo(path.host, ConditionCode::Equal);
+        assembler.jumpTo(path.resume);
+    }
+
+    /// The tail entry of @p kind at @p entry, where a tail call of a frame still charged enters this function
+    /// (machine::TailEntryKind): Equal, from a direct call of a frame that costs the same, or Dispatched,
+    /// through a row, the caller's cost in rax. Where the two cost the same the release and the charge
+    /// cancel: the depth's one call and the stack values alike, which cannot borrow, so that neither counter
+    /// is read nor written. The poll's fast path, then the native check in the function's own prologue.
+    /// Every other case (another cost, an interrupt pending, the countdown at 0, an entry of another shape)
+    /// releases the caller's frame, then runs the prologue's checks from the start: D7's exact sequence, so
+    /// that every trap and every slow path sees what the reference's tail call leaves. The caller's cost
+    /// stays in rax until then; r11 is the scratch.
+    void tailEntry(FunctionEmitter& emitter, machine::TailEntryKind kind, CodeLabel entry)
+    {
+        auto& assembler = emitter.assembler();
+        auto& buffer = assembler.buffer();
+        auto const dispatched = kind == machine::TailEntryKind::Dispatched;
+        buffer.recordFrame(ReturnAddressSigning::None);
+        assembler.bind(entry);
+        if (dispatched)
+            assembler.emit(Mnemonic::Endbr64,
+                           {}); // reached through a register: an indirect call's landing pad
+        assembler.emit(Mnemonic::Push64R, { gpr(Gpr::Rbp) });
+        buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(Gpr::Rbp), 0);
+        assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rbp), gpr(Gpr::Rsp) });
+        buffer.recordUnwind(UnwindOperation::SetFramePointer, std::to_underlying(Gpr::Rbp), 0);
+        auto const release = assembler.label();
+        auto const steps = entryOf(emitter.function());
+        if (steps && steps->poll == EntryStep::Runs && steps->charge == EntryStep::Runs
+            && steps->frameCost <= Int32Maximum)
+        {
+            auto const exhausted = assembler.label();
+            auto const cost = static_cast<int64_t>(steps->frameCost);
+            if (dispatched)
+            {
+                assembler.emit(steps->frameCost <= Int8Maximum ? Mnemonic::Cmp64RI8 : Mnemonic::Cmp64RI,
+                               { gpr(Gpr::Rax), immediate(cost) });
+                assembler.jumpTo(release, ConditionCode::NotEqual);
+            }
+            assembler.emit(Mnemonic::Mov64RM,
+                           { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
+            assembler.emit(Mnemonic::Cmp8MI, { at(Gpr::R11), immediate(0) });
+            assembler.jumpTo(release, ConditionCode::NotEqual);
+            chargeStoredCountdown(assembler, exhausted);
+            assembler.jumpTo(emitter.entryLabels().nativeCheck);
+            undoStoredCountdown(assembler, exhausted);
+        }
+        assembler.bind(release);
+        adjustStateNow(assembler, ExecutionStateField::CallDepthLeft, CounterAdjustment::Add, 1, Gpr::R11);
+        if (dispatched)
+            assembler.emit(Mnemonic::Add64MR,
+                           { at(Gpr::R15, offsetOf(ExecutionStateField::StackValuesLeft)), gpr(Gpr::Rax) });
+        else
+            adjustStateNow(assembler,
+                           ExecutionStateField::StackValuesLeft,
+                           CounterAdjustment::Add,
+                           steps && steps->charge == EntryStep::Runs ? steps->frameCost : 0,
+                           Gpr::R11);
+        assembler.jumpTo(emitter.entryLabels().checks);
     }
 } // namespace
 
@@ -2685,15 +2793,32 @@ void tailCall(FunctionEmitter& emitter, uint32_t instruction)
 {
     auto& assembler = emitter.assembler();
     auto const tail = tailOperandsOf(emitter, instruction);
+    auto const toTailEntry = tail.pending && !emitter.labels().tailEntries.empty();
+    if (tail.pending && !toTailEntry)
+        releaseFrameNow(assembler, *tail.pending); // outside a module's compile: no tail entry to leave it to
     if (tail.pseudo == Pseudo::TailCallDispatched)
     {
         // r10 holds the row (callDispatched()'s); a host row's path calls it with the frame as it is, so it
         // comes before the restores.
         auto const host = assembler.label();
-        assembler.emit(Mnemonic::Mov64RM,
-                       { gpr(Gpr::R11), at(Gpr::R10, offsetOf(FunctionDispatchField::Code)) });
+        auto const untailed = toTailEntry ? assembler.label() : host;
+        assembler.emit(
+            Mnemonic::Mov64RM,
+            { gpr(Gpr::R11),
+              at(Gpr::R10,
+                 offsetOf(toTailEntry ? FunctionDispatchField::TailCode : FunctionDispatchField::Code)) });
         assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::R11), gpr(Gpr::R11) });
-        assembler.jumpTo(host, ConditionCode::Equal);
+        assembler.jumpTo(untailed, ConditionCode::Equal);
+        if (toTailEntry)
+        {
+            auto const resume = assembler.label();
+            assembler.bind(resume);
+            emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::TailUntailed,
+                                          .label = untailed,
+                                          .resume = resume,
+                                          .host = host,
+                                          .instruction = instruction });
+        }
         assembler.emit(Mnemonic::Mov64RM,
                        { gpr(Gpr::R14), at(Gpr::R10, offsetOf(FunctionDispatchField::Context)) });
         emitter.defer(OutOfLinePath {
@@ -3819,6 +3944,7 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
             case OutOfLinePath::Kind::EntryPoll: break; // last, a frame of its own (below)
             case OutOfLinePath::Kind::HostCall: hostCallPath(*this, path); break;
             case OutOfLinePath::Kind::TailHostCall: tailHostCallPath(*this, path); break;
+            case OutOfLinePath::Kind::TailUntailed: tailUntailedPath(*this, path); break;
             case OutOfLinePath::Kind::TailShuffle: break; // after the body's exits, a range of their own
             case OutOfLinePath::Kind::JumpTable: {
                 // count + 1 entries: the targets, then the fallback (the clamp's entry); each the target's
@@ -3882,6 +4008,10 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
             pollsAtEntry = true;
         }
     emitExits(FramePhase::PreFrame, pollsAtEntry ? PendingExit::Emitted : PendingExit::Omitted);
+    // The tail entries, each a range of its own, whose frame link is its own too.
+    if (!_labels->ownTailEntries.empty())
+        for (auto const kind: { machine::TailEntryKind::Equal, machine::TailEntryKind::Dispatched })
+            tailEntry(*this, kind, _labels->ownTailEntries[std::to_underlying(kind)]);
     return {};
 }
 

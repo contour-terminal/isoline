@@ -1108,6 +1108,9 @@ struct TailFrame
     /// The caller's result area's pointer, which the function was passed and passes on unchanged: the
     /// callee's results are the function's; none where the results fit the registers.
     std::optional<machine::VirtualRegister> resultPointer {};
+    /// The function's frame cost, left to the callee's tail entry to release (#396); NoPendingRelease where
+    /// its leaveFrame released it.
+    int64_t pendingRelease = NoPendingRelease;
 };
 
 /// A tail call of the module's function of code index @p codeIndex, reached by @p jump (TailCallDirect):
@@ -1285,6 +1288,9 @@ struct OutOfLinePath
         TailShuffle,  ///< A tail call's move of the frame link and its arguments, in a link-only range.
         JumpTable,    ///< A switch's jump table.
         EntryPoll,    ///< The FunctionEntry poll's slow path, before the frame.
+        /// A dispatched tail call with a pending release through a row without a tail entry: the frame
+        /// released here, then the row's code, or the host path at host.
+        TailUntailed,
     };
 
     Kind kind = Kind::TrapSubject; ///< Which.
@@ -1295,6 +1301,7 @@ struct OutOfLinePath
     std::optional<machine::CodeLabel> site {};
     /// PollSlow and EntryPoll: where an exhausted countdown enters, its borrow undone, before label.
     machine::CodeLabel exhausted {};
+    machine::CodeLabel host {}; ///< TailUntailed: the host path of the same call.
     /// CopyMemory and FillMemory: where a range past its offset span (copyOffsetSpanOf()) enters to be
     /// checked against the memories' bytes (copyMemorySlowPath(), fillMemorySlowPath()), and where it then
     /// returns to; none where it checks them inline.
@@ -1373,6 +1380,17 @@ class FunctionEmitter
 
     /// Defers @p path until after the body.
     void defer(OutOfLinePath const& path) { _deferred.push_back(path); }
+
+    /// Where the prologue's checks start, the frame link pushed and established, and where its native stack
+    /// check does: where a tail entry goes on (tailEntries()). Set by enterFrame().
+    struct EntryLabels
+    {
+        machine::CodeLabel checks {};      ///< The FunctionEntry poll, the charge, then the native check.
+        machine::CodeLabel nativeCheck {}; ///< The native stack check alone.
+    };
+
+    /// The prologue's labels, for enterFrame() to set and tailEntries() to read.
+    [[nodiscard]] EntryLabels& entryLabels() noexcept { return _entryLabels; }
 
     /// Whether the function records exception sites, so that its stub calls that may unwind record the exit
     /// frame and take Resume (P5b Decisions D15, D17): where it has safepoints at all.
@@ -1458,6 +1476,7 @@ class FunctionEmitter
     std::pmr::memory_resource* _memory;
     std::pmr::vector<TrapSite> _trapSites;
     std::pmr::vector<OutOfLinePath> _deferred;
+    EntryLabels _entryLabels;                                      ///< The prologue's labels.
     std::array<machine::CodeLabel, FramePhaseCount> _pendingExits; ///< Per FramePhase.
     std::optional<machine::CodeLabel> _unwoundExit {};             ///< unwoundExit(), once named.
     std::pmr::vector<BlockEntry> _landingPads;                     ///< Per block, how it is entered.

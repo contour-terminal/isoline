@@ -1120,6 +1120,10 @@ namespace
                     if (auto const fusion = fusionOf(pattern, index))
                         return Match { .fused = fusion->folded, .fusedCounts = fusion->counts };
                     return std::nullopt;
+                case Pattern::IntoTailCall:
+                    if (!leavesReleaseToTailCall(index))
+                        return std::nullopt;
+                    return Match {};
                 case Pattern::RhsSingleUseLoad:
                     if (auto const load = foldableLoad(index, operands[1], instruction.type))
                         return Match { .folded = load };
@@ -1518,6 +1522,41 @@ namespace
             Require(pseudoOf(_machine.instruction(tail).opcode) == Pseudo::TailCallDispatched);
             _machine.addSafepoint(
                 machine::MachineSafepoint { .instruction = tail, .kind = SiteKind::Discarded }, {});
+        }
+
+        /// Whether the leaveFrame at @p index leaves its release to the tail call right after it
+        /// (Pattern::IntoTailCall): one through a dispatch row, whose callee's Dispatched tail entry compares
+        /// the two frames' costs, or a return_call of a function of the module whose frame costs the same,
+        /// whose Equal one need not.
+        [[nodiscard]] bool leavesReleaseToTailCall(uint32_t index) const
+        {
+            auto const instructions = std::span { _function.block(BlockId { _blockOf[index] }).instructions };
+            auto const position = std::size_t { _position[index] } + 1;
+            if (position >= instructions.size())
+                return false; // uncovered(leave-frame-ends-no-block)
+            auto const& next = _function.instruction(instructions[position]);
+            if (!intermediate::releasesFrameFirst(next.operation))
+                return false;
+            if (next.operation != Operation::ReturnCall)
+                return true;
+            auto const function = static_cast<uint32_t>(_function.immediates(next.immediates)[0]);
+            return function < _context.importedFunctions
+                   || _context.module.frameCost(function - _context.importedFunctions)
+                          == _function.immediates(_function.instruction(index).immediates)[0];
+        }
+
+        /// The frame cost the tail call at @p index releases: the leaveFrame's right before it, where that
+        /// one selected LeaveFrameIntoTailCall; NoPendingRelease else.
+        [[nodiscard]] int64_t pendingReleaseOf(uint32_t index) const
+        {
+            auto const position = std::size_t { _position[index] };
+            if (position == 0)
+                return NoPendingRelease;
+            auto const previous = _function.block(BlockId { _blockOf[index] }).instructions[position - 1];
+            if (_function.instruction(previous).operation != Operation::LeaveFrame
+                || _table[_rows[previous]].pattern != Pattern::IntoTailCall)
+                return NoPendingRelease;
+            return static_cast<int64_t>(immediatesOf(previous)[0]);
         }
 
         /// Whether @p operation is a throw: its safepoint is its stub call's.
@@ -3229,8 +3268,9 @@ namespace
                 return;
             case EmitterKind::TailCall: {
                 auto const function = static_cast<uint32_t>(immediates[0]);
-                auto const frame =
-                    TailFrame { .incomingBytes = _incomingBytes, .resultPointer = _resultArea };
+                auto const frame = TailFrame { .incomingBytes = _incomingBytes,
+                                               .resultPointer = _resultArea,
+                                               .pendingRelease = pendingReleaseOf(index) };
                 if (function < _context.importedFunctions)
                 {
                     tailCallImport(
@@ -3256,7 +3296,9 @@ namespace
                 tailCallIndirect(_writer,
                                  _conventions,
                                  registerOf(operands[0]),
-                                 TailFrame { .incomingBytes = _incomingBytes, .resultPointer = _resultArea },
+                                 TailFrame { .incomingBytes = _incomingBytes,
+                                             .resultPointer = _resultArea,
+                                             .pendingRelease = pendingReleaseOf(index) },
                                  callArguments(index, 1),
                                  _resultTypes);
                 recordDiscardedSite();

@@ -105,10 +105,13 @@ enum class Pattern : uint8_t
     RotateQuadwordsByConstant,
     /// i32x4.add of an i32x4.dot_i16x8_s of one use, in the block, and another vector: vpdpwssd.
     DotAccumulate,
+    /// A leaveFrame right before a tail call that leaves the release to its callee's tail entry (#396): one
+    /// through a dispatch row, or one of a function of the module whose frame costs the same.
+    IntoTailCall,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::DotAccumulate;
+inline constexpr auto LastPattern = Pattern::IntoTailCall;
 
 /// A rotate pattern's shifts (P5b Decision D23): or(shl(x, c), shr_u(x, width − c)) is a rotate left by c.
 struct VectorRotateRow

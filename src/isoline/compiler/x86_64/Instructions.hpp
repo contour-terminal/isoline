@@ -138,23 +138,27 @@ enum class TailJump : uint8_t
     Register,
 };
 
+/// A tail call's pending release where it has none: its function's frame was released before it.
+inline constexpr auto NoPendingRelease = int64_t { -1 };
+
 /// TailCallDirect's leading operands: the code index, its TailJump, the function's and the callee's
-/// stack-argument bytes.
-inline constexpr auto TailDirectLead = std::size_t { 4 };
+/// stack-argument bytes, and the frame cost left to the callee's tail entry to release, NoPendingRelease for
+/// none.
+inline constexpr auto TailDirectLead = std::size_t { 5 };
 
 /// CallDispatched's leading operands: the row.
 inline constexpr auto DispatchedLead = std::size_t { 1 };
 
-/// TailCallDispatched's leading operands: the row, the two areas' bytes.
-inline constexpr auto TailDispatchedLead = std::size_t { 3 };
+/// TailCallDispatched's leading operands: the row, the two areas' bytes, and the pending release.
+inline constexpr auto TailDispatchedLead = std::size_t { 4 };
 
-/// How many of a tail call's leading operands name its callee, before the two areas' bytes: the code index
-/// and the TailJump of a TailCallDirect, the row of a TailCallDispatched.
+/// How many of a tail call's leading operands name its callee, before the two areas' bytes and the release:
+/// the code index and the TailJump of a TailCallDirect, the row of a TailCallDispatched.
 /// @param lead The tail call's leading operands (TailDirectLead, TailDispatchedLead).
-/// @return Them, less the two areas' bytes.
+/// @return Them, less the two areas' bytes and the release.
 [[nodiscard]] constexpr std::size_t tailCalleeOperands(std::size_t lead) noexcept
 {
-    return lead - 2;
+    return lead - 3;
 }
 
 /// How many pseudo-instructions there are.
@@ -637,13 +641,14 @@ struct PseudoConstraints
         return rows;
     }();
     static constexpr auto TailCallDirect = detail::callRows<TailDirectLayout.size()>(
-        std::array { detail::NotRead, detail::NotRead, detail::NotRead, detail::NotRead },
+        std::array { detail::NotRead, detail::NotRead, detail::NotRead, detail::NotRead, detail::NotRead },
         WasmInternalConvention,
         detail::Positions::Each,
         detail::Positions::None);
     // Its signature's Immediates follow its clobbers: one row past them, not read, which they all take.
     static constexpr auto TailCallDispatched = detail::callRows<TailDispatchedLayout.size() + 1>(
         std::array { detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R10)),
+                     detail::NotRead,
                      detail::NotRead,
                      detail::NotRead },
         WasmInternalConvention,
