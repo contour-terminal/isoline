@@ -843,3 +843,16 @@ TEST_CASE("BenchmarkGuests.guestCallsModuleCallsItsImportOncePerStep", "[benchma
     CHECK(run->call(store, 0) == 0U);
     CHECK(calls == 1'000);
 }
+
+TEST_CASE("BenchmarkGuests.guestCallTimingWarmsUpBeforeEitherTimedRun", "[benchmark]")
+{
+    // A first run's one-time costs (the first call, cold caches, page faults) land in an untimed warm-up,
+    // never in the short run that timeGuestCalls() subtracts: else they would bias the call low.
+    auto runs = std::vector<uint32_t> {};
+    auto const measured = isoline::benchmarks::timeGuestCalls(1'000, [&](uint32_t count) {
+        runs.push_back(count);
+        return count;
+    });
+    CHECK(runs == std::vector<uint32_t> { 100, 100, 1'000 });
+    CHECK(measured.checksum == 1'000U);
+}

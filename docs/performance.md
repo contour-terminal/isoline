@@ -213,8 +213,8 @@ with `ISOLINE_BENCHMARKS=ON` and the pinned Wasmtime C API.
 returns its argument. The import is made by `makeHostFunction()` (`isoline-guest-generic`), and by Wasmtime's
 `wasmtime_func_new_unchecked()` (`wasmtime-guest-unchecked`), the fastest host function a C or C++ embedder can make
 there and the row every other is held against. `isoline-guest-floor` is the same loop in C++ through a function
-pointer: the floor a typed host function aims for. A run of n calls less a run of n / 10, over their difference,
-leaves the call alone. The same tree as `host-calls`.
+pointer: the floor a typed host function aims for. After an untimed warm-up run, a run of n calls less a run of
+n / 10, over their difference, leaves the call alone. The same tree as `host-calls`.
 
 `benchmark.py calls` measures the host→guest call round trip: `run(0)` of `micro-loop` called 100'000 times
 in one process, by the runner's own clock.
