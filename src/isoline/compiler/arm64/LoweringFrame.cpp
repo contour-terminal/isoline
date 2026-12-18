@@ -740,6 +740,7 @@ FunctionLowering::FunctionLowering(machine::MachineFunction const& function,
     _shape { frameShapeOf(frame, memory) },
     _trapSites { &memory },
     _deferred { &memory },
+    _typedLeafBodies { &memory },
     _directTailBranches { &memory }
 {
     for (auto const target: jumpTableTargetsOf(function, memory))
@@ -872,6 +873,7 @@ void FunctionLowering::prologue(IAssembler& assembler)
 {
     _trapSites.clear();
     _deferred.clear();
+    _typedLeafBodies.clear();
     _directTailBranches.clear();
     _pendingExit.reset();
     _unwoundExit.reset();
@@ -1421,13 +1423,7 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
     if (typedLeafSignature(parameters, results))
     {
         auto const generic = assembler.label();
-        typedLeafPath(
-            assembler,
-            TypedLeafCall {
-                .path = &path, .assignment = &assignment, .hidden = hidden, .cellResults = cellResults },
-            parameters,
-            results,
-            generic);
+        typedLeafSite(assembler, path, results, cellResults, generic);
         assembler.bind(generic);
     }
     emit(assembler,
@@ -1572,27 +1568,70 @@ void FunctionLowering::hostLeafPoll(IAssembler& assembler, uint32_t instruction,
                                         .pollSite = site });
 }
 
-void FunctionLowering::typedLeafPath(IAssembler& assembler,
-                                     TypedLeafCall const& call,
-                                     std::span<Type const> parameters,
+void FunctionLowering::typedLeafSite(IAssembler& assembler,
+                                     OutOfLinePath const& path,
                                      std::span<Type const> results,
+                                     LocalLabel cellResults,
                                      LocalLabel generic)
 {
-    // x13 the record, which no argument uses (the internal convention passes them in x0–x7 and v0–v7); x16
-    // and x17 the polls' and the moves' scratch. A tail call keeps its result pointer (x8) below the frame
-    // across the call and the HostReturn poll, as the generic path keeps it across CallHost.
+    // x13 the record, which no argument uses (the internal convention passes them in x0–x7 and v0–v7).
     constexpr auto Record = GeneralRegister::X13;
-    constexpr auto KeptBytes = int64_t { 16 };
-    auto const& path = *call.path;
-    auto const& assignment = *call.assignment;
     auto const tail = path.kind == OutOfLinePath::Kind::HostTailCall;
-    auto const resultPointer = *pseudoRows::Internal.resultAreaPointer;
-    auto const failed = assembler.label();
     emit(
         assembler,
         Mnemonic::LdrX,
         { reg(Record), at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Context).offset) });
     branch(assembler, Mnemonic::CbzX, { reg(Record), label() }, generic);
+    // The function's sequence of this signature and kind, made once.
+    auto const signatureOf = [&](OutOfLinePath const& other) {
+        auto const layout = other.kind == OutOfLinePath::Kind::HostTailCall
+                                ? pseudoRows::TailDispatchedLayout.size()
+                                : pseudoRows::DispatchedLayout.size();
+        return trailingSignatureOf(_function->operands(other.instruction), layout, *_memory);
+    };
+    auto const own = signatureOf(path);
+    auto const found = std::ranges::find_if(_typedLeafBodies, [&](TypedLeafBody const& candidate) {
+        auto const theirs = signatureOf(candidate.path);
+        return candidate.path.kind == path.kind && std::ranges::equal(theirs.parameters, own.parameters)
+               && std::ranges::equal(theirs.results, own.results);
+    });
+    auto const target =
+        found != _typedLeafBodies.end()
+            ? found->label
+            : _typedLeafBodies.emplace_back(TypedLeafBody { .path = path, .label = assembler.label() }).label;
+    branch(assembler, Mnemonic::Bl, { label() }, target);
+    if (!results.empty() && !(results.size() == 1 && results[0] != Type::V128))
+        branch(assembler, Mnemonic::B, { label() }, cellResults);
+    else if (tail)
+        leaveFrame(assembler);
+    else
+        branch(assembler, Mnemonic::B, { label() }, path.resume);
+}
+
+void FunctionLowering::typedLeafBody(IAssembler& assembler, TypedLeafBody const& body)
+{
+    // x13 the record, which no argument uses (the internal convention passes them in x0–x7 and v0–v7); x16
+    // and x17 the polls' and the moves' scratch. A tail call keeps its result pointer (x8) below the frame
+    // across the call and the HostReturn poll, as the generic path keeps it across CallHost.
+    constexpr auto Record = GeneralRegister::X13; // typedLeafSite()'s
+    constexpr auto KeptBytes = int64_t { 16 };
+    auto const& path = body.path;
+    auto const tail = path.kind == OutOfLinePath::Kind::HostTailCall;
+    auto const [parameters, results] = trailingSignatureOf(_function->operands(path.instruction),
+                                                           tail ? pseudoRows::TailDispatchedLayout.size()
+                                                                : pseudoRows::DispatchedLayout.size(),
+                                                           *_memory);
+    auto const assignment = machine::assignCall(pseudoRows::Internal, parameters, results, *_memory);
+    auto const hidden = assignment.arguments.locations.size() - parameters.size();
+    auto const resultPointer = *pseudoRows::Internal.resultAreaPointer;
+    auto const failed = assembler.label();
+    // Entered by bl: the return address kept below the frame, with x17 for the pair.
+    assembler.bind(body.label);
+    emit(assembler,
+         Mnemonic::StpXPreIndex,
+         { reg(GeneralRegister::LinkRegister),
+           reg(SecondValue),
+           at(GeneralRegister::StackPointer, -KeptBytes) });
     hostLeafPoll(assembler, path.instruction, runtime::PollSite::FunctionEntry);
     // The host frame's stack values only checked: nothing can observe a leaf's charge, which it would release
     // as soon as it returned (runtime::callHostFunction() charges and releases hostFrameCost()).
@@ -1628,7 +1667,7 @@ void FunctionLowering::typedLeafPath(IAssembler& assembler,
     auto words = std::pmr::vector<Word> { _memory };
     for (auto const [index, type]: core::views::enumerate(parameters))
     {
-        auto const& source = assignment.arguments.locations[call.hidden + static_cast<std::size_t>(index)];
+        auto const& source = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
         words.push_back(Word { .type = type, .part = 0, .source = source });
         if (type == Type::V128)
             words.push_back(Word { .type = type, .part = 1, .source = source });
@@ -1640,9 +1679,22 @@ void FunctionLowering::typedLeafPath(IAssembler& assembler,
     if (outgoing != 0)
         moveStackPointer(assembler, outgoing, StackDirection::Down);
     // The internal stack arguments, where they lie above what this path pushed.
-    auto const shift = static_cast<int64_t>(outgoing) + (tail ? KeptBytes : 0);
+    auto const shift = static_cast<int64_t>(outgoing) + KeptBytes + (tail ? KeptBytes : 0);
     auto const destinationOf = [&](std::size_t word) {
         return host.arguments.locations[word + 2];
+    };
+    // The stack word at @p offset from sp: within a word's scaled reach directly, past it through its address
+    // in x17, which nothing else holds while the words move.
+    auto const stackWord = [&](int64_t offset) {
+        Require(offset >= 0);
+        if (static_cast<uint64_t>(offset) <= ScaledWordReach)
+            return at(GeneralRegister::StackPointer, offset);
+        offsetRegister(assembler,
+                       SecondValue,
+                       GeneralRegister::StackPointer,
+                       static_cast<uint64_t>(offset),
+                       StackDirection::Up);
+        return at(SecondValue, 0);
     };
     // A word into general register @p target from its source.
     auto const load = [&](GeneralRegister target, Word const& word) {
@@ -1662,8 +1714,7 @@ void FunctionLowering::typedLeafPath(IAssembler& assembler,
         }
         auto const offset = shift + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes)
                             + (static_cast<int64_t>(word.part) * WordBytes);
-        Require(offset >= 0 && static_cast<uint64_t>(offset) <= ScaledWordReach);
-        emit(assembler, Mnemonic::LdrX, { reg(target), at(GeneralRegister::StackPointer, offset) });
+        emit(assembler, Mnemonic::LdrX, { reg(target), stackWord(offset) });
     };
     auto const isGeneral = [](machine::ValueLocation const& location) {
         auto const* const inRegister = std::get_if<PhysicalRegister>(&location);
@@ -1678,10 +1729,7 @@ void FunctionLowering::typedLeafPath(IAssembler& assembler,
             continue;
         {
             load(Scratch, word);
-            Require(slot->bytes <= ScaledWordReach);
-            emit(assembler,
-                 Mnemonic::StrX,
-                 { reg(Scratch), at(GeneralRegister::StackPointer, static_cast<int64_t>(slot->bytes)) });
+            emit(assembler, Mnemonic::StrX, { reg(Scratch), stackWord(static_cast<int64_t>(slot->bytes)) });
         }
     }
     // 2. General registers to general registers, the highest first: a word's register is past its
@@ -1724,26 +1772,22 @@ void FunctionLowering::typedLeafPath(IAssembler& assembler,
                reg(GeneralRegister::X12),
                at(GeneralRegister::StackPointer, KeptBytes) });
     branch(assembler, Mnemonic::CbnzX, { reg(GeneralRegister::X0), label() }, failed);
-    auto const inValue = results.size() == 1 && results[0] != Type::V128;
-    if (!results.empty() && !inValue)
-        branch(assembler, Mnemonic::B, { label() }, call.cellResults);
-    else
+    if (results.size() == 1 && results[0] != Type::V128)
     {
-        if (inValue)
-        {
-            auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
-            if (target.registerClass == RegisterClass::General)
-                moveGeneral(assembler, generalOf(target), GeneralRegister::X1);
-            else
-                emit(assembler,
-                     results[0] == Type::F32 ? Mnemonic::FmovSW : Mnemonic::FmovDX,
-                     { operandOf(target), reg(GeneralRegister::X1) });
-        }
-        if (tail)
-            leaveFrame(assembler);
+        auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
+        if (target.registerClass == RegisterClass::General)
+            moveGeneral(assembler, generalOf(target), GeneralRegister::X1);
         else
-            branch(assembler, Mnemonic::B, { label() }, path.resume);
+            emit(assembler,
+                 results[0] == Type::F32 ? Mnemonic::FmovSW : Mnemonic::FmovDX,
+                 { operandOf(target), reg(GeneralRegister::X1) });
     }
+    emit(assembler,
+         Mnemonic::LdpXPostIndex,
+         { reg(GeneralRegister::LinkRegister),
+           reg(SecondValue),
+           at(GeneralRegister::StackPointer, KeptBytes) });
+    emit(assembler, Mnemonic::Ret, {});
     // The Abrupt the thunk left in the frame, pending.
     assembler.bind(failed);
     callStubNow(assembler, RuntimeStub::TypedHostFailed, std::nullopt, pendingExit(assembler), *_memory);
@@ -2167,6 +2211,10 @@ void FunctionLowering::finish(IAssembler& assembler)
             case OutOfLinePath::Kind::UntailedRow: untailedRowPath(assembler, path); break;
         }
     }
+    // The typed leaf sequences the host paths reach, each once, after every path; their polls' slow paths
+    // after them.
+    for (auto const index: std::views::iota(std::size_t { 0 }, _typedLeafBodies.size()))
+        typedLeafBody(assembler, _typedLeafBodies[index]);
     for (auto const index: std::views::iota(deferredByBodies, _deferred.size()))
     {
         auto const path = _deferred[index];
