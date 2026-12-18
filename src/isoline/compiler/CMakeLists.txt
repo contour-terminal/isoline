@@ -109,6 +109,7 @@ target_sources(isoline_core
             machine/FaultSiteLocation.hpp
             machine/FoldRules.hpp
             machine/FrameRule.hpp
+            machine/HostAdapterTable.hpp
             machine/HostBoundary.hpp
             machine/Linearize.hpp
             machine/Liveness.hpp
