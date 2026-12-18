@@ -1427,7 +1427,11 @@ class GuestCallsTest(unittest.TestCase):
         self.assertEqual(rows["isoline-guest-typed"].kind, "guest-typed")
         self.assertTrue(rows["isoline-guest-typed"].blocking)
         for row in benchmark.GUEST_CALL_ROWS:
-            self.assertEqual(row.against, benchmark.GUEST_CALLS_AGAINST)
+            shape = next((shape for shape in benchmark.GUEST_CALL_SHAPES if row.name.endswith(f"-{shape}")), None)
+            expected = f"{benchmark.GUEST_CALLS_AGAINST}-{shape}" if shape else benchmark.GUEST_CALLS_AGAINST
+            self.assertEqual(row.against, expected, row.name)
+        for shape in benchmark.GUEST_CALL_SHAPES:
+            self.assertTrue(rows[f"isoline-guest-typed-{shape}"].blocking)
 
     def test_each_call_benchmark_is_a_command(self):
         self.assertEqual({table.command for table in benchmark.CALL_BENCHMARKS}, {"host-calls", "guest-calls"})
