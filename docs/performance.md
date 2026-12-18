@@ -349,6 +349,46 @@ What stays, and why (the owner's ruling on issue #44: correctness first):
 - **The growth record's three copies per call** (saved and cleared, restored, reported): each is one 32-bit load
   and store now.
 
+### Typed host calls (issue #385, 2026-12-18): every row beats Wasmtime, by time and by instructions
+
+`api::TypedCall` ([typed-host-calls.md](design/typed-host-calls.md)) against Wasmtime 50.0.3's unchecked typed
+call, `wasmtime_func_call_unchecked()`, of the same signature: `typed` and `typed-thread` are `(i32) -> i32`, the
+others `ShapesModule`'s exports (`benchmarks/CallGuest.hpp`). Below 1.00 Isoline is ahead.
+
+By time, `benchmark.py host-calls` (15 rounds of each series, every A/A spread under 2 %): the M1 Max at `95f11cdb`,
+before the x86-64 entry's commits and with the lane still reading the floating-point control, which it no longer does
+(the owner's ruling of 2026-12-18); the reference machine at the merged head `0f14fa56`, `--core 7`:
+
+| row | M1 Max | reference machine (x86-64) |
+|---|---:|---:|
+| typed | 0.606 (9.43 ns against 15.57) | 0.815 |
+| typed-thread | | 0.888 |
+| none | 0.623 | 0.805 |
+| mixed | 0.582 | 0.782 |
+| swap | 0.736 | 0.914 |
+| vector | 0.697 | 0.896 |
+
+By instructions, on master `4f6575d9`: callgrind's count at 12'000 calls less its count at 2'000, over 10'000, so
+that setup cancels and both runners' loops count alike. Clang 22 Release, libstdc++ 14, Ubuntu 24.04: arm64
+natively and x86-64 through Rosetta, in containers on the M1 Max (callgrind counts the instructions the program
+runs, whatever executes them):
+
+| row | x86-64 Isoline | x86-64 Wasmtime | ratio | arm64 Isoline | arm64 Wasmtime | ratio |
+|---|---:|---:|---:|---:|---:|---:|
+| typed | 172.1 | 245.9 | 0.70 | 192.0 | 253.2 | 0.76 |
+| none | 166.0 | 231.0 | 0.72 | 186.0 | 238.0 | 0.78 |
+| mixed | 199.0 | 270.6 | 0.74 | 216.0 | 270.6 | 0.80 |
+| swap | 196.0 | 253.6 | 0.77 | 217.0 | 263.8 | 0.82 |
+| vector | 188.0 | 249.7 | 0.75 | 209.0 | 245.4 | 0.85 |
+
+An earlier count had Wasmtime's `swap` and `vector` at 131 and 139; counted as its `(i32) -> i32` call is, they are
+the figures above. The checked `Store::call()` stays where it was: the typed call is a second path beside it.
+
+What the entries cost a module, on `tests/guests/quickjs/quickjs.wasm` (`isoline aot`, Release, the M1 Max, 21
+interleaved rounds after two warm-ups): compile time unchanged, a median of 1'017.1 ms against 1'017.7 before #408
+(`f7dca180` and the merge `dfcfae0b`; the fastest runs 1'009.3 and 1'005.6 ms, +0.4 %); its object 0.67 % larger,
+4'834'547 bytes against 4'802'542, with every byte of the code before it master's.
+
 ### Guard pages (2026-12-02, counts 2026-12-03): both blocking bars met by instructions; no timed verdict yet
 
 Measured at P7's head `4d00882c` plus the harness commit, 2026-12-02 12:14-13:16, on a loaded machine (other
