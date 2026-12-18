@@ -1510,6 +1510,7 @@ namespace
                                              : machine::ClobberScope::Unpreserved);
                     auto const before = _machine.instructionCount();
                     emitRow(row, index);
+                    noteZeroExtended(index, before);
                     _writer.callsClobber(machine::ClobberScope::Unpreserved);
                     if (safepoint)
                         recordSafepoint(index, *safepoint, before);
@@ -2319,6 +2320,48 @@ namespace
         }
 
         void emitRow(SelectionRow const& row, uint32_t index);
+
+        /// Records, for every I32 result of the instruction at @p index, whether the row just emitted (the
+        /// instructions from the @p before-th on) wrote its register only with 32-bit forms, which zero the
+        /// high half (Writer::zeroThroughout()): what a guard of it as an index then needs not copy again, in
+        /// any block (#42). A result the row binds to another value's register, or writes by a
+        /// pseudo-instruction or a 64-bit form, stays unknown.
+        void noteZeroExtended(uint32_t index, uint32_t before)
+        {
+            for (auto const result: _function.operands(_function.instruction(index).results))
+            {
+                if (_function.typeOf(result) != Type::I32
+                    || _registers[std::to_underlying(result)] == intermediate::Unnumbered)
+                    continue;
+                auto const reg = registerOf(result);
+                if (writesOnly32(_machine.name(reg), before))
+                    _writer.zeroThroughout(reg);
+            }
+        }
+
+        /// Whether an instruction appended since the @p before-th writes @p reg, and every one that does
+        /// writes it through a 32-bit slot of its encoding row.
+        [[nodiscard]] bool writesOnly32(machine::RegisterName reg, uint32_t before) const noexcept
+        {
+            auto writes = 0U;
+            for (auto const position: std::views::iota(before, _machine.instructionCount()))
+                for (auto const [slot, operand]: core::views::enumerate(_machine.operands(position)))
+                {
+                    auto const* const written = std::get_if<machine::RegisterOperand>(&operand);
+                    if (written == nullptr || written->name != reg
+                        || written->role == machine::OperandRole::Use)
+                        continue;
+                    auto const mnemonic = mnemonicOf(_machine.instruction(position).opcode);
+                    if (!mnemonic)
+                        return false;
+                    auto const slots = encodingRow(*mnemonic).slots;
+                    if (static_cast<std::size_t>(slot) >= slots.size()
+                        || slots[static_cast<std::size_t>(slot)].kind != OperandKind::General32)
+                        return false;
+                    ++writes;
+                }
+            return writes != 0;
+        }
         void emitArithmetic(SelectionRow const& row, uint32_t index);
         void emitMemory(SelectionRow const& row, uint32_t index);
         void emitState(SelectionRow const& row, uint32_t index);

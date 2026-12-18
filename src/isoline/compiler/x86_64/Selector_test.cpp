@@ -1097,10 +1097,11 @@ TEST_CASE("Selector.addsOfTwoRegistersTakeThreeAddresses")
 
 TEST_CASE("Selector.indicesAZeroExtendingFormWroteAreNotExtendedAgain")
 {
-    // An I32 index is zero-extended before its bounds check (mov r32, r32), unless the block last wrote it
-    // with a 32-bit form, which zero-extends already: an i32.add's lea, a shift. A parameter, a select (cmov
-    // r64), and a value written in another block keep the copy, once per block: a second access through the
-    // same index reads the block's copy.
+    // An I32 index is zero-extended before its bounds check (mov r32, r32), unless a 32-bit form wrote it,
+    // which zero-extends already: an i32.add's lea, a shift, in the block or in one before it (#42: ctype's
+    // frame base, made in the entry block, was copied again in its loop on every pass). A parameter and a
+    // select (cmov r64) keep the copy, once per block: a second access through the same index reads the
+    // block's copy.
     auto const i32 = isoline::binary::I32;
     auto const load = memoryAccess(0x28, 2, 0);
     struct Row
@@ -1129,7 +1130,7 @@ TEST_CASE("Selector.indicesAZeroExtendingFormWroteAreNotExtendedAgain")
                  localGet(0),
                  load,
                  { 0x1A } }),
-          1 },
+          0 },
     });
     for (auto const& row: rows)
     {
