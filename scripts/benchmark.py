@@ -2683,6 +2683,9 @@ def measureHostCalls(rows, tree, calls, rounds, executor, pin=()):
 GUEST_CALLS_AGAINST = "wasmtime-guest-unchecked"
 GUEST_CALL_ROWS = (
     HostCallRow("isoline-guest-generic", "benchmarks/isoline-calls-runner", "guest-generic", against=GUEST_CALLS_AGAINST),
+    # Spike (#416): the typed leaf prototype, held to the bar.
+    HostCallRow("isoline-guest-typed", "benchmarks/isoline-calls-runner", "guest-typed", blocking=True,
+                against=GUEST_CALLS_AGAINST),
     # The floor (docs/design/typed-host-functions.md): the same loop in C++, through a function pointer.
     HostCallRow("isoline-guest-floor", "benchmarks/isoline-calls-runner", "guest-floor", against=GUEST_CALLS_AGAINST),
     HostCallRow(GUEST_CALLS_AGAINST, "wasmtime-calls-runner", "guest-unchecked", against=GUEST_CALLS_AGAINST),
