@@ -623,6 +623,8 @@ target_sources(isoline_core
             runtime/StableVector.hpp
             runtime/Store.hpp
             runtime/Trap.hpp
+            runtime/TypedHostFunction.hpp
+            runtime/TypedValue.hpp
             runtime/Unwinding.hpp
             runtime/Value.hpp
             runtime/ValueCheck.hpp
