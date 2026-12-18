@@ -16,6 +16,7 @@
 #include <utility>
 
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/RowContextEntry.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
@@ -2230,9 +2231,9 @@ namespace
     /// What the Entry pseudo-instruction asks of the prologue.
     struct EntrySteps
     {
-        EntryStep poll = EntryStep::Skipped;   ///< The FunctionEntry poll.
-        EntryStep charge = EntryStep::Skipped; ///< The depth and the stack values.
-        uint64_t frameCost = 0;                ///< The stack values charged.
+        EntryStep poll = EntryStep::Skipped; ///< The FunctionEntry poll.
+        EntryFrame frame = EntryFrame::None; ///< The depth and the stack values.
+        uint64_t frameCost = 0;              ///< The stack values charged.
     };
 
     /// The Entry pseudo-instruction of @p function, first in its entry block; none without one.
@@ -2246,7 +2247,7 @@ namespace
             return immediateOf(operands[position]) != 0 ? EntryStep::Runs : EntryStep::Skipped;
         };
         return EntrySteps { .poll = stepOf(0),
-                            .charge = stepOf(1),
+                            .frame = static_cast<EntryFrame>(immediateOf(operands[1])),
                             .frameCost = static_cast<uint64_t>(immediateOf(operands[2])) };
     }
 
@@ -2332,6 +2333,42 @@ namespace
                        frameCost,
                        Gpr::Rax);
         assembler.jumpTo(exhausted, ConditionCode::Below);
+    }
+
+    /// r14, the context of the dispatch row at r10, as the speculation policy and the compile choose
+    /// (rowContextEntryOf()): AlwaysLoaded loads it; SameInstanceKept moves it only where it differs, so that
+    /// nothing a same-instance callee derives from r14 waits on the row's load (#396).
+    void enterRowContext(FunctionEmitter& emitter)
+    {
+        auto& assembler = emitter.assembler();
+        auto const context = at(Gpr::R10, offsetOf(FunctionDispatchField::Context));
+        auto const& function = emitter.function();
+        auto const entry = rowContextEntryOf(function.speculationBarrier(), function.rowContextEntry());
+        auto const same = assembler.label();
+        if (entry == RowContextEntry::SameInstanceKept)
+        {
+            assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::R14), context });
+            assembler.jumpTo(same, ConditionCode::Equal);
+        }
+        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R14), context });
+        assembler.bind(same);
+    }
+
+    /// entryCharge()'s test alone, for a frame only checked: the depth left against 0 and the stack values
+    /// left against the cost, through rax, CallStackExhausted at @p exhausted exactly where the charge would
+    /// borrow. No store: a leaf's charge and its release would be four updates of two words that every call
+    /// waits on in turn (#396).
+    void entryCheck(FunctionEmitter& emitter, uint64_t frameCost, CodeLabel exhausted)
+    {
+        auto& assembler = emitter.assembler();
+        assembler.emit(Mnemonic::Mov32RM,
+                       { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::CallDepthLeft)) });
+        assembler.emit(Mnemonic::Test32RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
+        assembler.jumpTo(exhausted, ConditionCode::Equal);
+        assembler.emit(Mnemonic::Mov64RI, { gpr(Gpr::Rax), immediate(static_cast<int64_t>(frameCost)) });
+        assembler.emit(Mnemonic::Cmp64RM,
+                       { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::StackValuesLeft)) });
+        assembler.jumpTo(exhausted, ConditionCode::Above);
     }
 
     /// The bytes a slot keeping @p reg around a stub call takes: a Float register whole, 16 bytes (movaps, so
@@ -2521,8 +2558,10 @@ void enterFrame(FunctionEmitter& emitter)
     {
         if (entry->poll == EntryStep::Runs)
             entryPoll(emitter);
-        if (entry->charge == EntryStep::Runs)
+        if (entry->frame == EntryFrame::Charge)
             entryCharge(emitter, entry->frameCost, exhausted);
+        else if (entry->frame == EntryFrame::Check)
+            entryCheck(emitter, entry->frameCost, exhausted);
     }
     // The native stack check, before anything is allocated: rsp must stay at or above the limit plus (reserve
     // + body). The floor is the limit with the reserve folded in (ExecutionState::nativeStackFloor), an
@@ -2530,25 +2569,31 @@ void enterFrame(FunctionEmitter& emitter)
     // and an rsp below the body is below the sum too: floor + body, then one compare; no body, rsp against
     // the floor in memory. A larger body takes rsp − body, a borrow included, against the floor. rax and r11
     // carry no argument of the internal convention.
-    auto const floor = at(Gpr::R15, offsetOf(ExecutionStateField::NativeStackFloor));
-    if (body == 0)
-        assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rsp), floor });
-    else if (body <= Int32Maximum)
+    // A frame only checked, and small, needs no check of its own (machine::UncheckedLeafFrameBytes).
+    auto const steps = entryOf(emitter.function());
+    if (!steps || steps->frame != EntryFrame::Check || body > machine::UncheckedLeafFrameBytes
+        || !emitter.function().callSites().empty())
     {
-        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), floor });
-        assembler.emit(body <= Int8Maximum ? Mnemonic::Add64RI8 : Mnemonic::Add64RI,
-                       { gpr(Gpr::Rax), immediate(static_cast<int64_t>(body)) });
-        assembler.emit(Mnemonic::Cmp64RR, { gpr(Gpr::Rsp), gpr(Gpr::Rax) });
-    }
-    else
-    {
-        assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rax), gpr(Gpr::Rsp) });
-        assembler.emit(Mnemonic::Mov64RI, { gpr(Gpr::R11), immediate(static_cast<int64_t>(body)) });
-        assembler.emit(Mnemonic::Sub64RR, { gpr(Gpr::Rax), gpr(Gpr::R11) });
+        auto const floor = at(Gpr::R15, offsetOf(ExecutionStateField::NativeStackFloor));
+        if (body == 0)
+            assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rsp), floor });
+        else if (body <= Int32Maximum)
+        {
+            assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), floor });
+            assembler.emit(body <= Int8Maximum ? Mnemonic::Add64RI8 : Mnemonic::Add64RI,
+                           { gpr(Gpr::Rax), immediate(static_cast<int64_t>(body)) });
+            assembler.emit(Mnemonic::Cmp64RR, { gpr(Gpr::Rsp), gpr(Gpr::Rax) });
+        }
+        else
+        {
+            assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rax), gpr(Gpr::Rsp) });
+            assembler.emit(Mnemonic::Mov64RI, { gpr(Gpr::R11), immediate(static_cast<int64_t>(body)) });
+            assembler.emit(Mnemonic::Sub64RR, { gpr(Gpr::Rax), gpr(Gpr::R11) });
+            assembler.jumpTo(exhausted, ConditionCode::Below);
+            assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rax), floor });
+        }
         assembler.jumpTo(exhausted, ConditionCode::Below);
-        assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rax), floor });
     }
-    assembler.jumpTo(exhausted, ConditionCode::Below);
     for (auto const reg: pushed)
     {
         assembler.emit(Mnemonic::Push64R, { operandOf(reg) });
@@ -2694,8 +2739,7 @@ void tailCall(FunctionEmitter& emitter, uint32_t instruction)
                        { gpr(Gpr::R11), at(Gpr::R10, offsetOf(FunctionDispatchField::Code)) });
         assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::R11), gpr(Gpr::R11) });
         assembler.jumpTo(host, ConditionCode::Equal);
-        assembler.emit(Mnemonic::Mov64RM,
-                       { gpr(Gpr::R14), at(Gpr::R10, offsetOf(FunctionDispatchField::Context)) });
+        enterRowContext(emitter);
         emitter.defer(OutOfLinePath {
             .kind = OutOfLinePath::Kind::TailHostCall, .label = host, .instruction = instruction });
     }
@@ -3424,8 +3468,7 @@ void callDispatched(FunctionEmitter& emitter, uint32_t instruction)
     assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R11), at(Gpr::R10, offsetOf(FunctionDispatchField::Code)) });
     assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::R11), gpr(Gpr::R11) });
     assembler.jumpTo(host, ConditionCode::Equal);
-    assembler.emit(Mnemonic::Mov64RM,
-                   { gpr(Gpr::R14), at(Gpr::R10, offsetOf(FunctionDispatchField::Context)) });
+    enterRowContext(emitter);
     assembler.emit(Mnemonic::Call64R, { gpr(Gpr::R11) });
     // The compiled callee's return address is the safepoint's; the host path's inner CallHost has none, and
     // records this one as its exit instead (P5b Decision D15).

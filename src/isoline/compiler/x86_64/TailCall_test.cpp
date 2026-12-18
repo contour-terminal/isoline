@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <memory_resource>
@@ -34,6 +35,8 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/RowContextEntry.hpp>
+#include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -299,6 +302,73 @@ TEST_CASE("X86_64TailCall.stackArgumentAreaGrowsAndShrinks")
                 CHECK(instance.store().chargedStackValues() == 0);
             }
         }
+}
+
+TEST_CASE("X86_64TailCall.rowContextEntersAsConfigured")
+{
+    // A call or tail call through a dispatch row (r10) enters the row's context as the compile asks
+    // (CompileConfig::rowContextEntry), which RowContextEntryTable resolves with the speculation policy
+    // (ruling docs/design/rulings/p5b/2026-12-17-same-instance-context-kept-by-default.md). By default
+    // (SameInstanceKept) r14 is compared with the row's and moved only where it differs; AlwaysLoaded loads
+    // it without a compare, and so does the strict policy (SpeculationBarrier::AfterClamp) whatever is asked.
+    using isoline::compiler::RowContextEntry;
+    using isoline::compiler::SpeculationBarrier;
+    static_assert(isoline::compiler::layoutOf(isoline::compiler::FunctionDispatchField::Context).offset == 8);
+    constexpr auto Compare = std::to_array<uint8_t>({ 0x4D, 0x3B, 0x72, 0x08 }); // cmp r14, [r10 + 8]
+    constexpr auto Load = std::to_array<uint8_t>({ 0x4D, 0x8B, 0x72, 0x08 });    // mov r14, [r10 + 8]
+    constexpr auto Calls = std::string_view { R"((module
+  (type $step (func (param i64) (result i64)))
+  (table $t 1 funcref)
+  (elem (table $t) (i32.const 0) func $callee)
+  (func $callee (type $step) (local.get 0))
+  (func (export "call") (type $step)
+    (i64.add (call_indirect $t (type $step) (local.get 0) (i32.const 0)) (local.get 0)))
+  (func (export "tail") (type $step)
+    (return_call_indirect $t (type $step) (local.get 0) (i32.const 0))))
+)" };
+    auto const codeFor = [&](SpeculationBarrier barrier, RowContextEntry entry) {
+        auto config =
+            isoline::execution::testing::configFor(Architecture::X64, ExecutionMode::Deterministic, {});
+        config.speculationBarrier = barrier;
+        config.rowContextEntry = entry;
+        auto const code = isoline::execution::testing::compileModule(*moduleOf(Calls), config);
+        REQUIRE(code.has_value());
+        // The functions' code alone: a typed entry loads r14 from its record at the same offset.
+        auto const& compiled = (*code)->compiled();
+        auto bytes = std::vector<uint8_t> {};
+        std::ranges::transform(std::span { compiled.code }.first(compiled.trampolineOffset),
+                               std::back_inserter(bytes),
+                               [](std::byte byte) { return std::to_integer<uint8_t>(byte); });
+        return bytes;
+    };
+    auto const occurrences = [](std::vector<uint8_t> const& code, std::span<uint8_t const> instruction) {
+        auto count = std::size_t { 0 };
+        for (auto rest = std::ranges::search(code, instruction); !rest.empty();
+             rest = std::ranges::search(std::ranges::subrange { rest.end(), code.end() }, instruction))
+            ++count;
+        return count;
+    };
+    struct Row
+    {
+        SpeculationBarrier barrier;
+        RowContextEntry entry;
+        std::size_t compares; ///< The call's and the tail call's, or none.
+    };
+    for (auto const& row: std::to_array<Row>({
+             { SpeculationBarrier::None, RowContextEntry::SameInstanceKept, 2 },
+             { SpeculationBarrier::None, RowContextEntry::AlwaysLoaded, 0 },
+             { SpeculationBarrier::AfterClamp, RowContextEntry::SameInstanceKept, 0 },
+         }))
+    {
+        CAPTURE(static_cast<int>(row.barrier), static_cast<int>(row.entry));
+        auto const code = codeFor(row.barrier, row.entry);
+        CHECK(occurrences(code, Compare) == row.compares);
+        CHECK(occurrences(code, Load) == 2);
+    }
+    // The default is the kept one.
+    CHECK(isoline::execution::testing::configFor(Architecture::X64, ExecutionMode::Deterministic, {})
+              .rowContextEntry
+          == RowContextEntry::SameInstanceKept);
 }
 
 TEST_CASE("X86_64TailCall.crossInstanceRestoresContext")
@@ -618,6 +688,7 @@ constexpr auto Row = uint64_t { 0x9'0000 };
                 state.reg(x64::Gpr::Rsp) += 8;
                 break;
             case x64::Mnemonic::Test64RR:
+            case x64::Mnemonic::Cmp64RM: // r14 against the row's context: it reads, writing nothing
             case x64::Mnemonic::Jcc: break;
             case x64::Mnemonic::Jmp: {
                 auto const reached = next + static_cast<uint64_t>(decoded->relative);

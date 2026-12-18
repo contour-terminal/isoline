@@ -11,11 +11,11 @@ namespace isoline::compiler
 /// docs/design/rulings/p5b/2026-12-12-arm64-clamp-without-csdb.md). A barrier without a clamp guards
 /// nothing: under SpectreGuard::Disabled the value is ignored.
 ///
-/// arm64 alone reads it: its clamp's `csel` is followed by `csdb` under AfterClamp, and a call through a
-/// dispatch row loads x27 from the row unconditionally under it instead of keeping a same-instance caller's
-/// (arm64::RowContextEntryTable; ruling
-/// docs/design/rulings/p5b/2026-12-13-same-instance-calls-keep-the-context.md). x86-64 ignores it: its clamp
-/// is a `cmov`, which x86-64 does not predict, and it never emitted a barrier after one.
+/// Under AfterClamp a call through a dispatch row loads the row's context unconditionally, on every
+/// architecture, instead of keeping a same-instance caller's (RowContextEntryTable; ruling
+/// docs/design/rulings/p5b/2026-12-17-same-instance-context-kept-by-default.md). The barrier itself is
+/// arm64's: its clamp's `csel` is followed by `csdb`. x86-64's clamp is a `cmov`, which x86-64 does not
+/// predict, and it never emitted a barrier after one.
 enum class SpeculationBarrier : uint8_t
 {
     /// The select alone, as Cranelift emits it (its `use_csdb` is off by default): the default. Apple's

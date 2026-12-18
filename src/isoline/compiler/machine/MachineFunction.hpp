@@ -460,7 +460,7 @@ class MachineFunction
     ///                      so.
     /// @param speculationBarrier The compile's speculation policy, as its clamps take it (None under
     ///                           SpectreGuard::Disabled): what the target's lowering reads beyond the
-    ///                           selected instructions (arm64's entry into a dispatch row's context).
+    ///                           selected instructions (the entry into a dispatch row's context).
     explicit MachineFunction(std::pmr::memory_resource& memory,
                              ContextReload contextReload = ContextReload::None,
                              SpeculationBarrier speculationBarrier = SpeculationBarrier::None);
@@ -474,13 +474,13 @@ class MachineFunction
     /// @param contextSlot Whether its frame keeps the context slot.
     /// @param speculationBarrier The compile's speculation policy (as the constructor above takes it).
     /// @param rowContextEntry How the compile asks a call through a dispatch row to enter the row's context
-    ///                        (CompileConfig::rowContextEntry), which arm64's lowering resolves with the
+    ///                        (CompileConfig::rowContextEntry), which the lowering resolves with the
     ///                        speculation policy.
     MachineFunction(std::pmr::memory_resource& memory,
                     ContextReload contextReload,
                     ContextSlot contextSlot,
                     SpeculationBarrier speculationBarrier = SpeculationBarrier::None,
-                    RowContextEntry rowContextEntry = RowContextEntry::AlwaysLoaded);
+                    RowContextEntry rowContextEntry = RowContextEntry::SameInstanceKept);
 
     MachineFunction(MachineFunction&&) noexcept = default;
     MachineFunction(MachineFunction const&) = delete;

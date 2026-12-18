@@ -1069,6 +1069,7 @@ if(ISOLINE_TESTING)
         "Relaxed"
         "RelaxedResults"
         "Rewrite"
+        "RowContextEntry"
         "RunnableHere"
         "RuntimeStubs"
         "Segment"

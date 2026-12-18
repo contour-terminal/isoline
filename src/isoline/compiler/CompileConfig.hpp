@@ -90,8 +90,8 @@ struct CompileConfig
     ///                 them within plannedFeatures().
     /// @param speculationBarrier Whether a Spectre clamp is followed by a speculation barrier; None unless
     ///                           the caller opts in.
-    /// @param rowContextEntry How a call through a dispatch row enters the row's context; AlwaysLoaded
-    ///                        unless the caller opts into SameInstanceKept.
+    /// @param rowContextEntry How a call through a dispatch row enters the row's context;
+    ///                        SameInstanceKept unless the caller asks for AlwaysLoaded.
     CompileConfig(machine::TargetDescription target,
                   runtime::ExecutionMode mode,
                   SpectreGuard spectre = SpectreGuard::Enabled,
@@ -101,7 +101,7 @@ struct CompileConfig
                   ObserverPolls observerPolls = ObserverPolls::Omitted,
                   FeatureSet features = compiledFeatures(),
                   SpeculationBarrier speculationBarrier = SpeculationBarrier::None,
-                  RowContextEntry rowContextEntry = RowContextEntry::AlwaysLoaded) noexcept:
+                  RowContextEntry rowContextEntry = RowContextEntry::SameInstanceKept) noexcept:
         target { target },
         mode { mode },
         spectre { spectre },
@@ -129,12 +129,13 @@ struct CompileConfig
     /// The features the engine enables (P5b Decision D6), part of the compile's identity: what decides the
     /// code that only some features need (exception handling's site tables, among others).
     FeatureSet features;
-    /// Whether a Spectre clamp is followed by a speculation barrier (arm64's csdb); ignored under
-    /// SpectreGuard::Disabled, and by x86-64.
+    /// Whether a Spectre clamp is followed by a speculation barrier (arm64's csdb), and every call
+    /// through a dispatch row loads the row's context (RowContextEntryTable); ignored under
+    /// SpectreGuard::Disabled.
     SpeculationBarrier speculationBarrier;
-    /// How a call through a dispatch row enters the row's context (arm64's x27; ruling
-    /// docs/design/rulings/p5b/2026-12-15-row-context-always-loaded.md); x86-64 ignores it, and arm64's
-    /// strict speculation policy loads unconditionally whatever it says (arm64::RowContextEntryTable).
+    /// How a call through a dispatch row enters the row's context (arm64's x27, x86-64's r14;
+    /// ruling docs/design/rulings/p5b/2026-12-17-same-instance-context-kept-by-default.md); the strict
+    /// speculation policy loads unconditionally whatever it says (RowContextEntryTable).
     RowContextEntry rowContextEntry;
 
     /// Whether both configure the same compile.

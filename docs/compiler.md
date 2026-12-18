@@ -120,6 +120,12 @@ and when the frame's rest and what the code touches below it first (a poll's slo
 address) pass a page, the new `rsp` is touched too, as Windows' guard pages require. `requiredNativeStack()`
 and its constants are published in [embedding.md](embedding.md#deterministic-mode).
 
+A function that runs no other code while its frame lives (a leaf: no call, stub, throw or polled back edge,
+`intermediate::FrameAccounting::CheckedOnly`) only tests the call depth and the stack values left, on both
+architectures: it traps `CallStackExhausted` exactly where the charge would, and stores and gives back nothing.
+Its frame needs no native stack check up to `machine::UncheckedLeafFrameBytes` (1 KiB), since every way into it
+ran one that kept `StubReserve` bytes free; a larger one checks like any other.
+
 ## The poll fast path
 
 A poll tests the store's interrupt flag, then charges its step. The flag's address is an IR value of its own,
@@ -1504,19 +1510,21 @@ barrier of tens of cycles, which a checked access in a loop pays each time: on a
 `shootout-matrix` 26 times and `wide-bignum-mul` 14 times slower than the `csel` alone. Against Wasmtime on
 explicit bounds checks, each checked access now costs Isoline one instruction more than Cranelift emits, the
 `csel`, and two under `AfterClamp`. With `SpectreGuard::Disabled`, both emit a branch only, and the barrier
-policy is moot. x86-64 ignores the policy: its clamp is a `cmov`, and it never emitted a barrier after one.
+policy is moot. On x86-64 the policy adds no barrier, since the clamp is a `cmov`;
+it decides only how a dispatched call enters its context, below.
 
 A call or tail call through a dispatch row enters the row's context as `EngineConfig::rowContextEntry` asks,
-which `RowContextEntryTable` (`compiler/arm64/Lowering.hpp`) resolves with the barrier policy. By default
-(`RowContextEntry::AlwaysLoaded`) x27 is loaded from the row unconditionally (`ldr x27, [x9, #8]`): one
-instruction, as Wasmtime's code does, and no speculation window across instances. An embedder may opt into
-`SameInstanceKept`: the row's context is loaded into x17 and moved into x27 only where it differs
-(`ldr x17, [x9, #8]; cmp x17, x27; b.eq 1f; mov x27, x17`), so that a same-instance callee's loads from x27
-wait on no row load, at the cost of a mispredicted `b.eq` running a cross-instance callee with its caller's
-context. Under `AfterClamp` the table loads unconditionally whatever the field asks. The field is part of the
-engine's identity; x86-64 ignores it
-([ruling 2026-12-15](design/rulings/p5b/2026-12-15-row-context-always-loaded.md), which supersedes the
-default of the [ruling 2026-12-13](design/rulings/p5b/2026-12-13-same-instance-calls-keep-the-context.md)).
+which `RowContextEntryTable` (`compiler/RowContextEntry.hpp`) resolves with the barrier policy, alike on arm64
+(x27) and x86-64 (r14). By default (`RowContextEntry::SameInstanceKept`) the row's context is moved into the
+register only where it differs (`ldr x17, [x9, #8]; cmp x17, x27; b.eq 1f; mov x27, x17`, and
+`cmp r14, [r10 + 8]; je 1f; mov r14, [r10 + 8]`), so that a same-instance callee's loads from it wait on no row
+load: `tailcall-threaded-interpreter` takes about half the time. A mispredicted branch runs a cross-instance callee
+speculatively with its caller's context, within the caller's memories and tables. `AlwaysLoaded` loads the
+register every time, one instruction, as Wasmtime's code does, and leaves no such window; under `AfterClamp` the
+table does so whatever the field asks, also on x86-64, where that policy changes nothing else. The field is part
+of the engine's identity
+([ruling 2026-12-17](design/rulings/p5b/2026-12-17-same-instance-context-kept-by-default.md), which supersedes
+the default of the [ruling 2026-12-15](design/rulings/p5b/2026-12-15-row-context-always-loaded.md)).
 
 ## arm64: guard-page mode
 

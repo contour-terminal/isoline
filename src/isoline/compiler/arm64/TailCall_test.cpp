@@ -102,7 +102,7 @@ using Called = std::expected<std::vector<Value>, Abrupt>;
     std::string_view wat,
     OperatingSystemAbi abi,
     isoline::compiler::SpeculationBarrier barrier = isoline::compiler::SpeculationBarrier::None,
-    isoline::compiler::RowContextEntry rowContext = isoline::compiler::RowContextEntry::AlwaysLoaded)
+    isoline::compiler::RowContextEntry rowContext = isoline::compiler::RowContextEntry::SameInstanceKept)
 {
     auto config = configFor(Architecture::Arm64, Deterministic, {});
     config.target.abi = abi;
@@ -413,34 +413,15 @@ TEST_CASE("Arm64TailCall.branchesThroughX16")
                                                    .offset = static_cast<uint32_t>(4 * *first) } } });
 }
 
-TEST_CASE("Arm64TailCall.strictPolicyForcesTheRowContextLoad")
-{
-    // RowContextEntryTable's one rule (ruling
-    // docs/design/rulings/p5b/2026-12-15-row-context-always-loaded.md): the default policy takes the
-    // compile's choice, either one; the strict policy (AfterClamp) forces AlwaysLoaded whatever the compile
-    // asks.
-    using isoline::compiler::RowContextEntry;
-    using isoline::compiler::SpeculationBarrier;
-    using isoline::compiler::arm64::rowContextEntryOf;
-    STATIC_CHECK(rowContextEntryOf(SpeculationBarrier::None, RowContextEntry::AlwaysLoaded)
-                 == RowContextEntry::AlwaysLoaded);
-    STATIC_CHECK(rowContextEntryOf(SpeculationBarrier::None, RowContextEntry::SameInstanceKept)
-                 == RowContextEntry::SameInstanceKept);
-    STATIC_CHECK(rowContextEntryOf(SpeculationBarrier::AfterClamp, RowContextEntry::AlwaysLoaded)
-                 == RowContextEntry::AlwaysLoaded);
-    STATIC_CHECK(rowContextEntryOf(SpeculationBarrier::AfterClamp, RowContextEntry::SameInstanceKept)
-                 == RowContextEntry::AlwaysLoaded);
-}
-
 TEST_CASE("Arm64TailCall.rowContextEntersAsConfigured")
 {
     // A call or tail call through a dispatch row (x9) enters the row's context as the compile asks
     // (CompileConfig::rowContextEntry), which RowContextEntryTable resolves with the speculation policy
-    // (ruling docs/design/rulings/p5b/2026-12-15-row-context-always-loaded.md). By default (AlwaysLoaded) it
-    // loads x27 from the row unconditionally, one instruction, and no x17. The opt-in (SameInstanceKept)
-    // loads it into x17 and moves it into x27 only where it differs: ldr x17, [x9, #8]; cmp x17, x27; b.eq
-    // past the mov; mov x27, x17, and never loads x27 from the row. The strict policy
-    // (SpeculationBarrier::AfterClamp) loads x27 unconditionally whatever the compile asks.
+    // (ruling docs/design/rulings/p5b/2026-12-17-same-instance-context-kept-by-default.md). By default
+    // (SameInstanceKept) it loads it into x17 and moves it into x27 only where it differs: ldr x17, [x9, #8];
+    // cmp x17, x27; b.eq past the mov; mov x27, x17, and never loads x27 from the row. AlwaysLoaded loads x27
+    // from the row unconditionally, one instruction, and no x17, and so does the strict policy
+    // (SpeculationBarrier::AfterClamp) whatever the compile asks.
     static constexpr auto LoadContext = uint32_t { 0xF940'0531U };    // ldr x17, [x9, #8]
     static constexpr auto CompareContext = uint32_t { 0xEB1B'023FU }; // cmp x17, x27
     static constexpr auto MoveContext = uint32_t { 0xAA11'03FBU };    // mov x27, x17
@@ -471,14 +452,16 @@ TEST_CASE("Arm64TailCall.rowContextEntersAsConfigured")
     {
         auto const entries =
             wat == Loops ? 2U : 1U; // return_call_indirect's and return_call_ref's; the call's
-        loadsUnconditionally(functionWordsOf(codeFor(wat, OperatingSystemAbi::SystemV)), entries);
+        loadsUnconditionally(
+            functionWordsOf(codeFor(
+                wat, OperatingSystemAbi::SystemV, SpeculationBarrier::None, RowContextEntry::AlwaysLoaded)),
+            entries);
         loadsUnconditionally(functionWordsOf(codeFor(wat,
                                                      OperatingSystemAbi::SystemV,
                                                      SpeculationBarrier::AfterClamp,
                                                      RowContextEntry::SameInstanceKept)),
                              entries);
-        auto const words = functionWordsOf(codeFor(
-            wat, OperatingSystemAbi::SystemV, SpeculationBarrier::None, RowContextEntry::SameInstanceKept));
+        auto const words = functionWordsOf(codeFor(wat, OperatingSystemAbi::SystemV));
         auto switches = std::size_t { 0 };
         for (auto const index: std::views::iota(std::size_t { 0 }, words.size()))
         {

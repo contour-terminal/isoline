@@ -140,6 +140,8 @@ constexpr auto FieldRows = std::to_array<FieldRow>({
       [](EngineIdentity& i) { i.observerPolls = isoline::compiler::ObserverPolls::Emitted; } },
     { "speculationBarrier",
       [](EngineIdentity& i) { i.speculationBarrier = isoline::compiler::SpeculationBarrier::AfterClamp; } },
+    { "rowContextEntry",
+      [](EngineIdentity& i) { i.rowContextEntry = isoline::compiler::RowContextEntry::AlwaysLoaded; } },
 });
 
 } // namespace
@@ -447,11 +449,11 @@ TEST_CASE("CacheKey.isAKnownAnswer")
 {
     // SHA-256("isoline-cache-key-v1" ‖ 01..08 ‖ 00 ‖ 32 × 00 ‖ 32 × 22 ‖ encodeIdentity(EngineIdentity {})),
     // computed apart from Isoline (Python's hashlib over the hand-written encoding of
-    // IdentityEncoding.isTheWrittenFormat). It changes only with that format: last with field 24, the
-    // row context entry (ruling 2026-12-15, arm64's row context loaded unconditionally).
+    // IdentityEncoding.isTheWrittenFormat). It changes only with that format, and with the default identity:
+    // last with field 24's default, the row context entry (ruling 2026-12-17, the context kept by default).
     auto const key = deriveKey(countingKeyId(),
                                CoreModuleSource { .moduleHash = isoline::cache::Digest {} },
                                BuildIdentity { .value = filledDigest(0x22) },
                                EngineIdentity {});
-    CHECK(toHex(key) == "b4b8964f532693b8f51ab11d00c74fb5235c4096fef68739c327452d0c71e192");
+    CHECK(toHex(key) == "60042f37ce21d2b268b1fc46a814565544a745ca669df95d916f5d4c41138bde");
 }

@@ -214,7 +214,7 @@ ISOLINE_ENUM_TABLE(compiler::arm64::FieldTable, compiler::arm64::LastField, comp
 ISOLINE_KEYED_TABLE(compiler::arm64::AtomicOperationTable, "one row per read-modify-write AtomicOperation, Add to Exchange, a subset: Load, Store and CompareExchange have none")
 ISOLINE_KEYED_TABLE(compiler::arm64::LabelFieldTable, "one row per label field, a subset of Field")
 ISOLINE_KEYED_TABLE(compiler::arm64::OffsetFieldTable, "one row per offset field, a subset of Field")
-ISOLINE_ENUM_TABLE(compiler::arm64::RowContextEntryTable, compiler::LastSpeculationBarrier, compiler::arm64::RowContextEntryRow::barrier)
+ISOLINE_ENUM_TABLE(compiler::RowContextEntryTable, compiler::LastSpeculationBarrier, compiler::RowContextEntryRow::barrier)
 ISOLINE_ENUM_TABLE(compiler::arm64::RegisterViewTable, compiler::arm64::RegisterView::TableOfTwo, compiler::arm64::RegisterViewRow::view)
 ISOLINE_ENUM_TABLE(compiler::arm64::IndexExtensionTable, compiler::machine::IndexExtension::SignExtend32, compiler::arm64::IndexExtensionRow::extension)
 ISOLINE_ENUM_TABLE(compiler::arm64::OperandWidthTable, compiler::arm64::OperandWidth::X64, compiler::arm64::OperandWidthRow::width)

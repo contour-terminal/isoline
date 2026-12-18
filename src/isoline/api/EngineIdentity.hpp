@@ -75,11 +75,11 @@ struct EngineIdentity
     /// interpreters, which lower both bodies whatever it says.
     compiler::ObserverPolls observerPolls = compiler::ObserverPolls::Omitted;
     /// Whether the compiled engine's Spectre clamps are followed by a speculation barrier
-    /// (EngineConfig::speculationBarrier), which changes arm64's code; None for the interpreters.
+    /// (EngineConfig::speculationBarrier), which changes the code; None for the interpreters.
     compiler::SpeculationBarrier speculationBarrier = compiler::SpeculationBarrier::None;
     /// How the compiled engine's calls through a dispatch row enter the row's context
-    /// (EngineConfig::rowContextEntry), which changes arm64's code; AlwaysLoaded for the interpreters.
-    compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::AlwaysLoaded;
+    /// (EngineConfig::rowContextEntry), which changes the code; SameInstanceKept for the interpreters.
+    compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::SameInstanceKept;
 
     /// Two identities are equal when every field is.
     bool operator==(EngineIdentity const&) const = default;

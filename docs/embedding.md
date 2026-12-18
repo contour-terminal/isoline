@@ -58,10 +58,13 @@ auto const result = run->call(store, 42);                   // std::expected<int
    by default; `CodeMemoryRefused` when the system refuses them). `spectre` clamps checked addresses
    (on by default), `speculationBarrier` follows each clamp with arm64's `csdb` (off by default:
    [the ruling](design/rulings/p5b/2026-12-12-arm64-clamp-without-csdb.md)), `rowContextEntry` says
-   whether arm64's call through a dispatch row loads the callee's context always (`AlwaysLoaded`, the
-   default) or keeps it across a same-instance call (`SameInstanceKept`, which `speculationBarrier` overrides:
-   [the ruling](design/rulings/p5b/2026-12-15-row-context-always-loaded.md)), and `nativeStackBytes` is the native stack an outermost invocation may take (under
-   *Deterministic mode*).
+   whether a call through a dispatch row keeps the context across a same-instance call (`SameInstanceKept`, the
+   default) or loads the callee's always (`AlwaysLoaded`:
+   [the ruling](design/rulings/p5b/2026-12-17-same-instance-context-kept-by-default.md)). **A host that runs
+   untrusted code in several instances of one process sets `speculationBarrier` to
+   `SpeculationBarrier::AfterClamp`,** on x86-64 as on arm64: it overrides `rowContextEntry`, so that no
+   mispredicted call runs one instance's code with another's context. `nativeStackBytes` is the native stack an
+   outermost invocation may take (under *Deterministic mode*).
 2. **`Module`** is what `Engine::load()` makes of a module's bytes: decoded, validated, described
    (`imports()`, `exports()`) and, by the interpreter, lowered once, or by the compiled engine compiled and
    sealed once (`code()`), never linked. Every store that instantiates it runs that one code. A module
