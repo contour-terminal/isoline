@@ -1,0 +1,69 @@
+# The website, https://contour-terminal.github.io/isoline/: website/ is its pages, built by MkDocs Material.
+#
+# No page holds code of its own. Each includes it from examples/website/, whose programs and terminal transcripts
+# CTest runs, so that nothing a reader copies can drift from what works. scripts/site-gate.sh checks all of it, here
+# and in CI (.github/workflows/pages.yml).
+site_name: Isoline
+site_description: Run WebAssembly from the command line, or inside your own C++ application.
+site_url: https://contour-terminal.github.io/isoline/
+repo_url: https://github.com/contour-terminal/isoline
+repo_name: contour-terminal/isoline
+edit_uri: edit/master/website/
+docs_dir: website
+theme:
+  name: material
+  # The system's fonts: a visit asks no third party for anything.
+  font: false
+  icon:
+    logo: material/hexagon-outline
+  favicon: assets/favicon.svg
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.footer
+    - navigation.top
+    - content.code.copy
+    - content.action.edit
+    - search.highlight
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+extra_css:
+  - assets/site.css
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  # A missing file or region is an error, so a renamed example fails the build rather than leaving a hole.
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+      dedent_subsections: true
+validation:
+  links:
+    anchors: warn
+nav:
+  - Home: index.md
+  - Get started: get-started.md
+  - Command line: command-line.md
+  - Use it in your app: embedding.md

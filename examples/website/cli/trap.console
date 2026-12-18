@@ -1,0 +1,6 @@
+$ isoline run divide.wat --invoke divide 12 4
+3
+$ isoline run divide.wat --invoke divide 12 0
+divide.wat: trap: integer divide by zero
+$ echo $?
+3

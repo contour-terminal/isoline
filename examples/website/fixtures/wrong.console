@@ -1,0 +1,2 @@
+$ isoline run times.wat --invoke times 6 7
+41

@@ -1,0 +1,2 @@
+$ isoline run gcd.wat --invoke gcd 48 36
+12

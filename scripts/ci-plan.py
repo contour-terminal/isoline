@@ -494,6 +494,7 @@ DOCS_READ_BY_TESTS = (
 DOCS_NAMED_NOT_READ = {
     "docs/ci.md": "scripts/tidy-selection_test.py names it as a changed file; DOC_CHECKS' ci-plan_test.py reads it",
     "docs/windows-gate.md": "scripts/windows-affected_test.py names it as a changed path no rule may flag",
+    "website/index.md": "scripts/check-site-pages_test.py writes one of its own; DOC_CHECKS runs it over the real pages",
 }
 
 # The documentation checks a docs-only run runs instead of the build (`--run-doc-checks`): each a script of the
@@ -505,6 +506,7 @@ DOC_CHECKS = (
     ("scripts/check-conformance.py",),  # docs/conformance.md lists the suites' exclusions
     ("scripts/derive-spec-tests.py", "--check"),  # docs/conformance.md pins the compiled engine's totals
     ("scripts/c-api-error-docs.py", "check", "--source", "."),  # docs/c-api.md's Errors section
+    ("scripts/check-site-pages_test.py",),  # website/'s pages include their code from examples/website/
 )
 
 # Where documentsNamedBySources looks, and in which files: every directory a test, its scripts or the configure

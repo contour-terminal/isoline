@@ -1,0 +1,3 @@
+$ isoline aot gcd.wat -o gcd.isoline
+$ isoline run gcd.isoline --invoke gcd 48 36
+12

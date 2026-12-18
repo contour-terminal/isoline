@@ -1,0 +1,37 @@
+/* Isoline's website: one teal on both themes, and a home page that opens with what the project is. */
+:root,
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #0f766e;
+  --md-primary-fg-color--light: #14b8a6;
+  --md-primary-fg-color--dark: #115e59;
+  --md-accent-fg-color: #0d9488;
+  --md-typeset-a-color: #0f766e;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-hue: 190;
+  --md-primary-fg-color: #134e4a;
+  --md-primary-fg-color--dark: #0f3d3a;
+  --md-accent-fg-color: #5eead4;
+  --md-typeset-a-color: #5eead4;
+}
+
+.md-typeset .lead {
+  font-size: 1.05rem;
+  line-height: 1.6;
+  max-width: 34em;
+}
+
+.md-typeset .home-title {
+  font-weight: 700;
+  font-size: 2.1rem;
+  line-height: 1.2;
+  margin-bottom: 0.6em;
+  color: var(--md-default-fg-color);
+}
+
+@media screen and (min-width: 45em) {
+  .md-typeset .grid.two-by-two {
+    grid-template-columns: 1fr 1fr;
+  }
+}

@@ -1,0 +1,2 @@
+12 / 0: integer divide by zero
+12 / 4 = 3
