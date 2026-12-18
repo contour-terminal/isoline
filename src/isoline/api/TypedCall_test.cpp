@@ -699,7 +699,10 @@ TEST_CASE("TypedCall.theGrantIsCountedFromTheCaller")
                                 trapOf(subject.typed("id").call(store, 2)),
                                 trapOf(subject.checked("id", 2)) };
         }();
-        CHECK(atTheEnd == std::tuple { false, TrapCode::CallStackExhausted, TrapCode::CallStackExhausted });
+        auto const& [laneWasOpen, typedTrap, checkedTrap] = atTheEnd;
+        CHECK_FALSE(laneWasOpen);
+        CHECK(typedTrap == TrapCode::CallStackExhausted);
+        CHECK(checkedTrap == TrapCode::CallStackExhausted);
         CHECK(subject.isLaneOpen());
     });
 }

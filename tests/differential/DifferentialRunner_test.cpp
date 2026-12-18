@@ -2892,7 +2892,7 @@ TEST_CASE("Differential.typedCallsAgreeOnEverySignature")
         }
     }
     if (hasTypedInvocation())
-        CHECK(typedCalls->load() > uint64_t { 8 * 2 } * Functions * DifferentialRunner::CallRounds * 9 / 10);
+        CHECK(typedCalls->load() > uint64_t { 8 } * 2 * Functions * DifferentialRunner::CallRounds * 9 / 10);
     else
         CHECK(typedCalls->load() == 0);
 }
