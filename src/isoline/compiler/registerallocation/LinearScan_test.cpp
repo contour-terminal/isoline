@@ -2234,6 +2234,57 @@ TEST_CASE("LinearScan.slotToSlotMovesGoThroughAFreeRegister")
     });
 }
 
+TEST_CASE("LinearScan.aValueEvictedBeforeALoopIsLoadedOnceForIt")
+{
+    // #42 (ctype's frame base): two registers, and before the loop a sum that needs both while three values
+    // live on: `base`, which the loop reads (stores and branches on) in every iteration, and `later` and
+    // `last`, which only the exit reads. The sum evicts them; `base` is loaded back at the loop's entry,
+    // once, not at each of its reads in every iteration: no move in the loop's blocks touches a slot. The
+    // checker sees every value arrive.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const allocation = allocateAndCheck(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const entry = f.createBlock(Hotness::Normal);
+            auto const header = f.createBlock(Hotness::Normal);
+            auto const latch = f.createBlock(Hotness::Normal);
+            auto const exit = f.createBlock(Hotness::Normal);
+            auto const base = b.general();
+            b.constant(entry, base, 5);
+            auto const later = b.general();
+            b.constant(entry, later, 6);
+            auto const last = b.general();
+            b.constant(entry, last, 7);
+            auto const left = b.general();
+            b.constant(entry, left, 1);
+            auto const right = b.general();
+            b.constant(entry, right, 2);
+            auto const pressure = b.general();
+            b.add(entry, pressure, left, right);
+            b.jump(entry, header);
+            b.store(header, base);
+            b.branch(header, base, latch, exit);
+            b.jump(latch, header);
+            b.ret(exit, b.sum(exit, std::vector<VirtualRegister> { later, last, pressure, base }));
+        },
+        memory,
+        FakeTarget {});
+    auto const& after = allocation.after;
+    auto slotMoves = std::size_t { 0 };
+    for (auto const block: { BlockId { 1 }, BlockId { 2 } })
+        for (auto const instruction: after.instructions(block))
+            for (auto const& move: after.movesBefore(instruction))
+                if (move.from.kind == LocationKind::Slot || move.to.kind == LocationKind::Slot)
+                {
+                    ++slotMoves;
+                    UNSCOPED_INFO("a slot move in the loop, block "
+                                  << std::to_underlying(block) << " instr " << instruction << ": "
+                                  << static_cast<int>(move.from.kind) << ":" << move.from.index << " -> "
+                                  << static_cast<int>(move.to.kind) << ":" << move.to.index);
+                }
+    CHECK(slotMoves == 0);
+}
+
 TEST_CASE("LinearScan.loopParametersALoopDoesNotTouchStayInTheirSlots")
 {
     // A loop carries a value it neither reads nor writes, and passes two arguments in every iteration,

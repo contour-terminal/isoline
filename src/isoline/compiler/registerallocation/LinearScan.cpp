@@ -200,7 +200,8 @@ namespace
             _ends { &memory },
             _depths { &memory },
             _heads { &memory },
-            _parentHeads { &memory }
+            _parentHeads { &memory },
+            _loopEnds { &memory }
         {
             // Per block, how many loops hold it: a header's is its parent's and one, and a parent's header
             // comes first in the layout (contiguous loops, each from its header on).
@@ -229,6 +230,12 @@ namespace
                 _heads.push_back(slotOfBlock(loop));
                 _parentHeads.push_back(isHeader ? slotOfBlock(loops.parentLoop(block)) : None);
             }
+            // Per header, its loop's end: the last end of a block it holds, nested loops' included.
+            _loopEnds.assign(_blocks.size(), None);
+            for (auto const slot: std::views::iota(uint32_t { 0 }, blockCount()))
+                for (auto head = _heads[slot]; head != None; head = _parentHeads[head])
+                    _loopEnds[head] =
+                        _loopEnds[head] == None ? _ends[slot] : std::max(_loopEnds[head], _ends[slot]);
         }
 
         [[nodiscard]] uint32_t blockCount() const noexcept { return static_cast<uint32_t>(_blocks.size()); }
@@ -246,6 +253,10 @@ namespace
         /// The layout slot of the header of the loop around the one whose header is at @p head; None for an
         /// outermost loop.
         [[nodiscard]] uint32_t parentLoopHead(uint32_t head) const noexcept { return _parentHeads[head]; }
+
+        /// The position past the last block of the loop whose header is at @p head: where its back edge
+        /// leaves from, in the layout.
+        [[nodiscard]] uint32_t loopEnd(uint32_t head) const noexcept { return _loopEnds[head]; }
 
         /// The position of the block's terminator, or its entry for a block without instructions.
         [[nodiscard]] uint32_t terminator(uint32_t slot) const noexcept
@@ -309,6 +320,7 @@ namespace
         std::pmr::vector<uint32_t> _depths;      ///< Per slot, loopDepth().
         std::pmr::vector<uint32_t> _heads;       ///< Per slot, loopHead().
         std::pmr::vector<uint32_t> _parentHeads; ///< Per header slot, parentLoopHead(); None elsewhere.
+        std::pmr::vector<uint32_t> _loopEnds;    ///< Per header slot, loopEnd(); None elsewhere.
     };
 
     /// What an instruction does with a value it needs in a register.
@@ -865,6 +877,9 @@ namespace
     {
         Part,   ///< A part of its interval: the whole of it, a prefix or a remainder.
         Window, ///< The window of one use of an evicted interval, never evicted itself.
+        /// The rest of an evicted interval from the entry of a loop that uses it (loopReload()): it takes a
+        /// register there only from a holder the loop has no use for, else its uses take windows (#42).
+        Reload,
     };
 
     /// A child of a virtual register's interval: its positions [from, to), split at split points.
@@ -1247,10 +1262,11 @@ namespace
             return cut;
         }
 
-        /// Takes @p reg from @p holder from @p cut on: that part goes to the stack slot, with a window child
-        /// around each of its uses after @p cut. @p cut is a split point, or the position of an instruction
-        /// that only reads the holder, which keeps its register up to that read.
-        void evict(uint32_t holder, PhysicalRegister reg, uint32_t cut)
+        /// Takes @p reg from @p holder from @p cut on, for a child placed at @p position: that part goes to
+        /// the stack slot, with a window child around each of its uses after @p cut, up to a loop it is
+        /// loaded back for (loopReload()). @p cut is a split point, or the position of an instruction that
+        /// only reads the holder, which keeps its register up to that read.
+        void evict(uint32_t holder, PhysicalRegister reg, uint32_t cut, uint32_t position)
         {
             auto const original = _children[holder];
 
@@ -1265,7 +1281,34 @@ namespace
                 return true;
             });
             _children[holder].to = cut;
-            spillWithWindows(original.reg, cut, original.to);
+            auto const reload = loopReload(original.reg, std::max(cut, position), original.to);
+            if (reload == None)
+            {
+                spillWithWindows(original.reg, cut, original.to);
+                return;
+            }
+            // Its uses up to the loop wait in the slot; from the loop's entry on it competes for a register
+            // again, loaded once on the way in rather than at every use in every iteration (#42).
+            spillWithWindows(original.reg, cut, reload);
+            enqueue(newChild(
+                Child { .reg = original.reg, .from = reload, .to = original.to, .kind = ChildKind::Reload }));
+        }
+
+        /// Where an evicted @p reg, live until @p to, is to be loaded back for a loop: the entry of the
+        /// outermost loop that holds its next use after @p after and begins after it, where the scan has yet
+        /// to come; None where that use is in no such loop (in the loop @p after is in, or in none), and
+        /// every use takes a window.
+        [[nodiscard]] uint32_t loopReload(uint32_t reg, uint32_t after, uint32_t to) const
+        {
+            auto const next = firstUse(reg, after + 1, to);
+            if (next == None || next >= _layout.end())
+                return None;
+            auto outermost = None;
+            for (auto head = _layout.loopHead(_layout.slotOf(next));
+                 head != None && _layout.start(head) > after;
+                 head = _layout.parentLoopHead(head))
+                outermost = head;
+            return outermost == None ? None : _layout.start(outermost);
         }
 
         /// Places [@p cut, @p end) of @p reg in its slot, with a window child around each of its uses after
@@ -1495,6 +1538,19 @@ namespace
                 spillWithWindows(_children[child].reg, use, to);
         }
 
+        /// Whether a reload at @p position, the entry of a loop, may take @p best: only where its holders
+        /// need it next (@p bestNext) past the loop. From the entry every use in the loop lies ahead, so a
+        /// holder the loop uses needs the register before the loop's end.
+        [[nodiscard]] bool takesFromOutsideTheLoop(uint32_t position,
+                                                   std::optional<PhysicalRegister> best,
+                                                   uint32_t bestNext) const noexcept
+        {
+            auto const head = _layout.loopHead(_layout.slotOf(position));
+            if (!best || head == None)
+                return false;
+            return bestNext == None || bestNext >= _layout.loopEnd(head);
+        }
+
         /// Places @p child, first live at @p position, when no register is free up to its first use @p use.
         [[nodiscard]] std::expected<void, CompileError> placeBlocked(uint32_t child,
                                                                      uint32_t position,
@@ -1523,6 +1579,16 @@ namespace
                     best = candidate;
                     bestNext = next;
                 }
+            }
+            if (_children[child].kind == ChildKind::Reload
+                && !takesFromOutsideTheLoop(position, best, bestNext))
+            {
+                // Every register is one the loop uses: the slot, a window at each use, as any eviction's.
+                auto const end = _children[child].to;
+                _children[child].to = _children[child].from + 1;
+                spill(child);
+                spillWithWindows(reg, _children[child].to, end);
+                return {};
             }
             if (!best || bestNext <= use)
             {
@@ -1561,7 +1627,8 @@ namespace
                         evict(holder,
                               *best,
                               leavesAtTheRead(holder, position, use) ? position
-                                                                     : evictionCut(holder, position));
+                                                                     : evictionCut(holder, position),
+                              position);
                     previous = holder;
                 }
                 return intact;
