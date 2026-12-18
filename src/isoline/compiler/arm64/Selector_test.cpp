@@ -522,6 +522,7 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::StoreContext: return { { "StrX" } };
         // The trap sites after it name the countdown: their trap paths store it.
         case EmitterKind::TrapCountdown: return { { "TrapIf", "TrapIfSubject", "TrapIfZero", "Trap" } };
+        case EmitterKind::CountdownPastEntry: return { { "SubsImmediateX" }, { "CselX" } };
         case EmitterKind::InterruptFlagAddress: return { { "LdrX" } };
         case EmitterKind::Poll: return { { "Poll" } };
         case EmitterKind::PollCountdown: return { { "PollCountdown" } };
@@ -634,6 +635,7 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::LoadContext:
         case EmitterKind::StoreContext:
         case EmitterKind::TrapCountdown:
+        case EmitterKind::CountdownPastEntry:
         case EmitterKind::InterruptFlagAddress:
         case EmitterKind::Poll:
         case EmitterKind::PollCountdown:
@@ -3118,6 +3120,7 @@ TEST_CASE("Arm64Selector.aDirectTailCallHandsTheCountdownWhereItLives")
         EntryCopy, ///< The FunctionEntry poll's countdown.
         Loaded,    ///< A load of the stored one.
         Polled,    ///< A poll's, stored before the call.
+        PastEntry, ///< A leaf's call's countdown_past_entry: its csel (#42).
     };
     struct Row
     {
@@ -3145,16 +3148,20 @@ TEST_CASE("Arm64Selector.aDirectTailCallHandsTheCountdownWhereItLives")
               Frame::Kept,
               Handed::EntryCopy },
             { "after a call",
-              R"((module (func (call 1) (return_call 1)) (func)))",
+              R"((module (func (call 1) (return_call 1)) (func (loop))))",
               Frame::Kept,
               Handed::Loaded },
+            { "after a leaf's call",
+              R"((module (func (call 1) (return_call 1)) (func)))",
+              Frame::Kept,
+              Handed::PastEntry },
             { "after a loop",
               R"((module (func (param i32) (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
                   (return_call 1)) (func)))",
               Frame::Kept,
               Handed::Polled },
             { "after a merge",
-              R"((module (func (param i32) (if (local.get 0) (then (call 1))) (return_call 1)) (func)))",
+              R"((module (func (param i32) (if (local.get 0) (then (call 1))) (return_call 1)) (func (loop))))",
               Frame::Kept,
               Handed::Loaded },
         }))
@@ -3213,6 +3220,10 @@ TEST_CASE("Arm64Selector.aDirectTailCallHandsTheCountdownWhereItLives")
                     return stored != nullptr && stored->name == handed->name && address != nullptr
                            && address->displacement == stepsLeft;
                 }));
+                break;
+            case Handed::PastEntry:
+                REQUIRE(definition != instructions.end());
+                CHECK(definition->name == "CselX");
                 break;
             case Handed::Nothing: break;
         }

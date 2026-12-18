@@ -282,6 +282,7 @@ ISOLINE_ARM64_SELECTION(StoreGlobal,        StoreGlobal,       Any,             
 ISOLINE_ARM64_SELECTION(LoadContext,        LoadContext,       Any,                    Baseline, 2,  special(LoadContext))
 ISOLINE_ARM64_SELECTION(StoreContext,       StoreContext,      Any,                    Baseline, 1,  special(StoreContext))
 ISOLINE_ARM64_SELECTION(TrapCountdown,      TrapCountdown,     Any,                    Baseline, 1,  special(TrapCountdown))
+ISOLINE_ARM64_SELECTION(CountdownPastEntry, CountdownPastEntry, Any,                   Baseline, 2,  special(CountdownPastEntry))
 ISOLINE_ARM64_SELECTION(InterruptFlagAddress, InterruptFlagAddress, Any,               Baseline, 1,  special(InterruptFlagAddress))
 ISOLINE_ARM64_SELECTION(Poll,               Poll,              Any,                    Baseline, 4,  special(Poll))
 ISOLINE_ARM64_SELECTION(PollCountdown,      PollCountdown,     Any,                    Baseline, 2,  special(PollCountdown))

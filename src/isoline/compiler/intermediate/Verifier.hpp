@@ -157,6 +157,9 @@ enum class CountdownRule : uint8_t
     TrapsStore,
     /// Reads the stored countdown as its own (pollStored): a trap site whose countdown must be stored.
     ReadsStored,
+    /// Names the countdown a call left stored as the live one, derived from the one before the call
+    /// (countdownPastEntry): the state must hold the live countdown, and still does.
+    FollowsStored,
 };
 
 /// One operation whose CountdownRule its effect does not give.
@@ -173,6 +176,7 @@ inline constexpr auto CountdownRuleTable = std::to_array<CountdownRuleRow>({
     { .operation = Operation::LoadContext, .rule = CountdownRule::Reloads },
     { .operation = Operation::StoreContext, .rule = CountdownRule::Stores },
     { .operation = Operation::TrapCountdown, .rule = CountdownRule::TrapsStore },
+    { .operation = Operation::CountdownPastEntry, .rule = CountdownRule::FollowsStored },
     { .operation = Operation::Poll, .rule = CountdownRule::Changes },
     { .operation = Operation::PollCountdown, .rule = CountdownRule::Changes },
     { .operation = Operation::PollStored, .rule = CountdownRule::ReadsStored },

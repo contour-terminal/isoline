@@ -1742,6 +1742,9 @@ namespace
                                 return { .source = Source::Value,
                                          .value = _function.operands(instruction.results)[0] };
                             break;
+                        case intermediate::CountdownRule::FollowsStored:
+                            return { .source = Source::Value,
+                                     .value = _function.operands(instruction.results)[0] };
                         case intermediate::CountdownRule::ReadsStored:
                             if (block == 0 && _position[at] == 0 && isAtFunctionEntry(at))
                                 return { .source = Source::Entry };
@@ -1785,6 +1788,7 @@ namespace
             switch (intermediate::countdownRuleOf(instruction.operation))
             {
                 case intermediate::CountdownRule::Changes:
+                case intermediate::CountdownRule::FollowsStored:
                 case intermediate::CountdownRule::Call: return true;
                 case intermediate::CountdownRule::Stores:
                 case intermediate::CountdownRule::Reloads: return isCountdown();
@@ -2033,6 +2037,7 @@ namespace
                 case EmitterKind::LoadContext:
                 case EmitterKind::StoreContext:
                 case EmitterKind::TrapCountdown:
+                case EmitterKind::CountdownPastEntry:
                 case EmitterKind::InterruptFlagAddress:
                 case EmitterKind::Poll:
                 case EmitterKind::PollCountdown:
@@ -3922,6 +3927,18 @@ namespace
             // The countdown the block's trap sites after it store as they trap (Operations.def): each names
             // it, and its trap path stores it, so that no store runs on the path that does not trap.
             case EmitterKind::TrapCountdown: _writer.trapsStore(registerOf(operands[0])); return;
+            case EmitterKind::CountdownPastEntry: {
+                // subs carries unless it borrows, which only a countdown of 0 does: csel keeps that 0.
+                auto const less = _writer.create(RegisterClass::General);
+                _writer.emit(Mnemonic::SubsImmediateX,
+                             { _writer.def(less), use(operands[0]), immediate(1), immediate(0) });
+                _writer.emit(Mnemonic::CselX,
+                             { _writer.def(resultOf(index)),
+                               _writer.use(less),
+                               use(operands[0]),
+                               conditionOperand(ConditionCode::CarrySet) });
+                return;
+            }
             case EmitterKind::InterruptFlagAddress:
                 _writer.emit(Mnemonic::LdrX,
                              { _writer.def(resultOf(index)), stateAt(ExecutionStateField::InterruptFlag) });

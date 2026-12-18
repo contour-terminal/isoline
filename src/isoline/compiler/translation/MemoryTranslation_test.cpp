@@ -436,7 +436,8 @@ TEST_CASE("MemoryTranslation.otherMemoriesReloadPerBlockAndAfterCalls")
                             localGet(0),
                             access(Opcode::I32Load, 1, 8),
                             drop() }));
-    builder.function(1, {}, {});
+    // A loop, so that the call may move memory: a leaf's call keeps every memory's values (#42).
+    builder.function(1, {}, code({ { 0x03, 0x40, 0x0B } }));
     builder.memory(memoryOf(AddressType::I32));
     builder.memory(memoryOf(AddressType::I32));
     auto const translated = translateOf(builder);

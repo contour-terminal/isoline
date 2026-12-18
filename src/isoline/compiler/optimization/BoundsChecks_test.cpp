@@ -254,7 +254,9 @@ struct Program
             .type(FuncType {});
         for (auto const& memory: memories)
             builder.memory(memory);
-        builder.function(0, {}, body).function(1, {}, Bytes {});
+        // The callee holds a loop, so that its call may move memory as far as translation knows: a leaf's
+        // call keeps the caller's context (#42).
+        builder.function(0, {}, body).function(1, {}, code({ { 0x03, 0x40, 0x0B } }));
         return builder;
     }
 };
@@ -1464,7 +1466,7 @@ TEST_CASE("BoundsChecks.brTableEndsTheProofOnlyOnTheArmThatCalls")
                          dropped,
                          { 0x0B }, // end $exit
                          load }))
-        .function(1, {}, Bytes {});
+        .function(1, {}, code({ { 0x03, 0x40, 0x0B } })); // a loop: not a leaf, whose call keeps the context
     auto reference = Reference { builder };
     for (auto const spectre: { SpectreGuard::Disabled, SpectreGuard::Enabled })
     {

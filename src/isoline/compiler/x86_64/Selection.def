@@ -315,6 +315,7 @@ ISOLINE_SELECTION(StoreGlobal,       StoreGlobal,       Any,               Basel
 ISOLINE_SELECTION(LoadContext,       LoadContext,       Any,               Baseline, 2,  special(LoadContext))
 ISOLINE_SELECTION(StoreContext,      StoreContext,      Any,               Baseline, 2,  special(StoreContext))
 ISOLINE_SELECTION(TrapCountdown,     TrapCountdown,     Any,               Baseline, 0,  special(TrapCountdown))
+ISOLINE_SELECTION(CountdownPastEntry, CountdownPastEntry, Any,             Baseline, 3,  special(CountdownPastEntry))
 ISOLINE_SELECTION(InterruptFlagAddress, InterruptFlagAddress, Any,         Baseline, 1,  special(InterruptFlagAddress))
 ISOLINE_SELECTION(Poll,              Poll,              Any,               Baseline, 6,  special(Poll))
 ISOLINE_SELECTION(PollCountdown,     PollCountdown,     Any,               Baseline, 3,  special(PollCountdown))

@@ -2210,6 +2210,7 @@ namespace
             switch (intermediate::countdownRuleOf(instruction.operation))
             {
                 case intermediate::CountdownRule::Changes:
+                case intermediate::CountdownRule::FollowsStored:
                 case intermediate::CountdownRule::Call: return true;
                 case intermediate::CountdownRule::Stores:
                 case intermediate::CountdownRule::Reloads: return isCountdown();
@@ -3222,6 +3223,17 @@ namespace
             }
                 return;
             case EmitterKind::TrapCountdown: _writer.trapsStore(registerOf(operands[0])); return;
+            case EmitterKind::CountdownPastEntry: {
+                // sub borrows only from a countdown of 0, which cmovb then puts back.
+                auto const result = copyOf(operands[0], Type::I64);
+                _writer.emit(Mnemonic::Sub64RI8, { _writer.useDef(result), immediate(1) });
+                _writer.emit(Mnemonic::Cmovcc64RR,
+                             { conditionOperand(ConditionCode::Below),
+                               _writer.useDef(result),
+                               _writer.use(registerOf(operands[0])) });
+                define(index, result);
+                return;
+            }
             case EmitterKind::InterruptFlagAddress: {
                 auto const flag = _writer.general();
                 _writer.emit(
