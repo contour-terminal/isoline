@@ -3586,7 +3586,7 @@ namespace
         assembler.callTo(emitter.labels().hostAdapters->labelOf(parameters, results));
         assembler.emit(Mnemonic::Test64RR, { gpr(HostAdapterRecord), gpr(HostAdapterRecord) });
         assembler.jumpTo(slow, ConditionCode::NotEqual);
-        if (!results.empty() && !(results.size() == 1 && results[0] != Type::V128))
+        if (!results.empty() && (results.size() != 1 || results[0] == Type::V128))
             assembler.jumpTo(cellResults);
         else if (ending == HostCallEnding::Resumes)
             assembler.jumpTo(path.resume);
@@ -3691,7 +3691,7 @@ void emitHostAdapter(Assembler& assembler,
     // FunctionEntry poll and its charge in the reference's order. The host frame's stack values are only
     // checked: nothing can observe a leaf's charge, which runtime::callHostFunction() would release as soon
     // as it returned.
-    auto const cost = static_cast<int64_t>(parameters.size() + results.size() + 1);
+    auto const cost = static_cast<int64_t>(parameters.size()) + static_cast<int64_t>(results.size()) + 1;
     // The cost against the count left: past it, the generic path.
     emit(Mnemonic::Mov64RI, { gpr(Gpr::Rax), immediate(cost) });
     emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::StackValuesLeft)) });

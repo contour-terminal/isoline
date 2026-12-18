@@ -2463,6 +2463,7 @@ TEST_CASE("Contract.executorDescribesItself")
                                               .frameCosts = {},
                                               .tailCodeOffsets = {},
                                               .typedEntryOffsets = {},
+                                              .hostAdapterOffsets = {},
                                               .hostScratchValues = {},
                                               .adapterAreaBytes = {},
                                               .dataRanges = {},

@@ -162,7 +162,9 @@ Outcome callGuest(Path path,
     REQUIRE(module.has_value());
     auto const instance = store.instantiate(*module, imports);
     if (!instance)
-        return Outcome { .instantiated = false };
+        return Outcome {
+            .value = std::nullopt, .trap = std::nullopt, .steps = 0, .polls = {}, .instantiated = false
+        };
     auto const call = instance->typed<uint32_t(uint32_t)>(exportName);
     REQUIRE(call.has_value());
     auto outcome = Outcome {};

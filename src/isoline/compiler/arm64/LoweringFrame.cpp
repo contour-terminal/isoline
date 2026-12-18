@@ -1564,7 +1564,7 @@ void FunctionLowering::typedLeafSite(IAssembler& assembler,
     branch(
         assembler, Mnemonic::Bl, { label() }, localOf(_labels->hostAdapters->labelOf(parameters, results)));
     branch(assembler, Mnemonic::CbnzX, { reg(SecondValue), label() }, slow);
-    if (!results.empty() && !(results.size() == 1 && results[0] != Type::V128))
+    if (!results.empty() && (results.size() != 1 || results[0] == Type::V128))
         branch(assembler, Mnemonic::B, { label() }, cellResults);
     else if (tail)
         leaveFrame(assembler);
@@ -1686,7 +1686,7 @@ void emitHostAdapter(IAssembler& assembler,
     // in x17, which nothing else holds while the words move.
     auto const stackWord = [&](int64_t offset) {
         Require(offset >= 0);
-        if (static_cast<uint64_t>(offset) <= ScaledWordReach)
+        if (std::cmp_less_equal(offset, ScaledWordReach))
             return at(GeneralRegister::StackPointer, offset);
         offsetRegister(assembler,
                        SecondValue,
