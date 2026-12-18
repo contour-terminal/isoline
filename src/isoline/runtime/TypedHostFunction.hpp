@@ -315,6 +315,34 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
 
     /// The thunk of @p Indices words: decodes the arguments, calls, and returns or stores the results. A leaf
     /// it calls itself, its abrupt end left in the frame; a context callable through the executor's frame.
+    /// Decodes nothing more: calls with @p arguments, and returns or stores the results. A leaf it calls
+    /// itself, its abrupt end left in the frame; a context callable through the executor's frame.
+    static TypedHostResult run(void const* callable,
+                               TypedHostFrame* frame,
+                               std::tuple<Args...> const& arguments) noexcept
+    {
+        auto const& self = *static_cast<TypedHostFunction const*>(callable);
+        if constexpr (Kind == TypedHostKind::Leaf)
+        {
+            auto const outcome = self.outcomeOf(nullptr, arguments);
+            if (!outcome)
+            {
+                *frame->abrupt = outcome.error();
+                return failed(*frame, TypedHostAbrupt);
+            }
+            return encoded(*outcome, *frame, TypedHostSucceeded);
+        }
+        else
+        {
+            auto context = ContextCall { .self = &self, .arguments = &arguments, .results = std::nullopt };
+            auto const ran = frame->runContext(frame, Cost, &contextBody, &context);
+            if (ran.status != TypedHostContextReturned)
+                return failed(*frame, ran.status);
+            return encoded(*context.results, *frame, TypedHostContextReturned);
+        }
+    }
+
+    /// The thunk of @p Indices words: each number argument one word, each V128 two.
     template <typename Indices>
     struct Thunk;
     template <std::size_t... W>
@@ -326,35 +354,39 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
         {
             auto const all = std::array<uint64_t, sizeof...(W) + 1> { words..., 0 };
             constexpr auto Offsets = typed::wordOffsetsOf<Args...>();
-            auto const& self = *static_cast<TypedHostFunction const*>(callable);
             auto const arguments = [&]<std::size_t... I>(std::index_sequence<I...>) {
                 return std::tuple<Args...> { typed::TypedValue<Args>::fromWords(all.data() + Offsets[I])... };
             }(std::index_sequence_for<Args...> {});
-            if constexpr (Kind == TypedHostKind::Leaf)
-            {
-                auto const outcome = self.outcomeOf(nullptr, arguments);
-                if (!outcome)
-                {
-                    *frame->abrupt = outcome.error();
-                    return failed(*frame, TypedHostAbrupt);
-                }
-                return encoded(*outcome, *frame, TypedHostSucceeded);
-            }
-            else
-            {
-                auto context =
-                    ContextCall { .self = &self, .arguments = &arguments, .results = std::nullopt };
-                auto const ran = frame->runContext(frame, Cost, &contextBody, &context);
-                if (ran.status != TypedHostContextReturned)
-                    return failed(*frame, ran.status);
-                return encoded(*context.results, *frame, TypedHostContextReturned);
-            }
+            return run(callable, frame, arguments);
         }
     };
 
+#if ISOLINE_TYPED_HOST_NATIVE_VECTORS
+    /// The thunk with each V128 a native vector, in a vector register of the host's convention, and a V128
+    /// result returned as one (its status in the frame): no move between the register files on the way.
+    struct NativeThunk
+    {
+        static std::conditional_t<VectorResult, typed::NativeVector, TypedHostResult> call(
+            void const* callable, TypedHostFrame* frame, typed::NativeParameter<Args>... parameters) noexcept
+        {
+            auto const result =
+                run(callable, frame, std::tuple<Args...> { typed::fromNative<Args>(parameters)... });
+            if constexpr (VectorResult)
+                return typed::nativeVectorOf(result.status, result.value);
+            else
+                return result;
+        }
+    };
+
+    /// The thunk the record holds: the native one.
+    static constexpr auto ThunkEntry = &NativeThunk::call;
+#else
+    /// The thunk the record holds: the one of words.
+    static constexpr auto ThunkEntry = &Thunk<std::make_index_sequence<typed::WordsOf<Args...>>>::call;
+#endif
+
     F _function;
-    TypedHostRecord _record { .thunk = std::bit_cast<std::uintptr_t>(
-                                  &Thunk<std::make_index_sequence<typed::WordsOf<Args...>>>::call),
+    TypedHostRecord _record { .thunk = std::bit_cast<std::uintptr_t>(ThunkEntry),
                               .callable = this,
                               .kind = Kind };
 };

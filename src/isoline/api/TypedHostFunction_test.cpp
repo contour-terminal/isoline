@@ -254,7 +254,7 @@ TEST_CASE("TypedHostFunction.theThunkTakesWordsAndReturnsOneResultInItsValue", "
     CHECK(std::bit_cast<double>(result.value) == -2.75);
 }
 
-TEST_CASE("TypedHostFunction.theThunkTakesAVectorAsTwoWordsAndReturnsItInBoth", "[typed-host]")
+TEST_CASE("TypedHostFunction.theThunkTakesAVectorAsTheHostPassesOneAndReturnsItWhole", "[typed-host]")
 {
     auto const function =
         isoline::api::makeTypedHostFunction<V128(uint32_t, V128)>([](uint32_t shift, V128 value) noexcept {
@@ -264,11 +264,22 @@ TEST_CASE("TypedHostFunction.theThunkTakesAVectorAsTwoWordsAndReturnsItInBoth", 
         typeOf({ isoline::binary::I32, isoline::binary::V128 }, { isoline::binary::V128 }));
     REQUIRE(record != nullptr);
     auto frame = TypedHostFrame {};
+#if ISOLINE_TYPED_HOST_NATIVE_VECTORS
+    // A native vector in, a native vector out (arm64): no move between the register files.
+    using Native = isoline::runtime::typed::NativeVector;
+    using Thunk = Native (*)(void const*, TypedHostFrame*, uint64_t, Native) noexcept;
+    auto const result = std::bit_cast<Thunk>(record->thunk)(
+        record->callable, &frame, 5, isoline::runtime::typed::nativeVectorOf(10, 20));
+    CHECK(vgetq_lane_u64(result, 0) == 25U);
+    CHECK(vgetq_lane_u64(result, 1) == 10U);
+#else
+    // Two words in, the low 64 bits first; the result whole in the result's two words.
     auto const result = callThunk(*record, frame, uint64_t { 5 }, uint64_t { 10 }, uint64_t { 20 });
-    // A V128 result comes back whole, the low 64 bits first, its status apart in the frame.
-    CHECK(frame.vectorStatus == isoline::runtime::TypedHostSucceeded);
     CHECK(result.status == 25U);
     CHECK(result.value == 10U);
+#endif
+    // Its status apart in the frame.
+    CHECK(frame.vectorStatus == isoline::runtime::TypedHostSucceeded);
 }
 
 TEST_CASE("TypedHostFunction.theThunkReturnsSeveralResultsInCells", "[typed-host]")
@@ -315,7 +326,7 @@ TEST_CASE("TypedHostFunction.theThunkLeavesAnAbruptEndInTheFrame", "[typed-host]
     CHECK(returned.value == 9U);
 }
 
-TEST_CASE("TypedHostFunction.anArgumentAfterAVectorStartsPastItsTwoWords", "[typed-host]")
+TEST_CASE("TypedHostFunction.anArgumentAfterAVectorIsItsOwn", "[typed-host]")
 {
     auto const function = isoline::api::makeTypedHostFunction<uint64_t(V128, uint32_t)>(
         [](V128 value, uint32_t extra) noexcept {
@@ -325,11 +336,18 @@ TEST_CASE("TypedHostFunction.anArgumentAfterAVectorStartsPastItsTwoWords", "[typ
         typeOf({ isoline::binary::V128, isoline::binary::I32 }, { isoline::binary::I64 }));
     REQUIRE(record != nullptr);
     auto frame = TypedHostFrame {};
+#if ISOLINE_TYPED_HOST_NATIVE_VECTORS
+    using Thunk = TypedHostResult (*)(
+        void const*, TypedHostFrame*, isoline::runtime::typed::NativeVector, uint64_t) noexcept;
+    auto const result = std::bit_cast<Thunk>(record->thunk)(
+        record->callable, &frame, isoline::runtime::typed::nativeVectorOf(1, 2), 3);
+#else
+    // The word after a V128's two.
     auto const result = callThunk(*record, frame, uint64_t { 1 }, uint64_t { 2 }, uint64_t { 3 });
+#endif
     CHECK(result.status == isoline::runtime::TypedHostSucceeded);
     CHECK(result.value == 123U);
 }
-
 TEST_CASE("TypedHostFunction.aVectorResultsAbruptEndLeavesTheNextCallItsOwn", "[typed-host]")
 {
     // A V128 result's status waits in the frame (TypedHostFrame::vectorStatus), spent once read: a trap, then

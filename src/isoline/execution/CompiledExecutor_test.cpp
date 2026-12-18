@@ -2514,15 +2514,54 @@ TEST_CASE("Contract.prepareInstanceSynchronizesTheThread")
           == std::vector { InstructionCacheCall::Synchronize, InstructionCacheCall::SynchronizeThisThread });
 }
 
-TEST_CASE("CompiledExecutor.hostCallReturnSynchronizesTheThread")
+namespace
+{
+/// The thread's stack bounds, its key the test's to say (none, or a number it changes).
+class KeyedStackBounds final: public isoline::execution::IStackBounds
+{
+  public:
+    explicit KeyedStackBounds(std::optional<uint64_t> key): _key { key } {}
+
+    [[nodiscard]] std::expected<std::uintptr_t, isoline::execution::StackBoundsError> lowestUsableAddress()
+        const noexcept override
+    {
+        return _thread.lowestUsableAddress();
+    }
+
+    [[nodiscard]] std::optional<uint64_t> threadKey() const noexcept override { return _key; }
+
+    /// Changes the key, as a fiber resumed on another thread finds.
+    void moveToAnotherThread() noexcept { _key = _key.value_or(0) + 1; }
+
+  private:
+    isoline::execution::ThreadStackBounds _thread;
+    std::optional<uint64_t> _key;
+};
+} // namespace
+
+TEST_CASE("CompiledExecutor.hostCallReturnSynchronizesTheThreadWhereItMayHaveChanged")
 {
     // A host call may switch stacks (StackSwitch::MayYield), and come back on another thread, a fiber resumed
     // there: before compiled code goes on, which may call code sealed while it was away, the thread it came
     // back on synchronizes itself through the calling code's memory, as at prepareInstance() (an isb on
-    // arm64; nothing where instruction fetch is coherent).
+    // arm64; nothing where instruction fetch is coherent). A call that came back on the thread it left, the
+    // store's callable generation unchanged (no code instantiated meanwhile), reaches no code the thread has
+    // not synchronized with, and skips it; where the thread's key is unknown, it always synchronizes.
     using isoline::platform::testing::InstructionCacheCall;
     if (!hostRunsCompiledCode())
         SKIP("the compiled engine runs no code on this host");
+    struct Case
+    {
+        std::string_view name;
+        std::optional<uint64_t> key; ///< The thread's key; none for unknown.
+        bool moves = false;          ///< Whether the call comes back on another thread.
+        bool synchronizes = false;   ///< Whether the thread synchronizes after it.
+    };
+    auto const row =
+        GENERATE(Case { .name = "same thread", .key = 7, .moves = false, .synchronizes = false },
+                 Case { .name = "another thread", .key = 7, .moves = true, .synchronizes = true },
+                 Case { .name = "no key", .key = std::nullopt, .moves = false, .synchronizes = true });
+    CAPTURE(row.name);
     auto virtualMemory = isoline::platform::SystemVirtualMemory {};
     auto jitMemory = isoline::platform::SystemJitMemory {};
     auto const membarrier = isoline::platform::makeSystemMembarrier();
@@ -2541,20 +2580,27 @@ TEST_CASE("CompiledExecutor.hostCallReturnSynchronizesTheThread")
                                                  .controlFlowGuard = controlFlowGuard,
                                                  .unwindRegistration = unwindRegistration });
     REQUIRE(memory.has_value());
+    auto bounds = KeyedStackBounds { row.key };
     auto callsDuringTheHost = std::size_t { 0 };
     auto const host =
         hostImport(isoline::binary::FuncType {}, [&](HostContext&, std::span<Value const>, std::span<Value>) {
             callsDuringTheHost = recording.calls().size();
+            if (row.moves)
+                bounds.moveToAnotherThread();
             return HostOutcome {};
         });
-    auto instance = compiled(R"((module (import "host" "f" (func $f)) (func (export "g") (call $f))))",
-                             InstanceOptions { .imports = host, .codeMemory = memory->get() },
-                             Production);
+    auto instance =
+        compiled(R"((module (import "host" "f" (func $f)) (func (export "g") (call $f))))",
+                 InstanceOptions { .imports = host, .bounds = &bounds, .codeMemory = memory->get() },
+                 Production);
     REQUIRE(instance->call(0, {}).has_value());
     REQUIRE(callsDuringTheHost > 0);
-    CHECK(std::vector(recording.calls().begin() + static_cast<std::ptrdiff_t>(callsDuringTheHost),
-                      recording.calls().end())
-          == std::vector { InstructionCacheCall::SynchronizeThisThread });
+    auto const after = std::vector(
+        recording.calls().begin() + static_cast<std::ptrdiff_t>(callsDuringTheHost), recording.calls().end());
+    if (row.synchronizes)
+        CHECK(after == std::vector { InstructionCacheCall::SynchronizeThisThread });
+    else
+        CHECK(after.empty());
 }
 
 TEST_CASE("CompiledExecutor.executionStateStartsACacheLine")

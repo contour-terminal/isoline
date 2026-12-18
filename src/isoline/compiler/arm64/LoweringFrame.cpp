@@ -1697,24 +1697,28 @@ void emitHostAdapter(IAssembler& assembler,
          Mnemonic::SubImmediateX,
          { reg(SecondValue), reg(SecondValue), immediate(1), immediate(0) });
     emit(assembler, Mnemonic::StrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
-    // 3. The thunk's words under the host convention: thunk(callable, frame, words...).
+    // 3. The thunk's arguments under the host convention: thunk(callable, frame, arguments...), each number a
+    // 64-bit word, each V128 a native vector (runtime::typed::NativeVector), in the convention's vector
+    // registers; a V128 result comes back in v0 (ISOLINE_TYPED_HOST_NATIVE_VECTORS).
     struct Word
     {
         Type type;                     ///< Its parameter's type.
-        uint32_t part = 0;             ///< A V128's half: 0 the low, 1 the high.
         machine::ValueLocation source; ///< Its parameter's place.
     };
     auto words = std::pmr::vector<Word> { &memory };
+    auto thunkTypes = std::pmr::vector<Type>(2, Type::I64, &memory);
     for (auto const [index, type]: core::views::enumerate(parameters))
     {
-        auto const& source = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
-        words.push_back(Word { .type = type, .part = 0, .source = source });
-        if (type == Type::V128)
-            words.push_back(Word { .type = type, .part = 1, .source = source });
+        words.push_back(
+            Word { .type = type,
+                   .source = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)] });
+        thunkTypes.push_back(type == Type::V128 ? Type::V128 : Type::I64);
     }
-    auto const thunkTypes = std::pmr::vector<Type>(words.size() + 2, Type::I64, &memory);
-    auto const thunkResults = std::array { Type::I64, Type::I64 };
+    auto const vectorResult = results.size() == 1 && results[0] == Type::V128;
+    auto const thunkResults = vectorResult ? std::pmr::vector<Type>({ Type::V128 }, &memory)
+                                           : std::pmr::vector<Type>({ Type::I64, Type::I64 }, &memory);
     auto const host = machine::assignCall(pseudoRows::Host, thunkTypes, thunkResults, memory);
+    constexpr auto VectorScratch = physical(FloatRegister::V16);
     auto const outgoing = static_cast<uint64_t>(host.arguments.memoryBytes);
     if (outgoing != 0)
         moveStackPointer(assembler, outgoing, StackDirection::Down);
@@ -1736,6 +1740,24 @@ void emitHostAdapter(IAssembler& assembler,
                        StackDirection::Up);
         return at(SecondValue, 0);
     };
+    // A V128 argument into vector register @p target from its source.
+    auto const loadVector = [&](PhysicalRegister target, Word const& word) {
+        if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
+        {
+            if (*inRegister != target)
+                emit(assembler,
+                     Mnemonic::OrrSixteenBytes,
+                     { operandOf(target), operandOf(*inRegister), operandOf(*inRegister) });
+            return;
+        }
+        auto const offset = shift + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes);
+        offsetRegister(assembler,
+                       SecondValue,
+                       GeneralRegister::StackPointer,
+                       static_cast<uint64_t>(offset),
+                       StackDirection::Up);
+        emit(assembler, Mnemonic::LdrQ, { operandOf(target), at(SecondValue, 0) });
+    };
     // A word into general register @p target from its source.
     auto const load = [&](GeneralRegister target, Word const& word) {
         if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
@@ -1744,16 +1766,11 @@ void emitHostAdapter(IAssembler& assembler,
                 moveGeneral(assembler, target, generalOf(*inRegister));
             else if (word.type == Type::F32)
                 emit(assembler, Mnemonic::FmovWS, { reg(target), operandOf(*inRegister) });
-            else if (word.part == 0)
-                emit(assembler, Mnemonic::FmovXD, { reg(target), operandOf(*inRegister) });
             else
-                emit(assembler,
-                     Mnemonic::UmovDoubleword,
-                     { reg(target), operandOf(*inRegister), immediate(1) });
+                emit(assembler, Mnemonic::FmovXD, { reg(target), operandOf(*inRegister) });
             return;
         }
-        auto const offset = shift + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes)
-                            + (static_cast<int64_t>(word.part) * WordBytes);
+        auto const offset = shift + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes);
         emit(assembler, Mnemonic::LdrX, { reg(target), stackWord(offset) });
     };
     auto const isGeneral = [](machine::ValueLocation const& location) {
@@ -1766,6 +1783,14 @@ void emitHostAdapter(IAssembler& assembler,
         auto const destination = destinationOf(static_cast<std::size_t>(index));
         if (auto const* const slot = std::get_if<machine::StackOffset>(&destination))
         {
+            if (word.type == Type::V128)
+            {
+                loadVector(VectorScratch, word);
+                offsetRegister(
+                    assembler, SecondValue, GeneralRegister::StackPointer, slot->bytes, StackDirection::Up);
+                emit(assembler, Mnemonic::StrQ, { operandOf(VectorScratch), at(SecondValue, 0) });
+                continue;
+            }
             load(Scratch, word);
             emit(assembler, Mnemonic::StrX, { reg(Scratch), stackWord(static_cast<int64_t>(slot->bytes)) });
         }
@@ -1787,6 +1812,19 @@ void emitHostAdapter(IAssembler& assembler,
         auto const destination = destinationOf(static_cast<std::size_t>(index));
         if (isGeneral(destination) && !isGeneral(word.source))
             load(generalOf(std::get<PhysicalRegister>(destination)), word);
+    }
+    // V128s into their vector registers, the lowest first: a V128's register is at or below its parameter's,
+    // which every float before it pushes up in the internal convention and not in the thunk's, so none is
+    // overwritten before it is read; the floats left for words above.
+    for (auto const [index, word]: core::views::enumerate(words))
+    {
+        auto const destination = destinationOf(static_cast<std::size_t>(index));
+        auto const* const target = std::get_if<PhysicalRegister>(&destination);
+        if (word.type != Type::V128 || target == nullptr)
+            continue;
+        if (auto const* const source = std::get_if<PhysicalRegister>(&word.source))
+            Require(target->number <= source->number);
+        loadVector(*target, word);
     }
     offsetRegister(assembler,
                    GeneralRegister::X1,
@@ -1853,10 +1891,11 @@ void emitHostAdapter(IAssembler& assembler,
     if (vector)
     {
         auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
-        emit(assembler, Mnemonic::FmovDX, { operandOf(target), reg(GeneralRegister::X0) });
-        emit(assembler,
-             Mnemonic::InsGeneralDoubleword,
-             { operandOf(target), immediate(1), reg(GeneralRegister::X1) });
+        auto const returned = std::get<PhysicalRegister>(host.results.locations[0]);
+        if (target != returned)
+            emit(assembler,
+                 Mnemonic::OrrSixteenBytes,
+                 { operandOf(target), operandOf(returned), operandOf(returned) });
     }
     else if (results.size() == 1)
     {
@@ -1890,23 +1929,33 @@ void emitHostAdapter(IAssembler& assembler,
     // The HostReturn poll's slow path: PollSlow, the outcome kept around it; nothing else lives here.
     assembler.bind(slowReturn);
     auto const pollFailed = assembler.label();
+    // A V128 result waits in v0, which PollSlow may clobber: kept below the pair.
+    auto const keptBytes = vector ? 2 * KeptBytes : KeptBytes;
     emit(assembler,
          Mnemonic::StpXPreIndex,
          { reg(GeneralRegister::X0),
            reg(GeneralRegister::X1),
-           at(GeneralRegister::StackPointer, -KeptBytes) });
+           at(GeneralRegister::StackPointer, -keptBytes) });
+    if (vector)
+        emit(assembler,
+             Mnemonic::StrQ,
+             { operandOf(physical(FloatRegister::V0)), at(GeneralRegister::StackPointer, KeptBytes) });
     callStubNow(assembler,
                 RuntimeStub::PollSlow,
                 static_cast<int64_t>(std::to_underlying(runtime::PollSite::HostReturn)),
                 pollFailed,
                 memory);
+    if (vector)
+        emit(assembler,
+             Mnemonic::LdrQ,
+             { operandOf(physical(FloatRegister::V0)), at(GeneralRegister::StackPointer, KeptBytes) });
     emit(
         assembler,
         Mnemonic::LdpXPostIndex,
-        { reg(GeneralRegister::X0), reg(GeneralRegister::X1), at(GeneralRegister::StackPointer, KeptBytes) });
+        { reg(GeneralRegister::X0), reg(GeneralRegister::X1), at(GeneralRegister::StackPointer, keptBytes) });
     branch(assembler, Mnemonic::B, { label() }, polled);
     assembler.bind(pollFailed);
-    moveStackPointer(assembler, static_cast<uint64_t>(KeptBytes), StackDirection::Up);
+    moveStackPointer(assembler, static_cast<uint64_t>(keptBytes), StackDirection::Up);
     clearStatus();
     branch(assembler, Mnemonic::B, { label() }, pending);
     // The Abrupt the thunk left in the frame, pending: the stub never succeeds.
