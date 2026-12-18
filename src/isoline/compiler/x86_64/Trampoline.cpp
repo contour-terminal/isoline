@@ -565,12 +565,59 @@ namespace
         }
     };
 
-    /// Moves every argument of @p layout straight to the function's register for it (movesInRegisters()).
+    /// Where a typed entry that moves its arguments in registers keeps the record across the call, when its
+    /// results come back in cells: a register the host's conventions and the internal one both preserve,
+    /// which the entry's frame saves and restores.
+    constexpr auto KeptRecord = Gpr::Rbx;
+
+    /// Whether every argument of @p layout moves straight from the host's register to the function's, as
+    /// movesInRegisters() asks and wider: a v128, which the host passes by pointer, is loaded from it before
+    /// any other move, so onto no register a host argument is in; and results in cells are stored from the
+    /// function's registers through the record kept in KeptRecord. Only a function argument or result in
+    /// memory takes the area.
+    [[nodiscard]] bool x64MovesInRegisters(TypedEntryLayout const& layout) noexcept
+    {
+        if (layout.internal.arguments.memoryBytes != 0
+            || layout.internal.arguments.locations.size() != layout.parameters.size()
+            || !std::ranges::all_of(layout.internal.results.locations, [](auto const& location) {
+                   return std::holds_alternative<PhysicalRegister>(location);
+               }))
+            return false;
+        for (auto const [index, parameter]: core::views::enumerate(layout.parameters))
+        {
+            auto const position = static_cast<std::size_t>(index);
+            auto const& target = layout.internal.arguments.locations[position];
+            if (!std::holds_alternative<PhysicalRegister>(layout.host.locations[position + 1])
+                || !std::holds_alternative<PhysicalRegister>(target))
+                return false;
+            auto const later = parameter == Type::V128
+                                   ? std::span { layout.host.locations }
+                                   : std::span { layout.host.locations }.subspan(position + 2);
+            if (std::ranges::contains(later, target))
+                return false;
+        }
+        return true;
+    }
+
+    /// Moves every argument of @p layout straight to the function's register for it (x64MovesInRegisters()):
+    /// the v128s first, each loaded from the pointer the host passed, then the others in order.
     void moveArgumentsInRegisters(Assembler& assembler, TypedEntryLayout const& layout)
     {
         for (auto const [index, parameter]: core::views::enumerate(layout.parameters))
         {
+            if (parameter != Type::V128)
+                continue;
             auto const position = static_cast<std::size_t>(index);
+            auto const from = std::get<PhysicalRegister>(layout.host.locations[position + 1]);
+            auto const to = std::get<PhysicalRegister>(layout.internal.arguments.locations[position]);
+            assembler.emit(valueFormOf(Type::V128).load,
+                           { operandOf(to), at(static_cast<Gpr>(from.number)) });
+        }
+        for (auto const [index, parameter]: core::views::enumerate(layout.parameters))
+        {
+            auto const position = static_cast<std::size_t>(index);
+            if (parameter == Type::V128)
+                continue;
             auto const from = std::get<PhysicalRegister>(layout.host.locations[position + 1]);
             auto const to = std::get<PhysicalRegister>(layout.internal.arguments.locations[position]);
             if (from != to)
@@ -636,13 +683,17 @@ namespace
         }
     }
 
-    /// Stores every result of the function into its cell of the record's, whose pointer @p area kept.
-    void storeResultCells(Assembler& assembler, TypedEntryArea const& area)
+    /// Stores every result of the function into its cell of the record's, whose pointer @p kept holds: the
+    /// area's first word, or KeptRecord. A cell gets its value's bytes alone, which is all TypedCall reads of
+    /// it.
+    void storeResultCells(Assembler& assembler, TypedEntryArea const& area, MachineOperand const& kept)
     {
         auto const& layout = *area.layout;
         // Each result into its cell as it is read. r10 and r11 return no result of the internal convention,
         // nor does xmm15.
-        assembler.emit(Mnemonic::Mov64RM, { gpr(EntryRecord), area.wordAt(0) });
+        assembler.emit(std::holds_alternative<machine::RegisterOperand>(kept) ? Mnemonic::Mov64RR
+                                                                              : Mnemonic::Mov64RM,
+                       { gpr(EntryRecord), kept });
         assembler.emit(Mnemonic::Mov64RM,
                        { gpr(EntryRecord), recordAt(offsetof(TypedEntryRecord, results)) });
         for (auto const [index, location]: core::views::enumerate(layout.internal.results.locations))
@@ -659,9 +710,6 @@ namespace
                     { operandOf(source),
                       area.at(static_cast<int64_t>(layout.resultArea)
                               + static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes)) });
-            assembler.emit(Mnemonic::Mov64MI32, { recordAt(static_cast<std::size_t>(cell)), immediate(0) });
-            assembler.emit(Mnemonic::Mov64MI32,
-                           { recordAt(static_cast<std::size_t>(cell + WordBytes)), immediate(0) });
             assembler.emit(valueFormOf(result).store,
                            { recordAt(static_cast<std::size_t>(cell)), operandOf(source) });
         }
@@ -689,7 +737,9 @@ void X64Target::emitTypedEntry(binary::FuncType const& type,
     auto const saves = hostSavesOf(host, memory);
     auto const floatArea = saves.floatAreaBytes();
     auto const pushed = WordBytes * static_cast<int64_t>(saves.general.size());
-    auto const direct = movesInRegisters(*layout);
+    auto const direct = x64MovesInRegisters(*layout);
+    // Where the record is kept in KeptRecord across the call, the entry's exit gives the host its own back.
+    auto const keepsRecord = direct && layout->result == TypedEntryResult::Cells;
     auto const area = direct ? int64_t { 0 } : static_cast<int64_t>(layout->areaBytes);
     buildTrampolineFrame(assembler, buffer, saves);
     // The record out of the argument registers, then the pinned registers from it.
@@ -704,6 +754,12 @@ void X64Target::emitTypedEntry(binary::FuncType const& type,
     if (direct)
     {
         moveArgumentsInRegisters(assembler, *layout);
+        if (keepsRecord)
+        {
+            Require(std::ranges::contains(saves.general, KeptRecord)
+                    && WasmInternalConvention.calleeSaved.contains(physical(KeptRecord)));
+            emit(Mnemonic::Mov64RR, { gpr(KeptRecord), gpr(EntryRecord) });
+        }
     }
     else
     {
@@ -721,12 +777,13 @@ void X64Target::emitTypedEntry(binary::FuncType const& type,
     leaveOnPending(assembler, trapExit);
     if (layout->result == TypedEntryResult::Cells)
     {
-        storeResultCells(assembler, frame);
+        storeResultCells(assembler, frame, direct ? gpr(KeptRecord) : frame.wordAt(0));
     }
     // What the function's return did not give back: the pinned registers, which this entry set, and those the
     // host's convention preserves and the internal one does not. Each from its save, by the frame pointer.
     for (auto const [index, reg]: core::views::enumerate(saves.general))
-        if (reg == Gpr::R14 || reg == Gpr::R15 || !WasmInternalConvention.calleeSaved.contains(physical(reg)))
+        if (reg == Gpr::R14 || reg == Gpr::R15 || !WasmInternalConvention.calleeSaved.contains(physical(reg))
+            || (keepsRecord && reg == KeptRecord))
             emit(Mnemonic::Mov64RM,
                  { gpr(reg), at(Gpr::Rbp, -(WordBytes * (static_cast<int64_t>(index) + 1))) });
     for (auto const [index, reg]: core::views::enumerate(saves.floats))
