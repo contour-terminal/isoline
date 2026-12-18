@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+// How C++ types stand for WebAssembly values: shared by typed calls into the guest (api::TypedCall,
+// docs/design/typed-host-calls.md) and typed host functions (TypedHostFunction.hpp,
+// docs/design/typed-host-functions.md).
+
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <tuple>
+#include <type_traits>
+
+#include <isoline/binary/Types.hpp>
+#include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/Value.hpp>
+
+namespace isoline::runtime::typed
+{
+
+/// How the C++ type @p T stands for a WebAssembly type: whether it matches one, how a value of it crosses
+/// the checked path (a Value) and the fast one (the C type a typed entry takes,
+/// compiler::typedEntryArgumentOf()). Undefined for a type that stands for none.
+template <typename T>
+struct TypedValue;
+
+/// The numbers: @p Number is the Value alternative, whose bits are @p T's.
+template <typename T, typename Number, binary::ValueKind Kind>
+struct TypedNumber
+{
+    using Bits = decltype(Number::bits);
+    static_assert(sizeof(T) == sizeof(Bits));
+
+    /// What a typed entry takes it as: a word of its register class.
+    using Host = std::conditional_t<std::is_floating_point_v<T>, double, uint64_t>;
+
+    [[nodiscard]] static bool matches(binary::ValueType const& type) noexcept { return type.kind == Kind; }
+    [[nodiscard]] static Value toValue(T value) noexcept
+    {
+        return Number { .bits = std::bit_cast<Bits>(value) };
+    }
+    [[nodiscard]] static T fromValue(Value const& value) noexcept
+    {
+        return std::bit_cast<T>(std::get<Number>(value).bits);
+    }
+    [[nodiscard]] static Host toHost(T const& value) noexcept
+    {
+        return std::bit_cast<Host>(uint64_t { std::bit_cast<Bits>(value) });
+    }
+    [[nodiscard]] static T fromHost(Host value) noexcept
+    {
+        return std::bit_cast<T>(static_cast<Bits>(std::bit_cast<uint64_t>(value)));
+    }
+    [[nodiscard]] static T fromCell(runtime::RawValue const& cell) noexcept
+    {
+        return std::bit_cast<T>(static_cast<Bits>(std::bit_cast<std::array<uint64_t, 2>>(cell)[0]));
+    }
+
+    /// The 64-bit words a typed host function's thunk takes it as: its bits, zero-extended.
+    static constexpr auto Words = std::size_t { 1 };
+    [[nodiscard]] static T fromWords(uint64_t const* words) noexcept
+    {
+        return std::bit_cast<T>(static_cast<Bits>(words[0]));
+    }
+    [[nodiscard]] static uint64_t toWord(T value) noexcept { return uint64_t { std::bit_cast<Bits>(value) }; }
+    [[nodiscard]] static runtime::RawValue toCell(T value) noexcept
+    {
+        return std::bit_cast<runtime::RawValue>(std::array<uint64_t, 2> { toWord(value), 0 });
+    }
+};
+
+template <>
+struct TypedValue<int32_t>: TypedNumber<int32_t, I32, binary::ValueKind::I32>
+{
+};
+template <>
+struct TypedValue<uint32_t>: TypedNumber<uint32_t, I32, binary::ValueKind::I32>
+{
+};
+template <>
+struct TypedValue<int64_t>: TypedNumber<int64_t, I64, binary::ValueKind::I64>
+{
+};
+template <>
+struct TypedValue<uint64_t>: TypedNumber<uint64_t, I64, binary::ValueKind::I64>
+{
+};
+template <>
+struct TypedValue<float>: TypedNumber<float, F32, binary::ValueKind::F32>
+{
+};
+template <>
+struct TypedValue<double>: TypedNumber<double, F64, binary::ValueKind::F64>
+{
+};
+
+template <>
+struct TypedValue<V128>
+{
+    using Host = void const*;
+
+    [[nodiscard]] static bool matches(binary::ValueType const& type) noexcept
+    {
+        return type.kind == binary::ValueKind::V128;
+    }
+    [[nodiscard]] static Value toValue(V128 const& value) noexcept { return value; }
+    [[nodiscard]] static V128 fromValue(Value const& value) noexcept { return std::get<V128>(value); }
+    [[nodiscard]] static Host toHost(V128 const& value) noexcept { return &value; }
+    [[nodiscard]] static V128 fromCell(runtime::RawValue const& cell) noexcept
+    {
+        return V128 { .lanes = std::bit_cast<std::array<uint64_t, 2>>(cell) };
+    }
+
+    /// Two words, the low 64 bits first.
+    static constexpr auto Words = std::size_t { 2 };
+    [[nodiscard]] static V128 fromWords(uint64_t const* words) noexcept
+    {
+        return V128 { .lanes = { words[0], words[1] } };
+    }
+    [[nodiscard]] static runtime::RawValue toCell(V128 const& value) noexcept
+    {
+        return std::bit_cast<runtime::RawValue>(value.lanes);
+    }
+};
+
+/// A reference of any type: each value passed is checked against its parameter's type and its store, so a
+/// signature with one takes the checked path alone.
+template <>
+struct TypedValue<Ref>
+{
+    [[nodiscard]] static bool matches(binary::ValueType const& type) noexcept
+    {
+        return type.kind == binary::ValueKind::Ref;
+    }
+    [[nodiscard]] static Value toValue(Ref const& value) noexcept { return value; }
+    [[nodiscard]] static Ref fromValue(Value const& value) noexcept { return std::get<Ref>(value); }
+};
+
+/// The results of @p R as a list: none for void, a tuple's elements, else the one.
+template <typename R>
+struct TypedResults
+{
+    using List = std::tuple<R>;
+};
+template <>
+struct TypedResults<void>
+{
+    using List = std::tuple<>;
+};
+template <typename... Rs>
+struct TypedResults<std::tuple<Rs...>>
+{
+    using List = std::tuple<Rs...>;
+};
+
+} // namespace isoline::runtime::typed

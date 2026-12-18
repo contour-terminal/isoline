@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+// Typed host functions (docs/design/typed-host-functions.md): a C++ callable of a static signature, which
+// compiled code calls natively through its thunk, and every other engine through IHostFunction::call().
+
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+
+#include <isoline/binary/Types.hpp>
+#include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/HostFunction.hpp>
+#include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/TypedValue.hpp>
+#include <isoline/runtime/Value.hpp>
+
+namespace isoline::runtime
+{
+
+/// What a typed host function's callable may reach, which decides what its call must do around it.
+enum class TypedHostKind : uint8_t
+{
+    Leaf,    ///< It takes no HostContext: it cannot reach the store, so its call settles nothing.
+    Context, ///< It takes a HostContext& first: its call settles the budget and opens a host call's scope.
+};
+
+/// What a thunk returns, shaped as a runtime stub's result (two 64-bit words), so that generated code calls
+/// it as it calls a stub on every host convention.
+struct TypedHostResult
+{
+    /// TypedHostSucceeded, or TypedHostAbrupt: the call ended abruptly, its Abrupt in TypedHostFrame::abrupt.
+    uint64_t status = 0;
+    /// The one result's bits, zero-extended, where the signature has one that is not a V128; else 0.
+    uint64_t value = 0;
+};
+static_assert(std::is_trivially_copyable_v<TypedHostResult>
+              && sizeof(TypedHostResult) == 2 * sizeof(uint64_t));
+
+/// A thunk's status: the call returned.
+inline constexpr auto TypedHostSucceeded = uint64_t { 0 };
+/// A thunk's status: the call ended abruptly, its Abrupt left in TypedHostFrame::abrupt.
+inline constexpr auto TypedHostAbrupt = uint64_t { 1 };
+
+/// What a thunk is given besides its callable and its arguments: where what does not fit its result goes, and
+/// what a context callable reaches. The execution state holds one, which every typed call of it shares.
+struct TypedHostFrame
+{
+    /// Where the results go when there are several, or one is a V128: one cell each, in order.
+    RawValue* results = nullptr;
+    /// Where an abrupt end is left (TypedHostAbrupt).
+    std::optional<Abrupt>* abrupt = nullptr;
+    /// What a context callable is given (TypedHostKind::Context); null for a leaf's call.
+    HostContext* context = nullptr;
+};
+
+/// What a typed host function's dispatch row points at (runtime::FunctionDispatch::context).
+struct TypedHostRecord
+{
+    /// The thunk's address: `TypedHostResult thunk(void const* callable, TypedHostFrame* frame, uint64_t words...)`,
+    /// one word per number argument (its bits, zero-extended) and two per V128 (the low 64 bits first).
+    std::uintptr_t thunk = 0;
+    void const* callable = nullptr;           ///< What the thunk calls, its first argument.
+    TypedHostKind kind = TypedHostKind::Leaf; ///< What its call must do around it.
+};
+
+namespace typed
+{
+    /// Whether @p T stands for a WebAssembly value a typed host function may take or return: a number or a
+    /// V128. A reference needs the store to be escaped, so a signature with one is made by makeHostFunction()
+    /// alone.
+    template <typename T>
+    concept HostValue = requires(uint64_t const* words) {
+        { TypedValue<T>::Words } -> std::convertible_to<std::size_t>;
+        { TypedValue<T>::fromWords(words) } -> std::same_as<T>;
+    };
+
+    /// Whether every element of tuple @p List is a HostValue.
+    template <typename List>
+    inline constexpr bool AllHostValues = false;
+    template <typename... Ts>
+    inline constexpr bool AllHostValues<std::tuple<Ts...>> = (HostValue<Ts> && ...);
+
+    /// The words that @p Args take, in all.
+    template <typename... Args>
+    inline constexpr auto WordsOf = (std::size_t { 0 } + ... + TypedValue<Args>::Words);
+
+    /// Where each of @p Args starts among the words.
+    template <typename... Args>
+    [[nodiscard]] consteval std::array<std::size_t, sizeof...(Args)> wordOffsetsOf() noexcept
+    {
+        auto offsets = std::array<std::size_t, sizeof...(Args)> {};
+        auto next = std::size_t { 0 };
+        auto index = std::size_t { 0 };
+        ((offsets[index++] = next, next += TypedValue<Args>::Words), ...);
+        return offsets;
+    }
+
+    /// The result type @p Returned stands for: itself, or what a std::expected of an Abrupt holds.
+    template <typename Returned>
+    struct ResultOf
+    {
+        using Type = Returned;
+        static constexpr bool Fallible = false;
+    };
+    template <typename R>
+    struct ResultOf<std::expected<R, Abrupt>>
+    {
+        using Type = R;
+        static constexpr bool Fallible = true;
+    };
+
+    /// The results of @p R as a tuple (TypedResults).
+    template <typename R>
+    using ResultsOf = TypedResults<R>::List;
+
+    /// A word of the thunk's, by index: what expands `uint64_t` once per word.
+    template <std::size_t>
+    using Word = uint64_t;
+} // namespace typed
+
+/// Whether the C++ signature @p Signature is one a typed host function may have: `R(Args...)`, every argument
+/// a number or a V128, R void, one of those, or a std::tuple of them.
+template <typename Signature>
+inline constexpr bool IsTypedHostSignature = false;
+template <typename R, typename... Args>
+inline constexpr bool IsTypedHostSignature<R(Args...)> =
+    (typed::HostValue<Args> && ...) && typed::AllHostValues<typed::ResultsOf<R>>;
+
+/// A typed host function of the C++ signature @p Signature, `R(Args...)`, calling @p F: a leaf when F takes
+/// `(Args...)`, a context callable when it takes `(HostContext&, Args...)`; F returns R, or a
+/// `std::expected<R, Abrupt>` to end the call abruptly. F must be `noexcept`.
+template <typename Signature, typename F>
+class TypedHostFunction;
+
+template <typename R, typename... Args, typename F>
+class TypedHostFunction<R(Args...), F> final: public IHostFunction
+{
+  public:
+    static_assert(
+        IsTypedHostSignature<R(Args...)>,
+        "a typed host function takes and returns numbers and V128s; one with a reference is made by "
+        "makeHostFunction()");
+
+    /// Whether F takes a HostContext& first.
+    static constexpr auto Kind =
+        std::is_invocable_v<F const&, HostContext&, Args...> ? TypedHostKind::Context : TypedHostKind::Leaf;
+    static_assert(Kind == TypedHostKind::Context || std::is_invocable_v<F const&, Args...>,
+                  "the callable takes the signature's arguments, a HostContext& first or not");
+
+    /// @param function The callable.
+    explicit TypedHostFunction(F function): _function { std::move(function) } {}
+
+    [[nodiscard]] std::expected<void, Abrupt> call(HostContext& context,
+                                                   std::span<Value const> args,
+                                                   std::span<Value> results) noexcept override
+    {
+        auto const arguments = [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return std::tuple<Args...> { typed::TypedValue<Args>::fromValue(args[I])... };
+        }(std::index_sequence_for<Args...> {});
+        return outcomeOf(&context, arguments).transform([&](Stored const& value) {
+            visitResults(value, [&](std::size_t index, auto const& element) {
+                results[index] = typed::TypedValue<std::remove_cvref_t<decltype(element)>>::toValue(element);
+            });
+        });
+    }
+
+    [[nodiscard]] TypedHostRecord const* typedRecord(binary::FuncType const& type) const noexcept override
+    {
+        return type == ownType() ? &_record : nullptr;
+    }
+
+  private:
+    /// What F returns, given what Kind says it takes.
+    [[nodiscard]] static auto returnedOf() noexcept
+    {
+        if constexpr (Kind == TypedHostKind::Context)
+            return std::type_identity<std::invoke_result_t<F const&, HostContext&, Args...>> {};
+        else
+            return std::type_identity<std::invoke_result_t<F const&, Args...>> {};
+    }
+    using Returned = decltype(returnedOf())::type;
+    static constexpr bool Fallible = typed::ResultOf<Returned>::Fallible;
+    static_assert(Fallible ? std::is_same_v<Returned, std::expected<R, Abrupt>>
+                           : (std::is_void_v<R> || std::is_convertible_v<Returned, R>),
+                  "the callable returns the signature's result, or a std::expected<Result, Abrupt>");
+
+    using ResultList = typed::TypedResults<R>::List;
+    /// A call's results as one value: R, or an empty tuple for none.
+    using Stored = std::conditional_t<std::is_void_v<R>, std::tuple<>, R>;
+
+    /// Whether the one result comes back in TypedHostResult::value; else every result goes to the frame's
+    /// cells.
+    static constexpr bool InValue = std::tuple_size_v<ResultList> == 1 && !std::is_same_v<R, V128>;
+
+    /// The function's WebAssembly type.
+    [[nodiscard]] static binary::FuncType ownType()
+    {
+        auto type = binary::FuncType {};
+        (type.params.push_back(binary::ValueType { .kind = kindOf<Args>() }), ...);
+        [&]<typename... Rs>(std::tuple<Rs...>*) {
+            (type.results.push_back(binary::ValueType { .kind = kindOf<Rs>() }), ...);
+        }(static_cast<ResultList*>(nullptr));
+        return type;
+    }
+
+    /// The value kind @p T stands for.
+    template <typename T>
+    [[nodiscard]] static constexpr binary::ValueKind kindOf() noexcept
+    {
+        if constexpr (std::is_same_v<T, V128>)
+            return binary::ValueKind::V128;
+        else if constexpr (std::is_same_v<T, float>)
+            return binary::ValueKind::F32;
+        else if constexpr (std::is_same_v<T, double>)
+            return binary::ValueKind::F64;
+        else if constexpr (sizeof(T) == sizeof(uint32_t))
+            return binary::ValueKind::I32;
+        else
+            return binary::ValueKind::I64;
+    }
+
+    /// Calls the callable with @p arguments, @p context first for a context callable: its results, or how it
+    /// ended abruptly.
+    [[nodiscard]] std::expected<Stored, Abrupt> outcomeOf(HostContext* context,
+                                                          std::tuple<Args...> const& arguments) const noexcept
+    {
+        auto const invoke = [&]() -> Returned {
+            return std::apply(
+                [&](Args const&... values) -> Returned {
+                    if constexpr (Kind == TypedHostKind::Context)
+                        return std::invoke(_function, *context, values...);
+                    else
+                        return std::invoke(_function, values...);
+                },
+                arguments);
+        };
+        if constexpr (Fallible)
+        {
+            auto returned = invoke();
+            if (!returned)
+                return std::unexpected { std::move(returned.error()) };
+            if constexpr (std::is_void_v<R>)
+                return Stored {};
+            else
+                return std::move(*returned);
+        }
+        else if constexpr (std::is_void_v<R>)
+        {
+            invoke();
+            return Stored {};
+        }
+        else
+            return Stored(invoke());
+    }
+
+    /// Visits each result of @p value with its index.
+    template <typename Visit>
+    static void visitResults(Stored const& value, Visit const& visit)
+    {
+        if constexpr (std::is_same_v<Stored, ResultList>)
+            [&]<std::size_t... I>(std::index_sequence<I...>) {
+                (visit(I, std::get<I>(value)), ...);
+            }(std::make_index_sequence<std::tuple_size_v<ResultList>> {});
+        else
+            visit(0, value);
+    }
+
+    /// The thunk of @p Indices words: decodes the arguments, calls, and returns or stores the results.
+    template <typename Indices>
+    struct Thunk;
+    template <std::size_t... W>
+    struct Thunk<std::index_sequence<W...>>
+    {
+        static TypedHostResult call(void const* callable,
+                                    TypedHostFrame* frame,
+                                    typed::Word<W>... words) noexcept
+        {
+            auto const all = std::array<uint64_t, sizeof...(W) + 1> { words..., 0 };
+            constexpr auto Offsets = typed::wordOffsetsOf<Args...>();
+            auto const& self = *static_cast<TypedHostFunction const*>(callable);
+            auto const outcome =
+                self.outcomeOf(frame->context, [&]<std::size_t... I>(std::index_sequence<I...>) {
+                    return std::tuple<Args...> { typed::TypedValue<Args>::fromWords(all.data()
+                                                                                    + Offsets[I])... };
+                }(std::index_sequence_for<Args...> {}));
+            if (!outcome)
+            {
+                *frame->abrupt = outcome.error();
+                return TypedHostResult { .status = TypedHostAbrupt, .value = 0 };
+            }
+            if constexpr (InValue)
+                return TypedHostResult { .status = TypedHostSucceeded,
+                                         .value = typed::TypedValue<R>::toWord(*outcome) };
+            else
+            {
+                visitResults(*outcome, [&](std::size_t index, auto const& element) {
+                    frame->results[index] =
+                        typed::TypedValue<std::remove_cvref_t<decltype(element)>>::toCell(element);
+                });
+                return TypedHostResult {};
+            }
+        }
+    };
+
+    F _function;
+    TypedHostRecord _record { .thunk = std::bit_cast<std::uintptr_t>(
+                                  &Thunk<std::make_index_sequence<typed::WordsOf<Args...>>>::call),
+                              .callable = this,
+                              .kind = Kind };
+};
+
+/// A typed host function of the C++ signature @p Signature calling @p function (TypedHostFunction).
+/// @param function The callable: `(Args...)` or `(HostContext&, Args...)`, returning R or
+///        `std::expected<R, Abrupt>`, `noexcept`.
+/// @return The function, which imports as a host function of its signature's type.
+template <typename Signature, typename F>
+[[nodiscard]] std::shared_ptr<IHostFunction> makeTypedHostFunction(F function)
+{
+    return std::make_shared<TypedHostFunction<Signature, F>>(std::move(function));
+}
+
+} // namespace isoline::runtime
