@@ -306,7 +306,7 @@ struct ExecutorInternals
     /// @p executor's execution state for @p store.
     [[nodiscard]] static compiler::ExecutionState& state(CompiledExecutor& executor, runtime::Store& store)
     {
-        return executor.bindingOf(store).state;
+        return *executor.bindingOf(store).state;
     }
 
     /// @p executor's record for @p store.

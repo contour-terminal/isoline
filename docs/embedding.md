@@ -531,8 +531,13 @@ runs straight into the function, some twenty times faster ([performance.md](perf
 - the first on a thread, and the first after the store gained code, a host function or a tag;
 - one made from a host function, while an `InvocationScope` is open, or on a fiber;
 - one of a signature with a `Ref`, whose store is checked;
-- every one in a store with a poll observer, on an interpreter, or on the main thread of FreeBSD;
-- one made while the calling thread's floating-point control is not the default.
+- every one in a store with a poll observer, on an interpreter, or on the main thread of FreeBSD.
+
+Unlike `Store::call()`, which runs the guest under the IEEE defaults whatever the host set, a typed call that runs
+straight into the function finds the calling thread's floating-point control as the host left it, as Wasmtime's calls
+do: a host that changes the rounding mode, or flushes subnormals to zero, restores the defaults before a typed call, or
+its guest computes under its setting. (The owner's decision on #385, 2026-12-18: the check cost 1.4 ns of a call on
+x86-64, where reading MXCSR is slow.)
 
 A thread that calls compiled code by turns with another pays the first-call price at each turn: one store's lane serves
 one thread at a time.

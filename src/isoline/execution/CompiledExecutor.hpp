@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <map>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
 #include <utility>
@@ -31,6 +33,32 @@
 
 namespace isoline::execution
 {
+
+/// Frees an ExecutionState that lineAlignedState() made.
+struct LineAlignedDelete
+{
+    /// Ends @p state and gives its line-aligned storage back.
+    /// @param state The state.
+    void operator()(compiler::ExecutionState* state) const noexcept
+    {
+        state->~ExecutionState();
+        ::operator delete(state, std::align_val_t { compiler::ExecutionStateAlignment });
+    }
+};
+
+/// An ExecutionState that owns its storage.
+using LineAlignedState = std::unique_ptr<compiler::ExecutionState, LineAlignedDelete>;
+
+/// @p initial, in storage of its own that starts a cache line (compiler::ExecutionStateAlignment), so that
+/// where its holder lands never makes a 16-byte access of it straddle two lines (ExecutionState).
+/// @param initial What it holds first.
+/// @return It.
+[[nodiscard]] inline LineAlignedState lineAlignedState(compiler::ExecutionState const& initial)
+{
+    auto* const storage = ::operator new(sizeof(compiler::ExecutionState),
+                                         std::align_val_t { compiler::ExecutionStateAlignment });
+    return LineAlignedState { new (storage) compiler::ExecutionState { initial } };
+}
 
 namespace testing
 {
@@ -261,7 +289,7 @@ class CompiledExecutor final: public runtime::ICodeExecutor
         /// unwind and each invocation's CompiledRoots walk compiled frames by (P5b D18).
         CompiledCodeIndex codeIndex;
         ExecutorRecord record;
-        compiler::ExecutionState state {};
+        LineAlignedState state;
         /// Per instance address, its binding; null for an instance it did not prepare.
         std::vector<std::unique_ptr<InstanceBinding>> instances;
         uint32_t invocations = 0; ///< Its invocations of module functions in progress, nested ones too.
