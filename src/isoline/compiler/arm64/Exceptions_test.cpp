@@ -408,8 +408,9 @@ TEST_CASE("Arm64Exceptions.stubExitRecordsFrameAndReturn")
             immediate -= int64_t { 1 } << 21;
         recorded.push_back(static_cast<uint32_t>(static_cast<int64_t>(offset - 4) + immediate));
     }
-    // One per throw, throw_ref and host call (the tail one's too).
-    CHECK(recorded.size() == 4);
+    // One per throw, throw_ref and host call (the tail one's too), and the host call's typed branch's before
+    // its adapter, for a context callable (docs/design/typed-host-functions.md), at the same site.
+    CHECK(recorded.size() == 5);
     for (auto const returnOffset: recorded)
     {
         INFO("exit at " << returnOffset);

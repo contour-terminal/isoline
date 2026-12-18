@@ -3586,21 +3586,20 @@ namespace
         // A context callable may throw: where the function records exception sites, its exit, as the generic
         // path's CallHost records it, which the executor's frame around the call spends. A leaf records none,
         // so that no pair outlives its call.
-        auto const returned = assembler.label();
         if (emitter.recordsExits())
         {
             auto const leaf = assembler.label();
             assembler.emit(Mnemonic::Test64RI, { gpr(HostAdapterRecord), immediate(1) });
             assembler.jumpTo(leaf, ConditionCode::Equal);
-            recordExitFrame(assembler,
-                            ending == HostCallEnding::Returns || !path.site ? returned : *path.site);
+            // A tail call's exit would be its own return address, which the generic path's CallHost records
+            // as the instruction's one Discarded site: a context callable's tail call takes the generic path.
+            if (ending == HostCallEnding::Returns || !path.site)
+                assembler.jumpTo(generic);
+            else
+                recordExitFrame(assembler, *path.site);
             assembler.bind(leaf);
         }
         assembler.callTo(emitter.labels().hostAdapters->labelOf(parameters, results));
-        assembler.bind(returned);
-        // A tail call's exit is the adapter's own return address, Discarded as its CallHost's is.
-        if (emitter.recordsExits() && ending == HostCallEnding::Returns)
-            recordReturnAddress(emitter, path.instruction);
         assembler.emit(Mnemonic::Test64RR, { gpr(HostAdapterRecord), gpr(HostAdapterRecord) });
         assembler.jumpTo(slow, ConditionCode::NotEqual);
         if (!results.empty() && (results.size() != 1 || results[0] == Type::V128))

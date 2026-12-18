@@ -1564,16 +1564,20 @@ void FunctionLowering::typedLeafSite(IAssembler& assembler,
     // A context callable may throw: where the function records exception sites, its exit, as the generic
     // path's CallHost records it (callUnwindingStub()), which the executor's frame around the call spends. A
     // leaf records none, so that no pair outlives its call.
-    if (recordsExits())
+    if (recordsExits() && tail)
+    {
+        // A tail call's exit would be its own return address, which the generic path's CallHost records as
+        // the instruction's one Discarded site: a context callable's tail call takes the generic path.
+        branch(assembler, Mnemonic::Tbnz, { reg(HostAdapterRecord), immediate(0), label() }, generic);
+    }
+    if (recordsExits() && !tail)
     {
         constexpr auto ExitAt = layoutOf(ExecutionStateField::ExitFramePointer).offset;
-        constexpr auto ToTheReturn = int64_t { 3 } * int64_t { 4 }; // adr, stp, bl
         constexpr auto AdrReach = int64_t { 1 } << 20;
         auto const leaf = assembler.label();
         branch(assembler, Mnemonic::Tbz, { reg(HostAdapterRecord), immediate(0), label() }, leaf);
         auto const adrAt = assembler.offset();
-        auto const displacement =
-            tail ? ToTheReturn : static_cast<int64_t>(*path.site) - static_cast<int64_t>(adrAt);
+        auto const displacement = static_cast<int64_t>(*path.site) - static_cast<int64_t>(adrAt);
         Require(displacement > -AdrReach && displacement < AdrReach);
         emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(displacement) });
         emit(assembler,
@@ -1583,9 +1587,6 @@ void FunctionLowering::typedLeafSite(IAssembler& assembler,
     }
     branch(
         assembler, Mnemonic::Bl, { label() }, localOf(_labels->hostAdapters->labelOf(parameters, results)));
-    // A tail call's exit is the adapter's own return address, Discarded as its CallHost's is.
-    if (recordsExits() && tail)
-        recordReturnAddress(assembler, path.instruction);
     branch(assembler, Mnemonic::CbnzX, { reg(SecondValue), label() }, slow);
     if (!results.empty() && (results.size() != 1 || results[0] == Type::V128))
         branch(assembler, Mnemonic::B, { label() }, cellResults);

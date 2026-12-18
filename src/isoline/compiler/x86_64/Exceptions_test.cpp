@@ -334,8 +334,10 @@ TEST_CASE("X86_64Exceptions.stubExitRecordsFrameAndReturn")
                 static_cast<uint64_t>(static_cast<int64_t>(lea.end) + lea.instruction.relative));
         }
         // The throw, the throw_ref, the host call's and the host tail call's own, the catcher's throw-free
-        // host call (its in-line site) and its call's: one per call that may unwind.
-        CHECK(recorded.size() == 5);
+        // host call (its in-line site) and its call's: one per call that may unwind; and each non-tail host
+        // call's typed branch's before its adapter, for a context callable
+        // (docs/design/typed-host-functions.md), at the same site.
+        CHECK(recorded.size() == 7);
         for (auto const returnOffset: recorded)
         {
             INFO("exit at " << returnOffset);

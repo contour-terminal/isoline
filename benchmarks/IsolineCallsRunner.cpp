@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <expected>
 #include <memory>
 #include <optional>
@@ -41,6 +42,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
+#include <isoline/text/TopLevel.hpp>
 
 namespace
 {
@@ -245,6 +247,91 @@ CallTime timeGuestTyped(uint32_t calls)
                              [](uint32_t value) noexcept { return value; }));
 }
 
+/// The guest-to-host calls of GuestShapesText's export run_@p name, every import a typed host function: n
+/// calls per run, timed by timeGuestCalls().
+CallTime timeGuestShape(uint32_t calls, std::string_view name)
+{
+    using isoline::api::HostContext;
+    using isoline::api::V128;
+    using isoline::binary::F32;
+    using isoline::binary::F64;
+    using isoline::binary::I32;
+    using isoline::binary::I64;
+    auto imports = isoline::api::Imports {};
+    imports.define("host",
+                   "none",
+                   isoline::api::FuncType {},
+                   isoline::api::makeTypedHostFunction<void()>([]() noexcept {}));
+    imports.define(
+        "host",
+        "mixed",
+        isoline::api::FuncType { .params = { I32, I64, F32, F64, I32, I64, F32, F64 }, .results = { I32 } },
+        isoline::api::makeTypedHostFunction<uint32_t(
+            uint32_t, uint64_t, float, double, uint32_t, uint64_t, float, double)>(
+            [](uint32_t, uint64_t, float, double, uint32_t value, uint64_t, float, double) noexcept {
+                return value;
+            }));
+    imports.define(
+        "host",
+        "swap",
+        isoline::api::FuncType { .params = { I32, I64 }, .results = { I64, I32 } },
+        isoline::api::makeTypedHostFunction<std::tuple<uint64_t, uint32_t>(uint32_t, uint64_t)>(
+            [](uint32_t first, uint64_t second) noexcept { return std::tuple { second, first }; }));
+    imports.define(
+        "host",
+        "vector",
+        isoline::api::FuncType { .params = { isoline::binary::V128 }, .results = { isoline::binary::V128 } },
+        isoline::api::makeTypedHostFunction<V128(V128)>([](V128 value) noexcept { return value; }));
+    imports.define("host",
+                   "context",
+                   isoline::api::FuncType { .params = { I32 }, .results = { I32 } },
+                   isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                       [](HostContext& context, uint32_t value) noexcept {
+                           auto const memory = context.callerMemory(0);
+                           auto word = uint32_t { 0 };
+                           if (memory)
+                               std::memcpy(&word, memory->data(), sizeof(word));
+                           return value + word;
+                       }));
+    auto const text =
+        isoline::text::compileText(isoline::benchmarks::GuestShapesText, isoline::text::TextLimits {});
+    if (!text)
+        fail("compiling the shapes guest");
+    auto const bytes = std::span { reinterpret_cast<uint8_t const*>(text->data()), text->size() };
+    auto subject = Subject { bytes, imports };
+    auto const run =
+        subject.instance().typed<uint32_t(uint32_t)>(std::string { "run_" } + std::string { name });
+    if (!run)
+        fail("making the guest's typed call");
+    return isoline::benchmarks::timeGuestCalls(calls, [&](uint32_t count) {
+        auto const result = run->call(subject.store(), count);
+        if (!result)
+            fail("a run of the guest");
+        return *result;
+    });
+}
+
+CallTime timeGuestNone(uint32_t calls)
+{
+    return timeGuestShape(calls, "none");
+}
+CallTime timeGuestMixed(uint32_t calls)
+{
+    return timeGuestShape(calls, "mixed");
+}
+CallTime timeGuestSwap(uint32_t calls)
+{
+    return timeGuestShape(calls, "swap");
+}
+CallTime timeGuestVector(uint32_t calls)
+{
+    return timeGuestShape(calls, "vector");
+}
+CallTime timeGuestContext(uint32_t calls)
+{
+    return timeGuestShape(calls, "context");
+}
+
 /// Returns @p value: the floor's callee.
 uint32_t floorIdentity(uint32_t value) noexcept
 {
@@ -284,6 +371,11 @@ constexpr auto KindTable = std::to_array<KindRow>({
     { .name = "guest-generic", .time = &timeGuestGeneric },
     { .name = "guest-floor", .time = &timeGuestFloor },
     { .name = "guest-typed", .time = &timeGuestTyped },
+    { .name = "guest-typed-none", .time = &timeGuestNone },
+    { .name = "guest-typed-mixed", .time = &timeGuestMixed },
+    { .name = "guest-typed-swap", .time = &timeGuestSwap },
+    { .name = "guest-typed-vector", .time = &timeGuestVector },
+    { .name = "guest-typed-context", .time = &timeGuestContext },
 });
 
 } // namespace
