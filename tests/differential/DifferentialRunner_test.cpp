@@ -3053,3 +3053,29 @@ TEST_CASE("Comparison.vectorNanLanesOnlyAreNanPayload")
     }
     CHECK(compare(observedResult(nans), observedResult(nans), NanRule::Exact) == Verdict::Agree);
 }
+
+TEST_CASE("Differential.typedAndGenericImportsAgree")
+{
+    // The recording host makes the fuzz modules' imports typed for a module whose types and functions number
+    // an even count, generic otherwise (docs/design/typed-host-functions.md): both forms agree with the
+    // reference on every engine, the host's re-entries and writes included. The second module's extra type
+    // flips the form, so that one of the two is each.
+    auto const first = compiled(R"((module
+        (import "env" "host" (func $host (param i32 i64) (result i32)))
+        (import "env" "reenter" (func $reenter (param i32) (result i32)))
+        (memory 1)
+        (func (export "f") (param i32) (result i32)
+            (i32.add (call $host (local.get 0) (i64.const 7)) (call $reenter (local.get 0))))))");
+    auto const second = compiled(R"((module
+        (type (func (param f64)))
+        (import "env" "host" (func $host (param i32 i64) (result i32)))
+        (import "env" "reenter" (func $reenter (param i32) (result i32)))
+        (memory 1)
+        (func (export "f") (param i32) (result i32)
+            (i32.add (call $host (local.get 0) (i64.const 7)) (call $reenter (local.get 0))))))");
+    for (auto const seed: { 1, 2, 3, 4 })
+    {
+        requireAgreement(first, seedBytes(seed), InterruptionPlan {}, "the first module");
+        requireAgreement(second, seedBytes(seed), InterruptionPlan {}, "the second module");
+    }
+}

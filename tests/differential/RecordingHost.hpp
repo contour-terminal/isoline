@@ -60,10 +60,20 @@ struct HostLog
 /// (`<import> writes <byte> at <address>`), so that the guest reads what a host wrote. Memory, table, global
 /// and tag imports are fresh instances of the import's type, defined once per store: the memory and table at
 /// their minimum size, the table full of nulls, the global a value derived from the import's index.
+/// How a RecordingHost makes the host functions of the imports the fuzz modules take (HostImports): generic,
+/// through runtime::makeHostFunction()'s path; or typed (docs/design/typed-host-functions.md), the same
+/// recording function wrapped in a typed context callable, which compiled code calls natively.
+enum class ImportForm : uint8_t
+{
+    Generic, ///< Every host function generic.
+    Typed,   ///< `[i32 i64] -> [i32]` and `[i32] -> [i32]` typed; every other generic.
+};
+
 class RecordingHost
 {
   public:
-    RecordingHost();
+    /// @param form How the fuzz modules' imports are made.
+    explicit RecordingHost(ImportForm form = ImportForm::Generic);
 
     /// Binds @p module's imports in @p store, in import order. Precondition: checkImports() accepts it.
     /// @param store The store.
@@ -80,6 +90,7 @@ class RecordingHost
     /// The trace the host functions append to and their re-entry budget: shared with each of them, which
     /// the store keeps.
     std::shared_ptr<HostLog> _log;
+    ImportForm _form; ///< How the fuzz modules' imports are made.
 };
 
 } // namespace isoline::differential

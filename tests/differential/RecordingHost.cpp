@@ -25,6 +25,7 @@
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/TypedHostFunction.hpp>
 #include <isoline/runtime/Value.hpp>
 
 namespace isoline::differential
@@ -253,9 +254,43 @@ std::expected<void, UnsupportedImport> checkImports(binary::Module const& module
     return {};
 }
 
-RecordingHost::RecordingHost(): _log { std::make_shared<HostLog>() }
+RecordingHost::RecordingHost(ImportForm form): _log { std::make_shared<HostLog>() }, _form { form }
 {
 }
+
+namespace
+{
+    /// @p generic as a typed context callable of @p Signature `uint32_t(Args...)`: the same function, called
+    /// through its generic call with the values its typed arguments stand for.
+    template <typename... Args>
+    [[nodiscard]] std::shared_ptr<runtime::IHostFunction> typedRecording(
+        std::shared_ptr<runtime::IHostFunction> generic)
+    {
+        return runtime::makeTypedHostFunction<uint32_t(Args...)>(
+            [generic](runtime::HostContext& context,
+                      Args... arguments) noexcept -> std::expected<uint32_t, runtime::Abrupt> {
+                auto const values = std::array { runtime::typed::TypedValue<Args>::toValue(arguments)... };
+                auto results = std::array { runtime::Value { runtime::I32 {} } };
+                if (auto const called = generic->call(context, values, results); !called)
+                    return std::unexpected { called.error() };
+                return std::get<runtime::I32>(results[0]).bits;
+            });
+    }
+
+    /// The host function of @p type that @p form makes of @p generic: a typed one for the fuzz modules'
+    /// imports' signatures under ImportForm::Typed, else @p generic.
+    [[nodiscard]] std::shared_ptr<runtime::IHostFunction> formed(
+        ImportForm form, binary::FuncType const& type, std::shared_ptr<runtime::IHostFunction> generic)
+    {
+        if (form == ImportForm::Generic)
+            return generic;
+        if (type == binary::FuncType { .params = { binary::I32, binary::I64 }, .results = { binary::I32 } })
+            return typedRecording<uint32_t, uint64_t>(std::move(generic));
+        if (type == binary::FuncType { .params = { binary::I32 }, .results = { binary::I32 } })
+            return typedRecording<uint32_t>(std::move(generic));
+        return generic;
+    }
+} // namespace
 
 std::expected<std::vector<runtime::ExternValue>, ImportRefusal> RecordingHost::bind(
     runtime::Store& store, binary::Module const& module)
@@ -270,8 +305,8 @@ std::expected<std::vector<runtime::ExternValue>, ImportRefusal> RecordingHost::b
         {
             case binary::ExternKind::Func: {
                 auto const& type = module.types[import.typeIndex];
-                auto const function =
-                    store.addHostFunction(type, recordingFunction(index, type, reentryOf(import.name), _log));
+                auto const function = store.addHostFunction(
+                    type, formed(_form, type, recordingFunction(index, type, reentryOf(import.name), _log)));
                 if (!function)
                     return std::unexpected { ImportRefusal { function.error() } };
                 address = *function;
