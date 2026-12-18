@@ -69,10 +69,11 @@ enum class OperationFamily : uint8_t
     Exceptions,    ///< Throwing and catching.
     Atomics,       ///< The threads instructions: atomic accesses, wait, notify and fence.
     InlineAtomics, ///< The atomic accesses of the common case, each with its checks (InlineAtomicTable).
+    Memory64,      ///< Linear memory access of a memory of i64 addresses: Memory's twins, rare in practice.
 };
 
 /// The last OperationFamily enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastOperationFamily = OperationFamily::InlineAtomics;
+inline constexpr auto LastOperationFamily = OperationFamily::Memory64;
 
 /// Where a dispatch that runs every operation in one function, the switch loop or the threaded one, runs the
 /// operations of a family.
@@ -94,10 +95,12 @@ struct OperationFamilyRow
 
 /// Every OperationFamily, in enumerator order.
 ///
-/// The inline atomics are the one family the two dispatches place apart. Inside the switch loop their cases
-/// cost the guests without one: Clang keeps fewer of the loop's registers (shootout-heapsort 2.1 % more
-/// instructions, micro-loop 1.8 %, #237). Outside it, an atomic access pays some 26 instructions for the
-/// call. The threaded dispatch loses 4.7 % on average when they leave it.
+/// Two families the two dispatches place apart. The inline atomics: inside the switch loop their cases cost
+/// the guests without one, as Clang keeps fewer of the loop's registers (shootout-heapsort 2.1 % more
+/// instructions, micro-loop 1.8 %, #237); outside it, an atomic access pays some 26 instructions for the
+/// call. The memory64 accesses: MSVC, the compiler of the builds that ship the switch loop, pays for them in
+/// it on every guest (6.3 % of the instructions on average, micro-loop 18 %), Clang 0.4 %. The threaded
+/// dispatch loses 4.7 % on average without the inline atomics, and keeps both.
 inline constexpr auto OperationFamilyTable = std::to_array<OperationFamilyRow>({
     { .family = OperationFamily::Control,
       .name = "Control",
@@ -129,6 +132,10 @@ inline constexpr auto OperationFamilyTable = std::to_array<OperationFamilyRow>({
       .inThreaded = SwitchPlacement::OutOfLine },
     { .family = OperationFamily::InlineAtomics,
       .name = "InlineAtomics",
+      .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::Inline },
+    { .family = OperationFamily::Memory64,
+      .name = "Memory64",
       .inSwitch = SwitchPlacement::OutOfLine,
       .inThreaded = SwitchPlacement::Inline },
 });
