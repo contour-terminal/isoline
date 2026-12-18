@@ -21,7 +21,6 @@
 #include <isoline/execution/Unwinder.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
-#include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Store.hpp>
 
 namespace isoline::execution
@@ -99,8 +98,7 @@ class TypedLane
                && store._callableGeneration == _generation
                && std::bit_cast<uint16_t>(store._frameAdmission) == 0 && store._context == &context
                && context._invocationDepth == 0 && !context._heldDepth.has_value()
-               && !store.isStepBudgetHeld() && *_invocations == 0 && store._exceptionRoots == nullptr
-               && floatControlIsDefault();
+               && !store.isStepBudgetHeld() && *_invocations == 0 && store._exceptionRoots == nullptr;
     }
 
     /// Begins a call from @p stack that admits() let through: the budget lent, the floor set, the invocation
@@ -193,22 +191,6 @@ class TypedLane
         return _bounds->threadKey().value_or(0);
     }
 
-    /// Whether the host's control register holds the IEEE defaults: what FloatEnvironmentScope would leave
-    /// alone.
-    [[nodiscard]] ISOLINE_ALWAYS_INLINE bool floatControlIsDefault() const noexcept
-    {
-#ifdef __aarch64__
-        auto word = uint64_t {};
-        asm volatile("mrs %0, fpcr" : "=r"(word));
-#elifdef __x86_64__
-        auto word = uint32_t {};
-        asm volatile("stmxcsr %0" : "=m"(word));
-#else
-        auto const word = runtime::readFloatControl();
-#endif
-        return (word & _floatMask) == _floatDefaults;
-    }
-
     runtime::Store* _store;
     compiler::ExecutionState* _state;
     ExecutorRecord* _record;
@@ -223,8 +205,6 @@ class TypedLane
     std::optional<pthread_key_t>
         _slot {}; ///< The threadKey() slot; none for bounds that are not the system's.
 #endif
-    runtime::FloatControlWord _floatMask;
-    runtime::FloatControlWord _floatDefaults;
     KnownStackBounds* _known;
     IStackBounds const* _bounds;
     runtime::ExecutionMode _mode;
