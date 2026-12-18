@@ -728,8 +728,9 @@ void X64Target::emitHostAdapter(std::span<intermediate::Type const> parameters,
                                 machine::CodeLabel label) const
 {
     auto memory = std::pmr::unsynchronized_pool_resource {};
+    buffer.recordFrame(ReturnAddressSigning::None);
     auto assembler = Assembler { buffer, {}, nullptr };
-    x86_64::emitHostAdapter(assembler, conventions(), parameters, results, label, memory);
+    x86_64::emitHostAdapter(assembler, buffer, conventions(), parameters, results, label, memory);
 }
 
 void X64Target::emitTypedEntry(binary::FuncType const& type,

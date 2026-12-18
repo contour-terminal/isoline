@@ -1586,13 +1586,16 @@ void emitHostAdapter(IAssembler& assembler,
                      std::span<Type const> parameters,
                      std::span<Type const> results,
                      LocalLabel entry,
+                     OsHardeningRow const& hardening,
                      std::pmr::memory_resource& memory)
 {
     // Entered by bl from a host-call path, the row's record in x13, the arguments where the internal
-    // convention put them; x16 and x17 its scratch. It keeps the return address and the result pointer (x8, a
-    // tail call's result area) below the caller's frame, so one adapter serves tail calls too, and returns
-    // its status in x17.
-    constexpr auto KeptBytes = int64_t { 16 };
+    // convention put them; x16 and x17 its scratch. A frame of its own, a call target's: the frame record,
+    // signed where the ABI signs, and the result pointer (x8, a tail call's result area) beside it, so that
+    // one adapter serves tail calls too. It returns its status in x17.
+    constexpr auto RecordBytes = int64_t { 32 };
+    constexpr auto PointerAt = int64_t { 16 };
+    constexpr auto KeptBytes = int64_t { 16 }; // the outcome around the HostReturn poll's slow path
     auto const assignment = machine::assignCall(pseudoRows::Internal, parameters, results, memory);
     auto const hidden = assignment.arguments.locations.size() - parameters.size();
     auto const resultPointer = *pseudoRows::Internal.resultAreaPointer;
@@ -1607,18 +1610,23 @@ void emitHostAdapter(IAssembler& assembler,
         else
             expandConstant(assembler, SecondValue, std::to_underlying(status), OperandWidth::X64, memory);
         emit(assembler,
+             Mnemonic::LdrX,
+             { operandOf(resultPointer), at(GeneralRegister::StackPointer, PointerAt) });
+        emit(assembler,
              Mnemonic::LdpXPostIndex,
-             { reg(GeneralRegister::LinkRegister),
-               operandOf(resultPointer),
-               at(GeneralRegister::StackPointer, KeptBytes) });
+             { reg(GeneralRegister::FramePointer),
+               reg(GeneralRegister::LinkRegister),
+               at(GeneralRegister::StackPointer, RecordBytes) });
+        placeHardening(assembler, hardening, HardeningSite::BeforeReturn);
         emit(assembler, Mnemonic::Ret, {});
     };
+    // The frame starts at the entry, before its signing.
     assembler.bind(entry);
+    enterCallTarget(assembler, hardening);
+    pushFrameRecord(assembler, static_cast<uint64_t>(RecordBytes));
     emit(assembler,
-         Mnemonic::StpXPreIndex,
-         { reg(GeneralRegister::LinkRegister),
-           operandOf(resultPointer),
-           at(GeneralRegister::StackPointer, -KeptBytes) });
+         Mnemonic::StrX,
+         { operandOf(resultPointer), at(GeneralRegister::StackPointer, PointerAt) });
     // 1. Whether the call may be made here, changing nothing: else the generic path makes it, its
     // FunctionEntry poll and its charge in the reference's order. The host frame's stack values are only
     // checked: nothing can observe a leaf's charge, which runtime::callHostFunction() would release as soon
@@ -1670,7 +1678,7 @@ void emitHostAdapter(IAssembler& assembler,
     if (outgoing != 0)
         moveStackPointer(assembler, outgoing, StackDirection::Down);
     // The internal stack arguments, where they lie above what the adapter pushed.
-    auto const shift = static_cast<int64_t>(outgoing) + KeptBytes;
+    auto const shift = static_cast<int64_t>(outgoing) + RecordBytes;
     auto const destinationOf = [&](std::size_t word) {
         return host.arguments.locations[word + 2];
     };

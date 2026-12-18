@@ -253,6 +253,7 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
         { RuntimeStub::Throw, { 0 }, Pending },
         { RuntimeStub::Throw, { 0 }, Pending },
         { RuntimeStub::ThrowReference, { 0 }, Pending },
+        { RuntimeStub::TypedHostFailed, {}, Pending },
     });
     // The stubs that reach a shared memory's bytes or park on it: a compile refuses a shared memory while
     // CompilerFeatureTable defers Threads, so no compiled instance has one to measure them on yet; P21b's
@@ -275,6 +276,10 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
             // The instance's tag index space, which the module itself cannot declare (it compiles no tag).
             auto withTag = context;
             withTag.tags = &tag;
+            // A typed leaf's abrupt end, which its thunk left in the frame before TypedHostFailed runs.
+            if (stub == RuntimeStub::TypedHostFailed)
+                *state.typedHostFrame.abrupt = isoline::runtime::Abrupt { isoline::runtime::Trap {
+                    isoline::runtime::TrapCode::HostTrap } };
             depth =
                 stackDepthOf([&] { status = callStub(rowOf(stub).entry, state, withTag, operands).status; });
         });

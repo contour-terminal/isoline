@@ -553,6 +553,7 @@ void emitHostAdapter(IAssembler& assembler,
                      std::span<intermediate::Type const> parameters,
                      std::span<intermediate::Type const> results,
                      LocalLabel entry,
+                     OsHardeningRow const& hardening,
                      std::pmr::memory_resource& memory);
 
 /// Calls runtime stub @p stub as callStubNow() does, its third argument the register @p operand.

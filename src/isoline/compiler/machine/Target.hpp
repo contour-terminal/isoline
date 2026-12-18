@@ -302,7 +302,9 @@ class ITarget
     /// ended abruptly. Only signatures of numbers and V128s have one.
     /// @param parameters The signature's parameters.
     /// @param results The signature's results.
-    /// @param buffer The module's code buffer, in a frame the compiler opened for the adapter.
+    /// @param buffer The module's code buffer, where the adapter opens a frame of its own
+    /// (CodeBuffer::recordFrame()),
+    ///        which the compiler closes.
     /// @param label Its label, which this binds.
     virtual void emitHostAdapter(std::span<intermediate::Type const> parameters,
                                  std::span<intermediate::Type const> results,

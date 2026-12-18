@@ -756,7 +756,8 @@ void Arm64Target::emitHostAdapter(std::span<intermediate::Type const> parameters
 {
     auto memory = std::pmr::unsynchronized_pool_resource {};
     auto assembler = BufferAssembler { buffer, {}, memory };
-    arm64::emitHostAdapter(assembler, parameters, results, localOf(label), memory);
+    arm64::emitHostAdapter(
+        assembler, parameters, results, localOf(label), hardeningFor(_description.abi), memory);
 }
 
 bool Arm64Target::hasTypedEntry(binary::FuncType const& type) const

@@ -540,6 +540,7 @@ class BasicFakeTarget final: public ITarget
                          CodeBuffer& buffer,
                          CodeLabel label) const override
     {
+        buffer.recordFrame(ReturnAddressSigning::None);
         buffer.bind(label);
     }
 

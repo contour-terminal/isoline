@@ -3602,6 +3602,7 @@ namespace
 } // namespace
 
 void emitHostAdapter(Assembler& assembler,
+                     machine::CodeBuffer& buffer,
                      CallConventions const& conventions,
                      std::span<Type const> parameters,
                      std::span<Type const> results,
@@ -3613,6 +3614,7 @@ void emitHostAdapter(Assembler& assembler,
     // generic path reads its function address from; it returns its status in r11. rax, rdx and r11 its
     // scratch.
     constexpr auto ReturnAddressBytes = int64_t { 8 };
+    constexpr auto SavedFramePointerBytes = int64_t { 8 };
     auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
         assembler.emit(mnemonic, operands);
     };
@@ -3623,11 +3625,24 @@ void emitHostAdapter(Assembler& assembler,
     auto const slowReturn = assembler.label();
     auto const polled = assembler.label();
     auto const failed = assembler.label();
+    // Its frame: one allocation, the thunk's outgoing area (and Microsoft x64's result area) with the return
+    // address realigned, made first and released last, so that every way out is the canonical epilogue.
+    auto const thunkTypes = std::pmr::vector<Type>(
+        std::ranges::count(parameters, Type::V128) + parameters.size() + 2, Type::I64, &memory);
+    auto const host =
+        machine::assignCall(conventions.host, thunkTypes, std::array { Type::I64, Type::I64 }, memory);
+    auto const lead = host.resultPointer.has_value() ? std::size_t { 1 } : 0;
+    auto const resultArea = static_cast<int64_t>(host.arguments.memoryBytes);
+    auto const bytes =
+        static_cast<int64_t>(alignedToStack(host.arguments.memoryBytes + (lead != 0 ? 16U : 0U)));
     auto const leave = [&](HostAdapterStatus status) {
         emit(Mnemonic::Mov32RI, { gpr(HostAdapterRecord), immediate(std::to_underlying(status)) });
+        if (bytes != 0)
+            emit(Mnemonic::Add64RI, { gpr(Gpr::Rsp), immediate(bytes) });
+        emit(Mnemonic::Pop64R, { gpr(Gpr::Rbp) });
         emit(Mnemonic::Ret, {});
     };
-    // A runtime stub called with the state, the context and @p operand, from an rsp 8 past a multiple of 16:
+    // A runtime stub called with the state, the context and @p operand, from an rsp a multiple of 16:
     // its status in eax, a failed one to @p failedLabel.
     auto const callStub = [&](RuntimeStub stub,
                               std::optional<int64_t> operand,
@@ -3639,8 +3654,7 @@ void emitHostAdapter(Assembler& assembler,
         auto const lead = host.resultPointer.has_value() ? std::size_t { 1 } : 0;
         auto const area = static_cast<int64_t>(host.arguments.memoryBytes);
         auto const bytes =
-            static_cast<int64_t>(alignedToStack(host.arguments.memoryBytes + (lead != 0 ? 16U : 0U)))
-            + ReturnAddressBytes;
+            static_cast<int64_t>(alignedToStack(host.arguments.memoryBytes + (lead != 0 ? 16U : 0U)));
         auto const registerOf = [&](std::size_t position) {
             return static_cast<Gpr>(std::get<PhysicalRegister>(host.arguments.locations[position]).number);
         };
@@ -3663,20 +3677,25 @@ void emitHostAdapter(Assembler& assembler,
         assembler.jumpTo(failedLabel, ConditionCode::NotEqual);
     };
     assembler.bind(entry);
+    // The canonical frame: rbp pushed and established, then the allocation.
+    emit(Mnemonic::Push64R, { gpr(Gpr::Rbp) });
+    buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(Gpr::Rbp), 0);
+    emit(Mnemonic::Mov64RR, { gpr(Gpr::Rbp), gpr(Gpr::Rsp) });
+    buffer.recordUnwind(UnwindOperation::SetFramePointer, std::to_underlying(Gpr::Rbp), 0);
+    if (bytes != 0)
+    {
+        emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(bytes) });
+        buffer.recordUnwind(x86AllocationOf(static_cast<uint64_t>(bytes)), 0, static_cast<uint32_t>(bytes));
+    }
     // 1. Whether the call may be made here, changing nothing: else the generic path makes it, its
     // FunctionEntry poll and its charge in the reference's order. The host frame's stack values are only
     // checked: nothing can observe a leaf's charge, which runtime::callHostFunction() would release as soon
     // as it returned.
     auto const cost = static_cast<int64_t>(parameters.size() + results.size() + 1);
-    emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::StackValuesLeft)) });
-    if (cost < 128)
-        emit(Mnemonic::Cmp64RI8, { gpr(Gpr::Rax), immediate(cost) });
-    else
-    {
-        emit(Mnemonic::Mov64RI, { gpr(Gpr::Rdx), immediate(cost) });
-        emit(Mnemonic::Cmp64RR, { gpr(Gpr::Rax), gpr(Gpr::Rdx) });
-    }
-    assembler.jumpTo(generic, ConditionCode::Below);
+    // The cost against the count left: past it, the generic path.
+    emit(Mnemonic::Mov64RI, { gpr(Gpr::Rax), immediate(cost) });
+    emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::StackValuesLeft)) });
+    assembler.jumpTo(generic, ConditionCode::Above);
     // 2. The FunctionEntry poll's fast path: no interrupt, a step left, which it takes.
     emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
     emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
@@ -3701,15 +3720,6 @@ void emitHostAdapter(Assembler& assembler,
         if (type == Type::V128)
             words.push_back(Word { .type = type, .part = 1, .source = source });
     }
-    auto const thunkTypes = std::pmr::vector<Type>(words.size() + 2, Type::I64, &memory);
-    auto const host =
-        machine::assignCall(conventions.host, thunkTypes, std::array { Type::I64, Type::I64 }, memory);
-    auto const lead = host.resultPointer.has_value() ? std::size_t { 1 } : 0;
-    auto const resultArea = static_cast<int64_t>(host.arguments.memoryBytes);
-    auto const bytes =
-        static_cast<int64_t>(alignedToStack(host.arguments.memoryBytes + (lead != 0 ? 16U : 0U)))
-        + ReturnAddressBytes;
-    emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(bytes) });
     auto const destinationOf = [&](std::size_t word) {
         return host.arguments.locations[lead + 2 + word];
     };
@@ -3729,7 +3739,7 @@ void emitHostAdapter(Assembler& assembler,
             }
             return;
         }
-        auto const offset = bytes + ReturnAddressBytes
+        auto const offset = bytes + SavedFramePointerBytes + ReturnAddressBytes
                             + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes)
                             + (static_cast<int64_t>(word.part) * 8);
         emit(Mnemonic::Mov64RM, { gpr(target), at(Gpr::Rsp, offset) });
@@ -3786,7 +3796,6 @@ void emitHostAdapter(Assembler& assembler,
         emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::Rsp, resultArea) });
         emit(Mnemonic::Mov64RM, { gpr(Gpr::Rdx), at(Gpr::Rsp, resultArea + 8) });
     }
-    emit(Mnemonic::Add64RI, { gpr(Gpr::Rsp), immediate(bytes) });
     // 4. The HostReturn poll first, trap or not, as runtime::callHostFunction() polls: its own trap replaces
     // the host's.
     emit(Mnemonic::Mov64RM,

@@ -1905,6 +1905,7 @@ using machine::HostAdapterStatus;
 /// and places a single result in its register (several, or a V128, the thunk left in the host scratch),
 /// returning its HostAdapterStatus in HostAdapterRecord.
 void emitHostAdapter(Assembler& assembler,
+                     machine::CodeBuffer& buffer,
                      CallConventions const& conventions,
                      std::span<intermediate::Type const> parameters,
                      std::span<intermediate::Type const> results,

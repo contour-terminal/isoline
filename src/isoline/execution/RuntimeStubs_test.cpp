@@ -143,8 +143,8 @@ struct OwnOperands
 
 /// Every stub outside StubCallTable: PollSlow takes its site, CallHost the function, FloatRound the operation
 /// and the bits, Throw the tag's index, ThrowReference the exnref's word, VectorFusedMultiplyAdd the
-/// operation and a half of each of its three vectors, and VectorSwizzle the vector's halves and a half of the
-/// indices.
+/// operation and a half of each of its three vectors, VectorSwizzle the vector's halves and a half of the
+/// indices, and TypedHostFailed none (the thunk's Abrupt waits in the state's TypedHostFrame).
 constexpr auto OwnOperandCounts = std::to_array<OwnOperands>({
     { .stub = RuntimeStub::PollSlow, .operands = 1 },
     { .stub = RuntimeStub::CallHost, .operands = 1 },
@@ -153,6 +153,7 @@ constexpr auto OwnOperandCounts = std::to_array<OwnOperands>({
     { .stub = RuntimeStub::ThrowReference, .operands = 1 },
     { .stub = RuntimeStub::VectorFusedMultiplyAdd, .operands = 4 },
     { .stub = RuntimeStub::VectorSwizzle, .operands = 3 },
+    { .stub = RuntimeStub::TypedHostFailed, .operands = 0 },
 });
 
 } // namespace

@@ -389,7 +389,6 @@ namespace
             offsets.reserve(adapters.entries().size());
             for (auto const& adapter: adapters.entries())
             {
-                buffer.recordFrame(ReturnAddressSigning::None);
                 auto const start = buffer.offset();
                 _target.emitHostAdapter(adapter.parameters, adapter.results, buffer, adapter.label);
                 buffer.closeFrame();

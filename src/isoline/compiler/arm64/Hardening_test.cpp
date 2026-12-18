@@ -146,6 +146,9 @@ struct CodeRange
     auto const typedEntries = std::span { code.callTargets }.subspan(1);
     for (auto const offset: typedEntries)
         ranges.push_back(CodeRange { .begin = offset, .kind = IndirectTarget::Trampoline });
+    // A typed leaf host adapter is entered by bl, but opens a call target's frame: a landing pad, then signs.
+    for (auto const offset: code.hostAdapterOffsets)
+        ranges.push_back(CodeRange { .begin = offset, .kind = IndirectTarget::FunctionEntry });
     std::ranges::sort(ranges, {}, &CodeRange::begin);
     for (auto const index: std::views::iota(std::size_t { 0 }, ranges.size()))
         ranges[index].end =
