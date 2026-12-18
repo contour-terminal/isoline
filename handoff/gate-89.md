@@ -2,7 +2,7 @@
 
 Refreshed 2026-12-17 against master 5c42c013, from GitHub (issues, PR bodies and comments, run logs). Nothing was posted.
 
-**Counts: 29 done, 2 open, 0 unclear** (of 31 rows).
+**Counts: 30 done, 1 open, 0 unclear** (of 31 rows).
 
 Status key: done = concrete evidence cited; open = no evidence, or evidence shows it unmet; unclear = partial evidence, or evidence that depends on an unmerged record. 
 
@@ -26,7 +26,7 @@ Status key: done = concrete evidence cited; open = no evidence, or evidence show
 | 14 | Gate | Cells x86-64: Wasmtime bar (D20) | **done** | [#89 comment](https://github.com/contour-terminal/isoline/issues/89#issuecomment-7790288792) | 19 of 19, geomean 0.844; `memmove` 0.991. The floor is unmeasured in that run (the interpreter's A/A 3.5 %); see row 16. |
 | 15 | Gate | Cells arm64: eh-deep-throw, eh-no-throw, C++ exnref guest | **done** | [#81 comment](https://github.com/contour-terminal/isoline/issues/81#issuecomment-7794235844): [run 49934520863](https://github.com/contour-terminal/isoline/actions/runs/49934520863) on `176afc48` | 0.4619, 0.8493, 0.6672 by count; committed in benchmarks/results/2026-12-17/. |
 | 16 | Gate | Floor: each feature guest compiled no slower than on the fast interpreter | **done** | #89 timing comment (b139c613, x86-64 geomean 0.167); arm64 floor rows in runs 49374304291 and 49440993860 | Met on both targets. |
-| 17 | Gate | No regression on existing cells (baseline-instructions.json, 1% tolerance) | **open** | [#237 comment](https://github.com/contour-terminal/isoline/issues/237#issuecomment-7771528325), [#237 comment](https://github.com/contour-terminal/isoline/issues/237#issuecomment-7786682755); compiled code at 0.965 of the baseline at `f56cc48b` ([#81 comment](https://github.com/contour-terminal/isoline/issues/81#issuecomment-7786787176)) | One compiled row is worse, `host-to-guest-call` (1,136 to 1,214), attributed to #173 and #390, which halved its time. Still unattributed: the switch interpreter's `heapsort`, `micro-loop` and `gimli`. Closes with the owner accepting the rows and re-recording the baseline (#237). |
+| 17 | Gate | No regression on existing cells (baseline-instructions.json, 1% tolerance) | **done** | [#406](https://github.com/contour-terminal/isoline/pull/406) (merged `f7dca180`): the baseline recounted on master `9eb7ac45c`, after [#404](https://github.com/contour-terminal/isoline/pull/404) won back the switch interpreter's rows; compiled code at 0.965 of the old baseline | Closed as the owner decided on 2026-12-17: the rows won back first (#404), then the baseline recorded again (#406, #237 closed). Each row still worse by more than 1 % is attributed in #406: `host-to-guest-call` 1.069 (#173, #390; the call takes 42 ns instead of 97), switch `heapsort` 1.022 (#63), the MSVC row (the compiler, 14.51 to 14.52), threaded GCC 14 `micro-float` 1.012 (#63), reference `random` 1.046 (#395). |
 | 18 | Gate | Fuzz: >= 100 CPU-h x86-64 lane 1 (deterministic) | **done** | p5b-b.json on master: lane1-x86-64 counted 275 h (80 h on the fixed tree) + 40 h local desktop, clean | Pre-fix hours count: every finding is fixed and replays clean (owner ruling 2026-12-14). |
 | 19 | Gate | Fuzz: >= 100 CPU-h x86-64 lane 2 (production) | **done** | p5b-b.json: lane2-x86-64 counted 250 h (60 h on the fixed tree); the AVX-512 finding fixed by [#341](https://github.com/contour-terminal/isoline/pull/341); #104 comment: 50.6 CPU-h on the fixed tree (`3701b52d`), no divergence, no crash | The earlier open finding is closed. |
 | 20 | Gate | Fuzz: >= 100 CPU-h arm64 lane 1 on native runners | **done** | p5b-b.json: lane1-arm64 counted 245 h (40 h on the fixed tree) + 40 h local Mac | The wave-1 arm64 crashes are #264's, the refusals #284/#335. |
@@ -46,7 +46,6 @@ Status key: done = concrete evidence cited; open = no evidence, or evidence show
 
 | Open | Who | What closes it |
 |---|---|---|
-| Row 17, no regression on existing cells | the owner | Decided on 2026-12-17: the switch interpreter's three rows are won back first, then `baseline-instructions.json` is recorded again (#237, session desktop-2). |
 | Row 25, the closing record | macOS session | Post section 3. |
 
 ## 3. Draft closing comment
@@ -70,9 +69,9 @@ Status key: done = concrete evidence cited; open = no evidence, or evidence show
 | `eh-no-throw` | 0.850 | 0.734 | 0.849 | 0.577 |
 | `eh-cxx-expressions` | 0.659 | 0.551 | 0.667 | 0.621 |
 
-The x86-64 shootout bar is met, 19 of 19, geomean 0.844. A `try_table` that never catches costs nothing over a throw-free build. The floor over the fast interpreter was last measured on `b139c613` (0.167); the run on `f56cc48b` could not judge it, the interpreter's own spread being 3.5 %.
+The x86-64 shootout bar is met, 19 of 19, geomean 0.844. A `try_table` that never catches costs nothing over a throw-free build. The floor over the fast interpreter is met on x86-64: geomean 0.162 on `f56cc48b`, every A/A spread within 2 % ([measured on the reference machine](https://github.com/contour-terminal/isoline/issues/81#issuecomment-7822686241)).
 
-**Existing cells:** compiled code at 0.965 of the recorded baseline. One row is worse, `host-to-guest-call` (1,136 to 1,214 instructions), for the unwinder's roots (#173) and the stack check of #390, which halved the call's time. TODO: the owner's decision on #237.
+**Existing cells:** the baseline is recounted on master `9eb7ac45c` ([#406](https://github.com/contour-terminal/isoline/pull/406)), as the owner decided on 2026-12-17, after [#404](https://github.com/contour-terminal/isoline/pull/404) won back the switch interpreter's rows: compiled code at 0.965 of the old baseline, and every row still worse by more than 1 % attributed there (`host-to-guest-call` 1.069 for #173 and #390, which took the call from 97 ns to 42; switch `heapsort` 1.022 and threaded GCC 14 `micro-float` 1.012 for #63; the MSVC row for its compiler, 14.51 to 14.52; reference `random` 1.046 for #395).
 
 **Coverage:** no uncovered line in a P5 file on either architecture. **Full lane:** green over two runs, as the owner accepted on 2026-12-17: [49897742945](https://github.com/contour-terminal/isoline/actions/runs/49897742945) and [50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642), with the shadow-stack job in [50150322852](https://github.com/contour-terminal/isoline/actions/runs/50150322852); the two coverage verdicts are red for P12's files alone.
 

@@ -2,7 +2,7 @@
 
 Written 2026-12-17 against master 5c42c013, from GitHub (the issue, PR bodies and comments, run logs) and local runs. Nothing was posted.
 
-**Counts: 25 done, 2 open, 0 unclear** (of 27 rows).
+**Counts: 26 done, 1 open, 0 unclear** (of 27 rows).
 
 Status key: done = concrete evidence cited; open = no evidence, or evidence shows it unmet; unclear = partial evidence.
 
@@ -25,7 +25,7 @@ Status key: done = concrete evidence cited; open = no evidence, or evidence show
 | 13 | Gate | Flip the three features; shrink compiled-skips.txt and conformance.md; delete the derivations | **done** | CompilerFeatureTable.hpp:88, :96, :121; compiled-skips.txt has no row; seven derivations deleted in `bd25f938` |  |
 | 14 | Gate | Wasmtime bar, four cells, x86-64 and arm64 | **done** | as step 2 | Decided by count. By time three lag on x86-64 (1.102, 1.002, 1.058) and two on arm64 (mutual 1.027, callref 1.137): [#396](https://github.com/contour-terminal/isoline/issues/396). |
 | 15 | Gate | Floor: compiled no slower than the fast interpreter | **done** | [run 49934520863](https://github.com/contour-terminal/isoline/actions/runs/49934520863): 0.1212, 0.0789, 0.0985, 0.1149 | arm64. On x86-64 the cells were not posted over the interpreter on `f56cc48b`. |
-| 16 | Gate | No regression on existing cells (1 %) | **open** | [#237 comment](https://github.com/contour-terminal/isoline/issues/237#issuecomment-7771528325), [#237 comment](https://github.com/contour-terminal/isoline/issues/237#issuecomment-7786682755) | As row 17 of #89: the owner accepts the rows and the baseline is recorded again. |
+| 16 | Gate | No regression on existing cells (1 %) | **done** | [#406](https://github.com/contour-terminal/isoline/pull/406) (merged `f7dca180`): the baseline recounted on master `9eb7ac45c`, after [#404](https://github.com/contour-terminal/isoline/pull/404) won back the switch interpreter's rows; compiled code at 0.965 of the old baseline | Closed as the owner decided on 2026-12-17: the rows won back first (#404), then the baseline recorded again (#406, #237 closed). Each row still worse by more than 1 % is attributed in #406: `host-to-guest-call` 1.069 (#173, #390; the call takes 42 ns instead of 97), switch `heapsort` 1.022 (#63), the MSVC row (the compiler, 14.51 to 14.52), threaded GCC 14 `micro-float` 1.012 (#63), reference `random` 1.046 (#395). |
 | 17 | Gate | Fuzz: x86-64 lane 1, 100 CPU-hours | **done** | p5b-a.json | 112.0, 6.3 M executions, no finding. |
 | 18 | Gate | Fuzz: x86-64 lane 2, 100 CPU-hours | **done** | p5b-a.json | 112.0, 5.2 M executions, no finding. |
 | 19 | Gate | Fuzz: arm64 lane 1 on native runners, 100 CPU-hours | **done** | p5b-a.json | 112.0, 7.6 M executions, no finding. |
@@ -42,7 +42,6 @@ Status key: done = concrete evidence cited; open = no evidence, or evidence show
 
 | Open | Who | What closes it |
 |---|---|---|
-| Row 16, no regression | the owner | Decided on 2026-12-17: the switch interpreter's three rows are won back first, then the baseline is recorded again (#237, session desktop-2). |
 | Row 23, the closing record | macOS session | Post section 3. |
 
 ## 3. Draft closing comment
@@ -65,12 +64,12 @@ Status key: done = concrete evidence cited; open = no evidence, or evidence show
 | `callref-dispatch` | 0.969 | 1.058 | 0.920 | 1.137 |
 | `wide-bignum-mul` | 0.838 | 0.976 | 0.816 | 0.873 |
 
-All are met by count. Three are behind by time on x86-64 and two on arm64; #396 follows that up.
+All are met by count. Three are behind by time on x86-64 and two on arm64; #396 follows that up. The floor over the fast interpreter is met on x86-64: geomean 0.162 on `f56cc48b`, every A/A spread within 2 % ([the reference machine](https://github.com/contour-terminal/isoline/issues/81#issuecomment-7822686241)).
 
 **Fuzz** (`tests/fuzz/campaigns/p5b-a.json`, 22 runs on `f56cc48b`): x86-64 lane 1 112 CPU-hours, lane 2 112, arm64 lane 1 112, the compile fuzzer 10; 19.7 million executions, no finding. The generator makes no cross-instance tail call: `Differential.crossInstanceTailCallsAgree` stands in (2,000 pairs), and #370 is the follow-up.
 
-**Coverage:** no uncovered line in a P5 file on either architecture. **Full lane:** green over two runs, as the owner accepted on 2026-12-17: [49897742945](https://github.com/contour-terminal/isoline/actions/runs/49897742945) and [50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642), with the shadow-stack job in [50150322852](https://github.com/contour-terminal/isoline/actions/runs/50150322852); the two coverage verdicts are red for P12's files alone. **Existing cells:** TODO, the owner's decision on #237.
+**Coverage:** no uncovered line in a P5 file on either architecture. **Full lane:** green over two runs, as the owner accepted on 2026-12-17: [49897742945](https://github.com/contour-terminal/isoline/actions/runs/49897742945) and [50000386642](https://github.com/contour-terminal/isoline/actions/runs/50000386642), with the shadow-stack job in [50150322852](https://github.com/contour-terminal/isoline/actions/runs/50150322852); the two coverage verdicts are red for P12's files alone. **Existing cells:** the baseline is recounted on master `9eb7ac45c` ([#406](https://github.com/contour-terminal/isoline/pull/406)), as the owner decided on 2026-12-17, after [#404](https://github.com/contour-terminal/isoline/pull/404) won back the switch interpreter's rows: compiled code at 0.965 of the old baseline, and every row still worse by more than 1 % attributed there (`host-to-guest-call` 1.069 for #173 and #390, which took the call from 97 ns to 42; switch `heapsort` 1.022 and threaded GCC 14 `micro-float` 1.012 for #63; the MSVC row for its compiler, 14.51 to 14.52; reference `random` 1.046 for #395).
 
 **Risk:** a dispatch row's `tailCode` is entered by an indirect branch, so the loader holds each offset to a frame's start inside its function. Cross-instance tail calls are covered by a property test, not by the campaign. arm64's Spectre clamp is `csel` alone by default, as ruled on 2026-12-12.
-**Performance impact:** calls through a table got cheaper for every guest (`micro-call_indirect` 34 to 38 % fewer instructions on x86-64); no other compiled row rose but `host-to-guest-call` (#237).
+**Performance impact:** calls through a table got cheaper for every guest (`micro-call_indirect` 34 to 38 % fewer instructions on x86-64); no other compiled row rose but `host-to-guest-call` (#406).
 ````
