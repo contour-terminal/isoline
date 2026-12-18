@@ -774,6 +774,47 @@ StubResult callHost(ExecutionState* state, InstanceContext const* context, uint6
     return StubCall::done();
 }
 
+runtime::TypedHostResult runTypedContext(runtime::TypedHostFrame* frame,
+                                         uint64_t cost,
+                                         runtime::TypedHostBody body,
+                                         void* data) noexcept
+{
+    // The frame is the execution state's own (ExecutionState::typedHostFrame); the adapter wrote the caller.
+    auto* const state = reinterpret_cast<ExecutionState*>(reinterpret_cast<std::byte*>(frame)
+                                                          - offsetof(ExecutionState, typedHostFrame));
+    auto const* const context = static_cast<InstanceContext const*>(frame->caller);
+    ISOLINE_PRECONDITION(context != nullptr);
+    // CallHost's frame around the call, which the typed one shares: the budget settled while the host runs, a
+    // stack switch below it kept, the exit frame spent however it ends.
+    auto const exit = SpentExitFrame { *state };
+    auto const call = StubCall { *state, RuntimeStub::CallHost };
+    auto const& instanceCode = call.record().instanceCode;
+    ISOLINE_INVARIANT(context->moduleInstance < instanceCode.size()
+                      && instanceCode[context->moduleInstance] != nullptr);
+    auto const done = call.mayYield(*instanceCode[context->moduleInstance], [&] {
+        return runtime::callTypedHost(
+            call.store(), *call.record().executor, context->moduleInstance, cost, body, data);
+    });
+    if (!done)
+    {
+        // A host's exception unwinds from the exit frame the host-call path recorded, as CallHost's does.
+        if (auto const* thrown = std::get_if<runtime::Thrown>(&done.error()))
+        {
+            auto const resumed = unwound(call, *state, thrown->exception);
+            return runtime::TypedHostResult { .status =
+                                                  resumed.status == std::to_underlying(StubStatus::Resume)
+                                                      ? runtime::TypedHostResumed
+                                                      : runtime::TypedHostPending,
+                                              .value = 0 };
+        }
+        std::ignore = call.pending(done.error());
+        return runtime::TypedHostResult { .status = runtime::TypedHostPending, .value = 0 };
+    }
+    // The host may have added a wider host function, which generated code may call next, or a wider tag.
+    coverHostScratch(*state, call.record());
+    return runtime::TypedHostResult { .status = runtime::TypedHostContextReturned, .value = 0 };
+}
+
 StubResult typedHostFailed(ExecutionState* state, InstanceContext const* /*context*/) noexcept
 {
     auto const call = StubCall { *state, RuntimeStub::TypedHostFailed };

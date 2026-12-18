@@ -9,6 +9,7 @@
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/TypedHostFrame.hpp>
 #include <isoline/runtime/Value.hpp>
 
 namespace isoline::runtime
@@ -44,5 +45,22 @@ namespace isoline::runtime
                                                            std::optional<uint32_t> caller,
                                                            std::span<Value const> args,
                                                            std::span<Value> results) noexcept;
+
+/// Runs one typed host function's frame, after the FunctionEntry poll its caller took: callHostFunction()'s
+/// order without the values, which the typed callable takes and returns itself (no escape, as it takes no
+/// reference; no check, as its types are static).
+/// @param store The store it runs in.
+/// @param executor What executes the guest code the host may invoke through its HostContext.
+/// @param caller The instance whose code called it.
+/// @param cost Its frame's static cost (hostFrameCost() of its type).
+/// @param body Calls it.
+/// @param data What @p body is given.
+/// @return Nothing; or how it ended abruptly, as callHostFunction() says.
+[[nodiscard]] std::expected<void, Abrupt> callTypedHost(Store& store,
+                                                        ICodeExecutor& executor,
+                                                        std::optional<uint32_t> caller,
+                                                        uint64_t cost,
+                                                        TypedHostBody body,
+                                                        void* data) noexcept;
 
 } // namespace isoline::runtime

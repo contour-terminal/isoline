@@ -24,6 +24,9 @@ enum class HostAdapterStatus : uint8_t
     Done,    ///< The call was made: its results are in their places, or in the host scratch's cells.
     Generic, ///< Nothing was done: the generic host-call path makes the call (a poll or a limit is due).
     Pending, ///< The call ended abruptly, or its HostReturn poll did: pending, for the pending exit.
+    /// A context callable threw an exception that a Wasm frame catches: ExecutionState::resume says where,
+    /// for the resume sequence (StubStatus::Resume's).
+    Resumed,
 };
 
 /// The typed leaf host adapters of one module's code buffer.

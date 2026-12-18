@@ -3583,7 +3583,24 @@ namespace
                 { at(Gpr::Rsp,
                      static_cast<int64_t>(tailPointerSlotOf(emitter.conventions().host, emitter.memory()))),
                   operandOf(*pointer) });
+        // A context callable may throw: where the function records exception sites, its exit, as the generic
+        // path's CallHost records it, which the executor's frame around the call spends. A leaf records none,
+        // so that no pair outlives its call.
+        auto const returned = assembler.label();
+        if (emitter.recordsExits())
+        {
+            auto const leaf = assembler.label();
+            assembler.emit(Mnemonic::Test64RI, { gpr(HostAdapterRecord), immediate(1) });
+            assembler.jumpTo(leaf, ConditionCode::Equal);
+            recordExitFrame(assembler,
+                            ending == HostCallEnding::Returns || !path.site ? returned : *path.site);
+            assembler.bind(leaf);
+        }
         assembler.callTo(emitter.labels().hostAdapters->labelOf(parameters, results));
+        assembler.bind(returned);
+        // A tail call's exit is the adapter's own return address, Discarded as its CallHost's is.
+        if (emitter.recordsExits() && ending == HostCallEnding::Returns)
+            recordReturnAddress(emitter, path.instruction);
         assembler.emit(Mnemonic::Test64RR, { gpr(HostAdapterRecord), gpr(HostAdapterRecord) });
         assembler.jumpTo(slow, ConditionCode::NotEqual);
         if (!results.empty() && (results.size() != 1 || results[0] == Type::V128))
@@ -3597,6 +3614,18 @@ namespace
         assembler.emit(Mnemonic::Cmp64RI8,
                        { gpr(HostAdapterRecord), immediate(std::to_underlying(HostAdapterStatus::Generic)) });
         assembler.jumpTo(generic, ConditionCode::Equal);
+        if (emitter.recordsExits())
+        {
+            // An exception a Wasm frame catches: the resume sequence, as after CallHost (StubResumed in rax).
+            assembler.emit(
+                Mnemonic::Cmp64RI8,
+                { gpr(HostAdapterRecord), immediate(std::to_underlying(HostAdapterStatus::Resumed)) });
+            assembler.jumpTo(emitter.pendingExit(FramePhase::Body), ConditionCode::NotEqual);
+            assembler.emit(Mnemonic::Mov64RI,
+                           { gpr(Gpr::Rax), immediate(static_cast<int64_t>(StubResumed)) });
+            assembler.jumpTo(emitter.unwoundExit());
+            return;
+        }
         assembler.jumpTo(emitter.pendingExit(FramePhase::Body));
     }
 } // namespace
@@ -3786,6 +3815,18 @@ void emitHostAdapter(Assembler& assembler,
         emit(Mnemonic::Lea64RM, { gpr(registerOf(0)), at(Gpr::Rsp, resultArea) });
     constexpr auto CallableAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, callable));
     constexpr auto ThunkAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, thunk));
+    // A context callable's record is tagged (runtime::TypedHostContextTag): untagged, and its caller, this
+    // instance's context, written where the executor's frame around its call reads it.
+    auto const untagged = assembler.label();
+    emit(Mnemonic::Test64RI, { gpr(HostAdapterRecord), immediate(1) });
+    assembler.jumpTo(untagged, ConditionCode::Equal);
+    emit(Mnemonic::Sub64RI8, { gpr(HostAdapterRecord), immediate(1) });
+    emit(Mnemonic::Mov64MR,
+         { at(Gpr::R15,
+              offsetOf(ExecutionStateField::TypedHostFrame)
+                  + static_cast<int64_t>(offsetof(runtime::TypedHostFrame, caller))),
+           gpr(Gpr::R14) });
+    assembler.bind(untagged);
     emit(Mnemonic::Mov64RM, { gpr(registerOf(lead)), at(HostAdapterRecord, CallableAt) });
     emit(Mnemonic::Lea64RM,
          { gpr(registerOf(lead + 1)), at(Gpr::R15, offsetOf(ExecutionStateField::TypedHostFrame)) });
@@ -3796,8 +3837,16 @@ void emitHostAdapter(Assembler& assembler,
         emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::Rsp, resultArea) });
         emit(Mnemonic::Mov64RM, { gpr(Gpr::Rdx), at(Gpr::Rsp, resultArea + 8) });
     }
-    // 4. The HostReturn poll first, trap or not, as runtime::callHostFunction() polls: its own trap replaces
-    // the host's.
+    // 4. A leaf's HostReturn poll first, trap or not, as runtime::callHostFunction() polls: its own trap
+    // replaces the host's. A context callable's call took its polls in the executor's frame, and says how it
+    // ended.
+    auto const nonzero = assembler.label();
+    auto const leafReturn = assembler.label();
+    auto const deliver = assembler.label();
+    auto const resumed = assembler.label();
+    emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
+    assembler.jumpTo(nonzero, ConditionCode::NotEqual);
+    assembler.bind(leafReturn);
     emit(Mnemonic::Mov64RM,
          { gpr(HostAdapterRecord), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
     emit(Mnemonic::Cmp8MI, { at(HostAdapterRecord), immediate(0) });
@@ -3810,6 +3859,7 @@ void emitHostAdapter(Assembler& assembler,
     assembler.bind(polled);
     emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
     assembler.jumpTo(failed, ConditionCode::NotEqual);
+    assembler.bind(deliver);
     if (results.size() == 1 && results[0] != Type::V128)
     {
         auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
@@ -3817,6 +3867,17 @@ void emitHostAdapter(Assembler& assembler,
              { operandOf(target), gpr(Gpr::Rdx) });
     }
     leave(HostAdapterStatus::Done);
+    // Any other status: a context callable's that returned, a leaf's abrupt end (its poll still to take), a
+    // context callable's exception that a Wasm frame catches, or an end already pending.
+    assembler.bind(nonzero);
+    auto const statusIs = [&](uint64_t status, machine::CodeLabel target) {
+        emit(Mnemonic::Cmp64RI8, { gpr(Gpr::Rax), immediate(static_cast<int64_t>(status)) });
+        assembler.jumpTo(target, ConditionCode::Equal);
+    };
+    statusIs(runtime::TypedHostContextReturned, deliver);
+    statusIs(runtime::TypedHostAbrupt, leafReturn);
+    statusIs(runtime::TypedHostResumed, resumed);
+    assembler.jumpTo(pending);
     // The HostReturn poll's slow path: PollSlow, the outcome kept around it; nothing else lives here.
     assembler.bind(slowReturn);
     auto const pollFailed = assembler.label();
@@ -3836,6 +3897,8 @@ void emitHostAdapter(Assembler& assembler,
     callStub(RuntimeStub::TypedHostFailed, std::nullopt, pending);
     assembler.bind(pending);
     leave(HostAdapterStatus::Pending);
+    assembler.bind(resumed);
+    leave(HostAdapterStatus::Resumed);
     assembler.bind(generic);
     leave(HostAdapterStatus::Generic);
 }

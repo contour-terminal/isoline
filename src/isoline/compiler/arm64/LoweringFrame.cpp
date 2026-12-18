@@ -1561,8 +1561,31 @@ void FunctionLowering::typedLeafSite(IAssembler& assembler,
          { reg(HostAdapterRecord),
            at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Context).offset) });
     branch(assembler, Mnemonic::CbzX, { reg(HostAdapterRecord), label() }, generic);
+    // A context callable may throw: where the function records exception sites, its exit, as the generic
+    // path's CallHost records it (callUnwindingStub()), which the executor's frame around the call spends. A
+    // leaf records none, so that no pair outlives its call.
+    if (recordsExits())
+    {
+        constexpr auto ExitAt = layoutOf(ExecutionStateField::ExitFramePointer).offset;
+        constexpr auto ToTheReturn = int64_t { 3 } * int64_t { 4 }; // adr, stp, bl
+        constexpr auto AdrReach = int64_t { 1 } << 20;
+        auto const leaf = assembler.label();
+        branch(assembler, Mnemonic::Tbz, { reg(HostAdapterRecord), immediate(0), label() }, leaf);
+        auto const adrAt = assembler.offset();
+        auto const displacement =
+            tail ? ToTheReturn : static_cast<int64_t>(*path.site) - static_cast<int64_t>(adrAt);
+        Require(displacement > -AdrReach && displacement < AdrReach);
+        emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(displacement) });
+        emit(assembler,
+             Mnemonic::StpX,
+             { reg(GeneralRegister::FramePointer), reg(SecondValue), at(ExecutionStateRegister, ExitAt) });
+        assembler.bind(leaf);
+    }
     branch(
         assembler, Mnemonic::Bl, { label() }, localOf(_labels->hostAdapters->labelOf(parameters, results)));
+    // A tail call's exit is the adapter's own return address, Discarded as its CallHost's is.
+    if (recordsExits() && tail)
+        recordReturnAddress(assembler, path.instruction);
     branch(assembler, Mnemonic::CbnzX, { reg(SecondValue), label() }, slow);
     if (!results.empty() && (results.size() != 1 || results[0] == Type::V128))
         branch(assembler, Mnemonic::B, { label() }, cellResults);
@@ -1579,6 +1602,23 @@ void FunctionLowering::typedLeafSite(IAssembler& assembler,
            immediate(static_cast<int64_t>(std::to_underlying(HostAdapterStatus::Generic))),
            immediate(0) });
     branch(assembler, Mnemonic::BCond, { condition(ConditionCode::Equal), label() }, generic);
+    if (recordsExits())
+    {
+        // An exception a Wasm frame catches: the resume sequence, as after CallHost (StubResumed in w0).
+        emit(assembler,
+             Mnemonic::SubsImmediateX,
+             { reg(GeneralRegister::Zero),
+               reg(SecondValue),
+               immediate(static_cast<int64_t>(std::to_underlying(HostAdapterStatus::Resumed))),
+               immediate(0) });
+        branch(assembler,
+               Mnemonic::BCond,
+               { condition(ConditionCode::NotEqual), label() },
+               pendingExit(assembler));
+        expandConstant(assembler, GeneralRegister::X0, StubResumed, OperandWidth::X64, *_memory);
+        branch(assembler, Mnemonic::B, { label() }, unwoundExit(assembler));
+        return;
+    }
     branch(assembler, Mnemonic::B, { label() }, pendingExit(assembler));
 }
 
@@ -1754,13 +1794,33 @@ void emitHostAdapter(IAssembler& assembler,
                    StackDirection::Up);
     constexpr auto CallableAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, callable));
     constexpr auto ThunkAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, thunk));
+    // A context callable's record is tagged (runtime::TypedHostContextTag): untagged, and its caller, this
+    // instance's context, written where the executor's frame around its call reads it.
+    auto const untagged = assembler.label();
+    branch(assembler, Mnemonic::Tbz, { reg(HostAdapterRecord), immediate(0), label() }, untagged);
+    emit(assembler,
+         Mnemonic::SubImmediateX,
+         { reg(HostAdapterRecord), reg(HostAdapterRecord), immediate(1), immediate(0) });
+    emit(assembler,
+         Mnemonic::StrX,
+         { reg(InstanceContextRegister),
+           stateAt(ExecutionStateField::TypedHostFrame,
+                   static_cast<int64_t>(offsetof(runtime::TypedHostFrame, caller))) });
+    assembler.bind(untagged);
     emit(assembler, Mnemonic::LdrX, { reg(GeneralRegister::X0), at(HostAdapterRecord, CallableAt) });
     emit(assembler, Mnemonic::LdrX, { reg(Scratch), at(HostAdapterRecord, ThunkAt) });
     emit(assembler, Mnemonic::Blr, { reg(Scratch) });
     if (outgoing != 0)
         moveStackPointer(assembler, outgoing, StackDirection::Up);
-    // 4. The HostReturn poll first, trap or not, as runtime::callHostFunction() polls: its own trap replaces
-    // the host's. x0 (the status) and x1 (the value) wait across it.
+    // 4. A leaf's HostReturn poll first, trap or not, as runtime::callHostFunction() polls: its own trap
+    // replaces the host's. x0 (the status) and x1 (the value) wait across it. A context callable's call took
+    // its polls in the executor's frame, and says how it ended.
+    auto const nonzero = assembler.label();
+    auto const leafReturn = assembler.label();
+    auto const deliver = assembler.label();
+    auto const resumed = assembler.label();
+    branch(assembler, Mnemonic::CbnzX, { reg(GeneralRegister::X0), label() }, nonzero);
+    assembler.bind(leafReturn);
     emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
     emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
     branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slowReturn);
@@ -1772,6 +1832,7 @@ void emitHostAdapter(IAssembler& assembler,
     emit(assembler, Mnemonic::StrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
     assembler.bind(polled);
     branch(assembler, Mnemonic::CbnzX, { reg(GeneralRegister::X0), label() }, failed);
+    assembler.bind(deliver);
     if (results.size() == 1 && results[0] != Type::V128)
     {
         auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
@@ -1783,6 +1844,22 @@ void emitHostAdapter(IAssembler& assembler,
                  { operandOf(target), reg(GeneralRegister::X1) });
     }
     leave(HostAdapterStatus::Done);
+    // Any other status: a context callable's that returned, a leaf's abrupt end (its poll still to take), a
+    // context callable's exception that a Wasm frame catches, or an end already pending.
+    assembler.bind(nonzero);
+    auto const statusIs = [&](uint64_t status, LocalLabel target) {
+        emit(assembler,
+             Mnemonic::SubsImmediateX,
+             { reg(GeneralRegister::Zero),
+               reg(GeneralRegister::X0),
+               immediate(static_cast<int64_t>(status)),
+               immediate(0) });
+        branch(assembler, Mnemonic::BCond, { condition(ConditionCode::Equal), label() }, target);
+    };
+    statusIs(runtime::TypedHostContextReturned, deliver);
+    statusIs(runtime::TypedHostAbrupt, leafReturn);
+    statusIs(runtime::TypedHostResumed, resumed);
+    branch(assembler, Mnemonic::B, { label() }, pending);
     // The HostReturn poll's slow path: PollSlow, the outcome kept around it; nothing else lives here.
     assembler.bind(slowReturn);
     auto const pollFailed = assembler.label();
@@ -1809,6 +1886,8 @@ void emitHostAdapter(IAssembler& assembler,
     callStubNow(assembler, RuntimeStub::TypedHostFailed, std::nullopt, pending, memory);
     assembler.bind(pending);
     leave(HostAdapterStatus::Pending);
+    assembler.bind(resumed);
+    leave(HostAdapterStatus::Resumed);
     assembler.bind(generic);
     leave(HostAdapterStatus::Generic);
 }

@@ -1116,6 +1116,7 @@ if(ISOLINE_TESTING)
         "TypeMatching"
         "TypedCall|300"
         "TypedEntry"
+        "TypedHostContext"
         "TypedHostFunction"
         "TypedHostLeaf"
         "Unwind|300"

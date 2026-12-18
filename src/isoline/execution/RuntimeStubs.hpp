@@ -324,6 +324,15 @@ compiler::StubResult tableSet(compiler::ExecutionState* state,
                               uint64_t index,
                               uint64_t value) noexcept;
 
+/// The executor's frame around a typed context callable's call (runtime::TypedHostFrame::runContext):
+/// CallHost's, the budget settled, runtime::callTypedHost() run as a call that may switch stacks, a thrown
+/// exception unwound from the exit frame the host-call path recorded, and the host scratch covered after.
+/// @return runtime::TypedHostContextReturned, TypedHostPending or TypedHostResumed.
+runtime::TypedHostResult runTypedContext(runtime::TypedHostFrame* frame,
+                                         uint64_t cost,
+                                         runtime::TypedHostBody body,
+                                         void* data) noexcept;
+
 /// TypedHostFailed: a typed leaf host function's abrupt end, which its thunk left in the executor's record
 /// (ExecutionState::typedHostFrame's abrupt slot, ExecutorRecord::abrupt), pending. Generated code calls it
 /// after the call's HostReturn poll, whose own trap, if any, has replaced it.

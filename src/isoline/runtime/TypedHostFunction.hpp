@@ -250,7 +250,47 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
             visit(0, value);
     }
 
-    /// The thunk of @p Indices words: decodes the arguments, calls, and returns or stores the results.
+    /// The frame's static cost: hostFrameCost() of its type.
+    static constexpr auto Cost = uint64_t { sizeof...(Args) + std::tuple_size_v<ResultList> + 1 };
+
+    /// @p value's results under @p status: one in the result's value, or each in the frame's cells.
+    [[nodiscard]] static TypedHostResult encoded(Stored const& value,
+                                                 TypedHostFrame& frame,
+                                                 uint64_t status) noexcept
+    {
+        if constexpr (InValue)
+            return TypedHostResult { .status = status, .value = typed::TypedValue<R>::toWord(value) };
+        else
+        {
+            visitResults(value, [&](std::size_t index, auto const& element) {
+                frame.results[index] =
+                    typed::TypedValue<std::remove_cvref_t<decltype(element)>>::toCell(element);
+            });
+            return TypedHostResult { .status = status, .value = 0 };
+        }
+    }
+
+    /// What a context callable's call keeps across the executor's frame (TypedHostFrame::runContext).
+    struct ContextCall
+    {
+        TypedHostFunction const* self = nullptr;        ///< The function.
+        std::tuple<Args...> const* arguments = nullptr; ///< Its arguments.
+        std::optional<Stored> results {};               ///< Its results, once it returned.
+    };
+
+    /// Calls a context callable with the HostContext the executor's frame gives it (runtime::TypedHostBody).
+    static std::expected<void, Abrupt> contextBody(HostContext& context, void* data) noexcept
+    {
+        auto& call = *static_cast<ContextCall*>(data);
+        auto outcome = call.self->outcomeOf(&context, *call.arguments);
+        if (!outcome)
+            return std::unexpected { std::move(outcome.error()) };
+        call.results.emplace(std::move(*outcome));
+        return {};
+    }
+
+    /// The thunk of @p Indices words: decodes the arguments, calls, and returns or stores the results. A leaf
+    /// it calls itself, its abrupt end left in the frame; a context callable through the executor's frame.
     template <typename Indices>
     struct Thunk;
     template <std::size_t... W>
@@ -263,26 +303,27 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
             auto const all = std::array<uint64_t, sizeof...(W) + 1> { words..., 0 };
             constexpr auto Offsets = typed::wordOffsetsOf<Args...>();
             auto const& self = *static_cast<TypedHostFunction const*>(callable);
-            auto const outcome =
-                self.outcomeOf(frame->context, [&]<std::size_t... I>(std::index_sequence<I...>) {
-                    return std::tuple<Args...> { typed::TypedValue<Args>::fromWords(all.data()
-                                                                                    + Offsets[I])... };
-                }(std::index_sequence_for<Args...> {}));
-            if (!outcome)
+            auto const arguments = [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return std::tuple<Args...> { typed::TypedValue<Args>::fromWords(all.data() + Offsets[I])... };
+            }(std::index_sequence_for<Args...> {});
+            if constexpr (Kind == TypedHostKind::Leaf)
             {
-                *frame->abrupt = outcome.error();
-                return TypedHostResult { .status = TypedHostAbrupt, .value = 0 };
+                auto const outcome = self.outcomeOf(nullptr, arguments);
+                if (!outcome)
+                {
+                    *frame->abrupt = outcome.error();
+                    return TypedHostResult { .status = TypedHostAbrupt, .value = 0 };
+                }
+                return encoded(*outcome, *frame, TypedHostSucceeded);
             }
-            if constexpr (InValue)
-                return TypedHostResult { .status = TypedHostSucceeded,
-                                         .value = typed::TypedValue<R>::toWord(*outcome) };
             else
             {
-                visitResults(*outcome, [&](std::size_t index, auto const& element) {
-                    frame->results[index] =
-                        typed::TypedValue<std::remove_cvref_t<decltype(element)>>::toCell(element);
-                });
-                return TypedHostResult {};
+                auto context =
+                    ContextCall { .self = &self, .arguments = &arguments, .results = std::nullopt };
+                auto const ran = frame->runContext(frame, Cost, &contextBody, &context);
+                if (ran.status != TypedHostContextReturned)
+                    return ran;
+                return encoded(*context.results, *frame, TypedHostContextReturned);
             }
         }
     };
