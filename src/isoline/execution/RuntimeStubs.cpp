@@ -161,9 +161,18 @@ namespace
             ISOLINE_PRECONDITION(_stackSwitch == StackSwitch::MayYield);
             ISOLINE_PRECONDITION(!_record->abrupt.has_value());
             auto const kept = StackState { *_state, *_record->store, _record->preparedThreads };
+            // Whether the call returned on the thread it left, no code added meanwhile: what lets the thread
+            // skip its synchronization, as it reaches no code it has not synchronized with (the store's code
+            // is the only code its own reaches, and an instantiation adds its functions). Where the thread's
+            // key is unknown, it always synchronizes.
+            auto const generation = std::as_const(*_record->store).callableGeneration();
+            auto const thread =
+                _record->stackBounds != nullptr ? _record->stackBounds->threadKey() : std::nullopt;
             auto outcome = std::forward<Work>(work)();
             kept.restore(*_state, *_record->store);
-            code.synchronizeThisThread();
+            if (!thread || thread != _record->stackBounds->threadKey()
+                || generation != std::as_const(*_record->store).callableGeneration())
+                code.synchronizeThisThread();
             ISOLINE_PRECONDITION(_state->pending.kind == compiler::PendingKind::None
                                  && !_record->abrupt.has_value());
             return outcome;
@@ -404,6 +413,10 @@ std::span<void const* const> stubEntries() noexcept
 void coverHostScratch(ExecutionState& state, ExecutorRecord& record)
 {
     auto const& store = *record.store;
+    // Nothing added since the last cover: the scratch covers it already, at the address the state holds.
+    if (record.functionsCovered == store.functionCount() && record.tagsCovered == store.tagCount()
+        && state.hostScratch == record.hostScratch.data()) [[likely]]
+        return;
     auto values = record.hostScratch.size();
     for (auto const address: std::views::iota(record.functionsCovered, store.functionCount()))
     {

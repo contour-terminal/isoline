@@ -68,6 +68,10 @@ struct TypedHostFrame
                                   uint64_t cost,
                                   TypedHostBody body,
                                   void* data) noexcept = nullptr;
+    /// The status of a call whose one result is a V128, which comes back whole in TypedHostResult's two words
+    /// (the low 64 bits first): left here where it is not TypedHostSucceeded, which the adapter clears once
+    /// it read it.
+    uint64_t vectorStatus = TypedHostSucceeded;
 };
 
 static_assert(std::is_standard_layout_v<TypedHostFrame> && std::is_trivially_copyable_v<TypedHostFrame>);

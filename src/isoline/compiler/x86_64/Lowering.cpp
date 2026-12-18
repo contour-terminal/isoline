@@ -3602,7 +3602,7 @@ namespace
         assembler.callTo(emitter.labels().hostAdapters->labelOf(parameters, results));
         assembler.emit(Mnemonic::Test64RR, { gpr(HostAdapterRecord), gpr(HostAdapterRecord) });
         assembler.jumpTo(slow, ConditionCode::NotEqual);
-        if (!results.empty() && (results.size() != 1 || results[0] == Type::V128))
+        if (results.size() > 1)
             assembler.jumpTo(cellResults);
         else if (ending == HostCallEnding::Resumes)
             assembler.jumpTo(path.resume);
@@ -3839,11 +3839,27 @@ void emitHostAdapter(Assembler& assembler,
     // 4. A leaf's HostReturn poll first, trap or not, as runtime::callHostFunction() polls: its own trap
     // replaces the host's. A context callable's call took its polls in the executor's frame, and says how it
     // ended.
+    // A V128 result comes back whole in rax and rdx, its status apart in the frame (vectorStatus), read into
+    // r10.
+    auto const vector = results.size() == 1 && results[0] == Type::V128;
+    auto const status = vector ? Gpr::R10 : Gpr::Rax;
+    auto const vectorStatus = at(Gpr::R15,
+                                 offsetOf(ExecutionStateField::TypedHostFrame)
+                                     + static_cast<int64_t>(offsetof(runtime::TypedHostFrame, vectorStatus)));
+    auto const readStatus = [&] {
+        if (vector)
+            emit(Mnemonic::Mov64RM, { gpr(status), vectorStatus });
+    };
+    auto const clearStatus = [&] {
+        if (vector)
+            emit(Mnemonic::Mov64MI32, { vectorStatus, immediate(0) });
+    };
     auto const nonzero = assembler.label();
     auto const leafReturn = assembler.label();
     auto const deliver = assembler.label();
     auto const resumed = assembler.label();
-    emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
+    readStatus();
+    emit(Mnemonic::Test64RR, { gpr(status), gpr(status) });
     assembler.jumpTo(nonzero, ConditionCode::NotEqual);
     assembler.bind(leafReturn);
     emit(Mnemonic::Mov64RM,
@@ -3856,10 +3872,18 @@ void emitHostAdapter(Assembler& assembler,
     assembler.jumpTo(slowReturn, ConditionCode::Equal);
     emit(Mnemonic::Sub64MI8, { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), immediate(1) });
     assembler.bind(polled);
-    emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
+    readStatus();
+    emit(Mnemonic::Test64RR, { gpr(status), gpr(status) });
     assembler.jumpTo(failed, ConditionCode::NotEqual);
     assembler.bind(deliver);
-    if (results.size() == 1 && results[0] != Type::V128)
+    if (vector)
+    {
+        auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
+        emit(Mnemonic::MovqXR, { operandOf(target), gpr(Gpr::Rax) });
+        emit(Mnemonic::MovqXR, { physicalOperand(Xmm::Xmm15), gpr(Gpr::Rdx) });
+        emit(Mnemonic::PunpcklqdqRR, { operandOf(target), physicalOperand(Xmm::Xmm15) });
+    }
+    else if (results.size() == 1)
     {
         auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
         emit(target.registerClass == RegisterClass::General ? Mnemonic::Mov64RR : Mnemonic::MovqXR,
@@ -3869,12 +3893,14 @@ void emitHostAdapter(Assembler& assembler,
     // Any other status: a context callable's that returned, a leaf's abrupt end (its poll still to take), a
     // context callable's exception that a Wasm frame catches, or an end already pending.
     assembler.bind(nonzero);
-    auto const statusIs = [&](uint64_t status, machine::CodeLabel target) {
-        emit(Mnemonic::Cmp64RI8, { gpr(Gpr::Rax), immediate(static_cast<int64_t>(status)) });
+    auto const statusIs = [&](uint64_t value, machine::CodeLabel target) {
+        emit(Mnemonic::Cmp64RI8, { gpr(status), immediate(static_cast<int64_t>(value)) });
         assembler.jumpTo(target, ConditionCode::Equal);
     };
-    statusIs(runtime::TypedHostContextReturned, deliver);
+    // A leaf's abrupt end keeps its status, read again once polled; every other is spent here.
     statusIs(runtime::TypedHostAbrupt, leafReturn);
+    clearStatus();
+    statusIs(runtime::TypedHostContextReturned, deliver);
     statusIs(runtime::TypedHostResumed, resumed);
     assembler.jumpTo(pending);
     // The HostReturn poll's slow path: PollSlow, the outcome kept around it; nothing else lives here.
@@ -3890,9 +3916,11 @@ void emitHostAdapter(Assembler& assembler,
     assembler.jumpTo(polled);
     assembler.bind(pollFailed);
     emit(Mnemonic::Add64RI8, { gpr(Gpr::Rsp), immediate(16) });
+    clearStatus();
     assembler.jumpTo(pending);
     // The Abrupt the thunk left in the frame, pending: the stub never succeeds.
     assembler.bind(failed);
+    clearStatus();
     callStub(RuntimeStub::TypedHostFailed, std::nullopt, pending);
     assembler.bind(pending);
     leave(HostAdapterStatus::Pending);

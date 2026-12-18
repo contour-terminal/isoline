@@ -254,7 +254,7 @@ TEST_CASE("TypedHostFunction.theThunkTakesWordsAndReturnsOneResultInItsValue", "
     CHECK(std::bit_cast<double>(result.value) == -2.75);
 }
 
-TEST_CASE("TypedHostFunction.theThunkTakesAVectorAsTwoWordsAndReturnsItInACell", "[typed-host]")
+TEST_CASE("TypedHostFunction.theThunkTakesAVectorAsTwoWordsAndReturnsItInBoth", "[typed-host]")
 {
     auto const function =
         isoline::api::makeTypedHostFunction<V128(uint32_t, V128)>([](uint32_t shift, V128 value) noexcept {
@@ -263,11 +263,12 @@ TEST_CASE("TypedHostFunction.theThunkTakesAVectorAsTwoWordsAndReturnsItInACell",
     auto const* const record = function->typedRecord(
         typeOf({ isoline::binary::I32, isoline::binary::V128 }, { isoline::binary::V128 }));
     REQUIRE(record != nullptr);
-    auto cells = std::array<RawValue, 1> {};
-    auto frame = TypedHostFrame { .results = cells.data() };
+    auto frame = TypedHostFrame {};
     auto const result = callThunk(*record, frame, uint64_t { 5 }, uint64_t { 10 }, uint64_t { 20 });
-    CHECK(result.status == isoline::runtime::TypedHostSucceeded);
-    CHECK(std::bit_cast<std::array<uint64_t, 2>>(cells[0]) == std::array<uint64_t, 2> { 25, 10 });
+    // A V128 result comes back whole, the low 64 bits first, its status apart in the frame.
+    CHECK(frame.vectorStatus == isoline::runtime::TypedHostSucceeded);
+    CHECK(result.status == 25U);
+    CHECK(result.value == 10U);
 }
 
 TEST_CASE("TypedHostFunction.theThunkReturnsSeveralResultsInCells", "[typed-host]")
@@ -327,4 +328,47 @@ TEST_CASE("TypedHostFunction.anArgumentAfterAVectorStartsPastItsTwoWords", "[typ
     auto const result = callThunk(*record, frame, uint64_t { 1 }, uint64_t { 2 }, uint64_t { 3 });
     CHECK(result.status == isoline::runtime::TypedHostSucceeded);
     CHECK(result.value == 123U);
+}
+
+TEST_CASE("TypedHostFunction.aVectorResultsAbruptEndLeavesTheNextCallItsOwn", "[typed-host]")
+{
+    // A V128 result's status waits in the frame (TypedHostFrame::vectorStatus), spent once read: a trap, then
+    // a call that returns, on every engine.
+    auto const row = GENERATE(from_range(isoline::api::testing::engineRows()));
+    CAPTURE(row);
+    auto config = isoline::api::EngineConfig {};
+    config.engine = row.engine;
+    config.dispatch = row.dispatch;
+    config.features = row.features;
+    config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
+    auto const engine = isoline::api::Engine { config };
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto store = isoline::api::Store { engine, *allocator };
+    auto imports = isoline::api::Imports {};
+    imports.define("host",
+                   "vector",
+                   typeOf({ isoline::binary::V128 }, { isoline::binary::V128 }),
+                   isoline::api::makeTypedHostFunction<V128(V128)>(
+                       [](V128 value) noexcept -> std::expected<V128, Abrupt> {
+                           if (value.lanes[0] == 13)
+                               return std::unexpected { Abrupt { Trap { TrapCode::HostTrap } } };
+                           return V128 { .lanes = { value.lanes[1], value.lanes[0] } };
+                       }));
+    auto bytes = isoline::text::compileText(R"((module
+  (import "host" "vector" (func $vector (param v128) (result v128)))
+  (func (export "swap") (param v128) (result v128) (call $vector (local.get 0))))
+)",
+                                            isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const module = engine.load(*bytes);
+    REQUIRE(module.has_value());
+    auto const instance = store.instantiate(*module, imports);
+    REQUIRE(instance.has_value());
+    auto const call = instance->typed<V128(V128)>("swap");
+    REQUIRE(call.has_value());
+    CHECK(trapOf(call->call(store, V128 { .lanes = { 13, 1 } })) == TrapCode::HostTrap);
+    auto const swapped = call->call(store, V128 { .lanes = { 2, 3 } });
+    REQUIRE(swapped.has_value());
+    CHECK(swapped->lanes == std::array<uint64_t, 2> { 3, 2 });
+    CHECK(trapOf(call->call(store, V128 { .lanes = { 13, 0 } })) == TrapCode::HostTrap);
 }

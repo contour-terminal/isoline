@@ -253,12 +253,23 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
     /// The frame's static cost: hostFrameCost() of its type.
     static constexpr auto Cost = uint64_t { sizeof...(Args) + std::tuple_size_v<ResultList> + 1 };
 
-    /// @p value's results under @p status: one in the result's value, or each in the frame's cells.
+    /// Whether the one result is a V128, which comes back whole in the result's two words, the status apart
+    /// in the frame (TypedHostFrame::vectorStatus).
+    static constexpr bool VectorResult = std::is_same_v<R, V128>;
+
+    /// @p value's results under @p status: one in the result's value, a V128 in both its words (the status in
+    /// the frame), or each in the frame's cells.
     [[nodiscard]] static TypedHostResult encoded(Stored const& value,
                                                  TypedHostFrame& frame,
                                                  uint64_t status) noexcept
     {
-        if constexpr (InValue)
+        if constexpr (VectorResult)
+        {
+            if (status != TypedHostSucceeded)
+                frame.vectorStatus = status;
+            return TypedHostResult { .status = value.lanes[0], .value = value.lanes[1] };
+        }
+        else if constexpr (InValue)
             return TypedHostResult { .status = status, .value = typed::TypedValue<R>::toWord(value) };
         else
         {
@@ -268,6 +279,19 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
             });
             return TypedHostResult { .status = status, .value = 0 };
         }
+    }
+
+    /// A call that did not return its results, under @p status: in the result, or in the frame for a V128
+    /// result.
+    [[nodiscard]] static TypedHostResult failed(TypedHostFrame& frame, uint64_t status) noexcept
+    {
+        if constexpr (VectorResult)
+        {
+            frame.vectorStatus = status;
+            return TypedHostResult {};
+        }
+        else
+            return TypedHostResult { .status = status, .value = 0 };
     }
 
     /// What a context callable's call keeps across the executor's frame (TypedHostFrame::runContext).
@@ -312,7 +336,7 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
                 if (!outcome)
                 {
                     *frame->abrupt = outcome.error();
-                    return TypedHostResult { .status = TypedHostAbrupt, .value = 0 };
+                    return failed(*frame, TypedHostAbrupt);
                 }
                 return encoded(*outcome, *frame, TypedHostSucceeded);
             }
@@ -322,7 +346,7 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
                     ContextCall { .self = &self, .arguments = &arguments, .results = std::nullopt };
                 auto const ran = frame->runContext(frame, Cost, &contextBody, &context);
                 if (ran.status != TypedHostContextReturned)
-                    return ran;
+                    return failed(*frame, ran.status);
                 return encoded(*context.results, *frame, TypedHostContextReturned);
             }
         }

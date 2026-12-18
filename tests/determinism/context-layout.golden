@@ -40,7 +40,7 @@ ExecutionState sharedFillBytes 208 8
 ExecutionState exitFramePointer 216 8
 ExecutionState exitReturnAddress 224 8
 ExecutionState resume 232 32
-ExecutionState typedHostFrame 264 32
+ExecutionState typedHostFrame 264 40
 InstanceContext memory0 0 8
 InstanceContext memories 8 8
 InstanceContext tables 16 8

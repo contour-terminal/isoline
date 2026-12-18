@@ -1588,7 +1588,7 @@ void FunctionLowering::typedLeafSite(IAssembler& assembler,
     branch(
         assembler, Mnemonic::Bl, { label() }, localOf(_labels->hostAdapters->labelOf(parameters, results)));
     branch(assembler, Mnemonic::CbnzX, { reg(SecondValue), label() }, slow);
-    if (!results.empty() && (results.size() != 1 || results[0] == Type::V128))
+    if (results.size() > 1)
         branch(assembler, Mnemonic::B, { label() }, cellResults);
     else if (tail)
         leaveFrame(assembler);
@@ -1816,11 +1816,26 @@ void emitHostAdapter(IAssembler& assembler,
     // 4. A leaf's HostReturn poll first, trap or not, as runtime::callHostFunction() polls: its own trap
     // replaces the host's. x0 (the status) and x1 (the value) wait across it. A context callable's call took
     // its polls in the executor's frame, and says how it ended.
+    // A V128 result comes back whole in x0 and x1, its status apart in the frame (vectorStatus), read into
+    // x2.
+    auto const vector = results.size() == 1 && results[0] == Type::V128;
+    auto const status = vector ? GeneralRegister::X2 : GeneralRegister::X0;
+    auto const vectorStatus = stateAt(ExecutionStateField::TypedHostFrame,
+                                      static_cast<int64_t>(offsetof(runtime::TypedHostFrame, vectorStatus)));
+    auto const readStatus = [&] {
+        if (vector)
+            emit(assembler, Mnemonic::LdrX, { reg(status), vectorStatus });
+    };
+    auto const clearStatus = [&] {
+        if (vector)
+            emit(assembler, Mnemonic::StrX, { reg(GeneralRegister::Zero), vectorStatus });
+    };
     auto const nonzero = assembler.label();
     auto const leafReturn = assembler.label();
     auto const deliver = assembler.label();
     auto const resumed = assembler.label();
-    branch(assembler, Mnemonic::CbnzX, { reg(GeneralRegister::X0), label() }, nonzero);
+    readStatus();
+    branch(assembler, Mnemonic::CbnzX, { reg(status), label() }, nonzero);
     assembler.bind(leafReturn);
     emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
     emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
@@ -1832,9 +1847,18 @@ void emitHostAdapter(IAssembler& assembler,
          { reg(SecondValue), reg(SecondValue), immediate(1), immediate(0) });
     emit(assembler, Mnemonic::StrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
     assembler.bind(polled);
-    branch(assembler, Mnemonic::CbnzX, { reg(GeneralRegister::X0), label() }, failed);
+    readStatus();
+    branch(assembler, Mnemonic::CbnzX, { reg(status), label() }, failed);
     assembler.bind(deliver);
-    if (results.size() == 1 && results[0] != Type::V128)
+    if (vector)
+    {
+        auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
+        emit(assembler, Mnemonic::FmovDX, { operandOf(target), reg(GeneralRegister::X0) });
+        emit(assembler,
+             Mnemonic::InsGeneralDoubleword,
+             { operandOf(target), immediate(1), reg(GeneralRegister::X1) });
+    }
+    else if (results.size() == 1)
     {
         auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
         if (target.registerClass == RegisterClass::General)
@@ -1848,17 +1872,19 @@ void emitHostAdapter(IAssembler& assembler,
     // Any other status: a context callable's that returned, a leaf's abrupt end (its poll still to take), a
     // context callable's exception that a Wasm frame catches, or an end already pending.
     assembler.bind(nonzero);
-    auto const statusIs = [&](uint64_t status, LocalLabel target) {
+    auto const statusIs = [&](uint64_t value, LocalLabel target) {
         emit(assembler,
              Mnemonic::SubsImmediateX,
              { reg(GeneralRegister::Zero),
-               reg(GeneralRegister::X0),
-               immediate(static_cast<int64_t>(status)),
+               reg(status),
+               immediate(static_cast<int64_t>(value)),
                immediate(0) });
         branch(assembler, Mnemonic::BCond, { condition(ConditionCode::Equal), label() }, target);
     };
-    statusIs(runtime::TypedHostContextReturned, deliver);
+    // A leaf's abrupt end keeps its status, read again once polled; every other is spent here.
     statusIs(runtime::TypedHostAbrupt, leafReturn);
+    clearStatus();
+    statusIs(runtime::TypedHostContextReturned, deliver);
     statusIs(runtime::TypedHostResumed, resumed);
     branch(assembler, Mnemonic::B, { label() }, pending);
     // The HostReturn poll's slow path: PollSlow, the outcome kept around it; nothing else lives here.
@@ -1881,9 +1907,11 @@ void emitHostAdapter(IAssembler& assembler,
     branch(assembler, Mnemonic::B, { label() }, polled);
     assembler.bind(pollFailed);
     moveStackPointer(assembler, static_cast<uint64_t>(KeptBytes), StackDirection::Up);
+    clearStatus();
     branch(assembler, Mnemonic::B, { label() }, pending);
     // The Abrupt the thunk left in the frame, pending: the stub never succeeds.
     assembler.bind(failed);
+    clearStatus();
     callStubNow(assembler, RuntimeStub::TypedHostFailed, std::nullopt, pending, memory);
     assembler.bind(pending);
     leave(HostAdapterStatus::Pending);
