@@ -49,52 +49,55 @@ Phase 2, the full design, gets its plan after Task 5: what the prototypes measur
 **Produces:** `isoline-calls-runner <kind> <calls>` and `wasmtime-calls-runner <kind> <calls>`, each printing
 `<kind> <nanoseconds per call> <checksum>`. Kinds: `checked` for both, and `unchecked` for Wasmtime.
 
-- [ ] `CallGuest.hpp`: `IdentityModule`, the bytes of
+- [x] `CallGuest.hpp`: `IdentityModule`, the bytes of
   `(module (func (export "run") (param i32) (result i32) (local.get 0)))`, and
   `timeCalls(calls, call) -> CallTime { double nanoseconds; uint32_t checksum; }`, whose loop runs
   `value = call(value + 1)`.
-- [ ] Test `CallGuest.everyRunnerReturnsTheSameChecksum`: after 1'000 calls the checksum is 1'000.
-- [ ] Both runners, built in Release. Wasmtime's has epoch interruption on and a deadline it never reaches.
-- [ ] `benchmark.py typed-calls [--rounds 15] [--calls 10000000] [--core N] [--json FILE]`: runs every row once per
+- [x] Test `CallGuest.everyRunnerReturnsTheSameChecksum`: after 1'000 calls the checksum is 1'000. (Landed as a
+  check of every run instead: `measureHostCalls()` refuses a runner whose checksum is not its call count, and
+  `HostCallsTest` holds it.)
+- [x] Both runners, built in Release. Wasmtime's has epoch interruption on and a deadline it never reaches.
+- [x] `benchmark.py host-calls [--rounds 15] [--calls 10000000] [--core N] [--json FILE]`: runs every row once per
   round, interleaved, and twice the rounds for the A/A spread, as `measureCalls()` does. Prints each row's median and
   its ratio to `wasmtime-unchecked`.
-- [ ] Run it on the Mac; commit.
+- [x] Run it on the Mac; commit.
 
 ## Task 2: What the checks cost
 
 **Produces:** kinds `thread-key`, `float-control` and `isb` (arm64) of `isoline-calls-runner`: the time of one such
 step, in the same loop.
 
-- [ ] Time `ThreadStackBounds::threadKey()`, a read of the floating-point control register, and one `isb`.
-- [ ] Record the numbers for the Mac in #385; ask for the desktop's. Commit.
+- [x] Time `ThreadStackBounds::threadKey()`, a read of the floating-point control register, and one `isb`. (The runner
+  keeps `thread-key` and `float-control`; the `isb` was timed on the spike alone.)
+- [x] Record the numbers for the Mac in #385; ask for the desktop's. Commit.
 
 ## Task 3: The arm64 prototype
 
 **Consumes:** Task 1's runner. **Produces:** on `spike/typed-calls`, kind `typed` of `isoline-calls-runner`.
 
-- [ ] `Arm64Target::emitTypedEntry(binary::FuncType const&, machine::CodeBuffer&)`, for `(i32) -> i32` alone:
+- [x] `Arm64Target::emitTypedEntry(binary::FuncType const&, machine::CodeBuffer&)`, for `(i32) -> i32` alone:
   `uint32_t entry(TypedEntryRecord const*, uint32_t)`, with
   `struct TypedEntryRecord { ExecutionState* state; InstanceContext const* context; void const* function; }`. It does
   steps 1 to 5 of the design.
-- [ ] `TypedCallPrototype::call(api::Store&, int32_t) -> std::expected<int32_t, api::CallError>`: the fast lane's
+- [x] `TypedCallPrototype::call(api::Store&, int32_t) -> std::expected<int32_t, api::CallError>`: the fast lane's
   conditions, inline, and `Store::call()` behind them.
-- [ ] Tests, each failing when its check is taken out: `TypedCallPrototype.agreesWithTheCheckedCallAtEveryStepLimit`,
+- [x] Tests, each failing when its check is taken out: `TypedCallPrototype.agreesWithTheCheckedCallAtEveryStepLimit`,
   `.aReusedStackIsNotTheFinishedThreads`, `.theHostsRoundingModeDoesNotReachTheGuest`, `.aTrapLeavesTheStoreUsable`,
   `.anInterruptBetweenCallsTraps`, and `.aNewModulesCodeIsSynchronized`.
-- [ ] Measure on the Mac, then by instruction count and wall clock on Linux arm64 CI.
+- [x] Measure on the Mac, then by instruction count and wall clock on Linux arm64 CI.
 
 ## Task 4: The x86-64 prototype
 
 **Consumes:** Task 3's record, front and tests. **Produces:** the same on x86-64 System V.
 
-- [ ] `X64Target::emitTypedEntry()`, the shadow-stack save included.
-- [ ] The same tests, under Rosetta on the Mac and natively on the desktop.
-- [ ] Measure on the idle desktop (`needs:x86-64` on #385): wall clock, then callgrind.
+- [x] `X64Target::emitTypedEntry()`, the shadow-stack save included.
+- [x] The same tests, under Rosetta on the Mac and natively on the desktop.
+- [x] Measure on the idle desktop (`needs:x86-64` on #385): wall clock, then callgrind.
 
 ## Task 5: Go or stop
 
-- [ ] Post both architectures' tables on #385: the ratio, the A/A spread, and where the time goes.
-- [ ] Both beat: write the phase 2 plan. Either only matches, or misses: stop, and ask the owner.
+- [x] Post both architectures' tables on #385: the ratio, the A/A spread, and where the time goes.
+- [x] Both beat: write the phase 2 plan. Either only matches, or misses: stop, and ask the owner.
 
 **Result, 2026-12-17: go.** Both beat Wasmtime on every machine measured (#385): the reference machine 7.62 ns against
 8.47 (0.900, A/A 0.2 %), Neoverse V3 0.578, M1 Max 0.496.
@@ -118,26 +121,32 @@ The entry's C type is `Result entry(TypedEntryRecord const*, Parameters...)`, wi
 Numbers travel as the host's C convention passes them. A `V128` parameter is a pointer to it. One number is returned in
 its register; a `V128` or several results are written to `results`, a `RawValue` each. A `Ref` has no typed entry.
 
-- [ ] Emit one entry per distinct signature without a `Ref`, after the adapters, each a call target as the trampoline
+- [x] Emit one entry per distinct signature without a `Ref`, after the adapters, each a call target as the trampoline
   is: aligned, after zeros. Both architectures, System V, AAPCS64, Apple's stack packing, and Microsoft x64.
-- [ ] Tests run each entry against the checked call: every type alone, 1 to 20 parameters of mixed types, 0 to 4
+- [x] Tests run each entry against the checked call: every type alone, 1 to 20 parameters of mixed types, 0 to 4
   results, host registers kept on a return and on a trap (`TypedEntry.*`).
-- [ ] The code index ends walks at a typed entry; an exception caught and one uncaught below it.
+- [x] The code index ends walks at a typed entry; an exception caught and one uncaught below it.
 
 ## Task 7: typed entries in the cached object
 
-- [ ] Section `TypedEntryOffsets`, `ObjectFormatVersion` 8, and a structure rule: each offset a frame's start past the
+- [x] Section `TypedEntryOffsets`, `ObjectFormatVersion` 8, and a structure rule: each offset a frame's start past the
   adapters, a call target, one per distinct signature. Refusals tested one by one; goldens regenerated.
 
 ## Task 8: `api::TypedCall`
 
-- [ ] `Store::typed<Signature>(Function const&)` and `Instance::typed<Signature>(name)`, with `TypedCallError`.
-- [ ] The fast lane and its fallback as in the prototype, whose tests move here for every engine; new ones for a poll
+- [x] `Store::typed<Signature>(Function const&)` and `Instance::typed<Signature>(name)`, with `TypedCallError`.
+- [x] The fast lane and its fallback as in the prototype, whose tests move here for every engine; new ones for a poll
   observer, a held invocation, a suspended fiber, a host failure and an uncaught exception.
-- [ ] The benchmark's `isoline-typed` row, blocking.
+- [x] The benchmark's `isoline-typed` row, blocking.
 
 ## Task 9: macOS' main thread, fuzzing, documentation
 
-- [ ] Whether a macOS main thread's used stack survives a lowered `RLIMIT_STACK`; settle it if so.
-- [ ] The differential target calls each export through both paths; 100 CPU-hours per architecture.
-- [ ] `embedding.md`, `compiler.md`, `cache.md`, `performance.md`; compile time and code size on quickjs.wasm.
+- [x] Whether a macOS main thread's used stack survives a lowered `RLIMIT_STACK`; settle it if so. (It does, from
+  xnu-8020 to xnu-12377: [typed-host-calls.md](typed-host-calls.md), "The main thread on macOS and FreeBSD".)
+- [x] The differential target calls each export through both paths; 100 CPU-hours per architecture.
+- [x] `embedding.md`, `compiler.md`, `cache.md`, `performance.md`; compile time and code size on quickjs.wasm.
+
+**Result, 2026-12-18: merged** (#408, `dfcfae0b`). A typed call beats Wasmtime's unchecked call in every row, on both
+architectures, by time and by instructions; [performance.md](../performance.md#typed-host-calls-issue-385-2026-12-18-every-row-beats-wasmtime-by-time-and-by-instructions) has the tables. The
+owner's ruling of the same day: a typed call runs under the floating-point control the host left, as Wasmtime's do,
+so the lane does not read it (`Store::call()` still sets the IEEE defaults).
