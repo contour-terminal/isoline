@@ -3,6 +3,11 @@
 Programs that embed Isoline the way a project outside its tree does. Each is built inside Isoline's tree
 by every developer build, and on its own against an installed Isoline.
 
+## website
+
+[`website/`](website) holds the programs, guests and terminal transcripts that Isoline's website shows. Its pages
+include them, so a change here changes the website ([docs/ci.md](../docs/ci.md#the-website)).
+
 ## hello
 
 [`hello/hello.wat`](hello/hello.wat) is a guest in WebAssembly's text format. It imports one host

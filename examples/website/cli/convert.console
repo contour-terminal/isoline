@@ -1,0 +1,4 @@
+$ isoline compile gcd.wat -o gcd.wasm
+$ isoline run gcd.wasm --invoke gcd 48 36
+12
+$ isoline disassemble gcd.wasm -o gcd-again.wat

@@ -180,8 +180,8 @@ The plan's `docs_only` output says so, and then:
 - **The verdicts are skipped too.** The ruleset counts a skipped required check as passed, as it does a
   draft's. clang-format and the vendor check still run.
 - **The Documentation checks job runs** the suite's checks that read documents and nothing but the source tree
-  (`DOC_CHECKS`): `docs/ci.md`'s tables (`ci-plan_test.py`), the README's badges, `docs/conformance.md` and
-  `docs/c-api.md`'s Errors section. In any other run they are part of the shards' ctest (label `lint`).
+  (`DOC_CHECKS`): `docs/ci.md`'s tables (`ci-plan_test.py`), the README's badges, `docs/conformance.md`,
+  `docs/c-api.md`'s Errors section and the website's pages. In any other run they are part of the shards' ctest (label `lint`).
 
 Three things keep a documentation change on the build:
 - **A document a test reads.** Some documents are read by a compiled test, a script the suite runs, or the
@@ -191,6 +191,27 @@ Three things keep a documentation change on the build:
   comment or a docstring, and fails until the document is listed there or in `DOCS_NAMED_NOT_READ`.
 - **A label or a group.** A `ci:full` label or any enabled group asks for the build.
 - **Another event.** A master push, a dispatch and the nightly run always build.
+
+## The website
+
+`website/` holds the pages of <https://contour-terminal.github.io/isoline/>, built by MkDocs Material
+(`mkdocs.yml`). **A page holds no code of its own.** It includes marked regions of the programs and terminal
+transcripts in `examples/website/`, so what a reader copies is what was tested:
+
+- every example build compiles the programs, with the project's warnings and clang-tidy, and CTest holds each to
+  its `<name>.expected.txt` (`ctest -R example.website`);
+- the transcripts (`cli/*.console`) run against the `isoline` tool, and must print what they show;
+- the lint `site-pages` refuses code typed into a page, and an example region no page shows.
+
+`scripts/site-gate.sh` is the local gate. It does all of that, runs the build commands *Get started* gives, builds the
+`CMakeLists.txt` the embedding guide gives as a project of its own, and builds the site, where a missing region, file
+or page is an error. The *Website* workflow (`.github/workflows/pages.yml`) runs the same script on a pull request that
+touches the pages, the examples, or the API and tool they show. `scripts/site-gate.sh --pages-only` is the quick form
+for work on the text. When the tool's output changes on purpose, `examples/website/check-transcript.py --isoline
+<isoline> --update <transcript>` rewrites a transcript.
+
+From `master` the workflow publishes the site, once the repository variable `ISOLINE_PAGES` is `on` and Settings >
+Pages deploys from GitHub Actions. Both are a maintainer's to set.
 
 ## Build once, test in shards
 
