@@ -466,22 +466,33 @@ TEST_CASE("TypedCall.anInterruptBetweenCallsTraps")
     });
 }
 
-TEST_CASE("TypedCall.theHostsRoundingModeDoesNotReachTheGuest")
+TEST_CASE("TypedCall.theGuestRunsUnderTheHostsRoundingMode")
 {
+    // The owner's decision on #385 (2026-12-18): a typed call in the lane finds the thread's floating-point
+    // control as the host left it, as Wasmtime's calls do, and leaves it so; Store::call() still runs the
+    // guest under the IEEE defaults. third() is f32 1/3, whose rounding each mode decides: upward differs
+    // from the nearest.
     inTheLane([](EngineRow const& row) {
         auto subject = Subject { row };
         auto const typed = subject.typed("third");
         openLane(subject, typed);
-        auto const expected = typed.call(subject.store(), 3);
+        auto const nearest = typed.call(subject.store(), 3);
+        REQUIRE(nearest.has_value());
         for (auto const mode: { FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO })
         {
+            CAPTURE(mode);
             REQUIRE(std::fesetround(mode) == 0);
             auto const open = subject.isLaneOpen();
             auto const actual = typed.call(subject.store(), 3);
+            auto const checked = subject.checked("third", 3);
+            auto volatile one = 1.0F;
+            auto volatile three = 3.0F;
+            auto const host = std::bit_cast<uint32_t>(one / three);
             auto const after = std::fegetround();
             std::fesetround(FE_TONEAREST);
-            CHECK_FALSE(open);
-            CHECK(actual == expected);
+            CHECK(open);
+            CHECK(actual == decltype(actual) { host });
+            CHECK(checked == decltype(checked) { *nearest });
             CHECK(after == mode);
         }
         CHECK(subject.isLaneOpen());
