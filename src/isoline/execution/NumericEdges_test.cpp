@@ -10,11 +10,14 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cfenv>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <limits>
 #include <memory>
 #include <ranges>
 #include <span>
@@ -193,7 +196,7 @@ constexpr auto F64Edges = std::to_array<uint64_t>(
     return contained;
 }
 
-/// One module instantiated on the reference interpreter, its function 0 called again and again.
+/// One module instantiated on the reference interpreter, its functions called again and again.
 class ReferenceInstance
 {
   public:
@@ -203,15 +206,17 @@ class ReferenceInstance
     {
         auto const instantiated = isoline::runtime::instantiate(_store, _interpreter, std::move(module), {});
         REQUIRE(instantiated.has_value());
-        _function = _store.moduleInstance(*instantiated).functions.front();
+        _functions = _store.moduleInstance(*instantiated).functions;
     }
 
-    /// Calls the function with @p arguments.
-    [[nodiscard]] std::expected<std::vector<Value>, Abrupt> call(std::span<Value const> arguments)
+    /// Calls function @p index with @p arguments.
+    [[nodiscard]] std::expected<std::vector<Value>, Abrupt> call(uint32_t index,
+                                                                 std::span<Value const> arguments)
     {
-        auto results = std::vector<Value>(_store.functionType(_function).results.size());
+        auto const function = _functions.at(index);
+        auto results = std::vector<Value>(_store.functionType(function).results.size());
         auto const invoked =
-            isoline::runtime::invokeChecked(_store, _interpreter, _function, arguments, results);
+            isoline::runtime::invokeChecked(_store, _interpreter, function, arguments, results);
         if (!invoked.outcome)
             return std::unexpected { invoked.outcome.error() };
         return results;
@@ -221,7 +226,7 @@ class ReferenceInstance
     isoline::runtime::HeapMemoryAllocator _allocator;
     isoline::runtime::Store _store;
     isoline::reference::ReferenceInterpreter _interpreter;
-    isoline::runtime::FuncAddr _function = 0;
+    std::vector<isoline::runtime::FuncAddr> _functions;
 };
 
 /// Whether two outcomes agree: the same result bits, or a trap of the same code.
@@ -272,6 +277,23 @@ class ReferenceInstance
     return combinations;
 }
 
+/// The text format's literal of the @p Float of bits @p bits: a NaN with its sign and payload, an infinity,
+/// or the number in hexadecimal, exact.
+template <typename Float, typename Bits>
+[[nodiscard]] std::string literalOf(Bits bits)
+{
+    auto const value = std::bit_cast<Float>(bits);
+    auto const sign = std::signbit(value) ? "-" : "";
+    if (std::isnan(value))
+    {
+        constexpr auto Payload = (Bits { 1 } << (std::numeric_limits<Float>::digits - 1)) - 1;
+        return std::format("{}nan:{:#x}", sign, bits & Payload);
+    }
+    if (std::isinf(value))
+        return std::format("{}inf", sign);
+    return std::format("{}0x{:a}", sign, std::fabs(value));
+}
+
 } // namespace
 
 TEST_CASE("NumericEdges.everyNumericOpcodeMatchesOnEdgeValues")
@@ -303,7 +325,7 @@ TEST_CASE("NumericEdges.everyNumericOpcodeMatchesOnEdgeValues")
             for (auto const& arguments: combinations)
             {
                 CAPTURE(describe(arguments));
-                auto const expected = reference.call(arguments);
+                auto const expected = reference.call(0, arguments);
                 auto const actual = compiled.call(0, arguments);
                 CHECK(agree(actual, expected));
                 ++calls;
@@ -312,6 +334,72 @@ TEST_CASE("NumericEdges.everyNumericOpcodeMatchesOnEdgeValues")
     }
     CHECK(opcodes == 136);
     CHECK(calls > opcodes * 100);
+}
+
+TEST_CASE("NumericEdges.constantFloatOperandsMatchOnEdgeValues")
+{
+    // The same with one operand a constant, which x86-64 reads from the function's pool as the instruction's
+    // memory operand, a commutative operation's on either side: every edge value as the constant, left and
+    // right, against every edge value.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    struct Operand
+    {
+        std::string_view type; ///< Its type's name.
+        ValueKind kind;        ///< Its type's kind.
+    };
+    auto calls = std::size_t { 0 };
+    for (auto const& [type, kind]:
+         std::to_array<Operand>({ { "f32", ValueKind::F32 }, { "f64", ValueKind::F64 } }))
+    {
+        auto const edges = edgesOf(kind);
+        auto const constantOf = [&](Value const& value) {
+            return kind == ValueKind::F32
+                       ? std::format("(f32.const {})",
+                                     literalOf<float>(std::get<isoline::runtime::F32>(value).bits))
+                       : std::format("(f64.const {})",
+                                     literalOf<double>(std::get<isoline::runtime::F64>(value).bits));
+        };
+        for (auto const operation: std::to_array<std::string_view>({ "add", "sub", "mul", "div" }))
+        {
+            CAPTURE(type, operation);
+            auto text = std::string { "(module\n" };
+            for (auto const& constant: edges)
+            {
+                text += std::format("(func (param {0}) (result {0}) ({0}.{1} (local.get 0) {2}))\n",
+                                    type,
+                                    operation,
+                                    constantOf(constant));
+                text += std::format("(func (param {0}) (result {0}) ({0}.{1} {2} (local.get 0)))\n",
+                                    type,
+                                    operation,
+                                    constantOf(constant));
+            }
+            auto const module = moduleOf(text + ")");
+            auto reference = ReferenceInstance { module };
+            for (auto const features: featureSetsOfThisCpu())
+            {
+                CAPTURE(featuresIn(features));
+                auto created =
+                    CompiledInstance::create(module, hostConfig(ExecutionMode::Deterministic, features));
+                REQUIRE(created.has_value());
+                for (auto const function:
+                     std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(edges.size()) * 2))
+                    for (auto const& argument: edges)
+                    {
+                        auto const arguments = std::span { &argument, 1 };
+                        CAPTURE(function, describe(arguments));
+                        CHECK(agree((*created)->call(function, arguments),
+                                    reference.call(function, arguments)));
+                        ++calls;
+                    }
+            }
+        }
+    }
+    constexpr auto Operations = std::size_t { 4 };
+    constexpr auto Sides = std::size_t { 2 };
+    CHECK(calls >= Operations * Sides
+                       * ((F32Edges.size() * F32Edges.size()) + (F64Edges.size() * F64Edges.size())));
 }
 
 TEST_CASE("NumericEdges.coverEveryNumericOpcode")

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -498,6 +499,26 @@ namespace
             if (instruction.operation != Operation::I32Const && instruction.operation != Operation::I64Const)
                 return std::nullopt;
             return _function.immediates(instruction.immediates)[0];
+        }
+
+        /// The float constant @p value is, its bits, if an f32.const or f64.const defines it.
+        [[nodiscard]] std::optional<uint64_t> floatConstantOf(ValueId value) const noexcept
+        {
+            auto const definition = definitionOf(value);
+            if (!definition)
+                return std::nullopt;
+            auto const& instruction = _function.instruction(*definition);
+            if (instruction.operation != Operation::F32Const && instruction.operation != Operation::F64Const)
+                return std::nullopt;
+            return _function.immediates(instruction.immediates)[0];
+        }
+
+        /// Whether the float constant of bits @p bits, of type @p type, is a NaN.
+        [[nodiscard]] static bool isNaNBits(intermediate::Type type, uint64_t bits) noexcept
+        {
+            return floatWidthOf(type) == FloatWidth::Single
+                       ? std::isnan(std::bit_cast<float>(static_cast<uint32_t>(bits)))
+                       : std::isnan(std::bit_cast<double>(bits));
         }
 
         /// The V128 constant @p value is, if a v128.const defines it.
@@ -1124,6 +1145,15 @@ namespace
                     if (auto const load = foldableLoad(index, operands[1], instruction.type))
                         return Match { .folded = load };
                     return std::nullopt;
+                case Pattern::RhsFloatConst:
+                    if (floatConstantOf(operands[1]))
+                        return Match { .immediate = operands[1] };
+                    return std::nullopt;
+                case Pattern::LhsFloatConst:
+                    if (auto const constant = floatConstantOf(operands[0]);
+                        constant && !isNaNBits(instruction.type, *constant))
+                        return Match { .immediate = operands[0] };
+                    return std::nullopt;
                 case Pattern::CompareIntoBranch:
                 case Pattern::CompareIntoSelect:
                 case Pattern::CompareIntoTrap: return compareMatch(pattern, index, operands);
@@ -1608,12 +1638,17 @@ namespace
         }
 
         /// Whether the instruction at @p index is a constant every use of which reads it as an immediate, or
-        /// a v128.const every use of which reads it from the module's pool (foldVectorConstants()).
+        /// a v128.const or a float constant every use of which reads it from its pool (foldVectorConstants(),
+        /// Pattern::RhsFloatConst).
         [[nodiscard]] bool isFoldedConstant(uint32_t index) const noexcept
         {
             auto const& instruction = _function.instruction(index);
-            if (instruction.operation != Operation::I32Const && instruction.operation != Operation::I64Const
-                && instruction.operation != Operation::V128Const)
+            auto const isConstant = instruction.operation == Operation::I32Const
+                                    || instruction.operation == Operation::I64Const
+                                    || instruction.operation == Operation::F32Const
+                                    || instruction.operation == Operation::F64Const
+                                    || instruction.operation == Operation::V128Const;
+            if (!isConstant)
                 return false;
             auto const value = std::to_underlying(_function.operands(instruction.results)[0]);
             return _foldedUses[value] == _uses[value];
@@ -1735,6 +1770,39 @@ namespace
             auto const chosen = step(Mnemonic::PandRR, mask, registerOf(operands[0]));
             auto const kept = step(Mnemonic::PandnRR, mask, registerOf(operands[1]));
             return step(Mnemonic::PorRR, chosen, kept);
+        }
+
+        /// The float constant of bits @p bits and type @p type in a register of its own: zero by a register's
+        /// xor with itself, any other loaded from the function's pool.
+        [[nodiscard]] VirtualRegister floatConstant(intermediate::Type type, uint64_t bits)
+        {
+            auto const result = _writer.vector();
+            if (bits == 0)
+                _writer.emit(Pseudo::LoadVectorConstant, { _writer.def(result), immediate(0), immediate(0) });
+            else
+                _writer.emit(floatWidthOf(type) == FloatWidth::Single ? Mnemonic::MovssRM : Mnemonic::MovsdRM,
+                             { _writer.def(result), _machine.addConstant(bits) });
+            return result;
+        }
+
+        /// The scalar float operation @p form, a legacy two-address one, of @p left and @p right, a register
+        /// or a memory operand, into a register of its own: under AVX by its VEX form of three operands,
+        /// which leaves @p left as it is (D10); else of a copy of @p left.
+        [[nodiscard]] VirtualRegister floatArithmetic(Mnemonic form,
+                                                      ValueId left,
+                                                      MachineOperand const& right)
+        {
+            if (vectorEncodingFor(_features) == VectorEncoding::Legacy)
+            {
+                auto const result = floatCopyOf(left);
+                _writer.emit(form, { _writer.useDef(result), right });
+                return result;
+            }
+            auto const vex = vexFormOf(form);
+            Require(vex.has_value()); // VexFormTable has every scalar float operation's
+            auto const result = _writer.vector();
+            _writer.emit(*vex, { _writer.def(result), _writer.use(registerOf(left)), right });
+            return result;
         }
 
         [[nodiscard]] VirtualRegister floatCopyOf(ValueId value)
@@ -2508,9 +2576,7 @@ namespace
             case EmitterKind::Constant:
                 define(index, materializeInteger(_writer, integerWidthOf(type), immediates[0]));
                 return;
-            case EmitterKind::FloatConstant:
-                define(index, materializeFloat(_writer, floatWidthOf(type), immediates[0]));
-                return;
+            case EmitterKind::FloatConstant: define(index, floatConstant(type, immediates[0])); return;
             case EmitterKind::Binary: {
                 auto const result = twoAddressCopyOf(operands[0]);
                 _writer.emit(emitter.form, { _writer.useDef(result), _writer.use(registerOf(operands[1])) });
@@ -2661,16 +2727,20 @@ namespace
                 define(index, result);
             }
                 return;
-            case EmitterKind::FloatBinary: {
-                auto const result = floatCopyOf(operands[0]);
-                _writer.emit(emitter.form, { _writer.useDef(result), _writer.use(registerOf(operands[1])) });
-                define(index, result);
-            }
+            case EmitterKind::FloatBinary:
+                define(index,
+                       floatArithmetic(emitter.form, operands[0], _writer.use(registerOf(operands[1]))));
                 return;
-            case EmitterKind::FloatBinaryMemory: {
-                auto const result = floatCopyOf(operands[0]);
-                _writer.emit(emitter.form, { _writer.useDef(result), foldedLoadAt(index, 1) });
-                define(index, result);
+            case EmitterKind::FloatBinaryMemory:
+                define(index, floatArithmetic(emitter.form, operands[0], foldedLoadAt(index, 1)));
+                return;
+            case EmitterKind::FloatBinaryConstant: {
+                auto const [left, right] = row.pattern == Pattern::LhsFloatConst
+                                               ? std::pair { operands[1], operands[0] }
+                                               : std::pair { operands[0], operands[1] };
+                auto const constant = floatConstantOf(right);
+                Require(constant.has_value()); // its pattern matched it
+                define(index, floatArithmetic(emitter.form, left, _machine.addConstant(*constant)));
             }
                 return;
             case EmitterKind::Rounding:
