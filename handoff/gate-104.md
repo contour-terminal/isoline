@@ -2,7 +2,7 @@
 
 Refreshed 2026-12-17 against master 5c42c013, from GitHub (issues, PR bodies and comments, run logs). Nothing was posted.
 
-**Counts: 34 done, 1 open, 1 unclear** (of 36 rows).
+**Counts: 35 done, 1 open, 0 unclear** (of 36 rows).
 
 Status key as in gate-89.md. #104 was reopened after #312's 'Closes #104' closed it on merge.
 
@@ -17,7 +17,7 @@ Status key as in gate-89.md. #104 was reopened after #312's 'Closes #104' closed
 | 5 | Task | Step 2: x86-64 AVX2 tier (callgrind) | **done** | [#104 comment](https://github.com/contour-terminal/isoline/issues/104#issuecomment-7790289127) | 13 of 13 on `f56cc48b`; worst `sightglass-blake3-simd` 0.946. |
 | 6 | Task | Step 2: arm64 cells, 13 of 13 | **done** | [run 49934520863](https://github.com/contour-terminal/isoline/actions/runs/49934520863) on `176afc48`; benchmarks/results/2026-12-17/ | 13 of 13 by count and by time; worst `sightglass-intgemm-simd` 0.8687. |
 | 7 | Task | Step 2: arm64 simd-transpose-shuffle | **done** | [run 49934520863](https://github.com/contour-terminal/isoline/actions/runs/49934520863): 0.8318 | 1.099 and 1.035 before #348. |
-| 8 | Task | Step 2: micro-simd, the 14th committed SIMD guest | **unclear** | spill counts at both tiers ([#104 comment](https://github.com/contour-terminal/isoline/issues/104#issuecomment-7781445901)); arm64 count none | The 2026-12-12 ruling asks for all 14 guests. `micro-simd` is no cell of `CELL_GATES` and has no ratio. Closes with its ratio on the reference machine, or the owner ruling it out. |
+| 8 | Task | Step 2: micro-simd, the 14th committed SIMD guest | **done** | [#104 comment](https://github.com/contour-terminal/isoline/issues/104#issuecomment-7819809165): over Wasmtime 50.0.3 on master `5c42c013d`, 0.7646 by count (487,552 against 637,636 instructions, callgrind, AVX2 tier) and 0.5105 by time; spill counts at both tiers ([#104 comment](https://github.com/contour-terminal/isoline/issues/104#issuecomment-7781445901)) | Measured on the reference machine, as the owner asked on 2026-12-17: all 14 SIMD guests are ahead on x86-64. |
 | 9 | Task | Step 2: scalar cells re-measured beside SIMD; scalar cells within noise | **done** | x86-64: [#81 comment](https://github.com/contour-terminal/isoline/issues/81#issuecomment-7790289614), [#89 comment](https://github.com/contour-terminal/isoline/issues/89#issuecomment-7790288792); arm64: [#81 comment](https://github.com/contour-terminal/isoline/issues/81#issuecomment-7794235844) | P5b-a 4 of 4 and P5b-b 3 of 3 by count on both architectures, at the same head as the SIMD cells. The baseline question is row 17 of #89. |
 | 10 | Task | Step 2: AVX-512 and AVX2 ratios side by side; spill counts at both tiers (D26) | **done** | [#104 comment](https://github.com/contour-terminal/isoline/issues/104#issuecomment-7781445901); docs/performance.md, P5b-c | Counts and spills side by side in the table. |
 | 11 | Task | Step 2: per-cell tables in docs/performance.md | **done** | docs/performance.md: P5b-a, P5b-b and P5b-c blocks of 2026-12-17 | In the PR of branch `docs/p5-gate-records`. |
@@ -51,7 +51,6 @@ Status key as in gate-89.md. #104 was reopened after #312's 'Closes #104' closed
 
 | Open | Who | What closes it |
 |---|---|---|
-| Row 8, `micro-simd` | the owner, or the desktop | Decided on 2026-12-17: its ratio on the reference machine (session desktop-2). |
 | Row 28, the closing record | macOS session | Post section 3. |
 
 ## 3. Draft closing comment
@@ -83,7 +82,7 @@ Status key as in gate-89.md. #104 was reopened after #312's 'Closes #104' closed
 | `sightglass-blake3-simd` | 0.946 | 0.701 | 0.761 | 0.814 |
 | `sightglass-intgemm-simd` | 0.847 | 0.866 | 0.845 | 0.869 |
 
-Spill counts at both tiers are in `docs/performance.md`: `blake3` is the one guest the 32 registers help (173 vector reloads to 87). TODO: `micro-simd`, the 14th guest.
+Spill counts at both tiers are in `docs/performance.md`: `blake3` is the one guest the 32 registers help (173 vector reloads to 87). `micro-simd`, the 14th guest, runs at 0.7646 of Wasmtime by count and 0.5105 by time on the reference machine: all 14 SIMD guests are ahead on x86-64.
 
 **Fuzz** (`tests/fuzz/campaigns/p5b-c.json`): lane 1 on x86-64 40 CPU-hours at AVX-512, 40 at AVX2, 20 at SSE4.1, 20 at SSE2; lane 2 50.6 at AVX-512 and 60 at AVX2; arm64 lane 1 245; the compile fuzzer 30. No finding is open.
 
