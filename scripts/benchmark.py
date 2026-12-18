@@ -2678,17 +2678,44 @@ def measureHostCalls(rows, tree, calls, rounds, executor, pin=()):
     return table
 
 
-def commandHostCalls(arguments):
-    """The host call benchmark's table, printed and written to --json."""
+# What a typed host function has to beat: Wasmtime's fastest host function a C++ embedder can make,
+# wasmtime_func_new_unchecked(). The guest loops over calls of its import (benchmarks/CallGuest.hpp).
+GUEST_CALLS_AGAINST = "wasmtime-guest-unchecked"
+GUEST_CALL_ROWS = (
+    HostCallRow("isoline-guest-generic", "benchmarks/isoline-calls-runner", "guest-generic", against=GUEST_CALLS_AGAINST),
+    # The floor (docs/design/typed-host-functions.md): the same loop in C++, through a function pointer.
+    HostCallRow("isoline-guest-floor", "benchmarks/isoline-calls-runner", "guest-floor", against=GUEST_CALLS_AGAINST),
+    HostCallRow(GUEST_CALLS_AGAINST, "wasmtime-calls-runner", "guest-unchecked", against=GUEST_CALLS_AGAINST),
+)
+
+
+class CallBenchmark(typing.NamedTuple):
+    """A call benchmark's command: its rows, timed by measureHostCalls(), and where its table goes."""
+
+    command: str  # The subcommand.
+    help: str     # Its help line.
+    rows: tuple   # Its HostCallRows.
+    key: str      # The JSON key its table is written under.
+
+
+CALL_BENCHMARKS = (
+    CallBenchmark("host-calls", "one host→guest call, Isoline's and Wasmtime's C API's", HOST_CALL_ROWS, "host_calls"),
+    CallBenchmark("guest-calls", "one guest→host call, Isoline's, Wasmtime's C API's and a native call's",
+                  GUEST_CALL_ROWS, "guest_calls"),
+)
+
+
+def commandCallBenchmark(benchmarkRow, arguments):
+    """@p benchmarkRow's table, printed and written to --json."""
     pin = [part.format(core=arguments.core) for part in PIN_COMMAND] if arguments.core is not None else []
-    table = measureHostCalls(HOST_CALL_ROWS, arguments.tree, arguments.calls, arguments.rounds, ProcessExecutor(), pin)
+    table = measureHostCalls(benchmarkRow.rows, arguments.tree, arguments.calls, arguments.rounds, ProcessExecutor(), pin)
     for name, cell in table.items():
         verdict = "" if "met" not in cell else f": {'met' if cell['met'] else 'MISSED'}"
         print(f"{name}: {cell['per_call']:.2f} ns, {cell['ratio']:.3f} of {cell['against']}"
               f" (A/A {cell['aa_spread']:.1%}){verdict}")
     path = pathlib.Path(arguments.json)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"host_calls": table, "calls": arguments.calls}, indent=2) + "\n")
+    path.write_text(json.dumps({benchmarkRow.key: table, "calls": arguments.calls}, indent=2) + "\n")
     return 0
 
 
@@ -2794,18 +2821,21 @@ def main(argv=None):
     threads.add_argument("--dry-run", action="store_true", help="print every cell's command or skip, run nothing")
     threads.add_argument("--json", default=str(ROOT / "out" / "benchmark-threads.json"))
 
-    hostCalls = commands.add_parser("host-calls", help="one host→guest call, Isoline's and Wasmtime's C API's")
-    hostCalls.add_argument("--rounds", type=int, default=15, help="the rounds of each of the two series")
-    hostCalls.add_argument("--calls", type=int, default=3_000_000, help="the calls a process times")
-    hostCalls.add_argument("--core", type=int, default=None, help="the core each process is pinned to (default: none)")
-    hostCalls.add_argument("--tree", default=str(THREADS_DEFAULT_TREE),
-                           help="the Release tree with both calls runners (ISOLINE_BENCHMARKS=ON)")
-    hostCalls.add_argument("--json", default=str(ROOT / "out" / "benchmark-host-calls.json"))
+    for benchmarkRow in CALL_BENCHMARKS:
+        callCommand = commands.add_parser(benchmarkRow.command, help=benchmarkRow.help)
+        callCommand.add_argument("--rounds", type=int, default=15, help="the rounds of each of the two series")
+        callCommand.add_argument("--calls", type=int, default=3_000_000, help="the calls a process times")
+        callCommand.add_argument("--core", type=int, default=None,
+                                 help="the core each process is pinned to (default: none)")
+        callCommand.add_argument("--tree", default=str(THREADS_DEFAULT_TREE),
+                                 help="the Release tree with both calls runners (ISOLINE_BENCHMARKS=ON)")
+        callCommand.add_argument("--json", default=str(ROOT / "out" / f"benchmark-{benchmarkRow.command}.json"))
 
     arguments = parser.parse_args(argv)
     handlers = {"gate": commandGate, "build": commandBuild, "run": commandRun, "calls": commandCalls,
                 "faults": commandFaults, "instructions": commandInstructions, "merge": commandMerge, "report": commandReport,
-                "combine": commandCombine, "threads": commandThreads, "host-calls": commandHostCalls}
+                "combine": commandCombine, "threads": commandThreads,
+                **{row.command: functools.partial(commandCallBenchmark, row) for row in CALL_BENCHMARKS}}
     try:
         return handlers[arguments.command](arguments)
     except Refused as refusal:

@@ -11,6 +11,8 @@
 #include <span>
 #include <string_view>
 #include <system_error>
+#include <tuple>
+#include <utility>
 
 /// What the host call benchmarks share (docs/design/typed-host-calls.md): the guest, the loop that times a
 /// call of it, and the runners' command line. It links no library, so that Isoline's and Wasmtime's runners,
@@ -55,6 +57,41 @@ inline constexpr auto ShapesModule = std::to_array<uint8_t>({
     // clang-format on
 });
 
+/// The guest-to-host benchmark's guest (docs/design/typed-host-functions.md): run(n) calls its import n
+/// times, each given the last result plus one, so that an identity import makes run(n) return n.
+///     (module
+///       (import "host" "f" (func $f (param i32) (result i32)))
+///       (func (export "run") (param $n i32) (result i32) (local $value i32)
+///         (block (loop
+///           (br_if 1 (i32.eqz (local.get $n)))
+///           (local.set $value (call $f (i32.add (local.get $value) (i32.const 1))))
+///           (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+///           (br 0)))
+///         (local.get $value)))
+inline constexpr auto GuestCallsModule = std::to_array<uint8_t>({
+    // clang-format off
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,             // magic, version
+    0x01, 0x06, 0x01, 0x60, 0x01, 0x7F, 0x01, 0x7F,             // type: (i32) -> i32
+    0x02, 0x0A, 0x01, 0x04, 'h', 'o', 's', 't', 0x01, 'f', 0x00, 0x00, // import "host" "f": type 0
+    0x03, 0x02, 0x01, 0x00,                                     // function 1: type 0
+    0x07, 0x07, 0x01, 0x03, 'r', 'u', 'n', 0x00, 0x01,          // export "run": function 1
+    0x0A, 0x25, 0x01, 0x23, 0x01, 0x01, 0x7F,                   // code: one body, one i32 local
+    0x02, 0x40, 0x03, 0x40,                                     // block, loop
+    0x20, 0x00, 0x45, 0x0D, 0x01,                               // br_if 1 (i32.eqz n)
+    0x20, 0x01, 0x41, 0x01, 0x6A, 0x10, 0x00, 0x21, 0x01,       // value = f(value + 1)
+    0x20, 0x00, 0x41, 0x01, 0x6B, 0x21, 0x00,                   // n = n - 1
+    0x0C, 0x00, 0x0B, 0x0B,                                     // br 0, end, end
+    0x20, 0x01, 0x0B,                                           // value
+    // clang-format on
+});
+
+/// GuestCallsModule's import's module name.
+inline constexpr auto GuestCallsImportModule = std::string_view { "host" };
+/// GuestCallsModule's import's name.
+inline constexpr auto GuestCallsImportName = std::string_view { "f" };
+/// GuestCallsModule's export.
+inline constexpr auto GuestCallsExport = std::string_view { "run" };
+
 /// What timeCalls() measured.
 struct CallTime
 {
@@ -77,6 +114,33 @@ template <typename Call>
     auto const elapsed = std::chrono::steady_clock::now() - start;
     return CallTime { .nanoseconds = std::chrono::duration<double, std::nano> { elapsed }.count() / calls,
                       .checksum = value };
+}
+
+/// Times one guest-to-host call: @p run, `uint32_t(uint32_t n)`, makes n calls in the guest and returns the
+/// checksum. A run of a tenth of @p calls to warm up, then one of a tenth and one of @p calls timed, so that
+/// what a run costs besides its calls (the host's call of run, its return) drops out of their difference.
+/// @param calls How many; at least 10.
+/// @param run `uint32_t(uint32_t)`.
+/// @return The time of one call, and the long run's checksum: @p calls, where the import returns its
+/// argument.
+template <typename Run>
+[[nodiscard]] CallTime timeGuestCalls(uint32_t calls, Run&& run)
+{
+    auto const timed = [&](uint32_t count) {
+        auto const start = std::chrono::steady_clock::now();
+        auto const checksum = run(count);
+        return std::pair {
+            std::chrono::duration<double, std::nano> { std::chrono::steady_clock::now() - start }, checksum
+        };
+    };
+    auto const few = calls / 10;
+    // Untimed first: the one-time costs of a first run would otherwise land in the short run, which is
+    // subtracted, and bias the call low.
+    std::ignore = run(few);
+    auto const shortRun = timed(few);
+    auto const longRun = timed(calls);
+    return CallTime { .nanoseconds = (longRun.first - shortRun.first).count() / (calls - few),
+                      .checksum = longRun.second };
 }
 
 /// A runner's command line: `<kind> <calls>`.

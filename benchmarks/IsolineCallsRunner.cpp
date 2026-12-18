@@ -7,20 +7,28 @@
 // the main thread (typed) and on one of its own (typed-thread); and the time of one step that every call has
 // to make and no handle can make ahead, in the same loop: reading the thread's key (thread-key) and the
 // floating-point control register (float-control). The typed calls of ShapesModule's signatures are published
-// beside them (typed-none, typed-mixed, typed-swap, typed-vector). Prints `<kind> <ns> <checksum>`.
+// beside them (typed-none, typed-mixed, typed-swap, typed-vector). And the other direction
+// (docs/design/typed-host-functions.md): a guest's call of GuestCallsModule's import, made by
+// makeHostFunction() (guest-generic), and the same loop in C++ through a function pointer, the floor
+// (guest-floor). Prints
+// `<kind> <ns> <checksum>`.
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <expected>
 #include <memory>
 #include <optional>
 #include <print>
+#include <ranges>
 #include <span>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <variant>
 
 #include <CallGuest.hpp>
@@ -31,6 +39,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/binary/Types.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 
@@ -51,7 +60,9 @@ class Subject
 {
   public:
     /// @param guest The guest's bytes.
-    explicit Subject(std::span<uint8_t const> guest = isoline::benchmarks::IdentityModule):
+    /// @param imports What it imports.
+    explicit Subject(std::span<uint8_t const> guest = isoline::benchmarks::IdentityModule,
+                     isoline::api::Imports const& imports = isoline::api::Imports {}):
         _engine { isoline::benchmarks::configuredForEngine(
             isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled },
             isoline::api::HostCpuFeatureProbe {}.features()) },
@@ -63,7 +74,7 @@ class Subject
         auto const module = _engine.load(std::as_bytes(guest));
         if (!module)
             fail("loading the guest");
-        auto const instance = _store.instantiate(*module, isoline::api::Imports {});
+        auto const instance = _store.instantiate(*module, imports);
         if (!instance)
             fail("instantiating the guest");
         _instance.emplace(*instance);
@@ -191,6 +202,61 @@ CallTime timeFloatControl(uint32_t calls)
         calls, [&](uint32_t value) { return isoline::runtime::readFloatControl() == expected ? value : 0; });
 }
 
+/// The guest-to-host calls of GuestCallsModule, whose import @p function is: n calls per run, timed by
+/// timeGuestCalls().
+CallTime timeGuestRuns(uint32_t calls, std::shared_ptr<isoline::api::IHostFunction> function)
+{
+    auto imports = isoline::api::Imports {};
+    imports.define(
+        std::string { isoline::benchmarks::GuestCallsImportModule },
+        std::string { isoline::benchmarks::GuestCallsImportName },
+        isoline::api::FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+        std::move(function));
+    auto subject = Subject { isoline::benchmarks::GuestCallsModule, imports };
+    auto const run = subject.instance().typed<uint32_t(uint32_t)>(isoline::benchmarks::GuestCallsExport);
+    if (!run)
+        fail("making the guest's typed call");
+    return isoline::benchmarks::timeGuestCalls(calls, [&](uint32_t count) {
+        auto const result = run->call(subject.store(), count);
+        if (!result)
+            fail("a run of the guest");
+        return *result;
+    });
+}
+
+/// A guest's call of a host function made by api::makeHostFunction(): today's path, every argument and result
+/// a tagged value.
+CallTime timeGuestGeneric(uint32_t calls)
+{
+    return timeGuestRuns(calls,
+                         isoline::api::makeHostFunction([](isoline::api::HostContext& /*context*/,
+                                                           std::span<isoline::api::Value const> arguments,
+                                                           std::span<isoline::api::Value> results) noexcept
+                                                            -> std::expected<void, isoline::runtime::Abrupt> {
+                             results[0] = arguments[0];
+                             return {};
+                         }));
+}
+
+/// Returns @p value: the floor's callee.
+uint32_t floorIdentity(uint32_t value) noexcept
+{
+    return value;
+}
+
+/// The floor (docs/design/typed-host-functions.md): GuestCallsModule's loop in C++, its call through a
+/// function pointer that no compiler can see through, so that the callee is never inlined.
+CallTime timeGuestFloor(uint32_t calls)
+{
+    uint32_t (*const volatile callee)(uint32_t) noexcept = &floorIdentity;
+    return isoline::benchmarks::timeGuestCalls(calls, [&](uint32_t count) {
+        auto value = uint32_t { 0 };
+        for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, count))
+            value = callee(value + 1);
+        return value;
+    });
+}
+
 /// A kind of call, or of a call's step, this runner times.
 struct KindRow
 {
@@ -208,6 +274,8 @@ constexpr auto KindTable = std::to_array<KindRow>({
     { .name = "typed-vector", .time = &timeVector },
     { .name = "thread-key", .time = &timeThreadKey },
     { .name = "float-control", .time = &timeFloatControl },
+    { .name = "guest-generic", .time = &timeGuestGeneric },
+    { .name = "guest-floor", .time = &timeGuestFloor },
 });
 
 } // namespace
