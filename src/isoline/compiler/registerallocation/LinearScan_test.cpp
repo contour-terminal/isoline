@@ -2234,6 +2234,58 @@ TEST_CASE("LinearScan.slotToSlotMovesGoThroughAFreeRegister")
     });
 }
 
+TEST_CASE("LinearScan.slotToSlotMovesGoThroughAFreeFloatRegister")
+{
+    // #42 (chacha20's rounds loop): a loop keeps as many values as there are General registers, which it
+    // reads in every iteration, and rotates three more it never reads, which wait in their slots. Its back
+    // edge moves each of those from one slot to another while every General register is taken; a Float
+    // register none holds carries the word instead (a load and a store, not a push and a pop of memory
+    // operands). The checker sees every value arrive.
+    onEachRegisterFile([&](isoline::compiler::machine::ITarget const& target) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const header = f.createBlock(Hotness::Normal);
+                auto const latch = f.createBlock(Hotness::Normal);
+                auto const exit = f.createBlock(Hotness::Normal);
+                auto initial = std::vector<VirtualRegister> {};
+                auto parameters = std::vector<VirtualRegister> {};
+                auto const kept = registerCount(target, RegisterClass::General);
+                for (auto const index: std::views::iota(uint32_t { 0 }, kept + 3))
+                {
+                    initial.push_back(b.general());
+                    b.constant(entry, initial.back(), index);
+                    parameters.push_back(b.general());
+                }
+                b.jumpWith(entry, header, initial);
+                f.setParameters(header, parameters);
+                auto const keptValues = std::span { parameters }.first(kept);
+                for (auto const value: keptValues)
+                    b.store(header, value);
+                b.branch(header, parameters.front(), latch, exit);
+                auto passed = std::vector<VirtualRegister> { keptValues.begin(), keptValues.end() };
+                passed.push_back(parameters[kept + 1]);
+                passed.push_back(parameters[kept + 2]);
+                passed.push_back(parameters[kept]);
+                b.jumpWith(latch, header, passed);
+                b.ret(exit, b.sum(exit, parameters));
+            },
+            memory,
+            target);
+        auto const moves = allMoves(allocation.after);
+        for (auto const& move: moves)
+            UNSCOPED_INFO(static_cast<int>(move.from.kind)
+                          << ":" << static_cast<int>(move.from.registerClass) << ":" << move.from.index
+                          << " -> " << static_cast<int>(move.to.kind) << ":"
+                          << static_cast<int>(move.to.registerClass) << ":" << move.to.index);
+        CHECK(std::ranges::none_of(moves, [](Move const& move) {
+            return move.from.kind == LocationKind::Slot && move.to.kind == LocationKind::Slot;
+        }));
+    });
+}
+
 TEST_CASE("LinearScan.loopParametersALoopDoesNotTouchStayInTheirSlots")
 {
     // A loop carries a value it neither reads nor writes, and passes two arguments in every iteration,

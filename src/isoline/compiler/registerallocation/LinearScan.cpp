@@ -2281,6 +2281,29 @@ namespace
         return occupancy.freeAround(gap, carriers, named);
     }
 
+    /// The register @p move goes through, where it is from one slot to another around @p gap: a General
+    /// one no value holds there and @p taken does not name; else, for a word, a Float one likewise, which
+    /// carries its bits as a float's, loaded and stored whole. A loop that keeps every General register busy
+    /// seldom touches the Float ones, and a push and a pop of memory operands took 5.8 cycles of chacha20's
+    /// rounds loop's back edge (#42). None where @p move is not between slots, or each register is taken.
+    [[nodiscard]] std::optional<PhysicalRegister> slotToSlotCarrier(
+        Move const& move,
+        uint32_t gap,
+        Occupancy const& occupancy,
+        std::span<PhysicalRegister const> carriers,
+        std::span<PhysicalRegister const> floatCarriers,
+        RegisterSet taken) noexcept
+    {
+        if (move.from.kind != LocationKind::Slot || move.to.kind != LocationKind::Slot
+            || move.from.registerClass != RegisterClass::General)
+            return std::nullopt;
+        if (auto const carrier = occupancy.freeAround(gap, carriers, taken))
+            return carrier;
+        if (move.from.width != machine::ValueWidth::Word)
+            return std::nullopt;
+        return occupancy.freeAround(gap, floatCarriers, taken);
+    }
+
     /// @return The moves; or Cancelled, each move counted on @p poll.
     [[nodiscard]] std::expected<SequentialMoves, CompileError> sequentialize(
         std::span<GapMove const> moves,
@@ -2288,6 +2311,7 @@ namespace
         Location scratch,
         Occupancy const& occupancy,
         std::span<PhysicalRegister const> carriers,
+        std::span<PhysicalRegister const> floatCarriers,
         CancellationPoll& poll,
         std::pmr::memory_resource& memory)
     {
@@ -2331,21 +2355,23 @@ namespace
                     result.scratch = ScratchSlot::Used;
                 // A move from one slot to another goes through a register no value holds around the gap,
                 // where there is one: a load and a store, not a push and a pop of memory operands.
-                auto const carrier = sequential.from.kind == LocationKind::Slot
-                                             && sequential.to.kind == LocationKind::Slot
-                                             && sequential.from.registerClass == RegisterClass::General
-                                         ? occupancy.freeAround(move.gap, carriers, taken)
-                                         : std::nullopt;
+                auto const carrier =
+                    slotToSlotCarrier(sequential, move.gap, occupancy, carriers, floatCarriers, taken);
                 if (!carrier)
                 {
                     result.runs.back().second.push_back(sequential);
                     continue;
                 }
-                result.carriers = result.carriers.with(*carrier);
+                auto const through = *carrier;
+                auto const asCarried = [&](Location slot) {
+                    slot.registerClass = through.registerClass;
+                    return slot;
+                };
+                result.carriers = result.carriers.with(through);
                 result.runs.back().second.push_back(
-                    Move { .from = sequential.from, .to = Location::of(*carrier) });
+                    Move { .from = asCarried(sequential.from), .to = Location::of(through) });
                 result.runs.back().second.push_back(
-                    Move { .from = Location::of(*carrier), .to = sequential.to });
+                    Move { .from = Location::of(through), .to = asCarried(sequential.to) });
             }
             parallel.clear();
         }
@@ -2560,6 +2586,7 @@ namespace
                                                   scratch,
                                                   *occupancy,
                                                   target.allocatable(RegisterClass::General),
+                                                  target.allocatable(RegisterClass::Float),
                                                   poll,
                                                   memory);
         if (!sequentialized)
@@ -2568,9 +2595,10 @@ namespace
 
         enterPhase(work, AllocationPhase::Rewrite);
         auto written = facts.written;
-        for (auto const reg: target.allocatable(RegisterClass::General))
-            if (sequential.carriers.contains(reg))
-                written = written.with(reg);
+        for (auto const registerClass: { RegisterClass::General, RegisterClass::Float })
+            for (auto const reg: target.allocatable(registerClass))
+                if (sequential.carriers.contains(reg))
+                    written = written.with(reg);
         for (auto const& child: scan.children())
         {
             if (auto polled = poll.step(1); !polled)
