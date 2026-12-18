@@ -1,7 +1,7 @@
 # Typed host functions: the guest calls the host at native speed
 
-Project 2 of the call-speed work ([typed-host-calls.md](typed-host-calls.md) was project 1, #385). Issue: to be
-opened with the plan. Status: approved by the owner, 2026-12-18.
+Project 2 of the call-speed work ([typed-host-calls.md](typed-host-calls.md) was project 1, #385). Issue
+[#416](https://github.com/contour-terminal/isoline/issues/416). Status: approved by the owner, 2026-12-18.
 
 ## Intent
 
