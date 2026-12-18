@@ -6,7 +6,9 @@
 // IdentityModule through the pinned prebuilt C API, by wasmtime_func_call() (checked) or by
 // wasmtime_func_call_unchecked() (unchecked), what its typed calls make. Epoch interruption is on, with a
 // deadline no run reaches, as every call of Isoline's can be interrupted. The unchecked calls of
-// ShapesModule's signatures are published beside them. Prints `<kind> <ns> <checksum>`.
+// ShapesModule's signatures are published beside them. And the other direction (guest-unchecked,
+// docs/design/typed-host-functions.md): GuestCallsModule's calls of its import, a host function made by
+// wasmtime_func_new_unchecked(), the fastest a C or C++ embedder can make. Prints `<kind> <ns> <checksum>`.
 //
 // Built beside wasmtime-threads-runner, under its conditions (cmake/IsolineWasmtimeThreadsRunner.cmake).
 #include <algorithm>
@@ -166,12 +168,38 @@ isoline::benchmarks::CallTime timeVector(wasmtime_context_t* context,
         });
 }
 
+/// GuestCallsModule's import, made by wasmtime_func_new_unchecked(): returns its argument, in place.
+wasm_trap_t* guestIdentity(void* /*environment*/,
+                           wasmtime_caller_t* /*caller*/,
+                           wasmtime_val_raw_t* /*argumentsAndResults*/,
+                           size_t /*count*/)
+{
+    return nullptr;
+}
+
+/// A guest's calls of its import: n per run of GuestCallsModule's export, timed by timeGuestCalls().
+isoline::benchmarks::CallTime timeGuest(wasmtime_context_t* context,
+                                        wasmtime_func_t const& function,
+                                        uint32_t calls)
+{
+    return isoline::benchmarks::timeGuestCalls(calls, [&](uint32_t count) {
+        auto raw = wasmtime_val_raw_t {};
+        raw.i32 = static_cast<int32_t>(count);
+        wasm_trap_t* trap = nullptr;
+        requireNone(wasmtime_func_call_unchecked(context, &function, &raw, 1, &trap), "a run of the guest");
+        requireNone(trap, "a run of the guest");
+        return static_cast<uint32_t>(raw.i32);
+    });
+}
+
 /// A kind of call this runner times.
 struct KindRow
 {
     std::string_view name;          ///< As the command line names it.
     std::span<uint8_t const> guest; ///< The guest's bytes.
     std::string_view exportName;    ///< The export it calls.
+    /// The guest's one import, a host function of type (i32) -> i32, or null where it imports nothing.
+    wasmtime_func_unchecked_callback_t import = nullptr;
     /// Times it.
     isoline::benchmarks::CallTime (*time)(wasmtime_context_t*, wasmtime_func_t const&, uint32_t);
 };
@@ -201,6 +229,11 @@ constexpr auto KindTable = std::to_array<KindRow>({
       .guest = isoline::benchmarks::ShapesModule,
       .exportName = "vector",
       .time = &timeVector },
+    { .name = "guest-unchecked",
+      .guest = isoline::benchmarks::GuestCallsModule,
+      .exportName = isoline::benchmarks::GuestCallsExport,
+      .import = &guestIdentity,
+      .time = &timeGuest },
 });
 
 } // namespace
@@ -231,7 +264,20 @@ int main(int argc, char const* argv[])
     wasmtime_context_set_epoch_deadline(context, 1);
     auto instance = wasmtime_instance_t {};
     wasm_trap_t* trap = nullptr;
-    requireNone(wasmtime_instance_new(context, module.get(), nullptr, 0, &instance, &trap),
+    auto imported = wasmtime_extern_t {};
+    if (kind->import != nullptr)
+    {
+        auto* const type = wasm_functype_new_1_1(wasm_valtype_new_i32(), wasm_valtype_new_i32());
+        imported.kind = WASMTIME_EXTERN_FUNC;
+        wasmtime_func_new_unchecked(context, type, kind->import, nullptr, nullptr, &imported.of.func);
+        wasm_functype_delete(type);
+    }
+    requireNone(wasmtime_instance_new(context,
+                                      module.get(),
+                                      kind->import != nullptr ? &imported : nullptr,
+                                      kind->import != nullptr ? 1 : 0,
+                                      &instance,
+                                      &trap),
                 "instantiating the guest");
     requireNone(trap, "instantiating the guest");
     auto item = wasmtime_extern_t {};

@@ -24,10 +24,15 @@
 #include <variant>
 #include <vector>
 
+#include "CallGuest.hpp"
 #include "GuestRun.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/api/Store.hpp>
+#include <isoline/api/TypedCall.hpp>
+#include <isoline/api/Types.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
@@ -803,4 +808,38 @@ TEST_CASE("GuestRun.benchmarkFeaturesHoldEveryGuests", "[benchmark]")
         CAPTURE(guest.file);
         CHECK(isoline::benchmarks::BenchmarkFeatures.includes(guestFeatures(guest)));
     }
+}
+
+TEST_CASE("BenchmarkGuests.guestCallsModuleCallsItsImportOncePerStep", "[benchmark]")
+{
+    // The guest-to-host benchmark's guest (docs/design/typed-host-functions.md): run(n) calls its import n
+    // times, each given the last result plus one, so that an identity import makes run(n) return n.
+    auto const row = GENERATE(from_range(engineRows()));
+    auto const engine = isoline::api::Engine { configOf(row) };
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto store = isoline::api::Store { engine, *allocator };
+    auto const module = engine.load(std::as_bytes(std::span { isoline::benchmarks::GuestCallsModule }));
+    REQUIRE(module.has_value());
+    auto calls = uint32_t { 0 };
+    auto imports = isoline::api::Imports {};
+    imports.define(
+        std::string { isoline::benchmarks::GuestCallsImportModule },
+        std::string { isoline::benchmarks::GuestCallsImportName },
+        isoline::binary::FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+        isoline::api::makeHostFunction([&](isoline::api::HostContext& /*context*/,
+                                           std::span<isoline::api::Value const> arguments,
+                                           std::span<isoline::api::Value> results) noexcept
+                                           -> std::expected<void, isoline::runtime::Abrupt> {
+            ++calls;
+            results[0] = arguments[0];
+            return {};
+        }));
+    auto const instance = store.instantiate(*module, imports);
+    REQUIRE(instance.has_value());
+    auto const run = instance->typed<uint32_t(uint32_t)>(isoline::benchmarks::GuestCallsExport);
+    REQUIRE(run.has_value());
+    CHECK(run->call(store, 1'000) == 1'000U);
+    CHECK(calls == 1'000);
+    CHECK(run->call(store, 0) == 0U);
+    CHECK(calls == 1'000);
 }

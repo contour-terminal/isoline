@@ -13,6 +13,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "benchmark.py"
 _spec = importlib.util.spec_from_file_location("benchmark", SCRIPT)
@@ -1405,6 +1406,36 @@ class HostCallsTest(unittest.TestCase):
     def test_a_run_of_something_else_is_refused(self):
         with self.assertRaises(benchmark.Refused):
             self.measure({"typed": [6] * 4, "unchecked": [8] * 4}, checksum=9)
+
+
+class GuestCallsTest(unittest.TestCase):
+    """benchmark.py guest-calls: the guest→host rows (docs/design/typed-host-functions.md), timed as host-calls' are."""
+
+    def test_every_row_is_held_against_a_row_of_its_own_benchmark(self):
+        for table in benchmark.CALL_BENCHMARKS:
+            names = {row.name for row in table.rows}
+            for row in table.rows:
+                self.assertIn(row.against, names, f"{table.command}: {row.name}")
+
+    def test_guest_rows_run_the_guest_kinds_against_wasmtimes_unchecked_host_function(self):
+        rows = {row.name: row for row in benchmark.GUEST_CALL_ROWS}
+        self.assertEqual(benchmark.GUEST_CALLS_AGAINST, "wasmtime-guest-unchecked")
+        self.assertEqual((rows["wasmtime-guest-unchecked"].runner, rows["wasmtime-guest-unchecked"].kind),
+                         ("wasmtime-calls-runner", "guest-unchecked"))
+        self.assertEqual(rows["isoline-guest-generic"].kind, "guest-generic")
+        self.assertEqual(rows["isoline-guest-floor"].kind, "guest-floor")
+        for row in benchmark.GUEST_CALL_ROWS:
+            self.assertEqual(row.against, benchmark.GUEST_CALLS_AGAINST)
+
+    def test_each_call_benchmark_is_a_command(self):
+        self.assertEqual({table.command for table in benchmark.CALL_BENCHMARKS}, {"host-calls", "guest-calls"})
+        with mock.patch.object(benchmark, "measureHostCalls", return_value={}) as measure, \
+                tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "guest.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(benchmark.main(["guest-calls", "--rounds", "1", "--json", str(path)]), 0)
+            self.assertIs(measure.call_args.args[0], benchmark.GUEST_CALL_ROWS)
+            self.assertIn("guest_calls", json.loads(path.read_text()))
 
 
 class CellGateTest(unittest.TestCase):
