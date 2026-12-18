@@ -469,6 +469,28 @@ class FunctionLowering final: public IPseudoExpander
     void switchTable(IAssembler& assembler, std::span<machine::MachineOperand const> operands);
     void callDispatched(IAssembler& assembler, uint32_t instruction);
     void hostCallPath(IAssembler& assembler, OutOfLinePath const& path);
+    /// A host-call path's call, as typedLeafPath() takes it.
+    struct TypedLeafCall
+    {
+        OutOfLinePath const* path = nullptr;                 ///< The host-call path.
+        machine::CallAssignment const* assignment = nullptr; ///< The call's internal-convention assignment.
+        std::size_t hidden = 0;                              ///< Its hidden arguments, before the parameters.
+        LocalLabel cellResults {}; ///< Where the generic path reads the results from the host scratch.
+    };
+    /// Whether a typed leaf host function may have the signature @p parameters to @p results: numbers and
+    /// V128s alone (runtime::IsTypedHostSignature).
+    [[nodiscard]] static bool typedLeafSignature(std::span<intermediate::Type const> parameters,
+                                                 std::span<intermediate::Type const> results);
+    /// A typed leaf host function's native call (docs/design/typed-host-functions.md), taken when the row's
+    /// context is a runtime::TypedHostRecord; otherwise on to @p generic. Its polls' slow paths are deferred.
+    void typedLeafPath(IAssembler& assembler,
+                       TypedLeafCall const& call,
+                       std::span<intermediate::Type const> parameters,
+                       std::span<intermediate::Type const> results,
+                       LocalLabel generic);
+    /// An inline poll at @p site on the stored countdown, as entryPoll()'s, in the frame: its slow path
+    /// PollSlow's, deferred.
+    void hostLeafPoll(IAssembler& assembler, uint32_t instruction, runtime::PollSite site);
     void tailCall(IAssembler& assembler, uint32_t instruction, Pseudo pseudo);
     void moveTailArguments(IAssembler& assembler, uint64_t outgoing);
     void describeBuiltFrame(IAssembler& assembler);

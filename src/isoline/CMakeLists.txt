@@ -623,6 +623,7 @@ target_sources(isoline_core
             runtime/StableVector.hpp
             runtime/Store.hpp
             runtime/Trap.hpp
+            runtime/TypedHostFrame.hpp
             runtime/TypedHostFunction.hpp
             runtime/TypedValue.hpp
             runtime/Unwinding.hpp
@@ -1116,6 +1117,7 @@ if(ISOLINE_TESTING)
         "TypedCall|300"
         "TypedEntry"
         "TypedHostFunction"
+        "TypedHostLeaf"
         "Unwind|300"
         "UnwindExecuted"
         "UnwindItems"

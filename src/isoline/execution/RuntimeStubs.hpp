@@ -324,6 +324,12 @@ compiler::StubResult tableSet(compiler::ExecutionState* state,
                               uint64_t index,
                               uint64_t value) noexcept;
 
+/// TypedHostFailed: a typed leaf host function's abrupt end, which its thunk left in the executor's record
+/// (ExecutionState::typedHostFrame's abrupt slot, ExecutorRecord::abrupt), pending. Generated code calls it
+/// after the call's HostReturn poll, whose own trap, if any, has replaced it.
+compiler::StubResult typedHostFailed(compiler::ExecutionState* state,
+                                     compiler::InstanceContext const* context) noexcept;
+
 /// CallHost: the FunctionEntry poll, then host function @p function through runtime::callHostFunction(),
 /// its arguments decoded from ExecutionState::hostScratch, its results encoded back into it once the scratch
 /// covers whatever host function the host added (coverHostScratch()). The arguments and results live in a
@@ -511,6 +517,11 @@ inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
       Settles::No,
       StackSwitch::Never,
       &vectorSwizzle },
+    { compiler::RuntimeStub::TypedHostFailed,
+      "TypedHostFailed",
+      Settles::No,
+      StackSwitch::Never,
+      &typedHostFailed },
 });
 
 static_assert(

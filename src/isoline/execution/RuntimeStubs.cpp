@@ -426,6 +426,7 @@ void coverHostScratch(ExecutionState& state, ExecutorRecord& record)
     record.tagsCovered = store.tagCount();
     state.hostScratch = record.hostScratch.data();
     state.hostScratchCapacity = static_cast<uint32_t>(record.hostScratch.size());
+    state.typedHostFrame.results = state.hostScratch;
 }
 
 StubResult pollSlow(ExecutionState* state, InstanceContext const* /*context*/, uint64_t site) noexcept
@@ -771,6 +772,14 @@ StubResult callHost(ExecutionState* state, InstanceContext const* context, uint6
         return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::CallStackExhausted } });
     }
     return StubCall::done();
+}
+
+StubResult typedHostFailed(ExecutionState* state, InstanceContext const* /*context*/) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::TypedHostFailed };
+    ISOLINE_PRECONDITION(call.record().abrupt.has_value());
+    auto const abrupt = *call.record().abrupt;
+    return call.pending(abrupt);
 }
 
 StubResult floatRound(ExecutionState* state,

@@ -142,7 +142,8 @@ CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExec
                                .fillStored = helperEntry<RuntimeHelper::FillStored>(),
                                .sharedFillStored = helperEntry<RuntimeHelper::SharedFillStored>(),
                                .fillBytes = runtime::hostUnsharedFillEntry(),
-                               .sharedFillBytes = runtime::hostSharedFillEntry() }) },
+                               .sharedFillBytes = runtime::hostSharedFillEntry(),
+                               .typedHostFrame = { .abrupt = &record.abrupt } }) },
     stack { *executor._stackBounds }
 {
     coverHostScratch(*state, record);
