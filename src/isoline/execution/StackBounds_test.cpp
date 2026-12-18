@@ -685,3 +685,23 @@ TEST_CASE("KnownStackBounds.aThreadOfItsOwnIsAskedOnce")
     CHECK(askedAfterFirst == 2);
     CHECK(bounds.asked == askedAfterFirst);
 }
+
+TEST_CASE("StackBounds.theTopLiesAboveEveryFrame")
+{
+    // The highest address of the stack lies above the caller's frame, and its lowest usable one below, on
+    // the main thread and on another; the two are one stack's, less than its size apart.
+    auto const check = [] {
+        auto const bounds = isoline::execution::ThreadStackBounds {};
+        auto const lowest = bounds.lowestUsableAddress();
+        auto const top = bounds.highestAddress();
+        auto const here = isoline::runtime::testing::stackAddress();
+        return lowest.has_value() && top.has_value() && *lowest < here && here < *top
+               && *top - *lowest <= (std::uintptr_t { 1 } << 30U);
+    };
+    CHECK(check());
+    auto onAnother = false;
+    auto const ran =
+        isoline::runtime::testing::runOnSmallStack(std::size_t { 1 } << 20U, [&] { onAnother = check(); });
+    REQUIRE(ran.has_value());
+    CHECK(onAnother);
+}

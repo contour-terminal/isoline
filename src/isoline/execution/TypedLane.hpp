@@ -35,11 +35,11 @@ class CompiledModuleCode;
 /// @return The address.
 [[nodiscard]] ISOLINE_ALWAYS_INLINE inline std::uintptr_t stackPointerNow() noexcept
 {
-#if defined(__GNUC__) && defined(__aarch64__)
+#if defined(__aarch64__)
     auto pointer = std::uintptr_t {};
     asm volatile("mov %0, sp" : "=r"(pointer));
     return pointer;
-#elif defined(__GNUC__) && defined(__x86_64__)
+#elif defined(__x86_64__)
     auto pointer = std::uintptr_t {};
     asm volatile("movq %%rsp, %0" : "=r"(pointer));
     return pointer;
@@ -197,10 +197,10 @@ class TypedLane
     /// alone.
     [[nodiscard]] ISOLINE_ALWAYS_INLINE bool floatControlIsDefault() const noexcept
     {
-#if defined(__GNUC__) && defined(__aarch64__)
+#if defined(__aarch64__)
         auto word = uint64_t {};
         asm volatile("mrs %0, fpcr" : "=r"(word));
-#elif defined(__GNUC__) && defined(__x86_64__)
+#elif defined(__x86_64__)
         auto word = uint32_t {};
         asm volatile("stmxcsr %0" : "=m"(word));
 #else

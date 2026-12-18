@@ -36,6 +36,14 @@ std::expected<std::uintptr_t, StackBoundsError> ThreadStackBounds::lowestUsableA
     return reservationLowEnd() + ReservationGuardBytes;
 }
 
+std::optional<std::uintptr_t> ThreadStackBounds::highestAddress() const noexcept
+{
+    auto low = ULONG_PTR {};
+    auto high = ULONG_PTR {};
+    ::GetCurrentThreadStackLimits(&low, &high);
+    return static_cast<std::uintptr_t>(high);
+}
+
 std::optional<uint64_t> ThreadStackBounds::threadKey() const noexcept
 {
     // The answer is this address and a constant: a later thread whose reservation starts here has the same.

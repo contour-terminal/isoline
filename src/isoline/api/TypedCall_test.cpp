@@ -530,6 +530,32 @@ TEST_CASE("TypedCall.aNestedCallIsCheckedAndSharesTheBudget")
     });
 }
 
+namespace
+{
+/// Readies the lane from a frame 64 KiB further down than its caller's, as a first call made deep in a host.
+void openLaneDeeper(Subject& subject)
+{
+    auto volatile* const room = static_cast<std::byte*>(ISOLINE_TEST_ALLOCA(std::size_t { 64 } << 10U));
+    *room = std::byte { 1 };
+    openLane(subject, subject.typed("id"));
+}
+} // namespace
+
+TEST_CASE("TypedCall.aCallFromFurtherUpTakesTheLane")
+{
+    // The lane admits a call from anywhere up to the stack's top, not only from as high as the call that
+    // readied it: a host's first call may be deep in its own frames, its later ones near main().
+    inTheLane([](EngineRow const& row) {
+        auto subject = Subject { row };
+        // Through a pointer no compiler sees through, so that its frame is its own.
+        auto const volatile deeper = &openLaneDeeper;
+        deeper(subject);
+        CHECK(subject.isLaneOpen());
+        CHECK(subject.typed("sum").call(subject.store(), 10) == 55U);
+        CHECK(subject.isLaneOpen());
+    });
+}
+
 TEST_CASE("TypedCall.aNestedCallRunsUnderTheTypedCallsStackLimit")
 {
     // A host function that took 256 KiB calls back into the guest, which recurses until the native stack

@@ -77,9 +77,12 @@ void TypedLane::prepare(std::uintptr_t stack, CompiledModuleCode const& code) no
     // A grant the entry itself does not fit in has no window, nor has a caller below it.
     if (_grant < entry || known->highest < low)
         return;
+    // Up to the stack's top, where the system tells it: a later call from a frame further up than any the
+    // bounds were asked from is on this thread's stack as well.
+    auto const top = _bounds->highestAddress().value_or(known->highest);
     _lowest = known->lowest;
     _window = static_cast<std::uintptr_t>(low);
-    _windowBytes = known->highest - _window;
+    _windowBytes = std::max(top, known->highest) - _window;
     _thread = known->thread;
 }
 

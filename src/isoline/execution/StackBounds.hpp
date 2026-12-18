@@ -38,6 +38,14 @@ class IStackBounds
     [[nodiscard]] virtual std::expected<std::uintptr_t, StackBoundsError> lowestUsableAddress()
         const noexcept = 0;
 
+    /// The highest address of the calling thread's stack: its first frame lies just below it. A typed call's
+    /// lane admits a call from anywhere between the low end it prepared and here (TypedLane::prepare()).
+    /// @return The address; or none, the default: the lane admits calls from no higher than one it saw.
+    [[nodiscard]] virtual std::optional<std::uintptr_t> highestAddress() const noexcept
+    {
+        return std::nullopt;
+    }
+
     /// The calling thread, told from every other of the process, those that ended included: its stack may lie
     /// where a finished thread's did, and end elsewhere. Asked at every outermost entry: it makes no system
     /// call once a thread has its key.
@@ -92,6 +100,7 @@ class ThreadStackBounds final: public IStackBounds
   public:
     [[nodiscard]] std::expected<std::uintptr_t, StackBoundsError> lowestUsableAddress()
         const noexcept override;
+    [[nodiscard]] std::optional<std::uintptr_t> highestAddress() const noexcept override;
     [[nodiscard]] std::optional<uint64_t> threadKey() const noexcept override;
     [[nodiscard]] std::optional<uint64_t> threadKeySlot() const noexcept override;
     [[nodiscard]] std::optional<uint64_t> answerKey() const noexcept override;

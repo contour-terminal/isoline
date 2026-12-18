@@ -23,6 +23,11 @@ std::expected<std::uintptr_t, StackBoundsError> ThreadStackBounds::lowestUsableA
     return top - bytes + static_cast<std::uintptr_t>(::getpagesize());
 }
 
+std::optional<std::uintptr_t> ThreadStackBounds::highestAddress() const noexcept
+{
+    return reinterpret_cast<std::uintptr_t>(::pthread_get_stackaddr_np(::pthread_self()));
+}
+
 bool detail::onMainThread() noexcept
 {
     return ::pthread_main_np() == 1;

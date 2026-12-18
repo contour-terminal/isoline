@@ -19,23 +19,52 @@
 namespace isoline::execution
 {
 
+namespace
+{
+    /// The calling thread's stack as the system reports it.
+    struct ReportedStack
+    {
+        /// Its lowest address, the guard's included where the C library counts it.
+        std::uintptr_t lowest = 0;
+        std::size_t bytes = 0; ///< Its size.
+        std::size_t guard = 0; ///< Its guard's.
+    };
+
+    [[nodiscard]] std::expected<ReportedStack, StackBoundsError> reportedStack() noexcept
+    {
+        // glibc reads the main thread's stack from /proc/self/maps: a sandbox without /proc fails the query.
+        auto attributes = pthread_attr_t {};
+        if (::pthread_getattr_np(::pthread_self(), &attributes) != 0)
+            return std::unexpected { StackBoundsError::Unavailable }; // uncovered(stack-query-refused)
+        void* lowest = nullptr;
+        auto bytes = std::size_t { 0 };
+        auto guard = std::size_t { 0 };
+        auto const described = ::pthread_attr_getstack(&attributes, &lowest, &bytes) == 0
+                               && ::pthread_attr_getguardsize(&attributes, &guard) == 0;
+        ::pthread_attr_destroy(&attributes);
+        if (!described)
+            return std::unexpected { StackBoundsError::Unavailable }; // uncovered(stack-query-refused)
+        return ReportedStack { .lowest = reinterpret_cast<std::uintptr_t>(lowest),
+                               .bytes = bytes,
+                               .guard = guard };
+    }
+} // namespace
+
 std::expected<std::uintptr_t, StackBoundsError> ThreadStackBounds::lowestUsableAddress() const noexcept
 {
-    // glibc reads the main thread's stack from /proc/self/maps: a sandbox without /proc fails the query.
-    auto attributes = pthread_attr_t {};
-    if (::pthread_getattr_np(::pthread_self(), &attributes) != 0)
-        return std::unexpected { StackBoundsError::Unavailable }; // uncovered(stack-query-refused)
-    void* lowest = nullptr;
-    auto bytes = std::size_t { 0 };
-    auto guard = std::size_t { 0 };
-    auto const described = ::pthread_attr_getstack(&attributes, &lowest, &bytes) == 0
-                           && ::pthread_attr_getguardsize(&attributes, &guard) == 0;
-    ::pthread_attr_destroy(&attributes);
-    if (!described)
-        return std::unexpected { StackBoundsError::Unavailable }; // uncovered(stack-query-refused)
-    // The reported stack excludes the guard already on glibc; keeping one more guard's bytes out costs a page
-    // and holds wherever a C library counts it in.
-    return reinterpret_cast<std::uintptr_t>(lowest) + guard;
+    return reportedStack().transform([](ReportedStack const& stack) {
+        // The reported stack excludes the guard already on glibc; keeping one more guard's bytes out costs a
+        // page and holds wherever a C library counts it in.
+        return stack.lowest + stack.guard;
+    });
+}
+
+std::optional<std::uintptr_t> ThreadStackBounds::highestAddress() const noexcept
+{
+    auto const stack = reportedStack();
+    if (!stack)
+        return std::nullopt;
+    return stack->lowest + stack->bytes;
 }
 
 bool detail::onMainThread() noexcept
