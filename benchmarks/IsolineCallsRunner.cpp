@@ -42,6 +42,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
+#include <isoline/runtime/TypedHostFunction.hpp>
 
 namespace
 {
@@ -238,6 +239,12 @@ CallTime timeGuestGeneric(uint32_t calls)
                          }));
 }
 
+/// Spike (#416): a typed leaf host function, called natively.
+CallTime timeGuestTyped(uint32_t calls)
+{
+    return timeGuestRuns(calls, isoline::runtime::makeTypedLeafPrototype([](uint32_t value) noexcept { return value; }));
+}
+
 /// Returns @p value: the floor's callee.
 uint32_t floorIdentity(uint32_t value) noexcept
 {
@@ -276,6 +283,7 @@ constexpr auto KindTable = std::to_array<KindRow>({
     { .name = "float-control", .time = &timeFloatControl },
     { .name = "guest-generic", .time = &timeGuestGeneric },
     { .name = "guest-floor", .time = &timeGuestFloor },
+    { .name = "guest-typed", .time = &timeGuestTyped },
 });
 
 } // namespace

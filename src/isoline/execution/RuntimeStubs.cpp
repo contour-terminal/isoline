@@ -773,6 +773,12 @@ StubResult callHost(ExecutionState* state, InstanceContext const* context, uint6
     return StubCall::done();
 }
 
+StubResult typedHostTrap(ExecutionState* state, InstanceContext const* /*context*/, uint64_t code) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::TypedHostTrap };
+    return call.pending(runtime::Abrupt { runtime::Trap { static_cast<runtime::TrapCode>(code) } });
+}
+
 StubResult floatRound(ExecutionState* state,
                       InstanceContext const* /*context*/,
                       uint64_t operation,

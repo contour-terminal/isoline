@@ -469,6 +469,15 @@ class FunctionLowering final: public IPseudoExpander
     void switchTable(IAssembler& assembler, std::span<machine::MachineOperand const> operands);
     void callDispatched(IAssembler& assembler, uint32_t instruction);
     void hostCallPath(IAssembler& assembler, OutOfLinePath const& path);
+    /// Spike (#416): a typed leaf host function's native call of (i32) -> i32, taken when the row's context
+    /// (its runtime::TypedHostRecord) is not null; otherwise falls through to @p generic.
+    void typedLeafPath(IAssembler& assembler,
+                       OutOfLinePath const& path,
+                       machine::PhysicalRegister argument,
+                       machine::PhysicalRegister result,
+                       LocalLabel generic);
+    /// Spike (#416): an inline poll at @p site, its slow path emitted right after @p done's branch.
+    void hostLeafPoll(IAssembler& assembler, OutOfLinePath const& path, runtime::PollSite site);
     void tailCall(IAssembler& assembler, uint32_t instruction, Pseudo pseudo);
     void moveTailArguments(IAssembler& assembler, uint64_t outgoing);
     void describeBuiltFrame(IAssembler& assembler);

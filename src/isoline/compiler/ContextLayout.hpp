@@ -242,10 +242,12 @@ enum class RuntimeStub : uint8_t
     /// i8x16.swizzle the CPU cannot do inline (x86-64 without SSSE3): (the vector's low and high 64 bits, a
     /// 64-bit half of the indices) → that half of the result, by numerics::.
     VectorSwizzle,
+    /// Spike (#416): a typed leaf host function's trap, (its runtime::TrapCode) → pending.
+    TypedHostTrap,
 };
 
 /// The last RuntimeStub enumerator, for checking RuntimeStubTable's size.
-inline constexpr auto LastRuntimeStub = RuntimeStub::VectorSwizzle;
+inline constexpr auto LastRuntimeStub = RuntimeStub::TypedHostTrap;
 
 /// The stubs an exception starts unwinding from (P5b Decision D16): a throw's site is its call of one, keyed
 /// by that call's return address.

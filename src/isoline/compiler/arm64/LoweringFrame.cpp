@@ -1414,6 +1414,18 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
         return machine::registerClassOf(type) == RegisterClass::Float ? floatValue : physical(Value);
     };
     assembler.bind(path.label);
+    // Spike (#416): (i32) -> i32 with both in registers may reach a typed leaf host function natively.
+    if (parameters.size() == 1 && parameters[0] == Type::I32 && results.size() == 1 && results[0] == Type::I32)
+    {
+        auto const* const argument = std::get_if<PhysicalRegister>(&assignment.arguments.locations[hidden]);
+        auto const* const result = std::get_if<PhysicalRegister>(&assignment.results.locations[0]);
+        if (argument != nullptr && result != nullptr)
+        {
+            auto const generic = assembler.label();
+            typedLeafPath(assembler, path, *argument, *result, generic);
+            assembler.bind(generic);
+        }
+    }
     emit(assembler,
          Mnemonic::LdrW,
          { reg(generalOf(DispatchAddressRegister)),
@@ -1523,6 +1535,79 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
         return;
     }
     branch(assembler, Mnemonic::B, { label() }, path.resume);
+}
+
+void FunctionLowering::hostLeafPoll(IAssembler& assembler, OutOfLinePath const& path, runtime::PollSite site)
+{
+    // As entryPoll(), in the frame: the flag, then the lent countdown in the state, its slow path PollSlow's.
+    auto const slow = assembler.label();
+    auto const resume = assembler.label();
+    auto const skip = assembler.label();
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
+    emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
+    branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slow);
+    emit(assembler, Mnemonic::LdrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
+    branch(assembler, Mnemonic::CbzX, { reg(SecondValue), label() }, slow);
+    emit(assembler, Mnemonic::SubImmediateX, { reg(SecondValue), reg(SecondValue), immediate(1), immediate(0) });
+    emit(assembler, Mnemonic::StrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
+    branch(assembler, Mnemonic::B, { label() }, skip);
+    pollSlowPath(assembler,
+                 OutOfLinePath { .kind = OutOfLinePath::Kind::PollSlow,
+                                 .label = slow,
+                                 .resume = resume,
+                                 .instruction = path.instruction,
+                                 .pollSite = site });
+    assembler.bind(resume);
+    assembler.bind(skip);
+}
+
+void FunctionLowering::typedLeafPath(IAssembler& assembler,
+                                     OutOfLinePath const& path,
+                                     PhysicalRegister argument,
+                                     PhysicalRegister result,
+                                     LocalLabel generic)
+{
+    // x13 the record (FunctionDispatch::context), kept across the polls (PollSlow clobbers nothing).
+    constexpr auto Record = GeneralRegister::X13;
+    constexpr auto Cost = int64_t { 3 }; // runtime::hostFrameCost() of (i32) -> i32: params + results + 1
+    auto const tail = path.kind == OutOfLinePath::Kind::HostTailCall;
+    auto const trapped = assembler.label();
+    emit(assembler,
+         Mnemonic::LdrX,
+         { reg(Record), at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Context).offset) });
+    branch(assembler, Mnemonic::CbzX, { reg(Record), label() }, generic);
+    hostLeafPoll(assembler, path, runtime::PollSite::FunctionEntry);
+    // The host frame's stack values, charged against the lent count.
+    auto const exhausted = trapSiteOf(assembler, TrapCode::CallStackExhausted, std::nullopt);
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });
+    emit(assembler, Mnemonic::SubsImmediateX, { reg(Scratch), reg(Scratch), immediate(Cost), immediate(0) });
+    branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
+    emit(assembler, Mnemonic::StrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });
+    // thunk(callable, argument): the argument to x1 first, as it may be x0.
+    emit(assembler, Mnemonic::OrrW, { reg(GeneralRegister::X1), reg(GeneralRegister::Zero), operandOf(argument) });
+    emit(assembler, Mnemonic::LdrX, { reg(GeneralRegister::X0), at(Record, 8) });
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), at(Record, 0) });
+    emit(assembler, Mnemonic::Blr, { reg(Scratch) });
+    // Released however it ended, as runtime::callHostFunction() does; then the status in the high word.
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });
+    emit(assembler, Mnemonic::AddImmediateX, { reg(Scratch), reg(Scratch), immediate(Cost), immediate(0) });
+    emit(assembler, Mnemonic::StrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });
+    // The HostReturn poll comes first, trap or not, as runtime::callHostFunction() polls: its own trap
+    // replaces the host's. The whole outcome waits in the result's register, which PollSlow keeps.
+    emit(assembler, Mnemonic::OrrX, { operandOf(result), reg(GeneralRegister::Zero), reg(GeneralRegister::X0) });
+    hostLeafPoll(assembler, path, runtime::PollSite::HostReturn);
+    emit(assembler, Mnemonic::UbfmX, { reg(SecondValue), operandOf(result), immediate(32), immediate(63) });
+    branch(assembler, Mnemonic::CbnzX, { reg(SecondValue), label() }, trapped);
+    emit(assembler, Mnemonic::OrrW, { operandOf(result), reg(GeneralRegister::Zero), operandOf(result) });
+    if (tail)
+        leaveFrame(assembler);
+    else
+        branch(assembler, Mnemonic::B, { label() }, path.resume);
+    // The trap's code plus one, back to the code: pending through the stub, which never succeeds.
+    assembler.bind(trapped);
+    emit(assembler, Mnemonic::SubImmediateX, { reg(SecondValue), reg(SecondValue), immediate(1), immediate(0) });
+    callStubWith(assembler, RuntimeStub::TypedHostTrap, SecondValue, pendingExit(assembler));
+    branch(assembler, Mnemonic::B, { label() }, pendingExit(assembler));
 }
 
 void FunctionLowering::moveTailArguments(IAssembler& assembler, uint64_t outgoing)

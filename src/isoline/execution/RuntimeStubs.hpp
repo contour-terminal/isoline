@@ -324,6 +324,11 @@ compiler::StubResult tableSet(compiler::ExecutionState* state,
                               uint64_t index,
                               uint64_t value) noexcept;
 
+/// Spike (#416): a typed leaf host function's trap @p code (a runtime::TrapCode), pending.
+compiler::StubResult typedHostTrap(compiler::ExecutionState* state,
+                                   compiler::InstanceContext const* context,
+                                   uint64_t code) noexcept;
+
 /// CallHost: the FunctionEntry poll, then host function @p function through runtime::callHostFunction(),
 /// its arguments decoded from ExecutionState::hostScratch, its results encoded back into it once the scratch
 /// covers whatever host function the host added (coverHostScratch()). The arguments and results live in a
@@ -511,6 +516,7 @@ inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
       Settles::No,
       StackSwitch::Never,
       &vectorSwizzle },
+    { compiler::RuntimeStub::TypedHostTrap, "TypedHostTrap", Settles::No, StackSwitch::Never, &typedHostTrap },
 });
 
 static_assert(

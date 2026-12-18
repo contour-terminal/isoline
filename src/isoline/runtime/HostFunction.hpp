@@ -197,6 +197,15 @@ class IHostFunction
                                                            std::span<Value const> args,
                                                            std::span<Value> results) noexcept = 0;
 
+    /// Spike (#416): what generated code calls natively, for a typed host function of type @p type.
+    /// @param type The type it is added under.
+    /// @return Its record, or null: a generic host function, or a type other than its own.
+    [[nodiscard]] virtual struct TypedHostRecord const* typedRecord(binary::FuncType const& type) const noexcept
+    {
+        (void)type;
+        return nullptr;
+    }
+
   protected:
     /// An embedder's host function.
     IHostFunction() noexcept = default;

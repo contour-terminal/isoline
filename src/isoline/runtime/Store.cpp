@@ -22,6 +22,7 @@
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
+#include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Forwarders.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
@@ -414,12 +415,14 @@ FuncAddr Store::addFunction(FunctionInstance function)
         return append(_functions, std::move(function));
     Require(_functions.size() < _dispatchRows->committed());
     auto const typeId = function.typeId;
+    // Spike (#416): a typed host function's row carries its record, which generated code calls natively.
+    void const* const typed = function.host ? function.host->typedRecord(*_types[typeId]) : nullptr;
     auto const address = append(_functions, std::move(function));
     // The row's page is committed and zeroed, its object begun here.
     std::construct_at(
         _dispatchRows->rows() + address,
         FunctionDispatch {
-            .code = nullptr, .context = nullptr, .typeId = typeId, .address = address, .tailCode = nullptr });
+            .code = nullptr, .context = typed, .typeId = typeId, .address = address, .tailCode = nullptr });
     return address;
 }
 
