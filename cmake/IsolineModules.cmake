@@ -590,9 +590,11 @@ function(isoline_add_module)
              --clang "${ISOLINE_MODULE_LINT_CLANG}" --manifest "${manifest}"
              --work-directory "${PROJECT_BINARY_DIR}/modules/${arg_NAME}.lint")
     add_test(NAME module-exports-${arg_NAME} COMMAND ${lint} --check)
-    # One parse of the header set and one precompile of the interface unit: seconds, under a sanitizer
-    # build's load too.
-    set_tests_properties(module-exports-${arg_NAME} PROPERTIES LABELS lint TIMEOUT 300)
+    # One parse of the header set and one precompile of the interface unit: about a minute. Alone (RUN_SERIAL):
+    # it holds Clang's JSON AST dump of the header set as Python objects, some 8 GB at its peak, and beside a
+    # shard's other tests that passed the self-hosted runner's 14 GiB and had it killed (#409); until the lint
+    # reads the dump without holding it whole.
+    set_tests_properties(module-exports-${arg_NAME} PROPERTIES LABELS lint TIMEOUT 300 RUN_SERIAL TRUE)
     add_custom_target(isoline_write_module_exports_${arg_NAME}
                       COMMAND ${lint} --write
                       COMMENT "Generating the interface unit of module ${arg_NAME}: ${arg_SOURCE}"
