@@ -285,10 +285,31 @@ TEST_CASE("CodeDump.assemblyDecodesEveryInstruction")
     }
     CHECK(padBytes < 16);
     CHECK(std::ranges::none_of(lines, [](std::string_view line) { return line.contains(".byte"); }));
-    // Past the trampoline every byte is an instruction up to the unwind table (Windows), which is data.
+    // Past the trampoline every byte is an instruction up to the unwind table (Windows), which is data, but
+    // for the pads of zeros before the typed entries, each a region of its own.
     auto const unwindTable = text->find("unwind table (unwind table");
     CHECK((unwindTable == std::string::npos) == (code->unwindTableBytes == 0));
-    CHECK_FALSE(text->substr(trampoline, unwindTable - trampoline).contains(".byte"));
+    auto region = std::string_view {};
+    auto pads = std::size_t { 0 };
+    for (auto const part:
+         std::views::split(std::string_view { *text }.substr(trampoline, unwindTable - trampoline), '\n'))
+    {
+        auto const line = std::string_view { part.begin(), part.end() };
+        if (!line.empty() && !line.starts_with(' '))
+        {
+            region = line;
+            pads += line.starts_with("pad (pad") ? 1 : 0;
+            continue;
+        }
+        INFO(region << ": " << line);
+        if (region.starts_with("pad (pad"))
+            CHECK((line.empty() || line.ends_with(".byte 0x00") || line.contains("add byte ptr [rax], al")));
+        else
+            CHECK_FALSE(line.contains(".byte"));
+    }
+    auto entries = std::set<uint32_t>(code->typedEntryOffsets.begin(), code->typedEntryOffsets.end());
+    entries.erase(0);
+    CHECK(pads == entries.size());
     // The jump table, as data; a call, with the function it reaches; a branch within its function.
     CHECK(text->contains(".long "));
     CHECK(text->contains("call "));

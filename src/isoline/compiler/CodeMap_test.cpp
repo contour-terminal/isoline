@@ -100,7 +100,11 @@ TEST_CASE("CodeMap.coversTheCodeInOrder")
                            TrapExit,
                            EntryAdapter,
                            EntryAdapter,
-                           EntryAdapter });
+                           EntryAdapter,
+                           Pad,
+                           TypedEntry,
+                           Pad,
+                           TypedEntry });
     // Adjacent, from the first byte to the last.
     auto next = uint32_t { 0 };
     for (auto const& region: map)
@@ -121,21 +125,29 @@ TEST_CASE("CodeMap.coversTheCodeInOrder")
     CHECK(map[4].offset == code.trampolineOffset);
     CHECK(map[5].offset == code.trapExitOffset);
     CHECK(code.trapExitOffset > code.trampolineOffset);
+    // One typed entry per type, after its pad, named after the first function of the type: square's
+    // (i32) -> i32, which switch shares, then func[2]'s () -> i32.
+    CHECK(map[10].offset == code.typedEntryOffsets[0]);
+    CHECK(map[10].offset == code.typedEntryOffsets[2]);
+    CHECK(map[10].name == "square (typed entry)");
+    CHECK(map[12].offset == code.typedEntryOffsets[1]);
+    CHECK(map[12].name == "func[2] (typed entry)");
+    CHECK(map[9].size < 2 * isoline::compiler::CallTargetAlignment);
 }
 
 TEST_CASE("CodeMap.endsWithTheUnwindTableWhereTheAbiHasOne")
 {
-    // Windows: the unwind table and the pad that aligns it follow the last adapter, as data. A System V
-    // module has none, and its last adapter ends the code (CodeMap.coversTheCodeInOrder).
+    // Windows: the unwind table and the pad that aligns it follow the last typed entry, as data. A System V
+    // module has none, and its last typed entry ends the code (CodeMap.coversTheCodeInOrder).
     auto const [code, names] = compiledOf(Named, OperatingSystemAbi::Windows);
     REQUIRE(code.unwindTableBytes > 0);
     auto const map = codeMapOf(code, names);
-    REQUIRE(map.size() == 10);
+    REQUIRE(map.size() == 14);
     auto const& table = map.back();
     CHECK(table.kind == CodeRegionKind::UnwindTable);
     CHECK(table.name == "unwind table");
     CHECK(table.functionIndex == std::nullopt);
-    CHECK(table.offset == map[8].offset + map[8].size); // right after the last adapter
+    CHECK(table.offset == map[12].offset + map[12].size); // right after the last typed entry
     CHECK(table.offset <= code.unwindTableOffset);
     CHECK(code.unwindTableOffset - table.offset < 16); // at most the alignment's pad before the table
     CHECK(table.offset + table.size == code.code.size());

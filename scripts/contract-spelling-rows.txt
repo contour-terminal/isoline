@@ -223,7 +223,7 @@ component/validate/Validator.cpp | loadCoreModule | 1 | allocates (std::bad_allo
 component/validate/Validator.cpp | specMessage | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/CodeDump.cpp | bytesOf | 1 | a throwing interface
 compiler/CodeMap.cpp | regionOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/CodeMap.cpp | codeMapOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/CodeMap.cpp | codeMapOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | narrowed | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | ModuleCompile::unwindTableOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | ModuleCompile::codeOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)

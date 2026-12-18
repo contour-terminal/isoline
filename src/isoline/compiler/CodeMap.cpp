@@ -2,6 +2,7 @@
 #include <isoline/compiler/CodeMap.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -120,14 +121,45 @@ std::vector<CodeRegion> codeMapOf(CompiledCode const& code, std::span<binary::Na
                                adaptersStart,
                                std::nullopt,
                                std::string { nameOf(CodeRegionKind::TrapExit) }));
+    // The typed entries follow the adapters, each after a pad of zeros in a frame of its own; the first
+    // function of each type names its type's.
+    auto typed = std::vector<std::pair<uint32_t, uint32_t>> {}; // offset, the first function index
+    for (auto const [codeIndex, offset]: core::views::enumerate(code.typedEntryOffsets))
+        if (offset != 0 && !std::ranges::contains(typed, offset, &std::pair<uint32_t, uint32_t>::first))
+            typed.emplace_back(offset, imported + static_cast<uint32_t>(codeIndex));
+    std::ranges::sort(typed);
+    auto const padBefore = [&](uint32_t entry) {
+        auto const pad = std::ranges::find_if(code.frames, [&](FrameDescription const& frame) {
+            return frame.functionOffset + frame.functionBytes == entry;
+        });
+        Require(pad != code.frames.end()); // Compiler::emitTypedEntries()
+        return pad->functionOffset;
+    };
+    auto const adaptersEnd = typed.empty() ? instructionsEnd : padBefore(typed.front().first);
     for (auto const codeIndex: std::views::iota(std::size_t { 0 }, functions))
     {
         auto const functionIndex = imported + static_cast<uint32_t>(codeIndex);
         regions.push_back(regionOf(CodeRegionKind::EntryAdapter,
                                    code.adapterOffsets[codeIndex],
-                                   nextOf(code.adapterOffsets, codeIndex, instructionsEnd),
+                                   nextOf(code.adapterOffsets, codeIndex, adaptersEnd),
                                    functionIndex,
                                    functionNameOf(functionNames, functionIndex) + " (entry adapter)"));
+    }
+    for (auto const [index, entry]: core::views::enumerate(typed))
+    {
+        auto const [offset, functionIndex] = entry;
+        auto const position = static_cast<std::size_t>(index);
+        regions.push_back(regionOf(CodeRegionKind::Pad,
+                                   padBefore(offset),
+                                   offset,
+                                   std::nullopt,
+                                   std::string { nameOf(CodeRegionKind::Pad) }));
+        auto const end = position + 1 < typed.size() ? padBefore(typed[position + 1].first) : instructionsEnd;
+        regions.push_back(regionOf(CodeRegionKind::TypedEntry,
+                                   offset,
+                                   end,
+                                   functionIndex,
+                                   functionNameOf(functionNames, functionIndex) + " (typed entry)"));
     }
     if (instructionsEnd != codeEnd)
         regions.push_back(regionOf(CodeRegionKind::UnwindTable,
