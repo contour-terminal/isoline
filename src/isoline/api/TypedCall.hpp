@@ -151,9 +151,6 @@ enum class TypedCallFailure : uint8_t
     SignatureMismatch, ///< The function's type is not the C++ signature's.
 };
 
-/// The last TypedCallFailure enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastTypedCallFailure = TypedCallFailure::SignatureMismatch;
-
 /// A typed call that could not be made.
 struct TypedCallError
 {

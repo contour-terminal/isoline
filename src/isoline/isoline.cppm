@@ -202,7 +202,6 @@ using isoline::api::LastMemoryAccessError;
 using isoline::api::LastPrecompiledRefusal;
 using isoline::api::LastPrepareError;
 using isoline::api::LastTableAccessError;
-using isoline::api::LastTypedCallFailure;
 using isoline::api::layoutFitsPages;
 using isoline::api::layoutOf;
 using isoline::api::LayoutRow;

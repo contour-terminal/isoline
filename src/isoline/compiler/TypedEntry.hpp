@@ -42,9 +42,6 @@ enum class TypedEntryResult : uint8_t
     Cells,   ///< A v128, or more than one result: in TypedEntryRecord::results.
 };
 
-/// The last TypedEntryResult enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastTypedEntryResult = TypedEntryResult::Cells;
-
 /// The most bytes of stack a typed entry takes below its saves: its outgoing arguments, its result area and
 /// the words it keeps its own arguments in. A signature that needs more has none, and a caller counts as many
 /// for every one, so that no entry is asked for its own.
