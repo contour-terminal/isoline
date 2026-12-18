@@ -38,11 +38,24 @@ class IStackBounds
     [[nodiscard]] virtual std::expected<std::uintptr_t, StackBoundsError> lowestUsableAddress()
         const noexcept = 0;
 
+    /// The highest address of the calling thread's stack: its first frame lies just below it. A typed call's
+    /// lane admits a call from anywhere between the low end it prepared and here (TypedLane::prepare()).
+    /// @return The address; or none, the default: the lane admits calls from no higher than one it saw.
+    [[nodiscard]] virtual std::optional<std::uintptr_t> highestAddress() const noexcept
+    {
+        return std::nullopt;
+    }
+
     /// The calling thread, told from every other of the process, those that ended included: its stack may lie
     /// where a finished thread's did, and end elsewhere. Asked at every outermost entry: it makes no system
     /// call once a thread has its key.
     /// @return The key; or none, the default: no answer may be kept, each is asked for again.
     [[nodiscard]] virtual std::optional<uint64_t> threadKey() const noexcept { return std::nullopt; }
+
+    /// Where threadKey() reads the key from, for a caller that reads it inline (TypedLane).
+    /// @return The thread-specific slot, as a pthread_key_t's value, that holds each thread's key once
+    ///         threadKey() was asked on it, and null before; or none, the default: threadKey() alone knows.
+    [[nodiscard]] virtual std::optional<uint64_t> threadKeySlot() const noexcept { return std::nullopt; }
 
     /// What an answer of lowestUsableAddress() holds under, for a caller that keeps it (KnownStackBounds):
     /// while threadKey() and this key are unchanged, an answer stays right for every address of the stack
@@ -78,7 +91,8 @@ class IStackBounds
 /// - A thread's stack is its own until it ends, on every system, so its answer holds for the thread; but the
 ///   main thread's, on POSIX systems, follows RLIMIT_STACK's soft limit, their answerKey().
 /// - On Linux the main thread's stack is settled by using it: what it has grown to stays usable under a limit
-///   lowered later (StackBoundsPosix.cpp). macOS and FreeBSD settle no main thread's, so each entry asks.
+///   lowered later (StackBoundsPosix.cpp). On macOS it is settled whole, as no limit changes what is mapped
+///   (StackBoundsMacOS.cpp). FreeBSD settles no main thread's, so each entry asks.
 /// - On Windows a thread's reservation is made once, and its low end is the thread's key
 ///   (StackBoundsWindows.cpp).
 class ThreadStackBounds final: public IStackBounds
@@ -86,7 +100,9 @@ class ThreadStackBounds final: public IStackBounds
   public:
     [[nodiscard]] std::expected<std::uintptr_t, StackBoundsError> lowestUsableAddress()
         const noexcept override;
+    [[nodiscard]] std::optional<std::uintptr_t> highestAddress() const noexcept override;
     [[nodiscard]] std::optional<uint64_t> threadKey() const noexcept override;
+    [[nodiscard]] std::optional<uint64_t> threadKeySlot() const noexcept override;
     [[nodiscard]] std::optional<uint64_t> answerKey() const noexcept override;
     [[nodiscard]] std::optional<std::uintptr_t> settle(std::uintptr_t address,
                                                        std::uintptr_t lowest) const noexcept override;
@@ -116,6 +132,19 @@ class KnownStackBounds
     /// @return The address; or the bounds' refusal.
     [[nodiscard]] std::expected<std::uintptr_t, StackBoundsError> lowestUsableAddress(
         std::uintptr_t stackAddress, uint64_t grant) noexcept;
+
+    /// The settled part of the kept answer: what holds for its thread as long as the thread runs.
+    struct SettledStack
+    {
+        uint64_t thread = 0;        ///< The threadKey() it holds for.
+        std::uintptr_t lowest = 0;  ///< The stack's lowest usable address.
+        std::uintptr_t highest = 0; ///< The highest address an entry asked from.
+        std::uintptr_t settled = 0; ///< How far down the stack is settled.
+    };
+
+    /// The kept answer's settled part.
+    /// @return It; none without an answer, or where the stack is not settled.
+    [[nodiscard]] std::optional<SettledStack> settledStack() const noexcept;
 
   private:
     /// A kept answer.

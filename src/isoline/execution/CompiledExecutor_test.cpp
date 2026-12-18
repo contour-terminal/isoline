@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -2412,6 +2413,7 @@ TEST_CASE("Contract.executorDescribesItself")
                                               .trapExitOffset = 0,
                                               .frameCosts = {},
                                               .tailCodeOffsets = {},
+                                              .typedEntryOffsets = {},
                                               .hostScratchValues = {},
                                               .adapterAreaBytes = {},
                                               .dataRanges = {},
@@ -2503,4 +2505,20 @@ TEST_CASE("CompiledExecutor.hostCallReturnSynchronizesTheThread")
     CHECK(std::vector(recording.calls().begin() + static_cast<std::ptrdiff_t>(callsDuringTheHost),
                       recording.calls().end())
           == std::vector { InstructionCacheCall::SynchronizeThisThread });
+}
+
+TEST_CASE("CompiledExecutor.executionStateStartsACacheLine")
+{
+    // The exit frame pointer and return address, one 16-byte store at every typed call's end, share a cache
+    // line only where the state starts one (compiler::ExecutionStateAlignment): one that straddled two cost
+    // the main thread's typed call 27 cycles on Zen 5 (#385). The binding keeps it in storage of its own, so
+    // it does.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    auto created = CompiledInstance::create(moduleOf("(module (func))"), hostConfig(Production, {}));
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    auto const& state =
+        isoline::execution::testing::ExecutorInternals::state(instance.executor(), instance.store());
+    CHECK(std::bit_cast<std::uintptr_t>(&state) % isoline::compiler::ExecutionStateAlignment == 0);
 }

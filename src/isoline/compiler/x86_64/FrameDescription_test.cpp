@@ -174,6 +174,21 @@ template <typename Emit>
     }
 }
 
+/// Whether @p function, a typed entry, ends in its own epilogue, the one of a frame that has a frame pointer:
+/// `lea rsp, [rbp]`, `pop rbp`, `ret`. The registers it pushed past rbp hold the host's values by then, so it
+/// pops none of them; Windows' unwinder reads this epilogue as it reads the canonical one.
+[[nodiscard]] bool returnsByTheFramePointer(std::span<uint8_t const> function)
+{
+    auto const epilogue = encoded([](x64::Assembler& assembler) {
+        assembler.emit(x64::Mnemonic::Lea64RM,
+                       { x64::physicalOperand(x64::Gpr::Rsp), x64::at(x64::Gpr::Rbp, 0) });
+        assembler.emit(x64::Mnemonic::Pop64R, { x64::physicalOperand(x64::Gpr::Rbp) });
+        assembler.emit(x64::Mnemonic::Ret, {});
+    });
+    // Not std::ranges::ends_with, which libstdc++ 14 lacks.
+    return function.size() >= epilogue.size() && std::ranges::equal(function.last(epilogue.size()), epilogue);
+}
+
 /// Checks that @p code's frames are code ranges as CompiledCode::frames says: sorted, disjoint, none empty,
 /// and together exactly the code from the leading pad to the unwind table's pad (or the end), no byte of it
 /// in none.
@@ -223,6 +238,8 @@ void checkFrames(CompiledCode const& code)
         auto const own = std::span { code.unwindRecords }.subspan(frame.firstRecord, frame.recordCount);
         for (auto const& record: own)
             CHECK(record.function == static_cast<uint32_t>(index));
+        if (isoline::execution::testing::isTypedEntryPad(code, frame))
+            continue;
         REQUIRE_FALSE(own.empty());
         CHECK(frame.prologueBytes == own.back().prologueOffset);
         if (frame.prologueBytes == 0)
@@ -269,14 +286,19 @@ void checkFrames(CompiledCode const& code)
         }
         // Every frame of these modules returns, through the canonical epilogue only: its ret, or its ret
         // imm16 where the function pops stack arguments (callee-pop, P5b Decision D7).
-        CHECK(returnsCanonically(function, own));
+        auto const typedEntries = std::span { code.callTargets }.subspan(1);
+        if (std::ranges::contains(typedEntries, frame.functionOffset))
+            CHECK(returnsByTheFramePointer(function));
+        else
+            CHECK(returnsCanonically(function, own));
     }
     CHECK(records == code.unwindRecords.size());
     for (auto const entry: code.functionOffsets)
         CHECK(std::ranges::contains(starts, entry));
     for (auto const entry: code.adapterOffsets)
         CHECK(std::ranges::contains(starts, entry));
-    CHECK(std::ranges::contains(starts, code.trampolineOffset));
+    for (auto const entry: code.callTargets) // the trampoline and the typed entries
+        CHECK(std::ranges::contains(starts, entry));
 }
 
 } // namespace
@@ -298,7 +320,8 @@ TEST_CASE("FrameDescription.x86PrologueMatchesRecords")
             auto const code = compiled(text, mode, abi);
             checkRangesCoverTheCode(code);
             checkFrames(code);
-            CHECK(code.callTargets == std::vector<uint32_t> { code.trampolineOffset });
+            CHECK(code.callTargets
+                  == isoline::compiler::hostCallTargetsOf(code.trampolineOffset, code.typedEntryOffsets));
             for (auto const& record: code.unwindRecords)
             {
                 sawLarge = sawLarge || record.size > x64::ProbePageBytes;

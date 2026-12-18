@@ -24,6 +24,7 @@ module;
 #include <isoline/api/RunnableHere.hpp>
 #include <isoline/api/SharedMemory.hpp>
 #include <isoline/api/Store.hpp>
+#include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
 
 export module isoline;
@@ -283,6 +284,9 @@ using isoline::api::ThreadStackBounds;
 using isoline::api::Thrown;
 using isoline::api::Trap;
 using isoline::api::TrapCode;
+using isoline::api::TypedCall;
+using isoline::api::TypedCallError;
+using isoline::api::TypedCallFailure;
 using isoline::api::UncaughtException;
 using isoline::api::UnmetPrerequisite;
 using isoline::api::V128;

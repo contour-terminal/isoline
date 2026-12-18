@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <map>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
 #include <utility>
@@ -16,6 +19,7 @@
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/execution/TypedLane.hpp>
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -29,6 +33,32 @@
 
 namespace isoline::execution
 {
+
+/// Frees an ExecutionState that lineAlignedState() made.
+struct LineAlignedDelete
+{
+    /// Ends @p state and gives its line-aligned storage back.
+    /// @param state The state.
+    void operator()(compiler::ExecutionState* state) const noexcept
+    {
+        state->~ExecutionState();
+        ::operator delete(state, std::align_val_t { compiler::ExecutionStateAlignment });
+    }
+};
+
+/// An ExecutionState that owns its storage.
+using LineAlignedState = std::unique_ptr<compiler::ExecutionState, LineAlignedDelete>;
+
+/// @p initial, in storage of its own that starts a cache line (compiler::ExecutionStateAlignment), so that
+/// where its holder lands never makes a 16-byte access of it straddle two lines (ExecutionState).
+/// @param initial What it holds first.
+/// @return It.
+[[nodiscard]] inline LineAlignedState lineAlignedState(compiler::ExecutionState const& initial)
+{
+    auto* const storage = ::operator new(sizeof(compiler::ExecutionState),
+                                         std::align_val_t { compiler::ExecutionStateAlignment });
+    return LineAlignedState { new (storage) compiler::ExecutionState { initial } };
+}
 
 namespace testing
 {
@@ -223,6 +253,15 @@ class CompiledExecutor final: public runtime::ICodeExecutor
     [[nodiscard]] std::expected<void, runtime::InstantiationError> admitModule(
         runtime::Store const& store, runtime::ModuleCode const* code) const override;
 
+    /// How a typed call reaches @p function: its type's typed entry and the store's lane, made the first time
+    /// and kept as long as the executor.
+    /// @param store The store holding it.
+    /// @param function Its address.
+    /// @return The target; null for a host function, one of an instance it did not prepare, or one whose type
+    /// has no
+    ///         typed entry.
+    [[nodiscard]] TypedTarget* typedTarget(runtime::Store& store, runtime::FuncAddr function) override;
+
     /// How it runs code.
     [[nodiscard]] CompiledExecutorConfig const& config() const noexcept { return _config; }
 
@@ -250,13 +289,17 @@ class CompiledExecutor final: public runtime::ICodeExecutor
         /// unwind and each invocation's CompiledRoots walk compiled frames by (P5b D18).
         CompiledCodeIndex codeIndex;
         ExecutorRecord record;
-        compiler::ExecutionState state {};
+        LineAlignedState state;
         /// Per instance address, its binding; null for an instance it did not prepare.
         std::vector<std::unique_ptr<InstanceBinding>> instances;
         uint32_t invocations = 0; ///< Its invocations of module functions in progress, nested ones too.
         /// The thread's stack bounds, kept across its outermost entries: a store runs on one thread at a
         /// time.
         KnownStackBounds stack;
+        /// The fast lane of the store's typed calls, made with the first typed target.
+        std::unique_ptr<TypedLane> lane {};
+        /// The typed targets handed out, by function address: a map, whose elements stay where they are.
+        std::map<runtime::FuncAddr, TypedTarget> typedTargets {};
     };
 
     CompiledExecutor(CompiledExecutorConfig config, IStackBounds const& stackBounds) noexcept;

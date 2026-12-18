@@ -32,10 +32,11 @@ enum class ParticipantName : uint8_t
     Interpreter,      ///< The interpreter under every available dispatch.
     CompiledExplicit, ///< The compiled engine in the lane's mode, every access checked explicitly.
     CompiledGuard,    ///< The compiled engine on guard pages, on each published layout (spec §7).
+    CompiledTyped,    ///< CompiledExplicit, its exports called by their typed entries.
 };
 
 /// The last ParticipantName enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastParticipantName = ParticipantName::CompiledGuard;
+inline constexpr auto LastParticipantName = ParticipantName::CompiledTyped;
 
 /// What a participant needs of the build and the host it runs on.
 enum class ParticipantNeed : uint8_t
@@ -82,6 +83,12 @@ struct ParticipantNameRow
 /// @return The participants.
 [[nodiscard]] std::vector<differential::Participant> compiledGuardParticipants(differential::Lane lane);
 
+/// The compiled engine in @p lane's mode with the host CPU's features, its exports called by their typed
+/// entries (differential::typedParticipant()). Precondition: the host runs compiled code.
+/// @param lane The lane.
+/// @return The participant.
+[[nodiscard]] std::vector<differential::Participant> compiledTypedParticipants(differential::Lane lane);
+
 /// Every participant name, at its enumerator's index. Adding one is adding a row and its function.
 inline constexpr auto ParticipantNames = std::to_array<ParticipantNameRow>({
     { .name = ParticipantName::Reference,
@@ -104,6 +111,11 @@ inline constexpr auto ParticipantNames = std::to_array<ParticipantNameRow>({
       .need = ParticipantNeed::GuardPageCode,
       .peer = ParticipantName::CompiledExplicit,
       .make = &compiledGuardParticipants },
+    { .name = ParticipantName::CompiledTyped,
+      .spelling = "compiled-typed",
+      .need = ParticipantNeed::CompiledCode,
+      .peer = std::nullopt,
+      .make = &compiledTypedParticipants },
 });
 
 static_assert(meta::firstMisplacedRow<LastParticipantName>(ParticipantNames, &ParticipantNameRow::name)

@@ -95,6 +95,16 @@ class CompiledRoots final: public runtime::IExceptionRoots
                   compiler::ExecutionState const& state,
                   runtime::NativeStackState const& stack) noexcept;
 
+    /// The roots of the invocation at @p depth of @p stack, made before it runs (TypedLane).
+    /// @param index As above.
+    /// @param state As above.
+    /// @param stack As above.
+    /// @param depth The stack's entries while it runs.
+    CompiledRoots(CompiledCodeIndex const& index,
+                  compiler::ExecutionState const& state,
+                  runtime::NativeStackState const& stack,
+                  uint32_t depth) noexcept;
+
     /// Appends one range: the exnref every root cell of every frame holds, decoded afresh; and adds every
     /// frame's opaque count (runtime::ExceptionRoots::opaqueItems). Invariant: with no exit frame parked, the
     /// invocation is the innermost on its stack, as a sweep always finds a running one.

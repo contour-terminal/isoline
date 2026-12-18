@@ -125,6 +125,7 @@ static_assert(sizeof(FrameAdmission) == sizeof(uint16_t) && std::is_trivially_co
 static_assert(std::to_underlying(BudgetState::Settled) == 0 && std::to_underlying(PollObservation::Idle) == 0,
               "a frame is admitted where FrameAdmission's word is zero");
 
+struct ExceptionRootsNode;
 class ExceptionRootsRegistration;
 
 /// The exception @p value refers to.
@@ -1162,6 +1163,12 @@ class Store
     ///         HostMemory, as growMemory()'s. The first refusal is recorded in growthRecord().table().
     [[nodiscard]] std::expected<uint64_t, Refusal> growTable(TableAddr address, uint64_t delta, Ref init);
 
+    /// Counts every function and tag the store was given: while it stands, no code was added that a thread
+    /// has not synchronized with, and no host function or tag that needs a wider host-call scratch
+    /// (execution::TypedLane).
+    /// @return The count, never 0.
+    [[nodiscard]] uint64_t callableGeneration() const noexcept { return _callableGeneration; }
+
     /// Requires that no poll observer is running: what every entry point of ObserverRefusedEntryPoints
     /// checks first (IPollObserver's contract). Public so that api::Store's writers check it too.
     void requireUnobserved() const noexcept { Require(_frameAdmission.observation == PollObservation::Idle); }
@@ -1174,6 +1181,7 @@ class Store
     friend class SharedInvocationScope;
     friend class ExceptionRootsRegistration;
     friend class PollGate;
+    friend class execution::TypedLane; // a typed call's entry: the scopes' work, its checks made ahead
 
     /// Requires both states a frame needs (FrameAdmission) at once, by one compare of their shared word: what
     /// chargeFrame() and releaseFrame() check first. Every frame of every engine runs it, twice.
@@ -1272,6 +1280,7 @@ class Store
     uint64_t _steps = 0;            ///< The steps the latest outermost invocation took.
     StepsHeld _stepsHeld = StepsHeld::No; ///< Whether the step budget is held across outermost calls.
     uint64_t _chargedStackValues = 0;     ///< The static costs of the frames in progress.
+    uint64_t _callableGeneration = 1;     ///< Every function and tag added (callableGeneration()).
     /// Who holds the steps and stack values left, and whether the poll observer is running, which no entry
     /// point that changes the store tolerates.
     FrameAdmission _frameAdmission;
@@ -1286,9 +1295,9 @@ class Store
     std::vector<ExnAddr> _freeExceptions;     ///< The Free slots, highest first: the lowest on top.
     /// A sweep's executor values (IExceptionRoots), kept to reuse its ranges' capacity.
     ExceptionRoots _sweepRoots;
-    ExceptionRootsRegistration* _exceptionRoots = nullptr; ///< The registered roots' list; non-owning.
-    std::vector<uint8_t> _exceptionMarks;    ///< A sweep's mark per slot, kept to reuse its capacity.
-    std::vector<ExnAddr> _exceptionWorklist; ///< A sweep's mark stack, kept to reuse its capacity.
+    ExceptionRootsNode* _exceptionRoots = nullptr; ///< The registered roots' list; non-owning.
+    std::vector<uint8_t> _exceptionMarks;          ///< A sweep's mark per slot, kept to reuse its capacity.
+    std::vector<ExnAddr> _exceptionWorklist;       ///< A sweep's mark stack, kept to reuse its capacity.
     StableVector<ModuleInstance> _moduleInstances;
     /// The contexts other than the current one with an invocation in progress or held on them
     /// (ExecutionContext::hasInvocations()): fibers suspended in an invocation, which a store must not be
@@ -1339,6 +1348,14 @@ class RefusalScope
     GrowthRecord _outer;        ///< The record of the scope this one is nested in.
 };
 
+/// A place in a store's list of exception roots (ExceptionRootsRegistration).
+struct ExceptionRootsNode
+{
+    IExceptionRoots const* roots = nullptr; ///< The holder.
+    ExceptionRootsNode* previous = nullptr; ///< The node before it in the store's list; non-owning.
+    ExceptionRootsNode* next = nullptr;     ///< The node after it; non-owning.
+};
+
 /// Registers an IExceptionRoots with a store for as long as it lives, so that a sweep keeps what the
 /// holder refers to. An intrusive list node: registering allocates nothing. Defined after Store, inline:
 /// every invocation of every engine registers its roots on entry and unregisters them on exit.
@@ -1349,22 +1366,22 @@ class ExceptionRootsRegistration
     /// @param store The store; must outlive the registration.
     /// @param roots The holder; must outlive the registration.
     ExceptionRootsRegistration(Store& store, IExceptionRoots const& roots) noexcept:
-        _store { &store }, _roots { &roots }, _next { store._exceptionRoots }
+        _store { &store }, _node { .roots = &roots, .previous = nullptr, .next = store._exceptionRoots }
     {
-        if (_next != nullptr)
-            _next->_previous = this;
-        store._exceptionRoots = this;
+        if (_node.next != nullptr)
+            _node.next->previous = &_node;
+        store._exceptionRoots = &_node;
     }
 
     /// Unregisters it.
     ~ExceptionRootsRegistration()
     {
-        if (_previous != nullptr)
-            _previous->_next = _next;
+        if (_node.previous != nullptr)
+            _node.previous->next = _node.next;
         else
-            _store->_exceptionRoots = _next;
-        if (_next != nullptr)
-            _next->_previous = _previous;
+            _store->_exceptionRoots = _node.next;
+        if (_node.next != nullptr)
+            _node.next->previous = _node.previous;
     }
 
     ExceptionRootsRegistration(ExceptionRootsRegistration const&) = delete;
@@ -1373,13 +1390,8 @@ class ExceptionRootsRegistration
     ExceptionRootsRegistration& operator=(ExceptionRootsRegistration&&) = delete;
 
   private:
-    friend class Store;
-
-    Store* _store;                 ///< The store it is registered with.
-    IExceptionRoots const* _roots; ///< The holder.
-    ExceptionRootsRegistration* _previous =
-        nullptr;                       ///< The registration before it in the store's list; non-owning.
-    ExceptionRootsRegistration* _next; ///< The registration after it; non-owning.
+    Store* _store;            ///< The store it is registered with.
+    ExceptionRootsNode _node; ///< Its place in the store's list.
 };
 
 /// Scopes one invocation of guest code on a store, for as long as it lives: what every entry into

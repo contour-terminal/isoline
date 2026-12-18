@@ -112,7 +112,8 @@ thread's lowest usable address from the injected `IStackBounds`, kept across ent
 call, as long as the rest of an entry, so an entry needs none where its whole grant is *settled*
 (`IStackBounds::settle()`): a thread's own stack always is; the main thread's is on Linux, where the first entry
 uses its stack down to its grant's end once, since the kernel never takes back what a stack has grown to. On macOS
-and FreeBSD that is not established, so an entry on the main thread asks there. The limit is stored with `StubReserve` folded in (`ExecutionState::nativeStackFloor`), so that
+the main thread's is settled whole: it is mapped when the process starts, and no limit changes it. On FreeBSD neither
+is established, so an entry on the main thread asks there. The limit is stored with `StubReserve` folded in (`ExecutionState::nativeStackFloor`), so that
 every prologue checks `rsp − frameBytes` against that floor (on arm64, `ldr`, `add` of the frame's bytes,
 `cmp sp, x16`, `b.lo`) before it allocates the frame and traps `CallStackExhausted`. Frames past a page are allocated a page at a time, each page touched,
 and when the frame's rest and what the code touches below it first (a poll's slow path, a call's return
@@ -194,6 +195,23 @@ code counts them down inline. Every call into the runtime (`PollSlow`, a host ca
 no steps, so every poll takes the slow path. One `ExecutionState` serves a store's nested invocations: each
 entry saves the entry stack pointer, the depth and the stack values on its own C++ frame, and both exits
 restore them; a nested entry carries on the caller's depth.
+
+## Typed entries
+
+The host calls a function in one of two ways. `Store::call()` goes through the entry trampoline and the function's
+entry adapter, its arguments in memory. `api::TypedCall` calls the function's *typed entry*
+([typed-host-calls.md](design/typed-host-calls.md)): generated code, one per function type of the module
+(`ITarget::emitTypedEntry()`, after the adapters), which takes its arguments where the host's C convention passes
+them and moves them where the internal one wants them. What both sides agree on is `compiler/TypedEntry.hpp`: the
+record its first argument points at, and the C type each WebAssembly type crosses as (an integer a `uint64_t`, a
+float a `double` of its bits, a `v128` a pointer), so that no convention packs a stack argument narrower than a word.
+One number comes back in the host's result register; a `v128`, or more than one result, in the record's cells. A type
+with a reference has none, nor has one whose arguments need more than `TypedEntryAreaLimit` bytes of stack.
+
+A typed entry's frame is the trampoline's: it saves the same registers and records the same entry stack pointer, so a
+trap, a stub's abrupt end and an exception that leaves the guest all come back through the one trap exit. It is a call
+target of the host's (`CompiledCode::callTargets`): aligned, and after zeros, as the trampoline is. What the
+executor does around a call is the store's `execution::TypedLane`.
 
 ## Traps, the trap exit and P7's obligations
 
@@ -446,7 +464,7 @@ goes through the runtime stub, granule by granule.
 
 A backend implements `machine::ITarget`: its description, frame and stack rules, convention rows, allocatable
 registers, operand constraints, register copies, `select`, `encode`, the entry adapters (and their argument
-area) and the entry trampoline. P6's arm64 backend is another implementation of it. A `CompiledCode` holds no
+area), the entry trampoline and the typed entries. P6's arm64 backend is another implementation of it. A `CompiledCode` holds no
 absolute address and depends only on the module's bytes and the `CompileConfig` it was compiled under (the
 target description included): it is what P8 caches, keyed by both.
 

@@ -145,6 +145,18 @@ class TableTarget final: public machine::ITarget
         _inner.emitEntryTrampoline(buffer, trapExit);
     }
 
+    void emitTypedEntry(binary::FuncType const& type,
+                        machine::CodeBuffer& buffer,
+                        machine::CodeLabel trapExit) const override
+    {
+        _inner.emitTypedEntry(type, buffer, trapExit);
+    }
+
+    [[nodiscard]] bool hasTypedEntry(binary::FuncType const& type) const override
+    {
+        return _inner.hasTypedEntry(type);
+    }
+
     /// The rows every select() so far selected.
     [[nodiscard]] SelectionStatistics const& statistics() const noexcept { return _statistics; }
 

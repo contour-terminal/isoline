@@ -81,6 +81,11 @@ inline constexpr auto StubOperandWords = std::size_t { 5 };
 
 /// A store's execution as generated code sees it: one per store and executor, shared by the
 /// invocations host functions nest, pointed at by a pinned register (r15 on x86-64).
+///
+/// Kept where a cache line starts (execution::lineAlignedState()), so that no pair of fields one access
+/// writes (the exit frame pointer and return address, one 16-byte store) straddles two lines: one that did
+/// cost each typed call some 27 cycles on Zen 5, as every later load waited on the split store (#385). Not by
+/// alignas, of which MSVC warns (C4324) in every type that holds it.
 struct ExecutionState
 {
     /// The store's interrupt word (runtime::Interrupter::flagForGeneratedCode()), which every poll's
@@ -903,6 +908,13 @@ template <typename Record, typename Field, std::size_t Count>
 static_assert(std::is_standard_layout_v<PendingAbrupt> && std::is_trivially_copyable_v<PendingAbrupt>);
 static_assert(std::is_standard_layout_v<ResumeTarget> && std::is_trivially_copyable_v<ResumeTarget>);
 static_assert(std::is_standard_layout_v<ExecutionState> && std::is_trivially_copyable_v<ExecutionState>);
+/// A cache line's bytes: where execution::lineAlignedState() keeps the ExecutionState.
+inline constexpr auto ExecutionStateAlignment = std::size_t { 64 };
+static_assert(
+    offsetof(ExecutionState, exitFramePointer) / ExecutionStateAlignment
+        == (offsetof(ExecutionState, exitReturnAddress) + sizeof(std::uintptr_t) - 1)
+               / ExecutionStateAlignment,
+    "the exit frame pointer and return address, which one 16-byte store writes, share a cache line");
 static_assert(std::is_standard_layout_v<InstanceContext> && std::is_trivially_copyable_v<InstanceContext>);
 static_assert(rowsCoverEveryMember<PendingAbrupt>(PendingAbruptLayout));
 static_assert(rowsCoverEveryMember<ResumeTarget>(ResumeTargetLayout));

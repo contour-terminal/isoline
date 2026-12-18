@@ -32,6 +32,7 @@ enum class CodeRegionKind : uint8_t
     Trampoline,   ///< The entry trampoline: how the host enters the module's code.
     TrapExit,     ///< The trap exit: where a trap leaves the module's code for the host.
     EntryAdapter, ///< A function's entry adapter, which the trampoline calls.
+    TypedEntry,   ///< A function type's typed entry, which a host calls directly (TypedEntry.hpp).
     /// The unwind table after the instructions, with the pad that aligns it
     /// (CompiledCode::unwindTableOffset): only where the target's ABI has one (Windows).
     UnwindTable,
@@ -64,6 +65,7 @@ inline constexpr auto CodeRegionKinds = std::to_array<CodeRegionKindRow>({
     { .kind = CodeRegionKind::EntryAdapter,
       .name = "entry adapter",
       .content = CodeRegionContent::Instructions },
+    { .kind = CodeRegionKind::TypedEntry, .name = "typed entry", .content = CodeRegionContent::Instructions },
     { .kind = CodeRegionKind::UnwindTable, .name = "unwind table", .content = CodeRegionContent::Data },
 });
 

@@ -636,6 +636,59 @@ constexpr auto Defects = std::to_array<DefectRow>({
       },
       "frames",
       PayloadError::FrameMismatch },
+    { "a pad before a typed entry that is no pad",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          // Its first byte, before the zeros an entry's prefix is (call-targets): code no entry leads to.
+          auto const pad = std::ranges::find_if(code.frames, [&](FrameDescription const& frame) {
+              return frame.functionOffset + frame.functionBytes == code.callTargets.back();
+          });
+          REQUIRE(pad != code.frames.end());
+          REQUIRE(pad->functionBytes > isoline::compiler::EntryPrefixBytes);
+          code.code[pad->functionOffset] = std::byte { 0xcc };
+      },
+      "frames",
+      PayloadError::FrameMismatch },
+    // typed-entry-offsets
+    { "a typed entry offset short",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.typedEntryOffsets.pop_back(); },
+      "typed-entry-offsets",
+      PayloadError::CountMismatch },
+    { "a typed entry of another type",
+      X64,
+      SystemV,
+      // $call's type is $load's: its arguments would be placed as $store's.
+      [](CompiledCode& code, TargetDescription&) { code.typedEntryOffsets[2] = code.typedEntryOffsets[1]; },
+      "typed-entry-offsets",
+      PayloadError::ValueMismatch },
+    { "a typed entry missing for a type that has one",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.typedEntryOffsets[1] = 0; },
+      "call-targets",
+      PayloadError::CallTargetNotAnEntry },
+    { "a typed entry offset at an adapter",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          code.typedEntryOffsets[0] = code.adapterOffsets[0];
+          code.callTargets =
+              isoline::compiler::hostCallTargetsOf(code.trampolineOffset, code.typedEntryOffsets);
+      },
+      "call-targets",
+      PayloadError::CallTargetNotAnEntry },
+    { "no typed entries named where the code has them",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          std::ranges::fill(code.typedEntryOffsets, 0);
+          code.callTargets = { code.trampolineOffset };
+      },
+      "frames",
+      PayloadError::FrameMismatch },
     // tail-code-offsets
     { "a tail code offset short",
       Arm64,

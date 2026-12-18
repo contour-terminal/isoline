@@ -49,4 +49,14 @@ std::expected<std::uintptr_t, StackBoundsError> KnownStackBounds::lowestUsableAd
     return lowest;
 }
 
+std::optional<KnownStackBounds::SettledStack> KnownStackBounds::settledStack() const noexcept
+{
+    if (!_known || !_known->settled)
+        return std::nullopt;
+    return SettledStack { .thread = _known->thread,
+                          .lowest = _known->lowest,
+                          .highest = _known->highest,
+                          .settled = *_known->settled };
+}
+
 } // namespace isoline::execution

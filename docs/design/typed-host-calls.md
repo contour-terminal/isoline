@@ -93,7 +93,7 @@ unchanged, so every rare case keeps today's behaviour:
 | The function is the guest's and its code has a generated entry | host functions and interpreters have none |
 | No poll observer, and the budget is settled | an observed call must poll through the store |
 | The outermost call, on the thread's own stack, with no invocation scope held open | nested calls and fibers carry limits over from the call around them |
-| The stack's end is known for this thread, settled for the grant, and a Deterministic call's whole grant fits | see "What must still hold"; macOS' main thread is below |
+| The stack's end is known for this thread, settled for the grant, and a Deterministic call's whole grant fits | see "What must still hold"; the main thread on macOS and FreeBSD is below |
 | The store's host scratch is large enough, and one more invocation may nest | both can change between calls |
 | The host's floating-point control register holds the IEEE defaults | otherwise it must be switched and restored |
 | No argument is a reference | a reference must be checked against the store |
@@ -101,11 +101,12 @@ unchanged, so every rare case keeps today's behaviour:
 Nested calls (a host function calling back into the guest) stay on the checked path here. Project 2 takes them up,
 since they arise from guest-to-host calls.
 
-**The main thread on macOS and FreeBSD.** Its stack is never settled today, because it is not established that used
-stack survives a lowered `RLIMIT_STACK` there. A program calling from `main()` would then never take the fast lane.
-On macOS this is part of the work: establish whether it survives, by test and by the published kernel source, and
-settle it if so. If it does not, the main thread stays on the checked call and the documentation says so. FreeBSD
-stays on the checked call, as the platform is deferred.
+**The main thread on macOS and FreeBSD.** macOS maps the main thread's whole stack when the process starts, and
+`pthread_get_stacksize_np()` keeps answering that size whatever `RLIMIT_STACK` becomes, so the checked call already
+grants all of it. Lowering the limit takes none of it away: in the published kernel source, from xnu-8020 (macOS 12) to
+xnu-12377 (macOS 26), the number of bytes `setrlimit()` protects comes out as zero. So the stack is settled whole, and a
+test uses it under a lowered limit to find a kernel that changes this. On FreeBSD the question is open, and its main
+thread stays on the checked call, as the platform is deferred.
 
 ### What the generated entry does
 

@@ -648,12 +648,14 @@ TEST_CASE("Profiler.anEngineTellsItsSinkOfSealedCode")
     CHECK(text.contains(" trampoline\n"));
     CHECK(text.contains(" trap exit\n"));
     CHECK(text.contains(" square (entry adapter)\n"));
-    CHECK(std::ranges::count(text, '\n') == 6);
+    CHECK(text.contains(" square (typed entry)\n"));
+    // Its six regions of code and the typed entries of its two types; no pad.
+    CHECK(std::ranges::count(text, '\n') == 8);
     // A jitdump: one code load per region, in a second load's own code indices.
     auto const jitSink = std::make_shared<RecordingSink>();
     REQUIRE(engineFor(ProfilerOutput::JitDump, jitSink).load(bytesOf(Named)).has_value());
     REQUIRE(jitSink->appends().size() == 1);
-    CHECK(loadsOf(jitSink->appends()[0].record).size() == 6);
+    CHECK(loadsOf(jitSink->appends()[0].record).size() == 8);
 }
 
 TEST_CASE("Profiler.concurrentLoadsShareOneSink", "[threading]")
@@ -664,7 +666,7 @@ TEST_CASE("Profiler.concurrentLoadsShareOneSink", "[threading]")
     // every code load has an index of its own, and every append arrives whole.
     constexpr auto Threads = std::size_t { 6 };
     constexpr auto LoadsPerThread = std::size_t { 4 };
-    constexpr auto RegionsPerLoad = std::size_t { 6 };
+    constexpr auto RegionsPerLoad = std::size_t { 8 }; // Named's six and its two typed entries
     auto const sink = std::make_shared<RecordingSink>();
     auto const [record, fileSink] = recordedSink();
     auto const engine = engineFor(ProfilerOutput::JitDump, sink);

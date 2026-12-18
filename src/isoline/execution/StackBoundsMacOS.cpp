@@ -23,6 +23,11 @@ std::expected<std::uintptr_t, StackBoundsError> ThreadStackBounds::lowestUsableA
     return top - bytes + static_cast<std::uintptr_t>(::getpagesize());
 }
 
+std::optional<std::uintptr_t> ThreadStackBounds::highestAddress() const noexcept
+{
+    return reinterpret_cast<std::uintptr_t>(::pthread_get_stackaddr_np(::pthread_self()));
+}
+
 bool detail::onMainThread() noexcept
 {
     return ::pthread_main_np() == 1;
@@ -31,11 +36,12 @@ bool detail::onMainThread() noexcept
 std::optional<std::uintptr_t> ThreadStackBounds::settle(std::uintptr_t /*address*/,
                                                         std::uintptr_t /*lowest*/) const noexcept
 {
-    // The main thread's is not settled here: whether stack it has used survives a lowered RLIMIT_STACK is
-    // not established for this system, as it is for Linux. Every other thread's stack is a mapping of its own
-    // that no limit changes: settled, all of it.
-    if (threadKey() == detail::MainThreadKey)
-        return std::nullopt;
+    // Every thread's stack is settled, all of it. The main thread's is mapped whole when the process starts,
+    // and pthread_get_stacksize_np() keeps answering that size whatever RLIMIT_STACK becomes, so every entry
+    // is granted it anyway. A lowered limit takes none of it away: setrlimit() (xnu's dosetrlimit(), alike
+    // from xnu-8020, macOS 12, to xnu-12377, macOS 26) computes the bytes to protect as the old limit less
+    // itself, none. StackBounds.theMainThreadsStackSurvivesALoweredLimit uses it, so that a kernel that
+    // begins to is found.
     return std::uintptr_t { 0 };
 }
 

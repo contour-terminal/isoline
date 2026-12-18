@@ -4,7 +4,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -14,6 +16,8 @@
 #include "CrossInstance.hpp"
 #include "DifferentialRunner.hpp"
 #include "Observation.hpp"
+#include "TypedInvocation.hpp"
+#include <isoline/execution/CpuFeatureProbe.hpp>
 
 using namespace isoline;
 using namespace isoline::differential;
@@ -61,12 +65,16 @@ TEST_CASE("Differential.crossInstanceTailCallsAgree")
     // fuzz targets generate one module at a time, so this is what covers cross-instance calls until a
     // linked-pair target exists (docs/fuzzing.md).
     auto const& row = seedCountRow();
+    auto const typedCalls = std::make_shared<std::atomic<uint64_t>>(0);
     for (auto const seed: std::views::iota(uint64_t { 0 }, uint64_t { row.seeds }))
     {
         auto const pair = generateInstancePair(seed);
         for (auto const lane: EveryLane)
         {
-            auto const participants = everyEngine(lane);
+            auto participants = everyEngine(lane);
+            if (hasCompiledEngine())
+                participants.push_back(
+                    typedParticipant(modeOf(lane), execution::HostCpuFeatureProbe {}.features(), typedCalls));
             auto const expected = instancePairCalls(participants.front(), lane, pair, PairArguments);
             INFO("seed " << seed << " in lane " << nameOf(lane) << "\n" << pair.provider << pair.consumer);
             REQUIRE(expected.has_value());
@@ -79,6 +87,7 @@ TEST_CASE("Differential.crossInstanceTailCallsAgree")
             }
         }
     }
+    CHECK((typedCalls->load() > 0) == (hasCompiledEngine() && hasTypedInvocation()));
 }
 
 TEST_CASE("Differential.crossInstancePairsReachEveryCrossing")

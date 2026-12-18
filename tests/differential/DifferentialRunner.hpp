@@ -70,6 +70,16 @@ namespace isoline::differential
                                               std::shared_ptr<compiler::machine::ITarget const> target,
                                               std::string_view name);
 
+/// compiledParticipant() whose exports the harness calls by their typed entries (invokeTyped()), which must
+/// do what the checked path does. Precondition (checked): as compiledParticipant()'s.
+/// @param mode The mode its code is compiled for and its executor runs.
+/// @param features The CPU features its code may use.
+/// @param typedCalls Counts the calls that went through a typed entry: not null (checked).
+/// @return The participant, named "compiled.deterministic.typed" or "compiled.production.typed".
+[[nodiscard]] Participant typedParticipant(runtime::ExecutionMode mode,
+                                           compiler::machine::CpuFeatures features,
+                                           std::shared_ptr<std::atomic<uint64_t>> typedCalls);
+
 /// The process's fault handler on the system's interception (spec §7), while any guard-page participant
 /// holds it: installed by the first caller, shared by every later one, and uninstalled with the last holder,
 /// so that a run holds one and the next case installs afresh. Precondition (checked): no handler of another

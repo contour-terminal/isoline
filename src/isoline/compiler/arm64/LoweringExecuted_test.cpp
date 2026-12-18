@@ -47,6 +47,7 @@
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
+#include <isoline/execution/testing/TypedEntryCalls.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/numerics/Integer.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -882,6 +883,15 @@ class SentinelThunk
 };
 
 } // namespace
+
+TEST_CASE("Arm64Executed.typedEntriesKeepTheHostsRegisters")
+{
+    // A Float register's low 64 bits, all AAPCS64 preserves. x86-64's is
+    // TypedEntry.keepsTheHostsRegistersOnAReturnAndOnATrap.
+    if (!isoline::execution::testing::hostRuns(isoline::compiler::machine::Architecture::Arm64))
+        SKIP("the sentinel thunk is arm64 code");
+    isoline::execution::testing::checkTypedEntryKeepsRegisters<SentinelThunk>();
+}
 
 TEST_CASE("Arm64Trampoline.trapExitRestoresCalleeSaved")
 {

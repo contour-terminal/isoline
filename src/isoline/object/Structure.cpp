@@ -405,15 +405,18 @@ namespace
         return {};
     }
 
-    /// The call targets: the trampoline's entry alone, on CallTargetAlignment, as sealing the code requires
-    /// (execution::sealRequestOf(), PlatformCodeMemory::seal()), after zeros, where UBSan's function check
-    /// reads a sanitized caller's signature (compiler::EntryPrefixBytes).
+    /// The call targets: the trampoline's entry, then each typed entry once, ascending, each on
+    /// CallTargetAlignment, as sealing the code requires (execution::sealRequestOf(),
+    /// PlatformCodeMemory::seal()), after zeros, where UBSan's function check reads a sanitized caller's
+    /// signature (compiler::EntryPrefixBytes).
     [[nodiscard]] Checked checkCallTargets(StructureSubject const& subject)
     {
         auto const& code = subject.code;
-        if (code.callTargets.size() != 1 || code.callTargets.front() != code.trampolineOffset
-            || code.trampolineOffset % compiler::CallTargetAlignment != 0
-            || !compiler::hasZeroEntryPrefix(code.code, code.trampolineOffset))
+        auto const expected = compiler::hostCallTargetsOf(code.trampolineOffset, code.typedEntryOffsets);
+        if (code.callTargets != expected || !std::ranges::all_of(expected, [&](uint32_t target) {
+                return target % compiler::CallTargetAlignment == 0
+                       && compiler::hasZeroEntryPrefix(code.code, target);
+            }))
             return std::unexpected { PayloadError::CallTargetNotAnEntry };
         return {};
     }
@@ -471,6 +474,48 @@ namespace
         return {};
     }
 
+    /// Per function, its type's typed entry: one past the last adapter, at the start of one of the code's
+    /// frames, the same for functions of one type index, ascending as the compiler emits them; 0 exactly
+    /// where the target offers none for the type (machine::ITarget::hasTypedEntry()). The host calls it
+    /// through a pointer, with its arguments where the type says, so no other function's entry may stand in
+    /// its place.
+    [[nodiscard]] Checked checkTypedEntryOffsets(StructureSubject const& subject)
+    {
+        auto const& code = subject.code;
+        auto const& module = subject.module.module();
+        if (code.typedEntryOffsets.size() != module.functions.size())
+            return std::unexpected { PayloadError::CountMismatch };
+        auto const created =
+            compiler::machine::targetRowFor(subject.target.architecture).create(subject.target);
+        if (!created)
+            return std::unexpected { PayloadError::ValueMismatch };
+        auto const& target = *created;
+        auto byType = std::vector<std::optional<uint32_t>>(module.types.size());
+        auto last = code.adapterOffsets.empty() ? code.trampolineOffset : code.adapterOffsets.back();
+        for (auto const [offset, typeIndex]: std::views::zip(code.typedEntryOffsets, module.functions))
+        {
+            auto& entry = byType[typeIndex];
+            if (!entry)
+            {
+                if ((offset != 0) != target->hasTypedEntry(module.types[typeIndex]))
+                    return std::unexpected { PayloadError::ValueMismatch };
+                if (offset != 0)
+                {
+                    if (offset <= last)
+                        return std::unexpected { PayloadError::NotAscending };
+                    if (!std::ranges::binary_search(
+                            code.frames, offset, {}, &FrameDescription::functionOffset))
+                        return std::unexpected { PayloadError::FrameMismatch };
+                    last = offset;
+                }
+                entry = offset;
+            }
+            if (*entry != offset)
+                return std::unexpected { PayloadError::ValueMismatch };
+        }
+        return {};
+    }
+
     /// Whether every frame of @p code starts an entry or is one a function opens past its own: the compiler
     /// opens one frame per function, per adapter and for the trampoline, and past a function's own, within
     /// its range, the slow path of a FunctionEntry poll (unsigned, last) and its tail calls' ranges
@@ -492,6 +537,19 @@ namespace
             auto const function = std::ranges::lower_bound(code.functionOffsets, frame.functionOffset);
             auto const isFunction =
                 function != code.functionOffsets.end() && *function == frame.functionOffset;
+            // A typed entry's frame, or the pad's before it, which runs nothing. The call targets ascend and
+            // are the trampoline and the typed entries (checkCallTargets()).
+            if (frame.functionOffset > code.trampolineOffset
+                && (std::ranges::binary_search(code.callTargets, frame.functionOffset)
+                    || (std::ranges::binary_search(code.callTargets, endOf(frame)) && frame.recordCount == 0
+                        && frame.signing == ReturnAddressSigning::None
+                        && std::ranges::all_of(
+                            std::span { code.code }.subspan(frame.functionOffset, frame.functionBytes),
+                            [](std::byte byte) { return byte == std::byte { 0 }; }))))
+            {
+                allowed = 0;
+                continue;
+            }
             if (isFunction || frame.functionOffset == code.trampolineOffset
                 || std::ranges::binary_search(code.adapterOffsets, frame.functionOffset))
             {
@@ -1198,6 +1256,7 @@ namespace
         { .name = "data-ranges", .check = &checkDataRanges },
         { .name = "constant-pool", .check = &checkConstantPool },
         { .name = "target-values", .check = &checkTargetValues },
+        { .name = "typed-entry-offsets", .check = &checkTypedEntryOffsets },
         { .name = "frame-bodies", .check = &checkFrameBodies },
         { .name = "spill-ranges", .check = &checkSpillRanges },
         { .name = "handlers", .check = &checkHandlers },

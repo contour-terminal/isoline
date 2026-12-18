@@ -20,6 +20,7 @@ target_sources(isoline_core
         FeatureSupport.cpp
         FunctionArena.cpp
         StackMaps.cpp
+        TypedEntry.cpp
         WindowsUnwind.cpp
         intermediate/Dominators.cpp
         intermediate/Function.cpp
@@ -71,6 +72,7 @@ target_sources(isoline_core
             CodeMap.hpp
             CompileConfig.hpp
             CompiledCode.hpp
+            TypedEntry.hpp
             FaultSite.hpp
             CompileError.hpp
             Compiler.hpp

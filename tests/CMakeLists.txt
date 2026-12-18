@@ -1462,7 +1462,7 @@ set(isolineContractRows
     "Contract.PlatformCodeMemory.callTargetsMustBeAligned|std::ranges::all_of\\(request\\.callTargets, isAlignedCallTarget\\)"
     "Contract.PlatformCodeMemory.callTargetsLieWithinTheCode|std::ranges::all_of\\(request\\.callTargets, withinTheCode\\)"
     "Contract.PlatformCodeMemory.unwindTableLiesWithinTheCode|liesWithin\\(request\\.unwindTable, request\\.code\\)"
-    "Contract.CompiledModuleCode.callTargetsAreTheTrampoline|code\\.empty\\(\\) \\|\\| std::ranges::equal\\(compiled\\.callTargets"
+    "Contract.CompiledModuleCode.callTargetsAreTheHostsEntries|code\\.empty\\(\\) \\|\\| compiled\\.callTargets == compiler::hostCallTargetsOf"
     "Contract.CompiledModuleCode.trampolineFollowsZeros|code->codeBytes == 0 \\|\\| compiler::hasZeroEntryPrefix\\(sealed->code\\(\\), code->trampolineOffset\\)"
     "Contract.CompiledModuleCode.unwindTableLiesWithinTheCode|uint64_t \\{ compiled\\.unwindTableOffset \\} \\+ compiled\\.unwindTableBytes <= code\\.size\\(\\)"
     "Contract.WindowsUnwind.framePointerOffsetAtMost240|record\\.size <= MaximumFramePointerOffset"

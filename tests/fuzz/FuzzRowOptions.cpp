@@ -3,10 +3,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <expected>
 #include <format>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -173,6 +175,13 @@ std::vector<differential::Participant> compiledExplicitParticipants(differential
 {
     return { differential::compiledParticipant(differential::modeOf(lane),
                                                execution::HostCpuFeatureProbe {}.features()) };
+}
+
+std::vector<differential::Participant> compiledTypedParticipants(differential::Lane lane)
+{
+    return { differential::typedParticipant(differential::modeOf(lane),
+                                            execution::HostCpuFeatureProbe {}.features(),
+                                            std::make_shared<std::atomic<uint64_t>>(0)) };
 }
 
 std::vector<differential::Participant> compiledGuardParticipants(differential::Lane lane)

@@ -188,8 +188,8 @@ struct DumpFormatRow
 inline constexpr auto DumpFormats = std::to_array<DumpFormatRow>({
     { .format = DumpFormat::Map,
       .name = "map",
-      .help =
-          "each function, the trampoline, the trap exit and each entry adapter: offset, size, kind and name",
+      .help = "each function, the trampoline, the trap exit, each entry adapter and each typed entry: "
+              "offset, size, kind and name",
       .render = &mapText },
     { .format = DumpFormat::Hex,
       .name = "hex",

@@ -29,6 +29,15 @@ struct RuntimeAccess
         return *store._executor;
     }
 
+    /// How a typed call of @p function reaches its code (Store::typedTarget()).
+    /// @param store The store.
+    /// @param function A function of it.
+    /// @return The target; null where the checked path alone does.
+    [[nodiscard]] static execution::TypedTarget const* typedTargetOf(Store& store, Function const& function)
+    {
+        return store.typedTarget(function);
+    }
+
     /// The module instance address @p instance is a handle of.
     /// @param instance The instance.
     /// @return Its address in its store.

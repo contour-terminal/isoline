@@ -30,8 +30,8 @@ auto imports = Imports {};
 auto const i32 = ValueType { .kind = ValueKind::I32 };
 imports.define("env", "log", FuncType { .params = { i32 }, .results = {} }, makeHostFunction(log));
 auto const instance = store.instantiate(*module, imports);  // std::expected<Instance, InstantiateError>
-auto results = std::array<Value, 1> {};
-auto const called = instance->call(*instance->function("run"), args, results);
+auto const run = instance->typed<int32_t(int32_t)>("run");  // std::expected<TypedCall<...>, TypedCallError>
+auto const result = run->call(store, 42);                   // std::expected<int32_t, CallError>
 ```
 
 1. **`Engine`** holds an `EngineConfig`, and the memory its lowered code comes from: the features modules
@@ -512,6 +512,35 @@ nests N + 1 invocations, within the same limit. The frames of every invocation i
 stack budget (`maxStackValues`), one call depth (`maxCallDepth`: a Wasm frame a host function's
 `invoke()` reaches is one deeper than the frame that called the host) and one step budget (`maxSteps`,
 opened by the outermost).
+
+**Typed calls.** A host that calls one function many times takes a `TypedCall`, which checks the function's type once:
+
+```cpp
+auto const step = instance.typed<int32_t(int64_t, double)>("step"); // or store.typed<...>(function)
+if (!step)
+    return report(step.error());                // TypedCallError: no such function, or another signature
+auto const result = step->call(store, 7, 0.5); // std::expected<int32_t, CallError>
+```
+
+The C++ types are `int32_t`/`uint32_t`, `int64_t`/`uint64_t`, `float`, `double`, `V128` and `Ref`; a function of no
+result is `void(...)`, one of several returns a `std::tuple`. `TypedCall::call()` does what `Store::call()` does, with
+the same limits, polls, traps and errors, and copies freely. On the compiled engine the outermost call of a thread
+runs straight into the function, some twenty times faster ([performance.md](performance.md)). These calls take
+`Store::call()`'s path inside, and its time:
+
+- the first on a thread, and the first after the store gained code, a host function or a tag;
+- one made from a host function, while an `InvocationScope` is open, or on a fiber;
+- one of a signature with a `Ref`, whose store is checked;
+- every one in a store with a poll observer, on an interpreter, or on the main thread of FreeBSD.
+
+Unlike `Store::call()`, which runs the guest under the IEEE defaults whatever the host set, a typed call that runs
+straight into the function finds the calling thread's floating-point control as the host left it, as Wasmtime's calls
+do: a host that changes the rounding mode, or flushes subnormals to zero, restores the defaults before a typed call, or
+its guest computes under its setting. (The owner's decision on #385, 2026-12-18: the check cost 1.4 ns of a call on
+x86-64, where reading MXCSR is slow.)
+
+A thread that calls compiled code by turns with another pays the first-call price at each turn: one store's lane serves
+one thread at a time.
 
 **One invocation across calls.** A component call is several core calls: `realloc`, the callee and
 `post-return`. `Store::openInvocation()` returns an `InvocationScope` (move-only) that holds one

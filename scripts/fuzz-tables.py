@@ -56,7 +56,7 @@ TARGET_VALUES = {
 
 # The participants a differential row may name (FuzzRowOptions.hpp's ParticipantName rows); `every` is every
 # engine of the target, and `-` a target that selects none.
-PARTICIPANTS = ("reference", "interpreter", "compiled-explicit", "compiled-guard")
+PARTICIPANTS = ("reference", "interpreter", "compiled-explicit", "compiled-guard", "compiled-typed")
 
 # The hosts a row runs on, each with the names `uname -m` gives it.
 HOSTS = {"x86-64": ("x86_64", "amd64"), "arm64": ("aarch64", "arm64")}

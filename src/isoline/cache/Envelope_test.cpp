@@ -271,7 +271,7 @@ TEST_CASE("Envelope.layoutIsThePublishedTable")
     CHECK(rowOf(EnvelopeField::PayloadLength).offset == 144);
 
     CHECK(std::ranges::equal(bytes.first(8), isoline::cache::ObjectMagic));
-    CHECK(readField(bytes, EnvelopeField::Version) == 7);
+    CHECK(readField(bytes, EnvelopeField::Version) == 8);
     CHECK(std::ranges::equal(bytes.subspan(16, 8), key.id()));
     CHECK(std::ranges::equal(bytes.subspan(24, 32), sealed.view().key.value));
     CHECK(readField(bytes, EnvelopeField::SourceKind) == 0);
@@ -558,11 +558,11 @@ TEST_CASE("Envelope.refusesUnknownVersionAndSource")
 
 TEST_CASE("Envelope.refusesThePreviousFormatVersion")
 {
-    // P5b Decision D19: arm64's Dispatched tail entries (the TailCodeOffsets section, which the loader holds
-    // to frame starts inside each function) are a payload row version 6 objects do not have, so this build
-    // writes a version past it and refuses an object of it, verified or trusted, rather than reading its
-    // sections as its own.
-    constexpr auto PreviousVersion = std::uint32_t { 6 };
+    // P5b Decision D19: the typed entries (the TypedEntryOffsets section, which the loader holds to one entry
+    // per type, at a frame's start past the adapters) are a payload row version 7 objects do not have, so
+    // this build writes a version past it and refuses an object of it, verified or trusted, rather than
+    // reading its sections as its own.
+    constexpr auto PreviousVersion = std::uint32_t { 7 };
     CHECK(isoline::cache::ObjectFormatVersion == PreviousVersion + 1);
     auto const key = keyOf(17);
     auto previous = copyOf(isoline::cache::sealObject(key, coreContents()));

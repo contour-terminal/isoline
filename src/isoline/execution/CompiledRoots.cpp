@@ -16,7 +16,15 @@ namespace isoline::execution
 CompiledRoots::CompiledRoots(CompiledCodeIndex const& index,
                              compiler::ExecutionState const& state,
                              runtime::NativeStackState const& stack) noexcept:
-    _index { &index }, _state { &state }, _stack { &stack }, _depth { stack.entries }
+    CompiledRoots { index, state, stack, stack.entries }
+{
+}
+
+CompiledRoots::CompiledRoots(CompiledCodeIndex const& index,
+                             compiler::ExecutionState const& state,
+                             runtime::NativeStackState const& stack,
+                             uint32_t depth) noexcept:
+    _index { &index }, _state { &state }, _stack { &stack }, _depth { depth }
 {
 }
 

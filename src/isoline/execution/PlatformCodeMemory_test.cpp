@@ -1039,7 +1039,7 @@ TEST_CASE("ControlFlowGuard.onlyEntriesAreCallTargets")
         auto config = isoline::execution::testing::configFor(
             architecture, isoline::runtime::ExecutionMode::Production, {});
         config.target.abi = abi;
-        SECTION("enforced: the trampoline alone, once")
+        SECTION("enforced: the trampoline and the typed entries alone, once")
         {
             auto rig = Rig { CodeMemoryKind::ReserveWriteThenExecute };
             rig.controlFlowGuard.enforced = ControlFlowGuardEnforcement::On;
@@ -1049,7 +1049,11 @@ TEST_CASE("ControlFlowGuard.onlyEntriesAreCallTargets")
             REQUIRE(code.has_value());
             auto const& compiled = (*code)->compiled();
             CHECK(std::ranges::count(rig.log.steps, SealStep::MarkCallTargets) == 1);
-            CHECK(rig.controlFlowGuard.marked == std::vector<uint32_t> { compiled.trampolineOffset });
+            REQUIRE(std::ranges::count(compiled.typedEntryOffsets, 0U) == 0);
+            CHECK(rig.controlFlowGuard.marked
+                  == isoline::compiler::hostCallTargetsOf(compiled.trampolineOffset,
+                                                          compiled.typedEntryOffsets));
+            CHECK(rig.controlFlowGuard.marked.size() > 1);
             CHECK(compiled.callTargets == rig.controlFlowGuard.marked);
             CHECK(rig.virtualMemory.protections.back() == Protection::ReadExecuteMarkedCallTargets);
             // Registered only on a host that runs the code's architecture (registeredUnwindTableOf()).

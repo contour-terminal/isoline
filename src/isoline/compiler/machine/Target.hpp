@@ -271,6 +271,25 @@ class ITarget
     /// @param trapExit The module's trap-exit label, not bound yet.
     virtual void emitEntryTrampoline(CodeBuffer& buffer, CodeLabel trapExit) const = 0;
 
+    /// Emits the typed entry of functions of @p type at @p buffer's current offset, a call target as the
+    /// trampoline's is (compiler::TypedEntryRecord says what it is called with): the trampoline's frame, so
+    /// that the trap exit leaves through it unchanged, and the function called from it, its arguments moved
+    /// from the host convention's places to the internal one's. A function that returned preserved what the
+    /// internal convention says, so that a return reloads the rest alone. It runs no context synchronization:
+    /// a caller on arm64 proves its thread synchronized since the code was sealed.
+    /// @param type The functions' type.
+    /// @param buffer The module's code buffer.
+    /// @param trapExit The module's trap exit, bound by the trampoline.
+    virtual void emitTypedEntry(binary::FuncType const& type,
+                                CodeBuffer& buffer,
+                                CodeLabel trapExit) const = 0;
+
+    /// Whether functions of @p type have a typed entry: none for a reference among its types, or an area past
+    /// compiler::TypedEntryAreaLimit (compiler::typedEntryLayoutOf()).
+    /// @param type The functions' type.
+    /// @return Whether emitTypedEntry() may be called for it.
+    [[nodiscard]] virtual bool hasTypedEntry(binary::FuncType const& type) const = 0;
+
   protected:
     ITarget() = default;
     ITarget(ITarget const&) = default;

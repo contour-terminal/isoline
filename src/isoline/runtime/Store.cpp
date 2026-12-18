@@ -409,6 +409,7 @@ FuncAddr Store::addFunction(FunctionInstance function)
 {
     requireUnobserved();
     Require(_functions.size() < _limits.maxFunctionInstances);
+    ++_callableGeneration;
     if (!_dispatchRows)
         return append(_functions, std::move(function));
     Require(_functions.size() < _dispatchRows->committed());
@@ -572,6 +573,7 @@ std::expected<TagAddr, LimitExceeded> Store::addTag(TypeId typeId)
     Require(typeId < _types.size());
     if (_tags.size() >= _limits.maxTags)
         return std::unexpected { LimitExceeded { .limit = Limit::Tags } };
+    ++_callableGeneration;
     return append(_tags, TagInstance { .typeId = typeId });
 }
 
@@ -706,8 +708,8 @@ std::expected<void, Trap> Store::sweepExceptions(std::span<Value const> pending)
     auto const* registration = _exceptionRoots;
     while (registration != nullptr)
     {
-        registration->_roots->appendExceptionRoots(_sweepRoots);
-        registration = registration->_next;
+        registration->roots->appendExceptionRoots(_sweepRoots);
+        registration = registration->next;
     }
     // The items the roots count rather than hand out are visited all the same, as many polls as reading
     // them one by one takes: one at every multiple of SweepPollItems among their visit indices. A poll's
@@ -931,7 +933,7 @@ std::size_t Store::exceptionRootHolders() const noexcept
 {
     auto holders = std::size_t { 0 };
     for (auto const* registration = _exceptionRoots; registration != nullptr;
-         registration = registration->_next)
+         registration = registration->next)
         ++holders;
     return holders;
 }

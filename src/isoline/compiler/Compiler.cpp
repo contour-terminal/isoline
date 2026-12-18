@@ -293,6 +293,9 @@ namespace
                     !capped)
                     return std::unexpected { capped.error() };
             }
+            auto typedEntries = emitTypedEntries(buffer, labels.trapExit);
+            if (!typedEntries)
+                return std::unexpected { typedEntries.error() };
             // A Windows target's unwind table follows the code, DWORD-aligned, as data: its RVAs do not move
             // when the fixups are resolved, and it is sealed with the code.
             auto const unwindTable = unwindTableOf(buffer);
@@ -309,6 +312,7 @@ namespace
                                    labels.trapExit,
                                    adapters,
                                    std::move(adapterAreas),
+                                   *std::move(typedEntries),
                                    unwindTableOffset,
                                    unwindTable.bytes.size(),
                                    pool);
@@ -325,6 +329,45 @@ namespace
                     }
                 return code;
             });
+        }
+
+        /// Emits the typed entry of each type a function of the module has and the target offers one for
+        /// (machine::ITarget::hasTypedEntry()), each after a pad to CallTargetAlignment that ends in zeros
+        /// (EntryPrefixBytes) and lies in a frame of its own, as the entry is a call target of the host's.
+        /// @param buffer The module's code buffer, past the last adapter.
+        /// @param trapExit The module's trap exit.
+        /// @return Per code index, its type's entry's offset, 0 for none; or the cap the code passed.
+        [[nodiscard]] std::expected<std::vector<uint32_t>, CompileError> emitTypedEntries(
+            machine::CodeBuffer& buffer, machine::CodeLabel trapExit) const
+        {
+            static constexpr auto Pad = std::array<uint8_t, EntryPrefixBytes + CallTargetAlignment> {};
+            auto const& module = _module.module();
+            auto byType = std::vector<std::optional<uint32_t>>(module.types.size());
+            auto offsets = std::vector<uint32_t> {};
+            offsets.reserve(module.functions.size());
+            for (auto const typeIndex: module.functions)
+            {
+                auto& entry = byType[typeIndex];
+                if (!entry && !_target.hasTypedEntry(module.types[typeIndex]))
+                    entry = 0;
+                if (!entry)
+                {
+                    buffer.recordFrame(ReturnAddressSigning::None);
+                    buffer.emit(std::span { Pad }.first(
+                        EntryPrefixBytes
+                        + ((CallTargetAlignment
+                            - ((buffer.offset() + EntryPrefixBytes) % CallTargetAlignment))
+                           % CallTargetAlignment)));
+                    buffer.closeFrame();
+                    auto const start = buffer.offset();
+                    _target.emitTypedEntry(module.types[typeIndex], buffer, trapExit);
+                    if (auto const capped = checkCap(buffer, buffer.offset() - start, std::nullopt); !capped)
+                        return std::unexpected { capped.error() };
+                    entry = narrowedOffset(start);
+                }
+                offsets.push_back(*entry);
+            }
+            return offsets;
         }
 
         /// A target's unwind table: the zeros that align it after the code, then its bytes.
@@ -360,6 +403,7 @@ namespace
                                           machine::CodeLabel trapExit,
                                           std::span<uint64_t const> adapters,
                                           std::vector<uint64_t> adapterAreas,
+                                          std::vector<uint32_t> typedEntries,
                                           uint64_t unwindTableOffset,
                                           uint64_t unwindTableBytes,
                                           machine::DataRange pool) const
@@ -375,6 +419,7 @@ namespace
                 frameCosts.push_back(_module.frameCost(codeIndex));
             auto const bytes = std::as_bytes(buffer.bytes());
             auto const trampolineOffset = narrowed(std::span { &trampoline, 1 }).front();
+            auto callTargets = hostCallTargetsOf(trampolineOffset, typedEntries);
             auto compiled = CompiledCode {
                 .config = _config,
                 .code = {},
@@ -385,6 +430,7 @@ namespace
                 .trapExitOffset = narrowedOffset(*trapExitOffset),
                 .frameCosts = std::move(frameCosts),
                 .tailCodeOffsets = {},
+                .typedEntryOffsets = std::move(typedEntries),
                 .hostScratchValues = hostScratchValuesOf(module),
                 .adapterAreaBytes = std::move(adapterAreas),
                 .dataRanges = dataRangesOf(buffer),
@@ -394,8 +440,7 @@ namespace
                 .frames = std::vector<FrameDescription>(buffer.frames().begin(), buffer.frames().end()),
                 .unwindRecords =
                     std::vector<UnwindRecord>(buffer.unwindRecords().begin(), buffer.unwindRecords().end()),
-                // The trampoline: the one address host code calls indirectly.
-                .callTargets = { trampolineOffset },
+                .callTargets = std::move(callTargets),
                 .unwindTableOffset = narrowedOffset(unwindTableOffset),
                 .unwindTableBytes = narrowedOffset(unwindTableBytes),
                 // The target's landing pads, for sealing to enforce.

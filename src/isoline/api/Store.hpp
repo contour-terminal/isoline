@@ -30,10 +30,19 @@ enum class FiberState : uint8_t;
 enum class ResumeSignal : uint8_t;
 } // namespace isoline::fiber
 
+namespace isoline::execution
+{
+class TypedLane;
+struct TypedTarget;
+} // namespace isoline::execution
+
 namespace isoline::api
 {
 
 class Instance;
+struct TypedCallError;
+template <typename Signature>
+class TypedCall;
 
 namespace testing
 {
@@ -616,6 +625,16 @@ class Store
         return callThrough(function, args, results);
     }
 
+    /// @p function as a C++ function of @p Signature, such as `int32_t(int64_t, double)`, its type checked
+    /// here once (isoline/api/TypedCall.hpp, which a caller includes).
+    /// @param function A function of this store.
+    /// @return The typed call; ForeignHandle for another store's function, SignatureMismatch, with the type
+    /// it has,
+    ///         where @p Signature is not the function's.
+    /// @throws std::bad_alloc When the host has no memory for what the engine keeps of it.
+    template <typename Signature>
+    [[nodiscard]] std::expected<TypedCall<Signature>, TypedCallError> typed(Function const& function);
+
     /// Polls the store after host work done on a call's behalf: a component call's copies and
     /// transcodes poll at least every BulkPollBytes bytes. It notifies the poll observer
     /// (PollSite::HostBulk), checks the interrupter, then charges max(1, bytes / BulkPollBytes) steps
@@ -882,6 +901,8 @@ class Store
   private:
     friend class Instance;
     friend class Imports;
+    template <typename Signature>
+    friend class TypedCall;
     friend struct testing::RuntimeAccess;
 
     /// call(), out of line, its spans by reference. By value, with the error returned in memory, the
@@ -1007,6 +1028,13 @@ class Store
     [[nodiscard]] std::expected<void, ValueMismatch> checkValue(Value const& value,
                                                                 ValueType const& type) const noexcept;
 
+    /// How a typed call reaches @p function, of this store; null where Store::call()'s path alone does.
+    [[nodiscard]] execution::TypedTarget const* typedTarget(Function const& function);
+
+    /// Ends a typed call that @p lane did not settle (execution::TypedLane::abandon()).
+    /// @return How it failed; none where it returned after all.
+    [[nodiscard]] std::optional<CallError> abandonTypedCall(execution::TypedLane& lane) noexcept;
+
     /// What a call ended with, as the embedder is told: an exception copied out of the store, the
     /// exnrefs in its payload escaped.
     /// @param abrupt How the call ended.
@@ -1102,6 +1130,15 @@ class Instance
     /// @return The entity, as the alternative of its kind; OutOfRange for an index not below the number
     ///         of exports, StoreDeleted when its store is gone.
     [[nodiscard]] std::expected<Extern, ExportAccessError> exportAt(uint32_t index) const noexcept;
+
+    /// Its exported function @p name as a C++ function of @p Signature (Store::typed()).
+    /// @param name The export's name.
+    /// @return The typed call; StoreDeleted when its store is gone, NotExported when it exports no function
+    /// of that
+    ///         name, SignatureMismatch as Store::typed() says it.
+    /// @throws std::bad_alloc As Store::typed().
+    template <typename Signature>
+    [[nodiscard]] std::expected<TypedCall<Signature>, TypedCallError> typed(std::string_view name) const;
 
     /// Calls @p function, as Store::call() does once the instance's store is found alive. A poll observer
     /// must not call it (runtime::IPollObserver, checked): an invocation re-enters the guest.

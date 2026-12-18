@@ -16,6 +16,11 @@ namespace isoline::fiber
 class FiberStack;
 } // namespace isoline::fiber
 
+namespace isoline::execution
+{
+class TypedLane;
+}
+
 namespace isoline::runtime
 {
 
@@ -172,6 +177,7 @@ class ExecutionContext
   private:
     friend class Store;
     friend class InvocationScope;
+    friend class execution::TypedLane; // opens an invocation as InvocationScope does, its checks made ahead
     friend class SharedInvocationScope;
     friend class RefusalScope;
 

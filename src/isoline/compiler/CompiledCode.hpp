@@ -61,8 +61,9 @@ struct CodeRange
 /// rel32, jump tables RIP-relative, runtime addresses come through ExecutionState and InstanceContext), so
 /// the same bytes run wherever they are sealed, and P8 serializes the struct as it is. Its layout, in code
 /// order: a pad no entry lies in, every function of the code section, a pad to CallTargetAlignment, the entry
-/// trampoline with its trap exit, then one entry adapter per function; for a Windows target, a pad to 4 and
-/// the unwind table (unwindTableOffset). Equal input and configuration give an equal CompiledCode, byte for
+/// trampoline with its trap exit, then one entry adapter per function, then per type that has one its typed
+/// entry, after a pad to CallTargetAlignment in a frame of its own; for a Windows target, a pad to 4 and the
+/// unwind table (unwindTableOffset). Equal input and configuration give an equal CompiledCode, byte for
 /// byte (Compiler.isDeterministic).
 struct CompiledCode
 {
@@ -82,6 +83,10 @@ struct CompiledCode
     /// (machine::TailEntryKind::Dispatched), which a dispatch row's tailCode points at
     /// (runtime::FunctionDispatch); empty where the target gives its functions no tail entries.
     std::vector<uint32_t> tailCodeOffsets;
+    /// Per code index, the offset into code of the typed entry of its function's type (TypedEntryRecord,
+    /// docs/design/typed-host-calls.md), which functions of one type index share; 0, where no entry lies, for
+    /// a type that has none (machine::ITarget::hasTypedEntry()).
+    std::vector<uint32_t> typedEntryOffsets;
     /// Per imported function, in import order, the host-call scratch cells a call of it takes:
     /// max(params, results), the RawValue cells a CallHost of it marshals through
     /// (ExecutionState::hostScratch).
@@ -111,7 +116,8 @@ struct CompiledCode
     std::vector<FrameDescription> frames;
     /// The prologue records of every frame, frame by frame (FrameDescription::firstRecord).
     std::vector<UnwindRecord> unwindRecords;
-    /// The offsets into code that host code calls indirectly: the trampoline's only, each a multiple of
+    /// The offsets into code that host code calls indirectly, ascending: the trampoline's, then each typed
+    /// entry's, each a multiple of
     /// CallTargetAlignment. Under Windows Control Flow Guard, the only valid call targets.
     std::vector<uint32_t> callTargets;
     /// Where in code the Windows unwind table lies (encodeWindowsUnwindInfo()): RUNTIME_FUNCTIONs, then
@@ -150,6 +156,14 @@ struct CompiledCode
     /// Whether both are the same code with the same metadata.
     [[nodiscard]] bool operator==(CompiledCode const&) const = default;
 };
+
+/// The offsets host code calls indirectly, ascending (CompiledCode::callTargets): the trampoline's, then each
+/// typed entry's once, which the compiler emits after it in the order its types first appear.
+/// @param trampolineOffset CompiledCode::trampolineOffset.
+/// @param typedEntryOffsets CompiledCode::typedEntryOffsets.
+/// @return The offsets.
+[[nodiscard]] std::vector<uint32_t> hostCallTargetsOf(uint32_t trampolineOffset,
+                                                      std::span<uint32_t const> typedEntryOffsets);
 
 /// Where a module's code is sealed straight from the compile's code buffer, once it is resolved and before
 /// the buffer is freed (Compiler::compile()): the engine's code memory, so that the compile never copies the
