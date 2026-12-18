@@ -130,22 +130,22 @@ CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExec
              .gate = &gate,
              .codeIndex = &codeIndex,
              .preparedThreads = executor.config().preparedThreads.get() },
-    state { .interruptFlag = store.interrupter()->flagForGeneratedCode(),
-            .stubs = stubEntries().data(),
-            .dispatchRows = store.dispatchRows(),
-            .dispatchCapacity = store.dispatchCapacity(),
-            .executorState = &record,
-            .copyBytes = helperEntry<RuntimeHelper::CopyBytes>(),
-            .copyStored = helperEntry<RuntimeHelper::CopyStored>(),
-            .sharedCopyStored = helperEntry<RuntimeHelper::SharedCopyStored>(),
-            .sharedCopyBytes = runtime::hostSharedCopyEntry(),
-            .fillStored = helperEntry<RuntimeHelper::FillStored>(),
-            .sharedFillStored = helperEntry<RuntimeHelper::SharedFillStored>(),
-            .fillBytes = runtime::hostUnsharedFillEntry(),
-            .sharedFillBytes = runtime::hostSharedFillEntry() },
+    state { lineAlignedState({ .interruptFlag = store.interrupter()->flagForGeneratedCode(),
+                               .stubs = stubEntries().data(),
+                               .dispatchRows = store.dispatchRows(),
+                               .dispatchCapacity = store.dispatchCapacity(),
+                               .executorState = &record,
+                               .copyBytes = helperEntry<RuntimeHelper::CopyBytes>(),
+                               .copyStored = helperEntry<RuntimeHelper::CopyStored>(),
+                               .sharedCopyStored = helperEntry<RuntimeHelper::SharedCopyStored>(),
+                               .sharedCopyBytes = runtime::hostSharedCopyEntry(),
+                               .fillStored = helperEntry<RuntimeHelper::FillStored>(),
+                               .sharedFillStored = helperEntry<RuntimeHelper::SharedFillStored>(),
+                               .fillBytes = runtime::hostUnsharedFillEntry(),
+                               .sharedFillBytes = runtime::hostSharedFillEntry() }) },
     stack { *executor._stackBounds }
 {
-    coverHostScratch(state, record);
+    coverHostScratch(*state, record);
 }
 
 std::expected<std::unique_ptr<CompiledExecutor>, ExecutorError> CompiledExecutor::create(
@@ -277,7 +277,7 @@ TypedTarget* CompiledExecutor::typedTarget(runtime::Store& store, runtime::FuncA
         return nullptr;
     if (binding.lane == nullptr)
         binding.lane = std::make_unique<TypedLane>(store,
-                                                   binding.state,
+                                                   *binding.state,
                                                    binding.record,
                                                    binding.invocations,
                                                    binding.stack,
@@ -288,7 +288,7 @@ TypedTarget* CompiledExecutor::typedTarget(runtime::Store& store, runtime::FuncA
     auto const [made, isNew] = binding.typedTargets.emplace(
         function,
         TypedTarget { .lane = binding.lane.get(),
-                      .record = { .state = &binding.state,
+                      .record = { .state = binding.state.get(),
                                   .context = &instance.context,
                                   .function = instance.code->function(callee.codeIndex),
                                   .results = nullptr },
@@ -338,7 +338,7 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
     auto const values = cells.cells();
     for (auto const [index, argument]: core::views::enumerate(args))
         values[static_cast<std::size_t>(index)] = runtime::encodeValue(argument);
-    auto& state = binding.state;
+    auto& state = *binding.state;
     auto& record = binding.record;
     if (storeOutgrewHostScratch(record))
         coverHostScratch(state, record);
