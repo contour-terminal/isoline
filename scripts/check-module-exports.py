@@ -484,21 +484,29 @@ def dumpAst(manifest, clang, workDirectory, dumpSizeLimitBytes):
 
 def readRoots(dump):
     """The dump's top-level JSON values, one at a time: Clang writes one per declaration the filter
-    matches, concatenated."""
+    matches, concatenated, each pretty-printed with its closing brace alone at the start of a line. Read line
+    by line and decoded value by value, so that no more than one value's text is held at once: the whole dump
+    is gigabytes (#409)."""
     try:
-        text = dump.read_text(encoding="utf-8")
+        with dump.open(encoding="utf-8") as lines:
+            chunk = []
+            for line in lines:
+                chunk.append(line)
+                if line.startswith("}"):
+                    yield decodeRoot("".join(chunk))
+                    chunk = []
+            if "".join(chunk).strip():
+                yield decodeRoot("".join(chunk))
     except UnicodeDecodeError as error:
         raise ToolError(f"unreadable AST dump: {error}") from error
-    decoder = json.JSONDecoder()
-    whitespace = re.compile(r"\s*")
-    position = whitespace.match(text, 0).end()
-    while position < len(text):
-        try:
-            value, position = decoder.raw_decode(text, position)
-        except ValueError as error:
-            raise ToolError(f"unreadable AST dump: {error}") from error
-        yield value
-        position = whitespace.match(text, position).end()
+
+
+def decodeRoot(text):
+    """One top-level value of the dump, decoded from @p text."""
+    try:
+        return json.loads(text)
+    except ValueError as error:
+        raise ToolError(f"unreadable AST dump: {error}") from error
 
 
 def lastFileIn(value, skipInner=False):
