@@ -220,7 +220,11 @@ CallTime timeGuestRuns(uint32_t calls, std::shared_ptr<isoline::api::IHostFuncti
     return isoline::benchmarks::timeGuestCalls(calls, [&](uint32_t count) {
         auto const result = run->call(subject.store(), count);
         if (!result)
+        {
+            auto const* const trap = std::get_if<isoline::api::Trap>(&result.error().detail);
+            std::println(stderr, "detail {} trap {}", result.error().detail.index(), trap ? static_cast<int>(trap->code) : -1);
             fail("a run of the guest");
+        }
         return *result;
     });
 }

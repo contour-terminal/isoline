@@ -3541,6 +3541,85 @@ void tailHostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path)
 
 namespace
 {
+    /// Spike (#416): an inline poll at @p site on the stored countdown, its slow path right after.
+    void hostLeafPoll(FunctionEmitter& emitter, runtime::PollSite site)
+    {
+        auto& assembler = emitter.assembler();
+        auto const slow = assembler.label();
+        auto const exhausted = assembler.label();
+        auto const resume = assembler.label();
+        // Through r11: rax may hold the outcome the HostReturn poll keeps.
+        assembler.emit(Mnemonic::Mov64RM,
+                       { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
+        assembler.emit(Mnemonic::Cmp8MI, { at(Gpr::R11), immediate(0) });
+        assembler.jumpTo(slow, ConditionCode::NotEqual);
+        chargeStoredCountdown(assembler, exhausted);
+        assembler.jumpTo(resume);
+        undoStoredCountdown(assembler, exhausted);
+        assembler.bind(slow);
+        // r10, the row, kept too: no allocatable register, but the record is read from it after the poll.
+        auto kept = pollKeptRegisters(emitter.conventions(), emitter.memory());
+        if (!std::ranges::contains(kept, physical(Gpr::R10)))
+            kept.push_back(physical(Gpr::R10));
+        callPollSlowKeeping(emitter, kept, static_cast<int64_t>(std::to_underlying(site)), FramePhase::Body);
+        assembler.bind(resume);
+    }
+
+    /// Spike (#416): the typed leaf's native call when r10's row has a context (its runtime::TypedHostRecord),
+    /// else on to @p generic.
+    void typedLeafPath(FunctionEmitter& emitter,
+                       OutOfLinePath const& path,
+                       HostCallEnding ending,
+                       PhysicalRegister argument,
+                       PhysicalRegister result,
+                       machine::CodeLabel generic)
+    {
+        auto& assembler = emitter.assembler();
+        constexpr auto Cost = int64_t { 3 }; // runtime::hostFrameCost() of (i32) -> i32
+        auto const stackValues = at(Gpr::R15, offsetOf(ExecutionStateField::StackValuesLeft));
+        auto const trapped = assembler.label();
+        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R11), at(Gpr::R10, offsetOf(FunctionDispatchField::Context)) });
+        assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::R11), gpr(Gpr::R11) });
+        assembler.jumpTo(generic, ConditionCode::Equal);
+        // r11 is no poll's kept register: the record goes back to r11 from the row after the poll.
+        hostLeafPoll(emitter, runtime::PollSite::FunctionEntry);
+        auto const exhausted = emitter.trapSiteOf(runtime::TrapCode::CallStackExhausted, FramePhase::Body, std::nullopt);
+        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), stackValues });
+        assembler.emit(Mnemonic::Sub64RI8, { gpr(Gpr::Rax), immediate(Cost) });
+        assembler.jumpTo(exhausted, ConditionCode::Below);
+        assembler.emit(Mnemonic::Mov64MR, { stackValues, gpr(Gpr::Rax) });
+        // thunk(callable, argument) under the host convention: the argument first, as it may be in the first.
+        auto const parameters = std::pmr::vector<Type>({ Type::I64, Type::I64 }, &emitter.memory());
+        auto const results = std::array { Type::I64 };
+        auto const host = machine::assignCall(emitter.conventions().host, parameters, results, emitter.memory());
+        auto const first = std::get<PhysicalRegister>(host.arguments.locations[0]);
+        auto const second = std::get<PhysicalRegister>(host.arguments.locations[1]);
+        assembler.emit(Mnemonic::Mov32RR, { operandOf(second), operandOf(argument) });
+        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R11), at(Gpr::R10, offsetOf(FunctionDispatchField::Context)) });
+        assembler.emit(Mnemonic::Mov64RM, { operandOf(first), at(Gpr::R11, 8) });
+        assembler.emit(Mnemonic::Call64M, { at(Gpr::R11, 0) });
+        // Released however it ended; the HostReturn poll first, as runtime::callHostFunction() polls; the outcome
+        // waits in r10, which hostLeafPoll() keeps (rax, PollSlow's own result, it does not).
+        assembler.emit(Mnemonic::Add64MI8, { stackValues, immediate(Cost) });
+        assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::R10), gpr(Gpr::Rax) });
+        hostLeafPoll(emitter, runtime::PollSite::HostReturn);
+        assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::R9), gpr(Gpr::R10) });
+        assembler.emit(Mnemonic::Shr64RI8, { gpr(Gpr::R9), immediate(32) });
+        assembler.jumpTo(trapped, ConditionCode::NotEqual);
+        assembler.emit(Mnemonic::Mov32RR, { operandOf(result), gpr(Gpr::R10) });
+        if (ending == HostCallEnding::Resumes)
+            assembler.jumpTo(path.resume);
+        else
+            leaveFrame(emitter, tailOperandsOf(emitter, path.instruction).incoming);
+        // The trap's code plus one: pending through the stub, which never succeeds.
+        assembler.bind(trapped);
+        assembler.emit(Mnemonic::Sub64RI8, { gpr(Gpr::R9), immediate(1) });
+        auto const arguments =
+            std::to_array<StubArgument>({ { .reg = Gpr::R15 }, { .reg = Gpr::R14 }, { .reg = Gpr::R9 } });
+        callStubNow(emitter, RuntimeStub::TypedHostTrap, arguments, FramePhase::Body, std::nullopt);
+        assembler.jumpTo(emitter.pendingExit(FramePhase::Body));
+    }
+
     void hostCall(FunctionEmitter& emitter, OutOfLinePath const& path, HostCallEnding ending)
     {
         // Every register but r14, r15 and those the internal convention preserves is free here: the call
@@ -3565,6 +3644,19 @@ namespace
                                                                           : physical(Gpr::R10);
         };
         assembler.bind(path.label);
+        // Spike (#416): (i32) -> i32 with both in registers may reach a typed leaf host function natively.
+        if (signature.parameters.size() == 1 && signature.parameters[0] == Type::I32
+            && signature.results.size() == 1 && signature.results[0] == Type::I32)
+        {
+            auto const* const argument = std::get_if<PhysicalRegister>(&assignment.arguments.locations[hidden]);
+            auto const* const result = std::get_if<PhysicalRegister>(&assignment.results.locations[0]);
+            if (argument != nullptr && result != nullptr)
+            {
+                auto const generic = assembler.label();
+                typedLeafPath(emitter, path, ending, *argument, *result, generic);
+                assembler.bind(generic);
+            }
+        }
         assembler.emit(Mnemonic::Mov64RM,
                        { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::HostScratch)) });
         assembler.emit(
