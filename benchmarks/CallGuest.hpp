@@ -11,6 +11,7 @@
 #include <span>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 
 /// What the host call benchmarks share (docs/design/typed-host-calls.md): the guest, the loop that times a
@@ -116,8 +117,8 @@ template <typename Call>
 }
 
 /// Times one guest-to-host call: @p run, `uint32_t(uint32_t n)`, makes n calls in the guest and returns the
-/// checksum. One run of @p calls and one of a tenth of them, so that what a run costs besides its calls (the
-/// host's call of run, its return) drops out of their difference.
+/// checksum. A run of a tenth of @p calls to warm up, then one of a tenth and one of @p calls timed, so that
+/// what a run costs besides its calls (the host's call of run, its return) drops out of their difference.
 /// @param calls How many; at least 10.
 /// @param run `uint32_t(uint32_t)`.
 /// @return The time of one call, and the long run's checksum: @p calls, where the import returns its
@@ -133,6 +134,9 @@ template <typename Run>
         };
     };
     auto const few = calls / 10;
+    // Untimed first: the one-time costs of a first run would otherwise land in the short run, which is
+    // subtracted, and bias the call low.
+    std::ignore = run(few);
     auto const shortRun = timed(few);
     auto const longRun = timed(calls);
     return CallTime { .nanoseconds = (longRun.first - shortRun.first).count() / (calls - few),
