@@ -1424,6 +1424,8 @@ class GuestCallsTest(unittest.TestCase):
                          ("wasmtime-calls-runner", "guest-unchecked"))
         self.assertEqual(rows["isoline-guest-generic"].kind, "guest-generic")
         self.assertEqual(rows["isoline-guest-floor"].kind, "guest-floor")
+        self.assertEqual(rows["isoline-guest-typed"].kind, "guest-typed")
+        self.assertTrue(rows["isoline-guest-typed"].blocking)
         for row in benchmark.GUEST_CALL_ROWS:
             self.assertEqual(row.against, benchmark.GUEST_CALLS_AGAINST)
 

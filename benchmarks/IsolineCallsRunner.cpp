@@ -9,9 +9,8 @@
 // floating-point control register (float-control). The typed calls of ShapesModule's signatures are published
 // beside them (typed-none, typed-mixed, typed-swap, typed-vector). And the other direction
 // (docs/design/typed-host-functions.md): a guest's call of GuestCallsModule's import, made by
-// makeHostFunction() (guest-generic), and the same loop in C++ through a function pointer, the floor
-// (guest-floor). Prints
-// `<kind> <ns> <checksum>`.
+// makeHostFunction() (guest-generic) and by makeTypedHostFunction() (guest-typed), and the same loop in C++
+// through a function pointer, the floor (guest-floor). Prints `<kind> <ns> <checksum>`.
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -238,6 +237,14 @@ CallTime timeGuestGeneric(uint32_t calls)
                          }));
 }
 
+/// A guest's call of a typed leaf host function (api::makeTypedHostFunction()), called natively.
+CallTime timeGuestTyped(uint32_t calls)
+{
+    return timeGuestRuns(calls,
+                         isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                             [](uint32_t value) noexcept { return value; }));
+}
+
 /// Returns @p value: the floor's callee.
 uint32_t floorIdentity(uint32_t value) noexcept
 {
@@ -276,6 +283,7 @@ constexpr auto KindTable = std::to_array<KindRow>({
     { .name = "float-control", .time = &timeFloatControl },
     { .name = "guest-generic", .time = &timeGuestGeneric },
     { .name = "guest-floor", .time = &timeGuestFloor },
+    { .name = "guest-typed", .time = &timeGuestTyped },
 });
 
 } // namespace
