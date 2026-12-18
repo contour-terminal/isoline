@@ -8,7 +8,8 @@ namespace isoline::interpreter
 
 std::array<Handler, OperationCount> const& memoryHandlers() noexcept
 {
-    static constexpr auto Handlers = familyHandlers<OperationFamily::Variable, OperationFamily::Memory>();
+    static constexpr auto Handlers =
+        familyHandlers<OperationFamily::Variable, OperationFamily::Memory, OperationFamily::Memory64>();
     return Handlers;
 }
 

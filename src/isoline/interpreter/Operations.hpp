@@ -1876,7 +1876,8 @@ template <OperationId Id>
         return laneOperation<Id>(state);
     else if constexpr (operationRow(Id).family == OperationFamily::Simd)
         return simdOperation<Id>(state);
-    else if constexpr (operationRow(Id).family == OperationFamily::Memory)
+    else if constexpr (operationRow(Id).family == OperationFamily::Memory
+                       || operationRow(Id).family == OperationFamily::Memory64)
         return memoryOperation<Id>(state);
     else if constexpr (detail::fusionRowOf(Id) != detail::NoRow)
         return fusedBranch<Id>(state);

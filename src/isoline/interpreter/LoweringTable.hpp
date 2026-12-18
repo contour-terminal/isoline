@@ -470,7 +470,8 @@ namespace detail
         // One predicate per property, shared by the operations and the added twin, so that each side of each
         // is one a malformed row of LoweringRows.namingChecksDecide takes.
         auto const isMemory = [](OperationRow const& info, OperationForm form) {
-            return info.form == form && info.family == OperationFamily::Memory;
+            return info.form == form
+                   && (info.family == OperationFamily::Memory || info.family == OperationFamily::Memory64);
         };
         auto const named = [text](std::string_view name, std::string_view suffix) {
             return name.starts_with(text) && name.substr(text.size()) == suffix;
@@ -540,7 +541,9 @@ namespace detail
         };
         return std::ranges::all_of(binary::MemoryAccessTable, lowered)
                && std::ranges::all_of(OperationTable, [&twinned](OperationRow const& operation) {
-                      return operation.family != OperationFamily::Memory || twinned(operation);
+                      return (operation.family != OperationFamily::Memory
+                              && operation.family != OperationFamily::Memory64)
+                             || twinned(operation);
                   });
     }
 } // namespace detail
