@@ -44,6 +44,7 @@
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/HostAdapterTable.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
@@ -1890,6 +1891,25 @@ void switchTable(FunctionEmitter& emitter, uint32_t instruction);
 /// Records the return address of the Wasm call just emitted, instruction @p instruction's, where the function
 /// has safepoints (machine::CodeBuffer::recordReturnAddress(), P5b Decision D16).
 void recordReturnAddress(FunctionEmitter& emitter, uint32_t instruction);
+
+/// The register a host-call path passes a typed leaf host adapter the row's runtime::TypedHostRecord in, and
+/// gets its machine::HostAdapterStatus back in: no argument's of the internal convention.
+inline constexpr auto HostAdapterRecord = Gpr::R11;
+
+using machine::HostAdapterStatus;
+
+/// Emits the typed leaf host adapter of @p parameters to @p results at @p entry
+/// (docs/design/typed-host-functions.md): called from a host-call path, the row in r10 and its record in
+/// HostAdapterRecord, it checks the host frame's stack values and polls at FunctionEntry, calls the record's
+/// thunk with the arguments as its words under the host convention of @p conventions, polls at HostReturn,
+/// and places a single result in its register (several, or a V128, the thunk left in the host scratch),
+/// returning its HostAdapterStatus in HostAdapterRecord.
+void emitHostAdapter(Assembler& assembler,
+                     CallConventions const& conventions,
+                     std::span<intermediate::Type const> parameters,
+                     std::span<intermediate::Type const> results,
+                     machine::CodeLabel entry,
+                     std::pmr::memory_resource& memory);
 
 /// A dispatched call: the row's code null takes the host-call path (hostCallPath()) out of line; else r14
 /// from the row's context and a call of its code.

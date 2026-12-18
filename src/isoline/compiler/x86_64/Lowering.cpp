@@ -22,6 +22,7 @@
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
+#include <isoline/compiler/machine/HostAdapterTable.hpp>
 #include <isoline/compiler/machine/HostBoundary.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/machine/ShadowStack.hpp>
@@ -3543,17 +3544,6 @@ void tailHostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path)
 
 namespace
 {
-    /// A host-call path's call, as typedLeafPath() takes it.
-    struct TypedLeafCall
-    {
-        OutOfLinePath const* path = nullptr;                 ///< The host-call path.
-        HostCallEnding ending = HostCallEnding::Resumes;     ///< Whether it resumes or returns.
-        machine::CallAssignment const* assignment = nullptr; ///< The call's internal-convention assignment.
-        std::size_t hidden = 0;                              ///< Its hidden arguments, before the parameters.
-        machine::CodeLabel
-            cellResults {}; ///< Where the generic path reads the results from the host scratch.
-    };
-
     /// Whether a typed leaf host function may have the signature @p parameters to @p results: numbers and
     /// V128s alone (runtime::IsTypedHostSignature).
     [[nodiscard]] bool typedLeafSignature(std::span<Type const> parameters, std::span<Type const> results)
@@ -3564,223 +3554,282 @@ namespace
         return std::ranges::all_of(parameters, typed) && std::ranges::all_of(results, typed);
     }
 
-    /// An inline poll at @p site on the stored countdown, as entryPoll()'s, in the frame, through rax: its
-    /// slow path right after, out of the straight line, keeping r10 and r11 too (the row, and the call's
-    /// outcome).
-    void hostLeafPoll(FunctionEmitter& emitter, runtime::PollSite site)
-    {
-        auto& assembler = emitter.assembler();
-        auto const slow = assembler.label();
-        auto const exhausted = assembler.label();
-        auto const resume = assembler.label();
-        assembler.emit(Mnemonic::Mov64RM,
-                       { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
-        assembler.emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
-        assembler.jumpTo(slow, ConditionCode::NotEqual);
-        chargeStoredCountdown(assembler, exhausted);
-        auto const slowPath = [&emitter, slow, exhausted, resume, site] {
-            auto& out = emitter.assembler();
-            undoStoredCountdown(out, exhausted);
-            out.bind(slow);
-            auto kept = pollKeptRegisters(emitter.conventions(), emitter.memory());
-            for (auto const extra: { physical(Gpr::R10), physical(Gpr::R11) })
-                if (!std::ranges::contains(kept, extra))
-                    kept.push_back(extra);
-            callPollSlowKeeping(
-                emitter, kept, static_cast<int64_t>(std::to_underlying(site)), FramePhase::Body);
-            out.jumpTo(resume);
-        };
-        auto const skip = assembler.label();
-        assembler.jumpTo(skip);
-        slowPath();
-        assembler.bind(skip);
-        assembler.bind(resume);
-    }
-
-    /// A typed leaf host function's native call (docs/design/typed-host-functions.md), taken when r10's row
-    /// holds a runtime::TypedHostRecord; otherwise on to @p generic.
-    void typedLeafPath(FunctionEmitter& emitter,
-                       TypedLeafCall const& call,
+    /// A host-call path's typed leaf branch (docs/design/typed-host-functions.md): when r10's row holds a
+    /// runtime::TypedHostRecord, call the module's adapter of the signature (emitHostAdapter()), then on to
+    /// @p cellResults (results in cells), the path's end, the generic path @p generic or the pending exit, as
+    /// its status (r11) says; otherwise on to @p generic.
+    void typedLeafSite(FunctionEmitter& emitter,
+                       OutOfLinePath const& path,
+                       HostCallEnding ending,
+                       machine::CallAssignment const& assignment,
                        std::span<Type const> parameters,
                        std::span<Type const> results,
+                       machine::CodeLabel cellResults,
                        machine::CodeLabel generic)
     {
         auto& assembler = emitter.assembler();
-        auto const& path = *call.path;
-        auto const& assignment = *call.assignment;
-        auto const failed = assembler.label();
-        constexpr auto ContextAt = offsetOf(FunctionDispatchField::Context);
-        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R11), at(Gpr::R10, ContextAt) });
-        assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::R11), gpr(Gpr::R11) });
-        assembler.jumpTo(generic, ConditionCode::Equal);
-        hostLeafPoll(emitter, runtime::PollSite::FunctionEntry);
-        // The host frame's stack values only checked: nothing can observe a leaf's charge, which it would
-        // release as soon as it returned (runtime::callHostFunction() charges and releases hostFrameCost()).
-        auto const cost = static_cast<int64_t>(parameters.size() + results.size() + 1);
-        auto const exhausted =
-            emitter.trapSiteOf(runtime::TrapCode::CallStackExhausted, FramePhase::Body, std::nullopt);
+        auto const slow = assembler.label();
         assembler.emit(Mnemonic::Mov64RM,
-                       { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::StackValuesLeft)) });
-        if (cost < 128)
-            assembler.emit(Mnemonic::Cmp64RI8, { gpr(Gpr::Rax), immediate(cost) });
-        else
-        {
-            assembler.emit(Mnemonic::Mov64RI, { gpr(Gpr::R11), immediate(cost) });
-            assembler.emit(Mnemonic::Cmp64RR, { gpr(Gpr::Rax), gpr(Gpr::R11) });
-        }
-        assembler.jumpTo(exhausted, ConditionCode::Below);
+                       { gpr(HostAdapterRecord), at(Gpr::R10, offsetOf(FunctionDispatchField::Context)) });
+        assembler.emit(Mnemonic::Test64RR, { gpr(HostAdapterRecord), gpr(HostAdapterRecord) });
+        assembler.jumpTo(generic, ConditionCode::Equal);
         // A tail call's result pointer goes where the generic path keeps it, read again by its cells' tail.
-        auto const pointer = call.ending == HostCallEnding::Returns && call.hidden != 0
-                                 ? std::get_if<PhysicalRegister>(&*assignment.resultPointer)
-                                 : nullptr;
+        auto const* const pointer = ending == HostCallEnding::Returns && assignment.resultPointer.has_value()
+                                        ? std::get_if<PhysicalRegister>(&*assignment.resultPointer)
+                                        : nullptr;
         if (pointer != nullptr)
             assembler.emit(
                 Mnemonic::Mov64MR,
                 { at(Gpr::Rsp,
                      static_cast<int64_t>(tailPointerSlotOf(emitter.conventions().host, emitter.memory()))),
                   operandOf(*pointer) });
-        // The thunk's words under the host convention: thunk(callable, frame, words...), after Microsoft
-        // x64's hidden result pointer.
-        struct Word
-        {
-            Type type;                     ///< Its parameter's type.
-            uint32_t part = 0;             ///< A V128's half: 0 the low, 1 the high.
-            machine::ValueLocation source; ///< Its parameter's place.
-        };
-        auto words = std::pmr::vector<Word> { &emitter.memory() };
-        for (auto const [index, type]: core::views::enumerate(parameters))
-        {
-            auto const& source =
-                assignment.arguments.locations[call.hidden + static_cast<std::size_t>(index)];
-            words.push_back(Word { .type = type, .part = 0, .source = source });
-            if (type == Type::V128)
-                words.push_back(Word { .type = type, .part = 1, .source = source });
-        }
-        auto const thunkTypes = std::pmr::vector<Type>(words.size() + 2, Type::I64, &emitter.memory());
-        auto const thunkResults = std::array { Type::I64, Type::I64 };
-        auto const host =
-            machine::assignCall(emitter.conventions().host, thunkTypes, thunkResults, emitter.memory());
-        auto const lead = host.resultPointer.has_value() ? std::size_t { 1 } : 0;
-        auto const resultArea = static_cast<int64_t>(host.arguments.memoryBytes);
-        auto const bytes = static_cast<int64_t>(
-            alignedToStack(host.arguments.memoryBytes + (lead != 0 ? 2 * sizeof(uint64_t) : 0)));
-        if (bytes != 0)
-            assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(bytes) });
-        auto const destinationOf = [&](std::size_t word) {
-            return host.arguments.locations[lead + 2 + word];
-        };
-        // A word into general register @p target from its source.
-        auto const load = [&](Gpr target, Word const& word) {
-            if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
-            {
-                if (inRegister->registerClass == RegisterClass::General)
-                    assembler.emit(Mnemonic::Mov64RR, { gpr(target), operandOf(*inRegister) });
-                else if (word.part == 0)
-                    assembler.emit(Mnemonic::MovqRX, { gpr(target), operandOf(*inRegister) });
-                else
-                {
-                    assembler.emit(Mnemonic::PshufdRRI,
-                                   { physicalOperand(Xmm::Xmm15), operandOf(*inRegister), immediate(0xEE) });
-                    assembler.emit(Mnemonic::MovqRX, { gpr(target), physicalOperand(Xmm::Xmm15) });
-                }
-                return;
-            }
-            auto const offset = bytes
-                                + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes)
-                                + (static_cast<int64_t>(word.part) * 8);
-            assembler.emit(Mnemonic::Mov64RM, { gpr(target), at(Gpr::Rsp, offset) });
-        };
-        auto const isGeneral = [](machine::ValueLocation const& location) {
-            auto const* const inRegister = std::get_if<PhysicalRegister>(&location);
-            return inRegister != nullptr && inRegister->registerClass == RegisterClass::General;
-        };
-        // 1. The words the thunk takes on the stack, every source still in place, through rax.
-        for (auto const [index, word]: core::views::enumerate(words))
-        {
-            auto const destination = destinationOf(static_cast<std::size_t>(index));
-            if (auto const* const slot = std::get_if<machine::StackOffset>(&destination))
-            {
-                load(Gpr::Rax, word);
-                assembler.emit(Mnemonic::Mov64MR,
-                               { at(Gpr::Rsp, static_cast<int64_t>(slot->bytes)), gpr(Gpr::Rax) });
-            }
-        }
-        // 2. General registers to general registers, as one parallel move, rax its scratch.
-        auto moves = std::pmr::vector<machine::Move> { &emitter.memory() };
-        for (auto const [index, word]: core::views::enumerate(words))
-        {
-            auto const destination = destinationOf(static_cast<std::size_t>(index));
-            if (isGeneral(word.source) && isGeneral(destination))
-                moves.push_back(
-                    machine::Move { .from = machine::Location::of(std::get<PhysicalRegister>(word.source)),
-                                    .to = machine::Location::of(std::get<PhysicalRegister>(destination)) });
-        }
-        for (auto const& move: registerallocation::sequentializeParallelMoves(
-                 moves, machine::Location::of(physical(Gpr::Rax)), emitter.memory()))
-            assembler.emit(Mnemonic::Mov64RR,
-                           { gpr(static_cast<Gpr>(move.to.index)), gpr(static_cast<Gpr>(move.from.index)) });
-        // 3. Floats and stack arguments into the general registers left: their sources are no general
-        // register.
-        for (auto const [index, word]: core::views::enumerate(words))
-        {
-            auto const destination = destinationOf(static_cast<std::size_t>(index));
-            if (isGeneral(destination) && !isGeneral(word.source))
-                load(static_cast<Gpr>(std::get<PhysicalRegister>(destination).number), word);
-        }
-        auto const registerOf = [&](std::size_t position) {
-            return static_cast<Gpr>(std::get<PhysicalRegister>(host.arguments.locations[position]).number);
-        };
-        if (lead != 0)
-            assembler.emit(Mnemonic::Lea64RM, { gpr(registerOf(0)), at(Gpr::Rsp, resultArea) });
-        constexpr auto CallableAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, callable));
-        constexpr auto ThunkAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, thunk));
-        assembler.emit(Mnemonic::Mov64RM, { gpr(registerOf(lead)), at(Gpr::R11, CallableAt) });
-        assembler.emit(
-            Mnemonic::Lea64RM,
-            { gpr(registerOf(lead + 1)), at(Gpr::R15, offsetOf(ExecutionStateField::TypedHostFrame)) });
-        assembler.emit(Mnemonic::Call64M, { at(Gpr::R11, ThunkAt) });
-        // The outcome in r10 (the status) and r11 (the value), which the HostReturn poll keeps.
-        if (lead != 0)
-        {
-            assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R10), at(Gpr::Rsp, resultArea) });
-            assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R11), at(Gpr::Rsp, resultArea + 8) });
-        }
+        assembler.callTo(emitter.labels().hostAdapters->labelOf(parameters, results));
+        assembler.emit(Mnemonic::Test64RR, { gpr(HostAdapterRecord), gpr(HostAdapterRecord) });
+        assembler.jumpTo(slow, ConditionCode::NotEqual);
+        if (!results.empty() && !(results.size() == 1 && results[0] != Type::V128))
+            assembler.jumpTo(cellResults);
+        else if (ending == HostCallEnding::Resumes)
+            assembler.jumpTo(path.resume);
         else
-        {
-            assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::R10), gpr(Gpr::Rax) });
-            assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::R11), gpr(Gpr::Rdx) });
-        }
-        if (bytes != 0)
-            assembler.emit(Mnemonic::Add64RI, { gpr(Gpr::Rsp), immediate(bytes) });
-        // The HostReturn poll first, trap or not, as runtime::callHostFunction() polls: its own trap replaces
-        // the host's.
-        hostLeafPoll(emitter, runtime::PollSite::HostReturn);
-        assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::R10), gpr(Gpr::R10) });
-        assembler.jumpTo(failed, ConditionCode::NotEqual);
-        auto const inValue = results.size() == 1 && results[0] != Type::V128;
-        if (!results.empty() && !inValue)
-            assembler.jumpTo(call.cellResults);
-        else
-        {
-            if (inValue)
-            {
-                auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
-                assembler.emit(target.registerClass == RegisterClass::General ? Mnemonic::Mov64RR
-                                                                              : Mnemonic::MovqXR,
-                               { operandOf(target), gpr(Gpr::R11) });
-            }
-            if (call.ending == HostCallEnding::Resumes)
-                assembler.jumpTo(path.resume);
-            else
-                leaveFrame(emitter, tailOperandsOf(emitter, path.instruction).incoming);
-        }
-        // The Abrupt the thunk left in the frame, pending.
-        assembler.bind(failed);
-        auto const arguments = std::to_array<StubArgument>({ { .reg = Gpr::R15 }, { .reg = Gpr::R14 } });
-        callStubNow(emitter, RuntimeStub::TypedHostFailed, arguments, FramePhase::Body, std::nullopt);
+            leaveFrame(emitter, tailOperandsOf(emitter, path.instruction).incoming);
+        // Not taken: the generic path, nothing done yet, or the pending exit.
+        assembler.bind(slow);
+        assembler.emit(Mnemonic::Cmp64RI8,
+                       { gpr(HostAdapterRecord), immediate(std::to_underlying(HostAdapterStatus::Generic)) });
+        assembler.jumpTo(generic, ConditionCode::Equal);
         assembler.jumpTo(emitter.pendingExit(FramePhase::Body));
     }
 } // namespace
+
+void emitHostAdapter(Assembler& assembler,
+                     CallConventions const& conventions,
+                     std::span<Type const> parameters,
+                     std::span<Type const> results,
+                     machine::CodeLabel entry,
+                     std::pmr::memory_resource& memory)
+{
+    // Entered by call from a host-call path, the row's record in r11 and the row in r10, the arguments where
+    // the internal convention put them. Nothing it does before the thunk's call touches r10, which the
+    // generic path reads its function address from; it returns its status in r11. rax, rdx and r11 its
+    // scratch.
+    constexpr auto ReturnAddressBytes = int64_t { 8 };
+    auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
+        assembler.emit(mnemonic, operands);
+    };
+    auto const assignment = machine::assignCall(conventions.internal, parameters, results, memory);
+    auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
+    auto const generic = assembler.label();
+    auto const pending = assembler.label();
+    auto const slowReturn = assembler.label();
+    auto const polled = assembler.label();
+    auto const failed = assembler.label();
+    auto const leave = [&](HostAdapterStatus status) {
+        emit(Mnemonic::Mov32RI, { gpr(HostAdapterRecord), immediate(std::to_underlying(status)) });
+        emit(Mnemonic::Ret, {});
+    };
+    // A runtime stub called with the state, the context and @p operand, from an rsp 8 past a multiple of 16:
+    // its status in eax, a failed one to @p failedLabel.
+    auto const callStub = [&](RuntimeStub stub,
+                              std::optional<int64_t> operand,
+                              machine::CodeLabel failedLabel) {
+        auto const count = operand ? std::size_t { 3 } : std::size_t { 2 };
+        auto const types = std::pmr::vector<Type>(count, Type::I64, &memory);
+        auto const host =
+            machine::assignCall(conventions.host, types, std::array { Type::I64, Type::I64 }, memory);
+        auto const lead = host.resultPointer.has_value() ? std::size_t { 1 } : 0;
+        auto const area = static_cast<int64_t>(host.arguments.memoryBytes);
+        auto const bytes =
+            static_cast<int64_t>(alignedToStack(host.arguments.memoryBytes + (lead != 0 ? 16U : 0U)))
+            + ReturnAddressBytes;
+        auto const registerOf = [&](std::size_t position) {
+            return static_cast<Gpr>(std::get<PhysicalRegister>(host.arguments.locations[position]).number);
+        };
+        emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(bytes) });
+        if (lead != 0)
+            emit(Mnemonic::Lea64RM, { gpr(registerOf(0)), at(Gpr::Rsp, area) });
+        emit(Mnemonic::Mov64RR, { gpr(registerOf(lead)), gpr(Gpr::R15) });
+        emit(Mnemonic::Mov64RR, { gpr(registerOf(lead + 1)), gpr(Gpr::R14) });
+        if (operand)
+            emit(Mnemonic::Mov64RI, { gpr(registerOf(lead + 2)), immediate(*operand) });
+        emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::Stubs)) });
+        emit(Mnemonic::Call64M,
+             { at(Gpr::Rax,
+                  static_cast<int64_t>(std::to_underlying(stub))
+                      * static_cast<int64_t>(sizeof(void const*))) });
+        if (lead != 0)
+            emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::Rsp, area) });
+        emit(Mnemonic::Add64RI, { gpr(Gpr::Rsp), immediate(bytes) });
+        emit(Mnemonic::Test32RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
+        assembler.jumpTo(failedLabel, ConditionCode::NotEqual);
+    };
+    assembler.bind(entry);
+    // 1. Whether the call may be made here, changing nothing: else the generic path makes it, its
+    // FunctionEntry poll and its charge in the reference's order. The host frame's stack values are only
+    // checked: nothing can observe a leaf's charge, which runtime::callHostFunction() would release as soon
+    // as it returned.
+    auto const cost = static_cast<int64_t>(parameters.size() + results.size() + 1);
+    emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::StackValuesLeft)) });
+    if (cost < 128)
+        emit(Mnemonic::Cmp64RI8, { gpr(Gpr::Rax), immediate(cost) });
+    else
+    {
+        emit(Mnemonic::Mov64RI, { gpr(Gpr::Rdx), immediate(cost) });
+        emit(Mnemonic::Cmp64RR, { gpr(Gpr::Rax), gpr(Gpr::Rdx) });
+    }
+    assembler.jumpTo(generic, ConditionCode::Below);
+    // 2. The FunctionEntry poll's fast path: no interrupt, a step left, which it takes.
+    emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
+    emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
+    assembler.jumpTo(generic, ConditionCode::NotEqual);
+    emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)) });
+    emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
+    assembler.jumpTo(generic, ConditionCode::Equal);
+    emit(Mnemonic::Sub64MI8, { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), immediate(1) });
+    // 3. The thunk's words under the host convention: thunk(callable, frame, words...), after Microsoft x64's
+    // hidden result pointer.
+    struct Word
+    {
+        Type type;                     ///< Its parameter's type.
+        uint32_t part = 0;             ///< A V128's half: 0 the low, 1 the high.
+        machine::ValueLocation source; ///< Its parameter's place.
+    };
+    auto words = std::pmr::vector<Word> { &memory };
+    for (auto const [index, type]: core::views::enumerate(parameters))
+    {
+        auto const& source = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
+        words.push_back(Word { .type = type, .part = 0, .source = source });
+        if (type == Type::V128)
+            words.push_back(Word { .type = type, .part = 1, .source = source });
+    }
+    auto const thunkTypes = std::pmr::vector<Type>(words.size() + 2, Type::I64, &memory);
+    auto const host =
+        machine::assignCall(conventions.host, thunkTypes, std::array { Type::I64, Type::I64 }, memory);
+    auto const lead = host.resultPointer.has_value() ? std::size_t { 1 } : 0;
+    auto const resultArea = static_cast<int64_t>(host.arguments.memoryBytes);
+    auto const bytes =
+        static_cast<int64_t>(alignedToStack(host.arguments.memoryBytes + (lead != 0 ? 16U : 0U)))
+        + ReturnAddressBytes;
+    emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(bytes) });
+    auto const destinationOf = [&](std::size_t word) {
+        return host.arguments.locations[lead + 2 + word];
+    };
+    // A word into general register @p target from its source.
+    auto const load = [&](Gpr target, Word const& word) {
+        if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
+        {
+            if (inRegister->registerClass == RegisterClass::General)
+                emit(Mnemonic::Mov64RR, { gpr(target), operandOf(*inRegister) });
+            else if (word.part == 0)
+                emit(Mnemonic::MovqRX, { gpr(target), operandOf(*inRegister) });
+            else
+            {
+                emit(Mnemonic::PshufdRRI,
+                     { physicalOperand(Xmm::Xmm15), operandOf(*inRegister), immediate(0xEE) });
+                emit(Mnemonic::MovqRX, { gpr(target), physicalOperand(Xmm::Xmm15) });
+            }
+            return;
+        }
+        auto const offset = bytes + ReturnAddressBytes
+                            + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes)
+                            + (static_cast<int64_t>(word.part) * 8);
+        emit(Mnemonic::Mov64RM, { gpr(target), at(Gpr::Rsp, offset) });
+    };
+    auto const isGeneral = [](machine::ValueLocation const& location) {
+        auto const* const inRegister = std::get_if<PhysicalRegister>(&location);
+        return inRegister != nullptr && inRegister->registerClass == RegisterClass::General;
+    };
+    // The words the thunk takes on the stack, every source still in place, through rax.
+    for (auto const [index, word]: core::views::enumerate(words))
+    {
+        auto const destination = destinationOf(static_cast<std::size_t>(index));
+        if (auto const* const slot = std::get_if<machine::StackOffset>(&destination))
+        {
+            load(Gpr::Rax, word);
+            emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, static_cast<int64_t>(slot->bytes)), gpr(Gpr::Rax) });
+        }
+    }
+    // General registers to general registers, as one parallel move, rax its scratch.
+    auto moves = std::pmr::vector<machine::Move> { &memory };
+    for (auto const [index, word]: core::views::enumerate(words))
+    {
+        auto const destination = destinationOf(static_cast<std::size_t>(index));
+        if (isGeneral(word.source) && isGeneral(destination))
+            moves.push_back(
+                machine::Move { .from = machine::Location::of(std::get<PhysicalRegister>(word.source)),
+                                .to = machine::Location::of(std::get<PhysicalRegister>(destination)) });
+    }
+    for (auto const& move: registerallocation::sequentializeParallelMoves(
+             moves, machine::Location::of(physical(Gpr::Rax)), memory))
+        emit(Mnemonic::Mov64RR,
+             { gpr(static_cast<Gpr>(move.to.index)), gpr(static_cast<Gpr>(move.from.index)) });
+    // Floats and stack arguments into the general registers left: their sources are no general register.
+    for (auto const [index, word]: core::views::enumerate(words))
+    {
+        auto const destination = destinationOf(static_cast<std::size_t>(index));
+        if (isGeneral(destination) && !isGeneral(word.source))
+            load(static_cast<Gpr>(std::get<PhysicalRegister>(destination).number), word);
+    }
+    auto const registerOf = [&](std::size_t position) {
+        return static_cast<Gpr>(std::get<PhysicalRegister>(host.arguments.locations[position]).number);
+    };
+    if (lead != 0)
+        emit(Mnemonic::Lea64RM, { gpr(registerOf(0)), at(Gpr::Rsp, resultArea) });
+    constexpr auto CallableAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, callable));
+    constexpr auto ThunkAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, thunk));
+    emit(Mnemonic::Mov64RM, { gpr(registerOf(lead)), at(HostAdapterRecord, CallableAt) });
+    emit(Mnemonic::Lea64RM,
+         { gpr(registerOf(lead + 1)), at(Gpr::R15, offsetOf(ExecutionStateField::TypedHostFrame)) });
+    emit(Mnemonic::Call64M, { at(HostAdapterRecord, ThunkAt) });
+    // The outcome in rax (the status) and rdx (the value).
+    if (lead != 0)
+    {
+        emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::Rsp, resultArea) });
+        emit(Mnemonic::Mov64RM, { gpr(Gpr::Rdx), at(Gpr::Rsp, resultArea + 8) });
+    }
+    emit(Mnemonic::Add64RI, { gpr(Gpr::Rsp), immediate(bytes) });
+    // 4. The HostReturn poll first, trap or not, as runtime::callHostFunction() polls: its own trap replaces
+    // the host's.
+    emit(Mnemonic::Mov64RM,
+         { gpr(HostAdapterRecord), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
+    emit(Mnemonic::Cmp8MI, { at(HostAdapterRecord), immediate(0) });
+    assembler.jumpTo(slowReturn, ConditionCode::NotEqual);
+    emit(Mnemonic::Mov64RM,
+         { gpr(HostAdapterRecord), at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)) });
+    emit(Mnemonic::Test64RR, { gpr(HostAdapterRecord), gpr(HostAdapterRecord) });
+    assembler.jumpTo(slowReturn, ConditionCode::Equal);
+    emit(Mnemonic::Sub64MI8, { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), immediate(1) });
+    assembler.bind(polled);
+    emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
+    assembler.jumpTo(failed, ConditionCode::NotEqual);
+    if (results.size() == 1 && results[0] != Type::V128)
+    {
+        auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
+        emit(target.registerClass == RegisterClass::General ? Mnemonic::Mov64RR : Mnemonic::MovqXR,
+             { operandOf(target), gpr(Gpr::Rdx) });
+    }
+    leave(HostAdapterStatus::Done);
+    // The HostReturn poll's slow path: PollSlow, the outcome kept around it; nothing else lives here.
+    assembler.bind(slowReturn);
+    auto const pollFailed = assembler.label();
+    emit(Mnemonic::Push64R, { gpr(Gpr::Rax) });
+    emit(Mnemonic::Push64R, { gpr(Gpr::Rdx) });
+    callStub(RuntimeStub::PollSlow,
+             static_cast<int64_t>(std::to_underlying(runtime::PollSite::HostReturn)),
+             pollFailed);
+    emit(Mnemonic::Pop64R, { gpr(Gpr::Rdx) });
+    emit(Mnemonic::Pop64R, { gpr(Gpr::Rax) });
+    assembler.jumpTo(polled);
+    assembler.bind(pollFailed);
+    emit(Mnemonic::Add64RI8, { gpr(Gpr::Rsp), immediate(16) });
+    assembler.jumpTo(pending);
+    // The Abrupt the thunk left in the frame, pending: the stub never succeeds.
+    assembler.bind(failed);
+    callStub(RuntimeStub::TypedHostFailed, std::nullopt, pending);
+    assembler.bind(pending);
+    leave(HostAdapterStatus::Pending);
+    assembler.bind(generic);
+    leave(HostAdapterStatus::Generic);
+}
 
 namespace
 {
@@ -3811,17 +3860,17 @@ namespace
         // A typed leaf host function's row holds its record: called natively, its cell results (if any) read
         // by the generic path's tail below (docs/design/typed-host-functions.md).
         auto const cellResults = assembler.label();
-        if (typedLeafSignature(signature.parameters, signature.results))
+        if (emitter.labels().hostAdapters != nullptr
+            && typedLeafSignature(signature.parameters, signature.results))
         {
             auto const generic = assembler.label();
-            typedLeafPath(emitter,
-                          TypedLeafCall { .path = &path,
-                                          .ending = ending,
-                                          .assignment = &assignment,
-                                          .hidden = hidden,
-                                          .cellResults = cellResults },
+            typedLeafSite(emitter,
+                          path,
+                          ending,
+                          assignment,
                           signature.parameters,
                           signature.results,
+                          cellResults,
                           generic);
             assembler.bind(generic);
         }

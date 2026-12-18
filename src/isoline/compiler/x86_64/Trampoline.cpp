@@ -722,6 +722,16 @@ bool X64Target::hasTypedEntry(binary::FuncType const& type) const
     return typedLayoutOf(type, x86_64::conventionRow(_host), memory).has_value();
 }
 
+void X64Target::emitHostAdapter(std::span<intermediate::Type const> parameters,
+                                std::span<intermediate::Type const> results,
+                                machine::CodeBuffer& buffer,
+                                machine::CodeLabel label) const
+{
+    auto memory = std::pmr::unsynchronized_pool_resource {};
+    auto assembler = Assembler { buffer, {}, nullptr };
+    x86_64::emitHostAdapter(assembler, conventions(), parameters, results, label, memory);
+}
+
 void X64Target::emitTypedEntry(binary::FuncType const& type,
                                machine::CodeBuffer& buffer,
                                machine::CodeLabel trapExit) const

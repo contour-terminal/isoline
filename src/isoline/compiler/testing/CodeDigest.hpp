@@ -76,6 +76,7 @@ namespace detail
                      frameCosts,
                      tailCodeOffsets,
                      typedEntryOffsets,
+                     hostAdapterOffsets,
                      hostScratchValues,
                      adapterAreaBytes,
                      dataRanges,
@@ -104,6 +105,7 @@ namespace detail
         hashWords(metadataHasher, frameCosts);
         hashWords(metadataHasher, tailCodeOffsets);
         hashWords(metadataHasher, typedEntryOffsets);
+        hashWords(metadataHasher, hostAdapterOffsets);
         hashWords(metadataHasher, hostScratchValues);
         hashWords(metadataHasher, adapterAreaBytes);
         hashWord(metadataHasher, trapExitOffset);

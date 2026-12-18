@@ -42,37 +42,38 @@ struct PayloadLimits
 /// exactly once (PayloadSections).
 enum class SectionId : uint8_t
 {
-    Reserved = 0,      ///< Never on the wire and in no row of PayloadSections: id 0 names no section.
-    ModuleHash,        ///< The SHA-256 of the core module the code was compiled from.
-    Code,              ///< The code's bytes (CompiledCode::code; its size is CompiledCode::codeBytes).
-    FunctionOffsets,   ///< CompiledCode::functionOffsets.
-    AdapterOffsets,    ///< CompiledCode::adapterOffsets.
-    Trampoline,        ///< CompiledCode::trampolineOffset, then CompiledCode::trapExitOffset.
-    FrameCosts,        ///< CompiledCode::frameCosts.
-    HostScratchValues, ///< CompiledCode::hostScratchValues.
-    FaultSites,        ///< CompiledCode::faultSites.
-    Frames,            ///< CompiledCode::frames.
-    UnwindRecords,     ///< CompiledCode::unwindRecords.
-    UnwindTable,       ///< CompiledCode::unwindTableOffset, then CompiledCode::unwindTableBytes.
-    CallTargets,       ///< CompiledCode::callTargets.
-    AdapterAreaBytes,  ///< CompiledCode::adapterAreaBytes.
-    DataRanges,        ///< CompiledCode::dataRanges.
-    BranchTargets,     ///< CompiledCode::branchTargets.
-    ExceptionSites,    ///< CompiledCode::exceptionSites.
-    Handlers,          ///< CompiledCode::handlers.
-    Catches,           ///< CompiledCode::catches.
-    LandingPads,       ///< CompiledCode::landingPads.
-    StackMaps,         ///< CompiledCode::stackMaps.
-    StackMapSlots,     ///< CompiledCode::stackMapSlots.
-    WideValues,        ///< CompiledCode::wideValues.
-    ContextReload,     ///< CompiledCode::contextReload.
-    ConstantPool,      ///< CompiledCode::constantPoolOffset, then CompiledCode::constantPoolBytes.
-    TailCodeOffsets,   ///< CompiledCode::tailCodeOffsets.
-    TypedEntryOffsets, ///< CompiledCode::typedEntryOffsets.
+    Reserved = 0,       ///< Never on the wire and in no row of PayloadSections: id 0 names no section.
+    ModuleHash,         ///< The SHA-256 of the core module the code was compiled from.
+    Code,               ///< The code's bytes (CompiledCode::code; its size is CompiledCode::codeBytes).
+    FunctionOffsets,    ///< CompiledCode::functionOffsets.
+    AdapterOffsets,     ///< CompiledCode::adapterOffsets.
+    Trampoline,         ///< CompiledCode::trampolineOffset, then CompiledCode::trapExitOffset.
+    FrameCosts,         ///< CompiledCode::frameCosts.
+    HostScratchValues,  ///< CompiledCode::hostScratchValues.
+    FaultSites,         ///< CompiledCode::faultSites.
+    Frames,             ///< CompiledCode::frames.
+    UnwindRecords,      ///< CompiledCode::unwindRecords.
+    UnwindTable,        ///< CompiledCode::unwindTableOffset, then CompiledCode::unwindTableBytes.
+    CallTargets,        ///< CompiledCode::callTargets.
+    AdapterAreaBytes,   ///< CompiledCode::adapterAreaBytes.
+    DataRanges,         ///< CompiledCode::dataRanges.
+    BranchTargets,      ///< CompiledCode::branchTargets.
+    ExceptionSites,     ///< CompiledCode::exceptionSites.
+    Handlers,           ///< CompiledCode::handlers.
+    Catches,            ///< CompiledCode::catches.
+    LandingPads,        ///< CompiledCode::landingPads.
+    StackMaps,          ///< CompiledCode::stackMaps.
+    StackMapSlots,      ///< CompiledCode::stackMapSlots.
+    WideValues,         ///< CompiledCode::wideValues.
+    ContextReload,      ///< CompiledCode::contextReload.
+    ConstantPool,       ///< CompiledCode::constantPoolOffset, then CompiledCode::constantPoolBytes.
+    TailCodeOffsets,    ///< CompiledCode::tailCodeOffsets.
+    TypedEntryOffsets,  ///< CompiledCode::typedEntryOffsets.
+    HostAdapterOffsets, ///< CompiledCode::hostAdapterOffsets.
 };
 
 /// The last SectionId enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastSectionId = SectionId::TypedEntryOffsets;
+inline constexpr auto LastSectionId = SectionId::HostAdapterOffsets;
 
 /// Appends one section's bytes (without its id and length) for @p code compiled from the module @p moduleHash
 /// names.
@@ -563,6 +564,10 @@ inline constexpr auto PayloadSections = std::to_array<SectionRow>({
       .name = "TypedEntryOffsets",
       .encode = &detail::writeRows<&compiler::CompiledCode::typedEntryOffsets>,
       .decode = &detail::readRows<&compiler::CompiledCode::typedEntryOffsets> },
+    { .id = SectionId::HostAdapterOffsets,
+      .name = "HostAdapterOffsets",
+      .encode = &detail::writeRows<&compiler::CompiledCode::hostAdapterOffsets>,
+      .decode = &detail::readRows<&compiler::CompiledCode::hostAdapterOffsets> },
 });
 
 static_assert(detail::coversEverySectionInOrder(PayloadSections),

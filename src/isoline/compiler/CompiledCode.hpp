@@ -87,6 +87,10 @@ struct CompiledCode
     /// docs/design/typed-host-calls.md), which functions of one type index share; 0, where no entry lies, for
     /// a type that has none (machine::ITarget::hasTypedEntry()).
     std::vector<uint32_t> typedEntryOffsets;
+    /// The offsets into code of the module's typed leaf host adapters (docs/design/typed-host-functions.md,
+    /// machine::ITarget::emitHostAdapter()), ascending, each in a frame of its own past the typed entries:
+    /// what its host-call paths reach a typed leaf host function's thunk through, by bl or call.
+    std::vector<uint32_t> hostAdapterOffsets;
     /// Per imported function, in import order, the host-call scratch cells a call of it takes:
     /// max(params, results), the RawValue cells a CallHost of it marshals through
     /// (ExecutionState::hostScratch).

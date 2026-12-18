@@ -146,6 +146,11 @@ class Arm64Target final: public machine::ITarget
 
     [[nodiscard]] bool hasTypedEntry(binary::FuncType const& type) const override;
 
+    void emitHostAdapter(std::span<intermediate::Type const> parameters,
+                         std::span<intermediate::Type const> results,
+                         machine::CodeBuffer& buffer,
+                         machine::CodeLabel label) const override;
+
   private:
     Arm64Target(machine::TargetDescription description, OsHardeningRow const& hardening) noexcept:
         _description { description }, _hardening { hardening }

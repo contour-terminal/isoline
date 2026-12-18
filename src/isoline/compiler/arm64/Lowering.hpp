@@ -81,6 +81,7 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/HostAdapterTable.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
 #include <isoline/compiler/machine/Target.hpp>
@@ -469,30 +470,21 @@ class FunctionLowering final: public IPseudoExpander
     void switchTable(IAssembler& assembler, std::span<machine::MachineOperand const> operands);
     void callDispatched(IAssembler& assembler, uint32_t instruction);
     void hostCallPath(IAssembler& assembler, OutOfLinePath const& path);
-    /// A typed leaf host function's shared sequence (typedLeafBody()): one per signature and per tail or not,
-    /// which every host-call path of the function that has them reaches by bl.
-    struct TypedLeafBody
-    {
-        OutOfLinePath path {}; ///< The first host-call path that asked for it: its signature's and kind's.
-        LocalLabel label {};   ///< Where it starts.
-    };
     /// Whether a typed leaf host function may have the signature @p parameters to @p results: numbers and
     /// V128s alone (runtime::IsTypedHostSignature).
     [[nodiscard]] static bool typedLeafSignature(std::span<intermediate::Type const> parameters,
                                                  std::span<intermediate::Type const> results);
     /// A host-call path's typed leaf branch (docs/design/typed-host-functions.md): when the row's context is
-    /// a runtime::TypedHostRecord, bl to the function's shared sequence of the signature, then on to @p
-    /// cellResults (results in cells) or the path's end; otherwise on to @p generic.
+    /// a runtime::TypedHostRecord, bl to the module's adapter of the signature (emitHostAdapter()), then on
+    /// to
+    /// @p cellResults (results in cells), the path's end, the generic path @p generic or the pending exit, as
+    /// its status says; otherwise on to @p generic.
     void typedLeafSite(IAssembler& assembler,
                        OutOfLinePath const& path,
+                       std::span<intermediate::Type const> parameters,
                        std::span<intermediate::Type const> results,
                        LocalLabel cellResults,
                        LocalLabel generic);
-    /// The shared sequence @p body: the native call itself, entered by bl with the row's record in x13.
-    void typedLeafBody(IAssembler& assembler, TypedLeafBody const& body);
-    /// An inline poll at @p site on the stored countdown, as entryPoll()'s, in the frame: its slow path
-    /// PollSlow's, deferred.
-    void hostLeafPoll(IAssembler& assembler, uint32_t instruction, runtime::PollSite site);
     void tailCall(IAssembler& assembler, uint32_t instruction, Pseudo pseudo);
     void moveTailArguments(IAssembler& assembler, uint64_t outgoing);
     void describeBuiltFrame(IAssembler& assembler);
@@ -518,8 +510,7 @@ class FunctionLowering final: public IPseudoExpander
     uint64_t _incomingStackBytes = 0;
     std::pmr::vector<TrapSite> _trapSites;
     std::pmr::vector<OutOfLinePath> _deferred;
-    std::pmr::vector<TypedLeafBody> _typedLeafBodies; ///< The typed leaf sequences the host paths reach.
-    std::pmr::vector<uint64_t> _directTailBranches;   ///< directTailBranches().
+    std::pmr::vector<uint64_t> _directTailBranches; ///< directTailBranches().
     std::optional<LocalLabel> _pendingExit {};
     std::optional<LocalLabel> _unwoundExit {}; ///< unwoundExit(), once named.
     std::size_t _prologueTrapSites = 0;        ///< The trap sites the prologue named, which every body keeps.
@@ -546,6 +537,23 @@ void callStubNow(IAssembler& assembler,
                  std::optional<int64_t> operand,
                  LocalLabel failed,
                  std::pmr::memory_resource& memory);
+
+/// The register a host-call path passes a typed leaf host adapter the row's runtime::TypedHostRecord in: no
+/// argument's (the internal convention passes them in x0–x7 and v0–v7).
+inline constexpr auto HostAdapterRecord = GeneralRegister::X13;
+
+using machine::HostAdapterStatus; // returned in x17
+
+/// Emits the typed leaf host adapter of @p parameters to @p results at @p entry
+/// (docs/design/typed-host-functions.md): entered by bl from a host-call path, the row's record in
+/// HostAdapterRecord, it checks the host frame's stack values and polls at FunctionEntry, calls the record's
+/// thunk with the arguments as its words, polls at HostReturn, and places a single result in its register
+/// (several, or a V128, the thunk left in the host scratch), returning its HostAdapterStatus in x17.
+void emitHostAdapter(IAssembler& assembler,
+                     std::span<intermediate::Type const> parameters,
+                     std::span<intermediate::Type const> results,
+                     LocalLabel entry,
+                     std::pmr::memory_resource& memory);
 
 /// Calls runtime stub @p stub as callStubNow() does, its third argument the register @p operand.
 void callStubWith(IAssembler& assembler, RuntimeStub stub, GeneralRegister operand, LocalLabel failed);
