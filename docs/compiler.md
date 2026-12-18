@@ -193,6 +193,30 @@ the interrupter's state with acquire ordering, so the argument holds on every ta
 every register the host call clobbers but `PollScratch` (rax) (`pollKeptRegisters()`), on the stack below the
 frame.
 
+### Calls of a leaf
+
+A call reloads the context after it, since its callee may have charged steps, grown a memory or polled the
+store. A callee whose body is MVP instructions with no `loop`, no call and no `memory.grow`
+(`chargesOnlyItsEntry()` in `translation/Translator.cpp`) can do none of that: it charges its entry's step and
+returns. For a direct `call` of such a function, the caller keeps every context value (memory 0's base and bound
+stay in registers) and takes the countdown as `CountdownPastEntry` of the one it stored before the call
+(`countdown_past_entry` in the IR) (#42):
+
+| Target | `countdown_past_entry` | Instructions |
+|---|---|---|
+| x86-64 | `mov r, c; sub r, 1; cmovb r, c` | 3 |
+| arm64 | `subs t, c, #1; csel r, t, c, hs` | 2 |
+
+It is the callee's countdown, so the state still holds it (`CountdownRule::FollowsStored`) and no store precedes
+the next call. Without it, the caller waited on the callee's decrement of the stored countdown, and so did its next
+access, through memory 0's base reloaded behind it; `ratelimit`, a loop that calls an empty
+`benchmark_black_box` per hit, took 1.17 of Wasmtime's time with guard pages on both sides, and takes 1.02 of it.
+
+**Why one less.** The step charge is unchanged, at the callee's entry, so a step limit traps where it did. On an
+unobserved store the countdown lent is all the steps left, so a callee that returns charged exactly one from it.
+An observed store lends a countdown of 0, its every poll takes the slow path, and the slow path lends 0 again:
+the subtraction borrows only from 0, and the result is then 0, not one less.
+
 ## The execution budget and per-invocation state
 
 The executor lends steps and stack values through P4's `PollGate` into `ExecutionState` at entry; generated

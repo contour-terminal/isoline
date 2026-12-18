@@ -132,6 +132,36 @@ binary::TableType const& ModuleIndex::tableType(uint32_t table) const noexcept
 
 namespace
 {
+    /// What a callee charges the step countdown, as far as the call site can tell, and so what the caller
+    /// does after it returns.
+    enum class CalleeCharge : uint8_t
+    {
+        /// Anything: the caller reloads the context the callee may have changed (loadContext()).
+        Unknown,
+        /// Its entry's step alone, and no other context value (chargesOnlyItsEntry()): the caller keeps its
+        /// context and takes the countdown as one less (countdownPastEntry), without a reload (#42).
+        EntryOnly,
+    };
+
+    /// Whether a function with @p body charges its entry's step and nothing else, and leaves the context
+    /// values as it found them: MVP instructions with no loop, no call and no memory.grow, so that it charges
+    /// no back edge, calls no stub or host, and moves no memory (#42). Any instruction of a later proposal
+    /// counts as one that might, so that a new instruction is never let in unexamined.
+    [[nodiscard]] bool chargesOnlyItsEntry(std::span<binary::Instruction const> body) noexcept
+    {
+        return std::ranges::all_of(body, [](binary::Instruction const& instruction) {
+            switch (instruction.opcode)
+            {
+                case binary::Opcode::Loop:
+                case binary::Opcode::Call:
+                case binary::Opcode::CallIndirect:
+                case binary::Opcode::MemoryGrow: return false;
+                default:
+                    return !binary::OpcodeTable[std::to_underlying(instruction.opcode)].proposal.has_value();
+            }
+        });
+    }
+
     using intermediate::BlockId;
     using intermediate::BranchTo;
     using intermediate::Builder;
@@ -413,11 +443,12 @@ namespace
         [[nodiscard]] Outcome calleeTypes(binary::FuncType const& type);
         /// A call that is a safepoint (P5b Decision D16), the countdown stored: emitted with its roots and,
         /// inside a try_table, its exception edges, whose landing pads follow; its results then replace its
-        /// @p arguments on the stack and the context is reloaded.
+        /// @p arguments on the stack and the context is reloaded, or kept as @p charge allows (afterCall()).
         [[nodiscard]] Outcome safepointCall(Operation operation,
                                             std::span<ValueId const> operands,
                                             std::span<uint64_t const> immediates,
-                                            uint32_t arguments);
+                                            uint32_t arguments,
+                                            CalleeCharge charge);
 
         // --- exception handling (ExceptionTranslation.hpp)
         [[nodiscard]] Outcome throwOf(uint32_t tag);
@@ -444,14 +475,18 @@ namespace
         /// call_ref and return_call_ref: checkFunctionReference, then the call through its dispatch row.
         [[nodiscard]] Outcome callReference(binary::Instruction const& instruction, CallFormRow const& form);
         /// How a call of @p form ends, its checks done and the countdown stored: @p operation of @p operands
-        /// and @p immediates, its results replacing its @p arguments on the stack and the context reloaded;
-        /// or, for a tail call, the frame released and the terminator, after which the code is unreachable
-        /// (P5b Decision D7).
+        /// and @p immediates, its results replacing its @p arguments on the stack and the context reloaded,
+        /// or kept as @p charge allows (afterCall()); or, for a tail call, the frame released and the
+        /// terminator, after which the code is unreachable (P5b Decision D7).
         [[nodiscard]] Outcome endCall(CallFormRow const& form,
                                       Operation operation,
                                       std::span<ValueId const> operands,
                                       std::span<uint64_t const> immediates,
-                                      uint32_t arguments);
+                                      uint32_t arguments,
+                                      CalleeCharge charge);
+        /// The context after a call whose callee charges as @p charge says: reloaded, or for EntryOnly kept,
+        /// the countdown one less (countdownPastEntry).
+        void afterCall(CalleeCharge charge);
         /// br_on_null to the label @p depth deep, of the instruction at @p index (for its branch hint).
         [[nodiscard]] Outcome branchOnNull(uint32_t index, uint32_t depth);
         /// br_on_non_null to the label @p depth deep, of the instruction at @p index (for its branch hint).
@@ -1200,8 +1235,12 @@ namespace
             storeCountdown();
         auto const imported = callee < _input.index.importedFunctionCount();
         auto const operation = imported ? form.onImport : form.operation;
-        if (auto ended =
-                endCall(form, operation, top(arguments), std::array { uint64_t { callee } }, arguments);
+        auto const charge =
+            !imported && chargesOnlyItsEntry(_module.code[callee - _input.index.importedFunctionCount()].body)
+                ? CalleeCharge::EntryOnly
+                : CalleeCharge::Unknown;
+        if (auto ended = endCall(
+                form, operation, top(arguments), std::array { uint64_t { callee } }, arguments, charge);
             !ended)
             return ended;
         // A defined callee polls at its entry, flag included, before it returns: a call at a loop's own level
@@ -1216,7 +1255,8 @@ namespace
                                               Operation operation,
                                               std::span<ValueId const> operands,
                                               std::span<uint64_t const> immediates,
-                                              uint32_t arguments)
+                                              uint32_t arguments,
+                                              CalleeCharge charge)
     {
         if (form.ending == CallEnding::Tail)
         {
@@ -1232,18 +1272,32 @@ namespace
             return {};
         }
         if (isSafepointing())
-            return safepointCall(operation, operands, immediates, arguments);
+            return safepointCall(operation, operands, immediates, arguments, charge);
         auto const results = _builder.emit(operation, _resultScratch, operands, immediates);
         _stack.resize(_stack.size() - arguments);
         _stack.insert(_stack.end(), results.begin(), results.end());
-        loadContext();
+        afterCall(charge);
         return {};
+    }
+
+    void Translation::afterCall(CalleeCharge charge)
+    {
+        if (charge == CalleeCharge::Unknown)
+        {
+            loadContext();
+            return;
+        }
+        // The state holds the countdown the callee left, which this one is: no store needed before a next
+        // call.
+        _context[0] = emitValue(Operation::CountdownPastEntry, Type::I64, std::array { _context[0] });
+        _storedCountdown = _context[0];
     }
 
     Translation::Outcome Translation::safepointCall(Operation operation,
                                                     std::span<ValueId const> operands,
                                                     std::span<uint64_t const> immediates,
-                                                    uint32_t arguments)
+                                                    uint32_t arguments,
+                                                    CalleeCharge charge)
     {
         auto const site = collectRoots(arguments);
         if (!site)
@@ -1272,7 +1326,7 @@ namespace
             markException(result, _callee->results[static_cast<std::size_t>(position)]);
             _stack.push_back(result);
         }
-        loadContext();
+        afterCall(charge);
         return {};
     }
 
@@ -1770,7 +1824,8 @@ namespace
                        form.operation,
                        _arguments,
                        std::array { uint64_t { typeIndex }, uint64_t { table } },
-                       arguments);
+                       arguments,
+                       CalleeCharge::Unknown);
     }
 
     bool Translation::isShared(uint32_t memory) const noexcept
@@ -2055,7 +2110,12 @@ namespace
         _arguments.push_back(row);
         auto const passed = top(arguments);
         _arguments.insert(_arguments.end(), passed.begin(), passed.end());
-        return endCall(form, form.operation, _arguments, std::array { uint64_t { typeIndex } }, arguments);
+        return endCall(form,
+                       form.operation,
+                       _arguments,
+                       std::array { uint64_t { typeIndex } },
+                       arguments,
+                       CalleeCharge::Unknown);
     }
 
     Translation::Outcome Translation::branchOnNull(uint32_t index, uint32_t depth)

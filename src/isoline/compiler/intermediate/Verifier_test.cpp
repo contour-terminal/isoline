@@ -1199,6 +1199,31 @@ TEST_CASE("Verifier.countdownIsStoredAtEveryTrapSite")
         fixture.builder.trap(TrapCode::Unreachable);
         CHECK(verify(fixture.function).has_value());
     }
+    SECTION("countdownPastEntry after a call is the live countdown, stored; after a poll it is refused")
+    {
+        // #42: it names the countdown a call of a callee that charges only its entry left in the state.
+        for (auto const afterCall: { true, false })
+        {
+            INFO("after a call " << afterCall);
+            auto fixture = Fixture {};
+            auto const countdown = fixture.builder.addParameter(fixture.entry, Type::I64);
+            auto const polled = poll(fixture, countdown);
+            if (afterCall)
+            {
+                storeCountdown(fixture, polled);
+                std::ignore = fixture.builder.emit(Operation::Call, {}, {}, std::array { uint64_t { 0 } });
+            }
+            auto const past = fixture.builder.emit(
+                Operation::CountdownPastEntry, std::array { Type::I64 }, std::array { polled });
+            // Stored as it is, and a trap site after it, which needs no store.
+            storeCountdown(fixture, past[0]);
+            trapIf(fixture);
+            if (afterCall)
+                CHECK(verify(fixture.function).has_value());
+            else
+                CHECK(refusal(fixture.function).code == VerifierErrorCode::CountdownNotStored);
+        }
+    }
     SECTION(
         "a loop whose back edge polls: its header's trap sites need a store; a merge needs every edge stored")
     {

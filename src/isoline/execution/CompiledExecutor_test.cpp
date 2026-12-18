@@ -1279,6 +1279,55 @@ TEST_CASE("Contract.aTailCallHandsItsCountdownOverAsTheReferenceCounts")
         }
 }
 
+TEST_CASE("Contract.aLeafCallKeepsTheCountdownAsTheReferenceCounts")
+{
+    // #42: a callee that charges only its entry's step leaves its caller's countdown one less without a
+    // reload, and 0 where an observed store lends none. Every step limit (the countdown reaching 0 at each
+    // leaf's entry and at each back edge), both modes: the outcome, the steps and the frames charged are the
+    // reference's; observed, so are the poll sites.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Wat = std::string_view { R"((module
+  (memory 1)
+  (func $empty)
+  (func $store (param i32) (result i32)
+    (i32.store (i32.const 16) (local.get 0))
+    (if (result i32) (i32.and (local.get 0) (i32.const 1))
+      (then (i32.load (i32.const 16))) (else (i32.const 2))))
+  (func $loop (param i32) (result i32) (local i32)
+    (loop $again
+      (call $empty)
+      (local.set 1 (i32.add (local.get 1) (call $store (local.get 0))))
+      (br_if $again (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+    (i32.add (local.get 1) (i32.load (i32.const 16)))))
+)" };
+    constexpr auto Loop = uint32_t { 2 };
+    auto const arguments = std::vector { i32(3) };
+    auto const unlimited = runReference(moduleOf(Wat), Loop, arguments);
+    REQUIRE(unlimited.outcome.has_value());
+    for (auto const mode: { Deterministic, Production })
+        for (auto const maxSteps: std::views::iota(uint64_t { 1 }, unlimited.steps + 2))
+        {
+            CAPTURE(static_cast<int>(mode), maxSteps);
+            auto limits = HarnessLimits;
+            limits.maxSteps = maxSteps;
+            auto const options = InstanceOptions { .limits = limits };
+            auto const reference = runReference(moduleOf(Wat), Loop, arguments, options);
+            auto instance = compiled(Wat, options, mode);
+            CHECK(instance->call(Loop, arguments) == reference.outcome);
+            CHECK(instance->store().used(Limit::Steps) == reference.steps);
+            CHECK(instance->store().chargedStackValues() == 0);
+        }
+    auto referencePolls = PollRecorder {};
+    auto const reference =
+        runReference(moduleOf(Wat), Loop, arguments, InstanceOptions { .observer = &referencePolls });
+    auto polls = PollRecorder {};
+    auto instance = compiled(Wat, InstanceOptions { .observer = &polls });
+    CHECK(instance->call(Loop, arguments) == reference.outcome);
+    CHECK(polls.sites() == referencePolls.sites());
+    CHECK(instance->store().used(Limit::Steps) == reference.steps);
+}
+
 TEST_CASE("Contract.aTailEnteredFrameExhaustsTheNativeStackCleanly")
 {
     // The native stack check of a callee entered at its tail entry runs as at its entry: under a small

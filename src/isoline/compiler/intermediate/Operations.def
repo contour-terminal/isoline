@@ -283,6 +283,10 @@ ISOLINE_OPERATION(StoreGlobal, "store_global", Wasm, None, WritesMemory, Global)
 ISOLINE_OPERATION(LoadContext, "load_context", None, FromImmediate, ReadsContext, ContextType)
 ISOLINE_OPERATION(StoreContext, "store_context", Any, None, Poll, Context)
 ISOLINE_OPERATION(TrapCountdown, "trap_countdown", I64, None, Poll, None)
+// countdownPastEntry(countdown) is the countdown a call left in the execution state when its callee charges
+// its entry's step and nothing else (translation's chargesOnlyItsEntry()): one less, or 0 where it was 0, an
+// observed store lending none. The caller takes it without reloading the state, which holds the same (#42).
+ISOLINE_OPERATION(CountdownPastEntry, "countdown_past_entry", I64, I64, ReadsContext, None)
 
 // The execution budget: poll(countdown, flag) at a PollSite tests the store's interrupt flag, whose address
 // interruptFlagAddress is, and returns the countdown after it; pollStored polls the countdown the execution

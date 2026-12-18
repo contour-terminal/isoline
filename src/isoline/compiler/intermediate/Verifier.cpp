@@ -1043,6 +1043,11 @@ namespace
                         if (state.stored != Countdown::Stored && report == Report::Yes)
                             return fault(VerifierErrorCode::CountdownNotStored, block, index);
                         break;
+                    case CountdownRule::FollowsStored:
+                        if (state.stored != Countdown::Stored && report == Report::Yes)
+                            return fault(VerifierErrorCode::CountdownNotStored, block, index);
+                        state.live = LiveCountdowns::only(_function.operands(instruction.results)[0]);
+                        break;
                 }
             }
             return state;

@@ -428,6 +428,57 @@ TEST_CASE("Translator.aLoopThatAlwaysCallsLeavesTheInterruptToTheCallee")
     }
 }
 
+TEST_CASE("Translator.aCallOfALeafKeepsTheContext")
+{
+    // #42: a callee of MVP instructions with no loop, no call and no memory.grow charges its entry's step and
+    // nothing else, so its caller keeps every context value and takes the countdown as one less
+    // (countdown_past_entry) instead of reloading the context. Any other callee's call reloads it.
+    struct Row
+    {
+        std::string_view name;
+        std::string_view callee; ///< `$f`'s body, of type (param i32) (result i32).
+        bool reloads = false;    ///< Whether the call reloads the context.
+    };
+    auto const rows = std::to_array<Row>({
+        { .name = "an empty callee", .callee = "(local.get 0)" },
+        { .name = "branches, memory and globals",
+          .callee = "(block (br_if 0 (local.get 0))) (global.set $g (i32.load (local.get 0)))"
+                    " (if (result i32) (local.get 0) (then (i32.const 1)) (else (i32.const 2)))" },
+        { .name = "a loop", .callee = "(loop $l (br_if $l (local.get 0))) (local.get 0)", .reloads = true },
+        { .name = "a call", .callee = "(call $f (local.get 0))", .reloads = true },
+        { .name = "a call_indirect",
+          .callee = "(call_indirect (param i32) (result i32) (local.get 0) (i32.const 0))",
+          .reloads = true },
+        { .name = "memory.grow", .callee = "(memory.grow (local.get 0))", .reloads = true },
+        { .name = "an instruction of a later proposal",
+          .callee = "(i32.extend8_s (local.get 0))",
+          .reloads = true },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const wat =
+            std::format("(module (memory 1) (global $g (mut i32) (i32.const 0)) (table 1 funcref)"
+                        " (func $f (param i32) (result i32) {})"
+                        " (func (param i32) (result i32) (call $f (local.get 0)))"
+                        " (func (param i32) (result i32) (local.get 0)))",
+                        row.callee);
+        auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+        INFO((bytes ? std::string {} : isoline::text::specMessage(bytes.error())));
+        REQUIRE(bytes.has_value());
+        auto const caller = translateOf(*bytes, Options { .codeIndex = 1 });
+        REQUIRE(caller->function.has_value());
+        auto const text = caller->text();
+        INFO(text);
+        // The entry loads the context, as a function without calls does; a reload loads it all again.
+        auto const plain = translateOf(*bytes, Options { .codeIndex = 2 });
+        REQUIRE(plain->function.has_value());
+        auto const entryLoads = countOf(plain->text(), " = load_context");
+        CHECK(countOf(text, " = load_context") == entryLoads * (row.reloads ? 2U : 1U));
+        CHECK(countOf(text, " = countdown_past_entry v") == (row.reloads ? 0U : 1U));
+    }
+}
+
 TEST_CASE("Translator.anEdgeStoresTheCountdownForItselfAlone")
 {
     // (loop (br_if 1 (local.get 0)) (unreachable)): the taken br_if returns, in an edge block of its own

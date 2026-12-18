@@ -53,7 +53,9 @@ namespace
 /// number of each) and across a loop, a frame past a page (a probe loop), a loop; every one returns.
 [[nodiscard]] std::string framesModule()
 {
-    auto text = std::string { "(module\n (func $id (param i64) (result i64) local.get 0)\n"
+    // $id holds a loop, so that its calls reload the context rather than keep the countdown live across
+    // them (#42), as the saves counted below assume.
+    auto text = std::string { "(module\n (func $id (param i64) (result i64) (loop) local.get 0)\n"
                               " (func $saves (param $a i64) (param $f f64) (result f64)\n" };
     for (auto const index: std::views::iota(0, 5))
         text += std::format("  (local $i{0} i64) (local $g{0} f64)\n", index);
