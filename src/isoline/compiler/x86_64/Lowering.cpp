@@ -3655,10 +3655,22 @@ void emitHostAdapter(Assembler& assembler,
     auto const failed = assembler.label();
     // Its frame: one allocation, the thunk's outgoing area (and Microsoft x64's result area) with the return
     // address realigned, made first and released last, so that every way out is the canonical epilogue.
-    auto const thunkTypes = std::pmr::vector<Type>(
-        std::ranges::count(parameters, Type::V128) + parameters.size() + 2, Type::I64, &memory);
-    auto const host =
-        machine::assignCall(conventions.host, thunkTypes, std::array { Type::I64, Type::I64 }, memory);
+    // Each number a 64-bit word; each V128 a native vector in the convention's xmm registers under System V,
+    // whose thunk takes it so (ISOLINE_TYPED_HOST_NATIVE_VECTORS), and two words under Microsoft x64, which
+    // passes a vector by reference. A V128 result comes back in xmm0 under System V, in both words else.
+    auto const native = conventions.host.convention == machine::Convention::SystemV;
+    auto const vectorResult = results.size() == 1 && results[0] == Type::V128;
+    auto thunkTypes = std::pmr::vector<Type>(2, Type::I64, &memory);
+    for (auto const type: parameters)
+    {
+        thunkTypes.push_back(type == Type::V128 && native ? Type::V128 : Type::I64);
+        if (type == Type::V128 && !native)
+            thunkTypes.push_back(Type::I64);
+    }
+    auto const thunkResults = vectorResult && native
+                                  ? std::pmr::vector<Type>({ Type::V128 }, &memory)
+                                  : std::pmr::vector<Type>({ Type::I64, Type::I64 }, &memory);
+    auto const host = machine::assignCall(conventions.host, thunkTypes, thunkResults, memory);
     auto const lead = host.resultPointer.has_value() ? std::size_t { 1 } : 0;
     auto const resultArea = static_cast<int64_t>(host.arguments.memoryBytes);
     auto const bytes =
@@ -3745,11 +3757,26 @@ void emitHostAdapter(Assembler& assembler,
     {
         auto const& source = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
         words.push_back(Word { .type = type, .part = 0, .source = source });
-        if (type == Type::V128)
+        if (type == Type::V128 && !native)
             words.push_back(Word { .type = type, .part = 1, .source = source });
     }
     auto const destinationOf = [&](std::size_t word) {
         return host.arguments.locations[lead + 2 + word];
+    };
+    // A native V128 argument into xmm register @p target from its source.
+    auto const loadVector = [&](PhysicalRegister target, Word const& word) {
+        if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
+        {
+            if (*inRegister != target)
+                emit(Mnemonic::MovapsRR, { operandOf(target), operandOf(*inRegister) });
+            return;
+        }
+        auto const offset = bytes + SavedFramePointerBytes + ReturnAddressBytes
+                            + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes);
+        emit(Mnemonic::MovupsRM, { operandOf(target), at(Gpr::Rsp, offset) });
+    };
+    auto const isNativeVector = [&](Word const& word) {
+        return native && word.type == Type::V128;
     };
     // A word into general register @p target from its source.
     auto const load = [&](Gpr target, Word const& word) {
@@ -3782,6 +3809,13 @@ void emitHostAdapter(Assembler& assembler,
         auto const destination = destinationOf(static_cast<std::size_t>(index));
         if (auto const* const slot = std::get_if<machine::StackOffset>(&destination))
         {
+            if (isNativeVector(word))
+            {
+                loadVector(physical(Xmm::Xmm15), word);
+                emit(Mnemonic::MovupsMR,
+                     { at(Gpr::Rsp, static_cast<int64_t>(slot->bytes)), physicalOperand(Xmm::Xmm15) });
+                continue;
+            }
             load(Gpr::Rax, word);
             emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, static_cast<int64_t>(slot->bytes)), gpr(Gpr::Rax) });
         }
@@ -3806,6 +3840,19 @@ void emitHostAdapter(Assembler& assembler,
         auto const destination = destinationOf(static_cast<std::size_t>(index));
         if (isGeneral(destination) && !isGeneral(word.source))
             load(static_cast<Gpr>(std::get<PhysicalRegister>(destination).number), word);
+    }
+    // Native V128s into their xmm registers, the lowest first: a V128's register is at or below its
+    // parameter's, which every float before it pushes up in the internal convention and not in the thunk's,
+    // so none is overwritten before it is read; the floats left for words above.
+    for (auto const [index, word]: core::views::enumerate(words))
+    {
+        auto const destination = destinationOf(static_cast<std::size_t>(index));
+        auto const* const target = std::get_if<PhysicalRegister>(&destination);
+        if (!isNativeVector(word) || target == nullptr)
+            continue;
+        if (auto const* const source = std::get_if<PhysicalRegister>(&word.source))
+            Require(target->number <= source->number);
+        loadVector(*target, word);
     }
     auto const registerOf = [&](std::size_t position) {
         return static_cast<Gpr>(std::get<PhysicalRegister>(host.arguments.locations[position]).number);
@@ -3839,7 +3886,8 @@ void emitHostAdapter(Assembler& assembler,
     // 4. A leaf's HostReturn poll first, trap or not, as runtime::callHostFunction() polls: its own trap
     // replaces the host's. A context callable's call took its polls in the executor's frame, and says how it
     // ended.
-    // A V128 result comes back whole in rax and rdx, its status apart in the frame (vectorStatus), read into
+    // A V128 result comes back in xmm0 (System V) or whole in rax and rdx, its status apart in the frame
+    // (vectorStatus), read into
     // r10.
     auto const vector = results.size() == 1 && results[0] == Type::V128;
     auto const status = vector ? Gpr::R10 : Gpr::Rax;
@@ -3879,9 +3927,19 @@ void emitHostAdapter(Assembler& assembler,
     if (vector)
     {
         auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
-        emit(Mnemonic::MovqXR, { operandOf(target), gpr(Gpr::Rax) });
-        emit(Mnemonic::MovqXR, { physicalOperand(Xmm::Xmm15), gpr(Gpr::Rdx) });
-        emit(Mnemonic::PunpcklqdqRR, { operandOf(target), physicalOperand(Xmm::Xmm15) });
+        if (native)
+        {
+            // In xmm0, as System V returns a vector.
+            auto const returned = std::get<PhysicalRegister>(host.results.locations[0]);
+            if (target != returned)
+                emit(Mnemonic::MovapsRR, { operandOf(target), operandOf(returned) });
+        }
+        else
+        {
+            emit(Mnemonic::MovqXR, { operandOf(target), gpr(Gpr::Rax) });
+            emit(Mnemonic::MovqXR, { physicalOperand(Xmm::Xmm15), gpr(Gpr::Rdx) });
+            emit(Mnemonic::PunpcklqdqRR, { operandOf(target), physicalOperand(Xmm::Xmm15) });
+        }
     }
     else if (results.size() == 1)
     {
@@ -3906,16 +3964,29 @@ void emitHostAdapter(Assembler& assembler,
     // The HostReturn poll's slow path: PollSlow, the outcome kept around it; nothing else lives here.
     assembler.bind(slowReturn);
     auto const pollFailed = assembler.label();
+    // A native V128 result waits in xmm0, which PollSlow may clobber: kept below the pair, 16 bytes more.
+    auto const keepsVector = vector && native;
+    auto const keptBytes = keepsVector ? int64_t { 32 } : int64_t { 16 };
     emit(Mnemonic::Push64R, { gpr(Gpr::Rax) });
     emit(Mnemonic::Push64R, { gpr(Gpr::Rdx) });
+    if (keepsVector)
+    {
+        emit(Mnemonic::Sub64RI8, { gpr(Gpr::Rsp), immediate(16) });
+        emit(Mnemonic::MovupsMR, { at(Gpr::Rsp, 0), physicalOperand(Xmm::Xmm0) });
+    }
     callStub(RuntimeStub::PollSlow,
              static_cast<int64_t>(std::to_underlying(runtime::PollSite::HostReturn)),
              pollFailed);
+    if (keepsVector)
+    {
+        emit(Mnemonic::MovupsRM, { physicalOperand(Xmm::Xmm0), at(Gpr::Rsp, 0) });
+        emit(Mnemonic::Add64RI8, { gpr(Gpr::Rsp), immediate(16) });
+    }
     emit(Mnemonic::Pop64R, { gpr(Gpr::Rdx) });
     emit(Mnemonic::Pop64R, { gpr(Gpr::Rax) });
     assembler.jumpTo(polled);
     assembler.bind(pollFailed);
-    emit(Mnemonic::Add64RI8, { gpr(Gpr::Rsp), immediate(16) });
+    emit(Mnemonic::Add64RI8, { gpr(Gpr::Rsp), immediate(keptBytes) });
     clearStatus();
     assembler.jumpTo(pending);
     // The Abrupt the thunk left in the frame, pending: the stub never succeeds.

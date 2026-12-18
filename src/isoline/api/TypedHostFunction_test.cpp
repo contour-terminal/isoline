@@ -265,13 +265,12 @@ TEST_CASE("TypedHostFunction.theThunkTakesAVectorAsTheHostPassesOneAndReturnsItW
     REQUIRE(record != nullptr);
     auto frame = TypedHostFrame {};
 #if ISOLINE_TYPED_HOST_NATIVE_VECTORS
-    // A native vector in, a native vector out (arm64): no move between the register files.
+    // A native vector in, a native vector out (arm64, x86-64 System V): no move between the register files.
     using Native = isoline::runtime::typed::NativeVector;
     using Thunk = Native (*)(void const*, TypedHostFrame*, uint64_t, Native) noexcept;
     auto const result = std::bit_cast<Thunk>(record->thunk)(
         record->callable, &frame, 5, isoline::runtime::typed::nativeVectorOf(10, 20));
-    CHECK(vgetq_lane_u64(result, 0) == 25U);
-    CHECK(vgetq_lane_u64(result, 1) == 10U);
+    CHECK(std::bit_cast<std::array<uint64_t, 2>>(result) == std::array<uint64_t, 2> { 25, 10 });
 #else
     // Two words in, the low 64 bits first; the result whole in the result's two words.
     auto const result = callThunk(*record, frame, uint64_t { 5 }, uint64_t { 10 }, uint64_t { 20 });

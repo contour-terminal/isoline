@@ -16,10 +16,14 @@
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Value.hpp>
 
+// Whether a typed host function's thunk takes and returns V128s as native vectors, in vector registers
+// (docs/design/typed-host-functions.md): arm64's, whose compiler passes them so on every ABI it runs, and
+// x86-64's under System V; Microsoft x64 passes a vector by reference, so its thunks take two words.
 #if defined(__aarch64__) || defined(_M_ARM64)
     #include <arm_neon.h>
-    /// Whether a typed host function's thunk takes and returns V128s as native vectors, in vector registers
-    /// (docs/design/typed-host-functions.md): arm64's, whose compiler passes them so on every ABI it runs.
+    #define ISOLINE_TYPED_HOST_NATIVE_VECTORS 1
+#elif defined(__x86_64__) && !defined(_WIN32)
+    #include <emmintrin.h>
     #define ISOLINE_TYPED_HOST_NATIVE_VECTORS 1
 #else
     #define ISOLINE_TYPED_HOST_NATIVE_VECTORS 0
@@ -165,7 +169,11 @@ struct TypedResults<std::tuple<Rs...>>
 
 #if ISOLINE_TYPED_HOST_NATIVE_VECTORS
 /// A V128 as the host's compiler passes a vector in a vector register.
+    #if defined(__aarch64__) || defined(_M_ARM64)
 using NativeVector = uint64x2_t;
+    #else
+using NativeVector = __m128i;
+    #endif
 
 /// What a typed host function's native thunk takes @p T as: a native vector for a V128, else a 64-bit word.
 template <typename T>
@@ -176,7 +184,7 @@ template <typename T>
 [[nodiscard]] T fromNative(NativeParameter<T> parameter) noexcept
 {
     if constexpr (std::is_same_v<T, V128>)
-        return V128 { .lanes = { vgetq_lane_u64(parameter, 0), vgetq_lane_u64(parameter, 1) } };
+        return V128 { .lanes = std::bit_cast<std::array<uint64_t, 2>>(parameter) };
     else
         return TypedValue<T>::fromWords(&parameter);
 }
@@ -184,7 +192,7 @@ template <typename T>
 /// The native vector of @p low and @p high.
 [[nodiscard]] inline NativeVector nativeVectorOf(uint64_t low, uint64_t high) noexcept
 {
-    return vcombine_u64(vcreate_u64(low), vcreate_u64(high));
+    return std::bit_cast<NativeVector>(std::array<uint64_t, 2> { low, high });
 }
 #endif
 
