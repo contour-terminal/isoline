@@ -105,7 +105,7 @@ The callable's shape decides what its call must do, and the cheap kind pays only
 - **A leaf callable** takes no `HostContext`. It cannot reach the store: it cannot re-enter the guest, add an
   exception, read `Store::used()`, sweep, switch stacks or publish code. So its call keeps the budget lent to generated
   code (no settle and re-lend), does not count itself among the store's host calls in progress, and saves no stack
-  state. It can still trap, if it returns `std::expected`, and it can still change the floating-point environment.
+  state. It can still trap, if it returns `std::expected`.
   This is the floor path, and the deciding row's.
 - **A context callable** takes a `HostContext&` first. Before it runs, the thunk does, out of line in C++, what
   today's stub does around a host call: settles the budget (`StubCall`'s settle; `chargeFrame`, `releaseFrame` and
@@ -162,7 +162,7 @@ beyond each call site's moves.
 | A stack switch below the host frame (re-entry into a guest whose generic host suspends a fiber) | context: the stack's state saved and restored, and the instruction stream synchronized for the thread the call returned on, as `mayYield` does. A leaf cannot re-enter |
 | A host that publishes code or adds a host function or tag during the call | only a context callable can; its return path synchronizes and covers the host scratch again, as today |
 | Re-entry (`HostContext::invoke`, a nested `TypedCall`) | works as today; fast in milestone 2 |
-| Floating-point environment | both kinds: the defaults hold after the call, as `HostCallScope`'s destructor ensures today. How (an unconditional write, or a read and a branch) is chosen by measurement |
+| Floating-point environment | the owner's ruling, 2026-12-18, as for #385's typed calls: the guest runs on under the floating-point control the host left, as Wasmtime's do, so the typed path neither reads nor resets it. A context callable's `HostCallScope` resets it as today |
 | CET, PAC/BTI, unwind tables | the thunk is ordinary C++; the call site follows the rules the verifier holds today |
 
 ### The object format

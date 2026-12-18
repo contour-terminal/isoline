@@ -36,8 +36,8 @@ Milestone 2 (nested calls) gets its own plan after phase 2 is merged.
 
 1. A compiler or the guest folding the loop away: each call's argument must depend on the last result, and the
    checksum must equal the call count (Task 1).
-2. A leaf host that changes the rounding mode and returns: the guest's next float operation must round to nearest
-   (Task 3), unless the owner rules otherwise (see Task 2).
+2. A context host that changes the rounding mode and returns: `HostCallScope` still restores the defaults, as today
+   (phase 2); a leaf's change reaches the guest by the owner's ruling, and a test pins that (Task 3).
 3. An interrupt raised while the host runs: the call must trap `Interrupted` at `HostReturn`, with the same step count
    as the generic path (Task 3).
 4. A host trap, then a second call on the same store: the store must be usable and its budget fresh (Task 3).
@@ -84,15 +84,10 @@ Milestone 2 (nested calls) gets its own plan after phase 2 is merged.
 - [ ] Run it on the Mac; count instructions on arm64 and x86-64 (callgrind, the 12'000 − 2'000 method); post the
   tables on the issue. PR, merged.
 
-## Task 2: What the checks cost
+## Task 2: The floating-point environment (ruled)
 
-**Produces:** kinds `fp-reset` and `fp-check` of `isoline-calls-runner`: the time of writing the IEEE defaults to the
-floating-point control register, and of reading it and comparing, in the same loop.
-
-- [ ] Both kinds, both architectures; post the numbers on the issue.
-- [ ] Ask the owner whether the leaf path resets the floating-point environment after the host returns (the design)
-  or leaves it as the host left it, as the 2026-12-18 ruling on #385 does for typed calls into the guest. Record the
-  answer in the design.
+The owner ruled on 2026-12-18, before measuring, as for #385: the leaf path neither reads nor resets the
+floating-point control after the host returns. Nothing to build; the design records it.
 
 ## Task 3: The arm64 prototype
 
@@ -106,11 +101,10 @@ floating-point control register, and of reading it and comparing, in the same lo
   `uint64_t thunk(TypedHostRecord const*, ExecutionState*, uint32_t)`, the status in the upper word.
 - [ ] The arm64 host path: when the row's `context` is not null, the design's steps 1 to 6 for a leaf: exit frame,
   inline `FunctionEntry` poll, inline frame charge of `hostFrameCost()`, the call, the status test into today's
-  pending path, the release, the new inline `HostReturn` poll (out of line when observed), the floating-point
-  environment as Task 2 decides.
+  pending path, the release, the new inline `HostReturn` poll (out of line when observed).
 - [ ] Tests, each failing when its check is taken out: `TypedHostPrototype.agreesWithTheGenericPathAtEveryStepLimit`,
   `.aHostTrapLeavesTheStoreUsable`, `.anInterruptDuringTheHostTrapsAtHostReturn`, `.anObservedStorePollsOutOfLine`,
-  `.theHostsRoundingModeDoesNotReachTheGuest` (or its inverse, by Task 2's ruling),
+  `.aLeafsRoundingModeReachesTheGuest` (the ruling, pinned),
   `.callIndirectAndReturnCallReachIt`, and `.aGenericHostFunctionStillTakesTodaysPath`.
 - [ ] Measure on the Mac, then by instruction count and wall clock on Linux arm64 CI.
 
