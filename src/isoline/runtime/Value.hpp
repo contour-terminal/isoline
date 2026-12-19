@@ -190,6 +190,19 @@ template <CompositeKindLookup Kinds>
     return Ref { .kind = RefKind::Null, .heap = bottomOf(heap), .address = 0 };
 }
 
+/// @p reference viewed by the hierarchy whose top is @p view (D2): any.convert_extern (any) and
+/// extern.convert_any (extern), which rewrite its heap and never its referent, so that converting back gives
+/// the reference exactly; a null becomes that hierarchy's bottom.
+/// @param reference A reference of the other hierarchy.
+/// @param view Any or Extern.
+/// @return It, so viewed.
+[[nodiscard]] constexpr Ref viewedBy(Ref const& reference, binary::AbstractHeapType view) noexcept
+{
+    if (reference.kind == RefKind::Null)
+        return nullReference(binary::HeapType { .kind = view });
+    return Ref { .kind = reference.kind, .heap = { .kind = view }, .address = reference.address };
+}
+
 /// The null reference of @p heap's hierarchy, as every engine stores it: its heap the bottom (bottomOf()).
 /// @param heap Any heap of the hierarchy, as a type names it.
 /// @param kinds What a concrete @p heap's type index names.

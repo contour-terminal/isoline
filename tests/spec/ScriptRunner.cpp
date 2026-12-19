@@ -141,8 +141,10 @@ namespace
             }
             Failure operator()(validate::ValidationError const& error) const
             {
-                // A valid module no engine executes yet: the module is pending (PendingRows).
-                auto const stage = error.code == validate::ValidationErrorCode::UnsupportedGarbageCollection
+                // A valid module whose GC instructions the engine does not execute yet (its EngineRow's
+                // unrunnable proposals): the module is pending (PendingRows).
+                auto const stage = error.code == validate::ValidationErrorCode::UnsupportedProposal
+                                           && error.subject == std::to_underlying(Feature::GarbageCollection)
                                        ? Stage::Pending
                                        : Stage::Validate;
                 return Failure { .stage = stage, .message = validate::specMessage(error) };

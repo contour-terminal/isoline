@@ -60,7 +60,7 @@ class RecordingBarrier final: public ICollector
     /// Records a reference store into the field at @p fieldOffset of the object at @p object.
     /// @param object The object's offset.
     /// @param fieldOffset The field's or element's offset from the object's start.
-    void recordStore(HeapOffset object, uint32_t fieldOffset)
+    void recordStore(HeapOffset object, uint32_t fieldOffset) override
     {
         _stores.push_back({ .object = object, .fieldOffset = fieldOffset });
     }

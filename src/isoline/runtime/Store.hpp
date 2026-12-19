@@ -852,8 +852,9 @@ class Store
     /// per AllocationStepBytes of its size, meets a safepoint, and collects when the trigger is due or the
     /// heap has no room to grow into. No collection runs under a host function (P3) until Task 13.
     ///
-    /// Precondition (checked): no collection is paused; @p type names a struct type of the store, and
-    /// @p fields holds one value per field, of its storage type's value kind.
+    /// Precondition (checked): no collection is paused; @p type names a struct type of the store; @p fields
+    /// holds one value per field, of its storage type's value kind, and lies in no registered root source's
+    /// cells (garbagecollection::RootSourceList::holdsCellIn()).
     /// @param type The struct type's TypeId.
     /// @param fields Its field values, in order: a span the caller owns, rooted and rewritten in place while
     ///               the allocation collects, never a view over a registered source's cells (D18).
@@ -865,8 +866,9 @@ class Store
     /// struct.
     ///
     /// Precondition (checked): no collection is paused; @p type names an array type of the store; @p pending
-    /// holds one value for ArrayFill::Repeat, @p length for ArrayFill::Each, none otherwise, and @p init's
-    /// bytes are the elements' exactly for ArrayFill::Bytes.
+    /// holds one value for ArrayFill::Repeat, @p length for ArrayFill::Each, none otherwise, and lies in no
+    /// registered root source's cells, as allocateStruct()'s fields; and @p init's bytes are the elements'
+    /// exactly for ArrayFill::Bytes.
     /// @param type The array type's TypeId.
     /// @param length Its element count.
     /// @param init How its elements are filled.
@@ -889,6 +891,30 @@ class Store
 
     /// The store's GC heap (D4).
     [[nodiscard]] garbagecollection::Heap const& heap() const noexcept { return _heap; }
+
+    /// The first byte of the object at @p object, its header: what an engine reads and writes its fields and
+    /// elements through, at its layout's offsets (objectLayouts()). Valid until the next safepoint (an
+    /// allocation, a call, a throw), which may move the object.
+    ///
+    /// Precondition (checked): no collection is paused, and @p object is an object's offset (objectTypeAt()).
+    /// @param object A struct's or an array's Ref::address.
+    /// @return The object's first byte.
+    [[nodiscard]] std::byte* objectAt(garbagecollection::HeapOffset object) noexcept;
+
+    /// Reports a reference stored into the field or element at @p fieldOffset of the object at @p object to
+    /// the collector's write barrier (D4, ICollector::recordStore()). Every engine calls it at each reference
+    /// store (struct.set, array.set, array.fill, array.copy, array.init_elem) when collectorTraits().barrier
+    /// is not BarrierKind::None; an allocation's own initialization is no such store.
+    /// @param object The object's offset.
+    /// @param fieldOffset The field's or element's offset from the object's start.
+    void recordReferenceStore(garbagecollection::HeapOffset object, uint32_t fieldOffset)
+    {
+        _collector->recordStore(object, fieldOffset);
+    }
+
+    /// The store's collector (StoreServices::collector), as a test reads a decorator's record of it
+    /// (garbagecollection::testing::RecordingBarrier).
+    [[nodiscard]] garbagecollection::ICollector const& collector() const noexcept { return *_collector; }
 
     /// The TypeId an object's header names, when @p offset can be one: 8-aligned, in the active half, past
     /// its gap and before its bump offset, with a header naming an interned type. What checkValues() asks of

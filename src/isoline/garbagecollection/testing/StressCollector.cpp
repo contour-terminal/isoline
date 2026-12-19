@@ -31,6 +31,11 @@ std::expected<void, CollectionStop> StressCollector::resumeCollection(Collection
     return _inner->resumeCollection(context, mode);
 }
 
+void StressCollector::recordStore(HeapOffset object, uint32_t fieldOffset)
+{
+    _inner->recordStore(object, fieldOffset);
+}
+
 std::unique_ptr<ICollector> makeStressCollector()
 {
     return std::make_unique<StressCollector>(makeCopyingCollector(FromSpace::Poison));

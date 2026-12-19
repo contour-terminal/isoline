@@ -34,6 +34,9 @@ class StressCollector final: public ICollector
     [[nodiscard]] std::expected<void, CollectionStop> resumeCollection(CollectionContext& context,
                                                                        PollMode mode) override;
 
+    /// Tells the inner collector's barrier.
+    void recordStore(HeapOffset object, uint32_t fieldOffset) override;
+
   private:
     std::unique_ptr<ICollector> _inner;
 };

@@ -47,37 +47,6 @@ namespace
         }
         return costs;
     }
-
-    /// The index of the first GC instruction of @p instructions, if they hold one.
-    [[nodiscard]] std::optional<uint32_t> firstGarbageCollectionInstruction(
-        std::span<binary::Instruction const> instructions) noexcept
-    {
-        auto const found = std::ranges::find_if(instructions, [](binary::Instruction const& instruction) {
-            return binary::opcodeInfo(instruction.opcode).proposal == Feature::GarbageCollection;
-        });
-        if (found == instructions.end())
-            return std::nullopt;
-        return static_cast<uint32_t>(found - instructions.begin());
-    }
-
-    /// Refuses a valid module that holds a GC instruction in a function body, which no engine executes yet:
-    /// UnsupportedGarbageCollection at the first one. A constant expression's are evaluated by the runtime
-    /// (P20 Task 11). Task 12 gives the reference interpreter GC and Task 15 the fast interpreter; this goes
-    /// once they have.
-    /// @param module A module validateModule() accepted.
-    /// @return Nothing, or the refusal.
-    [[nodiscard]] std::expected<void, ValidationError> refuseGarbageCollectionInstructions(
-        binary::Module const& module)
-    {
-        auto const importedFunctions = static_cast<uint32_t>(
-            std::ranges::count(module.imports, binary::ExternKind::Func, &binary::Import::kind));
-        for (auto const [index, function]: core::views::enumerate(module.code))
-            if (auto const instruction = firstGarbageCollectionInstruction(function.body))
-                return std::unexpected { ValidationError { ValidationErrorCode::UnsupportedGarbageCollection,
-                                                           importedFunctions + static_cast<uint32_t>(index),
-                                                           *instruction } };
-        return {};
-    }
 } // namespace
 
 ValidatedModule::ValidatedModule(Key /*key*/, binary::Module module, FeatureSet features, ModuleShape shape):
@@ -117,8 +86,6 @@ std::expected<std::shared_ptr<ValidatedModule const>, ModuleError> ValidatedModu
             auto shape = validateModule(module, features, limits, order, unrunnable);
             if (!shape)
                 return std::unexpected { ModuleError { std::move(shape.error()) } };
-            if (auto const executable = refuseGarbageCollectionInstructions(module); !executable)
-                return std::unexpected { ModuleError { executable.error() } };
             return std::make_shared<ValidatedModule const>(
                 Key {}, std::move(module), features, std::move(*shape));
         });

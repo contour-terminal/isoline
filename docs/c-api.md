@@ -290,25 +290,24 @@ Reported with `ISOLINE_ERROR_VALIDATION`.
 | 31 | `SharedMemoryMustHaveMaximum` |
 | 32 | `AtomicAlignmentMustBeNatural` |
 | 33 | `NonFunctionType` |
-| 34 | `UnsupportedGarbageCollection` |
-| 35 | `MultipleSupertypes` |
-| 36 | `ForwardSupertype` |
-| 37 | `FinalSupertype` |
-| 38 | `SubtypeMismatch` |
-| 39 | `SubtypeHierarchyTooDeep` |
-| 40 | `NonStructType` |
-| 41 | `NonArrayType` |
-| 42 | `UnknownField` |
-| 43 | `PackedField` |
-| 44 | `UnpackedField` |
-| 45 | `ImmutableField` |
-| 46 | `NonDefaultableField` |
-| 47 | `PackedArray` |
-| 48 | `UnpackedArray` |
-| 49 | `ImmutableArray` |
-| 50 | `NonDefaultableArray` |
-| 51 | `NonNumericArray` |
-| 52 | `ArrayTypesDoNotMatch` |
+| 34 | `MultipleSupertypes` |
+| 35 | `ForwardSupertype` |
+| 36 | `FinalSupertype` |
+| 37 | `SubtypeMismatch` |
+| 38 | `SubtypeHierarchyTooDeep` |
+| 39 | `NonStructType` |
+| 40 | `NonArrayType` |
+| 41 | `UnknownField` |
+| 42 | `PackedField` |
+| 43 | `UnpackedField` |
+| 44 | `ImmutableField` |
+| 45 | `NonDefaultableField` |
+| 46 | `PackedArray` |
+| 47 | `UnpackedArray` |
+| 48 | `ImmutableArray` |
+| 49 | `NonDefaultableArray` |
+| 50 | `NonNumericArray` |
+| 51 | `ArrayTypesDoNotMatch` |
 
 <a id="details-limit"></a>
 ### Details: Limit

@@ -367,7 +367,7 @@ Suite paths are relative to the source's `test/` directory.
 | Typed function references | [function-references](https://github.com/WebAssembly/function-references) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/call_ref.wast`, `core/br_on_*null.wast`, `core/ref_as_non_null.wast`, `core/local_init.wast`, `core/type-equivalence.wast`, … |
 | Multiple memories | [multi-memory](https://github.com/WebAssembly/multi-memory) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/multi-memory/*.wast` |
 | Relaxed SIMD | [relaxed-simd](https://github.com/WebAssembly/relaxed-simd) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/relaxed-simd/*.wast` |
-| Garbage collection | [gc](https://github.com/WebAssembly/gc) | WebAssembly 3.0 (`wg-3.0`): decoding, validation and text; execution pending (see Pending) | `wasm3` | `core/gc/*.wast`, `core/ref_null.wast`, `core/type-canon.wast`, `core/type-rec.wast`, `core/type-equivalence.wast` |
+| Garbage collection | [gc](https://github.com/WebAssembly/gc) | WebAssembly 3.0 (`wg-3.0`): decoding, validation and text; executed by the reference interpreter, pending on the fast interpreter (see Pending) | `wasm3` | `core/gc/*.wast`, `core/ref_null.wast`, `core/type-canon.wast`, `core/type-rec.wast`, `core/type-equivalence.wast` |
 | Exception handling (`exnref`) | [exception-handling](https://github.com/WebAssembly/exception-handling) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/exceptions/*.wast` |
 | memory64 and table64 | [memory64](https://github.com/WebAssembly/memory64) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/memory64/*.wast` |
 | Branch hinting | [branch-hinting](https://github.com/WebAssembly/branch-hinting) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `custom/metadata.code.branch_hint/branch_hint.wast` |
@@ -389,7 +389,8 @@ runner drives the compiler below the API, so the compiler refuses a module by it
 the feature set it was validated with: a module it refuses `UnsupportedFeature`, and every command on it or on
 a module importing from it, is skipped with the reason `compiler: <feature> deferred to <plan>`, the plan
 being the feature's `compiler::CompilerFeatureTable` row's: P5b (none is since P5b-c's gate), or P20b for garbage
-collection, whose modules the validator refuses as pending while a function body holds a GC instruction and the
+collection, whose modules the validator refuses as pending while a function body holds a GC instruction (the
+compiled engine's row leaves garbage collection unrunnable, `api::engines::EngineRow::unrunnable`) and the
 compiled engine skips as deferred.
 `tests/spec/compiled-skips.txt` pins those skips per file beside `files.txt`'s; every other refusal, and every
 failed command, fails the file. A row of it may name an architecture (`X64` or `Arm64`, as
@@ -407,8 +408,10 @@ collection's (`Deferred`, P20b) is `Compiled`, so the compiled engine deviates f
 `tests/spec/compiled-skips.txt` holds only the rows of the files whose modules use GC, and threads, compiled since
 P21b, runs its suite on compiled code as every other source does. An embedder's `api::Engine` of the compiled
 engine is constructed with features within that subset or a `Deferred` row's (`compiler::admittedFeatures()`,
-checked), so it decodes and validates exactly the modules the other engines do with those features, and refuses a
-module that uses garbage collection by use (`CompileRefused`, `UnsupportedFeature`); its identity names the
+checked), so it decodes and validates exactly the modules the other engines do with those features; it refuses a
+module whose function body holds a GC instruction as an unrunnable proposal (`UnsupportedProposal`, as the fast
+interpreter does until P20 Task 17), and one that uses garbage collection otherwise (its types, a constant
+expression) by use (`CompileRefused`, `UnsupportedFeature`); its identity names the
 compiled part alone, so the modules that need GC's validation rules only (a constant expression reading a defined
 global, a recursion group) go outside the object route (`tests/spec/object-outside.txt`). Its own caps are `compiler::CompileLimits`, each refused with
 a named `CompileRefused`: `maxFunctionInstructions` of 4'000'000 IR instructions per function, the block
@@ -547,13 +550,19 @@ of `annotations.wast`, `custom_annot.wast`, `name_annot.wast` and `branch_hint.w
 
 ## Pending
 
-While P20 gives the engines garbage collection, an engine refuses a valid module that holds a GC
-instruction in a function body (`ValidationErrorCode::UnsupportedGarbageCollection`); one in a constant
-expression the runtime evaluates, allocating in the store's GC heap. The runner reports such a module as
+While P20 gives the engines garbage collection, an engine that does not execute it yet refuses a valid module
+that holds a GC instruction in a function body, as a proposal its row leaves unrunnable
+(`ValidationErrorCode::UnsupportedProposal` naming garbage collection, `validate::UnrunnableProposals`): the fast
+interpreter until P20 Task 17, and the compiled engine until P20b, whose commands skip as deferred instead. The
+reference interpreter executes GC since P20 Task 12, and every command of the suite runs on it, under the
+copying collector and again under the stress collector (`spec.reference-stress.*`), which collects and moves
+every object at every safepoint. One in a constant expression the runtime evaluates, allocating in the store's
+GC heap. The runner reports such a module as
 pending, and every command that uses it: an action on it, its registration, an instance of its
 definition, and a module or assertion importing from its registration. Each is pending for its engine,
-`pending: <engine> (<task>)`, one row of `PendingRows` (`tests/spec/SpecCheck.hpp`) each: Task 12 on the
-reference interpreter and Task 17 on the fast interpreter, the tasks that make them execute GC. A refusal never answers an
+`pending: <engine> (<task>)`, one row of `PendingRows` (`tests/spec/SpecCheck.hpp`) each: Task 17 on the fast
+interpreter, the task that makes it execute GC (the reference interpreter's row, Task 12's, is gone). A refusal
+never answers an
 assertion that a module is malformed or invalid: it comes after validation, so such an assertion fails.
 Each file pins its count per engine in `tests/spec/files.txt`, `pending reference:<n> interpreter:<n>`,
 which CTest passes the runner, so a pending command never appears or goes unnoticed; the task that does
@@ -563,22 +572,22 @@ Task 19's gate, refuses any count left. Generated and checked as the exclusions 
 
 <!-- pending:begin -->
 ```text
-wasm3 core/gc/array: reference 46, interpreter 46
-wasm3 core/gc/array_copy: reference 31, interpreter 31
-wasm3 core/gc/array_fill: reference 14, interpreter 14
-wasm3 core/gc/array_init_data: reference 44, interpreter 44
-wasm3 core/gc/array_init_elem: reference 20, interpreter 20
-wasm3 core/gc/array_new_data: reference 28, interpreter 28
-wasm3 core/gc/array_new_elem: reference 22, interpreter 22
-wasm3 core/gc/br_on_cast: reference 31, interpreter 31
-wasm3 core/gc/br_on_cast_fail: reference 31, interpreter 31
-wasm3 core/gc/extern: reference 18, interpreter 18
-wasm3 core/gc/i31: reference 71, interpreter 71
-wasm3 core/gc/ref_cast: reference 45, interpreter 45
-wasm3 core/gc/ref_eq: reference 83, interpreter 83
-wasm3 core/gc/ref_test: reference 71, interpreter 71
-wasm3 core/gc/struct: reference 23, interpreter 23
-wasm3 core/gc/type-subtyping: reference 31, interpreter 31
+wasm3 core/gc/array: reference 0, interpreter 46
+wasm3 core/gc/array_copy: reference 0, interpreter 31
+wasm3 core/gc/array_fill: reference 0, interpreter 14
+wasm3 core/gc/array_init_data: reference 0, interpreter 44
+wasm3 core/gc/array_init_elem: reference 0, interpreter 20
+wasm3 core/gc/array_new_data: reference 0, interpreter 28
+wasm3 core/gc/array_new_elem: reference 0, interpreter 22
+wasm3 core/gc/br_on_cast: reference 0, interpreter 31
+wasm3 core/gc/br_on_cast_fail: reference 0, interpreter 31
+wasm3 core/gc/extern: reference 0, interpreter 18
+wasm3 core/gc/i31: reference 0, interpreter 71
+wasm3 core/gc/ref_cast: reference 0, interpreter 45
+wasm3 core/gc/ref_eq: reference 0, interpreter 83
+wasm3 core/gc/ref_test: reference 0, interpreter 71
+wasm3 core/gc/struct: reference 0, interpreter 23
+wasm3 core/gc/type-subtyping: reference 0, interpreter 31
 ```
 <!-- pending:end -->
 

@@ -61,7 +61,6 @@ enum class ValidationErrorCode : uint8_t
     SharedMemoryMustHaveMaximum,
     AtomicAlignmentMustBeNatural,
     NonFunctionType,
-    UnsupportedGarbageCollection,
     MultipleSupertypes,
     ForwardSupertype,
     FinalSupertype,
@@ -94,7 +93,12 @@ inline constexpr auto LastValidationErrorCode = ValidationErrorCode::ArrayTypesD
 ///
 /// Threads: every engine runs it (the compiled engine since P21b, compiler::compiledFeatures()) and validates
 /// with no unrunnable proposal; it stays the refusal of a validateModule() that names no engine.
-inline constexpr auto UnrunnableProposals = FeatureSet::none().with(Feature::Threads);
+///
+/// Garbage collection: the reference interpreter runs it (P20 Task 12); the fast interpreter and the compiled
+/// engine refuse a function body's GC instruction until P20 Tasks 15-17 and P20b give them GC. A GC type or a
+/// constant expression's GC instruction is no use the refusal counts: the runtime evaluates those (Task 11).
+inline constexpr auto UnrunnableProposals =
+    FeatureSet::none().with(Feature::Threads).with(Feature::GarbageCollection);
 
 /// What the reference interpreter appends to an error's message.
 enum class MessageDetail : uint8_t
@@ -296,10 +300,6 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
     { .code = ValidationErrorCode::NonFunctionType,
       .specMessage = "non-function type",
       .detail = MessageDetail::Index },
-    // GC, Isoline's own and temporary: a valid module holding a GC instruction, which no engine executes
-    // yet; ValidatedModule::load() refuses it. P20 Tasks 11 (constant expressions), 12 (the reference
-    // interpreter) and 15 (the fast interpreter) give the engines GC, and the row goes once they have.
-    { .code = ValidationErrorCode::UnsupportedGarbageCollection, .specMessage = "unsupported GC construct" },
     // GC: a sub type listing more than one supertype (the binary admits several, validation one).
     { .code = ValidationErrorCode::MultipleSupertypes, .specMessage = "multiple supertypes" },
     // GC: a supertype that is the sub type itself or a later type of its recursion group; the subject is

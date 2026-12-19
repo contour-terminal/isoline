@@ -1155,6 +1155,10 @@ std::expected<garbagecollection::HeapOffset, Trap> Store::reserveObject(uint64_t
 {
     requireUnobserved();
     Require(!isCollectionPaused());
+    // The pending values are rooted as a span of their own (RootCategory::Pending): a view over a registered
+    // source's cells would be reported twice, its object forwarded once and the other report's view left
+    // stale (D18).
+    Require(!_rootSources.holdsCellIn(std::as_bytes(pending)));
     // Outside an invocation (a host's allocation) there is no budget to poll against, as at a collection.
     if (invocationDepth() != 0 || isInvocationHeld())
     {
@@ -1196,6 +1200,12 @@ std::optional<TypeId> Store::objectTypeAt(garbagecollection::HeapOffset offset) 
     if (type >= _types.size())
         return std::nullopt;
     return type;
+}
+
+std::byte* Store::objectAt(garbagecollection::HeapOffset object) noexcept
+{
+    ISOLINE_PRECONDITION(!isCollectionPaused() && objectTypeAt(object).has_value());
+    return _heap.at(object);
 }
 
 std::expected<Ref, Trap> Store::allocateStruct(TypeId type, std::span<Value> fields)

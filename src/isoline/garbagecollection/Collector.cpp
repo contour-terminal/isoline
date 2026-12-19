@@ -12,4 +12,8 @@ ICollectionPoll::~ICollectionPoll() = default;
 
 ICollector::~ICollector() = default;
 
+void ICollector::recordStore(HeapOffset /*object*/, uint32_t /*fieldOffset*/)
+{
+}
+
 } // namespace isoline::garbagecollection

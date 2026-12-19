@@ -166,18 +166,6 @@ namespace
         return bits;
     }
 
-    /// @p reference viewed by the hierarchy of @p view's top (D2): any.convert_extern and extern.convert_any,
-    /// which rewrite its heap and never its referent; a null becomes the bottom of that hierarchy.
-    /// @param reference The reference.
-    /// @param view Any or Extern.
-    /// @return It, so viewed.
-    [[nodiscard]] Ref viewedBy(Ref const& reference, binary::AbstractHeapType view) noexcept
-    {
-        if (reference.kind == RefKind::Null)
-            return nullReference(binary::HeapType { .kind = view });
-        return Ref { .kind = reference.kind, .heap = { .kind = view }, .address = reference.address };
-    }
-
     /// A GC instruction of a constant expression: the reference it makes, in @p store, of the instruction
     /// @p instruction of @p instance from the operands on top of @p stack, which it pops; an allocation's
     /// type is its first immediate, array.new_fixed's count its second.

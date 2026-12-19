@@ -24,6 +24,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/numerics/RelaxedResults.hpp>
+#include <isoline/reference/Aggregates.hpp>
 #include <isoline/reference/Atomics.hpp>
 #include <isoline/reference/Numerics.hpp>
 #include <isoline/reference/Simd.hpp>
@@ -240,6 +241,14 @@ namespace
                 == garbagecollection::RootWalk::Stop)
                 return garbagecollection::RootWalk::Stop;
             return visitor.visitCells(RootEncoding::ValueCell, std::span { _locals });
+        }
+
+        /// Whether @p bytes overlap its operand or locals stack: an allocation's pending values must not
+        /// (D18).
+        [[nodiscard]] bool holdsCellIn(std::span<std::byte const> bytes) const noexcept override
+        {
+            return garbagecollection::overlaps(std::span<Value const> { _values }, bytes)
+                   || garbagecollection::overlaps(std::span<Value const> { _locals }, bytes);
         }
 
         /// Invokes @p function with @p args and writes its results to @p results.
@@ -1117,6 +1126,22 @@ namespace
                                         [this](Ref const& reference) { return _store.slotOf(reference); });
         }
 
+        // --- Garbage collection ---
+
+        /// Executes a GC instruction (reference/Aggregates.hpp) on the operand stack, a root while it
+        /// allocates, and branches where a br_on_cast or a br_on_cast_fail says.
+        [[nodiscard]] Step aggregate(Instruction const& instruction)
+        {
+            auto const flow = executeAggregate(
+                AggregateMachine { .store = _store, .instance = instance(), .operands = _values },
+                instruction);
+            if (!flow)
+                return std::unexpected { Abrupt { flow.error() } };
+            if (*flow == AggregateFlow::Branch)
+                return transferToLabel(instruction.a);
+            return {};
+        }
+
         // --- Dispatch ---
 
         /// Applies a binary numeric instruction to the two operands it pops, the right-hand one first.
@@ -1352,8 +1377,8 @@ namespace
                 // Vectors
                 case Opcode::I8x16Shuffle: shuffleBytes(instruction); return {};
 
-                // Constants and atomic accesses, asked for last, so that no other instruction pays for the
-                // asking.
+                // Constants, atomic accesses and GC instructions, asked for last, so that no other
+                // instruction pays for the asking.
                 default:
                     if (auto const constant = constantOf(*instance().module, instruction))
                     {
@@ -1362,6 +1387,8 @@ namespace
                     }
                     if (auto const* row = binary::atomicAccessOf(opcode))
                         return atomicAccess(*row, instruction);
+                    if (isAggregate(opcode))
+                        return aggregate(instruction);
                     break; // uncovered(execute-default)
             }
             // uncovered-begin(execute-default)

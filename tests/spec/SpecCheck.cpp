@@ -142,9 +142,8 @@ namespace
     /// interpreter, whose run.ml (assert_ref_pat) takes `(ref)` as a wildcard that excludes only function
     /// references (a null matches it too) and lets `(ref.extern)` match any reference: a null, or a reference
     /// of the wrong kind, where a script asserts a non-null reference of a kind is a defect here rather than
-    /// a pass, and no script in tests/spec relies on the looser match. A reference matches by its kind, not
-    /// its view (D2): an externalized struct does not match `(ref.extern)` yet; matching by view is P20
-    /// Task 12's, with the GC instructions that make such references.
+    /// a pass, and no script in tests/spec relies on the looser match. A reference matches by its kind as
+    /// viewed by its own hierarchy; one viewed by the other (D2) matches as ViewPatternRows says.
     struct ReferencePatternKind
     {
         runtime::RefKind kind;                           ///< The reference kind; equal to the row's index.
@@ -180,10 +179,45 @@ namespace
                       == meta::NoMisplacedRow,
                   "ReferencePatternKinds must hold one row per RefKind, at the index of its enumerator");
 
-    /// The pattern heaps a non-null reference of @p kind matches.
-    [[nodiscard]] std::span<binary::AbstractHeapType const> heapsMatchedBy(runtime::RefKind kind) noexcept
+    /// The pattern heaps of a reference viewed by a hierarchy not its kind's own (D2), whatever its kind's
+    /// row says.
+    struct ViewPatternRow
     {
-        return ReferencePatternKinds.at(static_cast<std::size_t>(kind)).heaps;
+        runtime::RefKind kind;                           ///< The reference kind.
+        binary::AbstractHeapType view;                   ///< The top viewing it (Ref::heap.kind).
+        std::span<binary::AbstractHeapType const> heaps; ///< The heaps whose patterns it matches.
+    };
+
+    constexpr auto InternalizedPatternHeaps = std::to_array({ binary::AbstractHeapType::Any });
+
+    /// Every view of a kind by the other hierarchy: a GC object or an i31 externalized (extern.convert_any)
+    /// is an externref, `(ref.extern)`; a host object internalized (any.convert_extern) is an anyref and
+    /// nothing below any.
+    constexpr auto ViewPatternRows = std::to_array<ViewPatternRow>({
+        { .kind = runtime::RefKind::Struct,
+          .view = binary::AbstractHeapType::Extern,
+          .heaps = ExternPatternHeaps },
+        { .kind = runtime::RefKind::Array,
+          .view = binary::AbstractHeapType::Extern,
+          .heaps = ExternPatternHeaps },
+        { .kind = runtime::RefKind::I31,
+          .view = binary::AbstractHeapType::Extern,
+          .heaps = ExternPatternHeaps },
+        { .kind = runtime::RefKind::Extern,
+          .view = binary::AbstractHeapType::Any,
+          .heaps = InternalizedPatternHeaps },
+    });
+
+    /// The pattern heaps the non-null reference @p reference matches: its view's row, else its kind's.
+    [[nodiscard]] std::span<binary::AbstractHeapType const> heapsMatchedBy(
+        runtime::Ref const& reference) noexcept
+    {
+        auto const view = std::ranges::find_if(ViewPatternRows, [&](ViewPatternRow const& row) {
+            return row.kind == reference.kind && row.view == reference.heap.kind;
+        });
+        if (view != ViewPatternRows.end())
+            return view->heaps;
+        return ReferencePatternKinds.at(static_cast<std::size_t>(reference.kind)).heaps;
     }
 
     /// The top of the hierarchy a reference's heap belongs to. A concrete heap counts as func's: the
@@ -279,7 +313,7 @@ bool matches(ExpectedValue const& expected, Value const& actual)
         case Pattern::AnyArrayRef: {
             if (actualRef == nullptr)
                 return false;
-            auto const heaps = heapsMatchedBy(actualRef->kind);
+            auto const heaps = heapsMatchedBy(*actualRef);
             return std::ranges::find(heaps, referencePatternOf(expected.pattern)->heap) != heaps.end();
         }
         case Pattern::AnyNullRef: return actualRef && actualRef->kind == runtime::RefKind::Null;

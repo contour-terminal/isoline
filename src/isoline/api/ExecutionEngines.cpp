@@ -280,7 +280,9 @@ namespace
         { .engine = runtime::ExecutionEngine::Interpreter,
           .name = "interpreter",
           .dispatchRows = runtime::DispatchRows::Omitted,
-          .unrunnable = FeatureSet::none(),
+          // A function body's GC instruction until P20 Tasks 15-17 lower and run it; GC types and constant
+          // expressions it runs (the runtime evaluates those).
+          .unrunnable = FeatureSet::none().with(Feature::GarbageCollection),
           // An engine that lowers for its dispatch runs with it too, which this build must have compiled.
           .admits = [](EngineConfig const& config) { return interpreter::isAvailable(config.dispatch); },
           .code = [](validate::ValidatedModule const& module,
@@ -304,7 +306,10 @@ namespace
         { .engine = runtime::ExecutionEngine::Compiled,
           .name = "compiled",
           .dispatchRows = runtime::DispatchRows::Kept,
-          .unrunnable = FeatureSet::none(),
+          // A function body's GC instruction until P20b compiles GC: refused as unrunnable, as the
+          // interpreter refuses it, before its compiler would refuse it by use
+          // (compiler::admittedFeatures()).
+          .unrunnable = FeatureSet::none().with(Feature::GarbageCollection),
           // Every engine refuses exactly the same modules: the compiled one decodes and validates only with
           // features it compiles (P5 Decision "Scope of the compiled language"), or with a Deferred row's,
           // whose modules it refuses by use (compiler::admittedFeatures(): garbage collection before P20b, so

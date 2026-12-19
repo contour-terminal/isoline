@@ -1379,9 +1379,9 @@ void checkFeatureCases(EngineRow const& engineRow, ExtensionUse use)
             // Refused because it is off: the engine does not enable what the refusal names.
             CHECK_FALSE(extensionFeatures().has(*named));
             // An engine whose widest features lack it (the compiled engine's deferred ones), or that
-            // validates it but does not run it yet (EngineRow::unrunnable), refuses it still.
-            auto const runs = engineRow.widest.has(*named)
-                              && !isoline::api::engines::rowOf(engineRow.engine)->unrunnable.has(*named);
+            // validates it but does not run a body's instruction of it yet (EngineRow::unrunnable), refuses
+            // it still; the latter loads a module of the proposal's types alone, as the gc case's.
+            auto const runs = engineRow.widest.has(*named);
             CHECK(everything.load(bytes).has_value() == runs);
         }
     }

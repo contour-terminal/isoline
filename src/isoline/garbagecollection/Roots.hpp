@@ -267,7 +267,31 @@ class IRootSource
     /// @param visitor Receives them.
     /// @return Stop once a visit answered Stop; Continue when every root was reported.
     [[nodiscard]] virtual RootWalk visitRoots(RootVisitor& visitor) = 0;
+
+    /// Whether a cell it reports lies within @p bytes: what an allocation checks its pending values against
+    /// (runtime::Store::allocateStruct()), which must alias no registered source's cell (D18), or a
+    /// collection would forward the cell once and write the other report's stale view of it. A source whose
+    /// cells no engine hands an allocation (the store's entities, a test's) answers false, as this does.
+    /// @param bytes A run of memory.
+    /// @return Whether one of its cells overlaps it.
+    [[nodiscard]] virtual bool holdsCellIn(std::span<std::byte const> bytes) const noexcept;
 };
+
+/// Whether the memory @p cells covers overlaps @p bytes: what a source holding its cells contiguously answers
+/// IRootSource::holdsCellIn() with.
+/// @param cells The source's cells.
+/// @param bytes A run of memory.
+/// @return Whether they overlap.
+template <typename Cell>
+[[nodiscard]] bool overlaps(std::span<Cell const> cells, std::span<std::byte const> bytes) noexcept
+{
+    auto const held = std::as_bytes(cells);
+    if (held.empty() || bytes.empty())
+        return false;
+    // Compared as addresses, since the two runs need not lie in one array.
+    auto const less = std::less<std::byte const*> {};
+    return less(bytes.data(), held.data() + held.size()) && less(held.data(), bytes.data() + bytes.size());
+}
 
 /// A span of values as roots, each a ValueCell: the pending values of an allocation (a struct's fields, an
 /// array's elements) and a constant expression's operands, which the caller owns and no other source reports.
@@ -279,6 +303,11 @@ class ValueSpanRoots final: public IRootSource
     explicit ValueSpanRoots(std::span<runtime::Value> values) noexcept: _values { values } {}
 
     [[nodiscard]] RootWalk visitRoots(RootVisitor& visitor) override;
+
+    [[nodiscard]] bool holdsCellIn(std::span<std::byte const> bytes) const noexcept override
+    {
+        return overlaps(std::span<runtime::Value const> { _values }, bytes);
+    }
 
   private:
     std::span<runtime::Value> _values;
@@ -299,6 +328,11 @@ class VectorRoots final: public IRootSource
     [[nodiscard]] RootWalk visitRoots(RootVisitor& visitor) override
     {
         return visitor.visitCells(Encoding, std::span { _cells });
+    }
+
+    [[nodiscard]] bool holdsCellIn(std::span<std::byte const> bytes) const noexcept override
+    {
+        return overlaps(std::span<Cell const> { _cells }, bytes);
     }
 
   private:
@@ -323,6 +357,9 @@ class RootSourceList final: public IRootSource
 
     /// Visits every registered source, the earliest registered first, up to one that answers Stop.
     [[nodiscard]] RootWalk visitRoots(RootVisitor& visitor) override;
+
+    /// Whether a registered source holds a cell within @p bytes.
+    [[nodiscard]] bool holdsCellIn(std::span<std::byte const> bytes) const noexcept override;
 
     /// Whether no source is registered.
     [[nodiscard]] bool empty() const noexcept { return _first == nullptr; }

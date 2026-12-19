@@ -228,7 +228,9 @@ TEST_CASE("SpecCheck.pendingReasons")
 {
     CHECK(stageName(Stage::Pending) == "pending");
     // One row per engine while P20 gives the engines GC: every pending command waits for execution.
-    CHECK(pendingReason("reference") == "pending: reference (P20 Task 12)");
+    // The reference interpreter executes GC since P20 Task 12, which deleted its row: a pending refusal there
+    // fails its command.
+    CHECK_FALSE(pendingReason("reference").has_value());
     CHECK(pendingReason("interpreter") == "pending: interpreter (P20 Task 17)");
     // An engine without a row has no pending commands: a refusal fails its command there.
     CHECK_FALSE(pendingReason("compiler").has_value());
@@ -264,6 +266,31 @@ TEST_CASE("SpecCheck.anyReferenceOfAKind")
     CHECK_FALSE(matches(pattern(Pattern::AnyExceptionRef), I32 { 0 }));
     CHECK(describeAll(std::vector { pattern(Pattern::AnyExternRef), pattern(Pattern::AnyExceptionRef) })
           == "ref.extern ref.exn");
+}
+
+TEST_CASE("SpecCheck.referenceMatchesByItsView")
+{
+    // D2: a GC object or an i31 externalized (extern.convert_any) is an externref, (ref.extern), and no
+    // longer (ref.struct), (ref.i31) or (ref.eq); a host object internalized (any.convert_extern) is an
+    // anyref, (ref), and no longer (ref.extern).
+    using isoline::binary::AbstractHeapType;
+    auto const object =
+        Ref { .kind = RefKind::Struct, .heap = { .kind = AbstractHeapType::Extern }, .address = 8 };
+    auto const i31 = Ref { .kind = RefKind::I31, .heap = { .kind = AbstractHeapType::Extern }, .address = 7 };
+    auto const internalized =
+        Ref { .kind = RefKind::Extern, .heap = { .kind = AbstractHeapType::Any }, .address = 3 };
+    for (auto const& externalized: { object, i31 })
+    {
+        CHECK(matches(pattern(Pattern::AnyExternRef), externalized));
+        CHECK_FALSE(matches(pattern(Pattern::AnyStructRef), externalized));
+        CHECK_FALSE(matches(pattern(Pattern::AnyI31Ref), externalized));
+        CHECK_FALSE(matches(pattern(Pattern::AnyEqRef), externalized));
+    }
+    CHECK(matches(pattern(Pattern::AnyRef), internalized));
+    CHECK_FALSE(matches(pattern(Pattern::AnyExternRef), internalized));
+    // Viewed by its own hierarchy, a struct is (ref.struct) still.
+    CHECK(matches(pattern(Pattern::AnyStructRef),
+                  Ref { .kind = RefKind::Struct, .heap = { .kind = AbstractHeapType::Any }, .address = 8 }));
 }
 
 TEST_CASE("SpecCheck.refStructMatchesOnlyAStruct")

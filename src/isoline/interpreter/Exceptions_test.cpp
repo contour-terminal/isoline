@@ -737,11 +737,42 @@ TEST_CASE("Exceptions.objectHeldInAFrameSurvivesCollection")
                            localSet(0),
                            op(0x10, 0),
                            { 0x24, 0x01 } }));
-    // Task 12 adds two more variants of function 3, failing first: the object externalized into an
-    // externref local (extern.convert_any, any.convert_extern), and a (ref null 0) local. Both need GC
-    // instructions or a concrete reference local in a body, which the validator refuses until the
-    // interpreters execute GC (Task 12).
-    for (auto const function: { 1U, 2U, 3U })
+    // Two more variants of function 3, on the reference interpreter only until the fast interpreter executes
+    // GC (P20 Tasks 15-16, which extend them to it): the object externalized into an externref local
+    // (extern.convert_any, then any.convert_extern on its way to the global), and held in a (ref null 0)
+    // local.
+    auto functions = std::vector { 1U, 2U, 3U };
+    if (!engine.dispatch)
+    {
+        auto const externRef = binary::ValueType { .kind = binary::ValueKind::Ref,
+                                                   .nullable = binary::Nullable::Yes,
+                                                   .heap = { .kind = binary::AbstractHeapType::Extern } };
+        // global.get 0 extern.convert_any local.set 0 local.get 0 call 0 ref.null extern local.set 0 call 0
+        // any.convert_extern global.set 1.
+        module.function(1,
+                        { externRef },
+                        code({ { 0x23, 0x00, 0xFB, 0x1B },
+                               localSet(0),
+                               localGet(0),
+                               op(0x10, 0),
+                               { 0xD0, 0x6F },
+                               localSet(0),
+                               op(0x10, 0),
+                               { 0xFB, 0x1A, 0x24, 0x01 } }));
+        // global.get 0 local.set 0 local.get 0 call 0 ref.null 0 local.set 0 call 0 global.set 1.
+        module.function(1,
+                        { binary::concreteRef(0, binary::Nullable::Yes) },
+                        code({ { 0x23, 0x00 },
+                               localSet(0),
+                               localGet(0),
+                               op(0x10, 0),
+                               { 0xD0, 0x00 },
+                               localSet(0),
+                               op(0x10, 0),
+                               { 0x24, 0x01 } }));
+        functions.insert(functions.end(), { 4U, 5U });
+    }
+    for (auto const function: functions)
     {
         INFO(collector.name << ", function " << function);
         auto harness = Harness { module, engine, collector.factory, StoreLimits { .maxExceptions = 4 } };

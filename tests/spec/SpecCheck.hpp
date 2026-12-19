@@ -33,7 +33,8 @@ enum class Stage : uint8_t
     /// reference interpreter tells these apart from every other malformed text (Decode).
     MalformedCustom,
     /// The engine refused a valid module for work a later P20 task does (validate::ValidationErrorCode::
-    /// UnsupportedGarbageCollection), or the command uses such a module: never what an assertion expects,
+    /// UnsupportedProposal naming garbage collection, which its row leaves unrunnable), or the command uses
+    /// such a module: never what an assertion expects,
     /// and a command that expects its module to load meets it as pending (PendingRows), not failed.
     Pending,
 };
@@ -178,7 +179,6 @@ struct PendingRow
 
 /// Every class of pending commands; a pending refusal of no row's fails its command.
 inline constexpr auto PendingRows = std::to_array<PendingRow>({
-    { .engine = "reference", .task = "P20 Task 12" },
     { .engine = "interpreter", .task = "P20 Task 17" },
 });
 

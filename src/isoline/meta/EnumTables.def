@@ -428,6 +428,7 @@ ISOLINE_SOURCE_LOCAL_TABLE("object/Structure.cpp", LandingPadEntries, "indexed b
 ISOLINE_SOURCE_LOCAL_TABLE("object/Structure.cpp", CountdownRows, "indexed by compiler::machine::FaultSiteLocationKind; where the fault handler may read a step countdown, which only the structure checks ask")
 ISOLINE_SOURCE_LOCAL_TABLE("cli/FileAccess.cpp", OpenErrors, "keyed by core::fs::FsErrorCode, a subset; what opening an input failed with, read by SystemFileAccess::read alone")
 ISOLINE_SOURCE_LOCAL_TABLE("component/runtime/Forwarding.cpp", SortsOfKinds, "the two core kinds a forwarded import follows (its function, its table), read only by the file's followed()")
+ISOLINE_SOURCE_LOCAL_TABLE("reference/Aggregates.cpp", AggregateTable, "one row per GC instruction, a subset of Opcode keyed by opcode; its rows hold the reference interpreter's own executions, which only the file's executeAggregate() reads")
 ISOLINE_SOURCE_LOCAL_TABLE("runtime/Forwarders.cpp", TableWrites, "the table instructions that change a table and where they name it, read only by the file's writtenTable()")
 ISOLINE_SOURCE_LOCAL_TABLE("component/api/Linker.cpp", EntityWords, "indexed by EntityWord; its rows hold the words only the file's linker messages read")
 ISOLINE_SOURCE_LOCAL_TABLE("component/binary/Decoder.cpp", CoreReadErrors, "keyed by the core ByteReader's errors; its rows hold the component decoder's error for each, read by the file's reader alone")

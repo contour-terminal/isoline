@@ -152,6 +152,11 @@ RootWalk RootVisitor::visitOpaque(uint64_t count)
     return advance(count - pass(count));
 }
 
+bool IRootSource::holdsCellIn(std::span<std::byte const> /*bytes*/) const noexcept
+{
+    return false;
+}
+
 RootWalk ValueSpanRoots::visitRoots(RootVisitor& visitor)
 {
     return visitor.visitCells(RootEncoding::ValueCell, _values);
@@ -181,6 +186,16 @@ RootSourceRegistration::RootSourceRegistration(RootSourceList& list, IRootSource
     else
         list._first = this;
     list._last = this;
+}
+
+bool RootSourceList::holdsCellIn(std::span<std::byte const> bytes) const noexcept
+{
+    for (auto const* registration = _first; registration != nullptr; registration = registration->_next)
+    {
+        if (registration->_source->holdsCellIn(bytes))
+            return true;
+    }
+    return false;
 }
 
 std::size_t RootSourceList::size() const noexcept

@@ -550,6 +550,11 @@ interpreter/Lowering.cpp | lower | 3 | a throwing interface
 interpreter/TailCallControl.cpp | tailCallHeaderWords | 2 | a throwing interface
 interpreter/ThreadedDispatch.cpp | publication | 3 | a throwing interface
 object/Payload.cpp | encodePayload | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+reference/Aggregates.cpp | Execution::pop | 1 | a throwing interface
+reference/Aggregates.cpp | Execution::peekI32 | 1 | a throwing interface
+reference/Aggregates.cpp | Execution::peekRef | 1 | a throwing interface
+reference/Aggregates.cpp | Execution::take | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+reference/Aggregates.cpp | executeAggregate | 1 | calls a function that may throw
 reference/Numerics.cpp | operand | 1 | a throwing interface
 reference/Numerics.cpp | rowOf | 1 | a throwing interface
 reference/ReferenceInterpreter.cpp | Machine::run | 3 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -592,7 +597,7 @@ runtime/Store.cpp | Store::importSharedMemory | 1 | allocates (std::bad_alloc re
 runtime/Store.cpp | Store::addTag | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addException | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::collectWith | 1 | calls a function that may throw
-runtime/Store.cpp | Store::reserveObject | 1 | calls a function that may throw
+runtime/Store.cpp | Store::reserveObject | 2 | calls a function that may throw
 runtime/Store.cpp | Store::allocateStruct | 2 | calls a function that may throw
 runtime/Store.cpp | Store::allocateArray | 6 | calls a function that may throw
 runtime/Store.cpp | Store::addModuleInstance | 2 | allocates (std::bad_alloc reaches the P17 boundary)

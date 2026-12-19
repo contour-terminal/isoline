@@ -520,6 +520,7 @@ target_sources(isoline_core
         garbagecollection/Roots.cpp
         object/Payload.cpp
         object/Structure.cpp
+        reference/Aggregates.cpp
         reference/Atomics.cpp
         reference/Numerics.cpp
         reference/ReferenceInterpreter.cpp
@@ -602,6 +603,7 @@ target_sources(isoline_core
             object/RegisterFiles.hpp
             object/Sections.hpp
             object/Structure.hpp
+            reference/Aggregates.hpp
             reference/Atomics.hpp
             reference/Numerics.hpp
             reference/ReferenceInterpreter.hpp
@@ -1097,6 +1099,7 @@ if(ISOLINE_TESTING)
         "RecordingBarrier"
         "Reference"
         "ReferenceAtomics"
+        "ReferenceGc"
         "ReferenceInterpreter|300"
         "ReservedSharedMemory"
         "Registers"

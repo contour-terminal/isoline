@@ -230,6 +230,14 @@ class ICollector
     /// @return Nothing once it completed; or why it paused again (only when @p mode polls).
     [[nodiscard]] virtual std::expected<void, CollectionStop> resumeCollection(CollectionContext& context,
                                                                                PollMode mode) = 0;
+
+    /// The write barrier (D4): told of a reference stored into the field or element at @p fieldOffset of the
+    /// object at @p object. Every engine calls it at each reference store (struct.set, array.set, array.fill,
+    /// array.copy, array.init_elem) when traits().barrier is not BarrierKind::None, through
+    /// runtime::Store::recordReferenceStore(); a collector that needs no barrier does nothing, as this does.
+    /// @param object The object's offset.
+    /// @param fieldOffset The field's or element's offset from the object's start.
+    virtual void recordStore(HeapOffset object, uint32_t fieldOffset);
 };
 
 /// A collector that never reclaims an object: Wasmtime's null collector's analogue, the benchmark floor, and

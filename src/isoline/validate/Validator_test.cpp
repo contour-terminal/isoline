@@ -2758,11 +2758,23 @@ ModuleBuilder garbageCollectionModule(FuncType const& type,
     return builder;
 }
 
-/// The error validating garbageCollectionModule() under WebAssembly 3.0 reports, or nullopt when it is valid.
+/// The error validating garbageCollectionModule() under WebAssembly 3.0 reports, or nullopt when it is valid:
+/// validated for an engine that runs garbage collection (the reference interpreter's row), as the default,
+/// UnrunnableProposals, refuses a valid body's GC instruction as unsupported.
 std::optional<ValidationErrorCode> garbageCollectionErrorOf(
     FuncType const& type, std::vector<uint8_t> body, std::vector<isoline::binary::ValueType> locals = {})
 {
-    return errorOf(garbageCollectionModule(type, std::move(body), std::move(locals)), FeatureSet::wasm3());
+    auto const bytes = garbageCollectionModule(type, std::move(body), std::move(locals)).build();
+    auto const module = decodeModule(bytes, FeatureSet::wasm3());
+    REQUIRE(module.has_value());
+    auto const result = validateModule(*module,
+                                       FeatureSet::wasm3(),
+                                       DecodeLimits {},
+                                       isoline::validate::BodyOrder::InSectionOrder,
+                                       FeatureSet::none());
+    if (result)
+        return std::nullopt;
+    return result.error().code;
 }
 
 /// The bytes of GC instruction @p code (0xFB @p code) and its @p immediates, each below 128.
@@ -3498,7 +3510,8 @@ TEST_CASE("Validator.threadsInstructionsAreUnsupported")
         ++refused;
     }
     CHECK(refused == 67);
-    CHECK(isoline::validate::UnrunnableProposals == FeatureSet::none().with(Feature::Threads));
+    CHECK(isoline::validate::UnrunnableProposals
+          == FeatureSet::none().with(Feature::Threads).with(Feature::GarbageCollection));
 }
 
 TEST_CASE("Validator.otherProposalsStayRunnable")
