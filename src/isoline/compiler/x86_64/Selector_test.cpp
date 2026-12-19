@@ -2607,3 +2607,61 @@ TEST_CASE("X86_64Selector.refusesWhatNoRowLowers")
     CHECK(noSimd.error().code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
     CHECK(noSimd.error().feature == isoline::Feature::Simd);
 }
+
+TEST_CASE("Selector.edgeOnlyConstantsAreMaterializedOnTheirEdge")
+{
+    // A loop's exit value set to a constant on its last iteration's path (local 1 = 1337), merged with
+    // another exit's: the constant is an argument of the loop's exit edge only, materialized in the edge's
+    // split block, not in the loop where every iteration ran it (shootout-base64's decoder, #42). A constant
+    // a jump passes on is materialized before the jump, and one the loop reads stays where it is.
+    auto const wat = std::string_view { R"((module
+      (func (param i32) (result i32) (local i32 i32)
+        block
+          loop
+            local.get 2
+            i32.const 7
+            i32.eq
+            if
+              i32.const 7
+              local.set 1
+              br 2
+            end
+            i32.const 1337
+            local.set 1
+            local.get 2
+            i32.const 1
+            i32.add
+            local.tee 2
+            local.get 0
+            i32.ne
+            br_if 0
+          end
+        end
+        local.get 1)))" };
+    auto bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const selected = isoline::compiler::x86_64::testing::selectOf(
+        *bytes,
+        isoline::compiler::x86_64::testing::SelectionOptions {
+            .optimization = isoline::compiler::x86_64::testing::Optimization::Passes });
+    auto const& function = *selected->function;
+    auto const materializes = [&](isoline::compiler::machine::BlockId block, int64_t value) {
+        return std::ranges::any_of(function.instructions(block), [&](uint32_t index) {
+            auto const operands = function.operands(index);
+            return isoline::compiler::x86_64::mnemonicOf(function.instruction(index).opcode)
+                       == Mnemonic::Mov32RI
+                   && operands.size() == 2
+                   && std::holds_alternative<isoline::compiler::machine::Immediate>(operands[1])
+                   && std::get<isoline::compiler::machine::Immediate>(operands[1]).value == value;
+        });
+    };
+    auto blocks = std::vector<isoline::compiler::machine::BlockId> {};
+    for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+        if (materializes(isoline::compiler::machine::BlockId { block }, 1337))
+            blocks.push_back(isoline::compiler::machine::BlockId { block });
+    REQUIRE(blocks.size() == 1);
+    // The edge's own block: one edge out, to the join whose parameter takes it.
+    auto const edges = function.edges(blocks.front());
+    REQUIRE(edges.size() == 1);
+    CHECK(!function.parameters(edges.front().target).empty());
+}

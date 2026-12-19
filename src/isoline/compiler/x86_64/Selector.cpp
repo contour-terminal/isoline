@@ -1332,6 +1332,43 @@ namespace
                     ++_foldedUses[std::to_underlying(value)];
         }
 
+        /// Whether the edge of terminator @p index to @p target, one of its @p targetCount targets, passes
+        /// @p value, an integer constant, by materializing it on the edge (edgeArgumentsOf()): in the split
+        /// block of a critical edge (edgesOf()), off the path of the terminator's other edges; or before the
+        /// terminator of a block with one edge, where the constant is defined in another block, from which it
+        /// would otherwise take a register up to the jump. One defined in the jump's block stays where it is.
+        /// An edge of a block whose call has exception edges never does, its normal edge's split depending
+        /// on the landing pads too.
+        [[nodiscard]] bool materializesOnEdge(uint32_t index,
+                                              std::size_t targetCount,
+                                              BlockId target,
+                                              ValueId value) const noexcept
+        {
+            auto const definition = definitionOf(value);
+            if (!constantOf(value) || !definition
+                || _function.edgeCall(BlockId { _blockOf[index] }).has_value())
+                return false;
+            if (targetCount > 1)
+                return _predecessors[std::to_underlying(target)] > 1;
+            return _blockOf[*definition] != _blockOf[index];
+        }
+
+        /// Notes the integer constants the terminator at @p index materializes on its edges
+        /// (materializesOnEdge()) as read there rather than from the constant's register, so that one only
+        /// edges pass on is not emitted where it is defined. shootout-base64's decoder set its exit value in
+        /// its loop's latch on every iteration, for the exit edge alone to read (#42).
+        void foldEdgeConstants(uint32_t index)
+        {
+            auto const& instruction = _function.instruction(index);
+            if (!intermediate::isTerminator(instruction.operation))
+                return;
+            auto const targets = _function.targets(instruction);
+            for (auto const& target: targets)
+                for (auto const value: _function.operands(target.arguments))
+                    if (materializesOnEdge(index, targets.size(), target.block, value))
+                        ++_foldedUses[std::to_underlying(value)];
+        }
+
         /// Bottom-up, per block: each instruction's row, and what it folds.
         [[nodiscard]] std::expected<void, CompileError> decide()
         {
@@ -1357,6 +1394,7 @@ namespace
                         _rows[index] = rowIndex;
                         fold(*match);
                         foldVectorConstants(row, index);
+                        foldEdgeConstants(index);
                         break;
                     }
                     Require(_rows[index] != intermediate::Unnumbered); // every operation has a baseline row
@@ -2175,6 +2213,40 @@ namespace
             return leaders;
         }
 
+        /// The registers the edge of terminator @p index to @p target passes, one of its @p targetCount
+        /// targets: each value's, but a constant's the edge materializes (materializesOnEdge()), by @p edge,
+        /// the writer of the block it is materialized in, once for each value however often it passes it.
+        [[nodiscard]] std::pmr::vector<VirtualRegister> edgeArgumentsOf(
+            uint32_t index,
+            std::size_t targetCount,
+            intermediate::BranchTarget const& target,
+            Writer const& edge)
+        {
+            auto const values = _function.operands(target.arguments);
+            auto passed = std::pmr::vector<VirtualRegister> { &_memory };
+            passed.reserve(values.size());
+            for (auto const [position, value]: core::views::enumerate(values))
+            {
+                auto const constant = materializesOnEdge(index, targetCount, target.block, value)
+                                          ? constantOf(value)
+                                          : std::nullopt;
+                if (!constant)
+                {
+                    passed.push_back(registerOf(value));
+                    continue;
+                }
+                auto const earlier = values.first(static_cast<std::size_t>(position));
+                if (auto const same = std::ranges::find(earlier, value); same != earlier.end())
+                {
+                    passed.push_back(passed[static_cast<std::size_t>(same - earlier.begin())]);
+                    continue;
+                }
+                passed.push_back(
+                    materializeInteger(edge, integerWidthOf(_function.typeOf(value)), *constant));
+            }
+            return passed;
+        }
+
         /// The edges of a terminator and its targets' labels: each target with its arguments, through a split
         /// block when the edge is critical (two successors here, two predecessors there). A switch's targets
         /// to one block with the same arguments share an edge (edgeLeadersOf()).
@@ -2207,11 +2279,10 @@ namespace
                 }
                 auto const destination = blockOf(target.block);
                 auto& passed = arguments.emplace_back();
-                for (auto const value: _function.operands(target.arguments))
-                    passed.push_back(registerOf(value));
                 if (critical && _predecessors[std::to_underlying(target.block)] > 1)
                 {
                     auto const split = _machine.createBlock(intermediate::Hotness::Normal);
+                    passed = edgeArgumentsOf(index, targets.size(), target, Writer { _machine, split });
                     _machine.setEdges(
                         split, std::array { machine::EdgeTo { .target = destination, .arguments = passed } });
                     std::ignore = _machine.append(
@@ -2223,6 +2294,7 @@ namespace
                 }
                 else
                 {
+                    passed = edgeArgumentsOf(index, targets.size(), target, _writer);
                     edges.push_back(machine::EdgeTo { .target = destination, .arguments = passed });
                     labels.push_back(destination);
                 }
