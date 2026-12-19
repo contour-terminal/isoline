@@ -157,6 +157,14 @@ class TableTarget final: public machine::ITarget
         return _inner.hasTypedEntry(type);
     }
 
+    void emitHostAdapter(std::span<intermediate::Type const> parameters,
+                         std::span<intermediate::Type const> results,
+                         machine::CodeBuffer& buffer,
+                         machine::CodeLabel label) const override
+    {
+        _inner.emitHostAdapter(parameters, results, buffer, label);
+    }
+
     /// The rows every select() so far selected.
     [[nodiscard]] SelectionStatistics const& statistics() const noexcept { return _statistics; }
 

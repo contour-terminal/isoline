@@ -32,7 +32,7 @@ if(ISOLINE_BENCHMARKS)
     # Isoline's side of the host call benchmark; Wasmtime's is wasmtime-calls-runner
     # (cmake/IsolineWasmtimeThreadsRunner.cmake).
     add_executable(isoline-calls-runner IsolineCallsRunner.cpp)
-    target_link_libraries(isoline-calls-runner PRIVATE isoline_benchmarks)
+    target_link_libraries(isoline-calls-runner PRIVATE isoline_benchmarks isoline_text)
     isoline_apply_target_policy(isoline-calls-runner)
 
     # The interpreter's memory paths on guests without threads (multi-memory, cross-instance calls), under

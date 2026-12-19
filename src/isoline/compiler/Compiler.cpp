@@ -32,6 +32,7 @@
 #include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/ContextReload.hpp>
+#include <isoline/compiler/machine/HostAdapterTable.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/translation/ExceptionTranslation.hpp>
@@ -229,11 +230,13 @@ namespace
                     state.tailEntries.push_back(buffer.createLabel());
             }
             auto constants = machine::VectorConstantPool { buffer, _arena };
+            auto hostAdapters = machine::HostAdapterTable { buffer, _arena };
             auto const labels = machine::ModuleLabels { .functions = state.labels,
                                                         .tailEntries = state.tailEntries,
                                                         .trapExit = buffer.createLabel(),
                                                         .contextOnReturn = _contextOnReturn,
-                                                        .vectorConstants = &constants };
+                                                        .vectorConstants = &constants,
+                                                        .hostAdapters = &hostAdapters };
             // Never executed: zeros, which no target needs to decode.
             buffer.emit(std::array<uint8_t, LeadingPadBytes> {});
             auto functions = std::vector<uint64_t> {};
@@ -296,6 +299,9 @@ namespace
             auto typedEntries = emitTypedEntries(buffer, labels.trapExit);
             if (!typedEntries)
                 return std::unexpected { typedEntries.error() };
+            auto adapterOffsets = emitHostAdapters(buffer, hostAdapters);
+            if (!adapterOffsets)
+                return std::unexpected { adapterOffsets.error() };
             // A Windows target's unwind table follows the code, DWORD-aligned, as data: its RVAs do not move
             // when the fixups are resolved, and it is sealed with the code.
             auto const unwindTable = unwindTableOf(buffer);
@@ -313,6 +319,7 @@ namespace
                                    adapters,
                                    std::move(adapterAreas),
                                    *std::move(typedEntries),
+                                   *std::move(adapterOffsets),
                                    unwindTableOffset,
                                    unwindTable.bytes.size(),
                                    pool);
@@ -370,6 +377,28 @@ namespace
             return offsets;
         }
 
+        /// Emits the typed leaf host adapters the functions' host-call paths reached (@p adapters), each in a
+        /// frame of its own at its label (docs/design/typed-host-functions.md).
+        /// @param buffer The module's code buffer, past the typed entries.
+        /// @param adapters The module's adapters.
+        /// @return Their offsets, ascending; or the cap the code passed.
+        [[nodiscard]] std::expected<std::vector<uint32_t>, CompileError> emitHostAdapters(
+            machine::CodeBuffer& buffer, machine::HostAdapterTable const& adapters) const
+        {
+            auto offsets = std::vector<uint32_t> {};
+            offsets.reserve(adapters.entries().size());
+            for (auto const& adapter: adapters.entries())
+            {
+                auto const start = buffer.offset();
+                _target.emitHostAdapter(adapter.parameters, adapter.results, buffer, adapter.label);
+                buffer.closeFrame();
+                if (auto const capped = checkCap(buffer, buffer.offset() - start, std::nullopt); !capped)
+                    return std::unexpected { capped.error() };
+                offsets.push_back(narrowedOffset(start));
+            }
+            return offsets;
+        }
+
         /// A target's unwind table: the zeros that align it after the code, then its bytes.
         struct UnwindTable
         {
@@ -404,6 +433,7 @@ namespace
                                           std::span<uint64_t const> adapters,
                                           std::vector<uint64_t> adapterAreas,
                                           std::vector<uint32_t> typedEntries,
+                                          std::vector<uint32_t> hostAdapterOffsets,
                                           uint64_t unwindTableOffset,
                                           uint64_t unwindTableBytes,
                                           machine::DataRange pool) const
@@ -431,6 +461,7 @@ namespace
                 .frameCosts = std::move(frameCosts),
                 .tailCodeOffsets = {},
                 .typedEntryOffsets = std::move(typedEntries),
+                .hostAdapterOffsets = std::move(hostAdapterOffsets),
                 .hostScratchValues = hostScratchValuesOf(module),
                 .adapterAreaBytes = std::move(adapterAreas),
                 .dataRanges = dataRangesOf(buffer),

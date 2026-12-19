@@ -99,6 +99,11 @@ class X64Target final: public machine::ITarget
 
     [[nodiscard]] bool hasTypedEntry(binary::FuncType const& type) const override;
 
+    void emitHostAdapter(std::span<intermediate::Type const> parameters,
+                         std::span<intermediate::Type const> results,
+                         machine::CodeBuffer& buffer,
+                         machine::CodeLabel label) const override;
+
     /// The conventions its calls are selected under: the internal one, and the description's host one.
     [[nodiscard]] CallConventions conventions() const noexcept;
 

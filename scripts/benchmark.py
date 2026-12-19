@@ -2681,11 +2681,23 @@ def measureHostCalls(rows, tree, calls, rounds, executor, pin=()):
 # What a typed host function has to beat: Wasmtime's fastest host function a C++ embedder can make,
 # wasmtime_func_new_unchecked(). The guest loops over calls of its import (benchmarks/CallGuest.hpp).
 GUEST_CALLS_AGAINST = "wasmtime-guest-unchecked"
+# The guest-to-host signatures published beside (i32) -> i32: GuestShapesText's imports (benchmarks/CallGuest.hpp),
+# the context one a context callable reading the caller's memory.
+GUEST_CALL_SHAPES = ("none", "mixed", "swap", "vector", "context")
 GUEST_CALL_ROWS = (
     HostCallRow("isoline-guest-generic", "benchmarks/isoline-calls-runner", "guest-generic", against=GUEST_CALLS_AGAINST),
+    # A typed leaf host function, called natively (docs/design/typed-host-functions.md): held to the bar.
+    HostCallRow("isoline-guest-typed", "benchmarks/isoline-calls-runner", "guest-typed", blocking=True,
+                against=GUEST_CALLS_AGAINST),
     # The floor (docs/design/typed-host-functions.md): the same loop in C++, through a function pointer.
     HostCallRow("isoline-guest-floor", "benchmarks/isoline-calls-runner", "guest-floor", against=GUEST_CALLS_AGAINST),
     HostCallRow(GUEST_CALLS_AGAINST, "wasmtime-calls-runner", "guest-unchecked", against=GUEST_CALLS_AGAINST),
+    # The other signatures, each held to the bar against Wasmtime's of the same signature (GuestShapesText):
+    # every row must beat it (the owner's rule of #385).
+    *(HostCallRow(f"isoline-guest-typed-{shape}", "benchmarks/isoline-calls-runner", f"guest-typed-{shape}",
+                  blocking=True, against=f"wasmtime-guest-unchecked-{shape}") for shape in GUEST_CALL_SHAPES),
+    *(HostCallRow(f"wasmtime-guest-unchecked-{shape}", "wasmtime-calls-runner", f"guest-unchecked-{shape}",
+                  against=f"wasmtime-guest-unchecked-{shape}") for shape in GUEST_CALL_SHAPES),
 )
 
 

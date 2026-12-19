@@ -154,7 +154,7 @@ beyond each call site's moves.
 | Step, depth and stack-value limits | leaf: charged and released inline against the lent budget. Context: settled, then charged through the store as today |
 | `Store::used()` and `requireFrameAdmitted()` | only a context callable can read the store, and it runs with the budget settled |
 | `HostReturn` poll, and no interrupt replacing an unwinding stack's trap | a new inline poll, out of line when observed; skipped as today when the stack unwinds |
-| The exception sweep skipped inside a host call (`HostCallScope`'s count) | context: the scope is opened. A leaf cannot sweep or throw, so it needs none |
+| The exception sweep skipped inside a host call (`HostCallScope`'s count) | context: the scope is opened. A leaf cannot sweep or throw, so it needs none: a `Thrown` it returns names no exception of the store's and is a `HostFailure{ResultMismatch}`, as a generic host function's of a dead exception is |
 | Traps and exceptions from the host | the status sends the call out of line to today's pending and unwind paths |
 | Result types | typed by construction: nothing to check |
 | Reference arguments and results | escaped and null-normalized in the thunk, only for signatures that have them |

@@ -101,6 +101,14 @@ class ForwardingTarget: public ITarget
         _target->emitTypedEntry(type, buffer, trapExit);
     }
 
+    void emitHostAdapter(std::span<intermediate::Type const> parameters,
+                         std::span<intermediate::Type const> results,
+                         CodeBuffer& buffer,
+                         CodeLabel label) const override
+    {
+        _target->emitHostAdapter(parameters, results, buffer, label);
+    }
+
     [[nodiscard]] bool hasTypedEntry(binary::FuncType const& type) const override
     {
         return _target->hasTypedEntry(type);

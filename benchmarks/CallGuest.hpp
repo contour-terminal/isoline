@@ -85,6 +85,61 @@ inline constexpr auto GuestCallsModule = std::to_array<uint8_t>({
     // clang-format on
 });
 
+/// The other guest-to-host signatures published beside GuestCallsModule's
+/// (docs/design/typed-host-functions.md), as text, which each runner compiles itself (Isoline's text
+/// compiler, wasmtime_wat2wasm()): one loop per import, run_<name>(n) calling it n times, each call's
+/// argument the last result plus one where it takes one, so that run_<name>(n) returns n. The context import
+/// reads the caller's memory, whose first word is 0, and adds it.
+inline constexpr auto GuestShapesText = std::string_view { R"((module
+  (import "host" "none" (func $none))
+  (import "host" "mixed" (func $mixed (param i32 i64 f32 f64 i32 i64 f32 f64) (result i32)))
+  (import "host" "swap" (func $swap (param i32 i64) (result i64 i32)))
+  (import "host" "vector" (func $vector (param v128) (result v128)))
+  (import "host" "context" (func $context (param i32) (result i32)))
+  (memory (export "memory") 1)
+  (func (export "run_none") (param $n i32) (result i32) (local $value i32)
+    (block (loop
+      (br_if 1 (i32.eqz (local.get $n)))
+      (call $none)
+      (local.set $value (i32.add (local.get $value) (i32.const 1)))
+      (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+      (br 0)))
+    (local.get $value))
+  (func (export "run_mixed") (param $n i32) (result i32) (local $value i32)
+    (block (loop
+      (br_if 1 (i32.eqz (local.get $n)))
+      (local.set $value (call $mixed (i32.const 1) (i64.const 2) (f32.const 3) (f64.const 4)
+                                     (i32.add (local.get $value) (i32.const 1))
+                                     (i64.const 6) (f32.const 7) (f64.const 8)))
+      (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+      (br 0)))
+    (local.get $value))
+  (func (export "run_swap") (param $n i32) (result i32) (local $value i32)
+    (block (loop
+      (br_if 1 (i32.eqz (local.get $n)))
+      (call $swap (i32.add (local.get $value) (i32.const 1)) (i64.const 2))
+      (local.set $value)
+      (drop)
+      (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+      (br 0)))
+    (local.get $value))
+  (func (export "run_vector") (param $n i32) (result i32) (local $value i32)
+    (block (loop
+      (br_if 1 (i32.eqz (local.get $n)))
+      (local.set $value (i32x4.extract_lane 0
+        (call $vector (i32x4.splat (i32.add (local.get $value) (i32.const 1))))))
+      (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+      (br 0)))
+    (local.get $value))
+  (func (export "run_context") (param $n i32) (result i32) (local $value i32)
+    (block (loop
+      (br_if 1 (i32.eqz (local.get $n)))
+      (local.set $value (call $context (i32.add (local.get $value) (i32.const 1))))
+      (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+      (br 0)))
+    (local.get $value)))
+)" };
+
 /// GuestCallsModule's import's module name.
 inline constexpr auto GuestCallsImportModule = std::string_view { "host" };
 /// GuestCallsModule's import's name.

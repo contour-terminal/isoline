@@ -27,6 +27,7 @@
 
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/execution/CompiledCodeIndex.hpp>
+#include <isoline/execution/StackBounds.hpp>
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -102,6 +103,9 @@ struct ExecutorRecord
     /// The alternate signal stacks a thread resuming the store's compiled code must have prepared
     /// (CompiledExecutorConfig::preparedThreads); null where no thread needs preparing.
     platform::IAlternateStack const* preparedThreads = nullptr;
+    /// The executor's stack bounds, whose thread key tells a call that may switch stacks that it came back on
+    /// the thread it left (StubCall::mayYield()); null where none is known.
+    IStackBounds const* stackBounds = nullptr;
     /// Per instance address, the code of each instance the executor prepared; null for the others. What the
     /// thread a StackSwitch::MayYield call returns on synchronizes itself through before the calling code
     /// goes on (CompiledModuleCode::synchronizeThisThread()): it may have come back on another thread, a
@@ -324,6 +328,21 @@ compiler::StubResult tableSet(compiler::ExecutionState* state,
                               uint64_t index,
                               uint64_t value) noexcept;
 
+/// The executor's frame around a typed context callable's call (runtime::TypedHostFrame::runContext):
+/// CallHost's, the budget settled, runtime::callTypedHost() run as a call that may switch stacks, a thrown
+/// exception unwound from the exit frame the host-call path recorded, and the host scratch covered after.
+/// @return runtime::TypedHostContextReturned, TypedHostPending or TypedHostResumed.
+runtime::TypedHostResult runTypedContext(runtime::TypedHostFrame* frame,
+                                         uint64_t cost,
+                                         runtime::TypedHostBody body,
+                                         void* data) noexcept;
+
+/// TypedHostFailed: a typed leaf host function's abrupt end, which its thunk left in the executor's record
+/// (ExecutionState::typedHostFrame's abrupt slot, ExecutorRecord::abrupt), pending. Generated code calls it
+/// after the call's HostReturn poll, whose own trap, if any, has replaced it.
+compiler::StubResult typedHostFailed(compiler::ExecutionState* state,
+                                     compiler::InstanceContext const* context) noexcept;
+
 /// CallHost: the FunctionEntry poll, then host function @p function through runtime::callHostFunction(),
 /// its arguments decoded from ExecutionState::hostScratch, its results encoded back into it once the scratch
 /// covers whatever host function the host added (coverHostScratch()). The arguments and results live in a
@@ -511,6 +530,11 @@ inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
       Settles::No,
       StackSwitch::Never,
       &vectorSwizzle },
+    { compiler::RuntimeStub::TypedHostFailed,
+      "TypedHostFailed",
+      Settles::No,
+      StackSwitch::Never,
+      &typedHostFailed },
 });
 
 static_assert(

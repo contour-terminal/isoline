@@ -28,6 +28,7 @@
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/TypedHostFunction.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
 #include <isoline/runtime/ValueCheckTables.hpp>
@@ -414,12 +415,19 @@ FuncAddr Store::addFunction(FunctionInstance function)
         return append(_functions, std::move(function));
     Require(_functions.size() < _dispatchRows->committed());
     auto const typeId = function.typeId;
+    // A typed leaf host function's row holds its record, whose thunk compiled code calls natively
+    // (docs/design/typed-host-functions.md); every other host function's, and a module function's, holds
+    // none.
+    // A context callable's record is tagged in its low bit (TypedHostContextTag), which the adapter tests.
+    auto const* const typed = function.host ? function.host->typedRecord(*_types[typeId]) : nullptr;
+    auto const tag = typed != nullptr && typed->kind == TypedHostKind::Context ? TypedHostContextTag : 0;
+    void const* const context = reinterpret_cast<void const*>(reinterpret_cast<std::uintptr_t>(typed) | tag);
     auto const address = append(_functions, std::move(function));
     // The row's page is committed and zeroed, its object begun here.
     std::construct_at(
         _dispatchRows->rows() + address,
         FunctionDispatch {
-            .code = nullptr, .context = nullptr, .typeId = typeId, .address = address, .tailCode = nullptr });
+            .code = nullptr, .context = context, .typeId = typeId, .address = address, .tailCode = nullptr });
     return address;
 }
 

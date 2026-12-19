@@ -27,8 +27,9 @@ namespace isoline::cache
 /// never migrated. 4 since P5b-b (the exception records' loader checks), 5 since P5b-a (its ContextReload
 /// section), 6 since P5b-c (its ConstantPool section and the pool's loader check; P5b Decision D19), 7 since
 /// arm64's Dispatched tail entries (the TailCodeOffsets section and its loader check), 8 since the typed
-/// entries (the TypedEntryOffsets section and its loader check).
-inline constexpr auto ObjectFormatVersion = std::uint32_t { 8 };
+/// entries (the TypedEntryOffsets section and its loader check), 9 since the typed leaf host adapters (the
+/// HostAdapterOffsets section and its loader check).
+inline constexpr auto ObjectFormatVersion = std::uint32_t { 9 };
 
 /// The fixed fields of an object's envelope (D7), in the order they lie in it. The enumerators are the rows
 /// of EnvelopeFields, in the same order; adding a field is adding an enumerator here and a row there (and

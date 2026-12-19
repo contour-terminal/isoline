@@ -26,6 +26,7 @@
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/TypedHostFrame.hpp>
 #include <isoline/runtime/Value.hpp>
 
 namespace isoline::compiler
@@ -162,6 +163,9 @@ struct ExecutionState
     /// up.
     std::uintptr_t exitReturnAddress = 0;
     ResumeTarget resume {}; ///< Where a stub that returned StubStatus::Resume sends generated code.
+    /// What a typed host function's thunk is given (docs/design/typed-host-functions.md): its results' cells,
+    /// hostScratch's (coverHostScratch()), and the slot an abrupt end is left in, the executor's.
+    runtime::TypedHostFrame typedHostFrame {};
 };
 
 static_assert(offsetof(ExecutionState, callDepthPadding) == offsetof(ExecutionState, callDepthLeft) + 4
@@ -242,10 +246,13 @@ enum class RuntimeStub : uint8_t
     /// i8x16.swizzle the CPU cannot do inline (x86-64 without SSSE3): (the vector's low and high 64 bits, a
     /// 64-bit half of the indices) → that half of the result, by numerics::.
     VectorSwizzle,
+    /// A typed leaf host function's abrupt end (docs/design/typed-host-functions.md): () → the Abrupt its
+    /// thunk left in ExecutionState::typedHostFrame, pending.
+    TypedHostFailed,
 };
 
 /// The last RuntimeStub enumerator, for checking RuntimeStubTable's size.
-inline constexpr auto LastRuntimeStub = RuntimeStub::VectorSwizzle;
+inline constexpr auto LastRuntimeStub = RuntimeStub::TypedHostFailed;
 
 /// The stubs an exception starts unwinding from (P5b Decision D16): a throw's site is its call of one, keyed
 /// by that call's return address.
@@ -397,10 +404,11 @@ enum class ExecutionStateField : uint8_t
     ExitFramePointer,
     ExitReturnAddress,
     Resume,
+    TypedHostFrame,
 };
 
 /// The last ExecutionStateField enumerator.
-inline constexpr auto LastExecutionStateField = ExecutionStateField::Resume;
+inline constexpr auto LastExecutionStateField = ExecutionStateField::TypedHostFrame;
 
 /// A field of InstanceContext, in declaration order.
 enum class InstanceContextField : uint8_t
@@ -665,6 +673,11 @@ inline constexpr auto ExecutionStateLayout = std::to_array<ContextLayoutRow<Exec
       .offset = offsetof(ExecutionState, resume),
       .size = sizeof(decltype(ExecutionState::resume)),
       .alignment = alignof(decltype(ExecutionState::resume)) },
+    { .field = ExecutionStateField::TypedHostFrame,
+      .name = "typedHostFrame",
+      .offset = offsetof(ExecutionState, typedHostFrame),
+      .size = sizeof(decltype(ExecutionState::typedHostFrame)),
+      .alignment = alignof(decltype(ExecutionState::typedHostFrame)) },
 });
 
 /// InstanceContext's fields.

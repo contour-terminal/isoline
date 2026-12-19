@@ -1032,7 +1032,9 @@ constexpr auto Defects = std::to_array<DefectRow>({
       X64,
       Windows,
       [](CompiledCode& code, TargetDescription&) {
-          auto const blob = x64BlobOf(code, static_cast<uint32_t>(code.frames.size()) - 1);
+          // The trampoline's blob, which has codes: the last frame's may be a host adapter's, of none.
+          auto const blob =
+              x64BlobOf(code, static_cast<uint32_t>(frameStartingAt(code, code.trampolineOffset)));
           code.code[blob + 2] = std::byte { 1 };
           cutUnwindTableTo(code, blob - code.unwindTableOffset + 6);
       },

@@ -586,6 +586,30 @@ type is a `HostFailure` of `ResultMismatch` or `ArgumentMismatch`. `HostContext`
 read-only (`store()`); a host writes only through its checked members: `invoke()`, `addException()`,
 `callerMemory()` (valid until the next grow or invoke) and `markEscaped()`.
 
+**Typed host functions.** A host function whose signature is known when it is written is a `makeTypedHostFunction()`
+([typed-host-functions.md](design/typed-host-functions.md)): its C++ signature is its type, and compiled code calls it
+natively, its arguments in registers, with none of the generic path's tagged values, virtual call or result check.
+
+```cpp
+imports.define("env", "add", FuncType { .params = { i32, i32 }, .results = { i32 } },
+               makeTypedHostFunction<int32_t(int32_t, int32_t)>([](int32_t a, int32_t b) noexcept { return a + b; }));
+```
+
+- Its types are 32- and 64-bit integers of either sign, `float`, `double` and `V128`; a result is `void`, one of them,
+  or a `std::tuple` of them. A signature with a reference does not compile: such a host function is a
+  `makeHostFunction()`.
+- A callable that takes the arguments alone is a **leaf**: it cannot reach the store, so its call settles nothing and
+  costs about as much as a C++ call through a pointer. One that takes a `HostContext&` first is a **context
+  callable**, with `invoke()`, `addException()`, `callerMemory()` and the rest; its call settles the budget and opens
+  the host call's scope, as a generic one does.
+- Either may return its result, or a `std::expected<Result, Abrupt>` to end the call abruptly, as above. A context
+  callable's `Thrown` must name an exception the store holds, as a generic one's must; a leaf, which cannot add one,
+  throws none: its `Thrown` is a `HostFailure` of `ResultMismatch`.
+- Every engine runs it: an interpreter through its generic call. Its type is checked against the import's at
+  instantiation, as any host function's.
+- A leaf's call leaves the floating-point control as the host left it, as a typed call into the guest does
+  (the owner's ruling for #385 and #416); a context callable's scope restores the defaults, as a generic one's does.
+
 **Out of memory.** Where the host runs out of memory before anything is added to the store
 (`Engine::load()`, `Store::instantiate()` while it prepares, `Store::define()` while it reserves, and
 `defineMemory()`, `defineTable()` and `defineGlobal()` wholly, as each adds its entity in one step that

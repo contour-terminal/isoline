@@ -361,7 +361,12 @@ namespace
                                          participant.dispatchRows, limits.maxFunctionInstances) }
         };
         observer.attach(store.interrupter());
-        auto host = RecordingHost {};
+        // The fuzz modules' imports typed for one module in two (docs/design/typed-host-functions.md), by its
+        // shape, so that both host-call paths are fuzzed; every participant of a module makes them alike.
+        auto const& shape = validated->module();
+        auto host =
+            RecordingHost { (shape.types.size() + shape.functions.size()) % 2 == 0 ? ImportForm::Typed
+                                                                                   : ImportForm::Generic };
         auto result = ModuleObservation {};
         result.instantiated.exportName = InstantiationName;
 

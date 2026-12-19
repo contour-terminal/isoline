@@ -749,6 +749,17 @@ namespace
     }
 } // namespace
 
+void Arm64Target::emitHostAdapter(std::span<intermediate::Type const> parameters,
+                                  std::span<intermediate::Type const> results,
+                                  machine::CodeBuffer& buffer,
+                                  machine::CodeLabel label) const
+{
+    auto memory = std::pmr::unsynchronized_pool_resource {};
+    auto assembler = BufferAssembler { buffer, {}, memory };
+    arm64::emitHostAdapter(
+        assembler, parameters, results, localOf(label), hardeningFor(_description.abi), memory);
+}
+
 bool Arm64Target::hasTypedEntry(binary::FuncType const& type) const
 {
     auto memory = std::pmr::unsynchronized_pool_resource {};

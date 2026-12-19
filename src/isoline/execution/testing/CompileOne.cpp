@@ -161,6 +161,14 @@ namespace
             _inner->emitTypedEntry(type, buffer, trapExit);
         }
 
+        void emitHostAdapter(std::span<compiler::intermediate::Type const> parameters,
+                             std::span<compiler::intermediate::Type const> results,
+                             compiler::machine::CodeBuffer& buffer,
+                             compiler::machine::CodeLabel label) const override
+        {
+            _inner->emitHostAdapter(parameters, results, buffer, label);
+        }
+
         [[nodiscard]] bool hasTypedEntry(binary::FuncType const& type) const override
         {
             return _inner->hasTypedEntry(type);

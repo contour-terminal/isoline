@@ -21,6 +21,7 @@
 #include <cstring>
 #include <memory>
 #include <print>
+#include <ranges>
 #include <span>
 #include <string_view>
 
@@ -192,6 +193,55 @@ isoline::benchmarks::CallTime timeGuest(wasmtime_context_t* context,
     });
 }
 
+/// GuestShapesText's imports, made by wasmtime_func_new_unchecked() as GuestCallsModule's is: each returns
+/// what Isoline's typed host functions of the same signatures return.
+wasm_trap_t* shapeNone(void*, wasmtime_caller_t*, wasmtime_val_raw_t*, size_t)
+{
+    return nullptr;
+}
+
+wasm_trap_t* shapeMixed(void*, wasmtime_caller_t*, wasmtime_val_raw_t* values, size_t)
+{
+    values[0].i32 = values[4].i32;
+    return nullptr;
+}
+
+wasm_trap_t* shapeSwap(void*, wasmtime_caller_t*, wasmtime_val_raw_t* values, size_t)
+{
+    auto const first = values[0].i32;
+    auto const second = values[1].i64;
+    values[0].i64 = second;
+    values[1].i32 = first;
+    return nullptr;
+}
+
+wasm_trap_t* shapeVector(void*, wasmtime_caller_t*, wasmtime_val_raw_t*, size_t)
+{
+    return nullptr;
+}
+
+/// Adds the caller's memory's first word, as a C embedder reaches the caller's memory.
+wasm_trap_t* shapeContext(void*, wasmtime_caller_t* caller, wasmtime_val_raw_t* values, size_t)
+{
+    auto memory = wasmtime_extern_t {};
+    if (!wasmtime_caller_export_get(caller, "memory", 6, &memory) || memory.kind != WASMTIME_EXTERN_MEMORY)
+        return wasmtime_trap_new("no memory", 9);
+    auto word = uint32_t { 0 };
+    std::memcpy(
+        &word, wasmtime_memory_data(wasmtime_caller_context(caller), &memory.of.memory), sizeof(word));
+    values[0].i32 = static_cast<int32_t>(static_cast<uint32_t>(values[0].i32) + word);
+    return nullptr;
+}
+
+/// GuestShapesText's imports' callbacks, in its order.
+constexpr auto ShapeImports = std::to_array<wasmtime_func_unchecked_callback_t>({
+    &shapeNone,
+    &shapeMixed,
+    &shapeSwap,
+    &shapeVector,
+    &shapeContext,
+});
+
 /// A kind of call this runner times.
 struct KindRow
 {
@@ -200,6 +250,9 @@ struct KindRow
     std::string_view exportName;    ///< The export it calls.
     /// The guest's one import, a host function of type (i32) -> i32, or null where it imports nothing.
     wasmtime_func_unchecked_callback_t import = nullptr;
+    /// The guest as text, which replaces guest where it is not empty: GuestShapesText, its imports
+    /// ShapeImports.
+    std::string_view text {};
     /// Times it.
     isoline::benchmarks::CallTime (*time)(wasmtime_context_t*, wasmtime_func_t const&, uint32_t);
 };
@@ -234,6 +287,36 @@ constexpr auto KindTable = std::to_array<KindRow>({
       .exportName = isoline::benchmarks::GuestCallsExport,
       .import = &guestIdentity,
       .time = &timeGuest },
+    { .name = "guest-unchecked-none",
+      .guest = {},
+      .exportName = "run_none",
+      .import = nullptr,
+      .text = isoline::benchmarks::GuestShapesText,
+      .time = &timeGuest },
+    { .name = "guest-unchecked-mixed",
+      .guest = {},
+      .exportName = "run_mixed",
+      .import = nullptr,
+      .text = isoline::benchmarks::GuestShapesText,
+      .time = &timeGuest },
+    { .name = "guest-unchecked-swap",
+      .guest = {},
+      .exportName = "run_swap",
+      .import = nullptr,
+      .text = isoline::benchmarks::GuestShapesText,
+      .time = &timeGuest },
+    { .name = "guest-unchecked-vector",
+      .guest = {},
+      .exportName = "run_vector",
+      .import = nullptr,
+      .text = isoline::benchmarks::GuestShapesText,
+      .time = &timeGuest },
+    { .name = "guest-unchecked-context",
+      .guest = {},
+      .exportName = "run_context",
+      .import = nullptr,
+      .text = isoline::benchmarks::GuestShapesText,
+      .time = &timeGuest },
 });
 
 } // namespace
@@ -256,9 +339,17 @@ int main(int argc, char const* argv[])
     wasmtime_config_epoch_interruption_set(config, true);
     auto const engine = Engine { wasm_engine_new_with_config(config) };
     wasmtime_module_t* rawModule = nullptr;
-    requireNone(wasmtime_module_new(engine.get(), kind->guest.data(), kind->guest.size(), &rawModule),
+    auto text = wasm_byte_vec_t {};
+    if (!kind->text.empty())
+        requireNone(wasmtime_wat2wasm(kind->text.data(), kind->text.size(), &text),
+                    "compiling the guest's text");
+    auto const guest = kind->text.empty()
+                           ? kind->guest
+                           : std::span { reinterpret_cast<uint8_t const*>(text.data), text.size };
+    requireNone(wasmtime_module_new(engine.get(), guest.data(), guest.size(), &rawModule),
                 "compiling the guest");
     auto const module = Module { rawModule };
+    wasm_byte_vec_delete(&text);
     auto const store = Store { wasmtime_store_new(engine.get(), nullptr, nullptr) };
     auto* const context = wasmtime_store_context(store.get());
     wasmtime_context_set_epoch_deadline(context, 1);
@@ -272,12 +363,32 @@ int main(int argc, char const* argv[])
         wasmtime_func_new_unchecked(context, type, kind->import, nullptr, nullptr, &imported.of.func);
         wasm_functype_delete(type);
     }
-    requireNone(wasmtime_instance_new(context,
-                                      module.get(),
-                                      kind->import != nullptr ? &imported : nullptr,
-                                      kind->import != nullptr ? 1 : 0,
-                                      &instance,
-                                      &trap),
+    // Each import's type is the module's own: the C API has no V128 value kind to build one with.
+    auto shapes = std::array<wasmtime_extern_t, ShapeImports.size()> {};
+    if (!kind->text.empty())
+    {
+        auto types = wasm_importtype_vec_t {};
+        wasmtime_module_imports(module.get(), &types);
+        if (types.size != ShapeImports.size())
+            requireNone(module.get(), "matching the guest's imports");
+        for (auto const index: std::views::iota(std::size_t { 0 }, ShapeImports.size()))
+        {
+            auto const* const type =
+                wasm_externtype_as_functype_const(wasm_importtype_type(types.data[index]));
+            shapes[index].kind = WASMTIME_EXTERN_FUNC;
+            wasmtime_func_new_unchecked(
+                context, type, ShapeImports[index], nullptr, nullptr, &shapes[index].of.func);
+        }
+        wasm_importtype_vec_delete(&types);
+    }
+    // A shape module's imports, else the one import a host-call kind takes, else none.
+    auto const imports =
+        !kind->text.empty()
+            ? std::span<wasmtime_extern_t const> { shapes }
+            : std::span<wasmtime_extern_t const> { &imported, kind->import != nullptr ? 1U : 0U };
+    auto const* const importData = imports.empty() ? nullptr : imports.data();
+    auto const importCount = imports.size();
+    requireNone(wasmtime_instance_new(context, module.get(), importData, importCount, &instance, &trap),
                 "instantiating the guest");
     requireNone(trap, "instantiating the guest");
     auto item = wasmtime_extern_t {};

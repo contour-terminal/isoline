@@ -191,19 +191,21 @@ InvocationResult invokeChecked(Store& store,
     return enter(stored);
 }
 
+Abrupt checkHostAbrupt(Store const& store, Abrupt abrupt) noexcept
+{
+    auto const* thrown = std::get_if<Thrown>(&abrupt);
+    if (thrown && !store.isLiveException(thrown->exception))
+        return mismatchFailure(HostFailureKind::ResultMismatch, std::nullopt);
+    return abrupt;
+}
+
 std::expected<void, Abrupt> checkHostOutcome(Store const& store,
                                              binary::FuncType const& type,
                                              std::expected<void, Abrupt> outcome,
                                              std::span<Value const> results) noexcept
 {
     if (!outcome)
-    {
-        // An exception it throws must be one the store holds, or a handler would read a forged one.
-        auto const* thrown = std::get_if<Thrown>(&outcome.error());
-        if (thrown && !store.isLiveException(thrown->exception))
-            return std::unexpected { mismatchFailure(HostFailureKind::ResultMismatch, std::nullopt) };
-        return outcome;
-    }
+        return std::unexpected { checkHostAbrupt(store, outcome.error()) };
     return checkHostValues(store, HostFailureKind::ResultMismatch, results, type.results);
 }
 

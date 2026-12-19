@@ -161,9 +161,18 @@ namespace
             ISOLINE_PRECONDITION(_stackSwitch == StackSwitch::MayYield);
             ISOLINE_PRECONDITION(!_record->abrupt.has_value());
             auto const kept = StackState { *_state, *_record->store, _record->preparedThreads };
+            // Whether the call returned on the thread it left, no code added meanwhile: what lets the thread
+            // skip its synchronization, as it reaches no code it has not synchronized with (the store's code
+            // is the only code its own reaches, and an instantiation adds its functions). Where the thread's
+            // key is unknown, it always synchronizes.
+            auto const generation = std::as_const(*_record->store).callableGeneration();
+            auto const thread =
+                _record->stackBounds != nullptr ? _record->stackBounds->threadKey() : std::nullopt;
             auto outcome = std::forward<Work>(work)();
             kept.restore(*_state, *_record->store);
-            code.synchronizeThisThread();
+            if (!thread || thread != _record->stackBounds->threadKey()
+                || generation != std::as_const(*_record->store).callableGeneration())
+                code.synchronizeThisThread();
             ISOLINE_PRECONDITION(_state->pending.kind == compiler::PendingKind::None
                                  && !_record->abrupt.has_value());
             return outcome;
@@ -404,6 +413,10 @@ std::span<void const* const> stubEntries() noexcept
 void coverHostScratch(ExecutionState& state, ExecutorRecord& record)
 {
     auto const& store = *record.store;
+    // Nothing added since the last cover: the scratch covers it already, at the address the state holds.
+    if (record.functionsCovered == store.functionCount() && record.tagsCovered == store.tagCount()
+        && state.hostScratch == record.hostScratch.data()) [[likely]]
+        return;
     auto values = record.hostScratch.size();
     for (auto const address: std::views::iota(record.functionsCovered, store.functionCount()))
     {
@@ -426,6 +439,7 @@ void coverHostScratch(ExecutionState& state, ExecutorRecord& record)
     record.tagsCovered = store.tagCount();
     state.hostScratch = record.hostScratch.data();
     state.hostScratchCapacity = static_cast<uint32_t>(record.hostScratch.size());
+    state.typedHostFrame.results = state.hostScratch;
 }
 
 StubResult pollSlow(ExecutionState* state, InstanceContext const* /*context*/, uint64_t site) noexcept
@@ -771,6 +785,61 @@ StubResult callHost(ExecutionState* state, InstanceContext const* context, uint6
         return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::CallStackExhausted } });
     }
     return StubCall::done();
+}
+
+runtime::TypedHostResult runTypedContext(runtime::TypedHostFrame* frame,
+                                         uint64_t cost,
+                                         runtime::TypedHostBody body,
+                                         void* data) noexcept
+{
+    // The frame is the execution state's own (ExecutionState::typedHostFrame); the adapter wrote the caller.
+    auto* const state = reinterpret_cast<ExecutionState*>(reinterpret_cast<std::byte*>(frame)
+                                                          - offsetof(ExecutionState, typedHostFrame));
+    auto const* const context = static_cast<InstanceContext const*>(frame->caller);
+    ISOLINE_PRECONDITION(context != nullptr);
+    // CallHost's frame around the call, which the typed one shares: the budget settled while the host runs, a
+    // stack switch below it kept, the exit frame spent however it ends.
+    auto const exit = SpentExitFrame { *state };
+    auto const call = StubCall { *state, RuntimeStub::CallHost };
+    auto const& instanceCode = call.record().instanceCode;
+    ISOLINE_INVARIANT(context->moduleInstance < instanceCode.size()
+                      && instanceCode[context->moduleInstance] != nullptr);
+    auto const done = call.mayYield(*instanceCode[context->moduleInstance], [&] {
+        return runtime::callTypedHost(
+            call.store(), *call.record().executor, context->moduleInstance, cost, body, data);
+    });
+    if (!done)
+    {
+        // A host's exception unwinds from the exit frame the host-call path recorded, as CallHost's does.
+        if (auto const* thrown = std::get_if<runtime::Thrown>(&done.error()))
+        {
+            auto const resumed = unwound(call, *state, thrown->exception);
+            return runtime::TypedHostResult { .status =
+                                                  resumed.status == std::to_underlying(StubStatus::Resume)
+                                                      ? runtime::TypedHostResumed
+                                                      : runtime::TypedHostPending,
+                                              .value = 0 };
+        }
+        std::ignore = call.pending(done.error());
+        return runtime::TypedHostResult { .status = runtime::TypedHostPending, .value = 0 };
+    }
+    // The host may have added a wider host function, which generated code may call next, or a wider tag.
+    coverHostScratch(*state, call.record());
+    return runtime::TypedHostResult { .status = runtime::TypedHostContextReturned, .value = 0 };
+}
+
+StubResult typedHostFailed(ExecutionState* state, InstanceContext const* /*context*/) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::TypedHostFailed };
+    ISOLINE_PRECONDITION(call.record().abrupt.has_value());
+    auto const abrupt = *call.record().abrupt;
+    // A leaf takes no HostContext, so no exception of the store is its to throw: a Thrown it names, live or
+    // not, is a HostFailure{ResultMismatch}, as a generic host function's of an exception the store does not
+    // hold is (runtime::checkHostAbrupt()).
+    if (std::holds_alternative<runtime::Thrown>(abrupt))
+        return call.pending(runtime::Abrupt { runtime::HostFailure {
+            .kind = runtime::HostFailureKind::ResultMismatch, .code = 0, .mismatch = std::nullopt } });
+    return call.pending(abrupt);
 }
 
 StubResult floatRound(ExecutionState* state,

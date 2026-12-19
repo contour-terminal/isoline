@@ -46,6 +46,15 @@ struct HostLog
     uint32_t reentriesLeft = MaxReentriesPerCall; ///< The re-entries left; at 0 one is recorded and skipped.
 };
 
+/// How a RecordingHost makes the host functions of the imports the fuzz modules take (HostImports): generic,
+/// through runtime::makeHostFunction()'s path; or typed (docs/design/typed-host-functions.md), the same
+/// recording function wrapped in a typed context callable, which compiled code calls natively.
+enum class ImportForm : uint8_t
+{
+    Generic, ///< Every host function generic.
+    Typed,   ///< `[i32 i64] -> [i32]` and `[i32] -> [i32]` typed; every other generic.
+};
+
 /// The host every participant's store binds a module's imports to, the same in each, so that what the
 /// guest does through its imports compares.
 ///
@@ -63,7 +72,8 @@ struct HostLog
 class RecordingHost
 {
   public:
-    RecordingHost();
+    /// @param form How the fuzz modules' imports are made.
+    explicit RecordingHost(ImportForm form = ImportForm::Generic);
 
     /// Binds @p module's imports in @p store, in import order. Precondition: checkImports() accepts it.
     /// @param store The store.
@@ -80,6 +90,7 @@ class RecordingHost
     /// The trace the host functions append to and their re-entry budget: shared with each of them, which
     /// the store keeps.
     std::shared_ptr<HostLog> _log;
+    ImportForm _form; ///< How the fuzz modules' imports are made.
 };
 
 } // namespace isoline::differential

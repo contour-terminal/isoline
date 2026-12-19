@@ -534,6 +534,16 @@ class BasicFakeTarget final: public ITarget
     /// It has none: it generates for no machine a host could call it on.
     [[nodiscard]] bool hasTypedEntry(binary::FuncType const& /*type*/) const override { return false; }
 
+    /// Binds @p label and emits nothing else: its lowering reaches no adapter.
+    void emitHostAdapter(std::span<intermediate::Type const> /*parameters*/,
+                         std::span<intermediate::Type const> /*results*/,
+                         CodeBuffer& buffer,
+                         CodeLabel label) const override
+    {
+        buffer.recordFrame(ReturnAddressSigning::None);
+        buffer.bind(label);
+    }
+
   private:
     /// A placeholder (x86-64, the file's ABI): the fake target generates for no machine.
     TargetDescription _description { .abi = File.abi };

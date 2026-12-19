@@ -208,6 +208,7 @@ allocation), every enumerator is range-checked, and there is no recursion.
 | 24 | ConstantPool |
 | 25 | TailCodeOffsets |
 | 26 | TypedEntryOffsets |
+| 27 | HostAdapterOffsets |
 <!-- /generated:payload-sections -->
 
 Each section is one member (or a pair of members) of the compiler's `CompiledCode`, named as the section is;

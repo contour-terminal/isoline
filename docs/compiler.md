@@ -243,6 +243,30 @@ trap, a stub's abrupt end and an exception that leaves the guest all come back t
 target of the host's (`CompiledCode::callTargets`): aligned, and after zeros, as the trampoline is. What the
 executor does around a call is the store's `execution::TypedLane`.
 
+## Typed host functions: host adapters
+
+A guest calls a host function through its dispatch row, whose `code` is null, so the call takes the call site's
+out-of-line host-call path. Where the row's `context` holds a typed host function's record
+([typed-host-functions.md](design/typed-host-functions.md)), the path calls the module's *host adapter* of the call's
+signature instead of the `CallHost` stub: generated code, one per signature the module's host-call paths reach
+(`ITarget::emitHostAdapter()`, `machine::HostAdapterTable`, after the typed entries, each in a frame of its own, its
+offset in `CompiledCode::hostAdapterOffsets`). A call site keeps a load of the record, a branch on it, a `bl` or `call`
+of the adapter and a test of its status: done, the generic path (nothing done yet), resumed (a context callable's
+exception a Wasm frame catches) or pending. One adapter per module, not per call site, keeps the code within 0.5 % of
+QuickJS's.
+
+An adapter checks the host frame's stack values and takes the FunctionEntry poll's fast path, changing nothing where
+either fails, so that the generic path then charges and polls in the reference's order; moves the arguments to the
+record's thunk under the host's convention (each number a 64-bit word; each `v128` a native vector in a vector register
+on arm64 and x86-64 System V, two words on Microsoft x64); calls it; takes the HostReturn poll; and puts the result
+where the internal convention wants it. A *leaf* (a callable without a `HostContext&`) needs nothing more. A *context*
+callable's record is tagged in its low bit: the adapter writes the caller's instance context to the execution state's
+`TypedHostFrame`, and the thunk runs the callable inside the executor's frame (`execution::runTypedContext()`), which
+settles the budget, keeps the stack's state for a switch below it and takes the polls through the store, as `CallHost`
+does. Where the function records exception sites, the call site records the exit frame before a context callable's
+call, so that its exception unwinds as one from `CallHost` would; a context callable's tail call there takes the
+generic path, as the instruction has one Discarded site.
+
 ## Traps, the trap exit and P7's obligations
 
 No C++ frame is ever skipped. Stubs return a status and never trap themselves; a trap site stores the

@@ -29,6 +29,7 @@
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/TypedHostFunction.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/ValidationError.hpp>
 
@@ -82,6 +83,8 @@ using runtime::ValueMismatch;
 using runtime::HostContext;
 using runtime::IHostFunction;
 using runtime::makeHostFunction;
+using runtime::makeTypedHostFunction;
+using runtime::TypedHostKind;
 
 // --- Interruption and polling ---
 using runtime::BulkPollBytes;

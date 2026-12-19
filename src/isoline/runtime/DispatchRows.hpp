@@ -33,7 +33,10 @@ struct FunctionDispatch
     /// The function's entry, the executor's to define; null for a host function, whose calls take the
     /// host-call path, and for a function no executor bound.
     void const* code = nullptr;
-    /// What the code runs against, the executor's to define (its instance context); null when unbound.
+    /// What the code runs against, the executor's to define (its instance context); null when unbound. A host
+    /// function's row holds its runtime::TypedHostRecord where it is a typed host function, which the
+    /// host-call path calls natively (docs/design/typed-host-functions.md), a context callable's tagged in
+    /// its low bit (runtime::TypedHostContextTag); null for every other host function.
     void const* context = nullptr;
     TypeId typeId = 0; ///< The function's type, which call_indirect compares.
     /// The row's own function address, which the store writes with typeId: what the host-call path of a

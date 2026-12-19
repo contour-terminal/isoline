@@ -45,6 +45,8 @@ class ValidatedModule;
 namespace isoline::compiler::machine
 {
 
+class HostAdapterTable;
+
 /// What instruction selection is given beside the function: the compile's configuration, the module the
 /// function belongs to, its index in the code section and the module's imported functions, the compile's
 /// cancellation, and the arena the machine function allocates from.
@@ -125,6 +127,10 @@ struct ModuleLabels
     /// The module's vector constants (P5b Decision D11), which the Compiler emits after its functions; none
     /// for a module the encoding of which reaches no pool (a test's of no vector constant).
     VectorConstantPool* vectorConstants = nullptr;
+    /// The module's typed leaf host adapters (docs/design/typed-host-functions.md), which the Compiler emits
+    /// after its typed entries; none where no host-call path may reach one (a test's function alone), whose
+    /// host-call paths then take the generic path only.
+    HostAdapterTable* hostAdapters = nullptr;
 };
 
 /// Whether @p label is a function's entry or one of its tail entries in @p labels: a binary search of each
@@ -289,6 +295,21 @@ class ITarget
     /// @param type The functions' type.
     /// @return Whether emitTypedEntry() may be called for it.
     [[nodiscard]] virtual bool hasTypedEntry(binary::FuncType const& type) const = 0;
+
+    /// Emits a typed leaf host adapter at @p label (docs/design/typed-host-functions.md): what a host-call
+    /// path of @p parameters to @p results calls, with the row's runtime::TypedHostRecord, to call the
+    /// record's thunk natively, and which returns whether the call was made, is to take the generic path, or
+    /// ended abruptly. Only signatures of numbers and V128s have one.
+    /// @param parameters The signature's parameters.
+    /// @param results The signature's results.
+    /// @param buffer The module's code buffer, where the adapter opens a frame of its own
+    /// (CodeBuffer::recordFrame()),
+    ///        which the compiler closes.
+    /// @param label Its label, which this binds.
+    virtual void emitHostAdapter(std::span<intermediate::Type const> parameters,
+                                 std::span<intermediate::Type const> results,
+                                 CodeBuffer& buffer,
+                                 CodeLabel label) const = 0;
 
   protected:
     ITarget() = default;

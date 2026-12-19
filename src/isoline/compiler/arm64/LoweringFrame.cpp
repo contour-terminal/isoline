@@ -21,10 +21,12 @@
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/HostAdapterTable.hpp>
 #include <isoline/compiler/machine/HostBoundary.hpp>
 #include <isoline/compiler/machine/ShadowStack.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/TypedHostFunction.hpp>
 
 namespace isoline::compiler::arm64
 {
@@ -911,6 +913,21 @@ LocalLabel FunctionLowering::unwoundExit(IAssembler& assembler)
     return *_unwoundExit;
 }
 
+void addressAt(IAssembler& assembler, int64_t displacement, std::pmr::memory_resource& memory)
+{
+    constexpr auto AdrReach = int64_t { 1 } << 20;
+    if (displacement > -AdrReach && displacement < AdrReach)
+    {
+        emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(displacement) });
+        return;
+    }
+    // A function past 1 MiB of code: the distance from this adr's own address, through x16.
+    Require(displacement < 0);
+    emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(0) });
+    expandConstant(assembler, Scratch, static_cast<uint64_t>(-displacement), OperandWidth::X64, memory);
+    emit(assembler, Mnemonic::SubX, { reg(SecondValue), reg(SecondValue), reg(Scratch) });
+}
+
 void FunctionLowering::callUnwindingStub(IAssembler& assembler,
                                          RuntimeStub stub,
                                          std::optional<uint64_t> exit,
@@ -924,19 +941,10 @@ void FunctionLowering::callUnwindingStub(IAssembler& assembler,
     static_assert(layoutOf(ExecutionStateField::ExitReturnAddress).offset == ExitAt + WordBytes
                       && ExitAt % WordBytes == 0 && ExitAt <= 504,
                   "the exit frame's two words are one stp's pair from x28");
-    constexpr auto AdrReach = int64_t { 1 } << 20;
     constexpr auto ToTheReturn = int64_t { 5 } * int64_t { 4 };
     auto const adrAt = assembler.offset();
     auto const displacement = exit ? static_cast<int64_t>(*exit) - static_cast<int64_t>(adrAt) : ToTheReturn;
-    if (displacement > -AdrReach && displacement < AdrReach)
-        emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(displacement) });
-    else
-    {
-        // A function past 1 MiB of code: the distance from this adr's own address, through x16.
-        emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(0) });
-        expandConstant(assembler, Scratch, static_cast<uint64_t>(-displacement), OperandWidth::X64, *_memory);
-        emit(assembler, Mnemonic::SubX, { reg(SecondValue), reg(SecondValue), reg(Scratch) });
-    }
+    addressAt(assembler, displacement, *_memory);
     emit(assembler,
          Mnemonic::StpX,
          { reg(GeneralRegister::FramePointer), reg(SecondValue), at(ExecutionStateRegister, ExitAt) });
@@ -1414,6 +1422,15 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
         return machine::registerClassOf(type) == RegisterClass::Float ? floatValue : physical(Value);
     };
     assembler.bind(path.label);
+    // A typed leaf host function's row holds its record: called natively, its cell results (if any) read by
+    // the generic path's tail below (docs/design/typed-host-functions.md).
+    auto const cellResults = assembler.label();
+    if (_labels->hostAdapters != nullptr && typedLeafSignature(parameters, results))
+    {
+        auto const generic = assembler.label();
+        typedLeafSite(assembler, path, parameters, results, cellResults, generic);
+        assembler.bind(generic);
+    }
     emit(assembler,
          Mnemonic::LdrW,
          { reg(generalOf(DispatchAddressRegister)),
@@ -1479,6 +1496,7 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
         emit(assembler,
              Mnemonic::LdpXPostIndex,
              { operandOf(resultPointer), reg(Value), at(GeneralRegister::StackPointer, KeptBytes) });
+    assembler.bind(cellResults);
     emit(assembler, Mnemonic::LdrX, { reg(Cells), stateAt(ExecutionStateField::HostScratch) });
     auto resultCells = CellCursor { Cells };
     for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
@@ -1523,6 +1541,470 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
         return;
     }
     branch(assembler, Mnemonic::B, { label() }, path.resume);
+}
+
+bool FunctionLowering::typedLeafSignature(std::span<Type const> parameters, std::span<Type const> results)
+{
+    auto const typed = [](Type type) {
+        return type != Type::Ref;
+    };
+    return std::ranges::all_of(parameters, typed) && std::ranges::all_of(results, typed);
+}
+
+void FunctionLowering::typedLeafSite(IAssembler& assembler,
+                                     OutOfLinePath const& path,
+                                     std::span<Type const> parameters,
+                                     std::span<Type const> results,
+                                     LocalLabel cellResults,
+                                     LocalLabel generic)
+{
+    // x13 the record, which no argument uses (the internal convention passes them in x0–x7 and v0–v7); the
+    // adapter's status comes back in x17 (HostAdapterStatus).
+    auto const tail = path.kind == OutOfLinePath::Kind::HostTailCall;
+    auto const slow = assembler.label();
+    emit(assembler,
+         Mnemonic::LdrX,
+         { reg(HostAdapterRecord),
+           at(generalOf(DispatchRowRegister), layoutOf(FunctionDispatchField::Context).offset) });
+    branch(assembler, Mnemonic::CbzX, { reg(HostAdapterRecord), label() }, generic);
+    // A context callable may throw: where the function records exception sites, its exit, as the generic
+    // path's CallHost records it (callUnwindingStub()), which the executor's frame around the call spends. A
+    // leaf records none, so that no pair outlives its call.
+    if (recordsExits() && tail)
+    {
+        // A tail call's exit would be its own return address, which the generic path's CallHost records as
+        // the instruction's one Discarded site: a context callable's tail call takes the generic path.
+        branch(assembler, Mnemonic::Tbnz, { reg(HostAdapterRecord), immediate(0), label() }, generic);
+    }
+    if (recordsExits() && !tail)
+    {
+        constexpr auto ExitAt = layoutOf(ExecutionStateField::ExitFramePointer).offset;
+        auto const leaf = assembler.label();
+        branch(assembler, Mnemonic::Tbz, { reg(HostAdapterRecord), immediate(0), label() }, leaf);
+        auto const adrAt = assembler.offset();
+        addressAt(assembler, static_cast<int64_t>(*path.site) - static_cast<int64_t>(adrAt), *_memory);
+        emit(assembler,
+             Mnemonic::StpX,
+             { reg(GeneralRegister::FramePointer), reg(SecondValue), at(ExecutionStateRegister, ExitAt) });
+        assembler.bind(leaf);
+    }
+    branch(
+        assembler, Mnemonic::Bl, { label() }, localOf(_labels->hostAdapters->labelOf(parameters, results)));
+    branch(assembler, Mnemonic::CbnzX, { reg(SecondValue), label() }, slow);
+    if (results.size() > 1)
+        branch(assembler, Mnemonic::B, { label() }, cellResults);
+    else if (tail)
+        leaveFrame(assembler);
+    else
+        branch(assembler, Mnemonic::B, { label() }, path.resume);
+    // Not taken: the generic path, nothing done yet, or the pending exit.
+    assembler.bind(slow);
+    emit(assembler,
+         Mnemonic::SubsImmediateX,
+         { reg(GeneralRegister::Zero),
+           reg(SecondValue),
+           immediate(static_cast<int64_t>(std::to_underlying(HostAdapterStatus::Generic))),
+           immediate(0) });
+    branch(assembler, Mnemonic::BCond, { condition(ConditionCode::Equal), label() }, generic);
+    if (recordsExits())
+    {
+        // An exception a Wasm frame catches: the resume sequence, as after CallHost (StubResumed in w0).
+        emit(assembler,
+             Mnemonic::SubsImmediateX,
+             { reg(GeneralRegister::Zero),
+               reg(SecondValue),
+               immediate(static_cast<int64_t>(std::to_underlying(HostAdapterStatus::Resumed))),
+               immediate(0) });
+        branch(assembler,
+               Mnemonic::BCond,
+               { condition(ConditionCode::NotEqual), label() },
+               pendingExit(assembler));
+        expandConstant(assembler, GeneralRegister::X0, StubResumed, OperandWidth::X64, *_memory);
+        branch(assembler, Mnemonic::B, { label() }, unwoundExit(assembler));
+        return;
+    }
+    branch(assembler, Mnemonic::B, { label() }, pendingExit(assembler));
+}
+
+namespace
+{
+    /// One argument of a host adapter's thunk: its parameter's type, and where the internal convention put
+    /// it.
+    struct ThunkWord
+    {
+        Type type;                     ///< Its parameter's type.
+        machine::ValueLocation source; ///< Its parameter's place.
+    };
+
+    /// Moves a host adapter's arguments to where its thunk takes them under the host convention, after the
+    /// callable and the frame: each number a 64-bit word, each V128 a native vector.
+    /// @param assembler The adapter's assembler, sp lowered by the thunk's stack arguments.
+    /// @param words The arguments, in order.
+    /// @param host The thunk's call under the host convention: callable, frame, then the words.
+    /// @param shift What sp was lowered by since the internal stack arguments' offsets held.
+    void moveThunkArguments(IAssembler& assembler,
+                            std::span<ThunkWord const> words,
+                            machine::CallAssignment const& host,
+                            int64_t shift)
+    {
+        constexpr auto VectorScratch = physical(FloatRegister::V16);
+        auto const destinationOf = [&](std::size_t word) {
+            return host.arguments.locations[word + 2];
+        };
+        // The stack word at @p offset from sp: within a word's scaled reach directly, past it through its
+        // address in x17, which nothing else holds while the words move.
+        auto const stackWord = [&](int64_t offset) {
+            Require(offset >= 0);
+            if (std::cmp_less_equal(offset, ScaledWordReach))
+                return at(GeneralRegister::StackPointer, offset);
+            offsetRegister(assembler,
+                           SecondValue,
+                           GeneralRegister::StackPointer,
+                           static_cast<uint64_t>(offset),
+                           StackDirection::Up);
+            return at(SecondValue, 0);
+        };
+        // A V128 argument into vector register @p target from its source.
+        auto const loadVector = [&](PhysicalRegister target, ThunkWord const& word) {
+            if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
+            {
+                if (*inRegister != target)
+                    emit(assembler,
+                         Mnemonic::OrrSixteenBytes,
+                         { operandOf(target), operandOf(*inRegister), operandOf(*inRegister) });
+                return;
+            }
+            auto const offset =
+                shift + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes);
+            offsetRegister(assembler,
+                           SecondValue,
+                           GeneralRegister::StackPointer,
+                           static_cast<uint64_t>(offset),
+                           StackDirection::Up);
+            emit(assembler, Mnemonic::LdrQ, { operandOf(target), at(SecondValue, 0) });
+        };
+        // A word into general register @p target from its source.
+        auto const load = [&](GeneralRegister target, ThunkWord const& word) {
+            if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
+            {
+                if (inRegister->registerClass == RegisterClass::General)
+                    moveGeneral(assembler, target, generalOf(*inRegister));
+                else if (word.type == Type::F32)
+                    emit(assembler, Mnemonic::FmovWS, { reg(target), operandOf(*inRegister) });
+                else
+                    emit(assembler, Mnemonic::FmovXD, { reg(target), operandOf(*inRegister) });
+                return;
+            }
+            auto const offset =
+                shift + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes);
+            emit(assembler, Mnemonic::LdrX, { reg(target), stackWord(offset) });
+        };
+        auto const isGeneral = [](machine::ValueLocation const& location) {
+            auto const* const inRegister = std::get_if<PhysicalRegister>(&location);
+            return inRegister != nullptr && inRegister->registerClass == RegisterClass::General;
+        };
+        // The words the thunk takes on the stack, every source still in place.
+        for (auto const [index, word]: core::views::enumerate(words))
+        {
+            auto const destination = destinationOf(static_cast<std::size_t>(index));
+            if (auto const* const slot = std::get_if<machine::StackOffset>(&destination))
+            {
+                if (word.type == Type::V128)
+                {
+                    loadVector(VectorScratch, word);
+                    offsetRegister(assembler,
+                                   SecondValue,
+                                   GeneralRegister::StackPointer,
+                                   slot->bytes,
+                                   StackDirection::Up);
+                    emit(assembler, Mnemonic::StrQ, { operandOf(VectorScratch), at(SecondValue, 0) });
+                    continue;
+                }
+                load(Scratch, word);
+                emit(assembler,
+                     Mnemonic::StrX,
+                     { reg(Scratch), stackWord(static_cast<int64_t>(slot->bytes)) });
+            }
+        }
+        // General registers to general registers, the highest first: a word's register is past its
+        // parameter's, which the two words in front (callable, frame) and every earlier word push up, so none
+        // is overwritten before it is read.
+        for (auto const index: std::views::iota(std::size_t { 0 }, words.size()) | std::views::reverse)
+            if (isGeneral(words[index].source) && isGeneral(destinationOf(index)))
+            {
+                auto const target = generalOf(std::get<PhysicalRegister>(destinationOf(index)));
+                Require(std::to_underlying(target)
+                        > std::to_underlying(generalOf(std::get<PhysicalRegister>(words[index].source))));
+                load(target, words[index]);
+            }
+        // Floats and stack arguments into the general registers left: their sources are no general register.
+        for (auto const [index, word]: core::views::enumerate(words))
+        {
+            auto const destination = destinationOf(static_cast<std::size_t>(index));
+            if (isGeneral(destination) && !isGeneral(word.source))
+                load(generalOf(std::get<PhysicalRegister>(destination)), word);
+        }
+        // V128s into their vector registers, the lowest first: a V128's register is at or below its
+        // parameter's, which every float before it pushes up in the internal convention and not in the
+        // thunk's, so none is overwritten before it is read; the floats left for words above.
+        for (auto const [index, word]: core::views::enumerate(words))
+        {
+            auto const destination = destinationOf(static_cast<std::size_t>(index));
+            auto const* const target = std::get_if<PhysicalRegister>(&destination);
+            if (word.type != Type::V128 || target == nullptr)
+                continue;
+            if (auto const* const source = std::get_if<PhysicalRegister>(&word.source))
+                Require(target->number <= source->number);
+            loadVector(*target, word);
+        }
+    }
+} // namespace
+
+void emitHostAdapter(IAssembler& assembler,
+                     std::span<Type const> parameters,
+                     std::span<Type const> results,
+                     LocalLabel entry,
+                     OsHardeningRow const& hardening,
+                     std::pmr::memory_resource& memory)
+{
+    // Entered by bl from a host-call path, the row's record in x13, the arguments where the internal
+    // convention put them; x16 and x17 its scratch. A frame of its own, a call target's: the frame record,
+    // signed where the ABI signs, and, where the results take a result area, the result pointer (x8, a tail
+    // call's area) beside it, so that one adapter serves tail calls too. It returns its status in x17.
+    constexpr auto PointerAt = int64_t { 16 };
+    constexpr auto KeptBytes = int64_t { 16 }; // the outcome around the HostReturn poll's slow path
+    auto const assignment = machine::assignCall(pseudoRows::Internal, parameters, results, memory);
+    auto const keepsPointer = assignment.resultPointer.has_value();
+    auto const recordBytes = keepsPointer ? int64_t { 32 } : int64_t { 16 };
+    auto const hidden = assignment.arguments.locations.size() - parameters.size();
+    auto const resultPointer = *pseudoRows::Internal.resultAreaPointer;
+    auto const generic = assembler.label();
+    auto const pending = assembler.label();
+    auto const slowReturn = assembler.label();
+    auto const polled = assembler.label();
+    auto const failed = assembler.label();
+    auto const leave = [&](HostAdapterStatus status) {
+        if (status == HostAdapterStatus::Done)
+            moveGeneral(assembler, SecondValue, GeneralRegister::Zero);
+        else
+            expandConstant(assembler, SecondValue, std::to_underlying(status), OperandWidth::X64, memory);
+        if (keepsPointer)
+            emit(assembler,
+                 Mnemonic::LdrX,
+                 { operandOf(resultPointer), at(GeneralRegister::StackPointer, PointerAt) });
+        emit(assembler,
+             Mnemonic::LdpXPostIndex,
+             { reg(GeneralRegister::FramePointer),
+               reg(GeneralRegister::LinkRegister),
+               at(GeneralRegister::StackPointer, recordBytes) });
+        placeHardening(assembler, hardening, HardeningSite::BeforeReturn);
+        emit(assembler, Mnemonic::Ret, {});
+    };
+    // The frame starts at the entry, before its signing.
+    assembler.bind(entry);
+    enterCallTarget(assembler, hardening);
+    pushFrameRecord(assembler, static_cast<uint64_t>(recordBytes));
+    if (keepsPointer)
+        emit(assembler,
+             Mnemonic::StrX,
+             { operandOf(resultPointer), at(GeneralRegister::StackPointer, PointerAt) });
+    // 1. Whether the call may be made here, changing nothing: else the generic path makes it, its
+    // FunctionEntry poll and its charge in the reference's order. The host frame's stack values are only
+    // checked: nothing can observe a leaf's charge, which runtime::callHostFunction() would release as soon
+    // as it returned.
+    auto const cost = uint64_t { parameters.size() + results.size() + 1 };
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });
+    if (cost < 4096)
+        emit(assembler,
+             Mnemonic::SubsImmediateX,
+             { reg(GeneralRegister::Zero),
+               reg(Scratch),
+               immediate(static_cast<int64_t>(cost)),
+               immediate(0) });
+    else
+    {
+        expandConstant(assembler, SecondValue, cost, OperandWidth::X64, memory);
+        emit(assembler, Mnemonic::SubsX, { reg(GeneralRegister::Zero), reg(Scratch), reg(SecondValue) });
+    }
+    branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, generic);
+    // 2. The FunctionEntry poll's fast path: no interrupt, and two steps left, which it takes, the HostReturn
+    // poll's too; with fewer, the generic path polls step by step. The HostReturn poll is then the flag's
+    // alone, its slow path giving the step back before PollSlow takes it.
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
+    emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
+    branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, generic);
+    emit(assembler, Mnemonic::LdrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
+    emit(assembler,
+         Mnemonic::SubsImmediateX,
+         { reg(SecondValue), reg(SecondValue), immediate(2), immediate(0) });
+    branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, generic);
+    emit(assembler, Mnemonic::StrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
+    // 3. The thunk's arguments under the host convention: thunk(callable, frame, arguments...), each number a
+    // 64-bit word, each V128 a native vector (runtime::typed::NativeVector), in the convention's vector
+    // registers; a V128 result comes back in v0 (ISOLINE_TYPED_HOST_NATIVE_VECTORS).
+    auto words = std::pmr::vector<ThunkWord> { &memory };
+    auto thunkTypes = std::pmr::vector<Type>(2, Type::I64, &memory);
+    for (auto const [index, type]: core::views::enumerate(parameters))
+    {
+        words.push_back(
+            ThunkWord { .type = type,
+                        .source = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)] });
+        thunkTypes.push_back(type == Type::V128 ? Type::V128 : Type::I64);
+    }
+    auto const vectorResult = results.size() == 1 && results[0] == Type::V128;
+    auto const thunkResults = vectorResult ? std::pmr::vector<Type>({ Type::V128 }, &memory)
+                                           : std::pmr::vector<Type>({ Type::I64, Type::I64 }, &memory);
+    auto const host = machine::assignCall(pseudoRows::Host, thunkTypes, thunkResults, memory);
+    auto const outgoing = static_cast<uint64_t>(host.arguments.memoryBytes);
+    if (outgoing != 0)
+        moveStackPointer(assembler, outgoing, StackDirection::Down);
+    // The internal stack arguments, where they lie above what the adapter pushed.
+    auto const shift = static_cast<int64_t>(outgoing) + recordBytes;
+    moveThunkArguments(assembler, words, host, shift);
+    offsetRegister(assembler,
+                   GeneralRegister::X1,
+                   ExecutionStateRegister,
+                   layoutOf(ExecutionStateField::TypedHostFrame).offset,
+                   StackDirection::Up);
+    constexpr auto CallableAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, callable));
+    constexpr auto ThunkAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, thunk));
+    // A context callable's record is tagged (runtime::TypedHostContextTag): untagged, and its caller, this
+    // instance's context, written where the executor's frame around its call reads it.
+    auto const untagged = assembler.label();
+    branch(assembler, Mnemonic::Tbz, { reg(HostAdapterRecord), immediate(0), label() }, untagged);
+    emit(assembler,
+         Mnemonic::SubImmediateX,
+         { reg(HostAdapterRecord), reg(HostAdapterRecord), immediate(1), immediate(0) });
+    // Its HostReturn poll is the executor's frame's, through the store: the step taken for it given back.
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StepsLeft) });
+    emit(assembler, Mnemonic::AddImmediateX, { reg(Scratch), reg(Scratch), immediate(1), immediate(0) });
+    emit(assembler, Mnemonic::StrX, { reg(Scratch), stateAt(ExecutionStateField::StepsLeft) });
+    emit(assembler,
+         Mnemonic::StrX,
+         { reg(InstanceContextRegister),
+           stateAt(ExecutionStateField::TypedHostFrame,
+                   static_cast<int64_t>(offsetof(runtime::TypedHostFrame, caller))) });
+    assembler.bind(untagged);
+    emit(assembler, Mnemonic::LdrX, { reg(GeneralRegister::X0), at(HostAdapterRecord, CallableAt) });
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), at(HostAdapterRecord, ThunkAt) });
+    emit(assembler, Mnemonic::Blr, { reg(Scratch) });
+    if (outgoing != 0)
+        moveStackPointer(assembler, outgoing, StackDirection::Up);
+    // 4. A leaf's HostReturn poll first, trap or not, as runtime::callHostFunction() polls: its own trap
+    // replaces the host's. x0 (the status) and x1 (the value) wait across it. A context callable's call took
+    // its polls in the executor's frame, and says how it ended.
+    // A V128 result comes back whole in x0 and x1, its status apart in the frame (vectorStatus), read into
+    // x2.
+    auto const vector = results.size() == 1 && results[0] == Type::V128;
+    auto const status = vector ? GeneralRegister::X2 : GeneralRegister::X0;
+    auto const vectorStatus = stateAt(ExecutionStateField::TypedHostFrame,
+                                      static_cast<int64_t>(offsetof(runtime::TypedHostFrame, vectorStatus)));
+    auto const readStatus = [&] {
+        if (vector)
+            emit(assembler, Mnemonic::LdrX, { reg(status), vectorStatus });
+    };
+    auto const clearStatus = [&] {
+        if (vector)
+            emit(assembler, Mnemonic::StrX, { reg(GeneralRegister::Zero), vectorStatus });
+    };
+    auto const nonzero = assembler.label();
+    auto const leafReturn = assembler.label();
+    auto const deliver = assembler.label();
+    auto const resumed = assembler.label();
+    readStatus();
+    branch(assembler, Mnemonic::CbnzX, { reg(status), label() }, nonzero);
+    assembler.bind(leafReturn);
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
+    emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
+    branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slowReturn);
+    assembler.bind(polled);
+    readStatus();
+    branch(assembler, Mnemonic::CbnzX, { reg(status), label() }, failed);
+    assembler.bind(deliver);
+    if (vector)
+    {
+        auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
+        auto const returned = std::get<PhysicalRegister>(host.results.locations[0]);
+        if (target != returned)
+            emit(assembler,
+                 Mnemonic::OrrSixteenBytes,
+                 { operandOf(target), operandOf(returned), operandOf(returned) });
+    }
+    else if (results.size() == 1)
+    {
+        auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
+        if (target.registerClass == RegisterClass::General)
+            moveGeneral(assembler, generalOf(target), GeneralRegister::X1);
+        else
+            emit(assembler,
+                 results[0] == Type::F32 ? Mnemonic::FmovSW : Mnemonic::FmovDX,
+                 { operandOf(target), reg(GeneralRegister::X1) });
+    }
+    leave(HostAdapterStatus::Done);
+    // Any other status: a context callable's that returned, a leaf's abrupt end (its poll still to take), a
+    // context callable's exception that a Wasm frame catches, or an end already pending.
+    assembler.bind(nonzero);
+    auto const statusIs = [&](uint64_t value, LocalLabel target) {
+        emit(assembler,
+             Mnemonic::SubsImmediateX,
+             { reg(GeneralRegister::Zero),
+               reg(status),
+               immediate(static_cast<int64_t>(value)),
+               immediate(0) });
+        branch(assembler, Mnemonic::BCond, { condition(ConditionCode::Equal), label() }, target);
+    };
+    // A leaf's abrupt end keeps its status, read again once polled; every other is spent here.
+    statusIs(runtime::TypedHostAbrupt, leafReturn);
+    clearStatus();
+    statusIs(runtime::TypedHostContextReturned, deliver);
+    statusIs(runtime::TypedHostResumed, resumed);
+    branch(assembler, Mnemonic::B, { label() }, pending);
+    // The HostReturn poll's slow path: PollSlow, the outcome kept around it; nothing else lives here.
+    assembler.bind(slowReturn);
+    auto const pollFailed = assembler.label();
+    // The step the entry took for this poll, given back: PollSlow takes it, as the generic path's poll would.
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StepsLeft) });
+    emit(assembler, Mnemonic::AddImmediateX, { reg(Scratch), reg(Scratch), immediate(1), immediate(0) });
+    emit(assembler, Mnemonic::StrX, { reg(Scratch), stateAt(ExecutionStateField::StepsLeft) });
+    // A V128 result waits in v0, which PollSlow may clobber: kept below the pair.
+    auto const keptBytes = vector ? 2 * KeptBytes : KeptBytes;
+    emit(assembler,
+         Mnemonic::StpXPreIndex,
+         { reg(GeneralRegister::X0),
+           reg(GeneralRegister::X1),
+           at(GeneralRegister::StackPointer, -keptBytes) });
+    if (vector)
+        emit(assembler,
+             Mnemonic::StrQ,
+             { operandOf(physical(FloatRegister::V0)), at(GeneralRegister::StackPointer, KeptBytes) });
+    callStubNow(assembler,
+                RuntimeStub::PollSlow,
+                static_cast<int64_t>(std::to_underlying(runtime::PollSite::HostReturn)),
+                pollFailed,
+                memory);
+    if (vector)
+        emit(assembler,
+             Mnemonic::LdrQ,
+             { operandOf(physical(FloatRegister::V0)), at(GeneralRegister::StackPointer, KeptBytes) });
+    emit(
+        assembler,
+        Mnemonic::LdpXPostIndex,
+        { reg(GeneralRegister::X0), reg(GeneralRegister::X1), at(GeneralRegister::StackPointer, keptBytes) });
+    branch(assembler, Mnemonic::B, { label() }, polled);
+    assembler.bind(pollFailed);
+    moveStackPointer(assembler, static_cast<uint64_t>(keptBytes), StackDirection::Up);
+    clearStatus();
+    branch(assembler, Mnemonic::B, { label() }, pending);
+    // The Abrupt the thunk left in the frame, pending: the stub never succeeds.
+    assembler.bind(failed);
+    clearStatus();
+    callStubNow(assembler, RuntimeStub::TypedHostFailed, std::nullopt, pending, memory);
+    assembler.bind(pending);
+    leave(HostAdapterStatus::Pending);
+    assembler.bind(resumed);
+    leave(HostAdapterStatus::Resumed);
+    assembler.bind(generic);
+    leave(HostAdapterStatus::Generic);
 }
 
 void FunctionLowering::moveTailArguments(IAssembler& assembler, uint64_t outgoing)

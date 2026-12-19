@@ -551,7 +551,8 @@ namespace
                 continue;
             }
             if (isFunction || frame.functionOffset == code.trampolineOffset
-                || std::ranges::binary_search(code.adapterOffsets, frame.functionOffset))
+                || std::ranges::binary_search(code.adapterOffsets, frame.functionOffset)
+                || std::ranges::binary_search(code.hostAdapterOffsets, frame.functionOffset))
             {
                 auto const index = static_cast<std::size_t>(function - code.functionOffsets.begin());
                 allowed = isFunction && index < bodies.size() ? extraFramesOf(bodies[index]) : 0;
@@ -619,7 +620,15 @@ namespace
             return std::unexpected { PayloadError::FrameMismatch };
         if (code.unwindTableBytes == 0 && end != code.code.size())
             return std::unexpected { PayloadError::FrameMismatch };
-        if (!allStartFrames(frames, code.functionOffsets) || !allStartFrames(frames, code.adapterOffsets))
+        if (!allStartFrames(frames, code.functionOffsets) || !allStartFrames(frames, code.adapterOffsets)
+            || !allStartFrames(frames, code.hostAdapterOffsets))
+            return std::unexpected { PayloadError::FrameMismatch };
+        // The typed leaf host adapters lie past the trampoline, with the typed entries
+        // (docs/design/typed-host-functions.md).
+        if (std::ranges::adjacent_find(code.hostAdapterOffsets, std::greater_equal {})
+            != code.hostAdapterOffsets.end())
+            return std::unexpected { PayloadError::NotAscending };
+        if (!code.hostAdapterOffsets.empty() && code.hostAdapterOffsets.front() <= code.trampolineOffset)
             return std::unexpected { PayloadError::FrameMismatch };
         if (!onlyEntriesAndFunctionFramesStart(subject))
             return std::unexpected { PayloadError::FrameMismatch };

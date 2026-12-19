@@ -81,6 +81,7 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/HostAdapterTable.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
 #include <isoline/compiler/machine/Target.hpp>
@@ -469,6 +470,21 @@ class FunctionLowering final: public IPseudoExpander
     void switchTable(IAssembler& assembler, std::span<machine::MachineOperand const> operands);
     void callDispatched(IAssembler& assembler, uint32_t instruction);
     void hostCallPath(IAssembler& assembler, OutOfLinePath const& path);
+    /// Whether a typed leaf host function may have the signature @p parameters to @p results: numbers and
+    /// V128s alone (runtime::IsTypedHostSignature).
+    [[nodiscard]] static bool typedLeafSignature(std::span<intermediate::Type const> parameters,
+                                                 std::span<intermediate::Type const> results);
+    /// A host-call path's typed leaf branch (docs/design/typed-host-functions.md): when the row's context is
+    /// a runtime::TypedHostRecord, bl to the module's adapter of the signature (emitHostAdapter()), then on
+    /// to
+    /// @p cellResults (results in cells), the path's end, the generic path @p generic or the pending exit, as
+    /// its status says; otherwise on to @p generic.
+    void typedLeafSite(IAssembler& assembler,
+                       OutOfLinePath const& path,
+                       std::span<intermediate::Type const> parameters,
+                       std::span<intermediate::Type const> results,
+                       LocalLabel cellResults,
+                       LocalLabel generic);
     void tailCall(IAssembler& assembler, uint32_t instruction, Pseudo pseudo);
     void moveTailArguments(IAssembler& assembler, uint64_t outgoing);
     void describeBuiltFrame(IAssembler& assembler);
@@ -522,8 +538,33 @@ void callStubNow(IAssembler& assembler,
                  LocalLabel failed,
                  std::pmr::memory_resource& memory);
 
+/// The register a host-call path passes a typed leaf host adapter the row's runtime::TypedHostRecord in: no
+/// argument's (the internal convention passes them in x0–x7 and v0–v7).
+inline constexpr auto HostAdapterRecord = GeneralRegister::X13;
+
+using machine::HostAdapterStatus; // returned in x17
+
+/// Emits the typed leaf host adapter of @p parameters to @p results at @p entry
+/// (docs/design/typed-host-functions.md): entered by bl from a host-call path, the row's record in
+/// HostAdapterRecord, it checks the host frame's stack values and polls at FunctionEntry, calls the record's
+/// thunk with the arguments as its words, polls at HostReturn, and places a single result in its register
+/// (several, or a V128, the thunk left in the host scratch), returning its HostAdapterStatus in x17.
+void emitHostAdapter(IAssembler& assembler,
+                     std::span<intermediate::Type const> parameters,
+                     std::span<intermediate::Type const> results,
+                     LocalLabel entry,
+                     OsHardeningRow const& hardening,
+                     std::pmr::memory_resource& memory);
+
 /// Calls runtime stub @p stub as callStubNow() does, its third argument the register @p operand.
 void callStubWith(IAssembler& assembler, RuntimeStub stub, GeneralRegister operand, LocalLabel failed);
+
+/// Puts the address @p displacement bytes from here into x17: one adr within its 1 MiB reach, else an adr of
+/// here less the distance, through x16 (a function past 1 MiB of code, whose sites lie behind).
+/// @param assembler The function's assembler.
+/// @param displacement The address's distance from the instruction emitted here.
+/// @param memory Where a long constant's expansion lives.
+void addressAt(IAssembler& assembler, int64_t displacement, std::pmr::memory_resource& memory);
 
 /// The label of code label @p label, as a branch's target through IAssembler::branchTo().
 [[nodiscard]] constexpr LocalLabel localOf(machine::CodeLabel label) noexcept

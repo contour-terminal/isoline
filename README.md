@@ -96,6 +96,8 @@ The API as it stands (it may still change before 1.0). This is real code: the te
 runs it (`src/isoline/api/ReadmeExample_test.cpp`).
 
 ```cpp
+#include <print>
+
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/TypedCall.hpp>
@@ -107,8 +109,14 @@ auto const module = engine.load(wasmBytes);
 if (!module)
     return report(module.error()); // an invalid module, or one over a limit
 
+// A host function the guest may call, as a C++ function: compiled code calls it natively, its argument in
+// a register.
 auto imports = Imports {};
-imports.define("env", "log", logType, logFunction); // a host function the guest may call
+imports.define(
+    "env",
+    "log",
+    FuncType { .params = { ValueType { .kind = ValueKind::I32 } }, .results = {} },
+    makeTypedHostFunction<void(int32_t)>([](int32_t value) noexcept { std::println("{}", value); }));
 
 auto store = Store { engine, memoryAllocator };
 auto const instance = store.instantiate(*module, imports);
@@ -123,8 +131,9 @@ if (!add)
 auto const sum = add->call(store, 2, 3); // std::expected: 5, or the trap
 ```
 
-On the compiled engine such a call runs straight into the guest's code, its arguments in registers. `Store::call()` is
-the untyped way, for a host that learns a function's signature at run time.
+On the compiled engine such a call runs straight into the guest's code, its arguments in registers, and the guest's
+call of `log` runs straight into the lambda (docs/design/typed-host-functions.md). `Store::call()` and
+`makeHostFunction()` are the untyped ways, for a host that learns a signature at run time.
 
 [docs/embedding.md](docs/embedding.md) is the embedder's contract as it stands: the life cycle, the thread
 and lifetime rules, every limit with its default, every place a running guest can be interrupted, and

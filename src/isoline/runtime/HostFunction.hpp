@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -139,6 +140,14 @@ struct InvocationResult
                                              std::span<Value const> const& args,
                                              std::span<Value> const& results) noexcept;
 
+/// Checks how a host function ended abruptly: a Thrown must be of an exception the store holds
+/// (Store::isLiveException()), or a handler would read a forged one.
+/// @param store The store it was called in.
+/// @param abrupt How it ended.
+/// @return @p abrupt; or HostFailure{ResultMismatch}, without a mismatch, for a Thrown of an exception the
+///         store does not hold.
+[[nodiscard]] Abrupt checkHostAbrupt(Store const& store, Abrupt abrupt) noexcept;
+
 /// Checks what a host function of @p type ended with: results of its result types (checkValues(),
 /// their count included), or a Thrown of an exception the store holds (Store::isLiveException()).
 /// @param store The store it was called in.
@@ -171,6 +180,8 @@ class ComponentOriginKey
     ComponentOriginKey() noexcept = default;
 };
 
+struct TypedHostRecord;
+
 /// A host function's implementation.
 class IHostFunction
 {
@@ -196,6 +207,16 @@ class IHostFunction
     [[nodiscard]] virtual std::expected<void, Abrupt> call(HostContext& context,
                                                            std::span<Value const> args,
                                                            std::span<Value> results) noexcept = 0;
+
+    /// What compiled code calls natively for this function when it is added under @p type
+    /// (docs/design/typed-host-functions.md): a typed host function's record, for its own type alone.
+    /// @param type The type it is added under.
+    /// @return Its record; null for every other host function, and for another type.
+    [[nodiscard]] virtual TypedHostRecord const* typedRecord(binary::FuncType const& type) const noexcept
+    {
+        std::ignore = type;
+        return nullptr;
+    }
 
   protected:
     /// An embedder's host function.
