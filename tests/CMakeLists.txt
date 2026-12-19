@@ -1589,7 +1589,9 @@ set(isolineHostileCases
     # P5b-c's (P5b Task 27): compiled for every target that lowers SIMD, on every host, run where the host runs
     # compiled SIMD code.
     "Hostile.fiftyThousandVectorsLiveAcrossALoop|600"
-    "Hostile.manyDistinctShufflesWithinTheArtifactCap|600"
+    # 317 s in gcc-debug on a Ryzen 9 9950X3D under load (2026-12-19), past 600 on the nightly's GCC debug
+    # shard: the budget of everyVectorOpcodeStaysWithinItsWeight, its sibling of like weight.
+    "Hostile.manyDistinctShufflesWithinTheArtifactCap|1200"
     "LoopAssignments.refusesPastTheTotalCap|300"
     "MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap|300"
     "Translator.branchArgumentsAreCharged|300"
