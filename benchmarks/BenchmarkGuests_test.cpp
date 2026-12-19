@@ -258,6 +258,42 @@ EngineConfig configOf(isoline::api::testing::EngineRow const& row, GuestRow cons
 /// run(ChecksumIterations).
 constexpr auto ChecksumIterationCounts = std::to_array<uint32_t>({ 0, ChecksumIterations });
 
+/// A GC kernel of P20's D14 (benchmarks/sources/gc/), frozen at Task 18, and what Wasmtime 50.0.3, the pinned
+/// performance reference (D13), returns for it: run(0) and run(ChecksumIterations), as `wasmtime run --invoke
+/// run` printed them (as signed i64s; here their bits).
+struct GcKernelRow
+{
+    std::string_view file;                                            ///< The guest in benchmarks/guests.
+    std::array<uint64_t, ChecksumIterationCounts.size()> wasmtime {}; ///< Per ChecksumIterationCounts.
+};
+
+/// The ten blocking GC kernels (D14). A kernel changes only by a new row with a new name (D13).
+constexpr auto GcKernels = std::to_array<GcKernelRow>({
+    { .file = "gc-array-copy.wasm", .wasmtime = { 12903724756326739551U, 4967179923762986992U } },
+    { .file = "gc-array-sum.wasm", .wasmtime = { 14695981039346656037U, 6659101909757381981U } },
+    { .file = "gc-binary-trees.wasm", .wasmtime = { 12654396200978728558U, 15402763718151989754U } },
+    { .file = "gc-casts.wasm", .wasmtime = { 14695981039346656037U, 4880938208851782440U } },
+    { .file = "gc-i31.wasm", .wasmtime = { 14695981039346656037U, 9210437662116428330U } },
+    { .file = "gc-large-retained-heap.wasm", .wasmtime = { 14619807321266365599U, 7539488905345863669U } },
+    { .file = "gc-linked-list.wasm", .wasmtime = { 15875914679910047306U, 8023106873060229907U } },
+    { .file = "gc-packed-strings.wasm", .wasmtime = { 13155196829089072663U, 12954943195555292899U } },
+    { .file = "gc-struct-fields.wasm", .wasmtime = { 14695981039346656037U, 496805280936124714U } },
+    { .file = "gc-vtable-dispatch.wasm", .wasmtime = { 14695981039346656037U, 12730577280667998534U } },
+});
+
+/// The engine rows (api::testing::EngineRowTable) that run GC bodies: the reference interpreter (P20 Task
+/// 12). The fast interpreter's rows join with its GC (Tasks 15-17), the compiled engine's with P20b; every
+/// other row refuses a GC kernel, which BenchmarkGuests.gcChecksumsMatchWasmtime checks, so that a row that
+/// gains GC fails it until it is added here.
+constexpr auto GcEngineNames = std::to_array<std::string_view>({ "reference" });
+
+/// Whether @p guest is one of GcKernels, whose checksums BenchmarkGuests.gcChecksumsMatchWasmtime checks.
+bool isGcKernel(GuestRow const& guest)
+{
+    return std::ranges::find(GcKernels, std::string_view { guest.file }, &GcKernelRow::file)
+           != GcKernels.end();
+}
+
 /// One run of the checksum case: a guest at an iteration count, on every engine of the build.
 struct ChecksumRun
 {
@@ -266,15 +302,17 @@ struct ChecksumRun
 };
 
 /// The checksum case's runs this ctest entry takes: every parts-th guest (EntryPart) but the QuickJS ones,
-/// which are the [javascript] case's, at every one of ChecksumIterationCounts. A guest is the unit the case
-/// is split by, as each run takes the reference through it before the other engines: splitting by engine
-/// would run the reference, the slowest of them, in every part.
+/// which are the [javascript] case's, and the GC kernels, which are
+/// BenchmarkGuests.gcChecksumsMatchWasmtime's, at every one of ChecksumIterationCounts. A guest is the unit
+/// the case is split by, as each run takes the reference through it before the other engines: splitting by
+/// engine would run the reference, the slowest of them, in every part.
 [[nodiscard]] std::vector<ChecksumRun> checksumRunsOfThisEntry()
 {
     auto const part = partOfThisEntry();
     auto runs = std::vector<ChecksumRun> {};
-    auto guests = committedGuests()
-                  | std::views::filter([](GuestRow const& guest) { return !isJavaScriptGuest(guest); });
+    auto guests = committedGuests() | std::views::filter([](GuestRow const& guest) {
+                      return !isJavaScriptGuest(guest) && !isGcKernel(guest);
+                  });
     for (auto const [index, guest]: core::views::enumerate(guests))
     {
         if (!part.takes(static_cast<std::size_t>(index)))
@@ -372,7 +410,7 @@ TEST_CASE("BenchmarkGuests.lockPinsEveryCommittedGuest", "[benchmark]")
 {
     // Every guest of the lock is committed with the bytes it pins, and every committed guest is in the lock.
     auto const& guests = committedGuests();
-    REQUIRE(guests.size() == 48);
+    REQUIRE(guests.size() == 58);
     for (auto const& guest: guests)
     {
         CAPTURE(guest.file);
@@ -431,6 +469,69 @@ TEST_CASE("BenchmarkGuests.kernelsAreFrozen", "[benchmark]")
             CHECK(std::ranges::find(guests, kernel, &GuestRow::source) != guests.end());
         }
     }
+}
+
+TEST_CASE("BenchmarkGuests.gcKernelSourcesFrozen", "[benchmark]")
+{
+    // P20 D13: the GC kernels are frozen at Task 18, before any tuning. Each of D14's ten is a committed
+    // guest built from its .wat in sources/gc, whose SHA-256 is still the one the lock pins; every .wat there
+    // is one.
+    auto const& guests = committedGuests();
+    REQUIRE(GcKernels.size() == 10);
+    for (auto const& kernel: GcKernels)
+    {
+        CAPTURE(kernel.file);
+        auto const guest = std::ranges::find(guests, kernel.file, &GuestRow::file);
+        REQUIRE(guest != guests.end());
+        auto const wat = std::filesystem::path { kernel.file }.stem().string() + ".wat";
+        CHECK(guest->source == (std::filesystem::path { "sources" } / "gc" / wat).generic_string());
+        auto const source = readText(benchmarksDirectory() / guest->source);
+        REQUIRE_FALSE(source.empty());
+        CHECK(core::toLowerHexString(core::Sha256::hash(std::string_view { source })) == guest->sourceSha256);
+    }
+    for (auto const& entry: std::filesystem::directory_iterator { benchmarksDirectory() / "sources" / "gc" })
+    {
+        if (entry.path().extension() != ".wat")
+            continue;
+        auto const file = entry.path().stem().string() + ".wasm";
+        CAPTURE(file);
+        CHECK(std::ranges::find(GcKernels, std::string_view { file }, &GcKernelRow::file) != GcKernels.end());
+    }
+}
+
+TEST_CASE("BenchmarkGuests.gcChecksumsMatchWasmtime", "[benchmark]")
+{
+    // P20 D13/D14: every GC kernel's run(0) and run(3) return Wasmtime's checksum on every engine of the
+    // build that runs GC (GcEngineNames); every other engine refuses the kernel, so that one that gains GC is
+    // added.
+    auto const kernel = GENERATE(from_range(GcKernels));
+    CAPTURE(kernel.file);
+    auto const guest = std::ranges::find(committedGuests(), kernel.file, &GuestRow::file);
+    REQUIRE(guest != committedGuests().end());
+    auto const bytes = guestBytes(*guest);
+    auto const clock = core::SteadyClock {};
+    auto checked = std::size_t { 0 };
+    for (auto const& row: engineRows())
+    {
+        CAPTURE(row);
+        if (std::ranges::find(GcEngineNames, row.name) == GcEngineNames.end())
+        {
+            CHECK_FALSE(isoline::api::Engine { configOf(row, *guest) }.load(bytes).has_value());
+            continue;
+        }
+        ++checked;
+        for (auto const [index, iterations]: core::views::enumerate(ChecksumIterationCounts))
+        {
+            CAPTURE(iterations);
+            auto const request = GuestRunRequest { .module = bytes, .iterations = iterations };
+            auto const outcome = runGuest(configOf(row, *guest), request, clock);
+            if (!outcome)
+                FAIL_CHECK(std::string { nameOf(outcome.error().error) } + ": " + outcome.error().detail);
+            REQUIRE(outcome.has_value());
+            CHECK(outcome->checksum == kernel.wasmtime.at(static_cast<std::size_t>(index)));
+        }
+    }
+    CHECK(checked > 0);
 }
 
 TEST_CASE("BenchmarkGuests.checksumsAgreeAcrossEngines", "[benchmark]")
@@ -503,8 +604,8 @@ TEST_CASE("BenchmarkGuests.javaScriptChecksumsAreExpected", "[javascript]")
 TEST_CASE("BenchmarkGuests.validateUnderContoursWamrFeatures", "[benchmark]")
 {
     // Every guest built within the features Contour's WAMR is built with loads under them, so that WAMR can
-    // run it; every other one does not, which shows the set leaves its features out. Those are micro-simd and
-    // the P5b guests.
+    // run it; every other one does not, which shows the set leaves its features out. Those are micro-simd,
+    // the P5b guests and the GC kernels.
     auto config = EngineConfig {};
     config.features = contourWamrFeatures();
     REQUIRE(config.features.checkPrerequisites().has_value());
@@ -522,7 +623,7 @@ TEST_CASE("BenchmarkGuests.validateUnderContoursWamrFeatures", "[benchmark]")
             CHECK_FALSE(loaded.has_value());
         }
     }
-    CHECK(beyond == 1 + P5bGuests.size());
+    CHECK(beyond == 1 + P5bGuests.size() + GcKernels.size());
 }
 
 TEST_CASE("BenchmarkGuests.checksumsAgreeUnderGuardPages", "[benchmark]")
@@ -770,9 +871,9 @@ TEST_CASE("GuestLock.parsesHashFeatureAndSourceRows", "[benchmark]")
 
 TEST_CASE("GuestLock.featuresOfRefusesAnUnknownName", "[benchmark]")
 {
-    auto const unknown = featuresOf(GuestRow { .file = "g.wasm", .features = "mvp,gc" });
+    auto const unknown = featuresOf(GuestRow { .file = "g.wasm", .features = "mvp,stack-switching" });
     REQUIRE_FALSE(unknown.has_value());
-    CHECK(unknown.error().contains("'gc'"));
+    CHECK(unknown.error().contains("'stack-switching'"));
 }
 
 TEST_CASE("GuestLock.refusesWhatIsNoRow", "[benchmark]")
