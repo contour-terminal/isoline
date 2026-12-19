@@ -587,6 +587,13 @@ namespace
         [[nodiscard]] ValueId elementAddress(ValueId array, ValueId index, FieldAccess const& element);
         /// testCast of @p reference against @p target, a reference type.
         [[nodiscard]] ValueId testCast(ValueId reference, binary::ValueType const& target);
+        /// call_indirect's type check of a callee whose TypeId @p actual is not the expected type's @p
+        /// expected
+        /// (@p mismatch), where that type is not final (P20b): a cold block asks the CastSlow stub whether
+        /// the callee's type is declared below it (D11), and traps IndirectCallTypeMismatch where not. A
+        /// final type has no subtype, so an unequal TypeId traps at once, as before garbage collection.
+        void checkCalleeSubtype(ValueId mismatch, ValueId actual, ValueId expected);
+
         /// A bulk array instruction of @p kind on the top of the stack (BulkArrayTable).
         void bulkArray(binary::Instruction const& instruction, intermediate::BulkArrayKind kind);
 
@@ -1909,18 +1916,29 @@ namespace
         // Stored once for the call, before its trap sites, which then store nothing.
         if (_storedCountdown != _context[0])
             storeCountdown();
-        auto const slot = checkTable(table, index, runtime::TrapCode::UndefinedElement);
-        auto const row = emitValue(Operation::LoadTableRow,
-                                   Type::Pointer,
-                                   std::array { slot, index },
-                                   std::array { uint64_t { table },
-                                                uint64_t { runtime::RefSlot::layout().rowOffset },
-                                                immediateOf(runtime::TrapCode::UninitializedElement) });
+        auto const rowOf = [&] {
+            auto const slot = checkTable(table, index, runtime::TrapCode::UndefinedElement);
+            return emitValue(Operation::LoadTableRow,
+                             Type::Pointer,
+                             std::array { slot, index },
+                             std::array { uint64_t { table },
+                                          uint64_t { runtime::RefSlot::layout().rowOffset },
+                                          immediateOf(runtime::TrapCode::UninitializedElement) });
+        };
+        auto row = rowOf();
         auto const actual = emitValue(Operation::LoadDispatchType, Type::I32, std::array { row });
         auto const expected =
             emitValue(Operation::TypeId, Type::I32, {}, std::array { uint64_t { typeIndex } });
-        trapIf(emitValue(Operation::I32Ne, Type::I32, std::array { actual, expected }),
-               runtime::TrapCode::IndirectCallTypeMismatch);
+        auto const mismatch = emitValue(Operation::I32Ne, Type::I32, std::array { actual, expected });
+        if (_module.types[typeIndex].finality == binary::Finality::Final)
+            trapIf(mismatch, runtime::TrapCode::IndirectCallTypeMismatch);
+        else
+        {
+            // The slow path's stub ends the row's guarded stretch (MemoryMotionTable): the call takes the row
+            // checked anew, which no trap of it can fail now.
+            checkCalleeSubtype(mismatch, actual, expected);
+            row = rowOf();
+        }
         auto const arguments = static_cast<uint32_t>(type.params.size());
         _arguments.clear();
         _arguments.push_back(row);
@@ -3339,6 +3357,12 @@ namespace
                                                    {})[0];
         _stack.resize(_stack.size() - operands);
         _stack.push_back(result);
+        // The new object is a root at every later safepoint it is live past (D6): a reference to its type.
+        markRoot(result,
+                 binary::ValueType { .kind = binary::ValueKind::Ref,
+                                     .nullable = binary::Nullable::No,
+                                     .heap = { .kind = binary::AbstractHeapType::Concrete,
+                                               .typeIndex = static_cast<uint32_t>(immediates[0]) } });
         afterCall(CalleeCharge::Unknown);
         return {};
     }
@@ -3393,6 +3417,30 @@ namespace
                          std::array { immediateOf(target.heap.kind),
                                       uint64_t { isConcrete ? target.heap.typeIndex : 0 },
                                       immediateOf(target.nullable) });
+    }
+
+    void Translation::checkCalleeSubtype(ValueId mismatch, ValueId actual, ValueId expected)
+    {
+        auto const slow = createBlock(Hotness::Cold);
+        auto const join = createBlock();
+        _builder.branch(mismatch, slow, {}, join, {});
+        switchTo(slow);
+        // A leaf stub: it reads the store's displays alone, so the countdown stored for the call's trap
+        // sites stays where it is.
+        auto const arguments =
+            std::array { emitValue(Operation::I64ExtendI32U, Type::I64, std::array { actual }),
+                         emitValue(Operation::I64ExtendI32U, Type::I64, std::array { expected }) };
+        auto const result = Type::I64;
+        auto const isSubtype = _builder
+                                   .emit(Operation::CallStub,
+                                         std::span<Type const> { &result, 1 },
+                                         arguments,
+                                         std::array { immediateOf(RuntimeStub::CastSlow) })
+                                   .front();
+        trapIf(emitValue(Operation::I64Eqz, Type::I32, std::array { isSubtype }),
+               runtime::TrapCode::IndirectCallTypeMismatch);
+        _builder.jump(join, {});
+        switchTo(join);
     }
 
     void Translation::bulkArray(binary::Instruction const& instruction, intermediate::BulkArrayKind kind)
@@ -3557,6 +3605,9 @@ namespace
                                            Type::Ref,
                                            std::array { reference },
                                            std::array { immediateOf(top) }));
+                // Either view may hold an object (D2): a root as its new type is.
+                markRoot(_stack.back(),
+                         binary::ValueType { .kind = binary::ValueKind::Ref, .heap = { .kind = top } });
                 return {};
             }
             case Opcode::RefEq: {

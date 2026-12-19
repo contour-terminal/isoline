@@ -265,6 +265,19 @@ static_assert(std::ranges::all_of(CompilerFeatureTable, lowersAsSupported),
     return translatedFeaturesOf(CompilerFeatureTable);
 }
 
+/// translatedFeatures() and @p compiled: what a compile translates, the features its target lowers ahead of
+/// CompilerFeatureTable among them (compiledFeaturesFor(), a test's target).
+/// @param compiled The features the compile compiles code for.
+/// @return The set.
+[[nodiscard]] constexpr FeatureSet translatedFeaturesWith(FeatureSet compiled) noexcept
+{
+    auto translated = translatedFeatures();
+    for (auto const& row: CompilerFeatureTable)
+        if (compiled.has(row.feature))
+            translated = translated.with(row.feature);
+    return translated;
+}
+
 /// The features whose modules @p rows compile for @p target: the rows whose lowered column names it.
 /// @param rows The rows of a feature table.
 /// @param target The architecture compiled for.

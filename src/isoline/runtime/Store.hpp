@@ -32,6 +32,7 @@
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Forwarders.hpp>
+#include <isoline/runtime/GcHeapView.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
@@ -899,6 +900,15 @@ class Store
     /// The store's GC heap (D4).
     [[nodiscard]] garbagecollection::Heap const& heap() const noexcept { return _heap; }
 
+    /// The GC heap and the type displays as generated code reads them (P20b): at a stable address for the
+    /// store's life, rewritten whenever the heap moves, flips, grows or bumps, and whenever types are
+    /// interned.
+    [[nodiscard]] GcHeapView const& gcHeapView() const noexcept { return _gcHeapView; }
+
+    /// Every interned type's display entry, by TypeId (D11): what GcHeapView::displays points at. Moved by
+    /// every intern.
+    [[nodiscard]] std::span<DisplayEntry const> displayEntries() const noexcept { return _displayEntries; }
+
     /// The first byte of the object at @p object, its header: what an engine reads and writes its fields and
     /// elements through, at its layout's offsets (objectLayouts()). Valid until the next safepoint (an
     /// allocation, a call, a throw), which may move the object.
@@ -1510,6 +1520,9 @@ class Store
     [[nodiscard]] std::expected<garbagecollection::HeapOffset, Trap> reserveObject(uint64_t bytes,
                                                                                    std::span<Value> pending);
 
+    /// Writes the heap's and the displays' state into _gcHeapView, after anything that changed either.
+    void publishHeapView() noexcept;
+
     /// Tries to place @p bytes in the active half, growing it once.
     /// @param bytes The object's size.
     /// @return Its offset, or nothing when the heap may not grow to hold it.
@@ -1627,6 +1640,9 @@ class Store
     StoreLayouts _objectLayouts { *this }; ///< _layouts as a collection reads them.
     /// The supertype display of every interned type, by TypeId (D11); store-wide, and stable in place.
     StableVector<TypeDisplay> _displays;
+    /// Each display as generated code reads it, by TypeId (displayEntries()): its ancestors are _displays'.
+    std::vector<DisplayEntry> _displayEntries;
+    GcHeapView _gcHeapView {}; ///< What generated code reads the heap through (gcHeapView()).
 };
 
 /// A store's types as subtyping reads them (validate::ITypeContext), every concrete type index a TypeId:

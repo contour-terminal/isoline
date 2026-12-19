@@ -445,6 +445,8 @@ compiler/x86_64/Lowering.cpp | repMovsb | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | FunctionEmitter::expand | 3 | a throwing interface
 compiler/x86_64/Lowering.cpp | FunctionEmitter::enterBlock | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | moveThunkArguments | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/LoweringAggregates.cpp | checkedObjectOffset | 1 | calls a function that may throw
+compiler/x86_64/LoweringAggregates.cpp | checkArrayIndex | 1 | calls a function that may throw
 compiler/x86_64/LoweringVector.cpp | shuffleWords | 1 | calls a function that may throw
 compiler/x86_64/LoweringAtomics.cpp | checkAlignment | 1 | calls a function that may throw
 compiler/x86_64/LoweringAtomics.cpp | readModifyWriteInMemory | 1 | calls a function that may throw
@@ -462,6 +464,8 @@ compiler/x86_64/Selector.cpp | FunctionSelection::emitArithmetic | 6 | calls a f
 compiler/x86_64/Selector.cpp | FunctionSelection::emitMemory | 9 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitState | 2 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitControl | 6 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Selector.cpp | FunctionSelection::heapOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Selector.cpp | FunctionSelection::emitAggregate | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::emitSequence | 4 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitVectorSequence | 5 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitConstantStep | 1 | calls a function that may throw

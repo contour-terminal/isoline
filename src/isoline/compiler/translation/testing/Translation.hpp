@@ -126,7 +126,7 @@ inline std::unique_ptr<Translated> translateOf(std::vector<std::byte> const& byt
                            .features = options.features,
                            .observerPolls = options.observerPolls,
                            .exceptionSites = isoline::compiler::translation::ExceptionSites::None,
-                           .tracedReferences = tracedReferencesFor(options.features) },
+                           .tracedReferences = tracedReferencesFor(options.features, compiledFeatures()) },
         result->memory);
     if (!translated)
     {

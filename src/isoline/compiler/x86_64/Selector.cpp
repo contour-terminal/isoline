@@ -16,6 +16,7 @@
 #include <ranges>
 #include <span>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
@@ -30,6 +31,9 @@
 #include <isoline/compiler/x86_64/LoweringVector.hpp>
 #include <isoline/compiler/x86_64/ShufflePatterns.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/meta/EnumRows.hpp>
+#include <isoline/runtime/ValueCheckTables.hpp>
+#include <isoline/validate/Subtyping.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::compiler::x86_64
@@ -185,6 +189,79 @@ namespace
         { Type::F32, 4, intermediate::Extension::Zero, Mnemonic::MovssRM },
         { Type::F64, 8, intermediate::Extension::Zero, Mnemonic::MovsdRM },
     });
+
+    /// One ArraySource: the array.new instruction the AllocateObject stub executes for it (P20b).
+    struct ArraySourceOpcode
+    {
+        intermediate::ArraySource source; ///< The source; equal to the row's index.
+        binary::Opcode opcode;            ///< Its instruction.
+    };
+
+    /// Every ArraySource's instruction, in enumerator order.
+    constexpr auto ArraySourceOpcodeTable = std::to_array<ArraySourceOpcode>({
+        { intermediate::ArraySource::Default, binary::Opcode::ArrayNewDefault },
+        { intermediate::ArraySource::Fill, binary::Opcode::ArrayNew },
+        { intermediate::ArraySource::Fixed, binary::Opcode::ArrayNewFixed },
+        { intermediate::ArraySource::Data, binary::Opcode::ArrayNewData },
+        { intermediate::ArraySource::Element, binary::Opcode::ArrayNewElem },
+    });
+
+    static_assert(meta::firstMisplacedRow<intermediate::LastArraySource>(ArraySourceOpcodeTable,
+                                                                         &ArraySourceOpcode::source)
+                      == meta::NoMisplacedRow,
+                  "ArraySourceOpcodeTable has one row per ArraySource, at its enumerator's index");
+
+    /// One BulkArrayKind: the instruction the BulkArray stub executes for it (P20b).
+    struct BulkArrayOpcode
+    {
+        intermediate::BulkArrayKind kind; ///< The kind; equal to the row's index.
+        binary::Opcode opcode;            ///< Its instruction.
+    };
+
+    /// Every BulkArrayKind's instruction, in enumerator order.
+    constexpr auto BulkArrayOpcodeTable = std::to_array<BulkArrayOpcode>({
+        { intermediate::BulkArrayKind::Fill, binary::Opcode::ArrayFill },
+        { intermediate::BulkArrayKind::Copy, binary::Opcode::ArrayCopy },
+        { intermediate::BulkArrayKind::InitData, binary::Opcode::ArrayInitData },
+        { intermediate::BulkArrayKind::InitElement, binary::Opcode::ArrayInitElem },
+    });
+
+    static_assert(meta::firstMisplacedRow<intermediate::LastBulkArrayKind>(BulkArrayOpcodeTable,
+                                                                           &BulkArrayOpcode::kind)
+                      == meta::NoMisplacedRow,
+                  "BulkArrayOpcodeTable has one row per BulkArrayKind, at its enumerator's index");
+
+    /// The reference kinds a cast to the abstract heap @p heap passes (testKinds()): bit k for RefKind k, a
+    /// null's bit 0 where @p nullable says. Its hierarchy's top passes every non-null reference, a bottom
+    /// none, an abstract heap between them the kinds runtime::CastTable lists for it (D2).
+    [[nodiscard]] constexpr uint32_t kindsAcceptedBy(binary::AbstractHeapType heap,
+                                                     binary::Nullable nullable) noexcept
+    {
+        auto const bitOf = [](runtime::RefKind kind) {
+            return uint32_t { 1 } << std::to_underlying(kind);
+        };
+        auto kinds = nullable == binary::Nullable::Yes ? bitOf(runtime::RefKind::Null) : uint32_t { 0 };
+        switch (validate::HeapTable[static_cast<std::size_t>(heap)].rank)
+        {
+            case validate::HeapRank::Top:
+                return kinds | ((bitOf(runtime::LastRefKind) << 1) - 1 - bitOf(runtime::RefKind::Null));
+            case validate::HeapRank::Abstract:
+                for (auto const& row: runtime::CastTable)
+                    if (row.heap == heap)
+                        kinds |= bitOf(row.kind);
+                return kinds;
+            case validate::HeapRank::Defined:
+            case validate::HeapRank::Bottom:
+            case validate::HeapRank::BelowAll: break;
+        }
+        return kinds;
+    }
+
+    static_assert(kindsAcceptedBy(binary::AbstractHeapType::Eq, binary::Nullable::No)
+                      == ((1U << std::to_underlying(runtime::RefKind::Struct))
+                          | (1U << std::to_underlying(runtime::RefKind::Array))
+                          | (1U << std::to_underlying(runtime::RefKind::I31))),
+                  "eq passes every GC object and i31");
 
     /// One store form: a store of @p size bytes of a @p type.
     /// What a store's immediate form holds of a constant value.
@@ -355,7 +432,9 @@ namespace
                        context.config.spectre == SpectreGuard::Disabled ? SpeculationBarrier::None
                                                                         : context.config.speculationBarrier,
                        context.config.rowContextEntry,
-                       safepointRootsFor(context.config.features, context.config.rootPolicy) },
+                       safepointRootsFor(context.config.features,
+                                         context.lowered.value_or(compiledFeatures()),
+                                         context.config.rootPolicy) },
             _writer { _machine, machine::BlockId { 0 } },
             _growth { &context.interruption },
             _definition(function.valueCount(), intermediate::Unnumbered, &_memory),
@@ -1563,7 +1642,10 @@ namespace
         {
             auto const operation = _function.instruction(index).operation;
             auto const throws = isThrow(operation);
-            auto const stubbed = throws || operation == Operation::CallStub;
+            // An allocation's site is its AllocateObject stub's call (P20b).
+            auto const stubbed = throws || operation == Operation::CallStub
+                                 || operation == Operation::AllocateStruct
+                                 || operation == Operation::AllocateArray;
             auto calls = std::views::iota(first, _machine.instructionCount())
                          | std::views::filter([this, stubbed](uint32_t instruction) {
                                auto const pseudo = pseudoOf(_machine.instruction(instruction).opcode);
@@ -2404,6 +2486,10 @@ namespace
         void emitMemory(SelectionRow const& row, uint32_t index);
         void emitState(SelectionRow const& row, uint32_t index);
         void emitControl(SelectionRow const& row, uint32_t index);
+        void emitAggregate(SelectionRow const& row, uint32_t index);
+        void emitStubbedAggregate(RuntimeStub stub, uint64_t opcode, uint64_t a, uint64_t b, uint32_t index);
+        [[nodiscard]] HeapRegisters const& heapOf(ValueId base);
+        [[nodiscard]] uint32_t depthOf(uint32_t typeIndex) const;
         void emitSequence(Sequence sequence, uint32_t index);
         void emitVectorSequence(VectorSequence sequence,
                                 VectorEncoding encoding,
@@ -2632,6 +2718,9 @@ namespace
         /// LoadContext row to the next: any other row forgets it, a block's terminator among them, so that
         /// every reader is dominated by its load.
         std::optional<VirtualRegister> _memory0View {};
+        /// Per IR value, the GC heap's registers its heapBase loaded (P20b): what the accesses of that base
+        /// check their objects against. A heapBase's value dominates its uses, so its registers do too.
+        std::pmr::vector<std::optional<HeapRegisters>> _heaps;
         uint32_t _entryInstruction = 0;            ///< The Entry pseudo-instruction.
         uint64_t _handled = 0;                     ///< The work done, every phase's (poll()).
         uint64_t _nextPoll = CancellationInterval; ///< The work at which poll() next asks.
@@ -2646,7 +2735,9 @@ namespace
             _memory0View.reset();
         if (endsTrapCountdown(index))
             _writer.trapsStore(std::nullopt);
-        if (kind <= EmitterKind::CanonicalizeNanVector)
+        if (kind >= EmitterKind::HeapBase && kind <= EmitterKind::ConvertView)
+            emitAggregate(row, index);
+        else if (kind <= EmitterKind::CanonicalizeNanVector)
             emitArithmetic(row, index);
         else if (kind <= EmitterKind::TableSize)
             emitMemory(row, index);
@@ -2654,6 +2745,208 @@ namespace
             emitState(row, index);
         else
             emitControl(row, index);
+    }
+
+    HeapRegisters const& FunctionSelection::heapOf(ValueId base)
+    {
+        auto const position = static_cast<std::size_t>(std::to_underlying(base));
+        Require(position < _heaps.size() && _heaps[position].has_value()); // the verifier's heap-address rule
+        return *_heaps[position];
+    }
+
+    uint32_t FunctionSelection::depthOf(uint32_t typeIndex) const
+    {
+        // A type's display is as deep as its declared supertypes (D11): the store interns the same chain.
+        auto const& types = _context.module.module().types;
+        auto depth = uint32_t { 0 };
+        for (auto type = types.at(typeIndex).supertype; type; type = types.at(*type).supertype)
+            ++depth;
+        return depth;
+    }
+
+    void FunctionSelection::emitStubbedAggregate(
+        RuntimeStub stub, uint64_t opcode, uint64_t a, uint64_t b, uint32_t index)
+    {
+        // The operands cross the host scratch, one value per cell, as a throw's payload does: the stub roots
+        // them while it runs, so that an allocation's collection rewrites them in place (D18).
+        auto const operands = ownOperandsOf(index);
+        if (!operands.empty())
+        {
+            auto const cells = hostScratchCells();
+            for (auto const [cell, value]: core::views::enumerate(operands))
+                transferCell(registerOf(value),
+                             _function.typeOf(value),
+                             cells,
+                             static_cast<int64_t>(cell) * static_cast<int64_t>(sizeof(runtime::RawValue)),
+                             CellTransfer::Store);
+        }
+        auto const words = std::array { materializeInteger(_writer, IntegerWidth::Bits64, opcode),
+                                        materializeInteger(_writer, IntegerWidth::Bits64, a),
+                                        materializeInteger(_writer, IntegerWidth::Bits64, b) };
+        auto const value = callStub(_writer, _conventions, stub, words);
+        if (_function.instruction(index).results.count != 0)
+            define(index, value);
+    }
+
+    void FunctionSelection::emitAggregate(SelectionRow const& row, uint32_t index)
+    {
+        using binary::Opcode;
+        auto const operands = operandsOf(index);
+        auto const immediates = immediatesOf(index);
+        auto const spectre = _context.config.spectre;
+        switch (row.emitter.kind)
+        {
+            case EmitterKind::HeapBase: {
+                auto const heap = loadHeap(_writer);
+                auto const result = _function.operands(_function.instruction(index).results)[0];
+                if (_heaps.empty())
+                    _heaps.resize(_function.valueCount());
+                _heaps[static_cast<std::size_t>(std::to_underlying(result))] = heap;
+                define(index, heap.base);
+            }
+                return;
+            case EmitterKind::LoadField:
+            case EmitterKind::StoreField: {
+                // [address + object's offset + offset]: a struct's field off heapBase, its object checked
+                // here; an array's element off checkArrayIndex's address, which checked the element.
+                auto const address = operands[0];
+                auto const object = registerOf(operands[1]);
+                auto const fieldOffset = immediates[0];
+                auto const size = immediates[1];
+                auto const definition = definitionOf(address);
+                Require(definition.has_value());
+                auto const isElement =
+                    _function.instruction(*definition).operation == Operation::CheckArrayIndex;
+                auto const offset =
+                    isElement ? objectOffsetOf(_writer, object)
+                              : checkedObjectOffset(_writer, heapOf(address), object, fieldOffset + size);
+                auto const access =
+                    _writer.indexed(registerOf(address), offset, 1, static_cast<int64_t>(fieldOffset));
+                if (row.emitter.kind == EmitterKind::StoreField)
+                {
+                    // A Ref field is its word, stored as an I64's.
+                    auto const valueType = _function.typeOf(operands[2]);
+                    auto const form = storeFormOf(valueType == Type::Ref ? Type::I64 : valueType,
+                                                  static_cast<uint8_t>(size))
+                                          .form;
+                    _writer.emit(form, { access, _writer.use(registerOf(operands[2])) });
+                    return;
+                }
+                auto const extension = static_cast<intermediate::Extension>(immediates[2]);
+                auto const loaded = static_cast<Type>(immediates[3]);
+                auto const result = _writer.create(loaded);
+                auto form = Mnemonic::MovdquRM;
+                if (loaded == Type::Ref)
+                    form = Mnemonic::Mov64RM;
+                else if (loaded != Type::V128)
+                {
+                    auto const found = std::ranges::find_if(LoadFormTable, [&](LoadForm const& candidate) {
+                        return candidate.type == loaded && candidate.size == size
+                               && (candidate.extension == extension || candidate.type == Type::F32
+                                   || candidate.type == Type::F64);
+                    });
+                    Require(found != LoadFormTable.end());
+                    form = found->form;
+                }
+                _writer.emit(form, { _writer.def(result), access });
+                define(index, result);
+            }
+                return;
+            case EmitterKind::ArrayLength:
+                define(index, arrayLength(_writer, heapOf(operands[0]), registerOf(operands[1])));
+                return;
+            case EmitterKind::CheckArrayIndex:
+                define(
+                    index,
+                    checkArrayIndex(_writer,
+                                    ArrayIndexCheck { .heap = heapOf(operands[0]),
+                                                      .array = registerOf(operands[1]),
+                                                      .index = registerOf(operands[2]),
+                                                      .elementBytes = immediates[0],
+                                                      .code = static_cast<runtime::TrapCode>(immediates[1]),
+                                                      .spectre = spectre }));
+                return;
+            case EmitterKind::TestCast: {
+                auto const heapType = static_cast<binary::AbstractHeapType>(immediates[0]);
+                auto const nullable = static_cast<binary::Nullable>(immediates[2]);
+                auto const reference = registerOf(operands[1]);
+                if (heapType != binary::AbstractHeapType::Concrete)
+                {
+                    define(index, testKinds(_writer, reference, kindsAcceptedBy(heapType, nullable)));
+                    return;
+                }
+                auto const typeIndex = static_cast<uint32_t>(immediates[1]);
+                auto const& composite = _context.module.module().types.at(typeIndex).composite;
+                auto const isFunction = std::holds_alternative<binary::FuncType>(composite);
+                auto const identifiers = _writer.general();
+                _writer.emit(Mnemonic::Mov64RM,
+                             { _writer.def(identifiers),
+                               at(Gpr::R14, layoutOf(InstanceContextField::TypeIds).offset) });
+                auto const target = fieldOf(
+                    identifiers, uint64_t { typeIndex } * sizeof(runtime::TypeId), IntegerWidth::Bits32);
+                define(index,
+                       testDefinedCast(_writer,
+                                       DefinedCast { .heap = heapOf(operands[0]),
+                                                     .reference = reference,
+                                                     .target = target,
+                                                     .depth = depthOf(typeIndex),
+                                                     .referent = isFunction ? CastReferent::Function
+                                                                            : CastReferent::Object,
+                                                     .nullable = nullable,
+                                                     .rows = isFunction ? dispatchRows() : VirtualRegister {},
+                                                     .spectre = spectre }));
+            }
+                return;
+            case EmitterKind::AllocateObject: {
+                auto const typeIndex = immediates[0];
+                if (_function.instruction(index).operation == Operation::AllocateStruct)
+                {
+                    emitStubbedAggregate(RuntimeStub::AllocateObject,
+                                         std::to_underlying(Opcode::StructNew),
+                                         typeIndex,
+                                         0,
+                                         index);
+                    return;
+                }
+                auto const& source = ArraySourceOpcodeTable[immediates[1]];
+                Require(std::to_underlying(source.source) == immediates[1]);
+                auto const b = source.source == intermediate::ArraySource::Fixed ? ownOperandsOf(index).size()
+                                                                                 : immediates[2];
+                emitStubbedAggregate(
+                    RuntimeStub::AllocateObject, std::to_underlying(source.opcode), typeIndex, b, index);
+            }
+                return;
+            case EmitterKind::BulkArray: {
+                auto const& bulk = BulkArrayOpcodeTable[immediates[0]];
+                Require(std::to_underlying(bulk.kind) == immediates[0]);
+                emitStubbedAggregate(RuntimeStub::BulkArray,
+                                     std::to_underlying(bulk.opcode),
+                                     immediates[1],
+                                     immediates[2],
+                                     index);
+            }
+                return;
+            case EmitterKind::RefEq:
+                define(index, referencesEqual(_writer, registerOf(operands[0]), registerOf(operands[1])));
+                return;
+            case EmitterKind::RefI31: define(index, boxI31(_writer, registerOf(operands[0]))); return;
+            case EmitterKind::I31Get:
+                define(index,
+                       unboxI31(_writer,
+                                registerOf(operands[0]),
+                                static_cast<intermediate::Extension>(immediates[0])));
+                return;
+            case EmitterKind::ConvertView: {
+                auto const top = static_cast<binary::AbstractHeapType>(immediates[0]);
+                define(index,
+                       convertView(_writer,
+                                   registerOf(operands[0]),
+                                   top,
+                                   validate::HeapTable[static_cast<std::size_t>(top)].bottom));
+            }
+                return;
+            default: Require(false); // uncovered(kind-of-another-group)
+        }
     }
 
     void FunctionSelection::emitArithmetic(SelectionRow const& row, uint32_t index)

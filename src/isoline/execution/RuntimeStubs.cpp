@@ -27,10 +27,12 @@
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/InlineCells.hpp>
 #include <isoline/execution/Unwinder.hpp>
+#include <isoline/garbagecollection/Roots.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/numerics/RelaxedResults.hpp>
 #include <isoline/numerics/SimdKernels.hpp>
+#include <isoline/reference/Aggregates.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/HostCall.hpp>
@@ -442,9 +444,10 @@ void coverHostScratch(ExecutionState& state, ExecutorRecord& record)
     auto const& store = *record.store;
     // Nothing added since the last cover: the scratch covers it already, at the address the state holds.
     if (record.functionsCovered == store.functionCount() && record.tagsCovered == store.tagCount()
+        && record.aggregateCells <= record.hostScratch.size()
         && state.hostScratch == record.hostScratch.data()) [[likely]]
         return;
-    auto values = record.hostScratch.size();
+    auto values = std::max(record.hostScratch.size(), record.aggregateCells);
     for (auto const address: std::views::iota(record.functionsCovered, store.functionCount()))
     {
         auto const& function = store.function(static_cast<runtime::FuncAddr>(address));
@@ -1181,6 +1184,133 @@ StubResult throwReference(ExecutionState* state,
     // CompiledRoots).
     ISOLINE_INVARIANT(call.store().isLiveException(ref.address));
     return unwound(call, *state, ref.address);
+}
+
+namespace
+{
+    /// The types of the operands GC instruction @p opcode of the instance's type @p type takes, in operand
+    /// order (P20b): what AllocateObject and BulkArray decode the host scratch's cells by. A reference
+    /// operand is decoded by its cell, whatever heap the type names (runtime::decodeValue()).
+    [[nodiscard]] std::vector<binary::ValueType> aggregateOperandsOf(binary::SubType const& type,
+                                                                     binary::Opcode opcode,
+                                                                     uint32_t b)
+    {
+        using binary::Opcode;
+        auto const reference = binary::ValueType { .kind = binary::ValueKind::Ref,
+                                                   .heap = { .kind = binary::AbstractHeapType::Any } };
+        auto const element = [&type] {
+            return binary::unpackedType(std::get<binary::ArrayType>(type.composite).element.storage);
+        };
+        switch (opcode)
+        {
+            case Opcode::StructNew: {
+                auto operands = std::vector<binary::ValueType> {};
+                for (auto const& field: std::get<binary::StructType>(type.composite).fields)
+                    operands.push_back(binary::unpackedType(field.storage));
+                return operands;
+            }
+            case Opcode::StructNewDefault: return {};
+            case Opcode::ArrayNew: return { element(), binary::I32 };
+            case Opcode::ArrayNewDefault: return { binary::I32 };
+            case Opcode::ArrayNewFixed: return std::vector<binary::ValueType>(b, element());
+            case Opcode::ArrayNewData:
+            case Opcode::ArrayNewElem: return { binary::I32, binary::I32 };
+            case Opcode::ArrayFill: return { reference, binary::I32, element(), binary::I32 };
+            case Opcode::ArrayCopy: return { reference, binary::I32, reference, binary::I32, binary::I32 };
+            case Opcode::ArrayInitData:
+            case Opcode::ArrayInitElem: return { reference, binary::I32, binary::I32, binary::I32 };
+            default: break;
+        }
+        ISOLINE_INVARIANT(false); // uncovered(stub-of-another-opcode): translation calls these two alone
+        return {};
+    }
+
+    /// Executes the GC instruction @p opcode of immediates @p a and @p b as the reference interpreter does,
+    /// its operands decoded from the host scratch into a vector rooted while it runs, so that a collection
+    /// the instruction's allocation runs rewrites them in place (D18; the scratch-cell root source of P20b
+    /// Task 22's ruling 5).
+    /// @return Its result's Ref word, 0 for one without; or its trap pending.
+    [[nodiscard]] StubResult executeAggregateStub(StubCall const& call,
+                                                  ExecutionState& state,
+                                                  InstanceContext const& context,
+                                                  uint64_t opcode,
+                                                  uint64_t a,
+                                                  uint64_t b) noexcept
+    {
+        auto& store = call.store();
+        auto const& instance = call.instance(context);
+        auto const instruction = binary::Instruction { .opcode = static_cast<binary::Opcode>(opcode),
+                                                       .a = static_cast<uint32_t>(a),
+                                                       .b = static_cast<uint32_t>(b) };
+        // The operands' types, and their values, refused by the host's memory: a resource exhausted, as
+        // CallHost's refusal is.
+        auto const exhausted = runtime::Abrupt { runtime::Trap { runtime::TrapCode::CallStackExhausted } };
+        auto types = std::vector<binary::ValueType> {};
+        try
+        {
+            types = aggregateOperandsOf(
+                store.subType(instance.types.at(instruction.a)), instruction.opcode, instruction.b);
+        }
+        catch (std::bad_alloc const&)
+        {
+            return call.pending(exhausted);
+        }
+        // The executor covered every GC instruction's operands (compiler::aggregateScratchCellsOf()).
+        ISOLINE_INVARIANT(types.size() <= state.hostScratchCapacity);
+        try
+        {
+            auto operands = std::vector<runtime::Value> {};
+            operands.reserve(types.size() + 1);
+            for (auto const [index, type]: core::views::enumerate(types))
+                operands.push_back(
+                    runtime::decodeValue(state.hostScratch[static_cast<std::size_t>(index)], type));
+            auto roots =
+                garbagecollection::VectorRoots<runtime::Value, garbagecollection::RootEncoding::ValueCell> {
+                    operands
+                };
+            auto const registration =
+                garbagecollection::RootSourceRegistration { store.rootSources(), roots };
+            auto const executed = reference::executeAggregate(
+                reference::AggregateMachine { .store = store, .instance = instance, .operands = operands },
+                instruction);
+            if (!executed)
+                return call.pending(runtime::Abrupt { executed.error() });
+            auto const word = operands.empty() ? uint64_t { 0 }
+                                               : encodeReferenceWord(std::get<runtime::Ref>(operands.back()));
+            return StubCall::done(word);
+        }
+        catch (std::bad_alloc const&)
+        {
+            return call.pending(exhausted);
+        }
+    }
+} // namespace
+
+StubResult allocateObject(
+    ExecutionState* state, InstanceContext const* context, uint64_t opcode, uint64_t a, uint64_t b) noexcept
+{
+    auto const exit = SpentExitFrame { *state };
+    auto const call = StubCall { *state, RuntimeStub::AllocateObject };
+    return executeAggregateStub(call, *state, *context, opcode, a, b);
+}
+
+StubResult bulkArray(
+    ExecutionState* state, InstanceContext const* context, uint64_t opcode, uint64_t a, uint64_t b) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::BulkArray };
+    return executeAggregateStub(call, *state, *context, opcode, a, b);
+}
+
+StubResult castSlow(ExecutionState* state,
+                    InstanceContext const* /*context*/,
+                    uint64_t sub,
+                    uint64_t super) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::CastSlow };
+    auto const& store = call.store();
+    auto const isSubtype =
+        store.isTypeSubtype(static_cast<runtime::TypeId>(sub), static_cast<runtime::TypeId>(super));
+    return StubCall::done(isSubtype ? uint64_t { 1 } : uint64_t { 0 });
 }
 
 } // namespace isoline::execution

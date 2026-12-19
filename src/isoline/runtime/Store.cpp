@@ -364,6 +364,7 @@ Store::Store(StoreLimits limits, StoreServices services):
     Require(policyMatchesParkTarget(_waitPolicy, *_waitEnvironment));
     _threadContext._use = ExecutionContext::Use::Current;
     _threadContext._nestingLimit = nestingLimitOf(_limits, _threadContext);
+    publishHeapView();
 }
 
 std::expected<WaitOutcome, Trap> Store::atomicWait(SharedLinearMemory const& memory,
@@ -457,12 +458,26 @@ std::expected<TypeId, LimitExceeded> Store::internRecursionGroup(std::span<binar
         _groups.erase(entry);
         throw;
     }
+    try
+    {
+        _displayEntries.reserve(_displays.size());
+    }
+    catch (std::bad_alloc const&)
+    {
+        _displays.truncate(next);
+        _groups.erase(entry);
+        throw;
+    }
     // Reserved above: these cannot fail.
+    for (auto const index: std::views::iota(std::size_t { next }, _displays.size()))
+        _displayEntries.push_back(
+            DisplayEntry { .ancestors = _displays[index].ancestors.data(), .depth = _displays[index].depth });
     for (auto const& type: entry->second.types)
         _types.push_back(&type);
     for (auto const& layout: entry->second.layouts)
         _layouts.push_back(layout ? &*layout : nullptr);
     _typeUnits += units;
+    publishHeapView();
     return next;
 }
 
@@ -1090,6 +1105,7 @@ std::expected<void, Trap> Store::collectWith(garbagecollection::CollectionCause 
     // A collection starts with no exception reached; a resumed one keeps what its earlier slices reached.
     _exceptionMarks.assign(_exceptions.size(), 0);
     auto const collected = _collector->collect(cause, collection.context());
+    publishHeapView();
     if (collected)
         recordCompletedCollection(cause);
     else if (_collector->isPaused())
@@ -1110,6 +1126,7 @@ std::expected<void, Trap> Store::completePausedCollection(garbagecollection::Pol
     requireUnobserved();
     auto collection = Collection { *this, {}, 0 };
     auto const resumed = _collector->resumeCollection(collection.context(), mode);
+    publishHeapView();
     if (resumed)
         recordCompletedCollection(_pausedCause);
     return collection.outcome(resumed);
@@ -1154,13 +1171,26 @@ namespace
     }
 } // namespace
 
+void Store::publishHeapView() noexcept
+{
+    auto const start = _heap.activeHalfStart();
+    _gcHeapView.base = _heap.bound() == 0 ? nullptr : _heap.base() - std::ptrdiff_t { start };
+    _gcHeapView.activeHalfStart = start;
+    _gcHeapView.bound = _heap.bound();
+    _gcHeapView.bump = _heap.bumpOffset();
+    // Generated code allocates through the runtime alone (AllocateStruct, AllocateArray) until it bumps
+    // inline: no room of its own.
+    _gcHeapView.limit = _gcHeapView.bump;
+    _gcHeapView.displays = _displayEntries.data();
+}
+
 std::optional<garbagecollection::HeapOffset> Store::bumpOrGrow(uint64_t bytes)
 {
-    if (auto const offset = _heap.tryBump(bytes))
-        return offset;
-    if (!_heap.grow(bytes))
-        return std::nullopt;
-    return _heap.tryBump(bytes);
+    auto offset = _heap.tryBump(bytes);
+    if (!offset && _heap.grow(bytes))
+        offset = _heap.tryBump(bytes);
+    publishHeapView();
+    return offset;
 }
 
 std::expected<garbagecollection::HeapOffset, Trap> Store::reserveObject(uint64_t bytes,

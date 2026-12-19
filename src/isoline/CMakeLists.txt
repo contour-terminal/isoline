@@ -628,6 +628,7 @@ target_sources(isoline_core
             runtime/LinearMemory.hpp
             runtime/MemoryLayout.hpp
             runtime/MemoryView.hpp
+            runtime/GcHeapView.hpp
             runtime/RefSlot.hpp
             runtime/ModuleCode.hpp
             runtime/PollGate.hpp
@@ -1180,6 +1181,7 @@ if(ISOLINE_TESTING)
         "X86Atomics"
         "X86_64Encoder|300"
         "X86_64Exceptions|300"
+        "X86_64Gc|300"
         "X86_64MachineVerifier"
         "X86_64Relaxed|300"
         "X86_64Selector"

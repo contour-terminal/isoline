@@ -50,10 +50,11 @@ enum class TracedReferences : uint8_t
 /// (rootMotionFor()), whether or not the module uses the feature, since an externref of any module may hold
 /// an externalized object.
 /// @param features The compile's features (CompileConfig::features).
-[[nodiscard]] constexpr TracedReferences tracedReferencesFor(FeatureSet features) noexcept
+/// @param lowered The features its target lowers (ITarget::loweredFeatures()).
+[[nodiscard]] constexpr TracedReferences tracedReferencesFor(FeatureSet features, FeatureSet lowered) noexcept
 {
-    return rootMotionFor(features) == RootMotion::Moving ? TracedReferences::ExceptionsAndObjects
-                                                         : TracedReferences::Exceptions;
+    return rootMotionFor(features, lowered) == RootMotion::Moving ? TracedReferences::ExceptionsAndObjects
+                                                                  : TracedReferences::Exceptions;
 }
 
 /// Whether a value is one of a safepoint's roots: what its root set reads rather than counts.
@@ -122,10 +123,11 @@ static_assert(meta::firstMisplacedRow<binary::LastAbstractHeapType>(TracedHeapTa
 /// exception handling, every module's, whether it uses the feature or not; and where it holds garbage
 /// collection (P20 Decision D5), since any callee may collect and any frame may hold an object.
 /// @param features The compile's features (CompileConfig::features).
+/// @param lowered The features its target lowers (ITarget::loweredFeatures()).
 /// @return AtEveryCall where it does; None otherwise.
-[[nodiscard]] constexpr ExceptionSites exceptionSitesFor(FeatureSet features) noexcept
+[[nodiscard]] constexpr ExceptionSites exceptionSitesFor(FeatureSet features, FeatureSet lowered) noexcept
 {
-    return features.has(Feature::ExceptionHandling) || rootMotionFor(features) == RootMotion::Moving
+    return features.has(Feature::ExceptionHandling) || rootMotionFor(features, lowered) == RootMotion::Moving
                ? ExceptionSites::AtEveryCall
                : ExceptionSites::None;
 }

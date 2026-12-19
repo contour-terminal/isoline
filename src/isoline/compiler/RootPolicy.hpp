@@ -146,26 +146,47 @@ static_assert(meta::firstMisplacedRow<LastSafepointRoots>(SafepointRootsTable, &
     return SafepointRootsTable[static_cast<std::size_t>(roots)];
 }
 
-/// Whether a compile of @p features roots references a collection may move: where the compiled part of them
-/// holds garbage collection (compiledPartOf()), any frame of the store may hold an object, an externalized
-/// one in an externref included (D2), whether or not its module uses the feature. A Deferred row compiles no
-/// code: a configuration that names garbage collection before the compiler compiles it (P20b Task 26)
-/// changes no module's code (Compiler.p5CorpusIsByteIdenticalAtAll).
+/// The features a compile of @p features compiles code for: their compiled part (compiledPartOf()), and
+/// those of them its target lowers ahead of CompilerFeatureTable (ITarget::loweredFeatures()): a test's
+/// target that names a Deferred row's feature, as P20b's executed tests name garbage collection before Task
+/// 26 flips its row. A backend's own target lowers its table's rows alone, so for it this is the compiled
+/// part.
 /// @param features The compile's features (CompileConfig::features).
-/// @return Moving where their compiled part holds it; Fixed otherwise.
-[[nodiscard]] constexpr RootMotion rootMotionFor(FeatureSet features) noexcept
+/// @param lowered The features its target lowers.
+/// @return The set.
+[[nodiscard]] constexpr FeatureSet compiledFeaturesFor(FeatureSet features, FeatureSet lowered) noexcept
 {
-    return compiledPartOf(CompilerFeatureTable, features).has(Feature::GarbageCollection) ? RootMotion::Moving
-                                                                                          : RootMotion::Fixed;
+    auto compiled = compiledPartOf(CompilerFeatureTable, features);
+    for (auto const& row: CompilerFeatureTable)
+        if (features.has(row.feature) && lowered.has(row.feature))
+            compiled = compiled.with(row.feature);
+    return compiled;
+}
+
+/// Whether a compile of @p features roots references a collection may move: where the features it compiles
+/// code for hold garbage collection (compiledFeaturesFor()), any frame of the store may hold an object, an
+/// externalized one in an externref included (D2), whether or not its module uses the feature. A Deferred row
+/// compiles no code: a configuration that names garbage collection before the compiler compiles it (P20b Task
+/// 26) changes no module's code (Compiler.p5CorpusIsByteIdenticalAtAll).
+/// @param features The compile's features (CompileConfig::features).
+/// @param lowered The features its target lowers (ITarget::loweredFeatures()).
+/// @return Moving where they hold it; Fixed otherwise.
+[[nodiscard]] constexpr RootMotion rootMotionFor(FeatureSet features, FeatureSet lowered) noexcept
+{
+    return compiledFeaturesFor(features, lowered).has(Feature::GarbageCollection) ? RootMotion::Moving
+                                                                                  : RootMotion::Fixed;
 }
 
 /// What the safepoint roots of a compile of @p features under @p policy are: Fixed without garbage
 /// collection, whatever the policy (P5b's exnref roots); the policy's moving kind with it.
 /// @param features The compile's features (CompileConfig::features).
+/// @param lowered The features its target lowers (ITarget::loweredFeatures()).
 /// @param policy The compile's root policy (CompileConfig::rootPolicy).
-[[nodiscard]] constexpr SafepointRoots safepointRootsFor(FeatureSet features, RootPolicy policy) noexcept
+[[nodiscard]] constexpr SafepointRoots safepointRootsFor(FeatureSet features,
+                                                         FeatureSet lowered,
+                                                         RootPolicy policy) noexcept
 {
-    if (rootMotionFor(features) == RootMotion::Fixed)
+    if (rootMotionFor(features, lowered) == RootMotion::Fixed)
         return SafepointRoots::Fixed;
     return RootPolicyTable[static_cast<std::size_t>(policy)].deadRoots == DeadRoots::Kept
                ? SafepointRoots::MovingEvery

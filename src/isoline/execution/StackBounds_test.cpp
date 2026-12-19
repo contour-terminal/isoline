@@ -264,6 +264,11 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
         RuntimeStub::SharedMemoryFill,
         RuntimeStub::SharedMemoryCopy,
         RuntimeStub::SharedMemoryInit,
+        // The GC stubs: the module compiles no GC type to run them on. P20b's executed tests run them; their
+        // depth is measured once garbage collection is compiled (P20b Task 26).
+        RuntimeStub::AllocateObject,
+        RuntimeStub::BulkArray,
+        RuntimeStub::CastSlow,
     });
     auto measured = std::vector<RuntimeStub> {};
     auto deepest = std::size_t { 0 };
