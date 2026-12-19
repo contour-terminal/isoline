@@ -68,6 +68,7 @@ enum class Form : uint8_t
     ConditionRegisterModRm,    ///< A condition code, ModRM.reg, ModRM.rm (cmovcc).
     ConditionModRm,            ///< A condition code, ModRM.rm (setcc).
     RegisterVexModRm,          ///< ModRM.reg, VEX.vvvv, ModRM.rm (Intel's RVM: andn, vaddps).
+    RegisterModRmVex,          ///< ModRM.reg, ModRM.rm, VEX.vvvv (Intel's RMV: shlx, shrx, sarx).
     ModRmRegisterImmediate,    ///< ModRM.rm, ModRM.reg, the immediate (Intel's MRI: pextrb).
     VexModRmImmediate,         ///< VEX.vvvv, ModRM.rm, the immediate (Intel's VMI: a VEX shift by a count).
     RegisterVexModRmImmediate, ///< ModRM.reg, VEX.vvvv, ModRM.rm, the immediate (Intel's RVMI: vshufps).
@@ -112,6 +113,9 @@ inline constexpr auto FormTable = std::to_array<FormRow>({
     { .form = Form::ConditionModRm, .fields = { Field::Condition, Field::ModRmRm }, .count = 2 },
     { .form = Form::RegisterVexModRm,
       .fields = { Field::ModRmReg, Field::VexRegister, Field::ModRmRm },
+      .count = 3 },
+    { .form = Form::RegisterModRmVex,
+      .fields = { Field::ModRmReg, Field::ModRmRm, Field::VexRegister },
       .count = 3 },
     { .form = Form::ModRmRegisterImmediate,
       .fields = { Field::ModRmRm, Field::ModRmReg, Field::Immediate },
@@ -161,7 +165,8 @@ enum class Prefix : uint8_t
     Hex66F0,   ///< 0x66 0xF0: the operand-size override and lock, a 16-bit atomic read-modify-write.
     VexF20F3A, ///< VEX of the implied F2 and the 0F 3A opcode map (BMI2's rorx).
     Vex0F38,   ///< VEX of no implied prefix and the 0F 38 opcode map (BMI1's andn).
-    VexF20F38, ///< VEX of the implied F2 and the 0F 38 opcode map (BMI2's mulx).
+    VexF20F38, ///< VEX of the implied F2 and the 0F 38 opcode map (BMI2's mulx, shrx).
+    VexF30F38, ///< VEX of the implied F3 and the 0F 38 opcode map (BMI2's sarx).
     Vex0F,     ///< VEX of no implied prefix and the 0F map (vaddps, vmovups).
     Vex660F,   ///< VEX of the implied 66 and the 0F map (vpaddd, vaddpd).
     VexF30F,   ///< VEX of the implied F3 and the 0F map (vaddss, vmovdqu).
@@ -220,6 +225,7 @@ inline constexpr auto PrefixTable = std::to_array<PrefixRow>({
     { .prefix = Prefix::VexF20F3A, .kind = PrefixKind::Vex, .vexPp = 3, .vexMap = 3, .vexLength = 0 },
     { .prefix = Prefix::Vex0F38, .kind = PrefixKind::Vex, .vexPp = 0, .vexMap = 2, .vexLength = 0 },
     { .prefix = Prefix::VexF20F38, .kind = PrefixKind::Vex, .vexPp = 3, .vexMap = 2, .vexLength = 0 },
+    { .prefix = Prefix::VexF30F38, .kind = PrefixKind::Vex, .vexPp = 2, .vexMap = 2, .vexLength = 0 },
     { .prefix = Prefix::Vex0F, .kind = PrefixKind::Vex, .vexPp = 0, .vexMap = 1, .vexLength = 0 },
     { .prefix = Prefix::Vex660F, .kind = PrefixKind::Vex, .vexPp = 1, .vexMap = 1, .vexLength = 0 },
     { .prefix = Prefix::VexF30F, .kind = PrefixKind::Vex, .vexPp = 2, .vexMap = 1, .vexLength = 0 },

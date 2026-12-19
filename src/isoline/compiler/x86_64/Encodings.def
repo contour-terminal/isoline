@@ -171,6 +171,16 @@ ISOLINE_ENCODING(Rorx32RRI, RegisterModRmImmediate, VexF20F3A, W0, (0xf0), Regis
 // complemented operand in its vvvv, the opcode in the 0F 38 map.
 ISOLINE_ENCODING(Andn64RRR, RegisterVexModRm, Vex0F38, W1, (0xf2), Register, None, (def(G64), use(G64), use(G64)), "andn {0}, {1}, {2}")
 ISOLINE_ENCODING(Andn32RRR, RegisterVexModRm, Vex0F38, W0, (0xf2), Register, None, (def(G32), use(G32), use(G32)), "andn {0}, {1}, {2}")
+// shlx, shrx and sarx (BMI2): a shift by a count in any register, into a register of its own, with no flags
+// written: no cl, so the count needs no copy into rcx and nothing around it moves out of rcx; the count is
+// masked to the operand's width as by shl, shr and sar (#42). A VEX prefix, the count in its vvvv, the
+// opcode in the 0F 38 map, the implied prefix telling the three apart.
+ISOLINE_ENCODING(Shlx64RRR, RegisterModRmVex, Vex660F38, W1, (0xf7), Register, None, (def(G64), use(G64), use(G64)), "shlx {0}, {1}, {2}")
+ISOLINE_ENCODING(Shlx32RRR, RegisterModRmVex, Vex660F38, W0, (0xf7), Register, None, (def(G32), use(G32), use(G32)), "shlx {0}, {1}, {2}")
+ISOLINE_ENCODING(Shrx64RRR, RegisterModRmVex, VexF20F38, W1, (0xf7), Register, None, (def(G64), use(G64), use(G64)), "shrx {0}, {1}, {2}")
+ISOLINE_ENCODING(Shrx32RRR, RegisterModRmVex, VexF20F38, W0, (0xf7), Register, None, (def(G32), use(G32), use(G32)), "shrx {0}, {1}, {2}")
+ISOLINE_ENCODING(Sarx64RRR, RegisterModRmVex, VexF30F38, W1, (0xf7), Register, None, (def(G64), use(G64), use(G64)), "sarx {0}, {1}, {2}")
+ISOLINE_ENCODING(Sarx32RRR, RegisterModRmVex, VexF30F38, W0, (0xf7), Register, None, (def(G32), use(G32), use(G32)), "sarx {0}, {1}, {2}")
 // mulx (BMI2): rdx times a register, the full product into two registers of its own, high half (ModRM.reg)
 // and low (vvvv), with no flags written: i64.mul_wide_u without mul's rax and rdx both, where only the
 // multiplicand is fixed (rdx); a VEX prefix, the opcode in the 0F 38 map.

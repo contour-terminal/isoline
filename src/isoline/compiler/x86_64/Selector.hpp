@@ -155,6 +155,7 @@ enum class EmitterKind : uint8_t
     AndNot,    ///< andn of the folded not's operand and the other: three-address, no copy (AndOfNot).
     MultiplyImmediate, ///< imul r, r, imm32.
     Shift,             ///< A shift by cl.
+    ShiftRegister,     ///< shlx, shrx or sarx: three-address, the count in any register (#42).
     ShiftImmediate,    ///< A shift by an immediate count, masked to the width.
     RotateImmediate,   ///< rorx: a rotate by an immediate into a register of its own, in its RotateDirection.
     Compare,           ///< cmp, setcc, movzx.

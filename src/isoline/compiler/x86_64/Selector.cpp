@@ -2712,6 +2712,17 @@ namespace
                 define(index, result);
             }
                 return;
+            case EmitterKind::ShiftRegister: {
+                // shlx, shrx or sarx: into a register of its own, the count in any register, so no copy into
+                // rcx and no value moved out of it.
+                auto const result = _writer.general();
+                _writer.emit(emitter.form,
+                             { _writer.def(result),
+                               _writer.use(registerOf(operands[0])),
+                               _writer.use(registerOf(operands[1])) });
+                define(index, result);
+            }
+                return;
             case EmitterKind::ShiftImmediate: {
                 auto const result = twoAddressCopyOf(operands[0]);
                 auto const mask = type == Type::I32 ? 31 : 63;

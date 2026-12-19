@@ -433,6 +433,11 @@ std::vector<Example> examples()
         std::ranges::move(floatConstantExamples(name, operands[0], op), std::back_inserter(result));
         if (!isInteger)
             continue;
+        // With every feature too: a gated row may take two registers (shlx, shrx and sarx).
+        result.push_back(
+            Example { .name = name + " of two locals, every feature",
+                      .module = moduleOf(type, type, code({ localGet(0), localGet(1), op, { 0x1A } })),
+                      .options = SelectionOptions { .features = AllFeatures } });
         auto const constant = operands[0] == OperandType::I32 ? i32Const(7) : i64Const(-7);
         // Without and with every feature: a gated row may fold the constant (rorx).
         for (auto const features: { MachineCpuFeatures {}, AllFeatures })
@@ -1225,6 +1230,53 @@ TEST_CASE("Selector.rotatesByAConstantTakeThreeAddressesWithBmi2")
         CHECK_FALSE(std::ranges::contains(rorx, row.baseline));
         CHECK(std::ranges::count(rorx, std::string_view { "Mov64RR" })
               == std::ranges::count(baseline, std::string_view { "Mov64RR" }) - 1);
+    }
+}
+
+TEST_CASE("Selector.variableShiftsTakeAnyCountRegisterWithBmi2")
+{
+    // A shift by a count in a register with BMI2 is one shlx, shrx or sarx into a register of its own, the
+    // count in any register (#42: base64's encoder, where shl by cl fixed the count in rcx and spilled what
+    // rcx held). Without BMI2 it is shl, shr or sar by cl. A constant count keeps the immediate form either
+    // way. Lowering's and the spec suite's shifts run both.
+    auto const i32 = isoline::binary::I32;
+    auto const i64 = isoline::binary::I64;
+    struct Row
+    {
+        std::string_view name;
+        ValueType type;
+        uint8_t opcode;            ///< The shift.
+        std::string_view baseline; ///< The form without BMI2.
+        std::string_view bmi2;     ///< The form with it.
+    };
+    auto const rows = std::to_array<Row>({
+        { "i32.shl", i32, 0x74, "Shl32RCl", "Shlx32RRR" },
+        { "i32.shr_s", i32, 0x75, "Sar32RCl", "Sarx32RRR" },
+        { "i32.shr_u", i32, 0x76, "Shr32RCl", "Shrx32RRR" },
+        { "i64.shl", i64, 0x86, "Shl64RCl", "Shlx64RRR" },
+        { "i64.shr_s", i64, 0x87, "Sar64RCl", "Sarx64RRR" },
+        { "i64.shr_u", i64, 0x88, "Shr64RCl", "Shrx64RRR" },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const namesWith = [&](Bytes const& body, MachineCpuFeatures features) {
+            return namesOf(
+                *selectOf(moduleOf(row.type, row.type, body), SelectionOptions { .features = features })
+                     ->function);
+        };
+        auto const byLocal = code({ localGet(0), localGet(1), { row.opcode }, { 0x1A } });
+        auto const baseline = namesWith(byLocal, MachineCpuFeatures {});
+        auto const bmi2 = namesWith(byLocal, AllFeatures);
+        INFO(joined(baseline) << " / " << joined(bmi2));
+        CHECK(std::ranges::count(baseline, row.baseline) == 1);
+        CHECK(std::ranges::count(bmi2, row.bmi2) == 1);
+        CHECK_FALSE(std::ranges::contains(bmi2, row.baseline));
+        auto const constant = row.type == i32 ? i32Const(5) : i64Const(5);
+        auto const byConstant =
+            namesWith(code({ localGet(0), constant, { row.opcode }, { 0x1A } }), AllFeatures);
+        INFO(joined(byConstant));
+        CHECK_FALSE(std::ranges::contains(byConstant, row.bmi2));
     }
 }
 
