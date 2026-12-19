@@ -302,7 +302,7 @@ TEST_CASE("FiberStack.systemShadowStackMapsAnswerAsTheKernelDid")
     CHECK(*mapped == isoline::fiber::ShadowStackRegion { .base = 0x7000'0000, .bytes = 4096 });
 }
 
-#if defined(__linux__)
+#ifdef __linux__
 TEST_CASE("FiberStack.systemShadowStacksAreMappedOrRefused")
 {
     // Whether the kernel maps one is the CPU's matter, whatever this process runs on; a size of 0 it never
@@ -313,7 +313,7 @@ TEST_CASE("FiberStack.systemShadowStacksAreMappedOrRefused")
     auto const region =
         shadowStacks.map(bytes).value_or(isoline::fiber::ShadowStackRegion { .base = 0, .bytes = 0 });
     CHECK((region.base == 0 || region.bytes == bytes));
-    // Unmapping the empty region munmap() refuses, which changes nothing.
+    // The kernel refuses to unmap the empty region, which changes nothing.
     shadowStacks.unmap(region);
 }
 #endif

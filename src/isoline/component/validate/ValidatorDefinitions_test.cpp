@@ -2904,13 +2904,11 @@ TEST_CASE("ValidatorDefinitions.asyncBuiltins")
                       threadingFeatures())
               .second
           == "unknown table 0: table index out of bounds");
-    CHECK(refusedText(R"((component
+    auto const unknownType = std::string_view { R"((component
             (core module $libc (table (export "t") 1 funcref))
             (core instance $libc (instantiate $libc))
-            (core func (canon thread.new-indirect 9 (core table $libc "t")))))",
-                      threadingFeatures())
-              .first
-          == ValidationErrorCode::TypeIndexOutOfBounds);
+            (core func (canon thread.new-indirect 9 (core table $libc "t")))))" };
+    CHECK(refusedText(unknownType, threadingFeatures()).first == ValidationErrorCode::TypeIndexOutOfBounds);
     // Without 🧵, the thread built-ins are refused by their gate.
     CHECK(refusedText(newIndirectOver("(func (param i32))", "1 funcref"), asyncFeatures())
           == std::pair {

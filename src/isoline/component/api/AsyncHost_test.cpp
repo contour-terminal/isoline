@@ -1135,6 +1135,8 @@ TEST_CASE("AsyncHost.pendingCallMoves")
     };
     auto first = rig.callAsync("async");
     auto second = rig.callAsync("cancellable");
+    // What a move leaves behind is part of the contract, read through a name of its own.
+    auto& emptied = second;
     CHECK(rig.store->pendingCallCount() == 2);
     // Assigned over, the first call is let go; the second is the first handle's now.
     first = std::move(second);
@@ -1151,9 +1153,9 @@ TEST_CASE("AsyncHost.pendingCallMoves")
     // Moved from, it holds no call: nothing to take, nothing to cancel.
     auto const third = std::move(first);
     CHECK(third.state() == PendingState::Cancelled);
-    CHECK(second.state() == PendingState::Failed);
-    CHECK(failureOf(second.takeResults()).failure == ComponentCallFailure::NotResolved);
-    CHECK(second.cancel().has_value());
+    CHECK(emptied.state() == PendingState::Failed);
+    CHECK(failureOf(emptied.takeResults()).failure == ComponentCallFailure::NotResolved);
+    CHECK(emptied.cancel().has_value());
 }
 
 TEST_CASE("AsyncHost.aLockedDownStoreRefusesEachOperation")
