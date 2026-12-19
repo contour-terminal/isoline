@@ -271,7 +271,7 @@ TEST_CASE("Envelope.layoutIsThePublishedTable")
     CHECK(rowOf(EnvelopeField::PayloadLength).offset == 144);
 
     CHECK(std::ranges::equal(bytes.first(8), isoline::cache::ObjectMagic));
-    CHECK(readField(bytes, EnvelopeField::Version) == 8);
+    CHECK(readField(bytes, EnvelopeField::Version) == 9);
     CHECK(std::ranges::equal(bytes.subspan(16, 8), key.id()));
     CHECK(std::ranges::equal(bytes.subspan(24, 32), sealed.view().key.value));
     CHECK(readField(bytes, EnvelopeField::SourceKind) == 0);
@@ -558,11 +558,11 @@ TEST_CASE("Envelope.refusesUnknownVersionAndSource")
 
 TEST_CASE("Envelope.refusesThePreviousFormatVersion")
 {
-    // P5b Decision D19: the typed entries (the TypedEntryOffsets section, which the loader holds to one entry
-    // per type, at a frame's start past the adapters) are a payload row version 7 objects do not have, so
-    // this build writes a version past it and refuses an object of it, verified or trusted, rather than
-    // reading its sections as its own.
-    constexpr auto PreviousVersion = std::uint32_t { 7 };
+    // The typed leaf host adapters (the HostAdapterOffsets section, #416) are a payload row version 8 objects
+    // do not have, as the typed entries (TypedEntryOffsets, P5b Decision D19) were one version 7 objects did
+    // not, so this build writes a version past it and refuses an object of it, verified or trusted, rather
+    // than reading its sections as its own.
+    constexpr auto PreviousVersion = std::uint32_t { 8 };
     CHECK(isoline::cache::ObjectFormatVersion == PreviousVersion + 1);
     auto const key = keyOf(17);
     auto previous = copyOf(isoline::cache::sealObject(key, coreContents()));
