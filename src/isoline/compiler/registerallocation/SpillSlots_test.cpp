@@ -147,6 +147,28 @@ TEST_CASE("SpillSlots.aLoopParameterKeepsItsSlotToTheBackEdge")
     CHECK(packing.slotCount == 3);
 }
 
+TEST_CASE("SpillSlots.theHeaviestSlotsSitNearestTheBase")
+{
+    // Three 8-byte slots, all live at once, the last the hottest and the first the coldest: the hottest takes
+    // offset 0, the coldest the last. Two lifetimes sharing a slot add up: the slot of the cold pair past the
+    // others outweighs the middle one. The 16-byte slots still come first.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const lifetimes = std::to_array<SlotLifetime>({
+        { .start = 0, .end = 10, .weight = 1 },                            // 0: the coldest
+        { .start = 0, .end = 12, .weight = 64 },                           // 1
+        { .start = 0, .end = 20, .weight = 512 },                          // 2: the hottest
+        { .start = 10, .end = 20, .weight = 64 },                          // 3: takes 0's slot (1 + 64)
+        { .start = 0, .end = 20, .size = SlotSize::Bytes16, .weight = 0 }, // 4: a v128, cold
+    });
+    auto const packing = packSpillSlots(lifetimes, memory);
+    CHECK(packing.offsets[4] == 0);
+    CHECK(packing.offsets[2] == 16);
+    CHECK(packing.offsets[3] == packing.offsets[0]);
+    CHECK(packing.offsets[0] == 24);
+    CHECK(packing.offsets[1] == 32);
+    CHECK(packing.bytes == 40);
+}
+
 TEST_CASE("SpillSlots.workIsNLogN")
 {
     // The crafted worst cases, counted rather than timed: n lifetimes live at once (a new slot each, a push

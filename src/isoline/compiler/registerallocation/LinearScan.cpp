@@ -1617,6 +1617,11 @@ namespace
         mutable uint64_t _steps = 0; ///< The work counter, bumped by the const walks too.
     };
 
+    /// A use one loop deeper weighs this many times more, as a power of two: a loop runs about 8 times.
+    constexpr auto DepthWeightShift = uint32_t { 3 };
+    /// The deepest loop told apart from a shallower one, so that a weight stays far within 64 bits.
+    constexpr auto MaxWeighedDepth = uint32_t { 6 };
+
     /// The scan's result as locations: per virtual register its children in order, and their places.
     class Placements
     {
@@ -1634,6 +1639,7 @@ namespace
                                                                         uint64_t positions,
                                                                         std::span<uint32_t const> roots,
                                                                         std::span<uint32_t const> loopEnds,
+                                                                        Layout const& layout,
                                                                         CancellationPoll& poll,
                                                                         std::pmr::memory_resource& memory)
         {
@@ -1682,7 +1688,8 @@ namespace
                                                    .size = facts.widths[reg] == machine::ValueWidth::Vector
                                                                ? SlotSize::Bytes16
                                                                : SlotSize::Bytes8,
-                                                   .reservedUntil = loopEnds[reg] });
+                                                   .reservedUntil = loopEnds[reg],
+                                                   .weight = useWeight(facts.uses.of(reg), layout) });
             }
             if (auto polled = poll.step(spilled.size()); !polled)
                 return std::unexpected { polled.error() };
@@ -1707,6 +1714,18 @@ namespace
                 }
             placements._slotBytes += rootCount * SlotBytes;
             return placements;
+        }
+
+        /// How hot a spilled value's slot is: its uses, each weighed by its loop depth
+        /// (SlotLifetime::weight).
+        [[nodiscard]] static uint64_t useWeight(std::span<UseSite const> uses, Layout const& layout) noexcept
+        {
+            auto weight = uint64_t { 0 };
+            for (auto const& use: uses)
+                weight += uint64_t { 1 }
+                          << (DepthWeightShift
+                              * std::min(layout.loopDepth(layout.slotOf(use.position)), MaxWeighedDepth));
+            return weight;
         }
 
         /// The bytes the spill slots take together, the root cells included.
@@ -2607,6 +2626,7 @@ namespace
                                            uint64_t { layout.end() } + 1,
                                            roots,
                                            loopEnds,
+                                           layout,
                                            poll,
                                            memory);
         if (!placed)
