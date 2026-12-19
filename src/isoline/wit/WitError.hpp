@@ -39,10 +39,11 @@ enum class WitErrorCode : uint8_t
     NameCollision,
     TooManyFiles,
     TooManyPackages,
+    Unreadable,
 };
 
 /// The last WitErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastWitErrorCode = WitErrorCode::TooManyPackages;
+inline constexpr auto LastWitErrorCode = WitErrorCode::Unreadable;
 
 /// One row of WitErrorTable: an error and the message it is reported with.
 struct WitErrorRow
@@ -73,6 +74,7 @@ inline constexpr auto WitErrorTable = std::to_array<WitErrorRow>({
     { .code = WitErrorCode::NameCollision, .message = "names collide in C++" },
     { .code = WitErrorCode::TooManyFiles, .message = "too many files" },
     { .code = WitErrorCode::TooManyPackages, .message = "too many packages" },
+    { .code = WitErrorCode::Unreadable, .message = "cannot read" },
 });
 
 static_assert(meta::firstMisplacedRow<LastWitErrorCode>(WitErrorTable, &WitErrorRow::code)

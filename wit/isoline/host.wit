@@ -1,0 +1,8 @@
+// The world Isoline's WASI host bindings are generated from (src/isoline/wasi/generated/): the union of the worlds
+// it serves, so that every interface they share is generated once. No plain name clashes between them.
+package isoline:host;
+
+world wasi {
+    include wasi:cli/command@0.3.2;
+    include wasi:http/middleware@0.3.2;
+}

@@ -1,23 +1,29 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# The WIT reader, isoline::wit: WIT text to a syntax tree (and, in later steps, a resolved package graph). A library of
+# The WIT reader, isoline::wit: WIT text to a syntax tree and a resolved package graph. A library of
 # its own on the text format's positions only, so that an embedder that binds no WIT never links it, and so that the
 # binding generator, a build tool, links nothing of the engine.
 add_library(isoline_wit STATIC)
 add_library(isoline::wit ALIAS isoline_wit)
 target_sources(isoline_wit
     PRIVATE
+        Functions.cpp
         Lexer.cpp
         Parser.cpp
+        Resolver.cpp
+        TypeTable.cpp
         Version.cpp
         WitError.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             Ast.hpp
+            Functions.hpp
             Lexer.hpp
             Parser.hpp
+            Resolve.hpp
             Tokens.hpp
+            TypeTable.hpp
             Version.hpp
             WitError.hpp
             WitLimits.hpp)
@@ -36,3 +42,6 @@ if(ISOLINE_TESTING)
     add_test(NAME isoline_wit_test COMMAND isoline_wit_test)
     set_tests_properties(isoline_wit_test PROPERTIES LABELS unit TIMEOUT 300)
 endif()
+
+# The package loader (core::fs), a library of its own beside the reader.
+add_subdirectory(loader)
