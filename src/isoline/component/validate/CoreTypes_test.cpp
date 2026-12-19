@@ -97,6 +97,12 @@ TEST_CASE("CoreTypes.everyEntityRule")
           .required = table(TableType { .limits = ten }),
           .code = CoreMismatchCode::TableLimits,
           .text = "mismatch in table limits" },
+        { .name = "memory shared flag",
+          .sub = memory(MemoryType { .limits = Limits { .min = 1, .max = 2 },
+                                     .sharing = isoline::binary::Sharing::Shared }),
+          .required = memory(MemoryType { .limits = Limits { .min = 1, .max = 2 } }),
+          .code = CoreMismatchCode::MemoryShared,
+          .text = "mismatch in the shared flag for memories" },
         { .name = "memory index type",
           .sub = memory(MemoryType {
               .limits = Limits { .min = 1, .max = std::nullopt, .addressType = AddressType::I64 } }),

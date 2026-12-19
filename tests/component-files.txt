@@ -69,7 +69,7 @@ component-model      validation/defined-types                                  0
 component-model      validation/external-visibility                            0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists,cm-forward
 component-model      validation/extern-names                                   0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists,cm-forward
 component-model      validation/indicies                                       0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists,cm-forward
-component-model      validation/instantiation                                  1 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists,cm-forward
+component-model      validation/instantiation                                  0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists,cm-forward
 component-model      validation/kebab                                          1 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists,cm-forward
 component-model      validation/max-value-size                                 0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists,cm-forward
 component-model      validation/outer-alias                                    0 all cm-async,cm-map,cm-implements,cm-more-async-builtins,cm-async-stackful,cm-threading,cm-fixed-length-lists,cm-forward
@@ -134,8 +134,8 @@ component-wasm-tools import                                                    0
 component-wasm-tools imports-exports                                           0 all cm-async,cm-map,cm-implements
 component-wasm-tools indices                                                   0 all cm-async,cm-map,cm-implements,cm-threading
 component-wasm-tools inline-exports                                            0 all cm-async,cm-map,cm-implements
-component-wasm-tools instance-type                                             2 all cm-async,cm-map,cm-implements
-component-wasm-tools instantiate                                               1 all cm-async,cm-map,cm-implements
+component-wasm-tools instance-type                                             0 all cm-async,cm-map,cm-implements
+component-wasm-tools instantiate                                               0 all cm-async,cm-map,cm-implements
 component-wasm-tools invalid                                                   0 all cm-async,cm-map,cm-implements
 component-wasm-tools legacy-indices                                            8 all cm-async,cm-map,cm-implements,cm-threading
 component-wasm-tools link                                                      0 all cm-async,cm-map,cm-implements
@@ -157,7 +157,7 @@ component-wasm-tools more-flags                                                0
 component-wasm-tools naming                                                   24 all cm-async,cm-map,cm-implements
 component-wasm-tools nested-modules                                            0 all cm-async,cm-map,cm-implements
 component-wasm-tools nested-names                                              1 all cm-async,cm-map,cm-implements
-component-wasm-tools options                                                   1 all cm-async,cm-map,cm-implements
+component-wasm-tools options                                                   0 all cm-async,cm-map,cm-implements
 component-wasm-tools outer-alias-names                                         0 all cm-async,cm-map,cm-implements
 component-wasm-tools resources                                                 0 all cm-async,cm-map,cm-implements
 component-wasm-tools shared-everything-threads/globals                         3 all cm-async,cm-map,cm-implements

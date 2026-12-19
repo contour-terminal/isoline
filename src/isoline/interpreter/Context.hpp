@@ -12,8 +12,10 @@
 #include <isoline/interpreter/DispatchAvailability.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/PollGate.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/Waiting.hpp>
 
 // What the dispatch backends and the executor share while lowered code runs: the handler signature,
 // the registers an operation works on, the cold state behind them, and the executor's entry points that
@@ -194,6 +196,26 @@ template <typename Step, typename... Arguments>
                               uint32_t resultSlot,
                               uint32_t deltaSlot,
                               uint32_t memory) noexcept;
+
+/// A memory.atomic.wait its operation has checked and polled: what the store waits on.
+struct AtomicWaitRequest
+{
+    runtime::SharedLinearMemory const* memory = nullptr; ///< The shared memory waited on.
+    uint64_t address = 0;                                ///< The effective address, checked and masked.
+    runtime::ExpectedValue expected {};                  ///< The value expected, and how wide.
+    int64_t timeoutNanoseconds = 0;                      ///< The timeout; negative waits forever.
+};
+
+/// Runs a checked and polled wait (@p request) through the store, out of line, from the current frame, whose
+/// wait operation is at the pc: its frame stands at the wait's site meanwhile, so that a sweep another fiber
+/// of the store runs while the wait suspends this one reads it there, as across a host call; the countdown is
+/// the store's again meanwhile; and memory 0 is read into the registers again where a memory grew meanwhile.
+/// Writes the wait's result code to slot @p resultSlot; the pc stays at the operation.
+/// @param state The registers.
+/// @param resultSlot The slot of the result.
+/// @param request The wait.
+/// @return Flow::Continue, or how execution stops: the wait's trap.
+[[nodiscard]] Flow waitOnStore(State& state, uint32_t resultSlot, AtomicWaitRequest const& request) noexcept;
 
 /// Runs throw, out of line: allocates an exception of tag @p tag of the current frame's instance, its payload
 /// the tag's params' values from slot @p payloadSlot on, through runtime::Store::addException() with the

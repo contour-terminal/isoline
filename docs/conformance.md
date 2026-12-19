@@ -194,10 +194,10 @@ only for a reason of `SkipReasons` (`tests/spec/SpecCheck.hpp`), which the runne
 - a rule of the importer's `FILE_SKIPS` skips a whole file: `gated <emoji>` for a gate Isoline refuses
   (🧵②, 📝, 🪙), `core feature cut <name>` for GC and custom descriptors, `legacy text indices` for the
   legacy text syntax;
-- the component cut (`component.cut.features` in `scripts/tools.lock`: the oracle's features less GC and
-  the shared memories of threads, with the component model and the gates Isoline implements) changes a
-  command's verdict: it is skipped for the gate or core feature that gives the suite's verdict back, as
-  wasm-tools validates it;
+- the component cut (`component.cut.features` in `scripts/tools.lock`: the oracle's features less GC,
+  threads included, with the component model and the gates Isoline implements) changes a command's
+  verdict: it is skipped for the gate or core feature that gives the suite's verdict back, as wasm-tools
+  validates it;
 - the pinned wasm-tools fails the directive: `upstream nyi.txt` in a file the suite's `nyi.txt` lists,
   else `oracle unavailable since <commit>`, recorded in `tests/component-skips.txt` with the suite's commit
   that introduced the expectation;
@@ -236,7 +236,6 @@ Skips by file and reason:
 ```text
 component-model binary/binary: 3 × core feature cut gc
 component-model binary/binary: 11 × upstream nyi.txt
-component-model validation/instantiation: 1 × core feature cut threads
 component-model validation/kebab: 1 × upstream nyi.txt
 component-wasm-tools attribute-order: 5 × gated 🔗
 component-wasm-tools canon-names: 21 × gated 🔗
@@ -258,14 +257,11 @@ component-wasm-tools gc/result-types: 6 × core feature cut gc
 component-wasm-tools gc/tuple-types: 4 × core feature cut gc
 component-wasm-tools gc/variant-types: 6 × core feature cut gc
 component-wasm-tools implements-version-suffix: 7 × gated 🔗
-component-wasm-tools instance-type: 2 × core feature cut threads
-component-wasm-tools instantiate: 1 × core feature cut threads
 component-wasm-tools legacy-indices: 8 × legacy text indices
 component-wasm-tools map: 1 × gated 📝
 component-wasm-tools memory64/async: 2 × gated 📝
 component-wasm-tools naming: 24 × gated 📡
 component-wasm-tools nested-names: 1 × gated 🪺
-component-wasm-tools options: 1 × core feature cut threads
 component-wasm-tools shared-everything-threads/globals: 3 × gated 🧵②
 component-wasm-tools shared-everything-threads/not-accepted: 3 × gated 🧵②
 component-wasm-tools tags: 3 × core feature cut gc

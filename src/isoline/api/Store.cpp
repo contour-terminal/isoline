@@ -1173,6 +1173,11 @@ runtime::ExecutionContext Store::fiberContext([[maybe_unused]] ExecutionContextK
     return runtime::ExecutionContext::ofFiberStack(_runtime, stack, nestingCap);
 }
 
+WaitPolicy Store::waitPolicy() const noexcept
+{
+    return _runtime.waitPolicy();
+}
+
 runtime::IWaitEnvironment& Store::waitEnvironment([[maybe_unused]] ExecutionContextKey key) const noexcept
 {
     return _runtime.waitEnvironment();

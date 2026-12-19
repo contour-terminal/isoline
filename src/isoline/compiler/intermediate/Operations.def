@@ -308,7 +308,8 @@ ISOLINE_OPERATION(LeaveFrame, "leave_frame", None, None, Poll, FrameCost)
 // stub's operands are its RuntimeStub row's. Where its module uses exception handling, a call of the function
 // index space (call, callIndirect, callReference, callImport) is a safepoint (P5b Decision D16): it appends
 // SafepointSite's immediates to its own, and its exception roots, then its exception edges' arguments, to its
-// operands (SafepointCallTable). A call with exception edges is followed only by its block's jump.
+// operands (SafepointCallTable); so is a wait's callStub, which may suspend its fiber, without edges. A call
+// with exception edges is followed only by its block's jump.
 ISOLINE_OPERATION(Call, "call", Variadic, Multiple, Call, Function)
 ISOLINE_OPERATION(CallIndirect, "call_indirect", PointerVariadic, Multiple, Call, CallIndirect)
 ISOLINE_OPERATION(CallReference, "call_reference", PointerVariadic, Multiple, Call, TypeIndex)

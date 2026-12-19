@@ -1419,6 +1419,8 @@ set(isolineContractRows
     "Contract.Translator.constructOutrunsItsReservation|covers\\(pools\\)"
     "Contract.HostCall.onlyHostFunctions|function\\.host != nullptr"
     "Contract.Wait.oneParkerPerSeam|!anotherParks"
+    "Contract.Store.suspendNeedsAFiberWaiter|policyMatchesParkTarget\\(_waitPolicy, \\*_waitEnvironment\\)"
+    "Contract.Store.aFiberWaiterNeedsSuspend|policyMatchesParkTarget\\(_waitPolicy, \\*_waitEnvironment\\)"
     "Contract.AtomicExecution.accessOfATableRow|std::less<> \\{\\}\\(&row, table\\) !="
     "Contract.AtomicExecution.readSharedBytesOfAnAccessWidth|bytes\\.size\\(\\) == 16"
     "Contract.AtomicExecution.writeSharedBytesOfAnAccessWidth|bytes\\.size\\(\\) == 16"

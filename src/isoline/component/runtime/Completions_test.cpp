@@ -41,6 +41,7 @@ using isoline::component::runtime::ComponentStore;
 using isoline::component::runtime::ComponentStoreConfig;
 using isoline::component::runtime::HostCallBytes;
 using isoline::component::runtime::ICompletionWork;
+using isoline::component::runtime::LoopWakes;
 using isoline::runtime::ConditionWaiter;
 using isoline::runtime::Interrupter;
 using isoline::runtime::parkDeadline;
@@ -308,6 +309,39 @@ TEST_CASE("Completions.attachAfterPostIsNotifiedAtOnce")
     }
     CHECK(record.state.load(std::memory_order_acquire) == WaitState::Notified);
     CHECK(queue.drain(*fixture.store) == 1);
+}
+
+TEST_CASE("Completions.wakeEndsAParkWithoutARecord")
+{
+    // An atomic wait suspended on a fiber wakes the loop with no completion of its own
+    // (CompletionQueue::wake(), WaitPolicy::Suspend): a loop that parks for one parks with nothing
+    // outstanding, a wake before its attach is not lost, and a wake ends its park.
+    auto fixture = StoreFixture {};
+    auto& queue = fixture.store->completions();
+    auto waiter = CountingWaiter {};
+    auto const stateOnceAttached = [&](LoopWakes wakes) {
+        auto record = WaitRecord { .waiter = &waiter };
+        auto const attached = queue.attach(record, wakes);
+        return record.state.load(std::memory_order_acquire);
+    };
+    CHECK(stateOnceAttached(LoopWakes::AlsoWake) == WaitState::Queued);
+    CHECK(stateOnceAttached(LoopWakes::CompletionsOnly) == WaitState::Notified);
+
+    // A wake that found nobody attached ends the next park at once, and only that one.
+    queue.wake();
+    CHECK(stateOnceAttached(LoopWakes::AlsoWake) == WaitState::Notified);
+    CHECK(stateOnceAttached(LoopWakes::AlsoWake) == WaitState::Queued);
+
+    // A wake from another thread ends a parked loop, through its waiter.
+    auto record = WaitRecord { .waiter = &waiter };
+    {
+        auto const attached = queue.attach(record, LoopWakes::AlsoWake);
+        auto waker = std::thread { [&] { queue.wake(); } };
+        waiter.park(record, isoline::runtime::ParkDeadline {}, *fixture.store->coreStore().interrupter());
+        waker.join();
+    }
+    CHECK(record.state.load(std::memory_order_acquire) == WaitState::Notified);
+    CHECK(waiter.unparks.load() == 1);
 }
 
 TEST_CASE("Completions.attachWithNothingOutstandingIsNotifiedAtOnce")

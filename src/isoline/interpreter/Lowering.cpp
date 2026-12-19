@@ -1080,10 +1080,19 @@ namespace
                 Require(homed(popped.at(index)) == base + 1 + index);
             if (binary::pollsAtomic(instruction.opcode))
                 emitAtomicPoll();
+            // A wait's site reads no traced reference from a local (addSite()'s precondition): a collection
+            // another fiber runs while it waits reads the operands below it.
+            if (operation == OperationId::AtomicWait)
+                materializeTracedForwarders();
+            auto const offset = _code.size();
             if (named)
                 emit(operation, { base }, { instruction.c, *named });
             else
                 emit(operation, { base }, { instruction.c });
+            // A wait is a site, its operands those below its own: it may suspend its fiber while another of
+            // the store sweeps, as a call may (recordBounds()).
+            if (operation == OperationId::AtomicWait)
+                addSite(offset);
             if (result)
                 push(Entry { .type = *result });
         }
@@ -2279,7 +2288,9 @@ RecordBounds recordBounds(binary::Function const& function) noexcept
             case Opcode::CallIndirect:
             case Opcode::CallRef:
             case Opcode::Throw:
-            case Opcode::ThrowRef: ++bounds.sites; break;
+            case Opcode::ThrowRef:
+            case Opcode::MemoryAtomicWait32:
+            case Opcode::MemoryAtomicWait64: ++bounds.sites; break;
             case Opcode::TryTable: ++bounds.handlers; break;
             default: break;
         }

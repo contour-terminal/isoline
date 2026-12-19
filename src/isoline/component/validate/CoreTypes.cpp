@@ -375,6 +375,9 @@ std::expected<void, CoreMismatch> matchCoreEntity(types::TypeArena const& subAre
                 return std::unexpected { coreMismatch(CoreMismatchCode::TableLimits) };
             return {};
         case ExternKind::Memory:
+            // SubtypeCx::memory_type (component_types.rs:4130-4155): the shared flag first.
+            if (sub.memory.sharing != required.memory.sharing)
+                return std::unexpected { coreMismatch(CoreMismatchCode::MemoryShared) };
             if (sub.memory.limits.addressType != required.memory.limits.addressType)
                 return std::unexpected { coreMismatch(CoreMismatchCode::MemoryIndexType) };
             if (sub.memory.pageSizeLog2 != required.memory.pageSizeLog2)

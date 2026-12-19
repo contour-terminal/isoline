@@ -1374,7 +1374,10 @@ drives the loop itself uses three calls of `ComponentStore`:
   whoever awaits it.
 - `tick()` is one turn (`Store.tick`): it runs the completions and deferred work posted so far, then resumes
   one ready thread. It never waits: `Ran`, `AwaitingHost` (no thread ready, a host call or deferred work
-  outstanding) or `Idle`.
+  outstanding, or a guest's atomic wait suspended on a fiber) or `Idle`. A notify from another OS thread that
+  ends a suspended wait wakes only a loop parked in `runUntil` (or a waiting call's); an embedder that drives
+  the store with `tick` alone sees it at its next `tick`, which resumes the woken thread: there is no
+  callback into the embedder's event loop for it.
 - `runUntil(pending)` ticks until the call resolved (`Done`), waiting for completions through the waiter of
   the store's wait environment, which its interrupter ends (`Interrupted`). Where `call` traps a deadlock it
   returns `Idle`, the call still running and the store unchanged, as Wasmtime's `run_concurrent` returns
@@ -1802,7 +1805,8 @@ slices: `Wait.interruptLatencyP99` in [performance.md](performance.md#threads).
 A wake is wait-free, allocates nothing, takes no lock and calls only async-signal-safe functions, so
 `interrupt()` keeps all its guarantees with one. `runtime::StoreServices::waitPolicy` decides what a wait
 does at all: `WaitPolicy::Block` (the default) parks, `WaitPolicy::Trap` traps `WaitNotAllowed` before it
-compares, for a store on a thread that must never park. A memory admits `SharedMemoryOptions::maxWaiters`
+compares, for a store on a thread that must never park, and `WaitPolicy::Suspend` suspends the guest's fiber,
+a component store's core store's, whose wait environment parks fibers ([threads.md](threads.md)). A memory admits `SharedMemoryOptions::maxWaiters`
 waiting agents at once; the next traps `WaiterLimitExceeded`.
 
 Every engine polls at the same Wasm-level places, so a limit cuts off at the same point in each.

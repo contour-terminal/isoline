@@ -133,6 +133,17 @@ class CompletionHandle
     uint64_t _generation; ///< The record's generation when it was opened.
 };
 
+/// The atomic waits suspended on a store's fibers (WaitPolicy::Suspend), as a loop that parks sees them: what
+/// a notify from any OS thread, an interrupt or a deadline may end without the host, so that the loop parks
+/// for them as for an outstanding completion, until the earliest of their deadlines.
+struct SuspendedWaits
+{
+    uint32_t count = 0; ///< The waits suspended; 0 for none.
+    /// The earliest finite deadline among them, on the clock of the store's wait environment;
+    /// MonotonicForever when none has one.
+    isoline::runtime::MonotonicTime earliestDeadline = isoline::runtime::MonotonicForever;
+};
+
 /// The host's completions as a store's loops see them (P12 D10, D12): what they run between threads, and what
 /// they wait for when no thread is ready. A seam of the Scheduler: a ComponentStore's queue and its waiter,
 /// or a test's.
@@ -158,10 +169,18 @@ class IHostCompletions
     [[nodiscard]] virtual uint32_t outstandingOf(uint32_t instance) const noexcept = 0;
 
     /// Parks the store's thread until a completion is posted or released (at once when one was, or with
-    /// nothing outstanding), or the store is interrupted. It may return spuriously: the loop drains, and
-    /// reads outstanding() again.
+    /// nothing outstanding and no wait suspended), a suspended wait is woken (wake()), the earliest deadline
+    /// of
+    /// @p suspended passes, or the store is interrupted. It may return spuriously: the loop drains, and reads
+    /// outstanding() and the suspended waits again.
+    /// @param suspended The atomic waits suspended on the store's fibers, which it parks for too.
     /// @return Nothing; or Interrupted.
-    [[nodiscard]] virtual std::expected<void, CallError> wait() = 0;
+    [[nodiscard]] virtual std::expected<void, CallError> wait(SuspendedWaits const& suspended) = 0;
+
+    /// Ends the park of wait(), from any OS thread, or makes the next wait() return at once when none parks:
+    /// what a notify of an atomic wait suspended on a fiber calls (FiberWaiter::unpark()), under the lock of
+    /// its stripe. Allocates nothing; it may take the completions' own lock, after the stripe's.
+    virtual void wake() noexcept = 0;
 
   protected:
     IHostCompletions() = default;
@@ -169,6 +188,20 @@ class IHostCompletions
     IHostCompletions& operator=(IHostCompletions const&) = default;
     IHostCompletions(IHostCompletions&&) = default;
     IHostCompletions& operator=(IHostCompletions&&) = default;
+};
+
+/// What else than a completion may end a loop's park on a CompletionQueue (CompletionQueue::attach()).
+enum class LoopWakes : uint8_t
+{
+    CompletionsOnly, ///< Only a post or a release: with nothing outstanding, it does not park.
+    AlsoWake, ///< A wake() too (an atomic wait suspended on a fiber): it parks with nothing outstanding.
+};
+
+/// Whether a CompletionQueue holds a wake() that found no wait attached.
+enum class WakePending : uint8_t
+{
+    No,  ///< None: the next attach() parks, if nothing else ends it.
+    Yes, ///< One: the next attach() is woken at once.
 };
 
 /// The attachment of a parked wait to a CompletionQueue (CompletionQueue::attach()): detaches it when it
@@ -281,6 +314,20 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     /// @return The scope the wait is attached for.
     [[nodiscard]] CompletionAttachment attach(isoline::runtime::WaitRecord& record) noexcept;
 
+    /// attach(), for a loop that parks for what @p wakes says: with LoopWakes::AlsoWake, a wake() may end
+    /// the park too, so the record is not Notified at once for nothing outstanding; a wake() that landed
+    /// since the last attach still is, as a post that landed before is.
+    /// @param record The wait's record, as attach()'s.
+    /// @param wakes What else than a completion may end the park.
+    /// @return The scope the wait is attached for.
+    [[nodiscard]] CompletionAttachment attach(isoline::runtime::WaitRecord& record, LoopWakes wakes) noexcept;
+
+    /// Wakes the attached wait, from any OS thread, without a record of its own: what an atomic wait
+    /// suspended on a fiber is notified through (IHostCompletions::wake()). With no wait attached, the next
+    /// attach() is woken at once, so that a wake between the loop's look at its threads and its park is not
+    /// lost. Allocates nothing; nothing once the queue is closed.
+    void wake() noexcept;
+
     /// Closes the queue at its store's end (reconciliation item 9): releases every record, posted or not,
     /// and their bytes, drops their works outside the lock, and turns every later post or release into
     /// nothing.
@@ -326,6 +373,7 @@ class CompletionQueue: public std::enable_shared_from_this<CompletionQueue>
     uint32_t _outstanding = 0;                         ///< The records not Free.
     isoline::runtime::WaitRecord* _attached = nullptr; ///< The parked wait to wake; none when null.
     QueueState _state = QueueState::Open;              ///< Closed once close() ran.
+    WakePending _wakePending = WakePending::No;        ///< A wake() no attached wait took yet.
 };
 
 } // namespace isoline::component::runtime

@@ -83,8 +83,8 @@ namespace
             _state { &state },
             _record { static_cast<ExecutorRecord*>(state.executorState) },
             _declared { rowOf(stub).settles },
-            _settles { settlesOn(_declared, *_record->gate) },
-            _stackSwitch { rowOf(stub).stackSwitch }
+            _settles { settlesOn(_declared, *_record->gate, *_record->store) },
+            _stackSwitch { stackSwitchOn(rowOf(stub).stackSwitch, *_record->store) }
         {
             ISOLINE_PRECONDITION(_record != nullptr);
             if (_settles == Settles::Yes)
@@ -141,6 +141,10 @@ namespace
 
         /// The executor's record.
         [[nodiscard]] ExecutorRecord& record() const noexcept { return *_record; }
+
+        /// Whether this call may switch the store's stack (mayYield()): its row's StackSwitch, resolved.
+        /// @return Whether it is StackSwitch::MayYield.
+        [[nodiscard]] bool mayYieldHere() const noexcept { return _stackSwitch == StackSwitch::MayYield; }
 
         /// Runs @p work, which may switch the store's stack (a host call), keeping the calling stack's state
         /// across it (StackState): restored as soon as it returned, before anything reads it (an exception's
@@ -203,11 +207,33 @@ namespace
 
       private:
         /// Whether a stub whose row says @p declared settles on @p gate's store: Settles::WhenObserved
-        /// resolved to Yes on an observed store and to No on any other.
-        [[nodiscard]] static Settles settlesOn(Settles declared, runtime::PollGate const& gate) noexcept
+        /// resolved to Yes on an observed store and to No on any other; WhenObservedOrSuspends to Yes on a
+        /// store whose waits suspend fibers too.
+        [[nodiscard]] static Settles settlesOn(Settles declared,
+                                               runtime::PollGate const& gate,
+                                               runtime::Store const& store) noexcept
         {
-            if (declared == Settles::WhenObserved)
-                return gate.isObserved() ? Settles::Yes : Settles::No;
+            switch (declared)
+            {
+                case Settles::No:
+                case Settles::Yes: return declared;
+                case Settles::WhenObserved: return gate.isObserved() ? Settles::Yes : Settles::No;
+                case Settles::WhenObservedOrSuspends:
+                    return gate.isObserved() || store.waitPolicy() == runtime::WaitPolicy::Suspend
+                               ? Settles::Yes
+                               : Settles::No;
+            }
+            std::unreachable();
+        }
+
+        /// Whether a stub whose row says @p declared may switch @p store's stack: StackSwitch::WhenSuspends
+        /// resolved to MayYield on a store whose waits suspend fibers, and to Never on any other.
+        [[nodiscard]] static StackSwitch stackSwitchOn(StackSwitch declared,
+                                                       runtime::Store const& store) noexcept
+        {
+            if (declared == StackSwitch::WhenSuspends)
+                return store.waitPolicy() == runtime::WaitPolicy::Suspend ? StackSwitch::MayYield
+                                                                          : StackSwitch::Never;
             return declared;
         }
 
@@ -315,7 +341,7 @@ namespace
         ExecutorRecord* _record;
         Settles _declared;        ///< What the stub's row says.
         Settles _settles;         ///< Whether this call settles: Yes or No, WhenObserved resolved.
-        StackSwitch _stackSwitch; ///< What the stub's row says.
+        StackSwitch _stackSwitch; ///< Whether this call may switch: MayYield or Never, WhenSuspends resolved.
     };
 
     /// What a refused grow returns: -1 as an I64, which translation narrows for a 32-bit memory or table.
@@ -956,11 +982,17 @@ namespace
         // The wait's checks trap on an unshared memory before this, so it has a shared one.
         static_assert(runtime::checksAddress(runtime::AtomicAddressUse::Wait, runtime::AtomicCheck::Sharing),
                       "memory.atomic.wait checks sharing, so that it never waits on an unshared memory");
-        auto const outcome =
-            call.store().atomicWait(*instance.shared(),
-                                    runtime::maskedAtomicAddress(*effective, view, width),
-                                    runtime::ExpectedValue { .value = expected, .widthBytes = width },
-                                    static_cast<int64_t>(timeout));
+        auto const wait = [&] {
+            return call.store().atomicWait(*instance.shared(),
+                                           runtime::maskedAtomicAddress(*effective, view, width),
+                                           runtime::ExpectedValue { .value = expected, .widthBytes = width },
+                                           static_cast<int64_t>(timeout));
+        };
+        // On a store whose waits suspend fibers (WaitPolicy::Suspend), the wait may switch the store's stack
+        // as a host call does, so it keeps the stack's state across it; on any other it never does.
+        auto const outcome = call.mayYieldHere()
+                                 ? call.mayYield(*call.record().instanceCode[context.moduleInstance], wait)
+                                 : wait();
         if (!outcome)
             return call.finish(std::unexpected { outcome.error() });
         return StubCall::done(

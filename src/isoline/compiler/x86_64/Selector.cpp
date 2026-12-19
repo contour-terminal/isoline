@@ -1556,15 +1556,17 @@ namespace
 
         /// Records the safepoint @p safepoint of instruction @p index, just selected, whose machine
         /// instructions start at @p first: the one call of compiled code among them (CallDirect,
-        /// CallDispatched) is a call's site, the stub call (CallStub) a throw's; its roots are its exnrefs'
-        /// registers, which the allocator keeps in root cells.
+        /// CallDispatched) is a call's site, the stub call (CallStub) a throw's or a wait's; its roots are
+        /// its exnrefs' registers, which the allocator keeps in root cells.
         void recordSafepoint(uint32_t index, intermediate::Safepoint const& safepoint, uint32_t first)
         {
-            auto const throws = isThrow(_function.instruction(index).operation);
+            auto const operation = _function.instruction(index).operation;
+            auto const throws = isThrow(operation);
+            auto const stubbed = throws || operation == Operation::CallStub;
             auto calls = std::views::iota(first, _machine.instructionCount())
-                         | std::views::filter([this, throws](uint32_t instruction) {
+                         | std::views::filter([this, stubbed](uint32_t instruction) {
                                auto const pseudo = pseudoOf(_machine.instruction(instruction).opcode);
-                               return throws
+                               return stubbed
                                           ? pseudo == Pseudo::CallStub
                                           : pseudo == Pseudo::CallDirect || pseudo == Pseudo::CallDispatched;
                            });
@@ -3458,7 +3460,7 @@ namespace
             case EmitterKind::SharedFillMemory: fillMemory(operands, Pseudo::SharedFillMemory); return;
             case EmitterKind::CallStub: {
                 auto stubOperands = std::pmr::vector<VirtualRegister> { &_memory };
-                for (auto const value: operands)
+                for (auto const value: ownOperandsOf(index))
                 {
                     // Every operand is one 64-bit word: an I32 constant index is zero-extended.
                     auto const reg = registerOf(value);

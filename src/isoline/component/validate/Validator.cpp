@@ -4114,6 +4114,10 @@ namespace
                             return std::unexpected { admitted.error() };
                         checked.pointer = canonical::PointerType::I64;
                     }
+                    // After the 64-bit gate, as SubtypeCx::memory_type checks the shared flag first.
+                    if (memories[option.index].sharing == isoline::binary::Sharing::Shared)
+                        return std::unexpected { plainError(ValidationErrorCode::CanonicalMemoryShared,
+                                                            position) };
                     checked.memory = option.index;
                     break;
                 }
@@ -4250,12 +4254,15 @@ std::optional<Feature> requiredCoreFeature(ValidationError const& error) noexcep
 }
 
 std::expected<CoreModuleShape, isoline::api::LoadError> loadCoreModule(
-    std::span<std::byte const> bytes, FeatureSet features, isoline::binary::DecodeLimits const& limits)
+    std::span<std::byte const> bytes,
+    FeatureSet features,
+    isoline::binary::DecodeLimits const& limits,
+    FeatureSet unrunnable)
 {
     // The bodies last, so that a body's refusal is deferred only for a module whose every other rule,
     // its start function's and its exports' indices among them, holds (a shape reads them).
-    auto loaded =
-        isoline::validate::ValidatedModule::load(bytes, features, limits, isoline::validate::BodyOrder::Last);
+    auto loaded = isoline::validate::ValidatedModule::load(
+        bytes, features, limits, isoline::validate::BodyOrder::Last, unrunnable);
     if (loaded)
         return CoreModuleShape { .module = std::move(*loaded) };
     auto const* invalid = std::get_if<isoline::validate::ValidationError>(&loaded.error());

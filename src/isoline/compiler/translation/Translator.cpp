@@ -532,7 +532,7 @@ namespace
                                uint32_t memory,
                                ValueId address,
                                std::span<ValueId const> values);
-        void atomicStub(binary::Instruction const& instruction, AtomicStubRow const& stub);
+        [[nodiscard]] Outcome atomicStub(binary::Instruction const& instruction, AtomicStubRow const& stub);
         void atomicFence();
         [[nodiscard]] Outcome callIndirect(binary::Instruction const& instruction, CallFormRow const& form);
         [[nodiscard]] MemoryValues memoryValues(uint32_t memory);
@@ -995,8 +995,7 @@ namespace
         {
             if (stub->poll == StubPoll::Inline)
                 atomicPoll();
-            atomicStub(instruction, *stub);
-            return {};
+            return atomicStub(instruction, *stub);
         }
         if (auto const* atomic = binary::atomicAccessOf(instruction.opcode))
         {
@@ -2054,7 +2053,8 @@ namespace
         store(emitValue(*operation, type, std::array { old, values[0] }));
     }
 
-    void Translation::atomicStub(binary::Instruction const& instruction, AtomicStubRow const& stub)
+    Translation::Outcome Translation::atomicStub(binary::Instruction const& instruction,
+                                                 AtomicStubRow const& stub)
     {
         auto const operands = stub.operands;
         // wait32, wait64 and notify run in their stub (D7): (memory, address, offset, operands...), an I32
@@ -2074,16 +2074,38 @@ namespace
                                       : value;
             position = position == 1 ? 3 : position + 1;
         }
-        _stack.resize(_stack.size() - operands);
         storeCountdown();
         auto const result = Type::I64;
-        auto const results = _builder.emit(Operation::CallStub,
-                                           std::span<Type const> { &result, 1 },
-                                           std::span { arguments }.first(operands + AtomicStubImmediates),
-                                           std::array { immediateOf(stub.stub) });
-        auto const value = results.front();
+        auto const own = std::span { arguments }.first(operands + AtomicStubImmediates);
+        auto const immediates = std::array { immediateOf(stub.stub) };
+        auto value = ValueId {};
+        if (stub.suspension == StubSuspension::MaySuspend && isSafepointing())
+        {
+            // A wait may suspend its fiber while another of the store sweeps the exceptions: where calls are
+            // sites, its call is one too, whose roots are those below its own operands. No edges: no
+            // exception unwinds through a stub but a throw's.
+            auto const site = collectRoots(operands);
+            if (!site)
+                return std::unexpected { site.error() };
+            if (auto reserved = reserve(own.size() + 1 + _roots.size(), immediates.size() + 4); !reserved)
+                return reserved;
+            value = _builder
+                        .emitSafepoint(Operation::CallStub,
+                                       std::span<Type const> { &result, 1 },
+                                       own,
+                                       immediates,
+                                       *site,
+                                       _roots,
+                                       {})
+                        .front();
+        }
+        else
+            value = _builder.emit(Operation::CallStub, std::span<Type const> { &result, 1 }, own, immediates)
+                        .front();
+        _stack.resize(_stack.size() - operands);
         loadContext();
         _stack.push_back(emitValue(Operation::I32WrapI64, Type::I32, std::array { value }));
+        return {};
     }
 
     void Translation::atomicFence()

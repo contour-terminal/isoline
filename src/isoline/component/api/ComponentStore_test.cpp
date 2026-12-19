@@ -2061,13 +2061,13 @@ TEST_CASE("HostResources.reexportedHostFunctionReturningAnOwnItDoesNotHold")
     CHECK(destructor->destroyed == std::vector<uint32_t> { 5 });
 }
 
-TEST_CASE("ComponentStore.coreModulesRunNoThreads")
+TEST_CASE("ComponentStore.coreModulesKeepSharedMemories")
 {
-    // A component's core modules are validated with validate::UnrunnableProposals, which holds Threads, even
-    // under an engine whose features name it: ComponentStore::instantiate() makes no ObserverPollsMissing
-    // check, as api::Store::instantiate() does, and relies on that gate to keep observer-only poll sites out
-    // of its code. Taking Threads out of UnrunnableProposals fails this case: the store must make the check
-    // first.
+    // A shared memory a core module keeps to itself is valid in a component (P21 Task 0: the component model
+    // and wasm-tools admit it) under an engine whose features name threads: its waits suspend the component
+    // thread's fiber (WaitPolicy::Suspend). The store's core instantiation makes api::Store's
+    // ObserverPollsMissing check (instantiateByPosition()), so an observed store refuses code without the
+    // observer's polls as a core store does.
     auto const engine = isoline::api::Engine { isoline::api::EngineConfig {
         .features = isoline::FeatureSet::wasm3().with(isoline::Feature::Threads) } };
     auto loader = isoline::component::api::EngineCoreModuleLoader { engine };
@@ -2075,14 +2075,50 @@ TEST_CASE("ComponentStore.coreModulesRunNoThreads")
     auto const bytes = componentText(R"((component
             (core module $m
               (memory 1 1 shared)
-              (func (export "f") (result i32) (i32.atomic.load (i32.const 0))))))");
+              (func (export "f") (result i32) (i32.atomic.load (i32.const 0))))
+            (core instance (instantiate $m))))");
+    auto const loaded = isoline::component::api::Component::load(
+        engine, bytes, isoline::component::api::ComponentConfig {}, loader, validator);
+    REQUIRE(loaded.has_value());
+    auto allocator = isoline::api::HeapMemoryAllocator {};
+    auto store = ComponentStore { engine, allocator, isoline::component::api::ComponentConfig {} };
+    auto const linker = Linker { isoline::component::api::ComponentConfig {} };
+    CHECK(store.instantiate(*loaded, linker).has_value());
+}
+
+TEST_CASE("ComponentStore.sharedMemoriesNeedThreads")
+{
+    // Under an engine that runs no threads, a shared memory stays refused, as a core module's is.
+    auto const engine = isoline::api::Engine { isoline::api::EngineConfig {} };
+    auto loader = isoline::component::api::EngineCoreModuleLoader { engine };
+    auto validator = isoline::component::api::EngineCoreModuleValidator { engine };
+    auto const bytes = componentText(R"((component
+            (core module $m (memory 1 1 shared))))");
+    CHECK_FALSE(isoline::component::api::Component::load(
+                    engine, bytes, isoline::component::api::ComponentConfig {}, loader, validator)
+                    .has_value());
+}
+
+TEST_CASE("ComponentStore.canonicalMemoryIsNeverShared")
+{
+    // A canonical option's memory is a plain one (wasm-tools' cabi_memory_at), even where it is not needed.
+    auto const engine = isoline::api::Engine { isoline::api::EngineConfig {
+        .features = isoline::FeatureSet::wasm3().with(isoline::Feature::Threads) } };
+    auto loader = isoline::component::api::EngineCoreModuleLoader { engine };
+    auto validator = isoline::component::api::EngineCoreModuleValidator { engine };
+    auto const bytes = componentText(R"((component
+            (core module $m
+              (memory (export "m") 0 1 shared)
+              (func (export "f")))
+            (core instance $i (instantiate $m))
+            (func (canon lift (core func $i "f") (memory (core memory $i "m"))))))");
     auto const loaded = isoline::component::api::Component::load(
         engine, bytes, isoline::component::api::ComponentConfig {}, loader, validator);
     REQUIRE_FALSE(loaded.has_value());
     auto const* const refused = std::get_if<isoline::component::validate::ValidationError>(&loaded.error());
     REQUIRE(refused != nullptr);
-    CHECK(refused->code == isoline::component::validate::ValidationErrorCode::CoreModuleRefused);
-    CHECK(isoline::component::validate::specMessage(*refused) == "unsupported proposal threads");
+    CHECK(refused->code == isoline::component::validate::ValidationErrorCode::CanonicalMemoryShared);
+    CHECK(isoline::component::validate::specMessage(*refused) == "mismatch in the shared flag for memories");
 }
 
 TEST_CASE("ComponentStore.memory64ListArgument")

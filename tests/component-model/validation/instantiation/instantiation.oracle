@@ -47,7 +47,6 @@ commands 82
 45 406 wasm instantiation.45.wasm
 46 414 wasm instantiation.46.wasm
 47 422 wasm instantiation.47.wasm
-47 422 skip 636f72652066656174757265206375742074687265616473
 48 430 wasm instantiation.48.wasm
 49 438 wasm instantiation.49.wasm
 50 449 wasm instantiation.50.wasm

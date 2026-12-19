@@ -163,6 +163,13 @@ template <typename F>
                                        .mismatch = std::nullopt };
 }
 
+/// Whether a Harness's engine runs the threads proposal besides its defaults.
+enum class CoreThreads : uint8_t
+{
+    Off, ///< Its defaults only.
+    On,  ///< Feature::Threads too: a core module may define a shared memory.
+};
+
 /// What a test configures of a harness.
 struct HarnessOptions
 {
@@ -173,7 +180,20 @@ struct HarnessOptions
     ComponentFeatureSet features = ComponentFeatureSet::wasi03(); ///< The gated features it loads under.
     isoline::api::IPollObserver* observer = nullptr;              ///< Sees the store's polls; none if null.
     isoline::api::ExecutionMode mode = isoline::api::ExecutionMode::Production; ///< The engine's mode.
+    CoreThreads threads = CoreThreads::Off; ///< Whether the engine runs threads.
 };
+
+/// @p config, running threads too where @p threads says so.
+/// @param config An engine's configuration.
+/// @param threads Whether it runs threads.
+/// @return It.
+[[nodiscard]] inline isoline::api::EngineConfig withThreads(isoline::api::EngineConfig config,
+                                                            CoreThreads threads)
+{
+    if (threads == CoreThreads::On)
+        config.features = config.features.with(isoline::Feature::Threads);
+    return config;
+}
 
 /// An engine, a component loaded on it, and a component store of that engine.
 class Harness
@@ -183,7 +203,8 @@ class Harness
     /// @param bytes The component.
     /// @param options The engine, its store caps and the component caps.
     explicit Harness(std::span<std::byte const> bytes, HarnessOptions const& options = {}):
-        engine { engineConfigOf(options.engine, options.storeLimits, options.mode) },
+        engine { withThreads(engineConfigOf(options.engine, options.storeLimits, options.mode),
+                             options.threads) },
         loader { engine },
         validator { engine }
     {

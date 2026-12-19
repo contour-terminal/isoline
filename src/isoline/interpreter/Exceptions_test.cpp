@@ -1581,8 +1581,8 @@ TEST_CASE("Exceptions.noSiteReadsATracedReferenceFromALocal")
         std::string_view name; ///< The row's name.
         Bytes site;            ///< The instructions that make the site, over the three operands.
     };
-    // Function 0 is an imported () -> (), function 1 a defined one; table 0 holds funcrefs; local 3 is a
-    // (ref null 0).
+    // Function 0 is an imported () -> (), function 1 a defined one; table 0 holds funcrefs; memory 0 is
+    // shared; local 3 is a (ref null 0).
     auto const kinds = std::to_array<SiteKind>({
         { .opcode = Opcode::Call, .name = "call of a defined function", .site = op(0x10, 1) },
         { .opcode = Opcode::Call, .name = "call of an import", .site = op(0x10, 0) },
@@ -1592,6 +1592,13 @@ TEST_CASE("Exceptions.noSiteReadsATracedReferenceFromALocal")
         { .opcode = Opcode::CallRef, .name = "call_ref", .site = code({ localGet(3), { 0x14, 0x00 } }) },
         { .opcode = Opcode::Throw, .name = "throw", .site = throwTag(1) },
         { .opcode = Opcode::ThrowRef, .name = "throw_ref", .site = code({ localGet(0), throwRef() }) },
+        // A wait suspends its fiber under WaitPolicy::Suspend (P21 Task 19), while other threads run.
+        { .opcode = Opcode::MemoryAtomicWait32,
+          .name = "memory.atomic.wait32",
+          .site = code({ i32Const(0), i32Const(0), i64Const(0), { 0xFE, 0x01, 0x02, 0x00, 0x1A } }) },
+        { .opcode = Opcode::MemoryAtomicWait64,
+          .name = "memory.atomic.wait64",
+          .site = code({ i32Const(0), i64Const(0), i64Const(0), { 0xFE, 0x02, 0x03, 0x00, 0x1A } }) },
     });
     for (auto const& row: binary::OpcodeTable)
     {
@@ -1614,6 +1621,9 @@ TEST_CASE("Exceptions.noSiteReadsATracedReferenceFromALocal")
     module.table(binary::TableType {
         .element = binary::FuncRef,
         .limits = { .min = 1, .max = std::nullopt, .addressType = binary::AddressType::I32 } });
+    module.memory(
+        binary::MemoryType { .limits = { .min = 1, .max = 1, .addressType = binary::AddressType::I32 },
+                             .sharing = binary::Sharing::Shared });
     module.function(Nullary, {}, {});
     for (auto const& kind: kinds)
         module.function(
@@ -1621,7 +1631,7 @@ TEST_CASE("Exceptions.noSiteReadsATracedReferenceFromALocal")
             { binary::ExnRef, anyRef, binary::FuncRef, binary::concreteRef(Nullary, binary::Nullable::Yes) },
             code({ localGet(0), localGet(1), localGet(2), kind.site }));
     auto const lowered =
-        isoline::interpreter::testing::lowered(isoline::interpreter::testing::validated(module));
+        isoline::interpreter::testing::lowered(isoline::interpreter::testing::validatedRunnable(module));
     for (auto const index: std::views::iota(std::size_t { 0 }, kinds.size()))
     {
         INFO(kinds.at(index).name);

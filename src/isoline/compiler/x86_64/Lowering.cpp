@@ -4335,14 +4335,15 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         case Pseudo::CallStub: {
             auto const stub = immediateOf(operands[0]);
             // A throw's stub call is its site (P5b Decision D16), its exit frame recorded first (D17): its
-            // own return address, where the walk starts.
-            auto const throws = isThrowingStub(static_cast<uint64_t>(stub));
+            // own return address, where the walk starts. So is a wait's, which may suspend its fiber while
+            // another of the store sweeps (ExitRecordingStubs).
+            auto const records = recordsExitFrame(static_cast<uint64_t>(stub));
             auto const returned = assembler.label();
-            if (throws)
+            if (records)
                 recordExitFrame(assembler, returned);
             callStubEntry(assembler, static_cast<RuntimeStub>(stub));
             assembler.bind(returned);
-            if (throws)
+            if (records)
                 recordReturnAddress(*this, instruction);
         }
             return;

@@ -211,15 +211,36 @@ bool CompletionQueue::hasPosted() const noexcept
 
 CompletionAttachment CompletionQueue::attach(WaitRecord& record) noexcept
 {
+    return attach(record, LoopWakes::CompletionsOnly);
+}
+
+CompletionAttachment CompletionQueue::attach(WaitRecord& record, LoopWakes wakes) noexcept
+{
     auto const lock = std::lock_guard { _mutex };
     ISOLINE_PRECONDITION(_state == QueueState::Open && _attached == nullptr && record.waiter != nullptr
                          && record.state.load(std::memory_order_relaxed) == WaitState::Queued);
     _attached = &record;
-    // A post that landed before the attach must still end the park, and so must the last release: with
-    // nothing outstanding, nothing is left to wake it. Nobody parks yet, so no unpark is due.
-    if (_head != nullptr || _outstanding == 0)
+    // A post that landed before the attach must still end the park, and so must a wake() and the last
+    // release: with nothing outstanding, nothing is left to wake it, unless a wake() may still. Nobody parks
+    // yet, so no unpark is due.
+    auto const woken = std::exchange(_wakePending, WakePending::No) == WakePending::Yes;
+    auto const nothingToWait = _outstanding == 0 && wakes == LoopWakes::CompletionsOnly;
+    if (_head != nullptr || woken || nothingToWait)
         record.state.store(WaitState::Notified, std::memory_order_release);
     return CompletionAttachment { *this };
+}
+
+void CompletionQueue::wake() noexcept
+{
+    auto const lock = std::lock_guard { _mutex };
+    if (_state == QueueState::Closed)
+        return;
+    if (_attached == nullptr)
+    {
+        _wakePending = WakePending::Yes;
+        return;
+    }
+    wakeLocked();
 }
 
 void CompletionQueue::detach() noexcept
