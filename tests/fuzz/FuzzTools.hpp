@@ -13,7 +13,7 @@
 
 #include <isoline/meta/EnumRows.hpp>
 
-// The command lines of the eight fuzz tools: what each one does, what it takes, and its usage text, as one
+// The command lines of the nine fuzz tools: what each one does, what it takes, and its usage text, as one
 // table that both the parsers and the help read. docs/fuzzing.md is the guide they point at.
 namespace isoline::fuzz
 {
@@ -21,18 +21,19 @@ namespace isoline::fuzz
 /// A fuzz tool: one row of FuzzTools each.
 enum class FuzzTool : uint8_t
 {
-    DifferentialFuzzer, ///< isoline_differential_fuzzer.
-    LoadFuzzer,         ///< isoline_load_fuzzer.
-    TextFuzzer,         ///< isoline_text_fuzzer.
-    CompileFuzzer,      ///< isoline_compile_fuzzer.
-    DisassemblerFuzzer, ///< isoline_disassembler_fuzzer.
-    ThreadsFuzzer,      ///< isoline_threads_fuzzer.
-    ModuleWriter,       ///< isoline-fuzz-module.
-    SeedWriter,         ///< isoline-fuzz-seeds.
+    DifferentialFuzzer,            ///< isoline_differential_fuzzer.
+    LoadFuzzer,                    ///< isoline_load_fuzzer.
+    TextFuzzer,                    ///< isoline_text_fuzzer.
+    CompileFuzzer,                 ///< isoline_compile_fuzzer.
+    DisassemblerFuzzer,            ///< isoline_disassembler_fuzzer.
+    ThreadsFuzzer,                 ///< isoline_threads_fuzzer.
+    ModuleWriter,                  ///< isoline-fuzz-module.
+    SeedWriter,                    ///< isoline-fuzz-seeds.
+    GarbageCollectionOracleFuzzer, ///< isoline_garbage_collection_oracle_fuzzer.
 };
 
 /// The last FuzzTool enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastFuzzTool = FuzzTool::SeedWriter;
+inline constexpr auto LastFuzzTool = FuzzTool::GarbageCollectionOracleFuzzer;
 
 /// What a fuzz tool is.
 enum class FuzzToolKind : uint8_t
@@ -265,6 +266,23 @@ inline constexpr auto FuzzTools = std::to_array<FuzzToolRow>({
       .maxLength = 0,
       .seeds = "",
       .environment = "" },
+    { .tool = FuzzTool::GarbageCollectionOracleFuzzer,
+      .kind = FuzzToolKind::Fuzzer,
+      .name = "isoline_garbage_collection_oracle_fuzzer",
+      .summary =
+          "Generates a GC module from each input and calls each eligible export once on the reference "
+          "interpreter and on Wasmtime, comparing results and traps: the reference x Wasmtime lane of P20. "
+          "A disagreement, or a call the harness failed to put to Wasmtime, is a finding.",
+      .operands = ReplayOperands,
+      .operandCount = OperandCount::AtLeast,
+      .inputs = "garbage_collection_oracle",
+      .maxLength = 8192,
+      .seeds = "",
+      .environment = "ISOLINE_WASMTIME names the pinned Wasmtime; unset, each module runs on the reference "
+                     "alone and nothing is compared.",
+      // Room for every export's Wasmtime run killed at its backstop and rerun
+      // (GarbageCollectionOracleFuzzer.cpp).
+      .libFuzzerTimeout = std::chrono::seconds { 360 } },
 });
 
 static_assert(meta::firstMisplacedRow<LastFuzzTool>(FuzzTools, &FuzzToolRow::tool) == meta::NoMisplacedRow,

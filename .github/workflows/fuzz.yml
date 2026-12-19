@@ -63,7 +63,7 @@ on:
         type: number
         default: 4
       runs:
-        description: "The runs to fuzz, by row of tests/fuzz/targets.txt (differential, differential-production, differential-guard, differential-guard-production, compile, load, text, disassembler, object, threads-t1, threads-t2, threads-t2s, threads-t2-tsan, and the M-Contour rows), separated by commas; all for every smoke row of the runner's host"
+        description: "The runs to fuzz, by row of tests/fuzz/targets.txt (differential, differential-production, differential-guard, differential-guard-production, compile, load, text, disassembler, object, threads-t1, threads-t2, threads-t2s, threads-t2-tsan, the M-Contour rows, and the P20a rows gc-interpreter, gc-stress and gc-wasmtime), separated by commas; all for every smoke row of the runner's host"
         type: string
         default: differential
       rss-mb:
@@ -195,7 +195,7 @@ jobs:
             -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON
           cmake --build --preset clang-fuzz --target isoline_differential_guard_fuzzer
       - name: Test the tools
-        # The eight fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
+        # The nine fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
         if: contains(steps.plan.outputs.trees, ',clang-fuzz-asan,')
         run: ctest --test-dir out/clang-fuzz-asan -R '^isoline_fuzz_tools_test$' --output-on-failure
       - name: Smoke the object fuzzer
