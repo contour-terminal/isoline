@@ -82,12 +82,12 @@ std::span<VirtualRegister const> MachineFunction::roots(MachineSafepoint const& 
     return std::span { _registers }.subspan(safepoint.roots.begin, safepoint.roots.count);
 }
 
-void MachineFunction::narrowRoots(std::size_t index, std::span<VirtualRegister const> kept)
+void MachineFunction::narrowRoots(std::size_t index, std::span<VirtualRegister const> kept) noexcept
 {
-    Require(index < _safepoints.size());
+    ISOLINE_PRECONDITION(index < _safepoints.size());
     auto& safepoint = _safepoints[index];
     auto const roots = std::span { _registers }.subspan(safepoint.roots.begin, safepoint.roots.count);
-    Require(kept.size() <= roots.size());
+    ISOLINE_PRECONDITION(kept.size() <= roots.size());
     // A subsequence: each kept root found after the one before, so writing it in place never overwrites one
     // still to be found.
     auto next = std::size_t { 0 };
@@ -95,7 +95,7 @@ void MachineFunction::narrowRoots(std::size_t index, std::span<VirtualRegister c
     {
         while (next < roots.size() && roots[next] != root)
             ++next;
-        Require(next < roots.size());
+        ISOLINE_INVARIANT(next < roots.size());
         roots[static_cast<std::size_t>(position)] = root;
         ++next;
     }

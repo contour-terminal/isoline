@@ -664,7 +664,7 @@ class MachineFunction
     /// root count stays the reference's.
     /// @param index The safepoint.
     /// @param kept The roots it keeps.
-    void narrowRoots(std::size_t index, std::span<VirtualRegister const> kept);
+    void narrowRoots(std::size_t index, std::span<VirtualRegister const> kept) noexcept;
 
     /// Gives @p reg, a safepoint's root, its root cell: the byte offset of its dedicated slot from the
     /// frame's bottom (the register allocator's).
