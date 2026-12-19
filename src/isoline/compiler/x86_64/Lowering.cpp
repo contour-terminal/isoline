@@ -3629,6 +3629,177 @@ namespace
     }
 } // namespace
 
+namespace
+{
+    /// How a host adapter's thunk takes a V128: as two 64-bit words, or as a native vector in an xmm register
+    /// (ISOLINE_TYPED_HOST_NATIVE_VECTORS; Microsoft x64 passes vectors by reference, so it takes words).
+    enum class VectorPassing : uint8_t
+    {
+        Words,  ///< Two words, the low half first.
+        Native, ///< One xmm register.
+    };
+
+    /// One argument word of a host adapter's thunk: its parameter's type, which half of a V128 passed as
+    /// words, and where the internal convention put the parameter.
+    struct ThunkWord
+    {
+        Type type;                     ///< Its parameter's type.
+        uint32_t part = 0;             ///< A V128's half: 0 the low, 1 the high.
+        machine::ValueLocation source; ///< Its parameter's place.
+    };
+
+    /// Moves a host adapter's argument words to where its thunk takes them under the host convention, after
+    /// a hidden result pointer, the callable and the frame.
+    /// @param assembler The adapter's assembler, rsp lowered by its frame.
+    /// @param words The words, in order.
+    /// @param host The thunk's call under the host convention.
+    /// @param lead Its hidden result pointer's arguments: 1 or 0.
+    /// @param sourceShift What rsp was lowered by since the internal stack arguments' offsets held.
+    /// @param vectors How the thunk takes a V128.
+    /// @param memory Where the parallel move's scratch lives.
+    void moveThunkArguments(Assembler& assembler,
+                            std::span<ThunkWord const> words,
+                            machine::CallAssignment const& host,
+                            std::size_t lead,
+                            int64_t sourceShift,
+                            VectorPassing vectors,
+                            std::pmr::memory_resource& memory)
+    {
+        auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
+            assembler.emit(mnemonic, operands);
+        };
+        auto const destinationOf = [&](std::size_t word) {
+            return host.arguments.locations[lead + 2 + word];
+        };
+        // A native V128 argument into xmm register @p target from its source.
+        auto const loadVector = [&](PhysicalRegister target, ThunkWord const& word) {
+            if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
+            {
+                if (*inRegister != target)
+                    emit(Mnemonic::MovapsRR, { operandOf(target), operandOf(*inRegister) });
+                return;
+            }
+            auto const offset =
+                sourceShift + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes);
+            emit(Mnemonic::MovupsRM, { operandOf(target), at(Gpr::Rsp, offset) });
+        };
+        auto const isNativeVector = [&](ThunkWord const& word) {
+            return vectors == VectorPassing::Native && word.type == Type::V128;
+        };
+        // A word into general register @p target from its source.
+        auto const load = [&](Gpr target, ThunkWord const& word) {
+            if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
+            {
+                if (inRegister->registerClass == RegisterClass::General)
+                    emit(Mnemonic::Mov64RR, { gpr(target), operandOf(*inRegister) });
+                else if (word.part == 0)
+                    emit(Mnemonic::MovqRX, { gpr(target), operandOf(*inRegister) });
+                else
+                {
+                    emit(Mnemonic::PshufdRRI,
+                         { physicalOperand(Xmm::Xmm15), operandOf(*inRegister), immediate(0xEE) });
+                    emit(Mnemonic::MovqRX, { gpr(target), physicalOperand(Xmm::Xmm15) });
+                }
+                return;
+            }
+            auto const offset = sourceShift
+                                + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes)
+                                + (static_cast<int64_t>(word.part) * 8);
+            emit(Mnemonic::Mov64RM, { gpr(target), at(Gpr::Rsp, offset) });
+        };
+        auto const isGeneral = [](machine::ValueLocation const& location) {
+            auto const* const inRegister = std::get_if<PhysicalRegister>(&location);
+            return inRegister != nullptr && inRegister->registerClass == RegisterClass::General;
+        };
+        // The words the thunk takes on the stack, every source still in place, through rax.
+        for (auto const [index, word]: core::views::enumerate(words))
+        {
+            auto const destination = destinationOf(static_cast<std::size_t>(index));
+            if (auto const* const slot = std::get_if<machine::StackOffset>(&destination))
+            {
+                if (isNativeVector(word))
+                {
+                    loadVector(physical(Xmm::Xmm15), word);
+                    emit(Mnemonic::MovupsMR,
+                         { at(Gpr::Rsp, static_cast<int64_t>(slot->bytes)), physicalOperand(Xmm::Xmm15) });
+                    continue;
+                }
+                load(Gpr::Rax, word);
+                emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, static_cast<int64_t>(slot->bytes)), gpr(Gpr::Rax) });
+            }
+        }
+        // General registers to general registers, as one parallel move, rax its scratch.
+        auto moves = std::pmr::vector<machine::Move> { &memory };
+        for (auto const [index, word]: core::views::enumerate(words))
+        {
+            auto const destination = destinationOf(static_cast<std::size_t>(index));
+            if (isGeneral(word.source) && isGeneral(destination))
+                moves.push_back(
+                    machine::Move { .from = machine::Location::of(std::get<PhysicalRegister>(word.source)),
+                                    .to = machine::Location::of(std::get<PhysicalRegister>(destination)) });
+        }
+        for (auto const& move: registerallocation::sequentializeParallelMoves(
+                 moves, machine::Location::of(physical(Gpr::Rax)), memory))
+            emit(Mnemonic::Mov64RR,
+                 { gpr(static_cast<Gpr>(move.to.index)), gpr(static_cast<Gpr>(move.from.index)) });
+        // Floats and stack arguments into the general registers left: their sources are no general register.
+        for (auto const [index, word]: core::views::enumerate(words))
+        {
+            auto const destination = destinationOf(static_cast<std::size_t>(index));
+            if (isGeneral(destination) && !isGeneral(word.source))
+                load(static_cast<Gpr>(std::get<PhysicalRegister>(destination).number), word);
+        }
+        // Native V128s into their xmm registers, the lowest first: a V128's register is at or below its
+        // parameter's, which every float before it pushes up in the internal convention and not in the
+        // thunk's, so none is overwritten before it is read; the floats left for words above.
+        for (auto const [index, word]: core::views::enumerate(words))
+        {
+            auto const destination = destinationOf(static_cast<std::size_t>(index));
+            auto const* const target = std::get_if<PhysicalRegister>(&destination);
+            if (!isNativeVector(word) || target == nullptr)
+                continue;
+            if (auto const* const source = std::get_if<PhysicalRegister>(&word.source))
+                Require(target->number <= source->number);
+            loadVector(*target, word);
+        }
+    }
+    /// Moves a host adapter's thunk's single result where the internal convention returns it: a number from
+    /// rdx (the thunk's value word), a V128 from xmm0 when passed natively, else from rax and rdx.
+    /// @param assembler The adapter's assembler.
+    /// @param results The adapter's result types: one is moved, none or several are cells already.
+    /// @param assignment The adapter's call under the internal convention.
+    /// @param host The thunk's call under the host convention.
+    /// @param vectors How the thunk returns a V128.
+    void deliverThunkResult(Assembler& assembler,
+                            std::span<Type const> results,
+                            machine::CallAssignment const& assignment,
+                            machine::CallAssignment const& host,
+                            VectorPassing vectors)
+    {
+        if (results.size() != 1)
+            return;
+        auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
+        if (results[0] != Type::V128)
+        {
+            assembler.emit(target.registerClass == RegisterClass::General ? Mnemonic::Mov64RR
+                                                                          : Mnemonic::MovqXR,
+                           { operandOf(target), gpr(Gpr::Rdx) });
+            return;
+        }
+        if (vectors == VectorPassing::Native)
+        {
+            // In xmm0, as System V returns a vector.
+            auto const returned = std::get<PhysicalRegister>(host.results.locations[0]);
+            if (target != returned)
+                assembler.emit(Mnemonic::MovapsRR, { operandOf(target), operandOf(returned) });
+            return;
+        }
+        assembler.emit(Mnemonic::MovqXR, { operandOf(target), gpr(Gpr::Rax) });
+        assembler.emit(Mnemonic::MovqXR, { physicalOperand(Xmm::Xmm15), gpr(Gpr::Rdx) });
+        assembler.emit(Mnemonic::PunpcklqdqRR, { operandOf(target), physicalOperand(Xmm::Xmm15) });
+    }
+} // namespace
+
 void emitHostAdapter(Assembler& assembler,
                      machine::CodeBuffer& buffer,
                      CallConventions const& conventions,
@@ -3748,114 +3919,21 @@ void emitHostAdapter(Assembler& assembler,
     emit(Mnemonic::Mov64MR, { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), gpr(Gpr::Rax) });
     // 3. The thunk's words under the host convention: thunk(callable, frame, words...), after Microsoft x64's
     // hidden result pointer.
-    struct Word
-    {
-        Type type;                     ///< Its parameter's type.
-        uint32_t part = 0;             ///< A V128's half: 0 the low, 1 the high.
-        machine::ValueLocation source; ///< Its parameter's place.
-    };
-    auto words = std::pmr::vector<Word> { &memory };
+    auto words = std::pmr::vector<ThunkWord> { &memory };
     for (auto const [index, type]: core::views::enumerate(parameters))
     {
         auto const& source = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
-        words.push_back(Word { .type = type, .part = 0, .source = source });
+        words.push_back(ThunkWord { .type = type, .part = 0, .source = source });
         if (type == Type::V128 && !native)
-            words.push_back(Word { .type = type, .part = 1, .source = source });
+            words.push_back(ThunkWord { .type = type, .part = 1, .source = source });
     }
-    auto const destinationOf = [&](std::size_t word) {
-        return host.arguments.locations[lead + 2 + word];
-    };
-    // A native V128 argument into xmm register @p target from its source.
-    auto const loadVector = [&](PhysicalRegister target, Word const& word) {
-        if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
-        {
-            if (*inRegister != target)
-                emit(Mnemonic::MovapsRR, { operandOf(target), operandOf(*inRegister) });
-            return;
-        }
-        auto const offset = bytes + SavedFramePointerBytes + ReturnAddressBytes
-                            + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes);
-        emit(Mnemonic::MovupsRM, { operandOf(target), at(Gpr::Rsp, offset) });
-    };
-    auto const isNativeVector = [&](Word const& word) {
-        return native && word.type == Type::V128;
-    };
-    // A word into general register @p target from its source.
-    auto const load = [&](Gpr target, Word const& word) {
-        if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
-        {
-            if (inRegister->registerClass == RegisterClass::General)
-                emit(Mnemonic::Mov64RR, { gpr(target), operandOf(*inRegister) });
-            else if (word.part == 0)
-                emit(Mnemonic::MovqRX, { gpr(target), operandOf(*inRegister) });
-            else
-            {
-                emit(Mnemonic::PshufdRRI,
-                     { physicalOperand(Xmm::Xmm15), operandOf(*inRegister), immediate(0xEE) });
-                emit(Mnemonic::MovqRX, { gpr(target), physicalOperand(Xmm::Xmm15) });
-            }
-            return;
-        }
-        auto const offset = bytes + SavedFramePointerBytes + ReturnAddressBytes
-                            + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes)
-                            + (static_cast<int64_t>(word.part) * 8);
-        emit(Mnemonic::Mov64RM, { gpr(target), at(Gpr::Rsp, offset) });
-    };
-    auto const isGeneral = [](machine::ValueLocation const& location) {
-        auto const* const inRegister = std::get_if<PhysicalRegister>(&location);
-        return inRegister != nullptr && inRegister->registerClass == RegisterClass::General;
-    };
-    // The words the thunk takes on the stack, every source still in place, through rax.
-    for (auto const [index, word]: core::views::enumerate(words))
-    {
-        auto const destination = destinationOf(static_cast<std::size_t>(index));
-        if (auto const* const slot = std::get_if<machine::StackOffset>(&destination))
-        {
-            if (isNativeVector(word))
-            {
-                loadVector(physical(Xmm::Xmm15), word);
-                emit(Mnemonic::MovupsMR,
-                     { at(Gpr::Rsp, static_cast<int64_t>(slot->bytes)), physicalOperand(Xmm::Xmm15) });
-                continue;
-            }
-            load(Gpr::Rax, word);
-            emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, static_cast<int64_t>(slot->bytes)), gpr(Gpr::Rax) });
-        }
-    }
-    // General registers to general registers, as one parallel move, rax its scratch.
-    auto moves = std::pmr::vector<machine::Move> { &memory };
-    for (auto const [index, word]: core::views::enumerate(words))
-    {
-        auto const destination = destinationOf(static_cast<std::size_t>(index));
-        if (isGeneral(word.source) && isGeneral(destination))
-            moves.push_back(
-                machine::Move { .from = machine::Location::of(std::get<PhysicalRegister>(word.source)),
-                                .to = machine::Location::of(std::get<PhysicalRegister>(destination)) });
-    }
-    for (auto const& move: registerallocation::sequentializeParallelMoves(
-             moves, machine::Location::of(physical(Gpr::Rax)), memory))
-        emit(Mnemonic::Mov64RR,
-             { gpr(static_cast<Gpr>(move.to.index)), gpr(static_cast<Gpr>(move.from.index)) });
-    // Floats and stack arguments into the general registers left: their sources are no general register.
-    for (auto const [index, word]: core::views::enumerate(words))
-    {
-        auto const destination = destinationOf(static_cast<std::size_t>(index));
-        if (isGeneral(destination) && !isGeneral(word.source))
-            load(static_cast<Gpr>(std::get<PhysicalRegister>(destination).number), word);
-    }
-    // Native V128s into their xmm registers, the lowest first: a V128's register is at or below its
-    // parameter's, which every float before it pushes up in the internal convention and not in the thunk's,
-    // so none is overwritten before it is read; the floats left for words above.
-    for (auto const [index, word]: core::views::enumerate(words))
-    {
-        auto const destination = destinationOf(static_cast<std::size_t>(index));
-        auto const* const target = std::get_if<PhysicalRegister>(&destination);
-        if (!isNativeVector(word) || target == nullptr)
-            continue;
-        if (auto const* const source = std::get_if<PhysicalRegister>(&word.source))
-            Require(target->number <= source->number);
-        loadVector(*target, word);
-    }
+    moveThunkArguments(assembler,
+                       words,
+                       host,
+                       lead,
+                       bytes + SavedFramePointerBytes + ReturnAddressBytes,
+                       native ? VectorPassing::Native : VectorPassing::Words,
+                       memory);
     auto const registerOf = [&](std::size_t position) {
         return static_cast<Gpr>(std::get<PhysicalRegister>(host.arguments.locations[position]).number);
     };
@@ -3923,29 +4001,8 @@ void emitHostAdapter(Assembler& assembler,
     emit(Mnemonic::Test64RR, { gpr(status), gpr(status) });
     assembler.jumpTo(failed, ConditionCode::NotEqual);
     assembler.bind(deliver);
-    if (vector)
-    {
-        auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
-        if (native)
-        {
-            // In xmm0, as System V returns a vector.
-            auto const returned = std::get<PhysicalRegister>(host.results.locations[0]);
-            if (target != returned)
-                emit(Mnemonic::MovapsRR, { operandOf(target), operandOf(returned) });
-        }
-        else
-        {
-            emit(Mnemonic::MovqXR, { operandOf(target), gpr(Gpr::Rax) });
-            emit(Mnemonic::MovqXR, { physicalOperand(Xmm::Xmm15), gpr(Gpr::Rdx) });
-            emit(Mnemonic::PunpcklqdqRR, { operandOf(target), physicalOperand(Xmm::Xmm15) });
-        }
-    }
-    else if (results.size() == 1)
-    {
-        auto const target = std::get<PhysicalRegister>(assignment.results.locations[0]);
-        emit(target.registerClass == RegisterClass::General ? Mnemonic::Mov64RR : Mnemonic::MovqXR,
-             { operandOf(target), gpr(Gpr::Rdx) });
-    }
+    deliverThunkResult(
+        assembler, results, assignment, host, native ? VectorPassing::Native : VectorPassing::Words);
     leave(HostAdapterStatus::Done);
     // Any other status: a context callable's that returned, a leaf's abrupt end (its poll still to take), a
     // context callable's exception that a Wasm frame catches, or an end already pending.

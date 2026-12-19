@@ -913,6 +913,21 @@ LocalLabel FunctionLowering::unwoundExit(IAssembler& assembler)
     return *_unwoundExit;
 }
 
+void addressAt(IAssembler& assembler, int64_t displacement, std::pmr::memory_resource& memory)
+{
+    constexpr auto AdrReach = int64_t { 1 } << 20;
+    if (displacement > -AdrReach && displacement < AdrReach)
+    {
+        emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(displacement) });
+        return;
+    }
+    // A function past 1 MiB of code: the distance from this adr's own address, through x16.
+    Require(displacement < 0);
+    emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(0) });
+    expandConstant(assembler, Scratch, static_cast<uint64_t>(-displacement), OperandWidth::X64, memory);
+    emit(assembler, Mnemonic::SubX, { reg(SecondValue), reg(SecondValue), reg(Scratch) });
+}
+
 void FunctionLowering::callUnwindingStub(IAssembler& assembler,
                                          RuntimeStub stub,
                                          std::optional<uint64_t> exit,
@@ -926,19 +941,10 @@ void FunctionLowering::callUnwindingStub(IAssembler& assembler,
     static_assert(layoutOf(ExecutionStateField::ExitReturnAddress).offset == ExitAt + WordBytes
                       && ExitAt % WordBytes == 0 && ExitAt <= 504,
                   "the exit frame's two words are one stp's pair from x28");
-    constexpr auto AdrReach = int64_t { 1 } << 20;
     constexpr auto ToTheReturn = int64_t { 5 } * int64_t { 4 };
     auto const adrAt = assembler.offset();
     auto const displacement = exit ? static_cast<int64_t>(*exit) - static_cast<int64_t>(adrAt) : ToTheReturn;
-    if (displacement > -AdrReach && displacement < AdrReach)
-        emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(displacement) });
-    else
-    {
-        // A function past 1 MiB of code: the distance from this adr's own address, through x16.
-        emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(0) });
-        expandConstant(assembler, Scratch, static_cast<uint64_t>(-displacement), OperandWidth::X64, *_memory);
-        emit(assembler, Mnemonic::SubX, { reg(SecondValue), reg(SecondValue), reg(Scratch) });
-    }
+    addressAt(assembler, displacement, *_memory);
     emit(assembler,
          Mnemonic::StpX,
          { reg(GeneralRegister::FramePointer), reg(SecondValue), at(ExecutionStateRegister, ExitAt) });
@@ -1573,13 +1579,10 @@ void FunctionLowering::typedLeafSite(IAssembler& assembler,
     if (recordsExits() && !tail)
     {
         constexpr auto ExitAt = layoutOf(ExecutionStateField::ExitFramePointer).offset;
-        constexpr auto AdrReach = int64_t { 1 } << 20;
         auto const leaf = assembler.label();
         branch(assembler, Mnemonic::Tbz, { reg(HostAdapterRecord), immediate(0), label() }, leaf);
         auto const adrAt = assembler.offset();
-        auto const displacement = static_cast<int64_t>(*path.site) - static_cast<int64_t>(adrAt);
-        Require(displacement > -AdrReach && displacement < AdrReach);
-        emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(displacement) });
+        addressAt(assembler, static_cast<int64_t>(*path.site) - static_cast<int64_t>(adrAt), *_memory);
         emit(assembler,
              Mnemonic::StpX,
              { reg(GeneralRegister::FramePointer), reg(SecondValue), at(ExecutionStateRegister, ExitAt) });
@@ -1623,6 +1626,140 @@ void FunctionLowering::typedLeafSite(IAssembler& assembler,
     branch(assembler, Mnemonic::B, { label() }, pendingExit(assembler));
 }
 
+namespace
+{
+    /// One argument of a host adapter's thunk: its parameter's type, and where the internal convention put
+    /// it.
+    struct ThunkWord
+    {
+        Type type;                     ///< Its parameter's type.
+        machine::ValueLocation source; ///< Its parameter's place.
+    };
+
+    /// Moves a host adapter's arguments to where its thunk takes them under the host convention, after the
+    /// callable and the frame: each number a 64-bit word, each V128 a native vector.
+    /// @param assembler The adapter's assembler, sp lowered by the thunk's stack arguments.
+    /// @param words The arguments, in order.
+    /// @param host The thunk's call under the host convention: callable, frame, then the words.
+    /// @param shift What sp was lowered by since the internal stack arguments' offsets held.
+    void moveThunkArguments(IAssembler& assembler,
+                            std::span<ThunkWord const> words,
+                            machine::CallAssignment const& host,
+                            int64_t shift)
+    {
+        constexpr auto VectorScratch = physical(FloatRegister::V16);
+        auto const destinationOf = [&](std::size_t word) {
+            return host.arguments.locations[word + 2];
+        };
+        // The stack word at @p offset from sp: within a word's scaled reach directly, past it through its
+        // address in x17, which nothing else holds while the words move.
+        auto const stackWord = [&](int64_t offset) {
+            Require(offset >= 0);
+            if (std::cmp_less_equal(offset, ScaledWordReach))
+                return at(GeneralRegister::StackPointer, offset);
+            offsetRegister(assembler,
+                           SecondValue,
+                           GeneralRegister::StackPointer,
+                           static_cast<uint64_t>(offset),
+                           StackDirection::Up);
+            return at(SecondValue, 0);
+        };
+        // A V128 argument into vector register @p target from its source.
+        auto const loadVector = [&](PhysicalRegister target, ThunkWord const& word) {
+            if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
+            {
+                if (*inRegister != target)
+                    emit(assembler,
+                         Mnemonic::OrrSixteenBytes,
+                         { operandOf(target), operandOf(*inRegister), operandOf(*inRegister) });
+                return;
+            }
+            auto const offset =
+                shift + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes);
+            offsetRegister(assembler,
+                           SecondValue,
+                           GeneralRegister::StackPointer,
+                           static_cast<uint64_t>(offset),
+                           StackDirection::Up);
+            emit(assembler, Mnemonic::LdrQ, { operandOf(target), at(SecondValue, 0) });
+        };
+        // A word into general register @p target from its source.
+        auto const load = [&](GeneralRegister target, ThunkWord const& word) {
+            if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
+            {
+                if (inRegister->registerClass == RegisterClass::General)
+                    moveGeneral(assembler, target, generalOf(*inRegister));
+                else if (word.type == Type::F32)
+                    emit(assembler, Mnemonic::FmovWS, { reg(target), operandOf(*inRegister) });
+                else
+                    emit(assembler, Mnemonic::FmovXD, { reg(target), operandOf(*inRegister) });
+                return;
+            }
+            auto const offset =
+                shift + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes);
+            emit(assembler, Mnemonic::LdrX, { reg(target), stackWord(offset) });
+        };
+        auto const isGeneral = [](machine::ValueLocation const& location) {
+            auto const* const inRegister = std::get_if<PhysicalRegister>(&location);
+            return inRegister != nullptr && inRegister->registerClass == RegisterClass::General;
+        };
+        // The words the thunk takes on the stack, every source still in place.
+        for (auto const [index, word]: core::views::enumerate(words))
+        {
+            auto const destination = destinationOf(static_cast<std::size_t>(index));
+            if (auto const* const slot = std::get_if<machine::StackOffset>(&destination))
+            {
+                if (word.type == Type::V128)
+                {
+                    loadVector(VectorScratch, word);
+                    offsetRegister(assembler,
+                                   SecondValue,
+                                   GeneralRegister::StackPointer,
+                                   slot->bytes,
+                                   StackDirection::Up);
+                    emit(assembler, Mnemonic::StrQ, { operandOf(VectorScratch), at(SecondValue, 0) });
+                    continue;
+                }
+                load(Scratch, word);
+                emit(assembler,
+                     Mnemonic::StrX,
+                     { reg(Scratch), stackWord(static_cast<int64_t>(slot->bytes)) });
+            }
+        }
+        // General registers to general registers, the highest first: a word's register is past its
+        // parameter's, which the two words in front (callable, frame) and every earlier word push up, so none
+        // is overwritten before it is read.
+        for (auto const index: std::views::iota(std::size_t { 0 }, words.size()) | std::views::reverse)
+            if (isGeneral(words[index].source) && isGeneral(destinationOf(index)))
+            {
+                auto const target = generalOf(std::get<PhysicalRegister>(destinationOf(index)));
+                Require(std::to_underlying(target)
+                        > std::to_underlying(generalOf(std::get<PhysicalRegister>(words[index].source))));
+                load(target, words[index]);
+            }
+        // Floats and stack arguments into the general registers left: their sources are no general register.
+        for (auto const [index, word]: core::views::enumerate(words))
+        {
+            auto const destination = destinationOf(static_cast<std::size_t>(index));
+            if (isGeneral(destination) && !isGeneral(word.source))
+                load(generalOf(std::get<PhysicalRegister>(destination)), word);
+        }
+        // V128s into their vector registers, the lowest first: a V128's register is at or below its
+        // parameter's, which every float before it pushes up in the internal convention and not in the
+        // thunk's, so none is overwritten before it is read; the floats left for words above.
+        for (auto const [index, word]: core::views::enumerate(words))
+        {
+            auto const destination = destinationOf(static_cast<std::size_t>(index));
+            auto const* const target = std::get_if<PhysicalRegister>(&destination);
+            if (word.type != Type::V128 || target == nullptr)
+                continue;
+            if (auto const* const source = std::get_if<PhysicalRegister>(&word.source))
+                Require(target->number <= source->number);
+            loadVector(*target, word);
+        }
+    }
+} // namespace
+
 void emitHostAdapter(IAssembler& assembler,
                      std::span<Type const> parameters,
                      std::span<Type const> results,
@@ -1638,7 +1775,7 @@ void emitHostAdapter(IAssembler& assembler,
     constexpr auto KeptBytes = int64_t { 16 }; // the outcome around the HostReturn poll's slow path
     auto const assignment = machine::assignCall(pseudoRows::Internal, parameters, results, memory);
     auto const keepsPointer = assignment.resultPointer.has_value();
-    auto const RecordBytes = keepsPointer ? int64_t { 32 } : int64_t { 16 };
+    auto const recordBytes = keepsPointer ? int64_t { 32 } : int64_t { 16 };
     auto const hidden = assignment.arguments.locations.size() - parameters.size();
     auto const resultPointer = *pseudoRows::Internal.resultAreaPointer;
     auto const generic = assembler.label();
@@ -1659,14 +1796,14 @@ void emitHostAdapter(IAssembler& assembler,
              Mnemonic::LdpXPostIndex,
              { reg(GeneralRegister::FramePointer),
                reg(GeneralRegister::LinkRegister),
-               at(GeneralRegister::StackPointer, RecordBytes) });
+               at(GeneralRegister::StackPointer, recordBytes) });
         placeHardening(assembler, hardening, HardeningSite::BeforeReturn);
         emit(assembler, Mnemonic::Ret, {});
     };
     // The frame starts at the entry, before its signing.
     assembler.bind(entry);
     enterCallTarget(assembler, hardening);
-    pushFrameRecord(assembler, static_cast<uint64_t>(RecordBytes));
+    pushFrameRecord(assembler, static_cast<uint64_t>(recordBytes));
     if (keepsPointer)
         emit(assembler,
              Mnemonic::StrX,
@@ -1705,132 +1842,25 @@ void emitHostAdapter(IAssembler& assembler,
     // 3. The thunk's arguments under the host convention: thunk(callable, frame, arguments...), each number a
     // 64-bit word, each V128 a native vector (runtime::typed::NativeVector), in the convention's vector
     // registers; a V128 result comes back in v0 (ISOLINE_TYPED_HOST_NATIVE_VECTORS).
-    struct Word
-    {
-        Type type;                     ///< Its parameter's type.
-        machine::ValueLocation source; ///< Its parameter's place.
-    };
-    auto words = std::pmr::vector<Word> { &memory };
+    auto words = std::pmr::vector<ThunkWord> { &memory };
     auto thunkTypes = std::pmr::vector<Type>(2, Type::I64, &memory);
     for (auto const [index, type]: core::views::enumerate(parameters))
     {
         words.push_back(
-            Word { .type = type,
-                   .source = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)] });
+            ThunkWord { .type = type,
+                        .source = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)] });
         thunkTypes.push_back(type == Type::V128 ? Type::V128 : Type::I64);
     }
     auto const vectorResult = results.size() == 1 && results[0] == Type::V128;
     auto const thunkResults = vectorResult ? std::pmr::vector<Type>({ Type::V128 }, &memory)
                                            : std::pmr::vector<Type>({ Type::I64, Type::I64 }, &memory);
     auto const host = machine::assignCall(pseudoRows::Host, thunkTypes, thunkResults, memory);
-    constexpr auto VectorScratch = physical(FloatRegister::V16);
     auto const outgoing = static_cast<uint64_t>(host.arguments.memoryBytes);
     if (outgoing != 0)
         moveStackPointer(assembler, outgoing, StackDirection::Down);
     // The internal stack arguments, where they lie above what the adapter pushed.
-    auto const shift = static_cast<int64_t>(outgoing) + RecordBytes;
-    auto const destinationOf = [&](std::size_t word) {
-        return host.arguments.locations[word + 2];
-    };
-    // The stack word at @p offset from sp: within a word's scaled reach directly, past it through its address
-    // in x17, which nothing else holds while the words move.
-    auto const stackWord = [&](int64_t offset) {
-        Require(offset >= 0);
-        if (std::cmp_less_equal(offset, ScaledWordReach))
-            return at(GeneralRegister::StackPointer, offset);
-        offsetRegister(assembler,
-                       SecondValue,
-                       GeneralRegister::StackPointer,
-                       static_cast<uint64_t>(offset),
-                       StackDirection::Up);
-        return at(SecondValue, 0);
-    };
-    // A V128 argument into vector register @p target from its source.
-    auto const loadVector = [&](PhysicalRegister target, Word const& word) {
-        if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
-        {
-            if (*inRegister != target)
-                emit(assembler,
-                     Mnemonic::OrrSixteenBytes,
-                     { operandOf(target), operandOf(*inRegister), operandOf(*inRegister) });
-            return;
-        }
-        auto const offset = shift + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes);
-        offsetRegister(assembler,
-                       SecondValue,
-                       GeneralRegister::StackPointer,
-                       static_cast<uint64_t>(offset),
-                       StackDirection::Up);
-        emit(assembler, Mnemonic::LdrQ, { operandOf(target), at(SecondValue, 0) });
-    };
-    // A word into general register @p target from its source.
-    auto const load = [&](GeneralRegister target, Word const& word) {
-        if (auto const* const inRegister = std::get_if<PhysicalRegister>(&word.source))
-        {
-            if (inRegister->registerClass == RegisterClass::General)
-                moveGeneral(assembler, target, generalOf(*inRegister));
-            else if (word.type == Type::F32)
-                emit(assembler, Mnemonic::FmovWS, { reg(target), operandOf(*inRegister) });
-            else
-                emit(assembler, Mnemonic::FmovXD, { reg(target), operandOf(*inRegister) });
-            return;
-        }
-        auto const offset = shift + static_cast<int64_t>(std::get<machine::StackOffset>(word.source).bytes);
-        emit(assembler, Mnemonic::LdrX, { reg(target), stackWord(offset) });
-    };
-    auto const isGeneral = [](machine::ValueLocation const& location) {
-        auto const* const inRegister = std::get_if<PhysicalRegister>(&location);
-        return inRegister != nullptr && inRegister->registerClass == RegisterClass::General;
-    };
-    // The words the thunk takes on the stack, every source still in place.
-    for (auto const [index, word]: core::views::enumerate(words))
-    {
-        auto const destination = destinationOf(static_cast<std::size_t>(index));
-        if (auto const* const slot = std::get_if<machine::StackOffset>(&destination))
-        {
-            if (word.type == Type::V128)
-            {
-                loadVector(VectorScratch, word);
-                offsetRegister(
-                    assembler, SecondValue, GeneralRegister::StackPointer, slot->bytes, StackDirection::Up);
-                emit(assembler, Mnemonic::StrQ, { operandOf(VectorScratch), at(SecondValue, 0) });
-                continue;
-            }
-            load(Scratch, word);
-            emit(assembler, Mnemonic::StrX, { reg(Scratch), stackWord(static_cast<int64_t>(slot->bytes)) });
-        }
-    }
-    // General registers to general registers, the highest first: a word's register is past its parameter's,
-    // which the two words in front (callable, frame) and every earlier word push up, so none is overwritten
-    // before it is read.
-    for (auto const index: std::views::iota(std::size_t { 0 }, words.size()) | std::views::reverse)
-        if (isGeneral(words[index].source) && isGeneral(destinationOf(index)))
-        {
-            auto const target = generalOf(std::get<PhysicalRegister>(destinationOf(index)));
-            Require(std::to_underlying(target)
-                    > std::to_underlying(generalOf(std::get<PhysicalRegister>(words[index].source))));
-            load(target, words[index]);
-        }
-    // Floats and stack arguments into the general registers left: their sources are no general register.
-    for (auto const [index, word]: core::views::enumerate(words))
-    {
-        auto const destination = destinationOf(static_cast<std::size_t>(index));
-        if (isGeneral(destination) && !isGeneral(word.source))
-            load(generalOf(std::get<PhysicalRegister>(destination)), word);
-    }
-    // V128s into their vector registers, the lowest first: a V128's register is at or below its parameter's,
-    // which every float before it pushes up in the internal convention and not in the thunk's, so none is
-    // overwritten before it is read; the floats left for words above.
-    for (auto const [index, word]: core::views::enumerate(words))
-    {
-        auto const destination = destinationOf(static_cast<std::size_t>(index));
-        auto const* const target = std::get_if<PhysicalRegister>(&destination);
-        if (word.type != Type::V128 || target == nullptr)
-            continue;
-        if (auto const* const source = std::get_if<PhysicalRegister>(&word.source))
-            Require(target->number <= source->number);
-        loadVector(*target, word);
-    }
+    auto const shift = static_cast<int64_t>(outgoing) + recordBytes;
+    moveThunkArguments(assembler, words, host, shift);
     offsetRegister(assembler,
                    GeneralRegister::X1,
                    ExecutionStateRegister,

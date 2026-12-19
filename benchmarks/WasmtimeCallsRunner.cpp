@@ -381,13 +381,14 @@ int main(int argc, char const* argv[])
         }
         wasm_importtype_vec_delete(&types);
     }
-    auto const* const imports = !kind->text.empty()       ? shapes.data()
-                                : kind->import != nullptr ? &imported
-                                                          : nullptr;
-    auto const importCount = !kind->text.empty()       ? shapes.size()
-                             : kind->import != nullptr ? std::size_t { 1 }
-                                                       : 0;
-    requireNone(wasmtime_instance_new(context, module.get(), imports, importCount, &instance, &trap),
+    // A shape module's imports, else the one import a host-call kind takes, else none.
+    auto const imports =
+        !kind->text.empty()
+            ? std::span<wasmtime_extern_t const> { shapes }
+            : std::span<wasmtime_extern_t const> { &imported, kind->import != nullptr ? 1U : 0U };
+    auto const* const importData = imports.empty() ? nullptr : imports.data();
+    auto const importCount = imports.size();
+    requireNone(wasmtime_instance_new(context, module.get(), importData, importCount, &instance, &trap),
                 "instantiating the guest");
     requireNone(trap, "instantiating the guest");
     auto item = wasmtime_extern_t {};

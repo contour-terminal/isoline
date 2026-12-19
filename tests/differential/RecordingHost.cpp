@@ -260,11 +260,13 @@ RecordingHost::RecordingHost(ImportForm form): _log { std::make_shared<HostLog>(
 
 namespace
 {
-    /// @p generic as a typed context callable of @p Signature `uint32_t(Args...)`: the same function, called
+    /// @p generic as a typed context callable of the signature `uint32_t(Args...)`: the same function, called
     /// through its generic call with the values its typed arguments stand for.
+    /// @param generic The recording function.
+    /// @return The typed host function.
     template <typename... Args>
     [[nodiscard]] std::shared_ptr<runtime::IHostFunction> typedRecording(
-        std::shared_ptr<runtime::IHostFunction> generic)
+        std::shared_ptr<runtime::IHostFunction> const& generic)
     {
         return runtime::makeTypedHostFunction<uint32_t(Args...)>(
             [generic](runtime::HostContext& context,
@@ -285,9 +287,9 @@ namespace
         if (form == ImportForm::Generic)
             return generic;
         if (type == binary::FuncType { .params = { binary::I32, binary::I64 }, .results = { binary::I32 } })
-            return typedRecording<uint32_t, uint64_t>(std::move(generic));
+            return typedRecording<uint32_t, uint64_t>(generic);
         if (type == binary::FuncType { .params = { binary::I32 }, .results = { binary::I32 } })
-            return typedRecording<uint32_t>(std::move(generic));
+            return typedRecording<uint32_t>(generic);
         return generic;
     }
 } // namespace

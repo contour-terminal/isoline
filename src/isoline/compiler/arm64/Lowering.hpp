@@ -559,6 +559,13 @@ void emitHostAdapter(IAssembler& assembler,
 /// Calls runtime stub @p stub as callStubNow() does, its third argument the register @p operand.
 void callStubWith(IAssembler& assembler, RuntimeStub stub, GeneralRegister operand, LocalLabel failed);
 
+/// Puts the address @p displacement bytes from here into x17: one adr within its 1 MiB reach, else an adr of
+/// here less the distance, through x16 (a function past 1 MiB of code, whose sites lie behind).
+/// @param assembler The function's assembler.
+/// @param displacement The address's distance from the instruction emitted here.
+/// @param memory Where a long constant's expansion lives.
+void addressAt(IAssembler& assembler, int64_t displacement, std::pmr::memory_resource& memory);
+
 /// The label of code label @p label, as a branch's target through IAssembler::branchTo().
 [[nodiscard]] constexpr LocalLabel localOf(machine::CodeLabel label) noexcept
 {
