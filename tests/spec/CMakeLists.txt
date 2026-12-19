@@ -6,6 +6,10 @@
 
 add_library(isoline_spectest STATIC ComponentSpectest.cpp ComponentValues.cpp Hex.cpp Oracle.cpp ScriptRunner.cpp SpecCheck.cpp
             SpecEngine.cpp WastReader.cpp)
+# The stress collector, which the reference-stress runs name (SpecEngine's CollectorNames): a test-only collector,
+# compiled into the unit tests too (src/isoline/CMakeLists.txt).
+target_sources(isoline_spectest PRIVATE
+               "${PROJECT_SOURCE_DIR}/src/isoline/garbagecollection/testing/StressCollector.cpp")
 target_include_directories(isoline_spectest PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # The component model's suites run through the same reader and runner (D12), so the harness links it.
 target_link_libraries(isoline_spectest PUBLIC isoline::core isoline::text isoline::component isoline::component_text)
@@ -112,7 +116,10 @@ set(specGuardWithheldStatus 4)
 ## on every engine, and exactly as many are pending on the engine; the compiled engine skips besides the commands on modules its compiler defers
 ## (compiled-skips.txt), in either bounds mode. A source with a count in specSeeds_<source> runs each script
 ## that starts threads again under that many seeds (isoline_spec_runner --seeds).
-## @param engine reference, interpreter, compiled, compiled-guard, compiled-object or compiled-object-guard.
+## The reference interpreter also runs every file under the stress collector, as spec.reference-stress.<source>.<path>
+## (label spec).
+## @param engine reference, reference-stress, interpreter, compiled, compiled-guard, compiled-object or
+##               compiled-object-guard.
 ## @param variant The interpreter's dispatch (switch, threaded or tailcall), the compiled engine's mode
 ##                (production or deterministic), the guard-page run's <layout>.<mode> (specGuardLayouts);
 ##                empty for the reference.
@@ -131,6 +138,12 @@ function(isoline_add_spec_test engine variant source path skips pending)
     endif()
     if(engine STREQUAL "reference")
         set(testName "spec.${testName}")
+        set(labels spec)
+    elseif(engine STREQUAL "reference-stress")
+        # The whole suite under the stress collector (P20 Task 12): a collection at every safepoint, moving every
+        # object and poisoning from-space, so that a root the reference interpreter fails to report reads poison.
+        set(testName "spec.${engine}.${testName}")
+        set(engineArguments --collector stress)
         set(labels spec)
     elseif(engine STREQUAL "interpreter")
         set(testName "spec.${engine}.${variant}.${testName}")
@@ -254,6 +267,7 @@ foreach(entry IN LISTS specFiles)
         message(FATAL_ERROR "tests/spec/files.txt: no feature set for the suite source '${source}'")
     endif()
     isoline_add_spec_test(reference "" "${source}" "${path}" "${skips}" "${referencePending}")
+    isoline_add_spec_test(reference-stress "" "${source}" "${path}" "${skips}" "${referencePending}")
     foreach(dispatch IN LISTS specDispatches)
         isoline_add_spec_test(interpreter "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
     endforeach()

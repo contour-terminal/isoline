@@ -619,7 +619,8 @@ namespace
                          .dispatchRows = runtime::testing::dispatchRowsOf(
                              context.options.engine.row->dispatchRows, _limits.maxFunctionInstances),
                          .waitEnvironment =
-                             scheduler == nullptr ? &runtime::systemWaitEnvironment() : scheduler } },
+                             scheduler == nullptr ? &runtime::systemWaitEnvironment() : scheduler,
+                         .collector = context.options.engine.collector } },
             _engine { componentEngineConfig(_config) },
             _loader { _engine },
             _validator { _engine },

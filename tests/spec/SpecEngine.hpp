@@ -3,13 +3,17 @@
 
 #include <array>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <isoline/Features.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -28,8 +32,13 @@ struct SpecEngine
     /// The published layout (runtime::MemoryLayoutTable) the compiled engine's code leaves its bounds checks
     /// to guard pages of; none for explicit checks, which every other engine makes.
     std::optional<runtime::LayoutRow> guardPages {};
+    /// What builds each agent's store's collector (runtime::StoreServices::collector): the copying collector,
+    /// unless a run names another (CollectorNames), as the stress runs name the stress collector.
+    std::unique_ptr<garbagecollection::ICollector> (*collector)() =
+        garbagecollection::CollectorTable[std::to_underlying(garbagecollection::CollectorKind::Copying)]
+            .factory;
 
-    /// Two engines are equal when row, dispatch, mode and bounds are.
+    /// Two engines are equal when row, dispatch, mode, bounds and collector are.
     bool operator==(SpecEngine const&) const = default;
 };
 
@@ -50,7 +59,8 @@ struct RunOptions
 /// Reads the options of a command line: `--features <wasm2|wasm3|all>[,-name…]` (featuresNamed()), required,
 /// then `--engine <name>` (an api::engines row; reference unless named), for the interpreter only,
 /// `--dispatch <name>` (a interpreter::dispatchNamed() name; this build's fastest unless named),
-/// `--mode <production|deterministic>` (production unless named), and for the compiled engine only
+/// `--mode <production|deterministic>` (production unless named), `--collector <copying|none|stress>`
+/// (collectorNamed(); copying unless named), and for the compiled engine only
 /// `--bounds <explicit|guard-parity|guard-capped>` (boundsNamed(); explicit unless named), each at most once,
 /// in any order.
 /// @param arguments The arguments after the directory and the expected skips.
@@ -77,6 +87,31 @@ inline constexpr auto BoundsNames = std::to_array<BoundsName>({
     { .guardPages = runtime::LayoutRow::WasmtimeParity, .name = "guard-parity" },
     { .guardPages = runtime::LayoutRow::Capped, .name = "guard-capped" },
 });
+
+/// A collector a command line names, and what builds it.
+struct CollectorName
+{
+    std::unique_ptr<garbagecollection::ICollector> (*factory)(); ///< What builds it.
+    std::string_view name;                                       ///< Its name.
+};
+
+/// Every collector a run may name: CollectorTable's rows, and the stress collector of the stress runs
+/// (garbagecollection::testing::makeStressCollector(): a collection at every safepoint, moving every object).
+inline constexpr auto CollectorNames = std::to_array<CollectorName>({
+    { .factory =
+          garbagecollection::CollectorTable[std::to_underlying(garbagecollection::CollectorKind::Copying)]
+              .factory,
+      .name = "copying" },
+    { .factory = garbagecollection::CollectorTable[std::to_underlying(garbagecollection::CollectorKind::None)]
+                     .factory,
+      .name = "none" },
+    { .factory = garbagecollection::testing::makeStressCollector, .name = "stress" },
+});
+
+/// The collector named @p name (CollectorNames).
+/// @param name A name.
+/// @return Its row, or nothing when no collector has that name.
+[[nodiscard]] CollectorName const* collectorNamed(std::string_view name) noexcept;
 
 /// The bounds mode named @p name (BoundsNames).
 /// @param name A name.
